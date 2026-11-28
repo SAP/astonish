@@ -66,7 +66,14 @@ jobs:
       - name: Run tests
         env:
           ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so
-        run: go test -v -coverprofile=coverage.out ./...
+        # -parallel=4 bounds concurrent t.Parallel() tests per package to the
+        # runner's core budget. cmd/astonish holds ~120 PTY/Bot acceptance tests
+        # that each launch a real coverage-instrumented child process in a pseudo
+        # terminal with per-keystroke wait deadlines; unbounded parallelism on a
+        # 2-4 vCPU runner starves those children past their deadlines. Capping at
+        # 4 keeps the wave within the core budget while retaining the speedup.
+        # -timeout=20m gives the full ./... coverage run headroom over the default 10m.
+        run: go test -v -parallel=4 -timeout=20m -coverprofile=coverage.out ./...
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1

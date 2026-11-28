@@ -178,6 +178,14 @@ test-unit:
 	cd $(WEB_DIR) && npm test -- --run
 	@echo "All unit tests passed!"
 
+# PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
+# Excluded from CI (gated behind the `pty` build tag); run locally.
+.PHONY: test-pty
+test-pty:
+	@echo "Running PTY/Bot acceptance tests (local only)..."
+	go test -tags=pty -timeout=15m ./cmd/astonish/...
+	@echo "PTY tests passed!"
+
 # Integration tests — need Postgres (ASTONISH_TEST_DSN)
 test-integration:
 	@if [ -z "$$ASTONISH_TEST_DSN" ]; then \

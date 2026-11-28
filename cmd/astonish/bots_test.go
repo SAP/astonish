@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -22,24 +24,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// This helper executes the real command dispatcher in a separate process. PTY
-// acceptance below drives its real Bubble Tea input and rendered terminal bytes.
-func TestBotCLIProcess(t *testing.T) {
-	if os.Getenv("ASTONISH_BOT_CLI_CHILD") != "1" {
-		return
-	}
-	for i, a := range os.Args {
-		if a == "--" {
-			os.Args = append([]string{"astonish"}, os.Args[i+1:]...)
-			break
-		}
-	}
-	if err := Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
+// This file's PTY acceptance below drives real Bubble Tea input and rendered
+// terminal bytes. The shared TestBotCLIProcess subprocess entry point lives in
+// bot_cli_process_test.go (untagged) so CI's CLI acceptance tests can re-exec it.
 func TestBotChatFlagBoundaries(t *testing.T) {
 	for _, args := range [][]string{{"--bot", "x", "--resume", "s"}, {"--bot", "x", "--auto-approve"}, {"--bot", "x", "--model", "m"}, {"--bot", "x", "--bot-scope", "bad"}} {
 		if _, err := parseChatFlags(args); err == nil {

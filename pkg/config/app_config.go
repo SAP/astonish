@@ -1812,6 +1812,18 @@ func GetProviderType(instanceName string, instance ProviderConfig) string {
 // directory via SUDO_USER so that config, sessions, and other data files
 // are consistent regardless of whether the command was escalated.
 func GetConfigDir() (string, error) {
+	return ConfigDirFromBase("")
+}
+
+// ConfigDirFromBase resolves the Astonish configuration directory from an
+// explicit base directory. When base == "" it reproduces GetConfigDir's exact
+// historical behavior (SUDO_USER → XDG_CONFIG_HOME → os.UserConfigDir). When
+// base != "" it returns base/astonish, allowing callers (notably tests) to
+// isolate config without mutating process-global environment variables.
+func ConfigDirFromBase(base string) (string, error) {
+	if base != "" {
+		return filepath.Join(base, "astonish"), nil
+	}
 	// Check for SUDO_USER first: when escalated via sudo, $HOME is /root
 	// but we want the invoking user's config directory.
 	if os.Getuid() == 0 {
@@ -1833,7 +1845,13 @@ func GetConfigDir() (string, error) {
 }
 
 func GetConfigPath() (string, error) {
-	dir, err := GetConfigDir()
+	return ConfigPathFromBase("")
+}
+
+// ConfigPathFromBase returns the config.yaml path resolved from an explicit base
+// directory. base == "" preserves GetConfigPath's behavior.
+func ConfigPathFromBase(base string) (string, error) {
+	dir, err := ConfigDirFromBase(base)
 	if err != nil {
 		return "", err
 	}
@@ -1892,10 +1910,17 @@ func GetReportsDir() (string, error) {
 // If the config specifies a custom base_dir, that is used; otherwise
 // it defaults to ~/.config/astonish/sessions/.
 func GetSessionsDir(cfg *SessionConfig) (string, error) {
+	return SessionsDirFromBase("", cfg)
+}
+
+// SessionsDirFromBase resolves the session storage directory from an explicit
+// base directory. A custom cfg.BaseDir still wins; otherwise it defaults to
+// <base>/astonish/sessions. base == "" preserves GetSessionsDir's behavior.
+func SessionsDirFromBase(base string, cfg *SessionConfig) (string, error) {
 	if cfg != nil && cfg.BaseDir != "" {
 		return cfg.BaseDir, nil
 	}
-	configDir, err := GetConfigDir()
+	configDir, err := ConfigDirFromBase(base)
 	if err != nil {
 		return "", err
 	}
@@ -1914,7 +1939,13 @@ func GetWorkspacesDir() (string, error) {
 }
 
 func LoadAppConfig() (*AppConfig, error) {
-	path, err := GetConfigPath()
+	return LoadAppConfigFromBase("")
+}
+
+// LoadAppConfigFromBase loads the app config resolved from an explicit base
+// directory. base == "" preserves LoadAppConfig's behavior.
+func LoadAppConfigFromBase(base string) (*AppConfig, error) {
+	path, err := ConfigPathFromBase(base)
 	if err != nil {
 		return nil, err
 	}
@@ -1945,7 +1976,13 @@ func LoadAppConfig() (*AppConfig, error) {
 }
 
 func SaveAppConfig(cfg *AppConfig) error {
-	path, err := GetConfigPath()
+	return SaveAppConfigTo("", cfg)
+}
+
+// SaveAppConfigTo persists the app config under an explicit base directory.
+// base == "" preserves SaveAppConfig's behavior (resolve via GetConfigPath).
+func SaveAppConfigTo(base string, cfg *AppConfig) error {
+	path, err := ConfigPathFromBase(base)
 	if err != nil {
 		return err
 	}

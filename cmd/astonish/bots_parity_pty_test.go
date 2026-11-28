@@ -26,6 +26,7 @@ import (
 // admits work separately from publishing durable chronology so optimistic
 // echoes and duplicate watch replay can be detected in a forced terminal frame.
 func TestBotEmployeeObjectivePTY(t *testing.T) {
+	t.Parallel()
 	// The API package owns the disposable production worker and configured search
 	// fixture. It drives this package's real Execute child on a native PTY; no
 	// synthetic SSE transcript is involved.
@@ -49,6 +50,7 @@ func TestBotEmployeeObjectivePTY(t *testing.T) {
 // physical personal/team dispatcher journey. Checking its evidence prevents a
 // misspelled -run expression ("no tests to run") from passing this acceptance.
 func TestBotDatabaseEmployeePTY(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("go", "test", "./pkg/api", "-run", "^TestBotDatabaseEmployeePTYFixture$", "-count=1", "-timeout=4m", "-v")
 	cmd.Dir = "../.."
 	cmd.Env = append(os.Environ(), "ASTONISH_EMPLOYEE_PTY_BINARY="+os.Args[0])
@@ -73,15 +75,19 @@ func TestBotDatabaseEmployeePTY(t *testing.T) {
 	}
 }
 
-func TestBotParityPTYAcceptance(t *testing.T) { runBotParityPTYAcceptance(t, false) }
+func TestBotParityPTYAcceptance(t *testing.T) { t.Parallel(); runBotParityPTYAcceptance(t, false) }
 
-func TestBotWorkQualityPTYAcceptance(t *testing.T) { runBotParityPTYAcceptance(t, true) }
+func TestBotWorkQualityPTYAcceptance(t *testing.T) { t.Parallel(); runBotParityPTYAcceptance(t, true) }
 
-func TestBotAgentWorkPTYAcceptance(t *testing.T) { runBotParityPTYAcceptance(t, false, true) }
+func TestBotAgentWorkPTYAcceptance(t *testing.T) {
+	t.Parallel()
+	runBotParityPTYAcceptance(t, false, true)
+}
 
 // Public mixed presentation frames must use the real remote terminal renderer,
 // including replay after leaving a read-only run trace and returning Home.
 func TestBotConversationPresentationPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	runBotParityPTYAcceptance(t, false, false, true)
 }
 
@@ -90,10 +96,8 @@ func runBotParityPTYAcceptance(t *testing.T, quality bool, agentMode ...bool) {
 	mixed := len(agentMode) > 1 && agentMode[1]
 	for _, status := range []store.BotStatus{store.BotActive, store.BotPaused} {
 		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
-			t.Setenv("SUDO_USER", "")
 			if err := os.MkdirAll(filepath.Join(home, "astonish"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -358,10 +362,10 @@ func runBotParityPTYAcceptance(t *testing.T, quality bool, agentMode ...bool) {
 				http.Error(w, "unexpected endpoint", 500)
 			}))
 			defer server.Close()
-			if err := client.SaveRemoteConfig(&client.RemoteConfig{URL: server.URL}); err != nil {
+			if err := client.SaveRemoteConfigTo(home, &client.RemoteConfig{URL: server.URL}); err != nil {
 				t.Fatal(err)
 			}
-			tokens, err := client.NewTokenStore()
+			tokens, err := client.NewTokenStoreFrom(home)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -374,7 +378,7 @@ func runBotParityPTYAcceptance(t *testing.T, quality bool, agentMode ...bool) {
 				args = append(args, "--bot", "Parity")
 			}
 			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestBotCLIProcess$", "--"}, args...)...)
-			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1")
+			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=")
 			pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 140})
 			if err != nil {
 				t.Fatal(err)

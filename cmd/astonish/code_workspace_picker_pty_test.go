@@ -11,6 +11,7 @@ import (
 // Real Code process, real Git project and a loopback provider; current-cell
 // terminal assertions exercise the picker rather than a model-only fixture.
 func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	goEnv := exec.Command("go", "env", "GOMODCACHE", "GOCACHE", "GOPATH")
 	envOut, err := goEnv.Output()
 	if err != nil {
@@ -18,8 +19,9 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	}
 	values := strings.Fields(string(envOut))
 	f := newSidebarPTYFixture(t)
+	goEnvVars := map[string]string{}
 	for i, key := range []string{"GOMODCACHE", "GOCACHE", "GOPATH"} {
-		t.Setenv(key, values[i])
+		goEnvVars[key] = values[i]
 	}
 	git := func(args ...string) string {
 		t.Helper()
@@ -41,12 +43,19 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "astonish")
 	build := exec.Command("go", "build", "-o", binary, ".")
 	build.Dir = filepath.Join("..", "..")
+	build.Env = os.Environ()
+	for k, v := range goEnvVars {
+		build.Env = append(build.Env, k+"="+v)
+	}
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v %s", err, out)
 	}
 	cmd := exec.Command(binary, "code", "--model", "fixture:pty-model", "--dir", f.work, "--resume", f.sessionID)
 	cmd.Dir = f.work
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for k, v := range goEnvVars {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
 	term := newHandoffPTYSize(t, cmd, 120, 30)
 	term.mu.Lock()
 	term.screen = newSidebarPTYScreen(120, 30)

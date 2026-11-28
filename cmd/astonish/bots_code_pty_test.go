@@ -16,6 +16,7 @@ import (
 // No arguments and no remote config exercise the real bare-code composition root,
 // rather than only asserting shouldLaunchBareCodeWith or printing code --help.
 func TestBotBareCodePTYAcceptance(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	// A fresh HOME has no MCP cache. The default, optional CodeGraph server
 	// otherwise runs npx and downloads packages before the first UI frame.

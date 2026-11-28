@@ -19,6 +19,7 @@ import (
 // loopback provider controls native shell calls; all checkouts, indexes, commits,
 // session discovery and management actions go through production Code/Git.
 func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	cache := exec.Command("go", "env", "GOMODCACHE", "GOCACHE", "GOPATH")
 	out, err := cache.Output()
 	if err != nil {
@@ -26,12 +27,17 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 	}
 	values := strings.Fields(string(out))
 	f := newSidebarPTYFixture(t)
+	goEnv := map[string]string{}
 	for i, key := range []string{"GOMODCACHE", "GOCACHE", "GOPATH"} {
-		t.Setenv(key, values[i])
+		goEnv[key] = values[i]
 	}
 	binary := filepath.Join(t.TempDir(), "astonish")
 	build := exec.Command("go", "build", "-o", binary, ".")
 	build.Dir = filepath.Join("..", "..")
+	build.Env = os.Environ()
+	for k, v := range goEnv {
+		build.Env = append(build.Env, k+"="+v)
+	}
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %s %v", out, err)
 	}
@@ -84,7 +90,10 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 		args := append([]string{"code", "--model", "fixture:pty-model", "--dir", f.work, "--workspace", mode, "--yolo"}, extra...)
 		cmd := exec.Command(binary, args...)
 		cmd.Dir = f.work
-		cmd.Env = append(os.Environ(), "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		for k, v := range goEnv {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
 		term := newHandoffPTYSize(t, cmd, 120, 30)
 		term.mu.Lock()
 		term.screen = newSidebarPTYScreen(120, 30)
@@ -100,7 +109,7 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 		term.wait(marker+" FINISHED", "Enter send")
 	}
 	ctx := context.Background()
-	dir, err := config.GetConfigDir()
+	dir, err := config.ConfigDirFromBase(f.home)
 	if err != nil {
 		t.Fatal(err)
 	}

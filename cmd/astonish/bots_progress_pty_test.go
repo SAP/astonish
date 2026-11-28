@@ -24,15 +24,14 @@ import (
 // This is a real CLI process in a PTY against a controlled authenticated HTTP/SSE
 // fixture. It verifies display and owner controls, not provider/worker execution.
 func TestBotProgressPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) { testBotProgressPTY(t, scope) })
 	}
 }
 func testBotProgressPTY(t *testing.T, scope store.BotScope) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	if err := os.MkdirAll(home+"/astonish", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -133,10 +132,10 @@ func testBotProgressPTY(t *testing.T, scope store.BotScope) {
 		}
 	}))
 	defer server.Close()
-	if err := client.SaveRemoteConfig(&client.RemoteConfig{URL: server.URL}); err != nil {
+	if err := client.SaveRemoteConfigTo(home, &client.RemoteConfig{URL: server.URL}); err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := client.NewTokenStore()
+	tokens, err := client.NewTokenStoreFrom(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +144,7 @@ func testBotProgressPTY(t *testing.T, scope store.BotScope) {
 	}
 	start := func() (*os.File, func(string), func(), func()) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "chat", "--bot", bot.ID.String(), "--bot-scope", string(scope))
-		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1")
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=")
 		pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 160})
 		if err != nil {
 			t.Fatal(err)

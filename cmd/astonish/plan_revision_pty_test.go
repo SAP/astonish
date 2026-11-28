@@ -25,6 +25,7 @@ import (
 // The provider only supplies model tool calls. The actual CLI owns approvals,
 // tool execution, snapshot persistence, restoration and all terminal rendering.
 func TestPlanRevisionCodePTYAcceptance(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	// This sibling is declared in the plan but never written: plan approval and
 	// lexical revision comparison are not external filesystem authorization.
@@ -34,9 +35,6 @@ func TestPlanRevisionCodePTYAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	var mu sync.Mutex
 	stage, issued := 0, false
 	planningCall := 0
@@ -170,7 +168,7 @@ func TestPlanRevisionCodePTYAcceptance(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if err := config.SaveAppConfig(&config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}); err != nil {
+	if err := config.SaveAppConfigTo(home, &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(home, "bin")
@@ -195,7 +193,7 @@ func TestPlanRevisionCodePTYAcceptance(t *testing.T) {
 		}
 		cmd := exec.Command(os.Args[0], args...)
 		cmd.Dir = home
-		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 100})
 		if err != nil {
 			t.Fatal(err)

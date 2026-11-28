@@ -25,14 +25,12 @@ import (
 func TestCodePlanApprovalPTYAcceptance(t *testing.T) {
 	for _, mode := range []agent.CodePlanExecutionMode{agent.CodePlanRunToCompletion, agent.CodePlanReviewEachPhase} {
 		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			work := filepath.Join(home, "project")
 			if err := os.Mkdir(work, 0700); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
-			t.Setenv("SUDO_USER", "")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/models") {
 					w.Header().Set("Content-Type", "application/json")
@@ -63,10 +61,10 @@ func TestCodePlanApprovalPTYAcceptance(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}
-			if err := config.SaveAppConfig(cfg); err != nil {
+			if err := config.SaveAppConfigTo(home, cfg); err != nil {
 				t.Fatal(err)
 			}
-			base, err := config.GetSessionsDir(&cfg.Sessions)
+			base, err := config.SessionsDirFromBase(home, &cfg.Sessions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +103,7 @@ func TestCodePlanApprovalPTYAcceptance(t *testing.T) {
 			start := func() *handoffPTY {
 				cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", work, "--resume", created.Session.ID())
 				cmd.Dir = work
-				cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 				return newHandoffPTY(t, cmd)
 			}
 			term := start()
@@ -179,6 +177,7 @@ func TestCodePlanPermissionsPTYAcceptance(t *testing.T) {
 	for _, mode := range []agent.CodePlanExecutionMode{agent.CodePlanRunToCompletion, agent.CodePlanReviewEachPhase} {
 		for _, full := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/full=%t", mode, full), func(t *testing.T) {
+				t.Parallel()
 				f := newSidebarPTYFixture(t)
 				a, b := codePermissionsPTYOutside(t, f, "outside-a"), codePermissionsPTYOutside(t, f, "outside-b")
 				term := f.start()
@@ -279,6 +278,7 @@ func TestCodePlanPermissionsPTYAcceptance(t *testing.T) {
 }
 
 func TestCodeSessionFolderPermissionsPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	a, b := codePermissionsPTYOutside(t, f, "folder-a"), codePermissionsPTYOutside(t, f, "folder-b")
 	for _, path := range []string{a, b} {

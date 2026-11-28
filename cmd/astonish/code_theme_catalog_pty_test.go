@@ -34,8 +34,9 @@ func TestCodeThemeCatalogPTYAcceptance(t *testing.T) {
 	for index, tc := range codeThemeCatalogPTYCases {
 		for _, plain := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/plain=%v", tc.id, plain), func(t *testing.T) {
+				t.Parallel()
 				f := newSidebarPTYFixture(t)
-				configDir, err := config.GetConfigDir()
+				configDir, err := config.ConfigDirFromBase(f.home)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -58,7 +59,7 @@ func TestCodeThemeCatalogPTYAcceptance(t *testing.T) {
 				assertCodeThemePTYText(t, term, colored, "Astonish · code", tc.accent, tc.canvas, plain)
 				assertCodeThemePTYText(t, term, colored, "fixture / pty-model", tc.muted, tc.canvas, plain)
 				assertCodeThemePTYCanvasPalette(t, term, colored, plain, tc.canvas, tc.card)
-				pref, err := config.LoadCodeUIPreferences()
+				pref, err := config.LoadCodeUIPreferencesFrom(f.home)
 				if err != nil || pref.ThemeID != tc.id {
 					t.Fatalf("picker did not persist %s: %+v, %v", tc.id, pref, err)
 				}
@@ -67,7 +68,7 @@ func TestCodeThemeCatalogPTYAcceptance(t *testing.T) {
 					t.Fatalf("saving %s changed config.yaml: %v", tc.id, err)
 				}
 				if tc.light {
-					prefPath, err := config.GetCodeUIPreferencesPath()
+					prefPath, err := config.CodeUIPreferencesPathFromBase(f.home)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -99,6 +100,7 @@ func TestCodeThemeCatalogPTYAcceptance(t *testing.T) {
 }
 
 func TestCodeThemeCatalogShortPickerPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	term, colored := startCodeThemePTY(t, f, false, "code")
 	defer term.close()
@@ -117,7 +119,7 @@ func TestCodeThemeCatalogShortPickerPTYAcceptance(t *testing.T) {
 	term.send("\x1b[B\r")
 	term.wait("Message Astonish…")
 	assertCodeThemePTYText(t, term, colored, "Astonish · code", last.accent, last.canvas, false)
-	pref, err := config.LoadCodeUIPreferences()
+	pref, err := config.LoadCodeUIPreferencesFrom(f.home)
 	if err != nil || pref.ThemeID != last.id {
 		t.Fatalf("short picker did not save final option: %+v, %v", pref, err)
 	}

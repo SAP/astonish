@@ -13,6 +13,7 @@ import (
 // the second invocation succeeds without the test changing workspace artifacts.
 // Short-deadline process cleanup is tested separately in pkg/agent.
 func TestCodePlanVerificationPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	term := f.start()
 	term.wait("Enter send")

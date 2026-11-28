@@ -38,9 +38,7 @@ func TestCodePlanProgressSummaryPTYAcceptance(t *testing.T) {
 			if err := os.Mkdir(work, 0700); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
-			t.Setenv("SUDO_USER", "")
+			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/model/info" || r.URL.Path == "/model/info" {
 					http.NotFound(w, r) // Optional provider capability discovery.
@@ -56,10 +54,10 @@ func TestCodePlanProgressSummaryPTYAcceptance(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}
-			if err := config.SaveAppConfig(cfg); err != nil {
+			if err := config.SaveAppConfigTo(home, cfg); err != nil {
 				t.Fatal(err)
 			}
-			base, err := config.GetSessionsDir(&cfg.Sessions)
+			base, err := config.SessionsDirFromBase(home, &cfg.Sessions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +97,7 @@ func TestCodePlanProgressSummaryPTYAcceptance(t *testing.T) {
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", work, "--resume", created.Session.ID())
 			cmd.Dir = work
-			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			term := newHandoffPTY(t, cmd)
 			term.wait(tc.want)
 			// At compact widths Results may push the phase above the viewport.
@@ -128,14 +126,12 @@ func TestCodePlanSidebarPTYBasic(t *testing.T) {
 // historical ANSI log. No model generation is necessary for these restore and
 // input-routing checks.
 func TestCodePlanSidebarPTYBasic120x30(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	work := filepath.Join(home, "project")
 	if err := os.Mkdir(work, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/model/info" || r.URL.Path == "/model/info" {
 			http.NotFound(w, r)
@@ -151,10 +147,10 @@ func TestCodePlanSidebarPTYBasic120x30(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}
-	if err := config.SaveAppConfig(cfg); err != nil {
+	if err := config.SaveAppConfigTo(home, cfg); err != nil {
 		t.Fatal(err)
 	}
-	base, err := config.GetSessionsDir(&cfg.Sessions)
+	base, err := config.SessionsDirFromBase(home, &cfg.Sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +212,7 @@ func TestCodePlanSidebarPTYBasic120x30(t *testing.T) {
 			appendEvent(&adksession.Event{ID: "sidebar-snapshot", Author: "system", Actions: adksession.EventActions{StateDelta: map[string]any{agent.PlanSnapshotStateKey: value}}})
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", work, "--resume", created.Session.ID())
 			cmd.Dir = work
-			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			term := newHandoffPTYSize(t, cmd, 120, 30)
 			defer term.close()
 			panelWants := []string{"PLAN PROGRESS", snapshot.Goal, "Prepare fixture", "Implement panel", "Verify behavior"}
@@ -278,23 +274,20 @@ type sidebarPTYModelTurn struct {
 }
 
 type sidebarPTYFixture struct {
-	t                                     *testing.T
-	work, bin, storePath, user, sessionID string
-	turns                                 chan chan sidebarPTYModelTurn
-	calls                                 atomic.Int32
+	t                                           *testing.T
+	work, bin, storePath, user, sessionID, home string
+	turns                                       chan chan sidebarPTYModelTurn
+	calls                                       atomic.Int32
 }
 
 func newSidebarPTYFixture(t *testing.T) *sidebarPTYFixture {
 	t.Helper()
 	home := t.TempDir()
-	f := &sidebarPTYFixture{t: t, work: filepath.Join(home, "project"), bin: filepath.Join(home, "bin"), turns: make(chan chan sidebarPTYModelTurn)}
+	f := &sidebarPTYFixture{t: t, work: filepath.Join(home, "project"), bin: filepath.Join(home, "bin"), home: home, turns: make(chan chan sidebarPTYModelTurn)}
 	for _, dir := range []string{f.work, f.bin} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-	}
-	for key, value := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "SUDO_USER": ""} {
-		t.Setenv(key, value)
 	}
 	if err := os.WriteFile(filepath.Join(f.bin, "npx"), []byte("#!/bin/sh\nexit 127\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -366,10 +359,10 @@ func newSidebarPTYFixture(t *testing.T) *sidebarPTYFixture {
 	}))
 	t.Cleanup(func() { close(stop); server.Close() })
 	cfg := &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}
-	if err := config.SaveAppConfig(cfg); err != nil {
+	if err := config.SaveAppConfigTo(f.home, cfg); err != nil {
 		t.Fatal(err)
 	}
-	base, err := config.GetSessionsDir(&cfg.Sessions)
+	base, err := config.SessionsDirFromBase(f.home, &cfg.Sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +391,7 @@ func (f *sidebarPTYFixture) start() *handoffPTY {
 	f.t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", f.work, "--resume", f.sessionID)
 	cmd.Dir = f.work
-	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	term := newHandoffPTYSize(f.t, cmd, 120, 30)
 	term.mu.Lock()
 	term.screen = newSidebarPTYScreen(120, 30)

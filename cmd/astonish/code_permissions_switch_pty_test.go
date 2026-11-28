@@ -3,6 +3,7 @@ package astonish
 import "testing"
 
 func TestCodePermissionsEnterSwitchPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	term := f.start()
 	defer term.close()

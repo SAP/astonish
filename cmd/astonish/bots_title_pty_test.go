@@ -24,6 +24,7 @@ import (
 
 // Exercises the real command process and terminal; no model/provider credentials.
 func TestBotTitleChatPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"option", "custom"} {
 		t.Run(mode, func(t *testing.T) { testBotTitleChatPTYAnswer(t, mode) })
 	}
@@ -32,10 +33,8 @@ func TestBotTitleChatPTYAcceptance(t *testing.T) {
 // The HTTP fixture supplies a persisted ask_user interaction, not a fabricated
 // completed assignment. Production worker execution is covered by HTTP acceptance.
 func testBotTitleChatPTYAnswer(t *testing.T, mode string) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	if err := os.MkdirAll(home+"/astonish", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +99,10 @@ func testBotTitleChatPTYAnswer(t *testing.T, mode string) {
 		}
 	}))
 	defer server.Close()
-	if err := client.SaveRemoteConfig(&client.RemoteConfig{URL: server.URL}); err != nil {
+	if err := client.SaveRemoteConfigTo(home, &client.RemoteConfig{URL: server.URL}); err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := client.NewTokenStore()
+	tokens, err := client.NewTokenStoreFrom(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +110,7 @@ func testBotTitleChatPTYAnswer(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "chat", "--bot", bot.ID.String())
-	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1")
+	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=")
 	pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 140})
 	if err != nil {
 		t.Fatal(err)

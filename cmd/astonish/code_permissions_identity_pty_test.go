@@ -9,6 +9,7 @@ import (
 )
 
 func TestCodePermissionsDescendantPickerPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	store, err := persistentsession.NewFileStore(f.storePath)
 	if err != nil {

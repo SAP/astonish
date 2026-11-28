@@ -208,6 +208,20 @@ func (b *lazyCodeBackend) DeleteSession(ctx context.Context, id string) error {
 	return b.inner.DeleteSession(ctx, id)
 }
 
+// DeleteCodeSession delegates to the inner code backend's keepWorkspace-aware
+// delete when available, else falls back to the ordinary DeleteSession.
+func (b *lazyCodeBackend) DeleteCodeSession(ctx context.Context, id string, keepWorkspace bool) error {
+	if b.inner == nil {
+		return fmt.Errorf("code backend not opened")
+	}
+	if d, ok := b.inner.(interface {
+		DeleteCodeSession(context.Context, string, bool) error
+	}); ok {
+		return d.DeleteCodeSession(ctx, id, keepWorkspace)
+	}
+	return b.inner.DeleteSession(ctx, id)
+}
+
 func (b *lazyCodeBackend) NewSession() {
 	if b.inner != nil {
 		b.inner.NewSession()

@@ -54,40 +54,55 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	term.mu.Unlock()
 	defer term.close()
 	term.wait("Enter send")
+	// /new offers the two-choice branch-vs-workspace prompt.
 	term.send("/new\r")
-	term.wait("Code workspaces", "› Current workspace", "Independent workspace")
+	term.wait("Code workspaces", "Work in current branch", "Work in a workspace")
+	// Choose "Work in a workspace" -> the workspace list, which has a Create-new row.
 	term.send("\x1b[B\r")
+	term.wait("Create new workspace")
+	// Create new workspace -> copy chooser; cancel back to the list, then to the mode prompt.
+	term.send("\r")
 	term.wait("Committed HEAD", "Include current staged")
 	term.send("\x1b")
-	term.wait("› Independent workspace")
+	term.wait("Create new workspace")
+	term.send("\x1b")
+	term.wait("Work in current branch", "Work in a workspace")
 	term.send("\x1b")
 	term.wait("Enter send")
 	term.assertAbsent("Code workspaces")
+	// /workspaces shows the same list (only the synthetic current row so far).
 	term.send("/workspaces\r")
 	term.wait("Code workspaces", "current")
 	term.send("\x1b")
 	term.wait("Enter send")
+	// /new -> Work in current branch starts a current-checkout session without
+	// touching the original working tree.
 	term.send("/new\r")
-	term.wait("› Current workspace")
+	term.wait("Work in current branch")
 	term.send("\r")
 	term.wait("Message Astonish", "Enter send")
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("picker changed original: %s", got)
 	}
+	// /new -> Work in a workspace -> Create new workspace -> committed copy mode
+	// creates a detached independent workspace via the copy-mode flow.
 	term.send("/new\r")
-	term.wait("› Current workspace")
-	term.send("\x1b[B\r")
+	term.wait("Work in a workspace")
+	term.send("\x1b[B\r") // choose workspace -> list
+	term.wait("Create new workspace")
+	term.send("\r") // Create new workspace -> copy chooser
 	term.wait("Committed HEAD")
-	term.send("\r")
+	term.send("\r") // committed HEAD -> launch
 	term.wait("Message Astonish", "Enter send")
 	if got := git("worktree", "list", "--porcelain"); !strings.Contains(got, "detached") {
-		t.Fatalf("independent picker did not create detached workspace: %s", got)
+		t.Fatalf("create new workspace did not create detached workspace: %s", got)
 	}
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("handoff changed original: %s", got)
 	}
+	// /workspaces now lists the independent workspace annotated with its session count.
 	term.send("/workspaces\r")
-	term.wait("Code workspaces", "independent")
+	term.wait("Code workspaces", "independent", "sessions")
 	term.send("\x1b")
 	term.wait("Enter send")
 }

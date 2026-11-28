@@ -415,6 +415,10 @@ func TestCodeWorkspaceManagementAdapter(t *testing.T) {
 	if err != nil || len(list) != 2 || !list[1].Active {
 		t.Fatalf("active listing: %+v %v", list, err)
 	}
+	// No session is bound to this workspace, so it reports as an orphan (0 sessions).
+	if list[1].SessionCount != 0 {
+		t.Fatalf("expected orphan workspace, got SessionCount=%d", list[1].SessionCount)
+	}
 	if err := lazy.CreateCodeWorkspaceBranch(ctx, req.WorkspaceID, "task"); !errors.Is(err, gitutil.ErrWorkspaceBusy) {
 		t.Fatalf("busy branch: %v", err)
 	}

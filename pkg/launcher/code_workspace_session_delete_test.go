@@ -113,6 +113,54 @@ func TestCodeSessionDeletionWorkspace(t *testing.T) {
 	}
 }
 
+// Deleting a sole-owner session with keepWorkspace=true removes the transcript
+// but retains the workspace checkout and its registry record (now an orphan).
+func TestCodeSessionDeletionKeepWorkspace(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	cfg := &CodeConfig{WorkingDir: dir, Workspace: backend.WorkspaceIndependent}
+	w, err := resolveCodeWorkspace(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	b := newFileStoreBackend(t, filepath.Join(t.TempDir(), "sessions"), w.owner)
+	b.checkpoints, err = persistentsession.NewCheckpointStore(b.fileStore.BaseDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.workspace, b.workingDir = w, cfg.WorkingDir
+	id := seedSession(t, b, "Keep workspace on delete")
+	if err := b.bindCodeWorkspaceSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	root := w.record.Root
+	w.close()
+	current, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.workspace, b.workingDir, b.userID = current, dir, current.owner
+	if err := b.DeleteCodeSession(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	// Transcript is gone.
+	if meta, _ := b.fileStore.GetSessionMeta(id); meta != nil {
+		t.Fatalf("transcript retained: %+v", meta)
+	}
+	if _, err := os.Stat(filepath.Join(b.fileStore.BaseDir(), codeAppName, w.owner, id+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("transcript file retained: %v", err)
+	}
+	// Workspace checkout and its registry record survive (the binding stays).
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("workspace removed despite keepWorkspace: %v", err)
+	}
+	records, err := current.manager.List(ctx, current.project)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected 1 retained workspace record, got %+v %v", records, err)
+	}
+}
+
 func TestCodeSessionDeletionFailureReopenRetry(t *testing.T) {
 	for _, failure := range []string{"transcript", "index"} {
 		t.Run(failure, func(t *testing.T) {

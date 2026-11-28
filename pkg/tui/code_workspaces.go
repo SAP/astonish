@@ -54,6 +54,7 @@ type workspacePickerState struct {
 	request             backend.WorkspaceLaunchRequest
 	op                  workspaceOperation
 	loading             bool
+	fromNew             bool
 	err, notice, branch string
 }
 type workspaceResultMsg struct {
@@ -89,6 +90,7 @@ func (m model) openWorkspacePicker(list bool) (tea.Model, tea.Cmd) {
 		m.workspacePicker.stage = WorkspaceListing
 		return m.dispatchWorkspace(workspaceList)
 	}
+	m.workspacePicker.fromNew = true
 	p, err := config.LoadCodeWorkspacePreferences()
 	if err != nil {
 		m.workspacePicker.notice = err.Error()
@@ -212,8 +214,17 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if k == "esc" || k == "ctrl+c" {
 		switch p.stage {
 		case WorkspaceChoosingCopy:
-			p.stage = WorkspaceChoosingMode
-			p.cursor = 1
+			// The copy chooser is always reached from the workspace list.
+			p.stage = WorkspaceListing
+			p.cursor = 0
+		case WorkspaceListing:
+			if p.fromNew {
+				p.stage = WorkspaceChoosingMode
+				p.cursor = 1
+			} else {
+				p.open = false
+				m.workspaceGeneration++
+			}
 		case WorkspaceDetail:
 			p.stage = WorkspaceListing
 			p.cursor = 0
@@ -274,18 +285,6 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch p.stage {
 	case WorkspaceChoosingMode:
-		if p.cursor >= 2 {
-			mode := "current"
-			if p.cursor == 3 {
-				mode = "independent"
-			}
-			if err := config.SaveCodeWorkspacePreferences(config.CodeWorkspacePreferences{NewSessionMode: mode}); err != nil {
-				p.err = err.Error()
-			} else {
-				p.notice = "Saved new-session preference"
-			}
-			return m, nil
-		}
 		if m.workspaceBusy() {
 			p.err = "Finish or cancel the current operation first"
 			return m, nil
@@ -294,8 +293,9 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			p.open = false
 			return m.startCurrentSession()
 		}
-		p.stage = WorkspaceChoosingCopy
+		p.stage = WorkspaceListing
 		p.cursor = 0
+		return m.dispatchWorkspace(workspaceList)
 	case WorkspaceChoosingCopy:
 		sessionID := p.request.SessionID
 		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, CopyMode: backend.WorkspaceCommitted, SessionID: sessionID}
@@ -305,10 +305,8 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.dispatchWorkspace(workspaceLaunch)
 	case WorkspaceListing:
 		if p.cursor == 0 {
-			if m.tr.SessionID == "" {
-				p.err = "Send a message first so the current session can be moved"
-				return m, nil
-			}
+			// Create a new workspace. An active session is moved into it; with no
+			// current session a fresh committed workspace is created.
 			p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
 			p.stage = WorkspaceChoosingCopy
 			p.cursor = 1 // Moving current work defaults to preserving its files.
@@ -358,11 +356,11 @@ func (m model) workspaceRows() []string {
 	p := m.workspacePicker
 	switch p.stage {
 	case WorkspaceChoosingMode:
-		return []string{"Current workspace", "Independent workspace", "Always current (save preference)", "Always independent (save preference)"}
+		return []string{"Work in current branch", "Work in a workspace"}
 	case WorkspaceChoosingCopy:
 		return []string{"Committed HEAD (clean base)", "Include current staged, unstaged and untracked work"}
 	case WorkspaceListing:
-		r := []string{"Move current session to independent workspace"}
+		r := []string{"Create new workspace"}
 		for _, w := range p.items {
 			label := first(w.Label, w.ID) + " · " + string(w.Mode) + " · " + w.State
 			if w.Active {
@@ -370,6 +368,12 @@ func (m model) workspaceRows() []string {
 			}
 			if w.Retained {
 				label += " · retained"
+			}
+			if w.Mode == backend.WorkspaceIndependent {
+				label += fmt.Sprintf(" · %d sessions", w.SessionCount)
+				if w.SessionCount == 0 {
+					label += " · orphan"
+				}
 			}
 			r = append(r, label)
 		}

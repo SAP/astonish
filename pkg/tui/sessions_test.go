@@ -12,12 +12,21 @@ import (
 
 type sessionDeleteBackend struct {
 	staticBackend
-	deletedID string
-	newCalled bool
+	deletedID      string
+	deletedKeep    bool
+	deletedKeepSet bool
+	newCalled      bool
 }
 
 func (b *sessionDeleteBackend) DeleteSession(_ context.Context, id string) error {
 	b.deletedID = id
+	return nil
+}
+
+func (b *sessionDeleteBackend) DeleteCodeSession(_ context.Context, id string, keepWorkspace bool) error {
+	b.deletedID = id
+	b.deletedKeep = keepWorkspace
+	b.deletedKeepSet = true
 	return nil
 }
 

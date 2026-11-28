@@ -118,10 +118,13 @@ type SessionSummary struct {
 	WorkspaceMode     WorkspaceMode
 	WorkspaceActive   bool
 	WorkspaceRetained bool
-	ID                string
-	Title             string
-	UpdatedAt         string
-	MessageCount      int
+	// WorkspaceSoleSession is true when this session is the only code session
+	// bound to its workspace, so deleting it strands the workspace.
+	WorkspaceSoleSession bool
+	ID                   string
+	Title                string
+	UpdatedAt            string
+	MessageCount         int
 }
 
 // HistoryEntry is one message loaded when resuming a session.

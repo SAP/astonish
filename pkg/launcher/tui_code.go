@@ -3916,9 +3916,15 @@ func stringField(m map[string]any, key string) string {
 }
 
 func (b *localAgentBackend) DeleteSession(ctx context.Context, sessionID string) error {
+	return b.DeleteCodeSession(ctx, sessionID, false)
+}
+
+// DeleteCodeSession deletes a session's data. When keepWorkspace is true the
+// associated workspace checkout is retained (only the transcript is removed).
+func (b *localAgentBackend) DeleteCodeSession(ctx context.Context, sessionID string, keepWorkspace bool) error {
 	b.runtimeMu.Lock()
 	defer b.runtimeMu.Unlock()
-	return b.deleteCodeSessionData(ctx, sessionID)
+	return b.deleteCodeSessionData(ctx, sessionID, keepWorkspace)
 }
 
 func (b *localAgentBackend) NewSession() {

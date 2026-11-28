@@ -71,8 +71,17 @@ func (m model) resumeSessionCmd(id string) tea.Cmd {
 	}
 }
 
-func (m model) deleteSessionCmd(id string) tea.Cmd {
+// codeSessionDeleter is the optional local-Code capability that honors a
+// keepWorkspace opt-out when deleting a session.
+type codeSessionDeleter interface {
+	DeleteCodeSession(context.Context, string, bool) error
+}
+
+func (m model) deleteSessionCmd(id string, keepWorkspace bool) tea.Cmd {
 	return func() tea.Msg {
+		if d, ok := m.backend.(codeSessionDeleter); ok {
+			return sessionDeletedMsg{id: id, err: d.DeleteCodeSession(m.ctx, id, keepWorkspace)}
+		}
 		return sessionDeletedMsg{id: id, err: m.backend.DeleteSession(m.ctx, id)}
 	}
 }
@@ -104,28 +113,54 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.sessions.confirmDelete {
+		if len(m.sessions.items) == 0 {
+			if key == "esc" || key == "q" || key == "n" || key == "ctrl+c" {
+				m.sessions.confirmDelete = false
+				m.sessions.err = ""
+				m.sessions.notice = ""
+			}
+			return m, nil
+		}
+		sel := m.sessions.items[m.sessions.cursor]
+		sole := m.info.Mode == "code" && sel.WorkspaceSoleSession
+		startDelete := func(keepWorkspace bool) (tea.Model, tea.Cmd) {
+			if m.info.Mode == "code" && m.workspaceBusy() {
+				m.sessions.err = "Finish or cancel the current operation first"
+				return m, nil
+			}
+			id := sel.ID
+			m.sessions.loading = true
+			m.sessions.deleting = true
+			m.sessions.confirmDelete = false
+			m.sessions.err = ""
+			m.sessions.notice = "Deleting session…"
+			return m, m.deleteSessionCmd(id, keepWorkspace)
+		}
 		switch key {
 		case "esc", "q", "n", "ctrl+c":
 			m.sessions.confirmDelete = false
 			m.sessions.err = ""
 			m.sessions.notice = ""
 			return m, nil
-		case "y", "enter":
-			if m.info.Mode == "code" && m.workspaceBusy() {
-				m.sessions.err = "Finish or cancel the current operation first"
+		case "enter":
+			// For a sole-owner workspace session, Enter is the safe choice:
+			// delete the transcript but keep the workspace.
+			return startDelete(sole)
+		case "d":
+			if sole {
+				return startDelete(true)
+			}
+			return m, nil
+		case "w":
+			if sole {
+				return startDelete(false)
+			}
+			return m, nil
+		case "y":
+			if sole {
 				return m, nil
 			}
-			if len(m.sessions.items) == 0 {
-				m.sessions.confirmDelete = false
-				return m, nil
-			}
-			id := m.sessions.items[m.sessions.cursor].ID
-			m.sessions.loading = true
-			m.sessions.deleting = true
-			m.sessions.confirmDelete = false
-			m.sessions.err = ""
-			m.sessions.notice = "Deleting session…"
-			return m, m.deleteSessionCmd(id)
+			return startDelete(false)
 		}
 		return m, nil
 	}
@@ -321,6 +356,9 @@ func (m model) renderSessionsOverlay() string {
 	help := "  ↑↓ move  enter open  d delete  n new  esc close"
 	if m.sessions.confirmDelete {
 		help = "  y delete  n/esc cancel"
+		if len(m.sessions.items) > 0 && m.info.Mode == "code" && m.sessions.items[m.sessions.cursor].WorkspaceSoleSession {
+			help = "  d session only  w +workspace  esc cancel"
+		}
 	}
 	body.WriteString(th.Header.Render("Sessions") + th.Muted.Render(help) + "\n\n")
 
@@ -333,12 +371,12 @@ func (m model) renderSessionsOverlay() string {
 			body.WriteString(th.Error.Render(m.sessions.err) + "\n")
 		}
 		s := m.sessions.items[m.sessions.cursor]
-		if m.info.Mode == "code" && s.WorkspaceID != "" {
-			body.WriteString(th.Danger.Render("Delete this session and its dedicated workspace? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
-			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards workspace files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved. Shared workspaces are retained.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
+		if m.info.Mode == "code" && s.WorkspaceSoleSession {
+			body.WriteString(th.Danger.Render("Delete this session? Its workspace has no other sessions. ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
+			body.WriteString(th.Muted.Render("Press d to delete the session only (workspace kept, becomes an orphan), w to also delete the workspace, Esc to cancel.\nDeleting the workspace permanently discards its files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved. If this is the active workspace, Code returns to the original checkout."))
 		} else {
 			body.WriteString(th.Danger.Render("Delete this session? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
-			body.WriteString(th.Muted.Render("This removes the saved transcript. Press y to delete or Esc to cancel."))
+			body.WriteString(th.Muted.Render("This removes the saved transcript. The workspace, if any, is retained. Press y to delete or Esc to cancel."))
 		}
 	} else if len(m.sessions.items) == 0 {
 		body.WriteString(th.Muted.Render("No sessions yet. Press n for a new one."))

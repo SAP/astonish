@@ -362,7 +362,7 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 				label = branch
 			}
 		}
-		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label})
+		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label, SessionCount: codeSessionBindingCount(r)})
 	}
 	return out, nil
 }
@@ -648,8 +648,20 @@ func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backen
 		s.WorkspaceMode = backend.WorkspaceIndependent
 		s.WorkspaceRetained = r.State == gitutil.WorkspaceRetained
 		s.WorkspaceActive = w.record != nil && r.ID == w.record.ID && w.lease != nil
+		s.WorkspaceSoleSession = codeSessionBindingCount(*r) == 1
 	}
 	return s
+}
+
+// codeSessionBindingCount returns how many code sessions are bound to a record.
+func codeSessionBindingCount(r gitutil.WorkspaceRecord) int {
+	count := 0
+	for _, s := range r.Sessions {
+		if s.AppName == codeAppName {
+			count++
+		}
+	}
+	return count
 }
 
 // Enrich project listing using only durable owners plus managed bindings.

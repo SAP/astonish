@@ -44,13 +44,13 @@ func finishCodeSessionDeletion(ctx context.Context, request backend.WorkspaceLau
 		return err
 	}
 	b := &localAgentBackend{workspace: w, workingDir: request.WorkingDir, userID: codeUserIDForDir(request.WorkingDir), fileStore: store, sessionSvc: store, appConfig: app, checkpoints: checkpoints}
-	return b.DeleteSession(ctx, request.DeleteSessionID)
+	return b.DeleteCodeSession(ctx, request.DeleteSessionID, false)
 }
 
 // deleteCodeSessionData removes a conversation's full child tree. Workspace
 // cleanup precedes transcript removal so a blocked cleanup leaves a retryable
 // conversation in /sessions. Deletion is destructive only for owned checkouts.
-func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string) error {
+func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string, keepWorkspace bool) error {
 	if id == "" {
 		return fmt.Errorf("session id required")
 	}
@@ -119,7 +119,7 @@ func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string
 		bindings = append(bindings, gitutil.SessionBinding{SessionID: meta.ID, AppName: meta.AppName, UserID: meta.UserID})
 		deleting[meta.ID] = true
 	}
-	if w := b.workspace; w != nil {
+	if w := b.workspace; w != nil && !keepWorkspace {
 		records, err := w.manager.List(ctx, w.project)
 		if err != nil {
 			return err
@@ -188,8 +188,10 @@ func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string
 	// A fresh launch from the original checkout must still discover the session
 	// after either failure, even though its physical workspace is already gone.
 	if w := b.workspace; w != nil {
-		if err := w.manager.ForgetSessions(ctx, w.project, bindings); err != nil {
-			return fmt.Errorf("workspace metadata cleanup failed after saved session deletion: %w", err)
+		if !keepWorkspace {
+			if err := w.manager.ForgetSessions(ctx, w.project, bindings); err != nil {
+				return fmt.Errorf("workspace metadata cleanup failed after saved session deletion: %w", err)
+			}
 		}
 		if b.fileStore != nil {
 			path := b.deletionIntentPath(id)

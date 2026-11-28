@@ -27,7 +27,7 @@ func (b *workspaceTestBackend) Info() backend.Info {
 }
 func (b *workspaceTestBackend) NewSession() { b.newCalls++ }
 func (b *workspaceTestBackend) ListCodeWorkspaces(context.Context) ([]backend.WorkspaceSummary, error) {
-	return []backend.WorkspaceSummary{{ID: "private", Label: "Task", WorkingDir: "/private", ProjectRoot: "/original", Mode: backend.WorkspaceIndependent, State: "retained"}}, nil
+	return []backend.WorkspaceSummary{{ID: "private", Label: "Task", WorkingDir: "/private", ProjectRoot: "/original", Mode: backend.WorkspaceIndependent, State: "retained", SessionCount: 1}}, nil
 }
 func (b *workspaceTestBackend) PrepareWorkspaceLaunch(_ context.Context, r backend.WorkspaceLaunchRequest) (backend.WorkspaceLaunchRequest, error) {
 	b.calls++
@@ -89,21 +89,50 @@ func TestCodeWorkspaceNewChoicesAndHandoff(t *testing.T) {
 	owner := m.tr
 	n, _ := m.startNewSession()
 	m = n.(model)
-	if m.workspacePicker.stage != WorkspaceChoosingMode || b.calls != 0 || b.newCalls != 0 {
+	if m.workspacePicker.stage != WorkspaceChoosingMode || !m.workspacePicker.fromNew || b.calls != 0 || b.newCalls != 0 {
 		t.Fatal("chooser not read only")
 	}
+	// Row 0 = "Work in current branch", row 1 = "Work in a workspace".
+	rows := m.workspaceRows()
+	if len(rows) != 2 || rows[0] != "Work in current branch" || rows[1] != "Work in a workspace" {
+		t.Fatalf("mode rows = %v", rows)
+	}
 	m, _ = workspaceKey(m, "down")
+	m, cmd := workspaceKey(m, "enter") // choose workspace -> load list
+	if m.workspacePicker.stage != WorkspaceListing || cmd == nil {
+		t.Fatal("workspace did not open list")
+	}
+	m = workspaceReply(m, cmd)
+	// Row 0 of the list is "Create new workspace"; existing rows carry counts.
+	rows = m.workspaceRows()
+	if rows[0] != "Create new workspace" {
+		t.Fatalf("list row0 = %q", rows[0])
+	}
+	if !strings.Contains(rows[1], "1 sessions") {
+		t.Fatalf("missing session count: %q", rows[1])
+	}
+	// Create new workspace -> copy chooser.
 	m, _ = workspaceKey(m, "enter")
 	if m.workspacePicker.stage != WorkspaceChoosingCopy {
 		t.Fatal("no copy chooser")
 	}
+	// Esc from copy returns to the list (opened via /new).
+	m, _ = workspaceKey(m, "esc")
+	if m.workspacePicker.stage != WorkspaceListing {
+		t.Fatal("esc did not return to list")
+	}
+	// Esc from the list returns to the 2-row mode prompt.
 	m, _ = workspaceKey(m, "esc")
 	if m.workspacePicker.stage != WorkspaceChoosingMode {
-		t.Fatal("no back")
+		t.Fatal("esc did not return to mode prompt")
 	}
-	m, _ = workspaceKey(m, "enter")
+	// Choose workspace again, create new workspace, pick copy-with-current-work, launch.
 	m, _ = workspaceKey(m, "down")
-	m, cmd := workspaceKey(m, "enter")
+	m, cmd = workspaceKey(m, "enter")
+	m = workspaceReply(m, cmd)
+	m, _ = workspaceKey(m, "enter") // Create new workspace
+	m, _ = workspaceKey(m, "down")
+	m, cmd = workspaceKey(m, "enter")
 	if !m.workspacePicker.loading || cmd == nil {
 		t.Fatal("not preparing")
 	}
@@ -142,8 +171,10 @@ func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 	n, _ := m.startNewSession()
 	m = n.(model)
 	m, _ = workspaceKey(m, "down")
-	m, _ = workspaceKey(m, "enter")
-	m, cmd := workspaceKey(m, "enter")
+	m, cmd := workspaceKey(m, "enter") // choose workspace -> list
+	m = workspaceReply(m, cmd)
+	m, _ = workspaceKey(m, "enter")    // Create new workspace -> copy chooser
+	m, cmd = workspaceKey(m, "enter")  // launch (fails)
 	r := cmd().(workspaceResultMsg)
 	old := m
 	m.tr = events.NewTranscript()

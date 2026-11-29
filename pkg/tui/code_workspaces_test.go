@@ -97,41 +97,22 @@ func TestCodeWorkspaceNewChoicesAndHandoff(t *testing.T) {
 	if len(rows) != 2 || rows[0] != "Work in current branch" || rows[1] != "Work in a workspace" {
 		t.Fatalf("mode rows = %v", rows)
 	}
+	// Choosing "Work in a workspace" goes STRAIGHT to the copy-mode chooser —
+	// no intermediate workspace list, because /new always creates a new one.
 	m, _ = workspaceKey(m, "down")
-	m, cmd := workspaceKey(m, "enter") // choose workspace -> load list
-	if m.workspacePicker.stage != WorkspaceListing || cmd == nil {
-		t.Fatal("workspace did not open list")
+	m, cmd := workspaceKey(m, "enter")
+	if cmd != nil || m.workspacePicker.stage != WorkspaceChoosingCopy {
+		t.Fatalf("workspace did not go directly to copy chooser: stage=%v", m.workspacePicker.stage)
 	}
-	m = workspaceReply(m, cmd)
-	// Row 0 of the list is "Create new workspace"; existing rows show the label.
-	rows = m.workspaceRows()
-	if rows[0] != "Create new workspace" {
-		t.Fatalf("list row0 = %q", rows[0])
-	}
-	if !strings.Contains(rows[1], "Task") {
-		t.Fatalf("missing workspace label: %q", rows[1])
-	}
-	// Create new workspace -> copy chooser.
-	m, _ = workspaceKey(m, "enter")
-	if m.workspacePicker.stage != WorkspaceChoosingCopy {
-		t.Fatal("no copy chooser")
-	}
-	// Esc from copy returns to the list (opened via /new).
-	m, _ = workspaceKey(m, "esc")
-	if m.workspacePicker.stage != WorkspaceListing {
-		t.Fatal("esc did not return to list")
-	}
-	// Esc from the list returns to the 2-row mode prompt.
+	// Esc from the copy chooser returns to the 2-row mode prompt (not a list).
 	m, _ = workspaceKey(m, "esc")
 	if m.workspacePicker.stage != WorkspaceChoosingMode {
 		t.Fatal("esc did not return to mode prompt")
 	}
-	// Choose workspace again, create new workspace, pick copy-with-current-work, launch.
+	// Choose workspace again, pick copy-with-current-work, launch.
 	m, _ = workspaceKey(m, "down")
-	m, cmd = workspaceKey(m, "enter")
-	m = workspaceReply(m, cmd)
-	m, _ = workspaceKey(m, "enter") // Create new workspace
-	m, _ = workspaceKey(m, "down")
+	m, _ = workspaceKey(m, "enter") // -> copy chooser
+	m, _ = workspaceKey(m, "down")  // select "include current work"
 	m, cmd = workspaceKey(m, "enter")
 	if !m.workspacePicker.loading || cmd == nil {
 		t.Fatal("not preparing")
@@ -193,10 +174,8 @@ func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 	n, _ := m.startNewSession()
 	m = n.(model)
 	m, _ = workspaceKey(m, "down")
-	m, cmd := workspaceKey(m, "enter") // choose workspace -> list
-	m = workspaceReply(m, cmd)
-	m, _ = workspaceKey(m, "enter")    // Create new workspace -> copy chooser
-	m, cmd = workspaceKey(m, "enter")  // launch (fails)
+	m, _ = workspaceKey(m, "enter")   // choose workspace -> copy chooser
+	m, cmd := workspaceKey(m, "enter") // launch (fails)
 	r := cmd().(workspaceResultMsg)
 	old := m
 	m.tr = events.NewTranscript()

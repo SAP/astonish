@@ -57,14 +57,11 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	// /new offers the two-choice branch-vs-workspace prompt.
 	term.send("/new\r")
 	term.wait("Code workspaces", "Work in current branch", "Work in a workspace")
-	// Choose "Work in a workspace" -> the workspace list, which has a Create-new row.
+	// Choose "Work in a workspace" -> straight to the copy chooser (no list step).
 	term.send("\x1b[B\r")
-	term.wait("Create new workspace")
-	// Create new workspace -> copy chooser; cancel back to the list, then to the mode prompt.
-	term.send("\r")
 	term.wait("Committed HEAD", "Include current staged")
-	term.send("\x1b")
-	term.wait("Create new workspace")
+	term.assertAbsent("Create new workspace")
+	// Esc from the copy chooser returns directly to the 2-row mode prompt.
 	term.send("\x1b")
 	term.wait("Work in current branch", "Work in a workspace")
 	term.send("\x1b")
@@ -85,13 +82,11 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("picker changed original: %s", got)
 	}
-	// /new -> Work in a workspace -> Create new workspace -> committed copy mode
-	// creates a detached independent workspace via the copy-mode flow.
+	// /new -> Work in a workspace -> committed copy mode creates a detached
+	// independent workspace directly (no intermediate list).
 	term.send("/new\r")
 	term.wait("Work in a workspace")
-	term.send("\x1b[B\r") // choose workspace -> list
-	term.wait("Create new workspace")
-	term.send("\r") // Create new workspace -> copy chooser
+	term.send("\x1b[B\r") // choose workspace -> copy chooser
 	term.wait("Committed HEAD")
 	term.send("\r") // committed HEAD -> launch
 	term.wait("Message Astonish", "Enter send")

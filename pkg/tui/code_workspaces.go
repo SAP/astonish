@@ -218,9 +218,15 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if k == "esc" || k == "ctrl+c" {
 		switch p.stage {
 		case WorkspaceChoosingCopy:
-			// The copy chooser is always reached from the workspace list.
-			p.stage = WorkspaceListing
-			p.cursor = 0
+			// From /new the copy chooser is reached directly from the 2-row
+			// prompt; from /workspaces it is reached via the list.
+			if p.fromNew {
+				p.stage = WorkspaceChoosingMode
+				p.cursor = 1
+			} else {
+				p.stage = WorkspaceListing
+				p.cursor = 0
+			}
 		case WorkspaceListing:
 			// Inline confirmations cancel back to the list, not out of it.
 			if p.confirmSwitch || p.confirmRemove {
@@ -229,13 +235,8 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				p.err = ""
 				return m, nil
 			}
-			if p.fromNew {
-				p.stage = WorkspaceChoosingMode
-				p.cursor = 1
-			} else {
-				p.open = false
-				m.workspaceGeneration++
-			}
+			p.open = false
+			m.workspaceGeneration++
 		case WorkspaceReviewing, WorkspaceConfirmingApply:
 			p.stage = WorkspaceListing
 		default:
@@ -331,9 +332,13 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			p.open = false
 			return m.startCurrentSession()
 		}
-		p.stage = WorkspaceListing
-		p.cursor = 0
-		return m.dispatchWorkspace(workspaceList)
+		// "Work in a workspace" from /new always creates a NEW workspace (1:1
+		// with its session), so go straight to the copy-mode chooser — there is
+		// no reason to browse existing workspaces here (/workspaces does that).
+		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
+		p.stage = WorkspaceChoosingCopy
+		p.cursor = 1 // Moving current work defaults to preserving its files.
+		return m, nil
 	case WorkspaceChoosingCopy:
 		sessionID := p.request.SessionID
 		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, CopyMode: backend.WorkspaceCommitted, SessionID: sessionID}

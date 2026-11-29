@@ -286,10 +286,18 @@ func TestBotWorkPublicationHTTPAcceptance(t *testing.T) {
 
 func TestBotWorkRuntimeHTTPAcceptance(t *testing.T) {
 	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-		for _, mode := range []string{"fail-repair-pass", "limits", "malformed", "forged-verdict", "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"} {
+		// Repair/publication and fail-closed review cross the scoped HTTP boundary.
+		// The other review protocol branches are identical after scoped admission;
+		// exercise each once rather than rebuilding both worker journeys.
+		modes := []string{"fail-repair-pass", "malformed"}
+		if scope == store.BotScopePersonal {
+			modes = []string{"fail-repair-pass", "limits", "malformed", "forged-verdict", "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"}
+		}
+		for _, mode := range modes {
 			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "read_file", nil, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "read_file", nil, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				f.model.qualityMode = mode
 				f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {

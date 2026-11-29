@@ -45,9 +45,10 @@ class EmployeeHTTPEvidence(GoEvidence):
 QUALITY_TESTS = {
     "publication": ("./pkg/api", "TestBotWorkPublicationHTTPAcceptance", ("personal", "team")),
     "runtime": ("./pkg/api", "TestBotWorkRuntimeHTTPAcceptance", tuple(
-        f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("fail-repair-pass", "limits", "malformed", "forged-verdict",
-                         "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"))),
+        f"personal/{scenario}" for scenario in (
+            "fail-repair-pass", "limits", "malformed", "forged-verdict",
+            "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"
+        )) + ("team/fail-repair-pass", "team/malformed")),
     "browser": ("./pkg/api", "TestBotWorkQualityBrowserAcceptance", ()),
     "terminal": ("./cmd/astonish", "TestBotWorkQualityPTYAcceptance", ()),
 }
@@ -103,9 +104,10 @@ SKILLS_TESTS = {
         for scenario in ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
                          "task-once", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
     "runtime": ("./pkg/api", "TestBotSkillRuntimeHTTPAcceptance", tuple(
-        f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("draft-before-tools", "reuse", "feedback", "greeting",
-                         "malformed", "sensitive-content", "revoked-orientation"))),
+        f"personal/{scenario}" for scenario in (
+            "draft-before-tools", "reuse", "feedback", "greeting", "malformed",
+            "sensitive-content", "revoked-orientation", "method-learning", "learning-rejected"
+        )) + ("team/draft-before-tools", "team/malformed")),
     "storage": ("./pkg/api", "TestBotSkillStorageHTTPAcceptance", (
         "empty", "worker-create-owner-read", "cross-bot", "personal-team",
         "replay-digest", "concurrent-revisions", "expired-lease", "pin-reopen",
@@ -159,12 +161,15 @@ AGENT_SOURCE_CASES = tuple(f"{scope}/{mode}/{source}" for scope in ("personal", 
 
 
 AGENT_LEARNING_REJECTION_TEST = "TestBotAgentLearningRejectionHTTPAcceptance"
-# Each shared rejection/eligibility rule runs once through staging and commit;
-# representative rows still span both scopes and both admission modes.
+# HTTP transport retains schema/eligibility representatives in both scopes/modes;
+# service rejection leaves below retain every shared semantic validation case.
 AGENT_LEARNING_REJECTION_CASES = (
-    "personal/interactive/missing-evidence", "personal/interactive/unknown-field",
-    "personal/autonomous/evidence-bound", "personal/autonomous/wrong-type",
-    "team/interactive/unsupported-owner-quotes", "team/autonomous/no-skill",
+    "personal/interactive/unknown-field", "personal/autonomous/wrong-type",
+    "team/interactive/unknown-field", "team/autonomous/no-skill",
+)
+AGENT_LEARNING_SERVICE_TEST = "TestBotAgentLearningRejectionServiceContracts"
+AGENT_LEARNING_SERVICE_CASES = (
+    "missing-evidence", "evidence-bound", "unsupported-owner-quotes",
 )
 AGENT_LEARNING_ELIGIBILITY_TEST = "TestBotAgentLearningEligibilityHTTPAcceptance"
 AGENT_LEARNING_ELIGIBILITY_CASES = (
@@ -174,15 +179,20 @@ AGENT_LEARNING_ELIGIBILITY_CASES = (
 )
 AGENT_OPTIONAL_SCHEMA_TEST = "TestBotAgentOptionalWorkSchemaHTTPAcceptance"
 AGENT_OPTIONAL_SCHEMA_CASES = tuple(
-    f"{mode}/{tool}" for mode in ("interactive", "autonomous")
-    for tool in ("bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))
+    f"{mode}/bot_work_update" for mode in ("interactive", "autonomous"))
+AGENT_OPTIONAL_SCHEMA_CONTRACT_TEST = "TestBotAgentOptionalWorkSchemaContracts"
+AGENT_OPTIONAL_SCHEMA_CONTRACT_CASES = (
+    "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work",
+)
 # The base learning suite requires capture, fresh reuse, owner provenance and
 # durable preferences in every scope/mode. Personal/interactive alone owns the
 # complete correction/replacement, one-off/no-op feedback and corrected reuse tail.
 AGENT_EXTRA_TESTS = {
     "learning": ((AGENT_LEARNING_REJECTION_TEST, AGENT_LEARNING_REJECTION_CASES),
+                 (AGENT_LEARNING_SERVICE_TEST, AGENT_LEARNING_SERVICE_CASES),
                  (AGENT_LEARNING_ELIGIBILITY_TEST, AGENT_LEARNING_ELIGIBILITY_CASES),
-                 (AGENT_OPTIONAL_SCHEMA_TEST, AGENT_OPTIONAL_SCHEMA_CASES)),
+                 (AGENT_OPTIONAL_SCHEMA_TEST, AGENT_OPTIONAL_SCHEMA_CASES),
+                 (AGENT_OPTIONAL_SCHEMA_CONTRACT_TEST, AGENT_OPTIONAL_SCHEMA_CONTRACT_CASES)),
     "progress": ((AGENT_CHECK_TEST, AGENT_CHECK_CASES),
                  (AGENT_SOURCE_TEST, AGENT_SOURCE_CASES)),
 }

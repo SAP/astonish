@@ -61,6 +61,43 @@ type MandateBudget struct {
 	OnReleaseFailure func(*MandateExecution)
 }
 
+// MandateGuardMode distinguishes new admission from already reserved generation.
+// In-flight checks must never admit a new model or tool dispatch.
+type MandateGuardMode uint8
+
+const (
+	MandateGuardAdmission MandateGuardMode = iota
+	MandateGuardInFlight
+)
+
+// CheckGuard performs the shared-meter check and one fresh authority observation
+// for a synchronous guard. The returned pointer is only a local acknowledgement,
+// not reusable authorization. Callers must check again at every later boundary.
+// The meter runs first so authority is observed at the guard's last check point.
+// Even on meter failure we check authority, preserving Check's historical mandate
+// error precedence. Failed checks and invalid modes never return acknowledgement.
+func (b *MandateBudget) CheckGuard(ctx context.Context, mode MandateGuardMode) (*MandateExecution, error) {
+	if b == nil || b.SharedRunBudget == nil {
+		return nil, store.ErrBotForbidden
+	}
+	var meterErr error
+	switch mode {
+	case MandateGuardAdmission:
+		meterErr = b.SharedRunBudget.Check(ctx)
+	case MandateGuardInFlight:
+		meterErr = b.SharedRunBudget.CheckInFlight(ctx)
+	default:
+		return nil, store.ErrBotInvalid
+	}
+	if err := b.Mandate.Check(ctx); err != nil {
+		return nil, err
+	}
+	if meterErr != nil {
+		return nil, meterErr
+	}
+	return b.Mandate, nil
+}
+
 // CheckInFlight preserves durable authority checks instead of inheriting the
 // embedded meter's implementation and bypassing mandate revocation.
 func (b *MandateBudget) CheckInFlight(ctx context.Context) error {

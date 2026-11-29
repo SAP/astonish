@@ -20,6 +20,24 @@ import (
 
 // Exercises the real worker constructor, scoped SQLite commit hook, source
 // receipt, model adapter and durable shared usage without a physical publisher.
+type knowledgeProductionReportStore struct {
+	store.BotStore
+	store.BotKnowledgeExtractionStore
+	list        func(context.Context, store.BotID, int64, int) ([]store.BotActivity, error)
+	pages, rows int
+}
+
+func (s *knowledgeProductionReportStore) ListActivity(context.Context, store.BotID, int64, int) ([]store.BotActivity, error) {
+	return nil, errors.New("knowledge reconciliation hydrated generic history")
+}
+
+func (s *knowledgeProductionReportStore) ListBotPublicationActivity(ctx context.Context, id store.BotID, after int64, limit int) ([]store.BotActivity, error) {
+	s.pages++
+	rows, err := s.list(ctx, id, after, limit)
+	s.rows += len(rows)
+	return rows, err
+}
+
 func TestBotKnowledgeProductionWiringEveryTurnWithoutPublisher(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -141,8 +159,15 @@ func TestBotKnowledgeProductionWiringEveryTurnWithoutPublisher(t *testing.T) {
 			if receipts != 1 || llm.calls != 0 {
 				t.Fatalf("receipts=%d paid calls=%d", receipts, llm.calls)
 			}
-			if err = w.reconcileKnowledge(auth, repo, ss, *b); err != nil {
+			reader := repo.(interface {
+				ListBotPublicationActivity(context.Context, store.BotID, int64, int) ([]store.BotActivity, error)
+			})
+			live := &knowledgeProductionReportStore{BotStore: repo, BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore), list: reader.ListBotPublicationActivity}
+			if err = w.reconcileKnowledge(auth, live, ss, *b); err != nil {
 				t.Fatal(err)
+			}
+			if live.pages != 1 || live.rows != 1 {
+				t.Fatalf("live report pages=%d rows=%d", live.pages, live.rows)
 			}
 			if llm.calls != 0 {
 				t.Fatal("Held source generated")

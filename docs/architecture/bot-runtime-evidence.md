@@ -6,9 +6,23 @@ Strict selectors require the actual retained leaves, not obsolete Cartesian
 products. `TestBotAgentLearningHTTPAcceptance` retains capture, draft/fresh reuse,
 owner provenance and durable preferences in all four scope/admission combinations;
 its complete correction/replacement, one-off/no-op and corrected-reuse tail runs in
-personal/interactive. Eligibility and rejection each retain all six distinct rules
-once, distributed across all four combinations (exact assignments are in
-`employee_http_acceptance.py`), still through production staging and commit.
+personal/interactive. Eligibility retains all six distinct rules distributed across
+all four combinations. Learning rejection keeps malformed-schema and no-skill HTTP
+representatives in all four combinations; `TestBotAgentLearningRejectionServiceContracts`
+requires missing evidence, evidence bounds and unsupported owner quotes against the
+actual request-scoped service during one live controlled attempt. The latter proves
+transport-independent validation and unchanged work, not three extra HTTP journeys.
+`TestBotAgentOptionalWorkSchemaContracts` requires each of `bot_work_read`,
+`bot_work_update`, `bot_evidence_read`, and `bot_check_work` through the real runnable
+or deferred bridge; both admission modes retain `bot_work_update` HTTP recovery.
+Every direct contract leaf is mandatory alongside the transport suites in
+`employee_http_acceptance.py`; missing or skipped evidence fails the learning gate.
+
+Work review retains all eight distinct personal protocol cases, with team repair
+and malformed-review publication. Legacy skill runtime retains all nine personal
+cases (including method learning and learning rejection), with team accepted draft
+and malformed draft. Shared policy cases are no longer duplicated per tenant;
+scoped transport and publication remain covered in both repositories.
 
 Content policy retains all twelve personal scenarios plus `team/repair-ai` for
 scoped repair/publication. `TestBotConfiguredProtocolAdmissionHTTP` requires seven

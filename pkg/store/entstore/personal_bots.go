@@ -135,8 +135,9 @@ func (d personalBotDB) ReadActivity(ctx context.Context, id uuid.UUID, after int
 		return nil, err
 	}
 	result := make([]store.BotActivity, 0, len(rows))
+	codec := pageBotContentCodec(d.contentCodec(), id)
 	for _, row := range rows {
-		a, err := d.contentCodec().decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
+		a, err := codec.decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -204,8 +205,9 @@ func (d personalBotDB) ReadRuns(ctx context.Context, id uuid.UUID, limit int, af
 		return nil, err
 	}
 	out := make([]store.BotRun, 0, len(rows))
+	codec := pageBotContentCodec(d.contentCodec(), id)
 	for _, row := range rows {
-		r, err := decodePersonalBotRun(ctx, d.contentCodec(), row)
+		r, err := decodePersonalBotRun(ctx, codec, row)
 		if err != nil {
 			return nil, err
 		}

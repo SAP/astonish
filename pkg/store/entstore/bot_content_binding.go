@@ -94,6 +94,36 @@ func bindBotContentCodec(c *botContentCodec, lookup botContentLookup) *botConten
 	}}
 }
 
+// pageBotContentCodec binds runtime scope only for one synchronous page decode.
+// The first runtime body resolves fresh authority through the adapter's own GetBot
+// (including its transaction). Nothing is stored on the DB, base codec or context.
+// Open remains uncached: workspace/model/tool operations must revalidate authority.
+func pageBotContentCodec(c *botContentCodec, id store.BotID) *botContentCodec {
+	if c == nil || c.RuntimeScope == nil {
+		return c
+	}
+	page := *c
+	var scope store.BotContentScope
+	var resolved bool
+	page.RuntimeScope = func(ctx context.Context, requested store.BotID) (store.BotContentScope, error) {
+		if err := ctx.Err(); err != nil {
+			return store.BotContentScope{}, err
+		}
+		if requested != id {
+			return store.BotContentScope{}, store.ErrBotForbidden
+		}
+		if !resolved {
+			fresh, err := c.RuntimeScope(ctx, id)
+			if err != nil {
+				return store.BotContentScope{}, err
+			}
+			scope, resolved = fresh, true
+		}
+		return scope, nil
+	}
+	return &page
+}
+
 func (d personalBotDB) contentCodec() *botContentCodec {
 	return bindBotContentCodec(d.content, d.GetBot)
 }

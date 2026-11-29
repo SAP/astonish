@@ -37,6 +37,15 @@ class EmployeeHTTPEvidenceTest(unittest.TestCase):
 
 
 class QualityEvidenceTest(unittest.TestCase):
+    def test_runtime_review_manifest_preserves_unique_cases(self):
+        prefix = "TestBotWorkRuntimeHTTPAcceptance/"
+        expected = {prefix + "personal/" + case for case in (
+            "fail-repair-pass", "limits", "malformed", "forged-verdict",
+            "missing-evidence", "provider-error", "trailing-json", "revoked-during-review")}
+        expected.update(prefix + "team/" + case for case in ("fail-repair-pass", "malformed"))
+        actual = {name for name in QualityEvidence("runtime").required_names if name.startswith(prefix)}
+        self.assertEqual(expected, actual)
+
     def test_runtime_content_manifest_preserves_each_policy_and_team_publication(self):
         prefix = "TestBotContentQualityHTTPAcceptance/"
         expected = {prefix + "personal/" + case for case in (
@@ -116,6 +125,13 @@ class QualityEvidenceTest(unittest.TestCase):
 
 
 class SkillsEvidenceTest(unittest.TestCase):
+    def test_runtime_manifest_preserves_unique_cases_and_both_scopes(self):
+        expected = {"personal/" + case for case in (
+            "draft-before-tools", "reuse", "feedback", "greeting", "malformed",
+            "sensitive-content", "revoked-orientation", "method-learning", "learning-rejected")}
+        expected.update(("team/draft-before-tools", "team/malformed"))
+        self.assertEqual(expected, set(SKILLS_TESTS["runtime"][2]))
+
     def test_scheduling_manifest_and_strict_evidence(self):
         cases = {f"{scope}/{case}" for scope in ("personal", "team") for case in
                  ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
@@ -255,7 +271,7 @@ class AgentEvidenceTest(unittest.TestCase):
 
 class AgentLearningEvidenceTest(AgentEvidenceTest):
     stage = "learning"
-    run_pattern = "^(TestBotAgentLearningHTTPAcceptance|TestBotAgentLearningRejectionHTTPAcceptance|TestBotAgentLearningEligibilityHTTPAcceptance|TestBotAgentOptionalWorkSchemaHTTPAcceptance)$"
+    run_pattern = "^(TestBotAgentLearningHTTPAcceptance|TestBotAgentLearningRejectionHTTPAcceptance|TestBotAgentLearningRejectionServiceContracts|TestBotAgentLearningEligibilityHTTPAcceptance|TestBotAgentOptionalWorkSchemaHTTPAcceptance|TestBotAgentOptionalWorkSchemaContracts)$"
 
     def test_learning_manifest(self):
         modes = tuple(f"{scope}/{mode}" for scope in ("personal", "team")
@@ -263,27 +279,53 @@ class AgentLearningEvidenceTest(AgentEvidenceTest):
         self.assertEqual(("./pkg/api", "TestBotAgentLearningHTTPAcceptance", modes), AGENT_TESTS["learning"])
         expected = {"TestBotAgentLearningHTTPAcceptance",
                     "TestBotAgentLearningRejectionHTTPAcceptance",
+                    "TestBotAgentLearningRejectionServiceContracts",
                     "TestBotAgentLearningEligibilityHTTPAcceptance",
-                    "TestBotAgentOptionalWorkSchemaHTTPAcceptance"}
+                    "TestBotAgentOptionalWorkSchemaHTTPAcceptance",
+                    "TestBotAgentOptionalWorkSchemaContracts"}
         expected.update(f"TestBotAgentLearningHTTPAcceptance/{mode}" for mode in modes)
         expected.update("TestBotAgentLearningRejectionHTTPAcceptance/" + case for case in (
-            "personal/interactive/missing-evidence", "personal/interactive/unknown-field",
-            "personal/autonomous/evidence-bound", "personal/autonomous/wrong-type",
-            "team/interactive/unsupported-owner-quotes", "team/autonomous/no-skill"))
+            "personal/interactive/unknown-field", "personal/autonomous/wrong-type",
+            "team/interactive/unknown-field", "team/autonomous/no-skill"))
+        expected.update("TestBotAgentLearningRejectionServiceContracts/" + case for case in (
+            "missing-evidence", "evidence-bound", "unsupported-owner-quotes"))
         expected.update("TestBotAgentLearningEligibilityHTTPAcceptance/" + case for case in (
             "personal/interactive/partial-method", "personal/interactive/unsupported-method",
             "personal/autonomous/supported-method", "personal/autonomous/rejected-method",
             "team/interactive/preselection-only", "team/autonomous/postselection-use"))
-        expected.update(f"TestBotAgentOptionalWorkSchemaHTTPAcceptance/{mode}/{tool}"
-                        for mode in ("interactive", "autonomous") for tool in (
-                            "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))
+        expected.update(f"TestBotAgentOptionalWorkSchemaHTTPAcceptance/{mode}/bot_work_update"
+                        for mode in ("interactive", "autonomous"))
+        expected.update("TestBotAgentOptionalWorkSchemaContracts/" + tool for tool in (
+            "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))
         self.assertEqual(expected, AgentEvidence("learning").required_names)
+
+    def test_direct_contract_leaves_cannot_be_missing_or_skipped(self):
+        contracts = {
+            "TestBotAgentLearningRejectionServiceContracts": (
+                "missing-evidence", "evidence-bound", "unsupported-owner-quotes"),
+            "TestBotAgentOptionalWorkSchemaContracts": (
+                "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"),
+        }
+        for test, cases in contracts.items():
+            for case in cases:
+                target = f"{test}/{case}"
+                for bad in ("missing", "skip"):
+                    evidence = AgentEvidence("learning")
+                    for name in evidence.required_names:
+                        if name == target and bad == "missing":
+                            continue
+                        for action in ("run", "skip" if name == target else "pass"):
+                            evidence.feed(json.dumps(dict(Package=evidence.package, Test=name, Action=action)))
+                    evidence.feed(json.dumps(dict(Package=evidence.package, Action="pass")))
+                    self.assertTrue(evidence.errors(), (target, bad))
 
     def test_learning_cannot_pass_without_every_suite(self):
         for omitted in ("TestBotAgentLearningHTTPAcceptance",
                         "TestBotAgentLearningRejectionHTTPAcceptance",
+                        "TestBotAgentLearningRejectionServiceContracts",
                         "TestBotAgentLearningEligibilityHTTPAcceptance",
-                        "TestBotAgentOptionalWorkSchemaHTTPAcceptance"):
+                        "TestBotAgentOptionalWorkSchemaHTTPAcceptance",
+                        "TestBotAgentOptionalWorkSchemaContracts"):
             def incomplete_run(command, env, evidence):
                 for name in evidence.required_names:
                     if name == omitted or name.startswith(omitted + "/"):

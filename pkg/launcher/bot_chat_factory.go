@@ -917,18 +917,26 @@ type botFactoryBinding struct {
 }
 
 func (b *botFactoryBinding) check(ctx context.Context) error {
-	return b.checkWithBudget(ctx, b.req.Budget.Check)
+	mode := bot.MandateGuardAdmission
+	return b.checkGuard(ctx, b.req.Budget.Check, &mode)
 }
 
 // checkDuringGeneration is only installed as the post-reservation health
 // callback. New dispatches continue to use check, including their capacity gate.
 func (b *botFactoryBinding) checkDuringGeneration(ctx context.Context) error {
-	return b.checkWithBudget(ctx, func(c context.Context) error {
+	mode := bot.MandateGuardInFlight
+	return b.checkGuard(ctx, func(c context.Context) error {
 		return provider.CheckGenerationBudget(c, b.req.Budget)
-	})
+	}, &mode)
 }
 
+// Custom callbacks cannot acknowledge mandate checks, even if their request
+// happens to hold a MandateBudget. Only the two known synchronous modes can.
 func (b *botFactoryBinding) checkWithBudget(ctx context.Context, checkBudget func(context.Context) error) error {
+	return b.checkGuard(ctx, checkBudget, nil)
+}
+
+func (b *botFactoryBinding) checkGuard(ctx context.Context, checkBudget func(context.Context) error, mode *bot.MandateGuardMode) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -977,10 +985,19 @@ func (b *botFactoryBinding) checkWithBudget(ctx context.Context, checkBudget fun
 	if !reflect.DeepEqual(run.TitleConfirmation, b.req.Run.TitleConfirmation) || run.TitleConfirmation.ValidateBinding(*run, current.OwnerID) != nil {
 		return store.ErrBotConflict
 	}
-	if err := checkBudget(bound); err != nil {
+	// Trust only the concrete implementation and the exact mandate pointer.
+	// No callback, I/O, or mutation occurs between this combined check and
+	// consuming its local acknowledgement. Nothing is cached on the binding.
+	var checked *bot.MandateExecution
+	if budget, ok := b.req.Budget.(*bot.MandateBudget); ok && budget != nil && mode != nil && b.req.Mandate != nil && budget.Mandate == b.req.Mandate {
+		checked, err = budget.CheckGuard(bound, *mode)
+		if err != nil {
+			return err
+		}
+	} else if err := checkBudget(bound); err != nil {
 		return err
 	}
-	if b.req.Mandate != nil {
+	if b.req.Mandate != nil && checked != b.req.Mandate {
 		if err := b.req.Mandate.Check(bound); err != nil {
 			return err
 		}

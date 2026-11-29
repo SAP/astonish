@@ -2,11 +2,14 @@ package api_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +23,7 @@ import (
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
+	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 )
@@ -135,14 +139,6 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 					files := &composedHTTPFiles{disk: &synthesisHTTPFiles{root: f.pool.dir}, repo: f.repo, id: r.Bot.ID, scope: f.scope}
 					files.install(c, r, s)
 					f.model.principal = r.Principal
-					seedStart := time.Now()
-					for i := 0; i < scenario.ledgerRows; i++ {
-						_, e := f.repo.AppendActivity(c, r.Run.Lease, store.BotActivity{BotID: r.Bot.ID, RunID: &r.Run.ID, Kind: store.BotActivityRun, Payload: json.RawMessage(`{"note":"old scoped activity"}`)})
-						if e != nil {
-							return nil, e
-						}
-					}
-					seedElapsed = time.Since(seedStart)
 					prior = time.Now()
 					reads, e := launcher.BotMandatedReadTools(r.Mandate, tools.RoutineReadPolicy{Authorize: func(context.Context, string) error { return nil }, AllowIP: func(context.Context, string, net.IP) error { return nil }})
 					if e != nil {
@@ -158,6 +154,9 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			seedStart := time.Now()
+			seedProgressProfileHistory(t, f, receipt.Run, scenario.ledgerRows)
+			seedElapsed = time.Since(seedStart)
 			worker, err := daemon.NewBotWorker(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -181,7 +180,102 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 			if mandated && calls.Load() != 12 {
 				t.Fatalf("source calls=%d", calls.Load())
 			}
-			t.Logf("mandated=%t ledger_rows=%d reads=%d payload_bytes=%d worker_elapsed_without_seeding=%s", mandated, scenario.ledgerRows, steps, len(payload), elapsed-seedElapsed)
+			t.Logf("mandated=%t ledger_rows=%d reads=%d payload_bytes=%d worker_elapsed=%s history_seed_elapsed=%s", mandated, scenario.ledgerRows, steps, len(payload), elapsed, seedElapsed)
 		})
+	}
+}
+
+// Seed owned historical activity before claiming the measured run. Clone the
+// production scope envelope, retain real inline payload bytes/digests and advance
+// the Bot sequence atomically; no authority, dispatch or result is manufactured.
+func seedProgressProfileHistory(t *testing.T, f *interactiveHTTPFixture, run store.BotRun, rows int) {
+	t.Helper()
+	if rows == 0 {
+		return
+	}
+	path := filepath.Join(f.dataDir, "orgs", "interactive", "personal", f.b.OwnerID.String()+".db")
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(f.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var sequence int64
+	if err = tx.QueryRowContext(f.ctx, "SELECT last_seq FROM bots WHERE id = ? AND active_run_id IS NULL", f.b.ID.String()).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	var payload []byte
+	if err = tx.QueryRowContext(f.ctx, "SELECT payload FROM bot_outbox WHERE bot_id = ? ORDER BY sequence DESC LIMIT 1", f.b.ID.String()).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]string
+	if err = json.Unmarshal(payload, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var template map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(envelope["bot_record_v2"]), &template); err != nil {
+		t.Fatal(err)
+	}
+	statement, err := tx.PrepareContext(f.ctx, "INSERT INTO bot_outbox (id, bot_id, sequence, kind, deduplication_key, payload, available_at, created_at, worker_id, fence, attempts, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, '')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statement.Close()
+	for i := 0; i < rows; i++ {
+		seq := sequence + int64(i) + 1
+		at := run.CreatedAt.Add(-time.Duration(rows-i) * time.Second).UTC()
+		activity := store.BotActivity{BotID: f.b.ID, RunID: &run.ID, Sequence: seq, Kind: store.BotActivityRun, Payload: json.RawMessage(`{"note":"old scoped activity"}`), CreatedAt: at}
+		body, err := json.Marshal(map[string]any{"schema_version": store.BotSchemaVersion, "activity": activity})
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(body)
+		record, err := json.Marshal(map[string]any{"schema_version": store.BotSchemaVersion, "bot_id": f.b.ID, "run_id": run.ID, "sequence": seq, "kind": activity.Kind, "created_at": at, "runtime_scope": template["runtime_scope"], "inline": body, "size_bytes": len(body), "sha256": fmt.Sprintf("%x", digest)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(map[string]string{"bot_record_v2": string(record)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = statement.ExecContext(f.ctx, uuid.NewString(), f.b.ID.String(), seq, string(activity.Kind), fmt.Sprintf("progress:%s:%d", run.ID, seq), payload, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := tx.ExecContext(f.ctx, "UPDATE bots SET last_seq = ? WHERE id = ? AND last_seq = ? AND active_run_id IS NULL", sequence+int64(rows), f.b.ID.String(), sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+		t.Fatalf("historical sequence update affected=%d: %v", affected, err)
+	}
+	var count int
+	if err = tx.QueryRowContext(f.ctx, "SELECT COUNT(*) FROM bot_outbox WHERE bot_id = ? AND sequence > ?", f.b.ID.String(), sequence).Scan(&count); err != nil || count != rows {
+		t.Fatalf("historical rows=%d want=%d: %v", count, rows, err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the production decoder, not only the physical row count.
+	decoded := 0
+	for after := sequence; decoded < rows; {
+		activities, err := f.repo.ListActivity(f.ctx, f.b.ID, after, 100)
+		if err != nil || len(activities) == 0 {
+			t.Fatalf("decode historical activities after %d: %v", after, err)
+		}
+		for _, activity := range activities {
+			if activity.Sequence != after+1 || activity.Kind != store.BotActivityRun || activity.RunID == nil || *activity.RunID != run.ID || string(activity.Payload) != `{"note":"old scoped activity"}` {
+				t.Fatalf("invalid historical activity: %+v", activity)
+			}
+			after = activity.Sequence
+			decoded++
+		}
+	}
+	if decoded != rows {
+		t.Fatalf("decoded historical rows=%d want=%d", decoded, rows)
 	}
 }

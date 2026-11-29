@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/daemon"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/model"
@@ -86,7 +87,25 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 			// mandate issuance. The resolver above authorizes the reviewed policy.
 			*f.policy = nil
 			progressResumeFixture(t, f)
-			evaluations, steps := 0, 0
+			clock := &progressClockModel{LLM: progressEmployeeFixture(progressMeteredModel(f.model)), now: time.Now(), t: t}
+			cfg := f.workerConfig
+			cfg.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+				return clock, nil
+			}
+			worker, err := daemon.NewBotWorker(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer worker.Stop()
+			evaluations := 0
+			f.pool.callOverride = func(name string, args map[string]interface{}) (json.RawMessage, error) {
+				f.pool.callOverride = nil
+				result, err := f.pool.Call("", name, args)
+				f.pool.calls-- // override entry already counted this transport read
+				clock.now = clock.now.Add(2 * time.Second)
+				return result, err
+			}
+			readTransport := f.pool.callOverride
 			f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
 				text := ""
 				if req.Config != nil && req.Config.SystemInstruction != nil {
@@ -102,10 +121,11 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 					}
 					return &model.LLMResponse{Content: genai.NewContentFromText(fmt.Sprintf(`{"decision":%q,"summary":"The file evidence is available; compare the remaining observations.","next_steps":["Compare observations before answering"],"evidence_refs":[]}`, decision), "model")}, true
 				}
-				steps++
-				if steps <= 3 {
-					time.Sleep(1100 * time.Millisecond)
-					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", steps), Name: "read_file", Args: map[string]any{"path": "receipt.txt"}}}}}}, true
+				// A model invocation can be retried or serve a tool-free protocol;
+				// only executed source reads advance the assignment script.
+				if f.pool.calls < 3 {
+					f.pool.callOverride = readTransport
+					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", f.pool.calls+1), Name: "read_file", Args: map[string]any{"path": "receipt.txt"}}}}}}, true
 				}
 				return &model.LLMResponse{Content: genai.NewContentFromText("The three observations agree: isolated receipt.", "model")}, true
 			}
@@ -113,14 +133,14 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 			if err := json.Unmarshal(f.request("POST", f.path+"/messages", fmt.Sprintf(`{"version":%d,"instructions":"Read the receipt three times and compare observations.","idempotency_key":"progress-employee"}`, f.b.Version), 202), &admitted); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.worker.Poll(f.ctx); err != nil {
+			if err := worker.Poll(f.ctx); err != nil {
 				t.Fatal(err)
 			}
 			var run store.BotRun
 			if err := json.Unmarshal(f.request("GET", f.path+"/runs/"+admitted.Run.ID.String(), "", 200), &run); err != nil {
 				t.Fatal(err)
 			}
-			if run.Status != store.RunSucceeded || evaluations < 2 || f.pool.calls != 3 {
+			if run.Status != store.RunSucceeded || evaluations != 3 || f.pool.calls != 3 || len(progressPrivateResponses(t, f)) != 3 {
 				t.Fatalf("status=%s evaluations=%d reads=%d report=%+v failure=%+v", run.Status, evaluations, f.pool.calls, run.Report, run.Report.Failure)
 			}
 			if run.Usage.ToolCalls != 3 {

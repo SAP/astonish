@@ -293,29 +293,36 @@ func (m *configuredProcessModel) GenerateContent(ctx context.Context, r *model.L
 func TestBotConfiguredProcessAdmissionHTTP(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	backing := newConfiguredAdmissionBacking(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		modes := []string{"interactive"}
 		if scope == store.BotScopePersonal {
 			modes = append([]string{"studio"}, modes...)
 		}
 		for _, mode := range modes {
-			t.Run(string(scope)+"/"+mode+"/lifecycle", func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, "lifecycle") })
+			t.Run(string(scope)+"/"+mode+"/lifecycle", func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, "lifecycle", backing) })
 			for _, leaf := range []string{"foreign-process_read", "foreign-process_write", "foreign-process_kill"} {
-				t.Run(string(scope)+"/"+mode+"/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, leaf) })
+				t.Run(string(scope)+"/"+mode+"/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, leaf, backing) })
 			}
 		}
 		// Exact-action reports deliberately end after one leaf. These rows each
 		// prove a scheduled admitted leaf against its own test-owned process. They
 		// do NOT pretend that four new runs are one scheduled lifecycle continuation.
 		for _, leaf := range []string{"shell_command", "process_read", "process_write", "process_kill", "foreign-process_read", "foreign-process_write", "foreign-process_kill", "membership-loss"} {
-			t.Run(string(scope)+"/scheduled-exact/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, "scheduled-exact", leaf) })
+			t.Run(string(scope)+"/scheduled-exact/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, "scheduled-exact", leaf, backing) })
 		}
 	}
 }
 
-func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, leaf string) {
+func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, leaf string, backing ...*configuredAdmissionBacking) {
 	t.Helper()
-	backend, owner := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+	var backend store.PlatformBackend
+	var owner string
+	if len(backing) > 0 {
+		backend, owner = backing[0].row(t)
+	} else {
+		backend, owner = setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+	}
 	org, err := backend.ForOrg("admission")
 	if err != nil {
 		t.Fatal(err)

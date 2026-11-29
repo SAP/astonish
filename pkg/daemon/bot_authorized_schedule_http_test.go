@@ -760,6 +760,8 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			var abortBoundary context.CancelFunc
 			var workerForBoundary *BotWorker
 			budgetModel := &cumulativeScheduleHTTPModel{authorizedScheduleHTTPModel: llm}
+			var originalClaim store.BotLease
+			var originalClaimAt time.Time
 			workerConfig := BotWorkerConfig{Now: clock.Now, Backend: db, MandatePolicy: policy, TurnRegistry: registry, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "schedule-http", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(c context.Context, _ execution.Principal, _ store.BotScope, _ string, _ string) (model.LLM, error) {
 				if scenario == "crash_schedule_committed" {
 					current, e := repo.GetRun(c, botIDForClarification, sourceRunForBoundary)
@@ -788,6 +790,11 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				}
 				return llm, nil
 			}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+				if (scenario == "permission_denied" || scenario == "issuer_denied" || scenario == "original_expiry") && q.Run.IsInteractiveChat() {
+					// RunRequest retains the actual issued lease and its issuance time,
+					// even if startup or private capture spans a supervisor heartbeat.
+					originalClaim, originalClaimAt = q.Run.Lease, q.Now
+				}
 				if synchronous && q.Run.IsInteractiveChat() {
 					work, e := repo.(store.BotWorkStore).LoadWork(c, q.Run.Lease)
 					if e != nil || work.EmployeeReviewPolicy != store.BotEmployeeReviewEvidenceBoundV1 {
@@ -1401,15 +1408,21 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					}).RecoverRun(auth, deniedLease); !errors.Is(e, store.ErrBotConflict) {
 						t.Fatalf("recovery accepted an unexpired authoritative lease: %v", e)
 					}
-					// Permission revocation occurs before the first lease heartbeat.
-					// Expiry work may heartbeat the lease, but never renew its mandate.
-					if (scenario == "permission_denied" || scenario == "issuer_denied") && (failed.StartedAt == nil || deniedLease.ExpiresAt.Sub(*failed.StartedAt) > workerConfig.LeaseTTL || deniedLease.ExpiresAt.Sub(*failed.StartedAt) < workerConfig.LeaseTTL-10*time.Millisecond) {
-						t.Fatalf("original claim did not persist fixture TTL: start=%v lease=%+v ttl=%s", failed.StartedAt, deniedLease, workerConfig.LeaseTTL)
+					// Revocation follows private capture, which may span heartbeats.
+					// Assert the issued TTL separately from the authoritative deadline
+					// that recovery must honor, without assuming no renewal occurred.
+					if scenario == "permission_denied" || scenario == "issuer_denied" {
+						if originalClaimAt.IsZero() || originalClaim.ExpiresAt.Sub(originalClaimAt) != workerConfig.LeaseTTL {
+							t.Fatalf("original claim did not persist fixture TTL: issued=%v lease=%+v ttl=%s", originalClaimAt, originalClaim, workerConfig.LeaseTTL)
+						}
+						if failed.StartedAt == nil || failed.StartedAt.Before(originalClaimAt) || originalClaim.BotID != deniedLease.BotID || originalClaim.RunID != deniedLease.RunID || originalClaim.WorkerID != deniedLease.WorkerID || originalClaim.Fence != deniedLease.Fence || deniedLease.ExpiresAt.Before(originalClaim.ExpiresAt) {
+							t.Fatalf("denial replaced the issued claim or shortened its authoritative lease: issued=%+v denied=%+v start=%v", originalClaim, deniedLease, failed.StartedAt)
+						}
 					}
 					deniedRef, deniedUsage, deniedCalls := *failed.MandateRef, failed.Usage, llm.modelCalls
-					nextStage("real original lease expiry and terminal recovery")
+					nextStage("authoritative lease expiry and terminal recovery")
 					// Deterministic lease expiry: advance the shared fake clock past
-					// the original persisted lease instead of sleeping. RecoverRun's
+					// the authoritative persisted lease instead of sleeping. RecoverRun's
 					// expiry check reads this same clock.
 					clock.AdvancePast(deniedLease.ExpiresAt)
 					if e := repo.(interface {
@@ -1421,7 +1434,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					if e != nil || failed.Status != store.RunInterrupted || !failed.Lease.ExpiresAt.IsZero() || failed.MandateRef == nil || *failed.MandateRef != deniedRef || failed.Usage != deniedUsage || llm.modelCalls != deniedCalls || finalObserved {
 						t.Fatalf("recovery renewed authority/usage or redispatched model: %+v %v calls=%d/%d", failed, e, llm.modelCalls, deniedCalls)
 					}
-					t.Logf("original fixture lease=%s expired under the advanced clock at %s; premature recovery denied, terminal=%s, same authority/usage and model calls=%d", workerConfig.LeaseTTL, deniedLease.ExpiresAt.Format(time.RFC3339Nano), failed.Status, deniedCalls)
+					t.Logf("fixture issued TTL=%s, authoritative lease extension=%s, expired under the advanced clock at %s; premature recovery denied, terminal=%s, same authority/usage and model calls=%d", workerConfig.LeaseTTL, deniedLease.ExpiresAt.Sub(originalClaim.ExpiresAt), deniedLease.ExpiresAt.Format(time.RFC3339Nano), failed.Status, deniedCalls)
 				}
 				if scenario != "permission_denied" && scenario != "issuer_denied" && scenario != "original_expiry" && (e != nil || failed.MandateRef == nil || (!failed.Status.Terminal() && failed.Status != store.RunInterrupted) || !failed.Lease.ExpiresAt.IsZero()) {
 					t.Fatalf("failed coordinator did not seal source: %+v %v", failed, e)

@@ -682,10 +682,11 @@ func capabilityHTTPCall(mode capabilityHTTPMode, id, name string, args map[strin
 }
 
 func TestBotAgentProgressHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			t.Run(string(scope)+"/"+string(mode), func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				step := 0
 				f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
@@ -733,11 +734,12 @@ func TestBotAgentProgressHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentCheckHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			for _, broken := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/broken=%t", scope, mode, broken), func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					step, checks := 0, 0
 					f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
@@ -806,11 +808,12 @@ func TestBotAgentCheckHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentSourceFallbackHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			for _, sourceCase := range []string{"rate-limited", "footer-only"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", scope, mode, sourceCase), func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					requests := map[string]int{}
 					// This replaces only the sandbox node's network transport. Real HTTP,
@@ -955,11 +958,12 @@ func TestBotAgentSourceFallbackHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentWorkHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			for _, mode := range []string{"interactive", "autonomous"} {
 				t.Run(mode, func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					f.model.called = true // no optional tools are prerequisites to answering
 					calls := 0
@@ -1015,9 +1019,10 @@ func TestBotAgentWorkHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotInteractiveChatHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, paused := range []bool{false, true} {
 		t.Run(fmt.Sprint("paused=", paused), func(t *testing.T) {
-			f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"})
+			f := newInteractiveHTTPFixtureWithDatabase(t, backing, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"})
 			if paused {
 				if err := json.Unmarshal(f.request("POST", f.path+"/pause", fmt.Sprintf(`{"expected_revision":%d,"reason":"pause before chat"}`, f.b.Revision), 200), &f.b); err != nil {
 					t.Fatal(err)
@@ -1052,9 +1057,10 @@ func TestBotInteractivePersonalHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotInteractiveMissingRegistryHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, scope)
+			f := newInteractiveHTTPFixtureWithDatabase(t, backing, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, scope)
 			var receipt store.BotMessageReceipt
 			if err := json.Unmarshal(f.request("POST", f.path+"/messages", fmt.Sprintf(`{"version":%d,"instructions":"Read","idempotency_key":"expired"}`, f.b.Version), 202), &receipt); err != nil {
 				t.Fatal(err)

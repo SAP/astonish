@@ -93,6 +93,7 @@ func TestBotConfiguredProtocolAdmissionHTTP(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tools.SetAllowPrivateNetworks(true)
 	defer tools.SetAllowPrivateNetworks(false)
+	backing := newConfiguredAdmissionBacking(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		modes := []string{"interactive", "scheduled-exact-boundary", "scheduled-mcp-exact-boundary", "scheduled-mcp-stale-config"}
 		if scope == store.BotScopePersonal {
@@ -100,7 +101,7 @@ func TestBotConfiguredProtocolAdmissionHTTP(t *testing.T) {
 		}
 		for _, mode := range modes {
 			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
-				backend, owner := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+				backend, owner := backing.row(t)
 				org, err := backend.ForOrg("admission")
 				if err != nil {
 					t.Fatal(err)

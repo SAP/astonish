@@ -2,6 +2,7 @@ package openshell
 
 import (
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,51 @@ func TestBotHomeHelmConfiguration(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm required")
 	}
-	chart, err := filepath.Abs("../../../deploy/helm/astonish")
+	source, err := filepath.Abs("../../../deploy/helm/astonish")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Render only tracked parent-chart inputs, never a developer's cached charts/.
+	chart := t.TempDir()
+	for _, name := range []string{"Chart.yaml", "values.yaml"} {
+		data, err := os.ReadFile(filepath.Join(source, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(chart, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.CopyFS(filepath.Join(chart, "templates"), os.DirFS(filepath.Join(source, "templates"))); err != nil {
+		t.Fatal(err)
+	}
+	// Helm checks declared dependencies even when disabled. Supply a local sentinel
+	// subchart: these cases must never enable the gateway, and the StatefulSet
+	// assertion below detects accidental activation without registry access.
+	metadata, err := os.ReadFile(filepath.Join(chart, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Dependencies []struct {
+			Name, Version, Alias, Condition string
+		}
+	}
+	if err := yaml.Unmarshal(metadata, &info); err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Dependencies) != 1 || info.Dependencies[0].Name != "helm-chart" || info.Dependencies[0].Alias != "openshell" || info.Dependencies[0].Condition != "sandbox.openshell.enabled" {
+		t.Fatalf("unexpected gateway dependency: %+v", info.Dependencies)
+	}
+	dependency := info.Dependencies[0]
+	subchart := filepath.Join(chart, "charts", dependency.Name)
+	if err := os.MkdirAll(filepath.Join(subchart, "templates"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subchart, "Chart.yaml"), []byte("apiVersion: v2\nname: "+dependency.Name+"\nversion: "+dependency.Version+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subchart, "templates", "gateway.yaml"), []byte("apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: unexpected-gateway\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

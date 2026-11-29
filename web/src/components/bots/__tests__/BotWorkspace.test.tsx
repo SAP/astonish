@@ -207,6 +207,31 @@ it.each(['empty', 'waiting_approval', 'queued', 'running', 'failed', 'partial', 
   }
 })
 
+function expectHiddenOrAbsent(element: HTMLElement | null) {
+  // Closed Details may leave content unmounted or mounted but hidden.
+  if (element === null) expect(element).toBeNull()
+  else expect(element).not.toBeVisible()
+}
+
+describe('hidden-or-absent assertion', () => {
+  it('accepts absent content', () => {
+    render(<span>Other content</span>)
+    expectHiddenOrAbsent(screen.queryByText('Answer provided'))
+  })
+  it('accepts mounted CSS-hidden content', () => {
+    render(<span style={{ display: 'none' }}>Answer provided</span>)
+    const answer = screen.getByText('Answer provided')
+    expect(answer).toBeInTheDocument()
+    expectHiddenOrAbsent(answer)
+  })
+  it('rejects populated visible content', () => {
+    render(<span>Answer provided</span>)
+    const answer = screen.getByText('Answer provided')
+    expect(answer).toBeVisible()
+    expect(() => expectHiddenOrAbsent(answer)).toThrow()
+  })
+})
+
 async function openDetails(panel: string) {
   if (!screen.queryByRole('dialog')) fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
   await screen.findByRole('dialog')
@@ -289,7 +314,7 @@ describe('Bot workspace', () => {
     vi.mocked(api.listBotRuns).mockResolvedValue({ runs: [{ id: 'saved-run', bot_id: bot.id, status: 'succeeded', trigger: 'manual', work, report: { summary: 'The actual answer' }, usage: { tool_calls: 2 } } as api.BotRun] })
     render(<BotWorkspace route={{ botId: bot.id, scope: bot.scope }} theme={theme} userId="owner" />)
     await screen.findByLabelText('Shared composer')
-    expect(screen.queryByText('Answer provided')).not.toBeVisible()
+    expectHiddenOrAbsent(screen.queryByText('Answer provided'))
     await openDetails('Runs')
     const dialog = screen.getByRole('dialog')
     const summary = await within(dialog).findByText('Answer provided')

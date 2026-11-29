@@ -199,10 +199,10 @@ func TestCodeWorkspaceManagement(t *testing.T) {
 	m, b := workspaceModel(t)
 	n, cmd := m.openWorkspacePicker(true)
 	m = workspaceReply(n.(model), cmd)
-	m, _ = workspaceKey(m, "down") // select existing workspace after migrate action
-	m, _ = workspaceKey(m, "enter")
+	// Flat list: cursor 0 = Create new workspace, cursor 1 = the workspace.
 	m, _ = workspaceKey(m, "down")
-	m, cmd = workspaceKey(m, "enter")
+	// a = apply changes back to the original checkout (review first).
+	m, cmd = workspaceKey(m, "a")
 	m = workspaceReply(m, cmd)
 	if m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.renderWorkspacePicker(), "b.bin") {
 		t.Fatal("review missing")
@@ -211,42 +211,37 @@ func TestCodeWorkspaceManagement(t *testing.T) {
 	if m.workspacePicker.stage != WorkspaceConfirmingApply {
 		t.Fatal("no confirmation")
 	}
-	m, _ = workspaceKey(m, "esc")
-	if b.applied {
-		t.Fatal("cancel applied")
+	m, _ = workspaceKey(m, "esc") // esc from apply confirm returns to the flat list
+	if b.applied || m.workspacePicker.stage != WorkspaceListing {
+		t.Fatal("cancel applied or did not return to list")
 	}
+	// Re-select the workspace (review reset the cursor to 0) and confirm apply.
+	m, _ = workspaceKey(m, "down")
+	m, cmd = workspaceKey(m, "a")
+	m = workspaceReply(m, cmd)
 	m, _ = workspaceKey(m, "enter")
 	m, cmd = workspaceKey(m, "enter")
 	m = workspaceReply(m, cmd)
 	if !b.applied || m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.workspacePicker.notice, "No commit") {
 		t.Fatal("apply result")
 	}
-	m, _ = workspaceKey(m, "esc")
-	m.workspacePicker.cursor = 2
-	m, _ = workspaceKey(m, "enter")
-	m, _ = workspaceKey(m, "t")
-	m, cmd = workspaceKey(m, "enter")
-	m = workspaceReply(m, cmd)
-	if b.branch != "t" {
-		t.Fatal("branch")
+	m, _ = workspaceKey(m, "esc") // back to list
+	// d = delete; n cancels.
+	m, _ = workspaceKey(m, "down")
+	m, _ = workspaceKey(m, "d")
+	if !m.workspacePicker.confirmRemove || !strings.Contains(m.renderWorkspacePicker(), "Delete workspace") {
+		t.Fatal("no delete confirmation")
 	}
-	m.workspacePicker.cursor = 3
-	m, _ = workspaceKey(m, "enter")
-	m, _ = workspaceKey(m, "esc")
-	if b.removed {
+	m, _ = workspaceKey(m, "n")
+	if m.workspacePicker.confirmRemove || b.removed {
 		t.Fatal("cancel removed")
 	}
-	m.workspacePicker.cursor = 3
-	m, _ = workspaceKey(m, "enter")
-	m, cmd = workspaceKey(m, "enter")
+	// d then y removes the workspace; the result refreshes the list.
+	m, _ = workspaceKey(m, "d")
+	m, cmd = workspaceKey(m, "y")
 	m = workspaceReply(m, cmd)
-	if !b.removed || m.workspacePicker.selected.State != "removed" {
+	if !b.removed {
 		t.Fatal("remove")
-	}
-	m.workspacePicker.cursor = 0
-	m, cmd = workspaceKey(m, "enter")
-	if cmd != nil || !strings.Contains(m.workspacePicker.err, "missing") {
-		t.Fatal("removed recreated")
 	}
 }
 func TestCodeWorkspaceStagesGeometryAndGating(t *testing.T) {

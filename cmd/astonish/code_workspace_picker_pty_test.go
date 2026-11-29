@@ -100,9 +100,19 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("handoff changed original: %s", got)
 	}
-	// /workspaces now lists the independent workspace annotated with its session count.
+	// /workspaces now lists the independent workspace annotated with its session
+	// count. The flat list exposes apply/delete as key actions — no detail menu.
 	term.send("/workspaces\r")
-	term.wait("Code workspaces", "independent", "sessions")
+	term.wait("Code workspaces", "independent", "sessions", "a apply", "d delete")
+	term.assertAbsent("Remove checkout")
+	term.assertAbsent("Resume")
+	// Arrow onto the workspace and press d → inline delete confirm; cancel with n.
+	term.send("\x1b[B")
+	term.send("d")
+	term.wait("Delete workspace")
+	term.send("n")
+	term.wait("Code workspaces", "a apply", "d delete")
+	term.assertAbsent("Delete workspace")
 	term.send("\x1b")
 	term.wait("Enter send")
 }

@@ -62,22 +62,49 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 			}
 			*f.policy = nil
 			progressResumeFixture(t, f)
-			steps := 0
+			completedReads := func() int {
+				if mandated {
+					return int(calls.Load())
+				}
+				return f.pool.calls
+			}
 			prior := time.Now()
 			f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-				t.Logf("model_entry=%d elapsed_since_previous=%s", steps, time.Since(prior))
+				if req.Config != nil && req.Config.SystemInstruction != nil {
+					for _, part := range req.Config.SystemInstruction.Parts {
+						if strings.Contains(part.Text, "BOT_EMPLOYEE_PROGRESS_V1") {
+							return &model.LLMResponse{Content: genai.NewContentFromText(`{"decision":"continue","summary":"Compare all twelve source observations before answering.","next_steps":["Read the remaining observations"],"evidence_refs":[]}`, "model")}, true
+						}
+					}
+				}
+				reads := completedReads()
+				t.Logf("completed_reads=%d elapsed_since_previous=%s", reads, time.Since(prior))
 				prior = time.Now()
-				if steps < 12 {
-					steps++
+				// Model calls may be retried or consumed by a tool-free protocol.
+				// Only the actual source transport advances the assignment.
+				if reads < 12 {
 					name := "read_file"
 					args := map[string]any{"path": "receipt.txt"}
 					if mandated {
 						name = "web_fetch"
-						args = map[string]any{"url": fmt.Sprintf("%s/%d", upstream.URL, steps)}
+						args = map[string]any{"url": fmt.Sprintf("%s/%d", upstream.URL, reads+1)}
 					}
-					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", steps), Name: name, Args: args}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, true
+					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", reads+1), Name: name, Args: args}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, true
 				}
 				return &model.LLMResponse{Content: genai.NewContentFromText("Compared all twelve observations: measured revenue and costs agree.", "model")}, true
+			}
+			// Replaying an unconsumed model response must not advance source work.
+			first, _ := f.model.assessment(&model.LLMRequest{})
+			progress, _ := f.model.assessment(&model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}})
+			replayed, _ := f.model.assessment(&model.LLMRequest{})
+			if first.Content.Parts[0].FunctionCall.ID != "read-1" || first.Content.Parts[0].FunctionCall.ID != replayed.Content.Parts[0].FunctionCall.ID || f.pool.calls != 0 || calls.Load() != 0 {
+				t.Fatal("unconsumed model replay advanced the twelve-read script")
+			}
+			var decision struct {
+				Decision string `json:"decision"`
+			}
+			if err := json.Unmarshal([]byte(progress.Content.Parts[0].Text), &decision); err != nil || decision.Decision != "continue" {
+				t.Fatalf("progress evaluation consumed source work: response=%+v error=%v", progress, err)
 			}
 			f.pool.callOverride = func(name string, args map[string]interface{}) (json.RawMessage, error) {
 				if mandated {
@@ -172,15 +199,15 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if run.Status != store.RunSucceeded || run.Usage.ToolCalls != 12 || steps != 12 {
+			if run.Status != store.RunSucceeded || run.Usage.ToolCalls != 12 || completedReads() != 12 || f.pool.calls != 12 {
 				sourceResponses, _ := json.Marshal(progressPrivateResponses(t, f))
 				t.Logf("private source responses: %s", sourceResponses)
-				t.Fatalf("status=%s usage=%+v steps=%d report=%+v", run.Status, run.Usage, steps, run.Report)
+				t.Fatalf("status=%s usage=%+v reads=%d transport_calls=%d report=%+v", run.Status, run.Usage, completedReads(), f.pool.calls, run.Report)
 			}
 			if mandated && calls.Load() != 12 {
 				t.Fatalf("source calls=%d", calls.Load())
 			}
-			t.Logf("mandated=%t ledger_rows=%d reads=%d payload_bytes=%d worker_elapsed=%s history_seed_elapsed=%s", mandated, scenario.ledgerRows, steps, len(payload), elapsed, seedElapsed)
+			t.Logf("mandated=%t ledger_rows=%d reads=%d payload_bytes=%d worker_elapsed=%s history_seed_elapsed=%s", mandated, scenario.ledgerRows, completedReads(), len(payload), elapsed, seedElapsed)
 		})
 	}
 }

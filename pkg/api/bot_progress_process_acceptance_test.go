@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,8 +39,31 @@ type progressReceiptModel struct {
 }
 
 func (m *progressReceiptModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
-	m.ctx = ctx
+	// A progress/review call is tool-free and may use a separate outcome ledger.
+	// Keep the context of the executable source request, not the last provider call.
+	if req != nil && req.Config != nil && len(req.Config.Tools) != 0 {
+		m.ctx = ctx
+	}
 	return m.LLM.GenerateContent(ctx, req, stream)
+}
+
+func TestProgressReceiptModelKeepsSourceContext(t *testing.T) {
+	source, _ := bot.WithToolOutcomes(context.Background())
+	evaluator, _ := bot.WithToolOutcomes(context.Background())
+	m := &progressReceiptModel{LLM: &interactiveHTTPModel{t: t, assessment: func(*model.LLMRequest) (*model.LLMResponse, bool) {
+		return &model.LLMResponse{Content: genai.NewContentFromText("controlled response", "model")}, true
+	}}}
+	for range m.GenerateContent(source, &model.LLMRequest{Config: &genai.GenerateContentConfig{Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "execute_tool"}}}}}}, false) {
+	}
+	for range m.GenerateContent(evaluator, &model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}}, false) {
+	}
+	bot.RecordToolOutcome(m.ctx, "owned-write", bot.ToolOutcome{Verified: true})
+	if _, ok := bot.TakeToolOutcome(source, "owned-write"); !ok {
+		t.Fatal("tool-free evaluation displaced the source write receipt context")
+	}
+	if _, ok := bot.TakeToolOutcome(evaluator, "owned-write"); ok {
+		t.Fatal("write receipt leaked into the evaluator ledger")
+	}
 }
 
 type progressProcessEvidence struct {
@@ -182,16 +206,19 @@ func progressProcessChild(t *testing.T, stage string) {
 			}
 			return resources, err
 		}
-		writer := progressFreshWorker(t, f)
 		drained := make(chan error, 1)
+		var yieldRequested func() bool
+		writePrepare := f.workerConfig.Prepare
+		f.workerConfig.Prepare = func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+			yieldRequested = q.ProgressYieldRequested
+			return writePrepare(c, q, s)
+		}
+		// Construct after installing the observer so transport can wait for the
+		// actual drain flag, without guessing whether its goroutine has run.
+		writer := progressFreshWorker(t, f)
 		f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-			if stage == "settled-write" {
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					drained <- writer.Drain(ctx)
-				}()
-				time.Sleep(50 * time.Millisecond)
+			if req.Config == nil || len(req.Config.Tools) == 0 {
+				return nil, false
 			}
 			return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "owned-write", Name: "http_request", Args: map[string]any{"url": os.Getenv("ASTONISH_PROGRESS_PROCESS_SINK"), "method": "POST", "body": "owned effect"}}}}}}, true
 		}
@@ -209,6 +236,22 @@ func progressProcessChild(t *testing.T, stage string) {
 				return nil, fmt.Errorf("external write failed: %d", resp.StatusCode)
 			}
 			if stage == "settled-write" {
+				if yieldRequested == nil {
+					return nil, fmt.Errorf("missing live progress drain observer")
+				}
+				// Request handoff only after the owned HTTP effect happened, and
+				// hold this dispatch open until Drain has installed its real flag.
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				go func() {
+					defer cancel()
+					drained <- writer.Drain(ctx)
+				}()
+				for !yieldRequested() {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					runtime.Gosched()
+				}
 				// This owned sink has acknowledged the exact call. Record its
 				// trusted out-of-band receipt, never infer safety from JSON success.
 				bot.RecordToolOutcome(receipts.ctx, "owned-write", bot.ToolOutcome{Verified: true, Changed: []store.BotEvidence{{Kind: store.BotEvidenceObservation, Summary: "Owned sink acknowledged owned-write", Source: os.Getenv("ASTONISH_PROGRESS_PROCESS_SINK"), ObservedAt: time.Now(), ActorID: f.b.OwnerID}}})

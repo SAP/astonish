@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,6 +306,10 @@ func (m *CodeWorkspaceManager) Create(ctx context.Context, o WorkspaceCreateOpti
 	} else if actual, err := canonicalWorkspacePath(r.InvocationDir); err != nil || (actual != r.Root && !strings.HasPrefix(actual, r.Root+string(filepath.Separator))) {
 		r.InvocationDir = r.Root
 	}
+	// Seed the codegraph index from the source checkout so the new workspace
+	// does not re-index from scratch. Best-effort: a copy failure must not
+	// block workspace creation (the fresh process will index on demand).
+	copyCodegraphIndex(p.OriginalRoot, r.Root)
 	r.State = WorkspaceReady
 	if e = m.store(ctx, *r, false); e != nil {
 		return fail(e)
@@ -384,4 +389,49 @@ func (m *CodeWorkspaceManager) Validate(ctx context.Context, r WorkspaceRecord) 
 		return ErrWorkspaceOwnership
 	}
 	return nil
+}
+
+// copyCodegraphIndex copies the source checkout's .codegraph index into a
+// freshly created workspace so the codegraph MCP server reuses it instead of
+// re-indexing from scratch. It is best-effort: any error is ignored and leaves
+// the workspace to index on demand. Reads are confined to the source
+// .codegraph directory via os.Root, which refuses symlink traversal, and only
+// regular files are copied.
+func copyCodegraphIndex(sourceRoot, workspaceRoot string) {
+	src := filepath.Join(sourceRoot, ".codegraph")
+	info, err := os.Lstat(src)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	dst := filepath.Join(workspaceRoot, ".codegraph")
+	if _, err := os.Stat(dst); err == nil {
+		return // workspace already has an index; don't clobber it
+	}
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	_ = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil // skip unreadable entries, keep going
+		}
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if d.IsDir() {
+			_ = os.MkdirAll(target, 0700)
+			return nil
+		}
+		// Regular files only; skip symlinks and special files.
+		fi, err := d.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			return nil
+		}
+		data, err := fs.ReadFile(root.FS(), rel)
+		if err != nil {
+			return nil
+		}
+		_ = os.MkdirAll(filepath.Dir(target), 0700)
+		_ = os.WriteFile(target, data, fi.Mode().Perm())
+		return nil
+	})
 }

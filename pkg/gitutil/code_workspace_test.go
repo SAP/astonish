@@ -186,3 +186,29 @@ func TestCodeWorkspacePreservesDirtyIndexAndUntracked(t *testing.T) {
 		t.Fatal("untracked file was staged")
 	}
 }
+
+// A fresh workspace inherits the source checkout's .codegraph index so the
+// codegraph server reuses it rather than re-indexing from scratch.
+func TestCodeWorkspaceCopiesCodegraphIndex(t *testing.T) {
+	ctx := context.Background()
+	for _, copyMode := range []WorkspaceCopyMode{WorkspaceCopyCommitted, WorkspaceCopyCurrentWork} {
+		t.Run(string(copyMode), func(t *testing.T) {
+			dir, m := workspaceTestRepo(t)
+			// Seed a .codegraph index in the source checkout (it is gitignored in
+			// real projects, so it only exists on disk, not in the commit).
+			workspaceTestWrite(t, dir, ".codegraph/graph.db", []byte("INDEX-BYTES"))
+			workspaceTestWrite(t, dir, ".codegraph/meta/status.json", []byte(`{"indexed":true}`))
+			r, e := m.Create(ctx, WorkspaceCreateOptions{SourceDir: dir, CopyMode: copyMode})
+			if e != nil {
+				t.Fatal(e)
+			}
+			got, e := os.ReadFile(filepath.Join(r.Root, ".codegraph", "graph.db"))
+			if e != nil || string(got) != "INDEX-BYTES" {
+				t.Fatalf("codegraph index not copied: %q %v", got, e)
+			}
+			if got, e := os.ReadFile(filepath.Join(r.Root, ".codegraph", "meta", "status.json")); e != nil || string(got) != `{"indexed":true}` {
+				t.Fatalf("nested codegraph file not copied: %q %v", got, e)
+			}
+		})
+	}
+}

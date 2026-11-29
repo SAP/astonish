@@ -235,6 +235,31 @@ invocation, not that it passed. No historical log or receipt is imported. Skips,
 missing children, wrong-package passes, absent run events, unfinished tests/packages
 and nonzero exits fail the gate. A PASS is **only that named subset**.
 
+The `controller-daemon` consolidation manifest separately requires
+`TestBotChatConfiguredAdmissionPolicyMatrix/personal|team` and all four tool
+leaves (`write_file`, `read_file`, `shell_command`, `run_flow`) in each scope.
+This is production classifier/policy/live-guard evidence with persisted-read
+fixtures, not tool transport. The admitted HTTP manifest still requires all seven
+mode rows: interactive retains actual shell approval/continuation in both scopes;
+personal Studio and both autonomous scopes retain actual file/read/shell/flow
+results. Continuous-read HTTP rows are unchanged. Missing or skipped guard leaves
+fail independently of passing HTTP rows; neither subset proves full parity.
+
+The current fast replacement inventory is mandatory, not a waiver: Employee HTTP
+operations retain eight `<personal|team>/<goal|task_once|priority_pause|memory_deny>`
+leaves, while `controller-store` independently requires
+`TestEmployeeGoalExceptionDecisionContract/<personal|team>/<deny|approve|expiry>`
+and `TestPausedGoalCaptureRequiresCompletionCriteria/personal|team`.
+Search owner resume retains seven worker leaves (`personal`, `team`,
+`personal/credential-drift`, both scope `dispatch-credential-drift`, both scope
+`extra-tool-drift`). `controller-launcher` requires the actual replacement symbol
+`TestBotSharedSearchTargetDriftContract/<model|provider|credential>`; Employee
+contracts and delivery also require this replacement and the seven retained search
+leaves. Missing or skipped replacements fail independently of passing HTTP tests.
+Repository decision/shared-target contracts do not claim durable worker restoration
+or deployed-daemon acceptance. See `docs/architecture/bot-runtime-evidence.md` for
+the redistributed boundaries; tenant pool closure documentation remains independent.
+
 `evidence_policy`, `phase_acceptance`, and named `remaining_requirements` make the
 non-completion explicit. Runtime still requires three-mode full capability parity,
 authority/budget/no-replay coverage, lazy/reused/recovered sessions on both backends

@@ -66,9 +66,12 @@ func (m *employeeOperationsModel) GenerateContent(ctx context.Context, r *model.
 }
 
 // Real HTTP admission, production scoped database and worker, controlled model/compute.
+// Keep goal, task-once, pause teardown and memory-denial composition in both scopes.
+// Goal deny/approve/expiry use TestEmployeeGoalExceptionDecisionContract; paused
+// goal capture uses TestPausedGoalCaptureRequiresCompletionCriteria in entstore.
 func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-		for _, scenario := range []string{"goal", "paused_goal", "task_once", "priority_pause", "deny", "memory_deny", "approve", "expiry"} {
+		for _, scenario := range []string{"goal", "task_once", "priority_pause", "memory_deny"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
 				ctx := context.Background()
 				dir := t.TempDir()
@@ -111,7 +114,7 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 				policy := func(ctx context.Context, ref store.BotMandateRef) (store.BotMandatePolicy, error) {
 					p, e := authorizedHTTPPolicy(ctx, ref)
 					resources := []string{"propose_bot_control"}
-					if scenario == "goal" || scenario == "paused_goal" {
+					if scenario == "goal" {
 						resources = append(resources, entstore.RoutineControlResource(store.BotControlGoalCreate))
 					}
 					if scenario == "task_once" {
@@ -121,7 +124,7 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 						resources = append(resources, entstore.RoutineControlResource(store.BotControlPriorityPause))
 					}
 					p.Constraints = append(p.Constraints, execution.BotActionResourceConstraint{Action: execution.CapabilityToolExecute, Resources: resources})
-					p.ExceptionConstraints = []execution.BotActionResourceConstraint{{Action: execution.CapabilityToolExecute, Resources: []string{entstore.RoutineControlResource(store.BotControlGoalCreate)}}}
+					p.ExceptionConstraints = []execution.BotActionResourceConstraint{{Action: execution.CapabilityToolExecute, Resources: []string{entstore.RoutineControlResource(store.BotControlGoalCreate), entstore.RoutineControlResource(store.BotControlMemoryForget)}}}
 					return p, e
 				}
 				llm := &employeeOperationsModel{capture: true}
@@ -191,16 +194,6 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 					}
 					memoryBefore = &rows[0]
 					llm.payload = map[string]any{"operation": store.BotControlMemoryForget, "reason": "Owner requested forget", "memory": map[string]any{"memory_id": memoryBefore.ID, "expected_revision": b.Revision, "expected_fingerprint": store.MemoryContentFingerprint(*memoryBefore)}}
-				}
-				if scenario == "paused_goal" {
-					b, err = repo.Get(auth, b.ID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					b, err = repo.Pause(auth, store.BotLifecycleRequest{BotID: b.ID, ActorID: owner, ExpectedRevision: b.Revision, Reason: "pause before owner control"})
-					if err != nil {
-						t.Fatal(err)
-					}
 				}
 				var busy *store.BotRun
 				var busyLease store.BotLease
@@ -303,106 +296,87 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 				if err != nil || len(ops) != 1 {
 					t.Fatalf("operations %+v %v; run %+v", ops, err, saved)
 				}
-				if scenario == "deny" || scenario == "memory_deny" || scenario == "approve" || scenario == "expiry" {
+				if scenario == "memory_deny" {
 					if ops[0].Status != store.BotOperationBlocked {
 						t.Fatalf("not blocked: %+v", ops[0])
 					}
-					q := store.BotRoutineExceptionDecision{MandateRef: *saved.MandateRef, OperationID: ops[0].ID, PayloadDigest: ops[0].Provenance.PayloadDigest, ExpectedRevision: ops[0].Revision, Approve: scenario != "deny" && scenario != "memory_deny", ExpiresAt: time.Now().Add(time.Minute)}
-					if scenario == "expiry" {
-						q.ExpiresAt = time.Now().Add(-time.Second)
-					}
-					if scenario != "expiry" && scenario != "memory_deny" {
-						stale, _ := json.Marshal(map[string]any{"payload_digest": q.PayloadDigest, "expected_revision": q.ExpectedRevision + 1, "expires_at": q.ExpiresAt, "approve": q.Approve})
-						response, e := server.Client().Post(server.URL+"/api/studio/bots/"+b.ID.String()+"/operations/"+ops[0].ID.String()+"/decision?scope="+string(scope), "application/json", strings.NewReader(string(stale)))
-						if e != nil {
-							t.Fatal(e)
+					q := store.BotRoutineExceptionDecision{ExpectedRevision: ops[0].Revision, PayloadDigest: ops[0].Provenance.PayloadDigest}
+					decide := func(revision int64, approve bool, expiresAt time.Time) (int, []byte) {
+						t.Helper()
+						encoded, err := json.Marshal(map[string]any{"payload_digest": q.PayloadDigest, "expected_revision": revision, "approve": approve, "expires_at": expiresAt})
+						if err != nil {
+							t.Fatal(err)
 						}
-						data, _ := io.ReadAll(response.Body)
-						response.Body.Close()
-						if response.StatusCode != http.StatusConflict {
-							t.Fatalf("wrong revision accepted: %d %s", response.StatusCode, data)
+						response, err := server.Client().Post(server.URL+"/api/studio/bots/"+b.ID.String()+"/operations/"+ops[0].ID.String()+"/decision?scope="+string(scope), "application/json", strings.NewReader(string(encoded)))
+						if err != nil {
+							t.Fatal(err)
 						}
-						unchanged, e := rt.ListAuthorizedOperations(auth, *saved.MandateRef)
-						if e != nil || len(unchanged) != 1 || unchanged[0].Status != store.BotOperationBlocked || unchanged[0].Revision != q.ExpectedRevision {
-							t.Fatalf("wrong revision mutated operation: %+v %v", unchanged, e)
+						defer response.Body.Close()
+						data, err := io.ReadAll(response.Body)
+						if err != nil {
+							t.Fatal(err)
 						}
+						return response.StatusCode, data
 					}
-					encoded, _ := json.Marshal(map[string]any{"payload_digest": q.PayloadDigest, "expected_revision": q.ExpectedRevision, "expires_at": q.ExpiresAt, "approve": q.Approve})
-					response, e := server.Client().Post(server.URL+"/api/studio/bots/"+b.ID.String()+"/operations/"+ops[0].ID.String()+"/decision?scope="+string(scope), "application/json", strings.NewReader(string(encoded)))
-					if e != nil {
-						t.Fatal(e)
+					if status, data := decide(q.ExpectedRevision+1, false, time.Time{}); status != http.StatusConflict {
+						t.Fatalf("wrong revision accepted: %d %s", status, data)
 					}
-					data, _ := io.ReadAll(response.Body)
-					response.Body.Close()
-					if scenario == "expiry" {
-						if response.StatusCode != 410 {
-							t.Fatalf("expiry %d %s", response.StatusCode, data)
-						}
-						return
+					unchanged, e := rt.ListAuthorizedOperations(auth, *saved.MandateRef)
+					if e != nil || len(unchanged) != 1 || unchanged[0].Status != store.BotOperationBlocked || unchanged[0].Revision != q.ExpectedRevision {
+						t.Fatalf("wrong revision mutated operation: %+v %v", unchanged, e)
 					}
-					if response.StatusCode != 200 {
-						t.Fatalf("decision %d %s", response.StatusCode, data)
+					// Preserve the expired-decision HTTP 410 mapping without another worker journey.
+					if status, data := decide(q.ExpectedRevision, true, time.Now().Add(-time.Second)); status != http.StatusGone {
+						t.Fatalf("expiry %d %s", status, data)
 					}
-					var decided store.BotOperationView
+					status, data := decide(q.ExpectedRevision, false, time.Time{})
+					if status != http.StatusOK {
+						t.Fatalf("decision %d %s", status, data)
+					}
 					if strings.Contains(string(data), "mandate_ref") || strings.Contains(string(data), "provenance") {
 						t.Fatalf("authority leaked: %s", data)
 					}
+					var decided store.BotOperationView
 					if e = json.Unmarshal(data, &decided); e != nil {
 						t.Fatal(e)
 					}
-					if scenario == "approve" && (decided.Status != store.BotOperationPending || decided.VerifiedSchedule != nil) {
-						t.Fatalf("decision applied prematurely: %+v", decided)
+					if saved.Status != store.RunSucceeded || saved.FinishedAt == nil {
+						t.Fatalf("source did not terminate: %+v", saved)
+					}
+					if decided.Status != store.BotOperationCancelled || decided.Decision != store.BotOperationDeny || decided.Revision != q.ExpectedRevision+1 || decided.Exception != nil {
+						t.Fatalf("denial not durable: %+v", decided)
+					}
+					// One composition restart proves the daemon wiring; repeated ticks and
+					// source suppression are narrow repository contracts.
+					restarted, e := worker.AuthorizedOperations(repo)
+					if e != nil {
+						t.Fatal(e)
+					}
+					if e = restarted.(interface {
+						ReconcileAuthorizedOperations(context.Context, store.BotID, int) error
+					}).ReconcileAuthorizedOperations(auth, b.ID, 32); e != nil {
+						t.Fatal(e)
 					}
 					if e = worker.Poll(ctx); e != nil {
 						t.Fatal(e)
 					}
-					if scenario == "deny" || scenario == "memory_deny" {
-						if saved.Status != store.RunSucceeded || saved.FinishedAt == nil {
-							t.Fatalf("source did not terminate: %+v", saved)
-						}
-						if decided.Status != store.BotOperationCancelled || decided.Decision != store.BotOperationDeny || decided.Revision != q.ExpectedRevision+1 || decided.Exception != nil {
-							t.Fatalf("denial not durable: %+v", decided)
-						}
-						// A fresh runtime and repeated ticks must neither execute nor emit
-						// another operation/receipt for this source.
-						for range 3 {
-							restarted, e := worker.AuthorizedOperations(repo)
-							if e != nil {
-								t.Fatal(e)
-							}
-							if e = restarted.(interface {
-								ReconcileAuthorizedOperations(context.Context, store.BotID, int) error
-							}).ReconcileAuthorizedOperations(auth, b.ID, 32); e != nil {
-								t.Fatal(e)
-							}
-							if e = worker.Poll(ctx); e != nil {
-								t.Fatal(e)
-							}
-							sourceAfter, e := repo.GetRun(auth, b.ID, source.Run.ID)
-							if e != nil || sourceAfter.Status != store.RunSucceeded || sourceAfter.FinishedAt == nil {
-								t.Fatalf("denied source reopened after tick: %+v %v", sourceAfter, e)
-							}
-							current, e := restarted.ListAuthorizedOperations(auth, *saved.MandateRef)
-							if e != nil || len(current) != 1 || current[0].Revision != decided.Revision || current[0].Decision != store.BotOperationDeny || current[0].Status != store.BotOperationCancelled || current[0].Receipt == nil || current[0].Receipt.Status != store.BotOperationCancelled || current[0].Receipt.ObservedAt.IsZero() || current[0].Receipt.Reason != "authorization_denied" {
-								t.Fatalf("denial changed after tick: %+v %v", current, e)
-							}
-						}
-						if memoryBefore != nil {
-							after, e := memories.Get(auth, memoryBefore.ID)
-							if e != nil || after == nil || store.MemoryContentFingerprint(*after) != store.MemoryContentFingerprint(*memoryBefore) {
-								t.Fatalf("denied memory changed: %+v %v", after, e)
-							}
-						}
-						goals, e := repo.(store.BotGoalStore).ListGoals(auth, b.ID)
-						if e != nil || len(goals) != 0 || decided.Decision != store.BotOperationDeny {
-							t.Fatalf("deny %+v %v", goals, e)
-						}
-						return
+					sourceAfter, e := repo.GetRun(auth, b.ID, source.Run.ID)
+					if e != nil || sourceAfter.Status != store.RunSucceeded || sourceAfter.FinishedAt == nil {
+						t.Fatalf("denied source reopened after tick: %+v %v", sourceAfter, e)
 					}
-					ops, err = rt.ListAuthorizedOperations(auth, *saved.MandateRef)
-					if err != nil {
-						t.Fatal(err)
+					current, e := restarted.ListAuthorizedOperations(auth, *saved.MandateRef)
+					if e != nil || len(current) != 1 || current[0].Revision != decided.Revision || current[0].Decision != store.BotOperationDeny || current[0].Status != store.BotOperationCancelled || current[0].Receipt == nil || current[0].Receipt.Status != store.BotOperationCancelled || current[0].Receipt.ObservedAt.IsZero() || current[0].Receipt.Reason != "authorization_denied" {
+						t.Fatalf("denial changed after tick: %+v %v", current, e)
 					}
+					after, e := memories.Get(auth, memoryBefore.ID)
+					if e != nil || after == nil || store.MemoryContentFingerprint(*after) != store.MemoryContentFingerprint(*memoryBefore) {
+						t.Fatalf("denied memory changed: %+v %v", after, e)
+					}
+					goals, e := repo.(store.BotGoalStore).ListGoals(auth, b.ID)
+					if e != nil || len(goals) != 0 {
+						t.Fatalf("deny %+v %v", goals, e)
+					}
+					return
 				}
 				if ops[0].Status != store.BotOperationApplied || ops[0].Receipt == nil {
 					t.Fatalf("not applied %+v receipt=%+v run=%+v", ops[0], ops[0].Receipt, saved)
@@ -436,24 +410,6 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 						t.Fatalf("task outcome %+v %v", task, e)
 					}
 					return
-				}
-				if scenario == "paused_goal" {
-					paused, e := repo.Get(auth, b.ID)
-					for _, job := range jobs.List(auth) {
-						if job.Enabled {
-							t.Fatal("pause left schedule enabled")
-						}
-					}
-					if e != nil || paused.Status != store.BotPaused {
-						t.Fatalf("owner control activated bot: %+v %v", paused, e)
-					}
-					mandates, e := entstore.NewBotMandateRuntime(repo, policy)
-					if e != nil {
-						t.Fatal(e)
-					}
-					if _, e = mandates.VerifyBotMandate(auth, *saved.MandateRef, execution.BotMandatePurposeTask); e == nil {
-						t.Fatal("paused control became task authority")
-					}
 				}
 				goals, err := repo.(store.BotGoalStore).ListGoals(auth, b.ID)
 				if err != nil || len(goals) != 1 || goals[0].Title != "Ship report" {

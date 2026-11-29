@@ -443,7 +443,7 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 			}
 			seenOccurrences := map[uuid.UUID]bool{}
 			seenOccurrenceKeys := map[string]bool{}
-			wake := func(id string, duplicate bool) *store.BotRun {
+			wake := func(id string, duplicate bool, admissionOnly ...bool) *store.BotRun {
 				t.Helper()
 				job := jobs.Get(auth, id)
 				if job == nil {
@@ -480,6 +480,23 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 				}
 				if count != 1 {
 					t.Fatalf("occurrence count=%d job=%+v", count, jobs.Get(auth, id))
+				}
+				if len(admissionOnly) != 0 && admissionOnly[0] {
+					// Distinct/replayed scheduler occurrences are an admission contract.
+					// duplicate-wake and feedback-latest already execute fresh retrieval
+					// and latest revision pinning through the real worker in each scope.
+					input, err := repo.(store.BotRuntimeStore).LoadRunInput(auth, b.ID, selected.ID)
+					if err != nil || input.Run.Status != store.RunQueued || input.Run.SkillID == nil || input.Run.SkillID.String() != mdl.skill || input.Run.Invocation == "" {
+						t.Fatalf("post-restart occurrence binding: %+v %v", input, err)
+					}
+					if seenOccurrences[selected.ID] || seenOccurrenceKeys[selected.IdempotencyKey] {
+						t.Fatal("distinct tick reused occurrence identity")
+					}
+					seenOccurrences[selected.ID], seenOccurrenceKeys[selected.IdempotencyKey] = true, true
+					if _, err := repo.(store.BotRunCancellationStore).CancelRun(auth, b.ID, selected.ID); err != nil {
+						t.Fatal(err)
+					}
+					return selected
 				}
 				mdl.control, mdl.feedback = false, false
 				beforeCalls := sourceCalls
@@ -596,13 +613,9 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 					t.Fatal("feedback absent from pin")
 				}
 			})
-			t.Run("remaining-fresh-occurrences-after-restart", func(t *testing.T) {
+			t.Run("remaining-fresh-occurrence-admissions-after-restart", func(t *testing.T) {
 				for range 2 {
-					head := readHead()
-					run := wake(scheduleID, false)
-					if run.Status != store.RunSucceeded || run.Report.Skill == nil || run.Report.Skill.UsedRevision != head.Revision {
-						t.Fatalf("post-restart occurrence: %+v", run)
-					}
+					wake(scheduleID, true, true)
 				}
 			})
 			t.Run("denied-resource", func(t *testing.T) {

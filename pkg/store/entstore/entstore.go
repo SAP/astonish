@@ -15,6 +15,7 @@ package entstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -67,6 +68,9 @@ type Store struct {
 
 	// Singleton sub-stores that carry state.
 	sandboxTemplates *sandboxTemplateStore
+
+	// Serializes Close calls so each caller observes complete pool shutdown.
+	closeMu sync.Mutex
 
 	// Cached org data stores (map[string]*orgDataStore).
 	orgClients sync.Map
@@ -232,24 +236,36 @@ func (s *Store) openSQLite(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// Close releases all database connections.
+// Close releases all database connections, including cached tenant pools.
+// Callers must stop workers and quiesce tenant opens before calling Close.
 func (s *Store) Close() error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+
+	var closeErr error
+	// Organization stores own their cached team and personal pools. Use their
+	// Close method rather than reading the child maps without the org mutex.
+	s.orgClients.Range(func(key, value interface{}) bool {
+		if ds, ok := value.(*orgDataStore); ok {
+			closeErr = errors.Join(closeErr, ds.Close())
+		}
+		s.orgClients.Delete(key)
+		return true
+	})
+
 	// Close cached sandbox session pools.
 	s.sandboxSessClients.Range(func(key, value interface{}) bool {
 		if entry, ok := value.(*cachedSandboxSessionStore); ok {
-			entry.client.Close()
-			entry.db.Close()
+			closeErr = errors.Join(closeErr, entry.client.Close(), entry.db.Close())
 		}
 		s.sandboxSessClients.Delete(key)
 		return true
 	})
 
 	if s.platformClient != nil {
-		if err := s.platformClient.Close(); err != nil {
-			return err
-		}
+		closeErr = errors.Join(closeErr, s.platformClient.Close())
 	}
-	return nil
+	return closeErr
 }
 
 // InstanceSuffix returns the instance suffix for database naming.

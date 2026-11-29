@@ -20,13 +20,62 @@ zero transport. This is classifier/policy evidence, not HTTP consumption/replay;
 both scopes retain the real MCP transport, owner revoke/restore and no-replay journey.
 Historical nine-leaf inventories below remain historical, not the current manifest.
 
+`TestBotChatConfiguredAdmissionPolicyMatrix` separately requires personal/team
+scope parents and each `write_file`, `read_file`, `shell_command`, and `run_flow`
+leaf. Production classifier, run policy and live guard checks use a persisted-read
+store double: exact approval, argument drift, consumed approval, stale fence and
+foreign actor checks are guard evidence, not HTTP dispatch or grant consumption.
+The production mandate resolver retains shell/flow ceiling denial. The seven
+admitted HTTP rows retain actual shell approval/continuation in both interactive
+scopes and actual file/read/shell/flow results in personal Studio and both autonomous
+scopes; continuous-read rows are unchanged. These strict subsets do not establish
+three-mode full capability parity.
+
 Process admission retains all 28 rows. Helpers may be reused but owned PTYs and
 row call/result/error state are reset and reaped between rows; foreign managers are
 created only for namespace-denial rows. No production process manager is borrowed.
-Synchronous scheduling retains plain `crash_private_capture`; the five later crash
-boundaries are owned by `TestEmployeeScheduleArtifactCrashRecoveryHTTP` with the
-same schedule/authority/quota/no-replay assertions plus immutable file publication.
-No duplicate plain crash paths were present in the Python manifests.
+Synchronous scheduling retains plain `crash_private_capture` in both scopes. The
+five later crash boundaries are owned by `TestEmployeeScheduleArtifactCrashRecoveryHTTP`
+at `<personal|team>/<boundary>`: `crash_before_coordinate`,
+`crash_applied_before_presentation`, `crash_schedule_committed`,
+`crash_presentation_started`, `crash_presentation_settled`.
+`TestEmployeeScheduleArtifactChangedJobExpiryHTTP` retains
+`<personal|team>/<crash_applied_before_presentation|crash_schedule_committed>/<next_run_advanced|owner_disabled_updated>`.
+Each matrix performs one real HTTP/private-worker/source-commit seed journey per
+scope, then executes each boundary's production durable APIs on isolated exact-byte
+copies of the closed SQL/retained Home fixture. No row's PASS is synthesized from
+seed success. Each retained leaf still checks close/reopen/Poll, original authority,
+quota and no replay, plus immutable artifact publication/retry/scoped HTTP download.
+Root-scoped snapshot copying rejects nonregular source entries and confines reads
+and writes to test-owned roots. Test clocks advance past the original short issued
+TTL, without changing stored authority. This is controlled source-level evidence,
+not abrupt process death, production backup, deployed-daemon or live-provider proof.
+No duplicate plain crash paths were present in the Python manifests. Historical
+completed reports below do not certify this new fixture or its redistributed paths;
+a fresh exact-leaf run is required.
+
+## Fast replacement acceptance mapping — current source
+
+The canonical controller inventory redistributes Employee operations without dropping
+required decisions: `TestBotEmployeeOperationsHTTPAcceptance` owns eight HTTP leaves
+`<personal|team>/<goal|task_once|priority_pause|memory_deny>`.
+`TestEmployeeGoalExceptionDecisionContract` owns six repository decision leaves
+`<personal|team>/<deny|approve|expiry>`, including stale-revision rejection and exact
+operation state preservation. `TestPausedGoalCaptureRequiresCompletionCriteria`
+retains both scope leaves for paused goal capture. These repository contracts are
+mandatory independently of the HTTP rows; they do not claim daemon/model dispatch.
+
+`TestBotConfiguredSearchOwnerResumeHTTP` owns exactly seven durable worker leaves:
+`personal`, `team`, `personal/credential-drift`, and both scopes' respective
+`dispatch-credential-drift` and `extra-tool-drift`. The separate
+`controller-launcher` gate requires the actual source symbol
+`TestBotSharedSearchTargetDriftContract/<model|provider|credential>` (not
+`TestBotSharedSearchTargetContract`). It exercises the shared executable target
+boundary without repeating worker bootstrap; it does not replace durable checkpoint
+restoration. The Employee contracts/delivery manifests also require these exact
+replacement and retained search leaves. Missing or skipped parent/leaf evidence fails
+even when the other journeys pass. Guard-matrix requirements above and continuous
+HTTP rows remain unchanged; historical completed receipts do not attest this mapping.
 
 ## Objective-owned employee acceptance tier — current source
 

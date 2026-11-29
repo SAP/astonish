@@ -384,6 +384,15 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 							{"read_file", map[string]any{"path": ownedPath}},
 						}
 					}
+					if mode == "interactive" && !continuous {
+						// One consequential HTTP continuation proves interactive wiring.
+						// The guard matrix covers each tool's exact authority; autonomous
+						// and Studio retain actual file/read/shell/flow results.
+						llm.script = llm.script[2:3]
+						if err := os.WriteFile(ownedPath, []byte(configuredAdmissionBody), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if mode == "interactive-mandate" {
 						// Negative authority probe: these shared capabilities are not in
 						// the production routine mandate. Do not broaden it for parity.
@@ -760,6 +769,9 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 					if continuous {
 						wantCalls = []string{"read_file", "find_files", "file_tree", "read_file"}
 					}
+					if !continuous && mode == "interactive" {
+						wantCalls = []string{"shell_command"}
+					}
 					if !reflect.DeepEqual(pool.calls, wantCalls) {
 						t.Fatalf("node dispatch drift or replay: %v results=%s", pool.calls, pool.results)
 					}
@@ -778,7 +790,7 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 						if !strings.Contains(responses, "result.txt") || !strings.Contains(responses, configuredAdmissionBody) {
 							t.Fatalf("continuous actual results missing: %s", responses)
 						}
-					} else if !strings.Contains(responses, "configured-shell-result") || !strings.Contains(responses, "configured admission flow completed") {
+					} else if !strings.Contains(responses, "configured-shell-result") || mode != "interactive" && !strings.Contains(responses, "configured admission flow completed") {
 						t.Fatalf("real results did not reach next model: %s", responses)
 					}
 					prompts := strings.Join(llm.prompts, "\n")

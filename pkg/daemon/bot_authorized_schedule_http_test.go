@@ -624,19 +624,14 @@ func authorizedScheduleHTTPRequestContext(auth, request context.Context, timeout
 }
 
 func TestEmployeeScheduleArtifactCrashRecoveryHTTP(t *testing.T) {
-	for _, scenario := range []string{"crash_before_coordinate", "crash_applied_before_presentation", "crash_schedule_committed", "crash_presentation_started", "crash_presentation_settled"} {
-		t.Run(scenario, func(t *testing.T) { testBotAuthorizedScheduleHTTPScenario(t, false, false, true, scenario+"_artifact") })
-	}
+	// One real HTTP/private-worker/artifact journey per scope establishes the
+	// prerequisite. The matrix then uses real durable coordinator/presentation
+	// operations, rather than replaying eight scripted provider calls per row.
+	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_contract_seed_artifact")
 }
 
 func TestEmployeeScheduleArtifactChangedJobExpiryHTTP(t *testing.T) {
-	for _, boundary := range []string{"crash_applied_before_presentation", "crash_schedule_committed"} {
-		for _, mutation := range []string{"next_run_advanced", "owner_disabled_updated"} {
-			t.Run(boundary+"/"+mutation, func(t *testing.T) {
-				testBotAuthorizedScheduleHTTPScenario(t, false, false, true, boundary+"_"+mutation+"_artifact")
-			})
-		}
-	}
+	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_contract_changed_seed_artifact")
 }
 
 func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, synchronous bool, scenario string, realOptions ...*realScheduleHTTPOptions) {
@@ -816,7 +811,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				// The original claim persists this fixture TTL; no database expiry edits.
 				workerConfig.LeaseTTL = 4 * time.Second
 			}
-			if scenario == "crash_before_coordinate" || scenario == "crash_applied_before_presentation" {
+			if scenario == "crash_before_coordinate" || scenario == "crash_applied_before_presentation" || strings.HasPrefix(scenario, "crash_contract_") {
 				workerConfig.ObserveExecution = func(timing entstore.BotExecutionTiming) {
 					if timing.Stage == entstore.BotStageCommit && timing.Result == entstore.BotStageSucceeded {
 						abortBoundary()
@@ -1041,6 +1036,21 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				operations, e := runtime.ListAuthorizedOperations(auth, *before.MandateRef)
 				if e != nil || len(operations) != 1 || operations[0].Provenance == nil || operations[0].Provenance.SourceRunID != source.Run.ID {
 					t.Fatalf("boundary lost exact captured source: %+v %v", operations, e)
+				}
+				if strings.HasPrefix(scenario, "crash_contract_") {
+					if before.Status != store.RunSucceeded || operations[0].Status != store.BotOperationPending || operations[0].Receipt != nil || len(jobs.List(auth)) != 0 || len(before.Report.Artifacts) != 1 {
+						t.Fatal("contract seed must be the real committed source, before coordination", before, operations)
+					}
+					worker.Stop()
+					registry.Close()
+					finishStage()
+					ctx = authParent
+					finishStage = func() {}
+					if e = db.Close(); e != nil {
+						t.Fatal(e)
+					}
+					testAuthorizedScheduleCrashContracts(t, ctx, cfg, backend, clock, workerConfig, scope, owner, org.Slug, team.Slug, b, before, operations[0], scenario == "crash_contract_changed_seed", crashArtifactBody)
+					return
 				}
 				wantJobs := 1
 				if scenario == "crash_private_capture" {

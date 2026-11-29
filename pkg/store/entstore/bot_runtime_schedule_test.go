@@ -196,14 +196,12 @@ func TestBotScheduledAdmissionRejectsUntrustedBindings(t *testing.T) {
 	}
 }
 
-// This exercises the real scheduler's 30-second tick and the real scoped SQLite
-// transaction. It does not install a Runtime or manufacture execution success.
+// This exercises real scheduler dispatch and the scoped SQLite transaction via
+// RunNow. TestSchedulerStartAutomaticTick in pkg/scheduler/automatic_tick_test.go
+// separately proves the production 30-second automatic loop with virtual time.
+// This does not install a Runtime or manufacture execution success.
 func TestBotScheduledTickSQLite(t *testing.T) {
-	if testing.Short() {
-		t.Skip("real scheduler tick takes 30 seconds")
-	}
 	repo, ctx, jobs, q := scheduledFixture(t, store.BotScopePersonal, store.TriggerCron, 2)
-	due := q.OccurrenceAt
 	js := &scheduledTickStore{jobs: jobs}
 	admitted := make(chan scheduler.BotAdmission, 2)
 	executor := &scheduler.Executor{BotTrigger: func(c context.Context, r scheduler.BotTriggerRequest) (scheduler.BotAdmission, error) {
@@ -215,15 +213,24 @@ func TestBotScheduledTickSQLite(t *testing.T) {
 		admitted <- receipt
 		return receipt, nil
 	}}
-	engine := scheduler.New(js, executor.Execute, scheduler.WithoutBotTriggerDelivery(func(context.Context, *scheduler.Job, string, error) error {
+	deliver := scheduler.WithoutBotTriggerDelivery(func(context.Context, *scheduler.Job, string, error) error {
 		t.Error("legacy delivery invoked")
 		return nil
-	}), nil)
-	engine.Start(ctx)
-	defer engine.Stop()
+	})
+	engine := scheduler.New(js, executor.Execute, deliver, nil)
+	if _, err := engine.RunNow(ctx, q.JobID); err != nil {
+		t.Fatal(err)
+	}
+	// RunNow does not run tick's delivery pipeline; exercise its guard explicitly.
+	if err := deliver(ctx, js.Get(q.JobID), "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if saved := jobs.Get(ctx, q.JobID); saved.LastStatus != string(scheduler.StatusSuccess) || saved.NextRun == nil || !saved.NextRun.After(q.OccurrenceAt) {
+		t.Fatal("scheduler did not acknowledge admission")
+	}
+	// RunNow completes scheduler acknowledgment before replaying.
 	select {
 	case receipt := <-admitted:
-		engine.Stop() // wait for scheduler acknowledgment before replaying
 		run, err := repo.GetRun(ctx, q.BotID, receipt.RunID)
 		if err != nil || run.Status != store.RunQueued || run.FinishedAt != nil {
 			t.Fatalf("not queued: %+v %v", run, err)
@@ -232,8 +239,8 @@ func TestBotScheduledTickSQLite(t *testing.T) {
 		if err != nil || !replay.Duplicate || replay.Run.ID != run.ID {
 			t.Fatalf("replay: %+v %v", replay, err)
 		}
-	case <-time.After(35 * time.Second):
-		t.Fatalf("no durable tick admission for %v", due)
+	default:
+		t.Fatalf("no durable admission for %v", q.OccurrenceAt)
 	}
 }
 

@@ -68,11 +68,11 @@ func TestBotProgressSixHourClockAcceptance(t *testing.T) {
 				return clock, nil
 			}
 			f.workerConfig = cfg
-			steps, evaluations := 0, 0
+			evaluations := 0
 			var previous store.BotUsage
 			assignment := "Read three independent observations and compare them without losing this requirement."
 			f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-				t.Logf("clock model steps=%d mime=%s tools=%d", steps, req.Config.ResponseMIMEType, len(req.Config.Tools))
+				t.Logf("clock model reads=%d mime=%s tools=%d", f.pool.calls, req.Config.ResponseMIMEType, len(req.Config.Tools))
 				prompt := ""
 				if req.Config != nil && req.Config.SystemInstruction != nil {
 					for _, p := range req.Config.SystemInstruction.Parts {
@@ -105,16 +105,17 @@ func TestBotProgressSixHourClockAcceptance(t *testing.T) {
 				if strings.Contains(prompt, "REVIEW") {
 					t.Fatal("progress invoked a review model")
 				}
-				if steps < 3 {
-					steps++
+				// Only executed reads advance the script, including across retries or
+				// tool-free invocations. Advance cadence at that same transport boundary.
+				if f.pool.calls < 3 {
 					f.pool.callOverride = func(name string, args map[string]interface{}) (json.RawMessage, error) {
 						f.pool.callOverride = nil
 						result, err := f.pool.Call("", name, args)
-						f.pool.calls--
+						f.pool.calls-- // override entry already counted this transport read
 						clock.now = clock.now.Add(2*time.Hour + time.Second)
 						return result, err
 					}
-					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("clock-read-%d", steps), Name: "read_file", Args: map[string]any{"path": "receipt.txt"}}}}}}, true
+					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("clock-read-%d", f.pool.calls+1), Name: "read_file", Args: map[string]any{"path": "receipt.txt"}}}}}}, true
 				}
 				rows, e := f.repo.ListRuns(f.ctx, f.b.ID, store.BotPage{})
 				if e != nil || len(rows) != 1 {
@@ -122,6 +123,17 @@ func TestBotProgressSixHourClockAcceptance(t *testing.T) {
 				}
 				previous = rows[0].Usage
 				return &model.LLMResponse{Content: genai.NewContentFromText("All three saved observations agree: isolated receipt.", "model")}, true
+			}
+			// Provider retries can request the same read before any transport work.
+			// Neither the assignment position nor the accelerated clock may advance.
+			retryRequest := &model.LLMRequest{Config: &genai.GenerateContentConfig{}}
+			first, ok := f.model.assessment(retryRequest)
+			if !ok {
+				t.Fatal("source script did not handle the first read request")
+			}
+			retried, ok := f.model.assessment(retryRequest)
+			if !ok || first.Content.Parts[0].FunctionCall.ID != retried.Content.Parts[0].FunctionCall.ID || f.pool.calls != 0 || !clock.now.Equal(start) {
+				t.Fatal("unexecuted read retry advanced the assignment or clock")
 			}
 			var receipt store.BotMessageReceipt
 			raw, _ = json.Marshal(map[string]any{"version": f.b.Version, "instructions": assignment, "idempotency_key": "six-hour"})

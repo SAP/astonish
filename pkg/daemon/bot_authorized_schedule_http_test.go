@@ -936,9 +936,22 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			if real != nil {
 				body = fmt.Sprintf(`{"version":%d,"idempotency_key":"owner-schedule","instructions":"Schedule to deliver it every 5 minutes"}`, b.Version)
 			}
+			// Crash fixtures must reach their named boundary before authority expires.
+			// The repository seam does not control VerifyBotMandateAuthorization's
+			// wall-clock validation or the supervisor's context deadline. Issue the
+			// original four-second mandate one bounded stage ahead, then restore
+			// wall time before ClaimRun (whose lease window must remain <=5m).
+			// This changes only the test issuance epoch, not TTL, persisted records,
+			// runtime clocks or the explicit expiry boundary below.
+			crashIssuanceLead := time.Duration(0)
+			if strings.HasPrefix(scenario, "crash_") {
+				crashIssuanceLead = authorizedScheduleHTTPStageTimeout
+				clock.Advance(crashIssuanceLead)
+			}
 			resp := post(body)
 			raw, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
+			clock.Advance(-crashIssuanceLead)
 			if resp.StatusCode != 202 {
 				t.Fatalf("admit %d: %s", resp.StatusCode, raw)
 			}
@@ -1112,6 +1125,9 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				original, e := mandates.ReadBotMandate(auth, *before.MandateRef)
 				if e != nil {
 					t.Fatal(e)
+				}
+				if original.Mandate.ExpiresAt.Sub(original.Provenance.RecordedAt) != 4*time.Second {
+					t.Fatalf("crash fixture changed original mandate TTL: issued=%s expires=%s", original.Provenance.RecordedAt, original.Mandate.ExpiresAt)
 				}
 				calls := llm.modelCalls
 				reservesBefore, releasesBefore, toolsBefore, tokensBefore := quotaActions(auth)

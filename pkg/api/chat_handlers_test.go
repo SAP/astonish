@@ -116,6 +116,9 @@ func TestStudioChatHTTPDistillReviewCurrentAttempt(t *testing.T) {
 		}
 	}
 	var attempts, cleanups, runs, toolRuns atomic.Int32
+	cleanupRelease := make(chan struct{}, 1)
+	cleanupDone := make(chan int32, 1)
+	t.Cleanup(func() { close(cleanupRelease) })
 	cm.components.ChatAgent.FlowDistiller = &agent.FlowDistiller{LLM: func(context.Context, string) (string, error) {
 		t.Error("bootstrap distiller called")
 		return "", errors.New("stale")
@@ -152,10 +155,30 @@ func TestStudioChatHTTPDistillReviewCurrentAttempt(t *testing.T) {
 			runs.Add(1)
 			return &agent.DryRunExecResult{Success: true, Output: fmt.Sprint(result["output"])}, nil
 		}
-		return &StudioChatRuntime{ChatAgent: a, Cleanup: func() { cleanups.Add(1) }}, nil
+		return &StudioChatRuntime{ChatAgent: a, Cleanup: func() {
+			// Force SSE done to arrive before cleanup completes, as it can in CI.
+			<-cleanupRelease
+			cleanups.Add(1)
+			cleanupDone <- n
+		}}, nil
 	}
 	turn := func(msg string) []ChatEvent {
-		return consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: id, Message: msg}, memoryIdentityAdmin))
+		before := attempts.Load()
+		events := consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: id, Message: msg}, memoryIdentityAdmin))
+		if attempts.Load() > before {
+			// A framed done event is not a handler-return barrier. Wait for the
+			// attempt's deferred cleanup before asserting counts or swapping models.
+			cleanupRelease <- struct{}{}
+			select {
+			case n := <-cleanupDone:
+				if n != before+1 {
+					t.Fatalf("cleaned up attempt %d, want %d", n, before+1)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("attempt %d did not clean up", before+1)
+			}
+		}
+		return events
 	}
 	assertHasEvent(t, turn("/distill"), "distill_preview")
 	cm.components.LLM = NewMockLLM(TextTurn("TEST"), TextTurn("Current model assessed fresh callback."))

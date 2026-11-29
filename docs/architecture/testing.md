@@ -6,7 +6,7 @@
 
 Strict driver selectors require title browser, ambiguous-question, thinking restore and title PTY tests alongside legacy compatible journeys. Controlled models and source tests are not real-provider acceptance. Fresh corrected title-first live acceptance remains pending; historical nine-stage control-conversation results cannot be recycled. BOTS-001–010 still requires current non-skipped deployed evidence. No full release certification is implied.
 
-This document defines the three-tier testing structure for Astonish.
+This document defines infrastructure tags and orthogonal execution tiers for Astonish.
 
 `docs/TESTING.md` is the comprehensive reference for the unit / SSE-scenario / backend-integration / prompt-contract layers (vocabulary: "Layer 0–3"). This document is authoritative for the **build-tag taxonomy** (`unit` / `integration` / `e2e`) and for the e2e harness, K8s sandbox infra, and inspector mode. The two are complementary: the layers describe **what kind of bug a test catches**; the build tags describe **what infrastructure a test needs to run**.
 
@@ -357,11 +357,35 @@ platform admin even over loopback; explicit non-platform behavior is retained.
 Provider management responses mask copies; masked team replacements preserve
 only same-team, same-instance fields, never inherited values.
 
+## Untagged execution tiers
+
+`tests/testtiers/runner.py` partitions the ordinary untagged Go selection using the versioned `controlled_integration.json` manifest. The initial boundary is 105 exact `(package, top-level test)` roots across `pkg/api`, `pkg/daemon`, `pkg/launcher`, and `cmd/astonish`. Controlled classification is behavioral: composed HTTP/SQLite/worker/model acceptance journeys and process-restart workflows, not elapsed duration, every HTTP test, or a repository-wide name-prefix union. Narrow security/codec/guard and isolated-evidence contracts remain fast; daemon `TestBotConfiguredProtocolPolicyBoundaries` and API `TestBotConversationalControlHTTPAcceptance` are explicitly fast.
+
+No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files retain both tiers. Discovery validates exact package/root identities; stale, duplicate and invalid manifest entries fail closed. Selection cannot exclude an entire package by name. Runtime Go JSON evidence checks excluded-root execution and package completion; controlled selection requires each selected root to actually run and pass, not merely match a regex or skip. Adding/renaming a controlled root requires its exact package/test/source/rationale entry and selector self-tests plus relevant fast/controlled execution. Test names in unrelated packages are not interchangeable.
+
+| Execution | Command / Build event | Evidence scope |
+|---|---|---|
+| Fast review | `make test-pr`; PR (main or goadk_migration) and non-main push Build | Selector self-tests, fast untagged Go, unchanged frontend checks |
+| Controlled | `make test-controlled` | Complementary manifest-listed composed journeys |
+| Full untagged | `go test ./...`; `make test` / compatibility `make test-unit`; main push Build | Entire ordinary Go selection; make also runs frontend |
+
+```bash
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+python3 tests/testtiers/runner.py fast --count 1 --coverage /tmp/fast.cover --report /tmp/fast.json
+python3 tests/testtiers/runner.py controlled --list
+python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
+  --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1 --report /tmp/controlled.json
+```
+
+Build preserves the main command `go test -v -coverprofile=coverage.out ./...`. Review uses `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json`. The same coverage-summary tool works for both. Uploaded `go-test-fast-evidence` records only fast-tier coverage/selection/execution, not full acceptance; main `go-test-full-evidence` contains full untagged coverage with no tier report. Failure artifacts may be partial: report success/errors and package/test execution, not artifact existence alone, determine success.
+
+This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred; main full execution is post-merge, not a replacement pre-merge gate. No under-five-minute runtime is promised before measurement. Controlled models are not real-provider acceptance; neither tier proves tagged PostgreSQL/K8s/E2E, browser opt-in or PTY acceptance. Existing `integration`, `e2e` and `pty` tags, targets and gating stay separate and unchanged.
+
 ## Test Types
 
 | Type | Tag / Mechanism | External Deps | Run When | Command |
 |------|----------------|---------------|----------|---------|
-| **Unit** | No build tag | None | Every commit / PR | `make test-unit` |
+| **Untagged (unit + controlled integration)** | No build tag | Controlled local dependencies; some opt-in gates | Fast on PR/non-main push; full on main/manual | `make test-pr` / `make test-unit` |
 | **Integration** | `//go:build integration` | Postgres, K8s | CI with infra | `make test-integration` |
 | **E2E** | `//go:build e2e` | Postgres, live LLM, K8s | Post-release / nightly | `make test-e2e` |
 

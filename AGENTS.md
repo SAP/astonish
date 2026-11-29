@@ -65,8 +65,11 @@ Do not hand-edit generated Ent clients, protobuf stubs, `web/dist`, or generated
 Run the narrowest relevant checks while iterating, then broaden before finishing.
 
 ```bash
-# All dependency-free unit suites
+# Full untagged suites (includes controlled integration, not unit-only)
 make test                         # go test ./... + frontend Vitest
+make test-unit                    # compatibility alias for the same full suite
+make test-pr                      # selector self-tests + fast Go selection + Vitest
+make test-controlled              # complementary controlled integration selection
 
 # Go
 go test ./pkg/agent/...           # focused package subtree
@@ -81,6 +84,10 @@ cd web && npm run typecheck
 cd web && npm run lint            # installs isolated lint-tool dependencies
 cd web && npm run build           # typecheck + both Vite bundles
 ```
+
+Build uses the fast Go tier for pull requests (including `goadk_migration`) and non-main pushes; main pushes and plain `go test ./...` retain the full untagged suite. This is intentionally reduced pre-merge integration coverage: new integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. Fast coverage artifacts are not full integration or live-provider acceptance, and no under-five-minute runtime is promised before measurement.
+
+`tests/testtiers/controlled_integration.json` classifies composed HTTP/SQLite/worker/model or process-restart journeys by behavior, not name prefix or duration. Entries are exact package/test roots; mixed test files and helpers remain intact. When adding or renaming a controlled root, update its manifest entry and rationale and run selector self-tests plus both relevant tiers; stale names fail closed. Keep narrow security/codec/guard and isolated-evidence contracts fast. See `docs/architecture/testing.md` for selection/report invariants.
 
 External test tiers:
 
@@ -132,5 +139,5 @@ E2E tests use the `e2e` build tag and run serially through the scenario reporter
 1. Read the closest nested `AGENTS.md` and relevant architecture document before editing.
 2. Use code intelligence to trace definitions, callers, tests, and frontend/backend consumers before changing shared symbols.
 3. Keep changes scoped; do not mix visual refreshes with SSE/report behavior or unrelated generated output.
-4. Add focused tests for modified behavior. Verify the affected package/UI first, then run `make test`, relevant build checks, and linters as practical.
+4. Add focused tests for modified behavior. Verify the affected package/UI first, then run `make test-pr`, relevant controlled journeys (`make test-controlled` or a package/root selector), full `make test`, build checks, and linters as practical. Do not treat a fast Build pass as full integration acceptance.
 5. Do not commit local binaries, `.env*` secrets, API keys, test databases, or transient E2E output.

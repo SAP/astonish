@@ -32,9 +32,11 @@ and reopen persistence; these are not claimed as browser account-switch tests.
 ## Quick Reference
 
 ```bash
-# Run everything
-make test                         # All Go tests
-cd web && npm run test            # All frontend tests
+# Full untagged suite (includes controlled integration, not all infrastructure tags)
+make test                         # Full untagged Go + frontend Vitest
+make test-unit                    # Compatibility alias, not unit-only
+make test-pr                      # Selector self-tests + fast Go + frontend Vitest
+make test-controlled              # Complementary controlled integration journeys
 
 # Run specific areas
 go test ./pkg/agent/...           # Agent package only
@@ -53,6 +55,23 @@ cd web && npm run test:coverage
 ```
 
 ---
+
+## Untagged execution tiers
+
+Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes retain `go test -v -coverprofile=coverage.out ./...`; plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
+
+Fast is the exact complement of `tests/testtiers/controlled_integration.json`, initially 105 package-qualified controlled roots across four packages. Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
+
+```bash
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+python3 tests/testtiers/runner.py controlled --list  # Validate/discover, no execution
+python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
+  --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1 --report /tmp/controlled.json
+```
+
+`make test-pr` also runs selector self-tests and frontend Vitest. `make test-controlled` runs all complementary controlled journeys; use full `make test` when full untagged coverage is needed. Existing `integration`, `e2e` and `pty` infrastructure tags/targets remain separate and unchanged.
+
+This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence` on main contains full untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
 
 ## Test Architecture
 
@@ -112,8 +131,11 @@ These test individual packages in isolation. Each package directory contains `*_
 #### Running Go unit tests
 
 ```bash
-# All tests
+# Full untagged selection, including controlled integration (not unit-only)
 go test ./...
+
+# Fast review selection; see execution-tier limits above
+python3 tests/testtiers/runner.py fast --count 1
 
 # Single package
 go test ./pkg/tools
@@ -530,7 +552,7 @@ Runs `golangci-lint` on staged Go files. Tests are NOT run pre-commit (too slow)
 | Workflow | What it runs |
 |----------|-------------|
 | `lint.yml` | `golangci-lint run` |
-| `build.yml` | `make build-all` (compiles UI + Go binary) |
+| `build.yml` | UI/Go/native builds, frontend/extension checks; fast Go on PR/non-main push, full untagged Go on main push |
 
 ### Running the full CI equivalent locally
 

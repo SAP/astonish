@@ -34,6 +34,7 @@ func (c contentFetchContext) Done() <-chan struct{}       { return c.ctx.Done() 
 // Real HTTP owner admission, isolated SQLite/worker/ChatRunner, actual HTTP mixed
 // source fetch. Only model decisions and the tool-node transport are controlled.
 func TestBotContentQualityHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	const ai = "Lab releases an open language model."
 	const gamingAI = "Studio demonstrates a language-model-powered game character."

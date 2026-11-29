@@ -255,7 +255,10 @@ func TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria(t *testing.T) {
 // Actual HTTP owner turns create the skill and authorized controls. The real
 // multi-tenant scheduler authenticates its owner and admits persisted occurrences;
 // the production worker executes them. No fabricated run/work/skill/grant rows.
-func TestBotAgentScheduleHTTPAcceptance(t *testing.T) { testBotSkillScheduleHTTPAcceptance(t) }
+func TestBotAgentScheduleHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	testBotSkillScheduleHTTPAcceptance(t)
+}
 
 func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {

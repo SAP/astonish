@@ -199,6 +199,30 @@ class EmployeeAcceptanceTests(unittest.TestCase):
             self.assertIn(test, driver.employee_required(package, driver.EMPLOYEE_GATES[phase][package]))
             self.assertTrue(markers)
 
+    def test_original_authority_expiry_requires_both_scopes_and_negative_control(self):
+        package = './pkg/daemon'
+        parent = 'TestEmployeeOriginalAuthorityExpiryContract'
+        control = 'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl'
+        children = {parent + '/' + scope + suffix
+                    for scope in ('personal', 'team') for suffix in ('', '/original_expiry')}
+        for phase in ('contracts', 'delivery'):
+            names = driver.EMPLOYEE_GATES[phase][package]
+            self.assertIn(parent, names)
+            self.assertIn(control, names)
+            required = driver.employee_required(package, [parent, control])
+            self.assertEqual(set(required), {parent, control} | children)
+            for omitted in children | {control}:
+                with self.subTest(phase=phase, omitted=omitted):
+                    evidence = driver.EmployeeEvidence(required, io.StringIO(), {})
+                    for name in required:
+                        if name != omitted:
+                            evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon',
+                                                          Test=name, Action='pass')))
+                    evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon', Action='pass')))
+                    errors = driver.employee_exact_errors(evidence, package, required)
+                    self.assertTrue(errors)
+                    self.assertTrue(any(omitted in error for error in errors), errors)
+
     def test_explicit_file_delivery_requires_each_scope_and_runtime_marker(self):
         package = './pkg/api'
         parent = 'TestBotEmployeeExplicitFileHTTP'

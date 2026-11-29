@@ -200,6 +200,7 @@ func pinHTTPWorkAttempt(t *testing.T, f *interactiveHTTPFixture, run store.BotRu
 // Actual HTTP admission/readback, scoped SQLite, production worker, factory and
 // ChatRunner, with an explicit historical protocol pin. No verdicts are seeded.
 func TestBotWorkPublicationHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newInteractiveHTTPFixture(t, "read_file", nil, []string{"chat", "tool:execute"}, scope)
@@ -284,6 +285,7 @@ func TestBotWorkPublicationHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotWorkRuntimeHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []string{"fail-repair-pass", "limits", "malformed", "forged-verdict", "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"} {
 			t.Run(string(scope)+"/"+mode, func(t *testing.T) {

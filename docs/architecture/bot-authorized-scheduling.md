@@ -47,6 +47,24 @@ Store coordination tests cover personal/team success, denial, duplicate replay a
 exclusion from later activation. The focused HTTP gate also covers readiness,
 cancellation, restart and original-limit scenarios.
 
+### Original authority expiry contract
+
+`TestEmployeeOriginalAuthorityExpiryContract` owns `<personal|team>/original_expiry`,
+replacing the timing-sensitive `original_expiry` synchronous model callback. A real
+HTTP/private-worker capture leaves its original four-second mandate and running
+production-TTL lease intact. Exact-byte closed-store copies freeze durable observation
+through setup, reject the original mandate at its exact expiry, deliver the supervisor
+cancellation explicitly, and require source commit denial with no changed run or job.
+Premature recovery conflicts while that original lease is live. SQL close/reopen and
+recovery at its original lease expiry interrupt the source and cancel its pending
+operation without replay, renewal, quota changes, applied receipt or final Home speech.
+The separate `TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl` explicitly
+simulates setup longer than a two-second TTL, contrasting a wall-progressing clock
+with frozen validity and exact-boundary denial; no real delay is used. The Employee
+contracts and delivery manifests require both tests and both scope/expiry leaves.
+This proves controlled durable authority/recovery contracts, not wall-timer delivery,
+abrupt process death, deployed-daemon or live-provider behavior.
+
 ### Eventual terminal-stage recovery
 
 Before publication reconciliation, synchronous owner requests and owner-authenticated

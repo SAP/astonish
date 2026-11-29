@@ -336,6 +336,7 @@ func (m *fileFirstHTTPModel) GenerateContent(_ context.Context, r *model.LLMRequ
 // The controlled provider drives actual confined tools; assertions inspect bytes
 // and provider requests, never fabricated model claims about tool success.
 func TestBotFileFirstWorkerHTTP(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			db, owner := setupChannelResolverFixture(t, "file-first", "team", "telegram", "linked")

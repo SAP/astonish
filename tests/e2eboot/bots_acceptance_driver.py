@@ -3057,6 +3057,8 @@ EMPLOYEE_GATES = {
                            'TestChatRuntimeConfiguredSearchProviderParity', 'TestBotScopedChatConfigStrict',
                            'TestBotSharedSearchFailsClosed', 'TestBotSharedSearchTargetDriftContract'],
         './pkg/api': ['TestBotAgentNonexecutionOutcomeBinding', 'TestBotAgentBridgeNonexecutionConcreteIdentity'],
+        './pkg/daemon': ['TestEmployeeOriginalAuthorityExpiryContract',
+                         'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl'],
     },
     'dispatch': {
         './pkg/daemon': ['TestBotPromptDispatchMaintenanceBlocked',
@@ -3079,6 +3081,8 @@ EMPLOYEE_GATES = {
                       'TestBotEmployeeObjectiveInquiryHTTP', 'TestBotEmployeeExplicitFileHTTP',
                       'TestBotInteractiveAuthorityHTTPAcceptance'],
         './pkg/daemon': ['TestBotTitleConfiguredSearchHTTP', 'TestBotTaskScheduleHTTPAcceptance',
+                         'TestEmployeeOriginalAuthorityExpiryContract',
+                         'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl',
                          'TestBotUncertainEffectCrashHTTPNoReplay', 'TestBotConfiguredSearchOwnerResumeHTTP'],
         './pkg/launcher': ['TestBotAutonomousFetchFinalHomePublication'],
     },
@@ -3096,6 +3100,8 @@ EMPLOYEE_GATES = {
     },
 }
 EMPLOYEE_SUBTESTS = {
+    'TestEmployeeOriginalAuthorityExpiryContract': ['personal', 'team'] +
+        [scope + '/original_expiry' for scope in ('personal', 'team')],
     'TestBotSharedSearchTargetDriftContract': ['model', 'provider', 'credential'],
     'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team', 'personal/credential-drift'] +
         [scope + '/' + drift + '-drift' for scope in ('personal', 'team')

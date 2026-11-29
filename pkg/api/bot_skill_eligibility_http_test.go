@@ -40,6 +40,7 @@ func waitBotLearningEligibilityRun(t *testing.T, f *interactiveHTTPFixture, run 
 
 // Exercise production HTTP admission, worker, skill staging and terminal commit.
 func TestBotAgentLearningEligibilityHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {

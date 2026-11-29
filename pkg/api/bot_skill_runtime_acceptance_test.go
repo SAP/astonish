@@ -153,6 +153,7 @@ func assertCanonicalHTTPReport(t *testing.T, body, invocationID, wantText string
 
 // Controlled real HTTP/worker/factory test; no learning or orientation model.
 func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
@@ -397,6 +398,7 @@ func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
 
 // Rejected optional learning is recoverable and must not erase a useful answer.
 func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
@@ -466,6 +468,7 @@ func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentOptionalWorkSchemaHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 		for _, name := range []string{"bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"} {
@@ -618,6 +621,7 @@ func botSkillProducerBody(t *testing.T, req *model.LLMRequest) string {
 // HTTP admission and readback use the production worker, factory and ChatRunner.
 // Only the model and sandbox tool transport are controlled; skills are not seeded.
 func TestBotSkillRuntimeHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		// Removed scenarios: "format-recovery" and "source-learning-reuse".

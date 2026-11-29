@@ -70,10 +70,12 @@ func (m *employeeOperationsModel) GenerateContent(ctx context.Context, r *model.
 // Goal deny/approve/expiry use TestEmployeeGoalExceptionDecisionContract; paused
 // goal capture uses TestPausedGoalCaptureRequiresCompletionCriteria in entstore.
 func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, scenario := range []string{"goal", "task_once", "priority_pause", "memory_deny"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
 				ctx := context.Background()
+				unlockProvisioning := lockDaemonFixtureProvisioning(t)
 				dir := t.TempDir()
 				_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
 				if err != nil {
@@ -105,6 +107,10 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 				if err = ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner.String(), TeamID: team.ID, Role: "member"}); err != nil {
 					t.Fatal(err)
 				}
+				if ods.ForTeam(team.Slug) == nil || ods.ForUser(owner.String()) == nil {
+					t.Fatal("tenant stores unavailable")
+				}
+				unlockProvisioning()
 				repo := ods.ForTeam(team.Slug).Bots()
 				pin := ods.ForTeam(team.Slug).SetSessionPin
 				if scope == store.BotScopePersonal {

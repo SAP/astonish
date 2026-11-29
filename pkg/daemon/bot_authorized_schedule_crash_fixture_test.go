@@ -464,6 +464,208 @@ func testAuthorizedScheduleCrashContracts(t *testing.T, parent context.Context, 
 	}
 }
 
+// testAuthorizedScheduleOriginalExpiry keeps the HTTP-issued authority and real
+// running lease intact. Only observation time changes; no row edits or reissuance
+// are permitted. The supervisor deadline's cancellation is delivered explicitly,
+// as in the former model callback, after durable verification rejects the expiry.
+func testAuthorizedScheduleOriginalExpiry(t *testing.T, parent context.Context, seed entstore.Config, seedHome *regressionHomeBackend, seedObservation time.Time, workerConfig BotWorkerConfig, scope store.BotScope, owner uuid.UUID, orgSlug, teamSlug string, b *store.Bot, source *store.BotRun, pending store.BotOperation) {
+	t.Helper()
+	t.Run("original_expiry", func(t *testing.T) {
+		ctx, finish := authorizedScheduleHTTPStage(t, parent, "original expiry durable denial and recovery")
+		defer finish()
+		var rowTime atomic.Value
+		// Use the immutable HTTP issuance epoch, not a post-setup wall reading.
+		// Fixture copying and SQL reopen cannot spend the original authority TTL.
+		rowTime.Store(seedObservation)
+		now := func() time.Time { return rowTime.Load().(time.Time) }
+		restore := entstore.SetBotRepositoryClockForTest(now)
+		defer restore()
+		dir := t.TempDir()
+		copyClosedScheduleFixture(t, seed.DataDir, dir)
+		home := newRegressionHomeBackend(t)
+		copyClosedScheduleFixture(t, seedHome.documentsRoot, home.documentsRoot)
+		cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
+		var db *entstore.Store
+		var repo store.BotStore
+		var sessions store.SessionStore
+		var jobs store.SchedulerStore
+		var worker *BotWorker
+		modelCalls := 0
+		open := func() {
+			t.Helper()
+			var err error
+			_, db, err = entstore.NewPlatformServices(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = db.InstallBotContentHomeBackend(home); err != nil {
+				t.Fatal(err)
+			}
+			org, err := db.ForOrg(orgSlug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, sessions, jobs = org.ForTeam(teamSlug).Bots(), org.ForTeam(teamSlug).Sessions(), org.ForTeam(teamSlug).ScheduledJobs()
+			if scope == store.BotScopePersonal {
+				repo, sessions, jobs = org.ForUser(owner.String()).Bots(), org.ForUser(owner.String()).Sessions(), org.ForUser(owner.String()).ScheduledJobs()
+			}
+			wc := workerConfig
+			wc.Backend, wc.Sandbox, wc.TurnRegistry, wc.Now, wc.ObserveExecution = db, home, nil, now, nil
+			wc.MandatePolicy = func(c context.Context, ref store.BotMandateRef) (store.BotMandatePolicy, error) {
+				p, err := newProductionBotMandatePolicy(db, &config.AppConfig{})(c, ref)
+				p.TTL = 4 * time.Second
+				return p, err
+			}
+			wc.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+				return &scheduleCrashNoReplayModel{t: t, calls: &modelCalls}, nil
+			}
+			worker, err = NewBotWorker(wc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker.schedulerReady.Store(true)
+		}
+		open()
+		defer func() { worker.Stop(); db.Close() }()
+		ref := *source.MandateRef
+		mandates, err := entstore.NewBotMandateRuntime(repo, worker.config.MandatePolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := mandates.ReadBotMandate(ctx, ref)
+		if err != nil || original.Mandate.ExpiresAt.Sub(original.Provenance.RecordedAt) != 4*time.Second || !seedObservation.Equal(original.Provenance.RecordedAt.Add(time.Millisecond)) || original.Validate(now()) != nil {
+			t.Fatal("original authority or issuance observation changed", err)
+		}
+		if _, err = mandates.VerifyBotMandate(ctx, ref, original.Mandate.Purpose); err != nil {
+			t.Fatal("seed authority not live after setup", err)
+		}
+		initial, err := repo.GetRun(ctx, b.ID, source.ID)
+		if err != nil || !reflect.DeepEqual(initial, source) || !original.Mandate.ExpiresAt.Before(initial.Lease.ExpiresAt) {
+			t.Fatal("seed lost exact running lease or expiry ordering", err)
+		}
+		quota := scheduleCrashQuota(t, ctx, repo, b.ID, source.ID)
+		if quota[0] != 1 || quota[2] < 1 || quota[3] < 1 {
+			t.Fatal("seed lacks real charged capture", quota)
+		}
+		events, err := sessions.ReadTranscriptEvents(ctx, "astonish", owner.String(), b.HomeSessionID.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rowTime.Store(original.Mandate.ExpiresAt)
+		if _, err = mandates.VerifyBotMandate(ctx, ref, original.Mandate.Purpose); !errors.Is(err, store.ErrBotForbidden) {
+			t.Fatal("expired original mandate accepted", err)
+		}
+		commitCtx, cancel := context.WithCancel(execution.WithBotRunIdentity(ctx, execution.BotRunIdentity{BotID: b.ID, RunID: source.ID, Version: source.Version, ActorID: owner.String(), OrgSlug: orgSlug, TeamSlug: teamSlug}))
+		cancel() // Deliver the supervisor's authority deadline, not a new grant.
+		if err = repo.CommitRun(commitCtx, store.BotRunCommit{Lease: initial.Lease, Status: store.RunFailed, Report: store.BotReport{Summary: "Authority expired before source commit."}, Usage: initial.Usage}); err == nil {
+			t.Fatal("expired deadline committed source")
+		}
+		denied, err := repo.GetRun(ctx, b.ID, source.ID)
+		if err != nil || !reflect.DeepEqual(denied, initial) || len(jobs.List(ctx)) != 0 {
+			t.Fatal("denial changed source or activated schedule", err)
+		}
+		recoverer := repo.(interface {
+			RecoverRun(context.Context, store.BotLease) error
+		})
+		if err = recoverer.RecoverRun(ctx, denied.Lease); !errors.Is(err, store.ErrBotConflict) {
+			t.Fatal("premature recovery accepted live authoritative lease", err)
+		}
+		worker.Stop()
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		open() // No caller registry survives SQL reopen.
+		rowTime.Store(denied.Lease.ExpiresAt)
+		if err = repo.(interface {
+			RecoverRun(context.Context, store.BotLease) error
+		}).RecoverRun(ctx, denied.Lease); err != nil {
+			t.Fatal("expired recovery", err)
+		}
+		if err = worker.Poll(ctx); err != nil {
+			t.Fatal("restart recovery Poll", err)
+		}
+		after, err := repo.GetRun(ctx, b.ID, source.ID)
+		if err != nil || after.Status != store.RunInterrupted || !after.Lease.ExpiresAt.IsZero() || after.MandateRef == nil || *after.MandateRef != ref || after.Usage != initial.Usage || modelCalls != 0 || len(jobs.List(ctx)) != 0 || scheduleCrashQuota(t, ctx, repo, b.ID, source.ID) != quota {
+			t.Fatal("recovery renewed authority/usage or replayed work", err)
+		}
+		mandates, err = entstore.NewBotMandateRuntime(repo, worker.config.MandatePolicy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := mandates.ReadBotMandate(ctx, ref)
+		if err != nil || !reflect.DeepEqual(reopened, original) {
+			t.Fatal("recovery changed original mandate", err)
+		}
+		runtime, err := worker.AuthorizedOperations(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, err := runtime.ReadAuthorizedOperation(ctx, ref, pending.ID)
+		if err != nil || op.Status != store.BotOperationCancelled || op.Receipt == nil || op.Receipt.Schedule != nil || op.Receipt.Reason != "authority_or_snapshot_invalid" || op.ID != pending.ID || op.MandateRef != pending.MandateRef || op.IdempotencyKey != pending.IdempotencyKey || !reflect.DeepEqual(op.Provenance, pending.Provenance) || !reflect.DeepEqual(op.Payload, pending.Payload) {
+			t.Fatal("recovery lost captured source or fabricated applied receipt", err)
+		}
+		claim := store.BotEmployeePresentationRequest{BotID: b.ID, RunID: source.ID, ClaimToken: "employee-final:" + source.ID.String()}
+		if _, err = presentationStoreFor(repo).ReadEmployeePresentation(ctx, claim); err == nil {
+			t.Fatal("denied commit acquired final presentation")
+		}
+		afterEvents, err := sessions.ReadTranscriptEvents(ctx, "astonish", owner.String(), b.HomeSessionID.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		initialIDs := map[string]bool{}
+		for _, event := range events {
+			initialIDs[event.ID] = true
+		}
+		for _, event := range afterEvents {
+			if initialIDs[event.ID] || event.Content == nil || event.Content.Role != "model" {
+				continue
+			}
+			for _, part := range event.Content.Parts {
+				if part != nil && (part.Text != "" || part.Thought) {
+					t.Fatalf("denial or recovery published Home speech: %+v", part)
+				}
+			}
+		}
+		t.Log("same HTTP-issued mandate denied commit; premature recovery conflicted; expired SQL recovery interrupted without schedule, final, replay or accounting changes")
+	})
+}
+
+// Simulate the old wall-progressing setup without sleeps or authority edits.
+func TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl(t *testing.T) {
+	epoch := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	var frozen atomic.Value
+	frozen.Store(epoch)
+	now := func() time.Time { return frozen.Load().(time.Time) }
+	mandate := execution.BotMandate{
+		Ref:     execution.BotMandateRef{ID: uuid.New(), BotID: uuid.New(), OrgSlug: "org", TeamSlug: "team", OwnerID: "owner", Revision: 1},
+		Purpose: execution.BotMandatePurposeTask, ExpiresAt: epoch.Add(2 * time.Second),
+		Scopes:      []string{string(execution.CapabilityChat)},
+		Constraints: []execution.BotActionResourceConstraint{{Action: execution.CapabilityChat, Resources: []string{"bot:self"}}},
+		Limits:      execution.BotMandateLimits{MinScheduleIntervalSeconds: 60, MaxSchedules: 1, MaxDailyRuns: 1, MaxConcurrentRuns: 1},
+	}
+	original := mandate.Clone()
+	wallAfterSetup := epoch.Add(3 * time.Second)
+	if err := mandate.Validate(wallAfterSetup); err == nil {
+		t.Fatal("negative control failed: wall-progressing setup must consume the two-second TTL")
+	}
+	for i := 0; i < 100; i++ {
+		if !now().Equal(epoch) || mandate.Validate(now()) != nil {
+			t.Fatal("setup reads consumed frozen original authority")
+		}
+	}
+	frozen.Store(mandate.ExpiresAt.Add(-time.Nanosecond))
+	if err := mandate.Validate(now()); err != nil {
+		t.Fatal("authority rejected before its exact original expiry", err)
+	}
+	frozen.Store(mandate.ExpiresAt)
+	if err := mandate.Validate(now()); err == nil {
+		t.Fatal("authority accepted at its exact original expiry")
+	}
+	if !reflect.DeepEqual(mandate, original) {
+		t.Fatal("observation changed original authority")
+	}
+}
+
 type scheduleCrashNoReplayModel struct {
 	workerTestModel
 	t     *testing.T

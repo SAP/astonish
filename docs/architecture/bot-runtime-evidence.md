@@ -34,7 +34,20 @@ three-mode full capability parity.
 Process admission retains all 28 rows. Helpers may be reused but owned PTYs and
 row call/result/error state are reset and reaped between rows; foreign managers are
 created only for namespace-denial rows. No production process manager is borrowed.
-Synchronous scheduling retains plain `crash_private_capture` in both scopes. The
+Synchronous scheduling retains plain `crash_private_capture` in both scopes.
+`TestEmployeeOriginalAuthorityExpiryContract/<personal|team>/original_expiry`
+now owns the original-mandate-expiry contract independently of the synchronous
+scenario loop. Its real HTTP/private-capture seed retains the running production-TTL
+lease and an original four-second mandate. The copied closed store freezes observation
+time, denies that same mandate at its exact expiry, rejects a cancelled source commit
+and premature lease recovery, then reopens SQL and recovers at the original lease
+expiry without schedule activation, final Home speech, model replay or quota changes.
+`TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl` simulates a three-second
+setup against a two-second authority and contrasts wall-progressing rejection with
+frozen-clock validity, then checks the exact expiry boundary without sleeping.
+Both tests and both scope/expiry leaves are mandatory in Employee contracts and delivery
+manifests; missing evidence is rejected. This is controlled source-level evidence,
+not a deployed-daemon or wall-timer supervisor proof. The
 five later crash boundaries are owned by `TestEmployeeScheduleArtifactCrashRecoveryHTTP`
 at `<personal|team>/<boundary>`: `crash_before_coordinate`,
 `crash_applied_before_presentation`, `crash_schedule_committed`,

@@ -67,9 +67,11 @@ func (m *intentAttemptModel) GenerateContent(ctx context.Context, r *model.LLMRe
 }
 
 func TestBotIntentHTTPWorkerConversation(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			ctx := context.Background()
+			unlockProvisioning := lockDaemonFixtureProvisioning(t)
 			dir := t.TempDir()
 			_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
 			if err != nil {
@@ -101,6 +103,10 @@ func TestBotIntentHTTPWorkerConversation(t *testing.T) {
 			if err := ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner.String(), TeamID: team.ID, Role: "member"}); err != nil {
 				t.Fatal(err)
 			}
+			if ods.ForTeam(team.Slug) == nil || ods.ForUser(owner.String()) == nil {
+				t.Fatal("tenant stores unavailable")
+			}
+			unlockProvisioning()
 			llm := &intentAttemptModel{}
 			pool := &intentHTTPPool{}
 			prepareCalls := 0

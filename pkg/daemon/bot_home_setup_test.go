@@ -50,7 +50,9 @@ func (s *setupHomeFilesBackend) ListBotHomeFiles(_ context.Context, h *sandbox.B
 // Real HTTP routes and tenant middleware, SQLite and the daemon's installed
 // provisioner. Storage backend is controlled; this does not claim live Docker.
 func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
+	unlockProvisioning := lockDaemonFixtureProvisioning(t)
 	dir := t.TempDir()
 	svc, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
 	if err != nil {
@@ -94,6 +96,15 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if ods.ForTeam(team.Slug) == nil {
+		t.Fatal("team store unavailable")
+	}
+	for _, id := range []string{owner, reader, admin} {
+		if ods.ForUser(id) == nil {
+			t.Fatal("personal store unavailable")
+		}
+	}
+	unlockProvisioning()
 	backend := &setupHomeFilesBackend{documentsRoot: t.TempDir()}
 	worker := &BotWorker{config: BotWorkerConfig{Backend: db, Sandbox: backend, WorkerID: "home-test"}}
 	svc.BotFilesFactory = worker.filesForRequest

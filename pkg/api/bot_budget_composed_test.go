@@ -22,6 +22,7 @@ import (
 // HTTP admission + production worker, BudgetLLM, ChatRunner, scoped SQLite
 // CommitRun and publication. Only model, tool and isolated Home are controlled.
 func TestBotBudgetComposedHTTP(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, scheduled := range []bool{false, true} {
 			for _, partial := range []bool{false, true} {

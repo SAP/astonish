@@ -590,7 +590,7 @@ func TestEmployeeSynchronousScheduleHTTPAcceptance(t *testing.T) {
 			t.Fatal("readiness category leaked or lost private cause")
 		}
 	})
-	for _, scenario := range []string{"readiness_denied", "permission_denied", "cancelled", "original_expiry", "cumulative_tools", "issuer_denied"} {
+	for _, scenario := range []string{"readiness_denied", "permission_denied", "cancelled", "cumulative_tools", "issuer_denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			testBotAuthorizedScheduleHTTPScenario(t, false, false, true, scenario)
 		})
@@ -628,6 +628,12 @@ func TestEmployeeScheduleArtifactCrashRecoveryHTTP(t *testing.T) {
 	// prerequisite. The matrix then uses real durable coordinator/presentation
 	// operations, rather than replaying eight scripted provider calls per row.
 	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_contract_seed_artifact")
+}
+
+func TestEmployeeOriginalAuthorityExpiryContract(t *testing.T) {
+	// A real HTTP/private-capture seed retains the actual running lease and pending
+	// operation. Frozen durable rows exercise expiry without racing a model deadline.
+	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_expiry_seed_artifact")
 }
 
 func TestEmployeeScheduleArtifactChangedJobExpiryHTTP(t *testing.T) {
@@ -741,12 +747,9 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			}
 			policy := func(ctx context.Context, ref store.BotMandateRef) (store.BotMandatePolicy, error) {
 				resolved, err := newProductionBotMandatePolicy(db, policyConfig)(ctx, ref)
-				if scenario == "original_expiry" || strings.HasPrefix(scenario, "crash_") {
+				if strings.HasPrefix(scenario, "crash_") {
 					// Isolated fixture's ORIGINAL persisted authority; never renew it.
 					resolved.TTL = 4 * time.Second
-					if scenario == "original_expiry" {
-						resolved.TTL = 2 * time.Second
-					}
 				}
 				return resolved, err
 			}
@@ -787,7 +790,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				}
 				return llm, nil
 			}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
-				if (scenario == "permission_denied" || scenario == "issuer_denied" || scenario == "original_expiry") && q.Run.IsInteractiveChat() {
+				if (scenario == "permission_denied" || scenario == "issuer_denied") && q.Run.IsInteractiveChat() {
 					// RunRequest retains the actual issued lease and its issuance time,
 					// even if startup or private capture spans a supervisor heartbeat.
 					originalClaim, originalClaimAt = q.Run.Lease, q.Now
@@ -807,8 +810,10 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				}
 				return &launcher.BotChatSafeResources{ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: &titleSkillPool{}}, WorkspaceDir: "/workspace", PolicyRuntime: agent.BotPolicyRuntime{Guard: botLiveGuard{repo: repo, request: q}, Classifier: launcher.BotCatalogueClassifier{}}, VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}, nil
 			}}
-			if scenario == "permission_denied" || scenario == "issuer_denied" || scenario == "original_expiry" || strings.HasPrefix(scenario, "crash_") {
-				// The original claim persists this fixture TTL; no database expiry edits.
+			if scenario == "permission_denied" || scenario == "issuer_denied" || (strings.HasPrefix(scenario, "crash_") && scenario != "crash_expiry_seed") {
+				// Existing crash rows use the original four-second lease. The expiry
+				// seed retains the production lease TTL so its original four-second
+				// mandate expires first; neither persisted deadline is rewritten.
 				workerConfig.LeaseTTL = 4 * time.Second
 			}
 			if scenario == "crash_before_coordinate" || scenario == "crash_applied_before_presentation" || strings.HasPrefix(scenario, "crash_contract_") {
@@ -1001,7 +1006,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				boundaryCtx, cancelBoundary := context.WithCancel(ctx)
 				abortBoundary = cancelBoundary
 				defer cancelBoundary()
-				if scenario == "crash_private_capture" {
+				if scenario == "crash_private_capture" || scenario == "crash_expiry_seed" {
 					llm.pendingCapture = cancelBoundary
 				} else if scenario == "crash_presentation_settled" {
 					llm.finalCapture = func(*model.LLMRequest) { finalObserved = true; cancelBoundary() }
@@ -1037,6 +1042,32 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if e != nil || len(operations) != 1 || operations[0].Provenance == nil || operations[0].Provenance.SourceRunID != source.Run.ID {
 					t.Fatalf("boundary lost exact captured source: %+v %v", operations, e)
 				}
+				if scenario == "crash_expiry_seed" {
+					if before.Status != store.RunRunning || before.Lease.ExpiresAt.IsZero() || operations[0].Status != store.BotOperationPending || operations[0].Receipt != nil || len(jobs.List(auth)) != 0 || finalObserved {
+						t.Fatal("expiry seed must retain real running lease and private capture", before, operations)
+					}
+					mandates, e := entstore.NewBotMandateRuntime(repo, policy)
+					if e != nil {
+						t.Fatal(e)
+					}
+					issued, e := mandates.ReadBotMandate(auth, *before.MandateRef)
+					if e != nil {
+						t.Fatal(e)
+					}
+					// Persisted issuance, not clock.Now after private capture, defines
+					// the live observation even when fixture setup outlasts its TTL.
+					seedObservation := issued.Provenance.RecordedAt.Add(time.Millisecond)
+					worker.Stop()
+					registry.Close()
+					finishStage()
+					ctx = authParent
+					finishStage = func() {}
+					if e = db.Close(); e != nil {
+						t.Fatal(e)
+					}
+					testAuthorizedScheduleOriginalExpiry(t, ctx, cfg, backend, seedObservation, workerConfig, scope, owner, org.Slug, team.Slug, b, before, operations[0])
+					return
+				}
 				if strings.HasPrefix(scenario, "crash_contract_") {
 					if before.Status != store.RunSucceeded || operations[0].Status != store.BotOperationPending || operations[0].Receipt != nil || len(jobs.List(auth)) != 0 || len(before.Report.Artifacts) != 1 {
 						t.Fatal("contract seed must be the real committed source, before coordination", before, operations)
@@ -1053,7 +1084,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					return
 				}
 				wantJobs := 1
-				if scenario == "crash_private_capture" {
+				if scenario == "crash_private_capture" || scenario == "crash_expiry_seed" {
 					wantJobs = 0
 					if before.Status != store.RunRunning || operations[0].Status != store.BotOperationPending || operations[0].Receipt != nil {
 						t.Fatalf("not before commit: %+v %+v", before, operations)
@@ -1330,11 +1361,6 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				llm.finalText = "I could not enable the requested daily schedule."
 				captureObserved := false
 				pollCtx := ctx
-				var cancelExpiredAuthority context.CancelFunc
-				if scenario == "original_expiry" {
-					pollCtx, cancelExpiredAuthority = context.WithCancel(ctx)
-					defer cancelExpiredAuthority()
-				}
 				llm.pendingCapture = func() {
 					captureObserved = true
 					current, e := repo.GetRun(auth, b.ID, source.Run.ID)
@@ -1369,30 +1395,6 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 						if response.StatusCode != http.StatusAccepted {
 							t.Fatalf("cancel status=%d", response.StatusCode)
 						}
-					case "original_expiry":
-						mandates, e := entstore.NewBotMandateRuntime(repo, policy)
-						if e != nil {
-							t.Fatal(e)
-						}
-						original, e := mandates.ReadBotMandate(auth, *current.MandateRef)
-						if e != nil || !original.Mandate.ExpiresAt.Before(current.Lease.ExpiresAt) {
-							t.Fatalf("authority must expire before the original lease: %+v %v", original, e)
-						}
-						// Deterministic authority expiry: advance the shared fake clock
-						// past the mandate ExpiresAt instead of sleeping. The store's
-						// mandate read evaluates expiry against this same clock.
-						clock.AdvancePast(original.Mandate.ExpiresAt)
-						// The supervisor's context deadline uses wall time. Deliver its
-						// cancellation at the same expiry boundary without waiting for
-						// that wall-clock timer; durable authority still uses the clock.
-						cancelExpiredAuthority()
-						if clock.Now().Before(original.Mandate.ExpiresAt) {
-							t.Fatal("original mandate authority did not expire under the advanced clock")
-						}
-						afterExpiry, e := mandates.ReadBotMandate(auth, *current.MandateRef)
-						if e != nil || !afterExpiry.Mandate.ExpiresAt.Equal(original.Mandate.ExpiresAt) || afterExpiry.Mandate.Limits != original.Mandate.Limits {
-							t.Fatalf("advancing the clock renewed original authority: %+v %v", afterExpiry, e)
-						}
 					}
 				}
 				llm.finalCapture = func(request *model.LLMRequest) {
@@ -1426,7 +1428,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					}
 				}
 				failed, e := repo.GetRun(auth, b.ID, source.Run.ID)
-				if scenario == "permission_denied" || scenario == "issuer_denied" || scenario == "original_expiry" {
+				if scenario == "permission_denied" || scenario == "issuer_denied" {
 					if e != nil || failed.Status != store.RunRunning || failed.Lease.ExpiresAt.IsZero() || finalObserved {
 						t.Fatalf("denied commit must preserve original running lease without final speech: %+v %v", failed, e)
 					}
@@ -1464,7 +1466,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					}
 					t.Logf("fixture issued TTL=%s, authoritative lease extension=%s, expired under the advanced clock at %s; premature recovery denied, terminal=%s, same authority/usage and model calls=%d", workerConfig.LeaseTTL, deniedLease.ExpiresAt.Sub(originalClaim.ExpiresAt), deniedLease.ExpiresAt.Format(time.RFC3339Nano), failed.Status, deniedCalls)
 				}
-				if scenario != "permission_denied" && scenario != "issuer_denied" && scenario != "original_expiry" && (e != nil || failed.MandateRef == nil || (!failed.Status.Terminal() && failed.Status != store.RunInterrupted) || !failed.Lease.ExpiresAt.IsZero()) {
+				if scenario != "permission_denied" && scenario != "issuer_denied" && (e != nil || failed.MandateRef == nil || (!failed.Status.Terminal() && failed.Status != store.RunInterrupted) || !failed.Lease.ExpiresAt.IsZero()) {
 					t.Fatalf("failed coordinator did not seal source: %+v %v", failed, e)
 				}
 				if !captureObserved {

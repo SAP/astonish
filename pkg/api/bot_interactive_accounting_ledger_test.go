@@ -11,6 +11,7 @@ import (
 )
 
 func TestInteractiveAccountingDurableLedgerAndReplay(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopeTeam, store.BotScopePersonal} {
 		for _, legacy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/legacy=%t", scope, legacy), func(t *testing.T) {

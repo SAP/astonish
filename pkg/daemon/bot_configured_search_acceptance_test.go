@@ -74,9 +74,11 @@ func (m configuredSearchEngineFixture) GenerateContent(_ context.Context, r *mod
 // Real owner HTTP admission -> production worker -> guarded ChatAgent -> exact
 // configured engine -> detail HTTP. No stored run pin or mandate is forged.
 func TestBotConfiguredSearchHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			ctx := t.Context()
+			unlockProvisioning := lockDaemonFixtureProvisioning(t)
 			dir := t.TempDir()
 			_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
 			if err != nil {
@@ -108,6 +110,10 @@ func TestBotConfiguredSearchHTTPAcceptance(t *testing.T) {
 			if err = ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner.String(), TeamID: team.ID, Role: "member"}); err != nil {
 				t.Fatal(err)
 			}
+			if ods.ForTeam(team.Slug) == nil || ods.ForUser(owner.String()) == nil {
+				t.Fatal("tenant stores unavailable")
+			}
+			unlockProvisioning()
 			repo := ods.ForTeam(team.Slug).Bots()
 			pin := ods.ForTeam(team.Slug).SetSessionPin
 			if scope == store.BotScopePersonal {

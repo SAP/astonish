@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,8 +253,14 @@ type interactiveHTTPDatabase struct {
 	reuse bool
 }
 
+// Ent's generated migration tables are package-global and Atlas mutates them
+// during Schema.Create. Serialize fixture provisioning, not worker execution.
+var interactiveHTTPProvisionMu sync.Mutex
+
 func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 	t.Helper()
+	interactiveHTTPProvisionMu.Lock()
+	defer interactiveHTTPProvisionMu.Unlock()
 	ctx := context.Background()
 	dir := t.TempDir()
 	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
@@ -286,6 +293,11 @@ func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 	}
 	if err = ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner, TeamID: team.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
+	}
+	// Open both scoped schemas while provisioning is serialized, so later
+	// HTTP admission and worker calls use cached clients without lazy migration.
+	if ods.ForTeam(team.Slug) == nil || ods.ForUser(owner) == nil {
+		t.Fatal("failed to provision scoped test databases")
 	}
 	return &interactiveHTTPDatabase{cfg: cfg, db: db, org: org, team: team, owner: owner, reuse: true}
 }
@@ -682,6 +694,7 @@ func capabilityHTTPCall(mode capabilityHTTPMode, id, name string, args map[strin
 }
 
 func TestBotAgentProgressHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
@@ -734,6 +747,7 @@ func TestBotAgentProgressHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentCheckHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
@@ -808,6 +822,7 @@ func TestBotAgentCheckHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentSourceFallbackHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
@@ -958,6 +973,7 @@ func TestBotAgentSourceFallbackHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentWorkHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -1019,6 +1035,7 @@ func TestBotAgentWorkHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotInteractiveChatHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, paused := range []bool{false, true} {
 		t.Run(fmt.Sprint("paused=", paused), func(t *testing.T) {
@@ -1045,6 +1062,7 @@ func TestBotInteractiveChatHTTPAcceptance(t *testing.T) {
 	}
 }
 func TestBotInteractivePersonalHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, store.BotScopePersonal)
 	f.model.chatOnly = true
 	run := f.turn()
@@ -1057,6 +1075,7 @@ func TestBotInteractivePersonalHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotInteractiveMissingRegistryHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -1081,6 +1100,7 @@ func TestBotInteractiveMissingRegistryHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotInteractiveAuthorityHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat"})
 	run := f.turn()
 	if !f.model.called {
@@ -1091,6 +1111,7 @@ func TestBotInteractiveAuthorityHTTPAcceptance(t *testing.T) {
 	}
 }
 func TestBotInteractiveQuestionHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newInteractiveHTTPFixture(t, "ask_user", map[string]any{"kind": "text", "prompt": "Which report?"}, []string{"chat", "tool:execute"})
 	run := f.turn()
 	if run.Status != store.RunWaitingApproval {

@@ -187,27 +187,45 @@ func TestCodeWorkspacePreservesDirtyIndexAndUntracked(t *testing.T) {
 	}
 }
 
-// A fresh workspace inherits the source checkout's .codegraph index so the
-// codegraph server reuses it rather than re-indexing from scratch.
+// A fresh workspace inherits the source checkout's .codegraph index (via a
+// symlinked shared cache) so the codegraph server reuses it rather than
+// re-indexing from scratch. The index layout is flat; transient daemon/lock
+// sidecars are not copied.
 func TestCodeWorkspaceCopiesCodegraphIndex(t *testing.T) {
 	ctx := context.Background()
 	for _, copyMode := range []WorkspaceCopyMode{WorkspaceCopyCommitted, WorkspaceCopyCurrentWork} {
 		t.Run(string(copyMode), func(t *testing.T) {
 			dir, m := workspaceTestRepo(t)
-			// Seed a .codegraph index in the source checkout (it is gitignored in
-			// real projects, so it only exists on disk, not in the commit).
-			workspaceTestWrite(t, dir, ".codegraph/graph.db", []byte("INDEX-BYTES"))
-			workspaceTestWrite(t, dir, ".codegraph/meta/status.json", []byte(`{"indexed":true}`))
+			// Real projects symlink .codegraph into a shared cache dir; mirror that
+			// so the copy must resolve the symlink.
+			cache := workspaceTestDir(t)
+			if e := os.WriteFile(filepath.Join(cache, "codegraph.db"), []byte("INDEX-BYTES"), 0644); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(filepath.Join(cache, ".gitignore"), []byte("*\n!.gitignore\n"), 0644); e != nil {
+				t.Fatal(e)
+			}
+			// Transient runtime files that must NOT be copied.
+			for _, name := range []string{"codegraph.db-wal", "codegraph.db-shm", "daemon.pid", "writer.pid", "daemon.log"} {
+				if e := os.WriteFile(filepath.Join(cache, name), []byte("transient"), 0644); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if e := os.Symlink(cache, filepath.Join(dir, ".codegraph")); e != nil {
+				t.Fatal(e)
+			}
 			r, e := m.Create(ctx, WorkspaceCreateOptions{SourceDir: dir, CopyMode: copyMode})
 			if e != nil {
 				t.Fatal(e)
 			}
-			got, e := os.ReadFile(filepath.Join(r.Root, ".codegraph", "graph.db"))
+			got, e := os.ReadFile(filepath.Join(r.Root, ".codegraph", "codegraph.db"))
 			if e != nil || string(got) != "INDEX-BYTES" {
 				t.Fatalf("codegraph index not copied: %q %v", got, e)
 			}
-			if got, e := os.ReadFile(filepath.Join(r.Root, ".codegraph", "meta", "status.json")); e != nil || string(got) != `{"indexed":true}` {
-				t.Fatalf("nested codegraph file not copied: %q %v", got, e)
+			for _, name := range []string{"codegraph.db-wal", "codegraph.db-shm", "daemon.pid", "writer.pid", "daemon.log"} {
+				if _, e := os.Stat(filepath.Join(r.Root, ".codegraph", name)); !os.IsNotExist(e) {
+					t.Fatalf("transient file %s should not be copied: %v", name, e)
+				}
 			}
 		})
 	}

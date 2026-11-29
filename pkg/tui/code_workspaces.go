@@ -405,12 +405,12 @@ func (m model) workspaceRows() []string {
 	case WorkspaceListing:
 		r := []string{"Create new workspace"}
 		for _, w := range p.items {
-			label := first(w.Label, w.ID) + " · " + w.State
+			// Row = session title (or branch); the only status worth surfacing is
+			// whether the workspace is currently open. Internal lifecycle states
+			// (ready/retained/detached) are not shown — they confuse more than help.
+			label := first(w.Label, w.ID)
 			if w.Active {
 				label += " · active"
-			}
-			if w.Retained {
-				label += " · retained"
 			}
 			r = append(r, label)
 		}

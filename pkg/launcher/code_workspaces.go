@@ -347,11 +347,18 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 	}
 	// The list contains only managed independent workspaces. "Work in current
 	// branch" is offered by the /new prompt and the Create-new row, so no
-	// synthetic "current" entry is listed here.
+	// synthetic "current" entry is listed here. Removed tombstones are kept in
+	// the registry for retryable cleanup but are not shown to the user.
 	out := []backend.WorkspaceSummary{}
 	for _, r := range records {
+		if r.State == gitutil.WorkspaceRemoved {
+			continue
+		}
 		active := w.record != nil && r.ID == w.record.ID && w.lease != nil
-		label := "detached"
+		// One workspace maps to one session; the row label is that session's
+		// title, falling back to the branch name. Avoid cryptic internal states
+		// like "detached" — the branch (or title) is enough.
+		label := ""
 		if r.State == gitutil.WorkspaceReady || r.State == gitutil.WorkspaceRetained {
 			if !active {
 				lease, err := w.manager.AcquireLease(ctx, w.project, r.ID)
@@ -361,12 +368,8 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 					_ = lease.Close()
 				}
 			}
-			if branch := gitutil.DetectBranch(r.Root); branch != "" {
-				label = branch
-			}
+			label = gitutil.DetectBranch(r.Root)
 		}
-		// One workspace maps to one session; surface that session's title so the
-		// row reads like a session shortcut. Fall back to the branch label.
 		if b.fileStore != nil {
 			for _, s := range r.Sessions {
 				if s.AppName != codeAppName {
@@ -377,6 +380,9 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 				}
 				break
 			}
+		}
+		if label == "" {
+			label = r.ID
 		}
 		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label})
 	}

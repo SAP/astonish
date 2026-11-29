@@ -456,9 +456,16 @@ func TestCodeWorkspaceManagementRemovalAdapter(t *testing.T) {
 	if err := lazy.RemoveCodeWorkspace(ctx, req.WorkspaceID); err != nil {
 		t.Fatal(err)
 	}
+	// Removed workspaces are filtered out of the user-facing list (tombstones
+	// are retained in the registry only for retryable cleanup).
 	list, err := lazy.ListCodeWorkspaces(ctx)
-	if err != nil || len(list) != 1 || list[0].State != string(gitutil.WorkspaceRemoved) {
-		t.Fatalf("removed registry: %+v %v", list, err)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("removed workspace still listed: %+v %v", list, err)
+	}
+	// The registry tombstone and the removed checkout are still verifiable.
+	records, err := w.manager.List(ctx, w.project)
+	if err != nil || len(records) != 1 || records[0].State != gitutil.WorkspaceRemoved {
+		t.Fatalf("removed registry: %+v %v", records, err)
 	}
 	if _, err := os.Stat(req.WorkingDir); !os.IsNotExist(err) {
 		t.Fatalf("checkout retained: %v", err)

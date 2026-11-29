@@ -61,9 +61,11 @@ func TestBotConfiguredSearchOwnerResumeHTTP(t *testing.T) {
 		drift string
 	}{
 		{store.BotScopePersonal, ""}, {store.BotScopeTeam, ""},
-		{store.BotScopePersonal, "model"}, {store.BotScopeTeam, "model"},
-		{store.BotScopePersonal, "provider"}, {store.BotScopeTeam, "provider"},
-		{store.BotScopePersonal, "credential"}, {store.BotScopeTeam, "credential"},
+		// Fingerprint-only model/provider/credential variations are covered by
+		// TestBotSharedSearchTargetDriftContract at the actual shared executable.
+		// Retain one full credential restore journey to prove durable checkpoint
+		// pinning; both scopes retain normal, dispatch race and extra-tool workers.
+		{store.BotScopePersonal, "credential"},
 		{store.BotScopePersonal, "dispatch-credential"}, {store.BotScopeTeam, "dispatch-credential"},
 		{store.BotScopePersonal, "extra-tool"}, {store.BotScopeTeam, "extra-tool"},
 	} {

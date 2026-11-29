@@ -916,6 +916,23 @@ remain recorded separately; this continuation does not complete phase 4.
 The first consolidation phase added `TestBotEnhancedChatBaseline` in launcher,
 API and daemon packages, plus `TestBotEnhancedChatNoPythonDocker`. These are
 characterization/regression tests, not evidence that consolidation is complete.
+The API aggregate has since been replaced by direct selection of
+`TestBotTitleMandateAcknowledgementHomeHTTP` and `TestBotBudgetComposedHTTP`,
+retaining their assertions without executing them twice in package runs.
+The daemon aggregate is likewise replaced by the independent contracts:
+`TestBotTitleConfiguredSearchHTTP`, `TestBotAuthorizedScheduleHTTPAcceptance`,
+`TestBotEmployeeOperationsHTTPAcceptance`, `TestBotWorkerPauseRecoveryAfterDatabaseReopen`
+and `TestBotWorkerResumedBudgetExhausted`. Use this canonical focused command:
+
+```sh
+go test ./pkg/daemon -count=1 -run '^TestBot(TitleConfiguredSearchHTTP|AuthorizedScheduleHTTPAcceptance|EmployeeOperationsHTTPAcceptance|WorkerPauseRecoveryAfterDatabaseReopen|WorkerResumedBudgetExhausted)$'
+```
+
+`TestBotAgentScheduleHTTPAcceptance` is the canonical scheduled-skill HTTP journey;
+its former skill-named wrapper called the identical helper and is removed without
+changing any helper assertions or personal/team scenario obligations.
+`TestBotRuntimeHTTPAcceptance` is also the canonical occurrence-acknowledgement
+journey; its former occurrence-named forwarding wrapper was redundant.
 The new driver stage is `--stage chat-consolidation --phase baseline`; its latest
 sequential invocation exited **1/FAIL**. Launcher construction passed; API and
 daemon preserved-behavior suites failed. The physical Docker failure was separately

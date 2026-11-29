@@ -162,11 +162,22 @@ python3 -B tests/e2eboot/bots_acceptance_driver.py \
   --stage chat-consolidation --phase baseline
 ```
 
-This stage runs `TestBotEnhancedChatBaseline` in launcher, API and daemon packages
+This stage runs `TestBotEnhancedChatBaseline` in launcher, the five independent
+daemon contracts selected below,
+and the independent `TestBotTitleMandateAcknowledgementHomeHTTP` and
+`TestBotBudgetComposedHTTP` tests in API (without an aggregate wrapper),
 sequentially, using controlled models and isolated HTTP/store fixtures. It records
 package-qualified run/pass evidence and each executed subtest; skipped children,
 missing tests, foreign-package passes and unfinished packages fail. Separate owned
 JSONL logs and a JSON report are printed under `CHAT_CONSOLIDATION_REPORT`.
+The daemon contracts can also be selected directly without duplicate aggregates:
+
+```sh
+go test ./pkg/daemon -count=1 -run '^TestBot(TitleConfiguredSearchHTTP|AuthorizedScheduleHTTPAcceptance|EmployeeOperationsHTTPAcceptance|WorkerPauseRecoveryAfterDatabaseReopen|WorkerResumedBudgetExhausted)$'
+```
+
+Scheduled skill scenarios use `pkg/daemon::TestBotAgentScheduleHTTPAcceptance`;
+the retired skill-named wrapper executed the same helper and assertions.
 
 It then runs the success-asserting `TestBotEnhancedChatNoPythonDocker` against a
 new disposable session using the unchanged default template. Its **specific
@@ -261,8 +272,8 @@ The controller now executes these fixed selectors, not an unconditional placehol
 
 | Tier | Required tests and boundary |
 | --- | --- |
-| `controller-api` | `pkg/api`: `TestBotEnhancedChatBaseline`, `TestBotTitleConfirmedLaterQuestionContinuation`, `TestBotProgressRecoveryHTTP`, `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`, `TestBotTitleAnswerAuthorityHTTPRegression`, `TestBotHistoryStreamHTTPAcceptance`, `TestBotResumeNoReplayAfterEffect`. Isolated HTTP/worker progress, typed answers and history plus adapter no-replay; controlled models, not physical compute. |
-| `controller-daemon` | `pkg/daemon`: `TestBotEnhancedChatBaseline`, `TestBotFileFirstWorkerHTTP`, `TestBotWorkerPollRecoversCrashAfterDatabaseReopen`, `TestBotWorkerPublicationIdlePollAndUncertainReplay`, `TestProductionBotWorkerBorrowsChatResources`, `TestBotHomeSessionRecoveryPreflight`, `TestBotIntentHTTPWorkerDraftApprovalExactOnce`, `TestBotApproveContinueHTTPWorkerExactOnce`, `TestBotUncertainEffectRestartHTTPNoReplay`. HTTP title/search/schedule/owner-priority and file-first fixtures plus narrower lifecycle/resource checks; approval journeys revoke membership after admission and approval/requeue before claim. |
+| `controller-api` | `pkg/api`: `TestBotTitleMandateAcknowledgementHomeHTTP`, `TestBotBudgetComposedHTTP`, `TestBotTitleConfirmedLaterQuestionContinuation`, `TestBotProgressRecoveryHTTP`, `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`, `TestBotTitleAnswerAuthorityHTTPRegression`, `TestBotHistoryStreamHTTPAcceptance`, `TestBotResumeNoReplayAfterEffect`. Isolated HTTP/worker progress, typed answers and history plus adapter no-replay; controlled models, not physical compute. |
+| `controller-daemon` | `pkg/daemon`: `TestBotTitleConfiguredSearchHTTP`, `TestBotAuthorizedScheduleHTTPAcceptance`, `TestBotEmployeeOperationsHTTPAcceptance`, `TestBotWorkerPauseRecoveryAfterDatabaseReopen`, `TestBotWorkerResumedBudgetExhausted`, `TestBotFileFirstWorkerHTTP`, `TestBotWorkerPollRecoversCrashAfterDatabaseReopen`, `TestBotWorkerPublicationIdlePollAndUncertainReplay`, `TestProductionBotWorkerBorrowsChatResources`, `TestBotHomeSessionRecoveryPreflight`, `TestBotIntentHTTPWorkerDraftApprovalExactOnce`, `TestBotApproveContinueHTTPWorkerExactOnce`, `TestBotUncertainEffectRestartHTTPNoReplay`. HTTP title/search/schedule/owner-priority and file-first fixtures plus narrower lifecycle/resource checks; approval journeys revoke membership after admission and approval/requeue before claim. |
 | `controller-store` | `pkg/store/entstore`: `TestBotRuntimeSupervisorLeaseLossCancels`, `TestBotHomeFileCommitFence`, `TestBotApprovalResumeFenced`, `TestBotApprovalRequeueCurrentAuthority`, `TestBotApprovalConcurrentConsumption`, `TestBotProgressQueuedAuthorityLoss`, `TestBotAuthorizedScheduleQueuedReconciliation`, `TestBackupFileFirstRestoreGuards`, `TestBackupFileFirstRestoreFilesBeforeSQL`, `TestBackupFileFirstRestore`, `TestBackupFileFirstMappingRunAuthorityAndOpaqueContent`, `TestBackupFileFirstMappingIndependentOwnership`, `TestBackupFileFirstReconciliationPreservesQuiescence`. Temporary SQLite authority plus the files-before-SQL fault fixture; not physical cross-backend restore. |
 | `controller-docker` | `pkg/daemon`: `TestBotEnhancedChatNoPythonDocker`, `TestBotNewMessageDockerBetweenCallReproduction`, `TestBotEnhancedChatTeamNoPythonDocker`. Explicit opt-in physical personal and team default-layer subset, including a stopped-compute read; no all-mode or live Kubernetes claim. |
 

@@ -517,6 +517,9 @@ func (j *journeyJobs) Remove(id string) error { return j.store.Remove(j.ctx, id)
 // Authentication, model, isolated tool and registered home are controlled. Public
 // HTTP activation uses the installed production worker readiness checks; no
 // activation, home, version or successful run outcomes are seeded with SQL.
+// This is also the occurrence-acknowledgement contract: HTTP activation, real
+// executor/store admission, stale-occurrence replay, worker polling, approval
+// continuation, and HTTP run readback are exercised by this single journey.
 func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

@@ -97,7 +97,7 @@ def quality_env(stage, source):
 
 
 SKILLS_TESTS = {
-    "scheduling": ("./pkg/daemon", "TestBotSkillScheduleHTTPAcceptance", tuple(
+    "scheduling": ("./pkg/daemon", "TestBotAgentScheduleHTTPAcceptance", tuple(
         f"{scope}/{scenario}" for scope in ("personal", "team")
         for scenario in ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
                          "task-once", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),

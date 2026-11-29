@@ -257,8 +257,6 @@ func TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria(t *testing.T) {
 // the production worker executes them. No fabricated run/work/skill/grant rows.
 func TestBotAgentScheduleHTTPAcceptance(t *testing.T) { testBotSkillScheduleHTTPAcceptance(t) }
 
-func TestBotSkillScheduleHTTPAcceptance(t *testing.T) { testBotSkillScheduleHTTPAcceptance(t) }
-
 func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {

@@ -737,8 +737,10 @@ def scenario_coverage_errors(evidences, root=ROOT):
 CONSOLIDATION_PHASES = ('baseline', 'runtime', 'storage', 'controller', 'events', 'clients', 'all')
 CONSOLIDATION_BASELINE = {
     './pkg/launcher': ['TestBotEnhancedChatBaseline'],
-    './pkg/api': ['TestBotEnhancedChatBaseline'],
-    './pkg/daemon': ['TestBotEnhancedChatBaseline'],
+    './pkg/api': ['TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP'],
+    './pkg/daemon': ['TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+                     'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+                     'TestBotWorkerResumedBudgetExhausted'],
 }
 
 
@@ -904,7 +906,8 @@ CONSOLIDATION_CONTROLLER = {
         'TestBotAuthenticationEvidenceHTTPAcceptance', 'TestBotFileDeliveryHTTPNativeAuthorization',
         'TestBotContinueInteractiveRouteRequiresAuthentication', 'TestBotPlanningOwnerHTTPControls',
         'TestCapturedDrillOccurrenceExactAndNoReplay', 'TestCapturedDrillRepeatedOccurrenceConcurrentNoReplay',
-        'TestBotEnhancedChatBaseline', 'TestBotTitleConfirmedLaterQuestionContinuation',
+        'TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP',
+        'TestBotTitleConfirmedLaterQuestionContinuation',
         'TestBotProgressRecoveryHTTP', 'TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP',
         'TestBotTitleAnswerAuthorityHTTPRegression', 'TestBotHistoryStreamHTTPAcceptance',
         'TestBotResumeNoReplayAfterEffect', 'TestBotResumeUnusedTargetDenialRestoresExactAction',
@@ -917,7 +920,9 @@ CONSOLIDATION_CONTROLLER = {
         'TestBotConfiguredServiceAdmissionHTTP', 'TestCapturedScheduledDrillDriftHTTP',
         'TestScheduledDrillApprovalHasNoCapturedChildAuthority',
         'TestAllModeDockerFixtureContract', 'TestAllModeDockerModelScript',
-        'TestBotEnhancedChatBaseline', 'TestBotFileFirstWorkerHTTP',
+        'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+        'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+        'TestBotWorkerResumedBudgetExhausted', 'TestBotFileFirstWorkerHTTP',
         'TestBotWorkerPollRecoversCrashAfterDatabaseReopen', 'TestBotWorkerPublicationIdlePollAndUncertainReplay',
         'TestProductionBotWorkerBorrowsChatResources', 'TestBotHomeSessionRecoveryPreflight',
         'TestProductionBotTemplateAssemblySource', 'TestProductionBotTemplateBootstrapCapture',
@@ -985,9 +990,11 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
     'controller-api': {
         'TestBotPlanningOwnerHTTPControls': ['personal', 'team'],
         'TestBotAuthenticationEvidenceHTTPAcceptance': ['oauth_capability_deny', 'local_evidence'],
-        'TestBotEnhancedChatBaseline': ['title_question_answer_once', 'budget_stops_without_replay'] +
-            ['title_question_answer_once/' + scope + '/' + answer
-             for scope in ('personal', 'team') for answer in ('option', 'custom')],
+        'TestBotTitleMandateAcknowledgementHomeHTTP': [scope + '/' + answer
+            for scope in ('personal', 'team') for answer in ('option', 'custom')],
+        'TestBotBudgetComposedHTTP': [scope + '/scheduled=' + scheduled + '/partial=' + partial
+            for scope in ('personal', 'team') for scheduled in ('false', 'true')
+            for partial in ('false', 'true')],
         'TestBotProgressRecoveryHTTP': ['personal', 'team'],
         'TestBotProgressLifecycleHTTP': ['personal', 'team', 'personal/lost-authority', 'team/lost-authority'],
         'TestBotProgressRestartHTTP': ['personal', 'team'],
@@ -1019,14 +1026,13 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
             if scope == 'personal' or mode != 'studio'],
         'TestCapturedScheduledDrillDriftHTTP': [scope + '/' + variant
             for scope in ('personal', 'team') for variant in ('suite', 'tool', 'arguments', 'restricted-shell')],
-        'TestBotEnhancedChatBaseline': ['title_configured_search', 'schedule_confirmation_then_execution',
-            'owner_priority_and_control', 'paused_recovery', 'continuation_preserves_budget'] +
-            [child + '/' + scope for child in ('schedule_confirmation_then_execution', 'paused_recovery')
-             for scope in ('personal', 'team')] +
-            ['title_configured_search/' + scope + '/missing=' + missing
-             for scope in ('personal', 'team') for missing in ('false', 'true')] +
-            ['owner_priority_and_control/' + scope + '/' + scenario for scope in ('personal', 'team')
+        'TestBotTitleConfiguredSearchHTTP': [scope + '/missing=' + missing
+             for scope in ('personal', 'team') for missing in ('false', 'true')],
+        'TestBotAuthorizedScheduleHTTPAcceptance': ['personal', 'team'],
+        'TestBotEmployeeOperationsHTTPAcceptance': [scope + '/' + scenario for scope in ('personal', 'team')
              for scenario in ('goal', 'paused_goal', 'task_once', 'priority_pause', 'deny', 'memory_deny', 'approve', 'expiry')],
+        'TestBotWorkerPauseRecoveryAfterDatabaseReopen': ['personal', 'team'],
+        'TestBotWorkerResumedBudgetExhausted': [],
         'TestBotFileFirstWorkerHTTP': ['personal', 'team'],
         'TestBotConfigurationProductionPolicyHTTP': ['personal', 'team'],
         # Real subprocess crash/reopen and loopback HTTP evidence, not physical Docker.

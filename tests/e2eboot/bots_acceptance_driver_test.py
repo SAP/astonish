@@ -3278,7 +3278,7 @@ class AcceptanceDriverTests(unittest.TestCase):
 
     def test_controller_manifest_preserves_required_acceptance_mapping(self):
         expected = {
-            'controller-api': ('./pkg/api', {'TestBotEnhancedChatBaseline',
+            'controller-api': ('./pkg/api', {'TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP',
                 'TestBotTitleConfirmedLaterQuestionContinuation', 'TestBotProgressRecoveryHTTP',
                 'TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP',
                 'TestBotTitleAnswerAuthorityHTTPRegression', 'TestBotHistoryStreamHTTPAcceptance',
@@ -3286,7 +3286,9 @@ class AcceptanceDriverTests(unittest.TestCase):
                 'TestBotResumeAmbiguousConsumptionNeverRetryable', 'TestBotChatExactApprovalContinuation',
                 'TestBotResumeModelPreservesExactNumbers', 'TestBotMCPApprovalCheckpointTargetBinding'}),
             'controller-daemon': ('./pkg/daemon', {'TestAllModeDockerFixtureContract', 'TestAllModeDockerModelScript',
-                'TestBotEnhancedChatBaseline', 'TestBotFileFirstWorkerHTTP',
+                'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+                'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+                'TestBotWorkerResumedBudgetExhausted', 'TestBotFileFirstWorkerHTTP',
                 'TestBotWorkerPollRecoversCrashAfterDatabaseReopen', 'TestBotWorkerPublicationIdlePollAndUncertainReplay',
                 'TestProductionBotWorkerBorrowsChatResources', 'TestBotHomeSessionRecoveryPreflight',
                  'TestProductionBotTemplateAssemblySource', 'TestProductionBotTemplateBootstrapCapture',
@@ -3340,10 +3342,26 @@ class AcceptanceDriverTests(unittest.TestCase):
             self.assertEqual(set(actual_names), names)
             self.assertEqual(len(actual_names), len(names))
         children = driver.CONSOLIDATION_CONTROLLER_SUBTESTS
+        self.assertEqual(driver.CONSOLIDATION_BASELINE['./pkg/api'],
+                         ['TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP'])
+        self.assertEqual(set(children['controller-api']['TestBotTitleMandateAcknowledgementHomeHTTP']),
+                         {scope + '/' + answer for scope in ('personal', 'team') for answer in ('option', 'custom')})
+        self.assertEqual(set(children['controller-api']['TestBotBudgetComposedHTTP']),
+                         {scope + '/scheduled=' + scheduled + '/partial=' + partial
+                          for scope in ('personal', 'team') for scheduled in ('false', 'true')
+                          for partial in ('false', 'true')})
         self.assertEqual(children['controller-store']['TestBotApprovalConcurrentConsumption'], ['personal', 'team'])
         self.assertEqual(len(children['controller-api']['TestBotTitleAnswerAuthorityHTTPRegression']), 16)
-        self.assertIn('title_configured_search/team/missing=true', children['controller-daemon']['TestBotEnhancedChatBaseline'])
-        self.assertIn('owner_priority_and_control/personal/priority_pause', children['controller-daemon']['TestBotEnhancedChatBaseline'])
+        self.assertEqual(driver.CONSOLIDATION_BASELINE['./pkg/daemon'], [
+            'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+            'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+            'TestBotWorkerResumedBudgetExhausted'])
+        self.assertIn('team/missing=true', children['controller-daemon']['TestBotTitleConfiguredSearchHTTP'])
+        self.assertIn('personal/priority_pause', children['controller-daemon']['TestBotEmployeeOperationsHTTPAcceptance'])
+        self.assertEqual(children['controller-daemon']['TestBotAuthorizedScheduleHTTPAcceptance'], ['personal', 'team'])
+        self.assertEqual(children['controller-daemon']['TestBotWorkerPauseRecoveryAfterDatabaseReopen'], ['personal', 'team'])
+        self.assertEqual(children['controller-daemon']['TestBotWorkerResumedBudgetExhausted'], [])
+        self.assertNotIn('TestBotEnhancedChatBaseline', children['controller-daemon'])
         self.assertIn('team/schedule_create/disabled-unrelated', children['controller-store']['TestBotAuthorizedScheduleQueuedReconciliation'])
         self.assertIn('personal/interrupt-sql', children['controller-store']['TestBackupFileFirstRestoreFilesBeforeSQL'])
         self.assertIn('team/interrupt-sql', children['controller-store']['TestBackupFileFirstRestoreFilesBeforeSQL'])

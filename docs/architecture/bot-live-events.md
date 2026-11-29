@@ -562,7 +562,7 @@ conflicting effect receipts retain uncertainty and no-replay behavior. No dispat
 arguments or protected metadata are added to public events, and the ordinary
 last-turn/Markdown/`isReport` report marker gate is unchanged. The controlled
 `TestBotAgentBridgeActualDispatch` exercises the genuine progressive resolver and
-authorization gate; `TestBotEnhancedChatBaseline/title_configured_search` exercises
+authorization gate; `pkg/daemon::TestBotTitleConfiguredSearchHTTP` exercises
 the isolated daemon HTTP title/answer/search/detail workflow in personal/team scopes.
 
 ## Verification and integration boundaries

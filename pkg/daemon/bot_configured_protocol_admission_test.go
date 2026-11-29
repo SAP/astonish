@@ -89,6 +89,9 @@ const configuredProtocolTask = "Read the configured echo fixture, search for con
 // Generic MCP annotations are not authority: the scheduled row must checkpoint
 // the exact action, rather than silently granting a supposedly read-only tool.
 func TestBotConfiguredProtocolAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tools.SetAllowPrivateNetworks(true)
@@ -509,6 +512,9 @@ type configuredProtocolPolicyPool struct{ *configuredProtocolPool }
 func (*configuredProtocolPolicyPool) GetBackend() sandbox.Backend { return &templateWiringBackend{} }
 
 func TestBotConfiguredProtocolPolicyBoundaries(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	backing := newConfiguredAdmissionBacking(t)

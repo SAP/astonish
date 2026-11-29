@@ -101,8 +101,10 @@ def quality_env(stage, source):
 SKILLS_TESTS = {
     "scheduling": ("./pkg/daemon", "TestBotAgentScheduleHTTPAcceptance", tuple(
         f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
-                         "task-once", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
+        for scenario in ("create-schedule", "duplicate-wake", "feedback-latest",
+                         "remaining-fresh-occurrence-admissions-after-restart", "denied-resource",
+                         "task-once", "enable-disable-state", "remove-then-manual",
+                         "import-rollback", "foreign-import", "legacy-import"))),
     "runtime": ("./pkg/api", "TestBotSkillRuntimeHTTPAcceptance", tuple(
         f"personal/{scenario}" for scenario in (
             "draft-before-tools", "reuse", "feedback", "greeting", "malformed",
@@ -114,12 +116,28 @@ SKILLS_TESTS = {
         "quota", "schema-upgrade")),
 }
 
+# Fixture contracts are selected by exact entry point and leaf, not a broad
+# TestSkillSchedule regex that could silently omit or add an obligation.
+SKILLS_EXTRA_TESTS = {
+    "scheduling": (
+        ("TestSkillScheduleAgentToolsUseSharedCatalog", tuple(
+            f"interactive={interactive}/{stage}" for interactive in ("false", "true")
+            for stage in ("read", "select-skill", "fetch", "save-skill", "feedback"))),
+        ("TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria",
+         ("controlled-placeholder", "unsupported-claim")),
+        ("TestSkillScheduleDeniedFixturePreservesUnfinishedWork", ()),
+    ),
+}
+
 
 class SkillsEvidence(GoEvidence):
     def __init__(self, stage):
         package, test, cases = SKILLS_TESTS[stage]
         self.package = "github.com/SAP/astonish/" + package.removeprefix("./")
         self.required_names = {test, *(f"{test}/{case}" for case in cases)}
+        for extra_test, extra_cases in SKILLS_EXTRA_TESTS.get(stage, ()):
+            self.required_names.update({extra_test, *(
+                f"{extra_test}/{case}" for case in extra_cases)})
         super().__init__(self.required_names)
 
     def errors(self):
@@ -216,8 +234,8 @@ AGENT_CONTINUITY_TESTS = (
     ("pkg/daemon", "TestBotAgentScheduleHTTPAcceptance", tuple(
         f"{scope}/{scenario}" for scope in ("personal", "team")
         for scenario in ("create-schedule", "duplicate-wake", "feedback-latest",
-                         "remaining-fresh-occurrences-after-restart", "denied-resource", "task-once",
-                         "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
+                         "remaining-fresh-occurrence-admissions-after-restart", "denied-resource", "task-once",
+                         "enable-disable-state", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
 )
 # Exact implemented integration entry points and leaves. Legacy skill tests are
 # NOT a substitute for agent CAS/projection/reopen and restore/quiescence proof.
@@ -355,7 +373,8 @@ def main(argv=None):
         return run_agent_stage(args.agent_stage, os.environ)
     if args.skills_stage:
         package, test, _ = SKILLS_TESTS[args.skills_stage]
-        return 0 if run(go_command(package, (test,)), skills_env(os.environ),
+        tests = (test, *(name for name, _ in SKILLS_EXTRA_TESTS.get(args.skills_stage, ())))
+        return 0 if run(go_command(package, tests), skills_env(os.environ),
                         SkillsEvidence(args.skills_stage)) else 1
     if args.quality_stage:
         package, test, _ = QUALITY_TESTS[args.quality_stage]

@@ -233,6 +233,9 @@ func TestBotUncertainEffectCrashHTTPWorker(t *testing.T) {
 }
 
 func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			ctx := context.Background()

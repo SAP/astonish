@@ -212,6 +212,9 @@ func configuredBrowserCDP(t *testing.T, payload []byte) (*httptest.Server, *atom
 }
 
 func TestBotConfiguredBrowserAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SUDO_USER", "")

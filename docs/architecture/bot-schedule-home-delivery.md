@@ -20,4 +20,51 @@ Background guidance also requires at most one tool call per model response and w
 
 `TestBotPromptHomeDeliveryModes`, `TestBotPromptSerialToolGeneration` and `TestBotChatFactoryPromptInjection` cover prompt selection/injection. `TestBotAutonomousFetchFinalHomePublication` drives the real factory, checkpoint, runner, finite 100,000-token meter and SQLite publication with a controlled provider/weather tool: sizable fetch → final answer → committed Home report, replay-safe publication and no external notification. This is controlled execution coverage, not proof of a live model following the guidance. Serial generation is tested as a prompt contract, not attributed as the cause of the Home-post discovery failure.
 
+
+## Scheduled-skill lifecycle evidence
+
+`TestBotAgentScheduleHTTPAcceptance` retains one real HTTP journey per personal/team
+scope. The provider, retained Home, tool pool and source HTTP response are controlled
+fixtures; production repositories, authorization, scheduler dispatch and worker
+execution supply the state transitions. This is not a live-provider, physical
+process-crash or current-CI claim.
+
+- `create-schedule` learns a method through owner Chat and captures/applies an
+  authorized thin schedule binding. The schedule names the saved skill and
+  invocation, rather than copying the method into scheduler instructions.
+- `duplicate-wake` owns durable **admission**, not a completed report: dispatching
+  the same occurrence twice admits one queued run with the saved skill ID and
+  invocation. `remaining-fresh-occurrence-admissions-after-restart` likewise checks
+  distinct/replayed occurrences after worker reconstruction; queued bindings are
+  not proof those occurrences executed. Admission-only runs are canceled after
+  binding/identity checks so later worker turns cannot accidentally execute them.
+- `feedback-latest` owns **execution**: owner feedback and manual reuse advance the
+  retained head, and the next scheduled run uses the same skill ID and the current
+  head revision. It exercises duplicate dispatch, fresh source retrieval and
+  no replay through the real worker. Freshness/latest-head execution obligations
+  are retained here, not inferred from the admission-only leaves.
+- `enable-disable-state` invokes the production owner `ChangeTrigger` API on the
+  existing binding: enabled → disabled → enabled. It checks scheduler Enabled,
+  restored NextRun/cadence and skill/invocation identity without modifying the
+  skill head. It does not simulate another model review or operation receipt.
+- `remove-then-manual` removes that binding through `ChangeTrigger`, verifies the
+  scheduler row is gone, and then reuses the retained skill through a real manual
+  owner turn. Removal does not delete the method. Authorized Chat control capture
+  is demonstrated by creation, not claimed for these direct owner-API transitions.
+- `denied-resource`, `task-once`, `import-rollback`, `foreign-import` and
+  `legacy-import` retain denial truthfulness, manual latest-head reuse and
+  conservative import boundaries in both scopes.
+
+`tests/e2eboot/employee_http_acceptance.py --skills-stage scheduling` selects the
+canonical journey plus the exact fixture-contract entry points
+`TestSkillScheduleAgentToolsUseSharedCatalog`,
+`TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria` and
+`TestSkillScheduleDeniedFixturePreservesUnfinishedWork`. Their explicit leaf
+inventories require both interactive modes, supported/unsupported review claims
+and unfinished denied work. `--agent-stage continuity` requires every canonical
+schedule lifecycle leaf in addition to the API restart cases. Missing, skipped,
+failed or wrong-package evidence cannot satisfy those obligations. Driver
+self-tests validate selection/evidence rejection only; a current controlled Go
+journey still must run before reporting runtime acceptance.
+
 Regression coverage: `TestInteractiveBotScheduleUsesHomeAdapter` inspects the actual interactive model declaration (failed before the wiring change); `TestInteractiveBostonScheduleReviewedHomeOwnership` invokes that adapter and saves a disabled same-Bot schedule through separate owner review, checking no external binding or legacy delivery callback. `TestBotScheduleProposalCannotSmuggleExternalDelivery` rejects transport changes in schedule proposals without blocking separately reviewed configuration.

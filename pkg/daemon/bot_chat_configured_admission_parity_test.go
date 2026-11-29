@@ -298,6 +298,9 @@ func (m *configuredAdmissionModel) generateContent(ctx context.Context, r *model
 // public Bot admissions, not a fabricated team Studio endpoint. Shared team Chat
 // construction is covered by the scoped-runtime tests in launcher.
 func TestBotChatConfiguredAdmissionParityHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	runConfiguredAdmissionParityHTTP(t, false)
 }
 

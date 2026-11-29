@@ -350,6 +350,9 @@ func (m *configuredProcessModel) GenerateContent(ctx context.Context, r *model.L
 }
 
 func TestBotConfiguredProcessAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	backing := newConfiguredAdmissionBacking(t)

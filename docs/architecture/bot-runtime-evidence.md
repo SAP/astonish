@@ -1,5 +1,50 @@
 # Bot runtime report evidence
 
+## Isolated workflow execution and evidence — 2026-11-29
+
+Selected daemon workflow wrappers start the same test executable with an anchored,
+exact root selector. Only the selected child enters the unchanged fixture/matrix;
+parents replay observed child paths **after zero child exit and valid results**.
+This is source-level subprocess isolation, not a deployed-daemon or physical
+sandbox proof. Parent replay bodies acknowledge completed child assertions; they
+must not be described as a second execution of the HTTP journey.
+
+The acceptance-driver subprocess self-tests use the actual
+`pkg/daemon/bot_isolated_workflow_test.go` helper in an owned temporary Go module,
+not hand-authored passing JSON. They require real `test2json` root/leaf RUN/PASS,
+nested `personal/leaf` plus `personal` without accidental `personal#01`, a
+slash-named `team/leaf` without an invented `team` PASS, and genuine Go duplicate
+names `duplicate`/`duplicate#01`. Actual failing and skipped child assertions fail
+the wrapper and cannot satisfy leaf manifests. Covered body blocks match direct
+execution, with separate child and parent counter files in the forwarded
+`-test.gocoverdir`. The tests are imported by the standard
+`bots_acceptance_driver_test.py` gate and can also run independently:
+
+```sh
+python3 -B -m unittest discover -s tests/e2eboot -p bot_isolated_workflow_acceptance_test.py -v
+```
+
+Fresh scoped source evidence: three subprocess self-tests passed (exit 0).
+The actual full `TestBotConfiguredProtocolAdmissionHTTP` matrix was additionally
+run directly and through isolation using one covered daemon test binary.
+Both commands exited 0 and passed the unchanged controller manifest's root plus
+all seven exact retained leaves (8 qualified identities, no driver errors).
+Both executions covered exactly the same **517 daemon blocks**; direct execution
+wrote one counter file and isolated execution wrote two. Raw JSONL and merged
+coverage profiles are retained at
+`/var/folders/25/vdpvwgcn3l339t_2pkd70dmm0000gn/T/astonish-isolated-evidence-wpy1l_wy/`.
+This scoped comparison does not certify other matrices, an integrated acceptance
+report, paid providers, user runtime, or deployment. Diagnostic output from child
+logs is not promoted into separately test-bound parent marker evidence.
+
+The standard driver suite ran 192 tests with one unrelated source-inventory
+failure: `test_chat_consolidation_manifests_are_real_and_documented` could not
+find `TestBotPreparedPlanAnnouncementResume` in its collected source. The three
+new tests also passed through the standard suite's import independently (exit 0);
+this evidence does not claim a clean full driver gate. Full output is retained at
+`/tmp/astonish-isolated-driver-selftests.log`.
+
+
 ## Reduced canonical contract matrices — current source
 
 Strict selectors require the actual retained leaves, not obsolete Cartesian
@@ -80,6 +125,23 @@ not abrupt process death, production backup, deployed-daemon or live-provider pr
 No duplicate plain crash paths were present in the Python manifests. Historical
 completed reports below do not certify this new fixture or its redistributed paths;
 a fresh exact-leaf run is required.
+
+## Process-isolated workflow execution — current source
+
+Schedule admission, synchronous dispatch, artifact crash/expiry, uncertain-effect
+restart/crash and recovered-cleanup workflow parents call `runIsolatedBotWorkflow`
+before creating fixtures or changing clocks/transports. Parallel parents execute
+only their exact top-level test in separate copies of the current test executable;
+nested fixture helpers and the deliberate crash-handshake worker remain unchanged.
+Original authority TTLs, safety assertions and scenario inventories are not relaxed.
+
+Successful child subtest paths are replayed only after a zero child exit and an
+observed child PASS for every replayed result, retaining Go JSONL acceptance leaves.
+The helper forwards the active `-test.gocoverdir`, so successful workflow subprocess
+coverage contributes to the parent `go test -coverprofile` rather than silently
+reporting only orchestration coverage. Deliberately killed crash-handshake processes
+still cannot supply a normal-exit coverage receipt. This is controlled fixture
+concurrency, not proof of deployed-daemon parallelism or real-provider performance.
 
 ## Fast replacement acceptance mapping — current source
 
@@ -1033,8 +1095,13 @@ go test ./pkg/daemon -count=1 -run '^TestBot(TitleConfiguredSearchHTTP|Authorize
 ```
 
 `TestBotAgentScheduleHTTPAcceptance` is the canonical scheduled-skill HTTP journey;
-its former skill-named wrapper called the identical helper and is removed without
-changing any helper assertions or personal/team scenario obligations.
+its former skill-named wrapper called the identical helper and was redundant. The
+current lifecycle coverage deliberately separates scheduler admission from worker
+execution; see [Bot scheduling and Home delivery](bot-schedule-home-delivery.md#scheduled-skill-lifecycle-evidence).
+Both exact scheduling and continuity manifests require the new
+`enable-disable-state` leaf and the accurately named
+`remaining-fresh-occurrence-admissions-after-restart` leaf in personal/team scopes.
+These selector changes are not proof of a fresh runtime or CI pass.
 `TestBotRuntimeHTTPAcceptance` is also the canonical occurrence-acknowledgement
 journey; its former occurrence-named forwarding wrapper was redundant.
 The new driver stage is `--stage chat-consolidation --phase baseline`; its latest

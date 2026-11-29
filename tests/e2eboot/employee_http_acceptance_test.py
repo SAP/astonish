@@ -134,8 +134,10 @@ class SkillsEvidenceTest(unittest.TestCase):
 
     def test_scheduling_manifest_and_strict_evidence(self):
         cases = {f"{scope}/{case}" for scope in ("personal", "team") for case in
-                 ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
-                  "task-once", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import")}
+                 ("create-schedule", "duplicate-wake", "feedback-latest",
+                  "remaining-fresh-occurrence-admissions-after-restart", "denied-resource",
+                  "task-once", "enable-disable-state", "remove-then-manual",
+                  "import-rollback", "foreign-import", "legacy-import")}
         self.assertEqual(cases, set(SKILLS_TESTS["scheduling"][2]))
         for mode in ("valid", "missing", "skip", "fail", "foreign", "pass-only", "no-package"):
             evidence = SkillsEvidence("scheduling")
@@ -153,6 +155,45 @@ class SkillsEvidenceTest(unittest.TestCase):
         with patch("employee_http_acceptance.run", return_value=True) as run:
             self.assertEqual(0, main(["--skills-stage", "scheduling"]))
             self.assertIn("./pkg/daemon", run.call_args.args[0])
+
+    def test_scheduling_exact_fixture_inventory_and_command(self):
+        from employee_http_acceptance import SKILLS_EXTRA_TESTS
+        fixtures = (
+            ("TestSkillScheduleAgentToolsUseSharedCatalog", tuple(
+                f"interactive={interactive}/{stage}" for interactive in ("false", "true")
+                for stage in ("read", "select-skill", "fetch", "save-skill", "feedback"))),
+            ("TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria",
+             ("controlled-placeholder", "unsupported-claim")),
+            ("TestSkillScheduleDeniedFixturePreservesUnfinishedWork", ()),
+        )
+        self.assertEqual(fixtures, SKILLS_EXTRA_TESTS["scheduling"])
+        with patch("employee_http_acceptance.run", return_value=True) as run:
+            self.assertEqual(0, main(["--skills-stage", "scheduling"]))
+            command, _, evidence = run.call_args.args
+            names = ("TestBotAgentScheduleHTTPAcceptance", *(test for test, _ in fixtures))
+            self.assertEqual("^(" + "|".join(names) + ")$", command[-1])
+            for test, cases in fixtures:
+                self.assertTrue({test, *(test + "/" + case for case in cases)} <= evidence.required_names)
+
+    def test_scheduling_every_lifecycle_and_fixture_leaf_is_mandatory(self):
+        for target in sorted(SkillsEvidence("scheduling").required_names):
+            for mode in ("missing", "skip", "fail", "foreign", "pass-only"):
+                with self.subTest(target=target, mode=mode):
+                    evidence = SkillsEvidence("scheduling")
+                    for name in sorted(evidence.required_names):
+                        if name == target and mode == "missing":
+                            continue
+                        actions = ("run", "pass")
+                        package = evidence.package
+                        if name == target:
+                            actions = {"skip": ("run", "skip"), "fail": ("run", "fail"),
+                                       "pass-only": ("pass",)}.get(mode, actions)
+                            if mode == "foreign":
+                                package = "foreign/package"
+                        for action in actions:
+                            evidence.feed(json.dumps(dict(Package=package, Test=name, Action=action)))
+                    evidence.feed(json.dumps(dict(Package=evidence.package, Action="pass")))
+                    self.assertTrue(evidence.errors())
 
     def test_storage_manifest_is_complete(self):
         self.assertEqual({"empty", "worker-create-owner-read", "cross-bot", "personal-team",
@@ -390,8 +431,8 @@ class AgentContinuityDriverTest(unittest.TestCase):
         from employee_http_acceptance import AGENT_CONTINUITY_TESTS
         cases = tuple(f'{scope}/{scenario}' for scope in ('personal', 'team')
                       for scenario in ('create-schedule', 'duplicate-wake', 'feedback-latest',
-                                       'remaining-fresh-occurrences-after-restart',
-                                       'denied-resource', 'task-once', 'remove-then-manual',
+                                       'remaining-fresh-occurrence-admissions-after-restart',
+                                       'denied-resource', 'task-once', 'enable-disable-state', 'remove-then-manual',
                                        'import-rollback', 'foreign-import', 'legacy-import'))
         self.assertEqual((
             ('pkg/api', 'TestBotAgentContinuityHTTPAcceptance',

@@ -131,7 +131,10 @@ type uncertainRestartHTTPReceipt struct {
 }
 
 func TestBotUncertainEffectRestartHTTPNoReplay(t *testing.T) {
-	// HttpRequest clones DefaultTransport. This nonparallel fixture pins all
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+	// HttpRequest clones DefaultTransport. This process-isolated fixture pins all
 	// shared-tool dials to its own loopback listener, with no proxies or DNS.
 	tools.SetAllowPrivateNetworks(true)
 	defer tools.SetAllowPrivateNetworks(false)

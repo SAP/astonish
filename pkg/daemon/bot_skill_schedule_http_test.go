@@ -255,6 +255,10 @@ func TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria(t *testing.T) {
 // Actual HTTP owner turns create the skill and authorized controls. The real
 // multi-tenant scheduler authenticates its owner and admits persisted occurrences;
 // the production worker executes them. No fabricated run/work/skill/grant rows.
+// Coverage split: duplicate-wake is durable admission only; feedback-latest owns
+// the identical skill ID/revision, fresh-read and no-replay execution assertions.
+// Enable/disable/remove use ChangeTrigger on the existing saved binding; manual
+// reuse after removal and all conservative import assertions remain real journeys.
 func TestBotAgentScheduleHTTPAcceptance(t *testing.T) {
 	t.Parallel()
 	testBotSkillScheduleHTTPAcceptance(t)
@@ -486,8 +490,8 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 				}
 				if len(admissionOnly) != 0 && admissionOnly[0] {
 					// Distinct/replayed scheduler occurrences are an admission contract.
-					// duplicate-wake and feedback-latest already execute fresh retrieval
-					// and latest revision pinning through the real worker in each scope.
+					// feedback-latest executes duplicate dispatch, fresh retrieval and
+					// latest revision pinning through the real worker in each scope.
 					input, err := repo.(store.BotRuntimeStore).LoadRunInput(auth, b.ID, selected.ID)
 					if err != nil || input.Run.Status != store.RunQueued || input.Run.SkillID == nil || input.Run.SkillID.String() != mdl.skill || input.Run.Invocation == "" {
 						t.Fatalf("post-restart occurrence binding: %+v %v", input, err)
@@ -560,11 +564,9 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 				t.Fatal("schedule setup failed")
 			}
 			t.Run("duplicate-wake", func(t *testing.T) {
-				head := readHead()
-				run := wake(scheduleID, true)
-				if run.Status != store.RunSucceeded || run.Report.Skill == nil || run.Report.Skill.SkillID.String() != mdl.skill || run.Report.Skill.UsedRevision != head.Revision {
-					raw, _ := json.Marshal(run)
-					t.Fatalf("scheduled pin: %s skill=%+v pins=%+v", raw, run.Report.Skill, mdl.pins)
+				run := wake(scheduleID, true, true)
+				if run.Status != store.RunQueued || run.SkillID == nil || run.SkillID.String() != mdl.skill {
+					t.Fatalf("duplicate occurrence lost saved skill binding: %+v", run)
 				}
 			})
 			t.Run("feedback-latest", func(t *testing.T) {
@@ -608,8 +610,8 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 				// The manual outcome appends provenance, so the next tick must pin
 				// the new head rather than the pre-manual feedback revision.
 				head = readHead()
-				run := wake(scheduleID, false)
-				if run.Status != store.RunSucceeded || run.Report.Skill == nil || run.Report.Skill.UsedRevision != head.Revision {
+				run := wake(scheduleID, true)
+				if run.Status != store.RunSucceeded || run.Report.Skill == nil || run.Report.Skill.SkillID.String() != mdl.skill || run.Report.Skill.UsedRevision != head.Revision {
 					t.Fatalf("latest skill not resolved: %+v", run)
 				}
 				if len(mdl.pins) == 0 || len(mdl.pins[len(mdl.pins)-1].Snapshot.Expectations) != 2 {
@@ -673,9 +675,40 @@ func testBotSkillScheduleHTTPAcceptance(t *testing.T) {
 					t.Fatalf("task once lost latest skill: %+v", run)
 				}
 			})
+			t.Run("enable-disable-state", func(t *testing.T) {
+				current, err := repo.Get(auth, b.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				version, err := repo.GetVersion(auth, b.ID, current.Version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				trigger := version.Triggers[0]
+				head := readHead()
+				trigger = changeScheduleState(t, auth, repo, worker, b.ID, store.BotTriggerDisable, trigger)
+				if jobs.Get(auth, scheduleID).Enabled {
+					t.Fatal("disable left schedule enabled")
+				}
+				trigger = changeScheduleState(t, auth, repo, worker, b.ID, store.BotTriggerEnable, trigger)
+				job := jobs.Get(auth, scheduleID)
+				if !job.Enabled || job.NextRun == nil || trigger.SkillID == nil || trigger.SkillID.String() != mdl.skill || trigger.Instructions != "Prepare today's report" {
+					t.Fatal("enable lost cadence or skill binding")
+				}
+				if !reflect.DeepEqual(head, readHead()) {
+					t.Fatal("scheduler lifecycle changed skill")
+				}
+			})
 			t.Run("remove-then-manual", func(t *testing.T) {
-				r := ownerTurn("Remove the schedule", "remove_scheduled_job", map[string]any{"job_id": scheduleID}, false)
-				operation(r)
+				current, err := repo.Get(auth, b.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				version, err := repo.GetVersion(auth, b.ID, current.Version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changeScheduleState(t, auth, repo, worker, b.ID, store.BotTriggerRemove, version.Triggers[0])
 				if jobs.Get(auth, scheduleID) != nil {
 					t.Fatal("schedule not removed")
 				}

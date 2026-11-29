@@ -26,6 +26,9 @@ import (
 // HTTP reads over routed SQLite. Physical teardown is a controlled attestation,
 // not proof that Docker removed a container or an OS daemon was restarted.
 func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, scenario := range []string{"pending-model", "settled-tool", "pending-unknown-write", "unconfirmed", "foreign-teardown"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {

@@ -573,16 +573,25 @@ func TestAuthorizedScheduleHTTPStageHonorsParentDeadline(t *testing.T) {
 // A real HTTP owner admission invokes the actual scheduling tool and worker. The
 // model and isolated compute are controlled; no operation or run pin is forged.
 func TestBotAuthorizedScheduleHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	testBotAuthorizedScheduleHTTPAcceptance(t, false, false)
 }
 
 func TestBotClarifiedScheduleHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, proposal := range []bool{false, true} {
 		t.Run(fmt.Sprintf("proposal=%t", proposal), func(t *testing.T) { testBotAuthorizedScheduleHTTPAcceptance(t, true, proposal) })
 	}
 }
 
 func TestEmployeeSynchronousScheduleHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Run("typed_readiness", func(t *testing.T) {
 		cause := errors.New("private backend diagnostic")
 		err := &botScheduleReadinessError{cause: cause}
@@ -624,6 +633,9 @@ func authorizedScheduleHTTPRequestContext(auth, request context.Context, timeout
 }
 
 func TestEmployeeScheduleArtifactCrashRecoveryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	// One real HTTP/private-worker/artifact journey per scope establishes the
 	// prerequisite. The matrix then uses real durable coordinator/presentation
 	// operations, rather than replaying eight scripted provider calls per row.
@@ -631,12 +643,18 @@ func TestEmployeeScheduleArtifactCrashRecoveryHTTP(t *testing.T) {
 }
 
 func TestEmployeeOriginalAuthorityExpiryContract(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	// A real HTTP/private-capture seed retains the actual running lease and pending
 	// operation. Frozen durable rows exercise expiry without racing a model deadline.
 	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_expiry_seed_artifact")
 }
 
 func TestEmployeeScheduleArtifactChangedJobExpiryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_contract_changed_seed_artifact")
 }
 

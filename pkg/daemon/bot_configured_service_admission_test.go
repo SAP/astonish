@@ -31,6 +31,9 @@ import (
 // repositories and loopback services. They are not Docker/Kubernetes evidence.
 // Only the transport is test-owned: no catalog replacement or policy grant.
 func TestBotConfiguredServiceAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tools.SetAllowPrivateNetworks(true)

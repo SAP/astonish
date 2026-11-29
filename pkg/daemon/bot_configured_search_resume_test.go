@@ -54,6 +54,9 @@ func (m *configuredSearchResumeModel) GenerateContent(ctx context.Context, r *mo
 // infrastructure claim. All databases, retained bytes and endpoints are owned by
 // this test. Ordinary generic tools remain forbidden after the exact action.
 func TestBotConfiguredSearchOwnerResumeHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, scenario := range []struct {

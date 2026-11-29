@@ -15,6 +15,9 @@ spec = importlib.util.spec_from_file_location("driver", Path(__file__).with_name
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 
+# Keep the real subprocess/coverage checks in the standard driver self-test gate.
+from bot_isolated_workflow_acceptance_test import IsolatedWorkflowEvidenceAcceptanceTests
+
 
 class ActiveBotAcceptanceTests(unittest.TestCase):
     def test_manifest_has_exact_scopes_and_no_migration(self):

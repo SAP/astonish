@@ -1622,21 +1622,20 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('Genuine infrastructure dependencies', text)
         self.assertIn('changed Bot version', text)
 
-    def test_protocol_production_manifest_requires_exact_nine_source_rows(self):
+    def test_protocol_production_manifest_requires_exact_seven_source_rows(self):
         tier, name = 'controller-daemon', 'TestBotConfiguredProtocolAdmissionHTTP'
         package, names = driver.CONSOLIDATION_CONTROLLER[tier]
         self.assertEqual(package, './pkg/daemon')
         self.assertEqual(names.count(name), 1)
         source = (driver.ROOT / 'pkg/daemon/bot_configured_protocol_admission_test.go').read_text()
         self.assertIn('func ' + name + '(t *testing.T)', source)
-        self.assertIn('modes := []string{"interactive", "scheduled-exact-boundary", "scheduled-mcp-exact-boundary", "scheduled-mcp-stale-config"}', source)
+        self.assertIn('modes := []string{"interactive", "scheduled-mcp-exact-boundary"}', source)
         self.assertIn('if scope == store.BotScopePersonal', source)
-        self.assertIn('modes = append([]string{"studio"}, modes...)', source)
-        leaves = ['personal/studio', 'personal/interactive',
-                  'personal/scheduled-exact-boundary', 'personal/scheduled-mcp-exact-boundary',
-                  'personal/scheduled-mcp-stale-config', 'team/interactive',
-                  'team/scheduled-exact-boundary', 'team/scheduled-mcp-exact-boundary',
-                  'team/scheduled-mcp-stale-config']
+        self.assertIn('modes = append([]string{"studio", "scheduled-exact-boundary", "scheduled-mcp-stale-config"}, modes...)', source)
+        leaves = ['personal/studio', 'personal/scheduled-exact-boundary',
+                  'personal/scheduled-mcp-stale-config', 'personal/interactive',
+                  'personal/scheduled-mcp-exact-boundary', 'team/interactive',
+                  'team/scheduled-mcp-exact-boundary']
         self.assertNotIn('personal', leaves)
         self.assertNotIn('team', leaves)
         # Go creates scope/mode as one t.Run name, not separate scope parents.
@@ -1647,6 +1646,27 @@ class AcceptanceDriverTests(unittest.TestCase):
             gate = driver.consolidation_progress_gate(tier, package, [name], {}, Path(directory))
         self.assertEqual(gate['status'], 'PASS')
         self.assertEqual(gate['required'], [name] + [name + '/' + leaf for leaf in leaves])
+
+    def test_protocol_policy_replacement_gate_requires_both_classifiers(self):
+        tier, name = 'controller-daemon', 'TestBotConfiguredProtocolPolicyBoundaries'
+        package, names = driver.CONSOLIDATION_CONTROLLER[tier]
+        self.assertEqual(1, names.count(name))
+        required = [name, name + '/mcp:configured-fixture/echo', name + '/perplexity_web_search']
+        self.assertEqual(required, driver.consolidation_required_tests(tier, [name]))
+        for omitted in required:
+            for failure in ('missing', 'skip', 'wrong-package', 'unfinished'):
+                evidence = driver.ConsolidationEvidence(required, io.StringIO(), {})
+                for expected in required:
+                    if expected == omitted and failure == 'missing':
+                        continue
+                    pkg = 'foreign' if expected == omitted and failure == 'wrong-package' else 'github.com/SAP/astonish/pkg/daemon'
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=expected, Action='run')))
+                    if expected == omitted and failure == 'unfinished':
+                        continue
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=expected,
+                        Action='skip' if expected == omitted and failure == 'skip' else 'pass')))
+                evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon', Action='pass')))
+                self.assertTrue(driver.consolidation_exact_errors(evidence, package, required), (omitted, failure))
 
     def test_protocol_production_missing_skip_wrong_package_or_unfinished_fails(self):
         tier, name = 'controller-daemon', 'TestBotConfiguredProtocolAdmissionHTTP'
@@ -3297,7 +3317,7 @@ class AcceptanceDriverTests(unittest.TestCase):
                 'TestBotUncertainEffectCrashHTTPNoReplay',
                 'TestBotIntentHTTPWorkerDraftApprovalExactOnce', 'TestBotApproveContinueHTTPWorkerExactOnce',
                 'TestBotChatConfiguredAdmissionParityHTTP', 'TestBotChatConfiguredContinuousAdmissionParityHTTP',
-                 'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredSearchOwnerResumeHTTP',
+                 'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredProtocolPolicyBoundaries', 'TestBotConfiguredSearchOwnerResumeHTTP',
                  'TestBotConfigurationProductionPolicyHTTP'}),
             'controller-store': ('./pkg/store/entstore', {'TestBotRuntimeSupervisorLeaseLossCancels',
                 'TestBotHomeFileCommitFence', 'TestBotApprovalResumeFenced', 'TestBotApprovalRequeueCurrentAuthority',

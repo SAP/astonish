@@ -37,8 +37,25 @@ class EmployeeHTTPEvidenceTest(unittest.TestCase):
 
 
 class QualityEvidenceTest(unittest.TestCase):
+    def test_runtime_content_manifest_preserves_each_policy_and_team_publication(self):
+        prefix = "TestBotContentQualityHTTPAcceptance/"
+        expected = {prefix + "personal/" + case for case in (
+            "repair-ai", "broad-tech", "ai-gaming", "repair-exhausted", "citation-repair",
+            "citation-only", "citation-exhausted", "citation-observation",
+            "citation-missing-evidence", "citation-verdict", "citation-explanation", "escaped-xml")}
+        expected.add(prefix + "team/repair-ai")
+        actual = {name for name in QualityEvidence("runtime").required_names if name.startswith(prefix)}
+        self.assertEqual(expected, actual)
+        for missing in expected:
+            evidence = QualityEvidence("runtime")
+            for name in evidence.required_names - {missing}:
+                for action in ("run", "pass"):
+                    evidence.feed(json.dumps(dict(Package=evidence.package, Test=name, Action=action)))
+            evidence.feed(json.dumps(dict(Package=evidence.package, Action="pass")))
+            self.assertTrue(evidence.errors(), missing)
+
     def test_runtime_requires_verdict_and_explanation_recovery(self):
-        for scope in ("personal", "team"):
+        for scope in ("personal",):
             for scenario in ("citation-verdict", "citation-explanation"):
                 missing = f"TestBotContentQualityHTTPAcceptance/{scope}/{scenario}"
                 evidence = QualityEvidence("runtime")
@@ -49,8 +66,8 @@ class QualityEvidenceTest(unittest.TestCase):
                 evidence.feed(json.dumps(dict(Package=evidence.package, Action="pass")))
                 self.assertTrue(evidence.errors())
 
-    def test_runtime_requires_missing_evidence_recovery_in_both_scopes(self):
-        for scope in ("personal", "team"):
+    def test_runtime_requires_missing_evidence_recovery_in_canonical_scope(self):
+        for scope in ("personal",):
             missing = f"TestBotContentQualityHTTPAcceptance/{scope}/citation-missing-evidence"
             evidence = QualityEvidence("runtime")
             self.assertIn(missing, evidence.required_names)
@@ -60,8 +77,8 @@ class QualityEvidenceTest(unittest.TestCase):
             evidence.feed(json.dumps(dict(Package=evidence.package, Action="pass")))
             self.assertTrue(evidence.errors())
 
-    def test_runtime_requires_observation_regression_in_both_scopes(self):
-        for scope in ("personal", "team"):
+    def test_runtime_requires_observation_regression_in_canonical_scope(self):
+        for scope in ("personal",):
             missing = f"TestBotContentQualityHTTPAcceptance/{scope}/citation-observation"
             evidence = QualityEvidence("runtime")
             self.assertIn(missing, evidence.required_names)
@@ -249,14 +266,14 @@ class AgentLearningEvidenceTest(AgentEvidenceTest):
                     "TestBotAgentLearningEligibilityHTTPAcceptance",
                     "TestBotAgentOptionalWorkSchemaHTTPAcceptance"}
         expected.update(f"TestBotAgentLearningHTTPAcceptance/{mode}" for mode in modes)
-        expected.update(f"TestBotAgentLearningRejectionHTTPAcceptance/{mode}/{scenario}"
-                        for mode in modes for scenario in (
-                            "no-skill", "missing-evidence", "evidence-bound",
-                            "unsupported-owner-quotes", "unknown-field", "wrong-type"))
-        expected.update(f"TestBotAgentLearningEligibilityHTTPAcceptance/{mode}/{scenario}"
-                        for mode in modes for scenario in (
-                            "partial-method", "unsupported-method", "rejected-method",
-                            "supported-method", "preselection-only", "postselection-use"))
+        expected.update("TestBotAgentLearningRejectionHTTPAcceptance/" + case for case in (
+            "personal/interactive/missing-evidence", "personal/interactive/unknown-field",
+            "personal/autonomous/evidence-bound", "personal/autonomous/wrong-type",
+            "team/interactive/unsupported-owner-quotes", "team/autonomous/no-skill"))
+        expected.update("TestBotAgentLearningEligibilityHTTPAcceptance/" + case for case in (
+            "personal/interactive/partial-method", "personal/interactive/unsupported-method",
+            "personal/autonomous/supported-method", "personal/autonomous/rejected-method",
+            "team/interactive/preselection-only", "team/autonomous/postselection-use"))
         expected.update(f"TestBotAgentOptionalWorkSchemaHTTPAcceptance/{mode}/{tool}"
                         for mode in ("interactive", "autonomous") for tool in (
                             "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))

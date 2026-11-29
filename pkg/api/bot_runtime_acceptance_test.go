@@ -471,7 +471,7 @@ func (g journeyGuard) Authorize(ctx context.Context, a execution.ActionDescripto
 
 // journeyJobs is only a serialization adapter for the real SQLite scheduler
 // store. Dropping one acknowledgement simulates a scheduler crash after durable
-// admission, proving the next real 30-second tick cannot admit a second run.
+// admission, proving replay of the persisted occurrence cannot admit a second run.
 type journeyJobs struct {
 	ctx   context.Context
 	store store.SchedulerStore
@@ -520,6 +520,8 @@ func (j *journeyJobs) Remove(id string) error { return j.store.Remove(j.ctx, id)
 // This is also the occurrence-acknowledgement contract: HTTP activation, real
 // executor/store admission, stale-occurrence replay, worker polling, approval
 // continuation, and HTTP run readback are exercised by this single journey.
+// RunNow uses the same scheduler execution path without waiting for wall-clock
+// cadence; TestSchedulerStartAutomaticTick covers automatic dispatch in virtual time.
 func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -996,7 +998,9 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	secondJobs := &journeyJobs{ctx: ownerCtx, store: jobs}
 	secondJobs.drop.Store(true)
 	engine2 := scheduler.New(secondJobs, executor.Execute, scheduler.WithoutBotTriggerDelivery(nil), nil)
-	engine2.Start(ctx)
+	if _, err := engine2.RunNow(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
 	var secondID uuid.UUID
 	select {
 	case receipt := <-ticks:
@@ -1007,7 +1011,6 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("second occurrence missing", ctx.Err())
 	}
-	engine2.Stop()
 	worker.Stop()
 	worker = makeWorker(false)
 	if err := worker.Poll(ctx); err != nil {

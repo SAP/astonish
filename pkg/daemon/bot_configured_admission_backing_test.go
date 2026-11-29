@@ -19,13 +19,15 @@ import (
 	"github.com/google/uuid"
 )
 
-// configuredAdmissionBacking owns only the reusable database schemas. Matrix
-// rows remain serial and own their workers, transports, model, Home and authority.
+// configuredAdmissionBacking owns the reusable database schemas and optional
+// independent process helper binaries. Serial rows own fresh PTYs, workers,
+// transports, model, Home and authority; PTYs are reaped between process rows.
 // Do not use this helper to change setupChannelResolverFixture's isolation.
 type configuredAdmissionBacking struct {
 	backend            store.PlatformBackend
 	owner, orgID       string
 	teamDB, personalDB *sql.DB
+	processNode        func(foreign bool) *configuredProcessNode
 }
 
 // The production store installs a Home capability exactly once. This test-only

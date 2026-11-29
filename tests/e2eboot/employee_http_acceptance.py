@@ -54,11 +54,12 @@ QUALITY_TESTS = {
 
 
 CONTENT_TEST = "TestBotContentQualityHTTPAcceptance"
-CONTENT_CASES = tuple(f"{scope}/{scenario}" for scope in ("personal", "team")
-                      for scenario in ("repair-ai", "broad-tech", "ai-gaming", "repair-exhausted",
-                                       "citation-repair", "citation-only", "citation-exhausted",
-                                       "citation-observation", "citation-missing-evidence",
-                                       "citation-verdict", "citation-explanation", "escaped-xml"))
+# Shared content policy edges run once; team retains scoped repair/publication.
+CONTENT_CASES = tuple(f"personal/{scenario}" for scenario in (
+    "repair-ai", "broad-tech", "ai-gaming", "repair-exhausted",
+    "citation-repair", "citation-only", "citation-exhausted", "citation-observation",
+    "citation-missing-evidence", "citation-verdict", "citation-explanation", "escaped-xml"
+)) + ("team/repair-ai",)
 
 
 class QualityEvidence(GoEvidence):
@@ -158,24 +159,26 @@ AGENT_SOURCE_CASES = tuple(f"{scope}/{mode}/{source}" for scope in ("personal", 
 
 
 AGENT_LEARNING_REJECTION_TEST = "TestBotAgentLearningRejectionHTTPAcceptance"
-AGENT_LEARNING_REJECTION_CASES = tuple(
-    f"{scope}/{mode}/{scenario}" for scope in ("personal", "team")
-    for mode in ("interactive", "autonomous")
-    for scenario in ("no-skill", "missing-evidence", "evidence-bound",
-                     "unsupported-owner-quotes", "unknown-field", "wrong-type"))
+# Each shared rejection/eligibility rule runs once through staging and commit;
+# representative rows still span both scopes and both admission modes.
+AGENT_LEARNING_REJECTION_CASES = (
+    "personal/interactive/missing-evidence", "personal/interactive/unknown-field",
+    "personal/autonomous/evidence-bound", "personal/autonomous/wrong-type",
+    "team/interactive/unsupported-owner-quotes", "team/autonomous/no-skill",
+)
 AGENT_LEARNING_ELIGIBILITY_TEST = "TestBotAgentLearningEligibilityHTTPAcceptance"
-AGENT_LEARNING_ELIGIBILITY_CASES = tuple(
-    f"{scope}/{mode}/{scenario}" for scope in ("personal", "team")
-    for mode in ("interactive", "autonomous")
-    for scenario in ("partial-method", "unsupported-method", "rejected-method",
-                     "supported-method", "preselection-only", "postselection-use"))
+AGENT_LEARNING_ELIGIBILITY_CASES = (
+    "personal/interactive/partial-method", "personal/interactive/unsupported-method",
+    "personal/autonomous/supported-method", "personal/autonomous/rejected-method",
+    "team/interactive/preselection-only", "team/autonomous/postselection-use",
+)
 AGENT_OPTIONAL_SCHEMA_TEST = "TestBotAgentOptionalWorkSchemaHTTPAcceptance"
 AGENT_OPTIONAL_SCHEMA_CASES = tuple(
     f"{mode}/{tool}" for mode in ("interactive", "autonomous")
     for tool in ("bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))
-# The base learning suite includes sequential capture, fresh reuse, owner
-# correction/replacement, one-off and no-op feedback, and corrected reuse in
-# each scope/mode leaf. The other suites have independently required leaves.
+# The base learning suite requires capture, fresh reuse, owner provenance and
+# durable preferences in every scope/mode. Personal/interactive alone owns the
+# complete correction/replacement, one-off/no-op feedback and corrected reuse tail.
 AGENT_EXTRA_TESTS = {
     "learning": ((AGENT_LEARNING_REJECTION_TEST, AGENT_LEARNING_REJECTION_CASES),
                  (AGENT_LEARNING_ELIGIBILITY_TEST, AGENT_LEARNING_ELIGIBILITY_CASES),

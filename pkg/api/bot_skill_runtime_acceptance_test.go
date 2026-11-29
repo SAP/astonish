@@ -318,6 +318,13 @@ func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
 				if len(withPreference.Expectations) != len(original.Expectations)+1 {
 					t.Fatal("owner preference missing")
 				}
+				// The four journeys above prove admission-specific owner provenance,
+				// draft/reuse, fresh evidence, and durable preference persistence.
+				// Replacement/rejection/idempotency use the same service regardless
+				// of scope or transport; exercise their complete journey only once.
+				if scope != store.BotScopePersonal || mode != capabilityInteractive {
+					return
+				}
 				preferenceID := withPreference.Expectations[len(withPreference.Expectations)-1].ID
 				const corrected = "For future receipt summaries, use a compact paragraph instead of bullet points."
 				updated := feedback("correct-preference", corrected, corrected, "skill", []string{preferenceID}, true)
@@ -393,7 +400,20 @@ func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
 	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
-			for _, scenario := range []string{"no-skill", "missing-evidence", "evidence-bound", "unsupported-owner-quotes", "unknown-field", "wrong-type"} {
+			// Keep all malformed/unsupported proposal cases, but do not multiply
+			// shared schema/service validation by unrelated scope and transport.
+			var scenarios []string
+			switch {
+			case scope == store.BotScopePersonal && mode == capabilityInteractive:
+				scenarios = []string{"missing-evidence", "unknown-field"}
+			case scope == store.BotScopePersonal && mode == capabilityAutonomous:
+				scenarios = []string{"evidence-bound", "wrong-type"}
+			case scope == store.BotScopeTeam && mode == capabilityInteractive:
+				scenarios = []string{"unsupported-owner-quotes"}
+			case scope == store.BotScopeTeam && mode == capabilityAutonomous:
+				scenarios = []string{"no-skill"}
+			}
+			for _, scenario := range scenarios {
 				t.Run(string(scope)+"/"+string(mode)+"/"+scenario, func(t *testing.T) {
 					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()

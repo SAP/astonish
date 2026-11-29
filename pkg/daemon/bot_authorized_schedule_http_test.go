@@ -595,11 +595,13 @@ func TestEmployeeSynchronousScheduleHTTPAcceptance(t *testing.T) {
 			testBotAuthorizedScheduleHTTPScenario(t, false, false, true, scenario)
 		})
 	}
-	for _, scenario := range []string{"crash_private_capture", "crash_before_coordinate", "crash_applied_before_presentation", "crash_schedule_committed", "crash_presentation_started", "crash_presentation_settled"} {
-		t.Run(scenario, func(t *testing.T) {
-			testBotAuthorizedScheduleHTTPScenario(t, false, false, true, scenario)
-		})
-	}
+	// The artifact recovery matrix below owns the five post-source-commit
+	// crash boundaries. It runs these same schedule/authority/quota/no-replay
+	// assertions plus immutable publication/download checks, so repeating those
+	// full journeys here without a file adds no boundary coverage.
+	t.Run("crash_private_capture", func(t *testing.T) {
+		testBotAuthorizedScheduleHTTPScenario(t, false, false, true, "crash_private_capture")
+	})
 	for _, proposal := range []bool{false, true} {
 		t.Run(fmt.Sprintf("proposal=%t", proposal), func(t *testing.T) { testBotAuthorizedScheduleHTTPAcceptance(t, false, proposal, true) })
 	}

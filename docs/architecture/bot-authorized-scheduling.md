@@ -73,10 +73,16 @@ This is delayed convergence, **not immediate crash recovery**: publication requi
 a subsequent authenticated owner poll after original authority expiry (and valid
 current scope access). Long original authority TTLs mean equally long abandonment
 waits. No synthetic assistant fallback is published for an unavailable final.
-`TestEmployeeSynchronousScheduleHTTPAcceptance` exercises actual loopback HTTP
-admission, scoped SQL close/reopen and Poll in both personal/team scopes at commit
+`TestEmployeeSynchronousScheduleHTTPAcceptance` retains the no-artifact
+`crash_private_capture` boundary, where source commit has not occurred, and the
+ordinary native/proposal and progressive scheduling journeys. The five post-source
+commit boundaries belong to `TestEmployeeScheduleArtifactCrashRecoveryHTTP`: commit
 before coordination, applied-before-preparation, zero-turn claimed, started and
-settled-before-completion boundaries, and a poll during a live final. Its isolated
+settled-before-completion. Each still uses actual loopback HTTP admission, scoped
+SQL close/reopen and Poll in both personal/team scopes, with the same authority,
+quota and no-replay assertions plus immutable artifact publication/download checks.
+The redundant no-file variants are not separate required cases. A poll during a
+live final remains exercised by the shared scenario. Its isolated
 fixtures persist short TTLs at original issuance and wait for those clocks;
 production authority records are never edited to accelerate recovery.
 

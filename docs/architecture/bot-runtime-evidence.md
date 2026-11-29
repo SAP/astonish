@@ -1,5 +1,33 @@
 # Bot runtime report evidence
 
+## Reduced canonical contract matrices — current source
+
+Strict selectors require the actual retained leaves, not obsolete Cartesian
+products. `TestBotAgentLearningHTTPAcceptance` retains capture, draft/fresh reuse,
+owner provenance and durable preferences in all four scope/admission combinations;
+its complete correction/replacement, one-off/no-op and corrected-reuse tail runs in
+personal/interactive. Eligibility and rejection each retain all six distinct rules
+once, distributed across all four combinations (exact assignments are in
+`employee_http_acceptance.py`), still through production staging and commit.
+
+Content policy retains all twelve personal scenarios plus `team/repair-ai` for
+scoped repair/publication. `TestBotConfiguredProtocolAdmissionHTTP` requires seven
+leaves: personal Studio; personal/team interactive and scheduled MCP exact resume;
+personal scheduled search pending-only and MCP stale-config denial. The separate
+`TestBotConfiguredProtocolPolicyBoundaries` gate requires MCP and search classifier
+leaves, exact grants, argument/target drift and stale prepared configuration with
+zero transport. This is classifier/policy evidence, not HTTP consumption/replay;
+both scopes retain the real MCP transport, owner revoke/restore and no-replay journey.
+Historical nine-leaf inventories below remain historical, not the current manifest.
+
+Process admission retains all 28 rows. Helpers may be reused but owned PTYs and
+row call/result/error state are reset and reaped between rows; foreign managers are
+created only for namespace-denial rows. No production process manager is borrowed.
+Synchronous scheduling retains plain `crash_private_capture`; the five later crash
+boundaries are owned by `TestEmployeeScheduleArtifactCrashRecoveryHTTP` with the
+same schedule/authority/quota/no-replay assertions plus immutable file publication.
+No duplicate plain crash paths were present in the Python manifests.
+
 ## Objective-owned employee acceptance tier — current source
 
 `--stage employee --employee-phase contracts|dispatch|delivery|latency|presentation|all`

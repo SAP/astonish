@@ -41,16 +41,15 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-          cache: false  # Disable to ensure fresh embed of web/dist
+          cache: true
+          cache-dependency-path: go.sum
 
       - name: Download dependencies
         run: go mod download
 
       - name: Build
         run: |
-          # Force Go to see embed.go as modified so it re-embeds the dist folder
-          touch web/embed.go
-          go clean -cache
+          # Go's content-addressed build cache tracks changed embedded assets.
           go build -v -o astonish .
 
       - name: Build tree-sitter native library

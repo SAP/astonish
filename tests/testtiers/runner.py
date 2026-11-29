@@ -84,7 +84,39 @@ def checked_capture(argv, root):
     return result.stdout
 
 
-def discover(root=ROOT, capture=checked_capture):
+# Scheduling only: canonical selection/report ordering remains unchanged.
+ORDINARY_PRIORITY = 0
+PACKAGE_PRIORITIES = {'./pkg/store/entstore': 1, './pkg/api': 2,
+                      './pkg/launcher': 3, './pkg/daemon': 4}
+UNKNOWN_PRIORITY = 5
+
+
+def command_schedule_order(command):
+    if '-skip' not in command['argv'] and '-run' not in command['argv']:
+        return ORDINARY_PRIORITY
+    return min((PACKAGE_PRIORITIES.get(p, UNKNOWN_PRIORITY)
+                for p in command['packages']), default=UNKNOWN_PRIORITY)
+
+
+def discover(root=ROOT, capture=checked_capture, coverage=False, timings=None):
+    """List roots using the same instrumentation as execution, never test bodies."""
+    timings = timings if timings is not None else {}
+    timings.update(go_list_seconds=0.0, test_list_seconds=0.0)
+    started = time.monotonic()
+    def timed_capture(argv, cwd):
+        key = 'go_list_seconds' if argv[1] == 'list' else 'test_list_seconds'
+        stage_started = time.monotonic()
+        try:
+            return capture(argv, cwd)
+        finally:
+            timings[key] += time.monotonic() - stage_started
+    try:
+        return _discover(root, timed_capture, coverage)
+    finally:
+        timings['discovery_seconds'] = time.monotonic() - started
+
+
+def _discover(root, capture, coverage):
     packages = {}
     imports = {}
     for item in json_objects(capture(['go', 'list', '-json', './...'], root)):
@@ -103,7 +135,10 @@ def discover(root=ROOT, capture=checked_capture):
     if not packages:
         raise TierError('go list discovered no ordinary packages')
     # Grouped discovery compiles/initializes test binaries, but -list runs no bodies.
-    output = capture(['go', 'test', '-json', '-list', '^Test', *sorted(packages)], root)
+    argv = ['go', 'test', '-json', '-list', '^Test']
+    if coverage:
+        argv.append('-covermode=atomic')
+    output = capture([*argv, *sorted(packages)], root)
     completed = set()
     for line in output.splitlines():
         event = decode_event(line)
@@ -234,6 +269,7 @@ class Evidence:
             if p in self.completions:
                 raise TierError(f'duplicate package completion: {p}')
             self.completions[p] = {'status': action, 'elapsed': event.get('Elapsed')}
+        return event
 
     def validate(self, exit_code):
         if exit_code != 0:
@@ -346,6 +382,12 @@ def execute_command(command, report, packages, root, registry, popen=subprocess.
     evidence = Evidence(command, report, packages)
     errors = []
     process = None
+    entered = time.monotonic()
+    origin = getattr(registry, 'campaign_origin', entered)
+    submitted = command.get('submitted_offset_seconds', entered - origin)
+    timings = {'start_offset_seconds': None, 'end_offset_seconds': None,
+               'queue_seconds': None, 'elapsed_seconds': None,
+               'first_package_start_offset_seconds': None, 'preparation_seconds': None}
     try:
         with registry.lock:
             if registry.cancelled.is_set():
@@ -353,10 +395,17 @@ def execute_command(command, report, packages, root, registry, popen=subprocess.
             process = popen(command['argv'], cwd=root, stdout=subprocess.PIPE, stderr=None,
                             text=True, bufsize=1, start_new_session=(os.name == 'posix'))
             registry.processes.add(process)
+            timings['start_offset_seconds'] = entered - origin
+            timings['queue_seconds'] = entered - origin - submitted
         for line in process.stdout:
             # Preserve incremental Go output instead of buffering a test campaign.
             print(line, end='', flush=True)
-            evidence.feed(line)
+            observed = evidence.feed(line)
+            if observed['Action'] == 'start' and not observed.get('Test') and timings['first_package_start_offset_seconds'] is None:
+                offset = time.monotonic() - origin
+                timings['first_package_start_offset_seconds'] = offset
+                # This is launch-to-first-start latency, not measured compiler time.
+                timings['preparation_seconds'] = offset - timings['start_offset_seconds']
         exit_code = process.wait()
         evidence.validate(exit_code)
     except (TierError, OSError) as exc:
@@ -369,16 +418,47 @@ def execute_command(command, report, packages, root, registry, popen=subprocess.
             with registry.lock:
                 registry.processes.discard(process)
             process.stdout.close()
-    return {'exit_code': exit_code, 'errors': errors, 'packages': evidence.completions, 'tests': evidence.tests}
+        ended = time.monotonic() - origin
+        timings['end_offset_seconds'] = ended
+        if timings['start_offset_seconds'] is not None:
+            timings['elapsed_seconds'] = ended - timings['start_offset_seconds']
+        else:
+            timings['queue_seconds'] = ended - submitted
+    return {'exit_code': exit_code, 'errors': errors, 'packages': evidence.completions,
+            'tests': evidence.tests, 'timings': timings}
 
 
 def execute(report, packages, root=ROOT, coverage=None):
     registry = ProcessRegistry()
     started = time.monotonic()
+    registry.campaign_origin = started
+    timings = report.setdefault('timings', {})
+    for key in ('go_list_seconds', 'test_list_seconds', 'discovery_seconds', 'selection_seconds'):
+        timings.setdefault(key, 0.0)
+    timings.update(execution_seconds=0.0, coverage_merge_seconds=0.0)
+    execution_finished = None
     old_handlers = {}
     def interrupted(signum, frame):
         registry.cancel()
         raise KeyboardInterrupt
+    def collect(command, future):
+        try:
+            result = future.result()
+        except concurrent.futures.CancelledError:
+            ended = time.monotonic() - started
+            result = {'exit_code': None, 'errors': ['command canceled before start'],
+                      'packages': {}, 'tests': [], 'timings': {
+                          'start_offset_seconds': None, 'end_offset_seconds': ended,
+                          'queue_seconds': ended - command['submitted_offset_seconds'],
+                          'elapsed_seconds': None, 'first_package_start_offset_seconds': None,
+                          'preparation_seconds': None}}
+        command['exit_code'] = result['exit_code']
+        command['errors'] = result['errors']
+        if 'timings' in result:
+            command['timings'] = result['timings']
+        report['errors'].extend(result['errors'])
+        report['packages'].update(result['packages'])
+        report['observed_tests'].extend(result['tests'])
     if threading.current_thread() is threading.main_thread():
         for signum in (signal.SIGINT, signal.SIGTERM):
             old_handlers[signum] = signal.signal(signum, interrupted)
@@ -390,40 +470,49 @@ def execute(report, packages, root=ROOT, coverage=None):
                     path = Path(temporary) / f'{index}.cover'
                     command['argv'][4:4] = ['-covermode=atomic', f'-coverprofile={path}']
                     profiles.append((path, all(not packages[p]['has_test_files'] for p in command['packages'])))
+            scheduled = sorted(report['commands'], key=command_schedule_order)
             pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-            futures = []
+            pending = []
+            collected = set()
             try:
-                futures = [pool.submit(execute_command, c, report, packages, root, registry) for c in report['commands']]
-                for command, future in zip(report['commands'], futures):
-                    result = future.result()
-                    command['exit_code'] = result['exit_code']
-                    command['errors'] = result['errors']
-                    report['errors'].extend(result['errors'])
-                    report['packages'].update(result['packages'])
-                    report['observed_tests'].extend(result['tests'])
+                for rank, command in enumerate(scheduled):
+                    command['submission_rank'] = rank
+                    command['submitted_offset_seconds'] = time.monotonic() - started
+                    # Keep the legacy five-argument worker interface for callers/fakes.
+                    pending.append((command, pool.submit(execute_command, command, report, packages, root, registry)))
+                for index, (command, future) in enumerate(pending):
+                    collect(command, future)
+                    collected.add(index)
             except KeyboardInterrupt:
                 registry.cancel()
                 report['errors'].append('interrupted: child process groups terminated')
-                # Collect completed/canceled evidence so interruption is not success.
-                for command, future in zip(report['commands'], futures):
-                    result = future.result()
-                    command['exit_code'] = result['exit_code']
-                    command['errors'] = result['errors']
-                    report['errors'].extend(result['errors'])
-                    report['packages'].update(result['packages'])
-                    report['observed_tests'].extend(result['tests'])
+                for index, (command, future) in enumerate(pending):
+                    if index not in collected:
+                        collect(command, future)
                 return False
             finally:
                 pool.shutdown(wait=True, cancel_futures=True)
+                execution_finished = time.monotonic()
+                timings['execution_seconds'] = execution_finished - started
+                print(f"testtiers execution: {timings['execution_seconds']:.3f}s", file=sys.stderr)
             if coverage and not report['errors']:
-                merge_coverage(profiles, coverage)
-                report['coverage_path'] = str(Path(coverage).resolve())
+                merge_started = time.monotonic()
+                try:
+                    merge_coverage(profiles, coverage)
+                    report['coverage_path'] = str(Path(coverage).resolve())
+                finally:
+                    timings['coverage_merge_seconds'] = time.monotonic() - merge_started
+                    print(f"testtiers coverage merge: {timings['coverage_merge_seconds']:.3f}s", file=sys.stderr)
         return not report['errors']
     except (TierError, OSError) as exc:
         report['errors'].append(str(exc))
         return False
     finally:
-        report['wall_seconds'] = time.monotonic() - started
+        ended = time.monotonic()
+        report['wall_seconds'] = ended - started
+        if execution_finished is None:
+            timings['execution_seconds'] = ended - started
+        timings.setdefault('total_seconds', report['wall_seconds'])
         for signum, handler in old_handlers.items():
             signal.signal(signum, handler)
 
@@ -449,11 +538,25 @@ def main(argv=None):
     parser.add_argument('--report', type=Path)
     args = parser.parse_args(argv)
     report = None
+    campaign_started = time.monotonic()
+    timings = dict.fromkeys(('go_list_seconds', 'test_list_seconds', 'discovery_seconds',
+                             'selection_seconds', 'execution_seconds', 'coverage_merge_seconds',
+                             'total_seconds'), 0.0)
     try:
         entries = load_manifest()
-        packages = discover()
-        report = build_selection(packages, entries, args.tier, args.package, args.run, args.count)
+        packages = discover(coverage=bool(args.coverage), timings=timings)
+        print(f"testtiers discovery: {timings['discovery_seconds']:.3f}s "
+              f"(go list {timings['go_list_seconds']:.3f}s, test list {timings['test_list_seconds']:.3f}s)", file=sys.stderr)
+        selection_started = time.monotonic()
+        try:
+            report = build_selection(packages, entries, args.tier, args.package, args.run, args.count)
+        finally:
+            timings['selection_seconds'] = time.monotonic() - selection_started
+        report['timings'] = timings
+        print(f"testtiers selection: {timings['selection_seconds']:.3f}s", file=sys.stderr)
         success = True if args.list else execute(report, packages, coverage=args.coverage)
+        timings['total_seconds'] = time.monotonic() - campaign_started
+        print(f"testtiers total: {timings['total_seconds']:.3f}s", file=sys.stderr)
         report['list_only'] = args.list
         report['success'] = success
         if args.report:
@@ -464,9 +567,11 @@ def main(argv=None):
             print('\n'.join(report['errors']), file=sys.stderr)
         return 0 if success else 1
     except (TierError, OSError, KeyboardInterrupt) as exc:
+        timings['total_seconds'] = time.monotonic() - campaign_started
         print(f'test tier selection failed: {exc}', file=sys.stderr)
         if args.report:
             failure = report or {'schema_version': 1, 'tier': args.tier, 'errors': []}
+            failure['timings'] = timings
             failure['success'] = False
             failure['errors'].append(str(exc))
             atomic_write(args.report, json.dumps(failure, indent=2, sort_keys=True) + '\n')

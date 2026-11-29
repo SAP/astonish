@@ -28,6 +28,113 @@ import (
 	"google.golang.org/genai"
 )
 
+const progressProfileReads = 12
+
+// Allow one producer and one evaluation per read, a replay per read, and
+// terminal/review requests; exceeding this is a fixture bug, not source progress.
+const progressProfileMaxRequests = 4 * progressProfileReads
+
+type progressProfileScript struct {
+	mandated       bool
+	sourceURL      string
+	completedReads func() int
+	requests       int
+	err            error
+}
+
+func (s *progressProfileScript) respond(req *model.LLMRequest) *model.LLMResponse {
+	s.requests++
+	text := func(value string) *model.LLMResponse {
+		return &model.LLMResponse{Content: genai.NewContentFromText(value, "model")}
+	}
+	reads := s.completedReads()
+	if s.requests > progressProfileMaxRequests {
+		s.err = fmt.Errorf("profile script exceeded %d requests at %d reads", progressProfileMaxRequests, reads)
+		return text("Profile script exhausted.")
+	}
+	if req != nil && req.Config != nil && req.Config.SystemInstruction != nil {
+		for _, part := range req.Config.SystemInstruction.Parts {
+			// The marker is also present in producer instructions. Only structured
+			// JSON requests are evaluations; otherwise reads would stall forever.
+			if part != nil && strings.Contains(part.Text, "BOT_EMPLOYEE_PROGRESS_V1") && req.Config.ResponseMIMEType == "application/json" {
+				if reads >= progressProfileReads {
+					return text(`{"decision":"complete","summary":"Compared all twelve observations.","next_steps":[],"evidence_refs":[]}`)
+				}
+				return text(`{"decision":"continue","summary":"Compare all twelve source observations before answering.","next_steps":["Read the remaining observations"],"evidence_refs":[]}`)
+			}
+		}
+	}
+	if reads >= progressProfileReads {
+		return text("Compared all twelve observations: measured revenue and costs agree.")
+	}
+	name := "read_file"
+	args := map[string]any{"path": "receipt.txt"}
+	if s.mandated {
+		name = "web_fetch"
+		args = map[string]any{"url": fmt.Sprintf("%s/%d", s.sourceURL, reads+1)}
+	}
+	// A tool-free producer cannot execute this read. Fail the fixture promptly
+	// rather than manufacturing another call that the protocol cannot consume.
+	executable := false
+	if req != nil && req.Config != nil {
+		for _, tool := range req.Config.Tools {
+			for _, declaration := range tool.FunctionDeclarations {
+				executable = executable || declaration.Name == name || declaration.Name == "execute_tool"
+			}
+		}
+	}
+	if !executable {
+		s.err = fmt.Errorf("profile requested remaining read %d with no executable declaration", reads+1)
+		return text("Profile cannot execute the remaining source read.")
+	}
+	return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", reads+1), Name: name, Args: args}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}
+}
+
+func progressProfileProducerRequest() *model.LLMRequest {
+	return &model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system"), Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "execute_tool"}}}}}}
+}
+
+func TestProgressProfileScriptProtocol(t *testing.T) {
+	reads := 9 // CI stalled here; producer instructions already include the marker.
+	s := &progressProfileScript{completedReads: func() int { return reads }}
+	producer := progressProfileProducerRequest()
+	response := s.respond(producer)
+	if call := response.Content.Parts[0].FunctionCall; call == nil || call.ID != "read-10" {
+		t.Fatalf("producer mistaken for evaluation: %+v", response)
+	}
+	replayed := s.respond(producer)
+	if replayed.Content.Parts[0].FunctionCall.ID != "read-10" || reads != 9 {
+		t.Fatal("unconsumed producer advanced source work")
+	}
+	evaluator := &model.LLMRequest{Config: &genai.GenerateContentConfig{ResponseMIMEType: "application/json", SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}}
+	if got := s.respond(evaluator).Content.Parts[0]; got.FunctionCall != nil || !strings.Contains(got.Text, `"decision":"continue"`) {
+		t.Fatalf("invalid evaluation: %+v", got)
+	}
+	toolFree := &model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: producer.Config.SystemInstruction}}
+	if got := s.respond(toolFree).Content.Parts[0]; got.FunctionCall != nil || s.err == nil {
+		t.Fatalf("tool-disabled producer must fail without an executable call: %+v err=%v", got, s.err)
+	}
+	reads = progressProfileReads
+	for _, req := range []*model.LLMRequest{producer, toolFree, evaluator} {
+		if got := s.respond(req).Content.Parts[0]; got.FunctionCall != nil || strings.Contains(got.Text, `"decision":"continue"`) {
+			t.Fatalf("completed source work requested more work: %+v", got)
+		}
+	}
+}
+
+func TestProgressProfileScriptBounded(t *testing.T) {
+	s := &progressProfileScript{completedReads: func() int { return 0 }}
+	req := progressProfileProducerRequest()
+	for i := 0; i < progressProfileMaxRequests; i++ {
+		if got := s.respond(req).Content.Parts[0]; got.FunctionCall == nil || got.FunctionCall.ID != "read-1" || s.err != nil {
+			t.Fatalf("unexpected source advance at request %d: %+v err=%v", i, got, s.err)
+		}
+	}
+	if got := s.respond(req).Content.Parts[0]; got.FunctionCall != nil || s.err == nil {
+		t.Fatalf("unbounded replay: %+v err=%v", got, s.err)
+	}
+}
+
 // Controlled model and source; real scoped SQLite, worker, mandate checks,
 // quota reservations, progress dispatches and evidence persistence. This measures
 // orchestration only, not production network or provider latency.
@@ -68,35 +175,23 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 				}
 				return f.pool.calls
 			}
+			pollCtx, cancelPoll := context.WithCancel(context.Background())
+			defer cancelPoll()
+			script := &progressProfileScript{mandated: mandated, sourceURL: upstream.URL, completedReads: completedReads}
 			prior := time.Now()
 			f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-				if req.Config != nil && req.Config.SystemInstruction != nil {
-					for _, part := range req.Config.SystemInstruction.Parts {
-						if strings.Contains(part.Text, "BOT_EMPLOYEE_PROGRESS_V1") {
-							return &model.LLMResponse{Content: genai.NewContentFromText(`{"decision":"continue","summary":"Compare all twelve source observations before answering.","next_steps":["Read the remaining observations"],"evidence_refs":[]}`, "model")}, true
-						}
-					}
-				}
-				reads := completedReads()
-				t.Logf("completed_reads=%d elapsed_since_previous=%s", reads, time.Since(prior))
+				t.Logf("completed_reads=%d elapsed_since_previous=%s", completedReads(), time.Since(prior))
 				prior = time.Now()
-				// Model calls may be retried or consumed by a tool-free protocol.
-				// Only the actual source transport advances the assignment.
-				if reads < 12 {
-					name := "read_file"
-					args := map[string]any{"path": "receipt.txt"}
-					if mandated {
-						name = "web_fetch"
-						args = map[string]any{"url": fmt.Sprintf("%s/%d", upstream.URL, reads+1)}
-					}
-					return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("read-%d", reads+1), Name: name, Args: args}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, true
+				response := script.respond(req)
+				if script.err != nil {
+					cancelPoll()
 				}
-				return &model.LLMResponse{Content: genai.NewContentFromText("Compared all twelve observations: measured revenue and costs agree.", "model")}, true
+				return response, true
 			}
 			// Replaying an unconsumed model response must not advance source work.
-			first, _ := f.model.assessment(&model.LLMRequest{})
-			progress, _ := f.model.assessment(&model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}})
-			replayed, _ := f.model.assessment(&model.LLMRequest{})
+			first, _ := f.model.assessment(progressProfileProducerRequest())
+			progress, _ := f.model.assessment(&model.LLMRequest{Config: &genai.GenerateContentConfig{ResponseMIMEType: "application/json", SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}})
+			replayed, _ := f.model.assessment(progressProfileProducerRequest())
 			if first.Content.Parts[0].FunctionCall.ID != "read-1" || first.Content.Parts[0].FunctionCall.ID != replayed.Content.Parts[0].FunctionCall.ID || f.pool.calls != 0 || calls.Load() != 0 {
 				t.Fatal("unconsumed model replay advanced the twelve-read script")
 			}
@@ -191,8 +286,13 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 			defer worker.Stop()
 			started := time.Now()
 			prior = started
-			if err = worker.Poll(context.Background()); err != nil {
-				t.Fatal(err)
+			stageCtx, cancelStage := context.WithTimeout(pollCtx, 30*time.Second)
+			defer cancelStage()
+			if err = worker.Poll(stageCtx); err != nil {
+				t.Fatalf("profile poll: %v (script=%v requests=%d reads=%d)", err, script.err, script.requests, completedReads())
+			}
+			if script.err != nil || script.requests > progressProfileMaxRequests {
+				t.Fatalf("profile script: %v requests=%d", script.err, script.requests)
 			}
 			elapsed := time.Since(started)
 			run, err := f.repo.GetRun(f.ctx, f.b.ID, receipt.Run.ID)

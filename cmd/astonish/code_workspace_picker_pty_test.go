@@ -117,4 +117,16 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	term.assertAbsent("Delete workspace")
 	term.send("\x1b")
 	term.wait("Enter send")
+	// We are now running inside the independent workspace. /new -> Work in
+	// current branch must relaunch into the original checkout, not stay in the
+	// workspace. The fresh process's header shows the original project root and
+	// "current" workspace mode; the original working tree stays clean.
+	term.send("/new\r")
+	term.wait("Work in current branch")
+	term.send("\r") // Work in current branch -> handoff to original checkout
+	term.wait("Enter send", "current")
+	term.assertAbsent("independent")
+	if got := git("status", "--porcelain"); got != "" {
+		t.Fatalf("current-branch relaunch changed original: %s", got)
+	}
 }

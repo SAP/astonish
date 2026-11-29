@@ -391,9 +391,24 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 		return req, err
 	}
 	w := b.workspace
-	if req.Mode == backend.WorkspaceCurrent && req.SessionID == "" && req.WorkspaceID == "" {
-		req.WorkingDir = b.workingDir
-		return req, nil
+	// Current-mode handoffs that carry no workspace binding. "Work in current
+	// branch" (no session) and resuming a session that lives in the original
+	// checkout both land directly in the provided WorkingDir (the project root),
+	// not the current process's possibly-workspace dir. A session that actually
+	// belongs to a workspace falls through to the workspace resume path.
+	if req.Mode == backend.WorkspaceCurrent && req.WorkspaceID == "" {
+		boundToWorkspace := false
+		if req.SessionID != "" && w != nil {
+			if _, _, e := w.manager.FindSession(ctx, w.project, req.SessionID); e == nil {
+				boundToWorkspace = true
+			}
+		}
+		if !boundToWorkspace {
+			if req.WorkingDir == "" {
+				req.WorkingDir = b.workingDir
+			}
+			return req, nil
+		}
 	}
 	if w == nil {
 		return req, fmt.Errorf("Independent workspace requires a non-bare Git project")

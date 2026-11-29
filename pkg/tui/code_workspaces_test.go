@@ -165,6 +165,28 @@ func TestCodeWorkspaceCurrentCancelBusy(t *testing.T) {
 		}
 	}
 }
+
+// From inside an independent workspace, "Work in current branch" must hand off
+// to the project's original checkout rather than starting a session in place
+// (which would open it inside the workspace).
+func TestCodeWorkspaceNewCurrentBranchReturnsToProjectRoot(t *testing.T) {
+	m, b := workspaceModel(t)
+	// Simulate running inside a workspace: working dir differs from project root
+	// and a WorkspaceID is set.
+	m.info.WorkingDir = "/private"
+	m.info.ProjectRoot = "/original"
+	m.info.WorkspaceID = "private"
+	n, _ := m.startNewSession()
+	m = n.(model)
+	m, cmd := workspaceKey(m, "enter") // Work in current branch
+	if cmd == nil || b.newCalls != 0 {
+		t.Fatal("expected a handoff, not an in-place new session")
+	}
+	m = workspaceReply(m, cmd)
+	if m.workspaceHandoff == nil || b.request.WorkingDir != "/original" || b.request.WorkspaceID != "" || b.request.SessionID != "" {
+		t.Fatalf("current branch did not hand off to project root: %+v", b.request)
+	}
+}
 func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 	m, b := workspaceModel(t)
 	b.fail = true
@@ -267,7 +289,9 @@ func TestCodeWorkspaceStagesGeometryAndGating(t *testing.T) {
 	}
 }
 func TestCodeWorkspaceSessionDestination(t *testing.T) {
+	// Resuming a session bound to a different workspace hands off to its checkout.
 	m, b := workspaceModel(t)
+	m.info.ProjectRoot = "/original"
 	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "resume-A", WorkspaceID: "A", WorkspacePath: "/other"}}}
 	n, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = n.(model)
@@ -275,8 +299,26 @@ func TestCodeWorkspaceSessionDestination(t *testing.T) {
 		t.Fatal("no handoff")
 	}
 	m = workspaceReply(m, cmd)
-	if b.request.SessionID != "resume-A" || m.workspaceHandoff == nil {
-		t.Fatal("wrong resume")
+	if b.request.SessionID != "resume-A" || b.request.WorkingDir != "/other" || m.workspaceHandoff == nil {
+		t.Fatalf("wrong resume: %+v", b.request)
+	}
+}
+
+// Switching to a session with no workspace, from inside a workspace, hands off
+// to the project's original checkout (not the current workspace dir).
+func TestCodeWorkspaceSwitchToNonWorkspaceSession(t *testing.T) {
+	m, b := workspaceModel(t)
+	m.info.WorkingDir = "/private" // currently inside a workspace
+	m.info.ProjectRoot = "/original"
+	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "plain", WorkspaceID: "", WorkspacePath: ""}}}
+	n, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = n.(model)
+	if cmd == nil {
+		t.Fatal("expected a handoff to the project root")
+	}
+	m = workspaceReply(m, cmd)
+	if b.request.SessionID != "plain" || b.request.WorkingDir != "/original" || b.request.WorkspaceID != "" || m.workspaceHandoff == nil {
+		t.Fatalf("non-workspace session did not return to project root: %+v", b.request)
 	}
 }
 func TestCodeWorkspaceDualBackendMutationGuard(t *testing.T) {

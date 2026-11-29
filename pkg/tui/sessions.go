@@ -150,12 +150,24 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		item := m.sessions.items[m.sessions.cursor]
 		id := item.ID
-		if m.workspaceCap() != nil && item.WorkspaceID != "" && item.WorkspacePath != "" && filepath.Clean(item.WorkspacePath) != filepath.Clean(m.info.WorkingDir) {
-			next, _ := m.openWorkspacePicker(false)
-			n := next.(model)
-			n.sessions = sessionsState{}
-			n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: item.WorkspacePath, SessionID: id}
-			return n.dispatchWorkspace(workspaceLaunch)
+		if m.workspaceCap() != nil {
+			// Determine the target working dir for this session: its own
+			// workspace checkout, or the project's original checkout when the
+			// session has no workspace. If that differs from where this process
+			// currently runs, hand off to a fresh process rooted there so the
+			// agent's file tools operate in the right tree (one session = one
+			// working dir). Resuming in place is only correct when the dirs match.
+			targetDir := item.WorkspacePath
+			if targetDir == "" {
+				targetDir = m.info.ProjectRoot
+			}
+			if targetDir != "" && filepath.Clean(targetDir) != filepath.Clean(m.info.WorkingDir) {
+				next, _ := m.openWorkspacePicker(false)
+				n := next.(model)
+				n.sessions = sessionsState{}
+				n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: targetDir, ProjectRoot: m.info.ProjectRoot, SessionID: id}
+				return n.dispatchWorkspace(workspaceLaunch)
+			}
 		}
 		m.sessions = sessionsState{loading: true, open: true}
 		return m, m.resumeSessionCmd(id)

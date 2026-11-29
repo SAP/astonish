@@ -319,6 +319,15 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if p.cursor == 0 {
+			// "Work in current branch" must land in the project's original
+			// checkout. If this process is already inside an independent
+			// workspace, start the new session there by handing off to the
+			// original checkout instead of calling NewSession in-place (which
+			// would open the session inside the current workspace).
+			if m.info.WorkspaceID != "" && m.info.ProjectRoot != "" && filepath.Clean(m.info.ProjectRoot) != filepath.Clean(m.info.WorkingDir) {
+				p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkingDir: m.info.ProjectRoot, ProjectRoot: m.info.ProjectRoot}
+				return m.dispatchWorkspace(workspaceLaunch)
+			}
 			p.open = false
 			return m.startCurrentSession()
 		}

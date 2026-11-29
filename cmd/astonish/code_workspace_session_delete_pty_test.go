@@ -115,7 +115,7 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 		t.Fatalf("private checkout missing from Git: %s", out)
 	}
 	term.send("/sessions\r")
-	term.wait("Sessions", binding.SessionID[:8], "independent", "d delete")
+	term.wait("Sessions", binding.SessionID[:8], "workspace", "d delete")
 	term.send("d")
 	warning := []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Esc to cancel"}
 	term.wait(warning...)

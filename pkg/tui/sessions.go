@@ -377,6 +377,7 @@ func (m model) renderSessionsOverlay() string {
 			updated string
 		}
 		rows := make([]rowData, 0, end-start)
+		maxID := 0
 		maxTitle := 0
 		maxMsgs := 0
 		for i := start; i < end; i++ {
@@ -386,7 +387,14 @@ func (m model) renderSessionsOverlay() string {
 				id = id[:8]
 			}
 			if s.WorkspaceMode != "" {
-				id += " · " + string(s.WorkspaceMode)
+				// Map the internal mode to user-facing wording: a "current"
+				// session runs on the project branch; "independent" runs in a
+				// dedicated workspace.
+				label := "branch"
+				if s.WorkspaceMode == backend.WorkspaceIndependent {
+					label = "workspace"
+				}
+				id += " · " + label
 			}
 			if s.WorkspaceActive {
 				id += " · busy"
@@ -399,6 +407,9 @@ func (m model) renderSessionsOverlay() string {
 			updated := s.UpdatedAt
 
 			rows = append(rows, rowData{id: id, title: title, msgs: msgs, updated: updated})
+			if l := len([]rune(id)); l > maxID {
+				maxID = l
+			}
 			if len(title) > maxTitle {
 				maxTitle = len(title)
 			}
@@ -408,7 +419,7 @@ func (m model) renderSessionsOverlay() string {
 		}
 
 		// Cap title width to leave room for other columns.
-		availForTitle := w - 8 - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
+		availForTitle := w - maxID - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
 		if availForTitle < 12 {
 			availForTitle = 12
 		}
@@ -418,6 +429,12 @@ func (m model) renderSessionsOverlay() string {
 
 		for idx, r := range rows {
 			i := start + idx
+			// Pad the id/mode column so the title column aligns regardless of the
+			// mode-label length ("branch" vs "workspace") or the "busy" suffix.
+			idPad := maxID - len([]rune(r.id))
+			if idPad < 0 {
+				idPad = 0
+			}
 			// Truncate title if it exceeds the column width.
 			title := r.title
 			titleRunes := []rune(title)
@@ -438,14 +455,14 @@ func (m model) renderSessionsOverlay() string {
 
 			var line string
 			if r.updated != "" {
-				line = fmt.Sprintf("%s  %s%s  %s%s  %s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s  %s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs,
 					r.updated)
 			} else {
-				line = fmt.Sprintf("%s  %s%s  %s%s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs)
 			}

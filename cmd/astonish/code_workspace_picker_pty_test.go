@@ -70,9 +70,10 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	term.send("\x1b")
 	term.wait("Enter send")
 	term.assertAbsent("Code workspaces")
-	// /workspaces shows the same list (only the synthetic current row so far).
+	// /workspaces shows the flat list — with no workspaces yet, just the
+	// Create-new row (no synthetic "current" entry).
 	term.send("/workspaces\r")
-	term.wait("Code workspaces", "current")
+	term.wait("Code workspaces", "Create new workspace")
 	term.send("\x1b")
 	term.wait("Enter send")
 	// /new -> Work in current branch starts a current-checkout session without
@@ -100,12 +101,13 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("handoff changed original: %s", got)
 	}
-	// /workspaces now lists the independent workspace annotated with its session
-	// count. The flat list exposes apply/delete as key actions — no detail menu.
+	// /workspaces now lists the independent workspace. The flat list exposes
+	// apply/delete as key actions — no detail menu, no session count/mode column.
 	term.send("/workspaces\r")
-	term.wait("Code workspaces", "independent", "sessions", "a apply", "d delete")
+	term.wait("Code workspaces", "Create new workspace", "a apply", "d delete")
 	term.assertAbsent("Remove checkout")
 	term.assertAbsent("Resume")
+	term.assertAbsent("sessions")
 	// Arrow onto the workspace and press d → inline delete confirm; cancel with n.
 	term.send("\x1b[B")
 	term.send("d")

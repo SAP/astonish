@@ -18,7 +18,7 @@ func codeSessionDeleteModel(t *testing.T) (model, *sessionDeleteBackend) {
 	b := &sessionDeleteBackend{staticBackend: staticBackend{info: backend.Info{Mode: "code", SessionID: "active"}}}
 	m := newModel(context.Background(), Config{Backend: b, Width: 160, Height: 30})
 	t.Cleanup(m.cancel)
-	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "active", Title: "Code work", WorkspaceID: "managed", WorkspaceSoleSession: true}}}
+	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "active", Title: "Code work", WorkspaceID: "managed"}}}
 	return m, b
 }
 
@@ -31,7 +31,7 @@ func TestCodeSessionDeleteConfirmationAndCancellation(t *testing.T) {
 			t.Fatal("delete must require confirmation")
 		}
 		plain := stripANSI(m.renderSessionsOverlay())
-		for _, want := range []string{"Its workspace has no other sessions", "delete the session only (workspace kept", "also delete the workspace", "permanently discards its files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Code returns to the original checkout"} {
+		for _, want := range []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Code returns to the original checkout"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("missing %q in %s", want, plain)
 			}
@@ -44,35 +44,20 @@ func TestCodeSessionDeleteConfirmationAndCancellation(t *testing.T) {
 	}
 }
 
-// A sole-owner session offers two choices: d keeps the workspace, w removes it.
-func TestCodeSessionDeleteSoleOwnerKeepVsRemoveWorkspace(t *testing.T) {
-	for _, tc := range []struct {
-		key  tea.KeyPressMsg
-		keep bool
-	}{
-		{tea.KeyPressMsg{Code: 'd', Text: "d"}, true},
-		{tea.KeyPressMsg{Code: tea.KeyEnter}, true},
-		{tea.KeyPressMsg{Code: 'w', Text: "w"}, false},
-	} {
+// A workspace-backed session deletes its workspace on confirm (1:1 model).
+func TestCodeSessionDeleteRemovesWorkspace(t *testing.T) {
+	for _, key := range []tea.KeyPressMsg{{Code: 'y', Text: "y"}, {Code: tea.KeyEnter}} {
 		m, b := codeSessionDeleteModel(t)
 		m.sessions.confirmDelete = true
-		next, cmd := m.handleSessionsKey(tc.key)
+		next, cmd := m.handleSessionsKey(key)
 		m = next.(model)
 		if cmd == nil || !m.sessions.deleting {
-			t.Fatalf("delete not dispatched for %v", tc.key)
+			t.Fatalf("delete not dispatched for %v", key)
 		}
 		cmd()
-		if b.deletedID != "active" || !b.deletedKeepSet || b.deletedKeep != tc.keep {
-			t.Fatalf("key %v: keep=%v set=%v id=%q", tc.key, b.deletedKeep, b.deletedKeepSet, b.deletedID)
+		if b.deletedID != "active" {
+			t.Fatalf("key %v: deletedID=%q", key, b.deletedID)
 		}
-	}
-	// 'y' does nothing for a sole-owner session (must pick d or w).
-	m, b := codeSessionDeleteModel(t)
-	m.sessions.confirmDelete = true
-	next, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
-	m = next.(model)
-	if cmd != nil || m.sessions.deleting || b.deletedID != "" {
-		t.Fatal("y should not delete a sole-owner session")
 	}
 }
 
@@ -82,11 +67,10 @@ func TestCodeSessionDeleteRemoteWordingUnchanged(t *testing.T) {
 		m.info.Mode = mode
 		if mode == "code" {
 			m.sessions.items[0].WorkspaceID = ""
-			m.sessions.items[0].WorkspaceSoleSession = false
 		}
 		m.sessions.confirmDelete = true
 		plain := stripANSI(m.renderSessionsOverlay())
-		if !strings.Contains(plain, "Delete this session?") || !strings.Contains(plain, "This removes the saved transcript. The workspace, if any, is retained. Press y to delete or Esc to cancel.") || strings.Contains(plain, "no other sessions") {
+		if !strings.Contains(plain, "Delete this session?") || !strings.Contains(plain, "This removes the saved transcript. Press y to delete or Esc to cancel.") || strings.Contains(plain, "its workspace") {
 			t.Fatal(plain)
 		}
 	}
@@ -110,10 +94,10 @@ func TestCodeSessionDeleteBusyInitiationAndConfirmation(t *testing.T) {
 				m, b := codeSessionDeleteModel(t)
 				m.sessions.confirmDelete = confirming
 				busy(&m)
-				// The session is a sole-owner workspace session; d both initiates
-				// (unconfirmed) and chooses "session only" (confirmed), so the busy
-				// guard must block it in both states.
 				key := 'd'
+				if confirming {
+					key = 'y'
+				}
 				next, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: key, Text: string(key)})
 				m = next.(model)
 				if cmd != nil || m.sessions.deleting || m.sessions.confirmDelete != confirming || m.sessions.err == "" || b.deletedID != "" {
@@ -127,7 +111,7 @@ func TestCodeSessionDeleteBusyInitiationAndConfirmation(t *testing.T) {
 func TestCodeSessionDeleteDispatchedIgnoresCancellationAndDuplicates(t *testing.T) {
 	m, b := codeSessionDeleteModel(t)
 	m.sessions.confirmDelete = true
-	next, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	next, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	m = next.(model)
 	if cmd == nil || !m.sessions.deleting {
 		t.Fatal("delete not dispatched")

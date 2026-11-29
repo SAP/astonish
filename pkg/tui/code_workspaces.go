@@ -300,7 +300,7 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if p.stage == WorkspaceListing && (k == "d" || k == "x") && p.cursor > 0 {
 		if sel, ok := m.selectedWorkspace(); ok {
 			if sel.Active && filepath.Clean(sel.WorkingDir) != filepath.Clean(m.info.WorkingDir) {
-				p.err = "Workspace active elsewhere; writer operations unavailable"
+				p.err = "This workspace is open in another window; close it first"
 				return m, nil
 			}
 			p.selected = sel
@@ -349,14 +349,12 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			p.err = "Checkout missing; history retained. No automatic recreation."
 			return m, nil
 		}
-		if sel.Active && filepath.Clean(sel.WorkingDir) != filepath.Clean(m.info.WorkingDir) {
-			p.err = "Workspace active elsewhere; writer operations unavailable"
-			return m, nil
-		}
 		p.selected = sel
 		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: sel.ID, WorkingDir: sel.WorkingDir}
-		// Switching an active session into another workspace is destructive to
-		// the current context, so confirm first. With no session, open directly.
+		// Opening is a process handoff that resumes this workspace's session in
+		// its checkout. If another live process holds it, the handoff's own lease
+		// acquisition fails with a clear "open in another window" error. Switching
+		// away from an active session is still worth a confirm.
 		if m.tr.SessionID != "" {
 			p.confirmSwitch = true
 			p.err = ""
@@ -398,18 +396,12 @@ func (m model) workspaceRows() []string {
 	case WorkspaceListing:
 		r := []string{"Create new workspace"}
 		for _, w := range p.items {
-			label := first(w.Label, w.ID) + " · " + string(w.Mode) + " · " + w.State
+			label := first(w.Label, w.ID) + " · " + w.State
 			if w.Active {
 				label += " · active"
 			}
 			if w.Retained {
 				label += " · retained"
-			}
-			if w.Mode == backend.WorkspaceIndependent {
-				label += fmt.Sprintf(" · %d sessions", w.SessionCount)
-				if w.SessionCount == 0 {
-					label += " · orphan"
-				}
 			}
 			r = append(r, label)
 		}

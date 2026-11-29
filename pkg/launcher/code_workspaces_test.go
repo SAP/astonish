@@ -412,12 +412,8 @@ func TestCodeWorkspaceManagementAdapter(t *testing.T) {
 		t.Fatalf("busy resume: %v", err)
 	}
 	list, err := lazy.ListCodeWorkspaces(ctx)
-	if err != nil || len(list) != 2 || !list[1].Active {
+	if err != nil || len(list) != 1 || !list[0].Active {
 		t.Fatalf("active listing: %+v %v", list, err)
-	}
-	// No session is bound to this workspace, so it reports as an orphan (0 sessions).
-	if list[1].SessionCount != 0 {
-		t.Fatalf("expected orphan workspace, got SessionCount=%d", list[1].SessionCount)
 	}
 	if err := lazy.CreateCodeWorkspaceBranch(ctx, req.WorkspaceID, "task"); !errors.Is(err, gitutil.ErrWorkspaceBusy) {
 		t.Fatalf("busy branch: %v", err)
@@ -430,7 +426,7 @@ func TestCodeWorkspaceManagementAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err = lazy.ListCodeWorkspaces(ctx)
-	if err != nil || list[1].Label != "task" || list[1].Active {
+	if err != nil || list[0].Label != "task" || list[0].Active {
 		t.Fatalf("branch listing: %+v %v", list, err)
 	}
 	if err := lazy.RemoveCodeWorkspace(ctx, req.WorkspaceID); !errors.Is(err, gitutil.ErrWorkspaceConflict) {
@@ -461,7 +457,7 @@ func TestCodeWorkspaceManagementRemovalAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := lazy.ListCodeWorkspaces(ctx)
-	if err != nil || len(list) != 2 || list[1].State != string(gitutil.WorkspaceRemoved) {
+	if err != nil || len(list) != 1 || list[0].State != string(gitutil.WorkspaceRemoved) {
 		t.Fatalf("removed registry: %+v %v", list, err)
 	}
 	if _, err := os.Stat(req.WorkingDir); !os.IsNotExist(err) {

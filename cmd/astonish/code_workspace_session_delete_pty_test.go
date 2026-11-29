@@ -117,21 +117,21 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 	term.send("/sessions\r")
 	term.wait("Sessions", binding.SessionID[:8], "independent", "d delete")
 	term.send("d")
-	warning := []string{"Its workspace has no other sessions", "delete the session only (workspace kept", "also delete the workspace", "permanently discards its files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Esc to cancel"}
+	warning := []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Esc to cancel"}
 	term.wait(warning...)
 	term.send("\x1b")
 	term.wait("Sessions", binding.SessionID[:8], "d delete")
-	term.assertAbsent("Its workspace has no other sessions")
+	term.assertAbsent("Delete this session and its workspace?")
 	assertPresent()
 	if out := git("worktree", "list", "--porcelain"); !strings.Contains(out, record.Root) {
 		t.Fatalf("private checkout missing from Git: %s", out)
 	}
-	// Confirm the delete, choosing 'w' to also delete the associated workspace.
-	// The session is the active workspace's sole session, so this hands off to a
-	// fresh process rooted at the original checkout which finalizes removal.
+	// Confirm the delete with y. The session is the active workspace's session,
+	// so this hands off to a fresh process rooted at the original checkout which
+	// finalizes removal of both the transcript and the workspace.
 	term.send("d")
 	term.wait(warning...)
-	term.send("w")
+	term.send("y")
 	// Waiting for a fresh-model request below also proves the new process is
 	// interactive; a stale pre-handoff Enter-send frame is not sufficient.
 	term.wait("Enter send")

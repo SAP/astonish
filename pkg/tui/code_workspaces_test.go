@@ -27,7 +27,7 @@ func (b *workspaceTestBackend) Info() backend.Info {
 }
 func (b *workspaceTestBackend) NewSession() { b.newCalls++ }
 func (b *workspaceTestBackend) ListCodeWorkspaces(context.Context) ([]backend.WorkspaceSummary, error) {
-	return []backend.WorkspaceSummary{{ID: "private", Label: "Task", WorkingDir: "/private", ProjectRoot: "/original", Mode: backend.WorkspaceIndependent, State: "retained", SessionCount: 1}}, nil
+	return []backend.WorkspaceSummary{{ID: "private", Label: "Task", WorkingDir: "/private", ProjectRoot: "/original", Mode: backend.WorkspaceIndependent, State: "retained"}}, nil
 }
 func (b *workspaceTestBackend) PrepareWorkspaceLaunch(_ context.Context, r backend.WorkspaceLaunchRequest) (backend.WorkspaceLaunchRequest, error) {
 	b.calls++
@@ -103,13 +103,13 @@ func TestCodeWorkspaceNewChoicesAndHandoff(t *testing.T) {
 		t.Fatal("workspace did not open list")
 	}
 	m = workspaceReply(m, cmd)
-	// Row 0 of the list is "Create new workspace"; existing rows carry counts.
+	// Row 0 of the list is "Create new workspace"; existing rows show the label.
 	rows = m.workspaceRows()
 	if rows[0] != "Create new workspace" {
 		t.Fatalf("list row0 = %q", rows[0])
 	}
-	if !strings.Contains(rows[1], "1 sessions") {
-		t.Fatalf("missing session count: %q", rows[1])
+	if !strings.Contains(rows[1], "Task") {
+		t.Fatalf("missing workspace label: %q", rows[1])
 	}
 	// Create new workspace -> copy chooser.
 	m, _ = workspaceKey(m, "enter")

@@ -32,9 +32,6 @@ type WorkspaceLaunchRequest struct {
 	// DeleteSessionID requests internal post-shutdown cleanup before launching;
 	// it is never forwarded as a CLI flag.
 	DeleteSessionID string
-	// KeepWorkspace, when true, makes session deletion remove only the transcript
-	// and retain the workspace checkout. Internal only; never a CLI flag.
-	KeepWorkspace bool
 }
 type WorkspaceSummary struct {
 	ID          string
@@ -45,8 +42,6 @@ type WorkspaceSummary struct {
 	Active      bool
 	Retained    bool
 	Label       string
-	// SessionCount is the number of code sessions bound to this workspace.
-	SessionCount int
 }
 type WorkspaceReview struct {
 	WorkspaceID string

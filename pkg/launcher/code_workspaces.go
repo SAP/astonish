@@ -345,7 +345,10 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 	if e != nil {
 		return nil, e
 	}
-	out := []backend.WorkspaceSummary{{ProjectRoot: w.project.OriginalRoot, WorkingDir: w.project.OriginalRoot, Mode: backend.WorkspaceCurrent, State: "current"}}
+	// The list contains only managed independent workspaces. "Work in current
+	// branch" is offered by the /new prompt and the Create-new row, so no
+	// synthetic "current" entry is listed here.
+	out := []backend.WorkspaceSummary{}
 	for _, r := range records {
 		active := w.record != nil && r.ID == w.record.ID && w.lease != nil
 		label := "detached"
@@ -362,7 +365,20 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 				label = branch
 			}
 		}
-		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label, SessionCount: codeSessionBindingCount(r)})
+		// One workspace maps to one session; surface that session's title so the
+		// row reads like a session shortcut. Fall back to the branch label.
+		if b.fileStore != nil {
+			for _, s := range r.Sessions {
+				if s.AppName != codeAppName {
+					continue
+				}
+				if meta, e := b.fileStore.GetSessionMeta(s.SessionID); e == nil && meta != nil && meta.Title != "" {
+					label = meta.Title
+				}
+				break
+			}
+		}
+		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label})
 	}
 	return out, nil
 }
@@ -648,20 +664,8 @@ func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backen
 		s.WorkspaceMode = backend.WorkspaceIndependent
 		s.WorkspaceRetained = r.State == gitutil.WorkspaceRetained
 		s.WorkspaceActive = w.record != nil && r.ID == w.record.ID && w.lease != nil
-		s.WorkspaceSoleSession = codeSessionBindingCount(*r) == 1
 	}
 	return s
-}
-
-// codeSessionBindingCount returns how many code sessions are bound to a record.
-func codeSessionBindingCount(r gitutil.WorkspaceRecord) int {
-	count := 0
-	for _, s := range r.Sessions {
-		if s.AppName == codeAppName {
-			count++
-		}
-	}
-	return count
 }
 
 // Enrich project listing using only durable owners plus managed bindings.

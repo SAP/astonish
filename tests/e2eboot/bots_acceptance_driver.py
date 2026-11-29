@@ -56,6 +56,7 @@ TITLE_CONFIRMATION_CASES = {
 
 DURABLE_PROGRESS_CASES = {
     './pkg/api': ['TestBotProgressSixHourClockAcceptance', 'TestBotProgressEmployeeHTTP',
+                  'TestProgressEmployeeControllerCadence', 'TestProgressEmployeeReceiptReview',
                   'TestBotProgressRecoveryHTTP', 'TestBotProgressLifecycleHTTP',
                   'TestBotProgressRestartHTTP', 'TestBotProgressDeleteHTTP', 'TestBotProgressStateSSE',
                   'TestBotProgressSynthesisReceiptHTTP', 'TestBotProgressProcessRestartAcceptance',
@@ -82,7 +83,12 @@ DURABLE_PROGRESS_SUBTESTS = {
                   'TestBotProgressProcessRestartAcceptance/settled-write',
                   'TestBotProgressProcessRestartAcceptance/in-flight',
                   'TestBotProgressSixHourClockAcceptance/personal',
-                  'TestBotProgressSixHourClockAcceptance/team'],
+                  'TestBotProgressSixHourClockAcceptance/team',
+                  'TestBotProgressEmployeeHTTP/personal',
+                  'TestBotProgressEmployeeHTTP/team',
+                  'TestProgressEmployeeReceiptReview/captured',
+                  'TestProgressEmployeeReceiptReview/missing',
+                  'TestProgressEmployeeReceiptReview/unknown'],
 }
 
 

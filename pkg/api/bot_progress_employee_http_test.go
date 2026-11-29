@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/daemon"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -135,6 +136,115 @@ func TestProgressEmployeeFixtureQuotedMarker(t *testing.T) {
 	}
 }
 
+func TestProgressEmployeeReceiptReview(t *testing.T) {
+	for _, tc := range []struct {
+		name, claim, source string
+		want                string
+	}{
+		{"captured", "The saved evidence confirms isolated receipt.", "isolated receipt", "satisfied"},
+		{"missing", "The saved evidence confirms isolated receipt.", "", "unverified"},
+		{"unknown", "The source proves imaginary success.", "isolated receipt", "unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]any{"employee_review_policy": store.BotEmployeeReviewEvidenceBoundV1, "candidate": map[string]any{"digest": "bound-candidate"}, "criteria": []any{map[string]any{"id": "receipt"}}, "content_items": []any{map[string]any{"id": "claim", "text": tc.claim}}, "content_sources": map[string]string{"captured-receipt": tc.source}})
+			req := &model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_WORK_REVIEW_V1", "system")}, Contents: []*genai.Content{genai.NewContentFromText(string(raw), "user")}}
+			m := progressEmployeeFixture(&progressEmployeeProtocolProbe{}).(*progressEmployeeModel)
+			m.final = "original private answer"
+			for response, err := range m.GenerateContent(context.Background(), req, false) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out struct {
+					CandidateDigest string `json:"candidate_digest"`
+					Items           []struct {
+						Support string `json:"support"`
+						Sources []struct {
+							Ref   string `json:"ref"`
+							Quote string `json:"quote"`
+						} `json:"sources"`
+					} `json:"content_assessments"`
+				}
+				if json.Unmarshal([]byte(response.Content.Parts[0].Text), &out) != nil || out.CandidateDigest != "bound-candidate" || len(out.Items) != 1 || out.Items[0].Support != tc.want {
+					t.Fatalf("wrong review response: %+v", response)
+				}
+				if tc.want == "satisfied" && (len(out.Items[0].Sources) != 1 || out.Items[0].Sources[0].Ref != "captured-receipt" || out.Items[0].Sources[0].Quote != "isolated receipt") {
+					t.Fatalf("unbound receipt: %+v", out)
+				}
+			}
+			if m.final != "original private answer" {
+				t.Fatal("review overwrote private answer")
+			}
+		})
+	}
+}
+
+// Exact cadence and commit retry are controller contracts, independent of HTTP
+// scheduling, lease heartbeats, and Employee/private Chat model invocations.
+func TestProgressEmployeeControllerCadence(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1000, 0).UTC()
+	evaluations := 0
+	committed := []store.BotProgressDecision{}
+	failCommit := false
+	llm := &progressDecisionModel{generate: func() string {
+		evaluations++
+		decision := store.BotProgressContinue
+		if len(committed) == 1 {
+			decision = store.BotProgressReplan
+		}
+		return fmt.Sprintf(`{"decision":%q,"summary":"Compare measured observations.","next_steps":["Compare"],"evidence_refs":["receipt"]}`, decision)
+	}}
+	controller := &bot.ProgressController{
+		LLM: llm, Interval: time.Second, Now: func() time.Time { return now },
+		Boundary: func(context.Context) error { return nil },
+		Observe: func(context.Context) (bot.ProgressObservation, error) {
+			return bot.ProgressObservation{Assignment: "Compare three observations", Fingerprint: fmt.Sprint(len(committed)), Settled: true, EvidenceRefs: []string{"receipt"}}, nil
+		},
+		Commit: func(_ context.Context, _ bot.ProgressObservation, d bot.ProgressDecision, _ time.Time) error {
+			if failCommit {
+				return store.ErrBotConflict
+			}
+			committed = append(committed, d.Decision)
+			return nil
+		}, AskUser: func(context.Context, string) error { t.Fatal("invented owner question"); return nil },
+	}
+	if d, err := controller.Check(ctx); d != nil || err != nil {
+		t.Fatalf("seed: %v %v", d, err)
+	}
+	for i, want := range []store.BotProgressDecision{store.BotProgressContinue, store.BotProgressReplan, store.BotProgressContinue} {
+		now = now.Add(2 * time.Second)
+		if i == 1 {
+			failCommit = true
+			if _, err := controller.Check(ctx); err != store.ErrBotConflict {
+				t.Fatalf("commit error lost: %v", err)
+			}
+			failCommit = false
+		}
+		d, err := controller.Check(ctx)
+		if err != nil || d == nil || d.Decision != want || len(committed) != i+1 {
+			t.Fatalf("step %d: %v %v committed=%v", i, d, err, committed)
+		}
+		before := evaluations
+		if d, err := controller.Check(ctx); d != nil || err != nil || evaluations != before {
+			t.Fatalf("duplicate cadence: %v %v evaluations=%d", d, err, evaluations)
+		}
+	}
+	if evaluations != 4 {
+		t.Fatalf("evaluations=%d: failed commit must retry, not advance cadence", evaluations)
+	}
+}
+
+type progressDecisionModel struct {
+	model.LLM
+	generate func() string
+}
+
+func (m *progressDecisionModel) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(&model.LLMResponse{Content: genai.NewContentFromText(m.generate(), "model"), TurnComplete: true}, nil)
+	}
+}
+
 // Real HTTP admission, owner factory, worker and SQLite persistence. Provider
 // responses and the isolated tool-node transport are controlled, never live.
 func TestBotProgressEmployeeHTTP(t *testing.T) {
@@ -152,7 +262,8 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			v.Budget.RuntimePolicy = execution.NewBotProgressRuntimePolicy()
-			v.Budget.RuntimePolicy.EvaluationIntervalSeconds = 1
+			// Exact decision cadence is exercised by the controller contract above.
+			// HTTP freezes only evaluation time; live lease guards remain real.
 			body, _ := json.Marshal(store.BotConfigurationRequest{ExpectedRevision: f.b.Revision, ExpectedVersion: f.b.Version, Reviewed: true, Reason: "Isolated employee progress acceptance", Autonomy: v.Autonomy, Budget: v.Budget, Delivery: v.Delivery})
 			if err := json.Unmarshal(f.request("PUT", f.path+"/configuration", string(body), 200), &f.b); err != nil {
 				t.Fatal(err)
@@ -161,7 +272,7 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 			// mandate issuance. The resolver above authorizes the reviewed policy.
 			*f.policy = nil
 			progressResumeFixture(t, f)
-			clock := &progressClockModel{LLM: progressEmployeeFixture(progressMeteredModel(f.model)), now: time.Now(), t: t}
+			clock := &progressClockModel{LLM: progressEmployeeFixture(progressMeteredModel(f.model)), now: time.Now().UTC(), t: t}
 			cfg := f.workerConfig
 			cfg.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 				return clock, nil
@@ -176,7 +287,6 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 				f.pool.callOverride = nil
 				result, err := f.pool.Call("", name, args)
 				f.pool.calls-- // override entry already counted this transport read
-				clock.now = clock.now.Add(2 * time.Second)
 				return result, err
 			}
 			readTransport := f.pool.callOverride
@@ -208,7 +318,7 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 			if err := json.Unmarshal(f.request("GET", f.path+"/runs/"+admitted.Run.ID.String(), "", 200), &run); err != nil {
 				t.Fatal(err)
 			}
-			if run.Status != store.RunSucceeded || evaluations != 3 || f.pool.calls != 3 || len(progressPrivateResponses(t, f)) != 3 {
+			if run.Status != store.RunSucceeded || evaluations != 0 || f.pool.calls != 3 || len(progressPrivateResponses(t, f)) != 3 {
 				t.Fatalf("status=%s evaluations=%d reads=%d report=%+v failure=%+v", run.Status, evaluations, f.pool.calls, run.Report, run.Report.Failure)
 			}
 			if run.Usage.ToolCalls != 3 {

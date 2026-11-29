@@ -464,6 +464,18 @@ for **real lease expiry** and stays interrupted without automatic replay or fals
 success. This is host-process proof, distinct from injected crashes and from a
 Docker-host restart. No normal daemon or current user Bot is involved.
 
+`TestBotProgressEmployeeHTTP` freezes only the employee evaluation clock and
+requires zero evaluations, three scoped source reads and exactly one final public
+text in both personal/team scopes. The shared HTTP fixture retains its original
+four-second lease; the worker's real, updated live-lease guard remains authoritative.
+Exact cadence coverage is redistributed, not lost: the mandatory
+`TestProgressEmployeeControllerCadence` directly checks continue/replan decisions,
+no duplicate evaluation before the interval, and retry after a failed commit without
+advancing cadence. `TestProgressEmployeeReceiptReview` is also mandatory, with
+captured/missing/unknown claim scopes proving only captured receipt bytes satisfy
+review and review cannot overwrite the private answer. Lifecycle tests synchronize
+on the actual drain yield request, not a scheduling sleep.
+
 `TestBotProgressSixHourClockAcceptance` advances only the employee controller clock
 past six hours; lease, authentication and individual-operation clocks stay real.
 Its three evaluations use the same employee adapter and include continue/replan,

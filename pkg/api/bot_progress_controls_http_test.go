@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/daemon"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
@@ -73,6 +75,19 @@ func progressControlFixture(t *testing.T, scope store.BotScope) (*interactiveHTT
 	*f.policy = nil
 	progressResumeFixture(t, f)
 	drained := make(chan error, 1)
+	// Wait for Drain's actual yield signal, not a scheduler-dependent sleep.
+	var yieldRequested func() bool
+	cfg := f.workerConfig
+	prepare := cfg.Prepare
+	cfg.Prepare = func(ctx context.Context, req bot.RunRequest, scope *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+		yieldRequested = req.ProgressYieldRequested
+		return prepare(ctx, req, scope)
+	}
+	f.worker.Stop()
+	f.worker, err = daemon.NewBotWorker(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
 		calls++
@@ -87,7 +102,20 @@ func progressControlFixture(t *testing.T, scope store.BotScope) (*interactiveHTT
 					defer cancel()
 					drained <- f.worker.Drain(ctx)
 				}()
-				time.Sleep(50 * time.Millisecond)
+				if yieldRequested == nil {
+					t.Fatal("missing worker yield signal")
+				}
+				deadline := time.NewTimer(10 * time.Second)
+				defer deadline.Stop()
+				tick := time.NewTicker(time.Millisecond)
+				defer tick.Stop()
+				for !yieldRequested() {
+					select {
+					case <-deadline.C:
+						t.Fatal("Drain did not request a settled handoff")
+					case <-tick.C:
+					}
+				}
 				return result, err
 			}
 			return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "control-read", Name: "read_file", Args: map[string]any{"path": "receipt.txt"}}}}}}, true

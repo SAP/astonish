@@ -4005,8 +4005,13 @@ class AcceptanceDriverTests(unittest.TestCase):
             for name in names:
                 self.assertRegex(source, rf'func {re.escape(name)}\(t \*testing.T\)')
         for name in ('TestBotProgressSixHourClockAcceptance', 'TestBotProgressProcessRestartAcceptance',
+                     'TestProgressEmployeeControllerCadence', 'TestProgressEmployeeReceiptReview',
                      'TestBotProgressBrowserAcceptance', 'TestBotTitleConfirmationDockerBrowserAcceptance'):
             self.assertIn(name, driver.DURABLE_PROGRESS_CASES['./pkg/api'])
+        for name in ('TestBotProgressEmployeeHTTP/personal', 'TestBotProgressEmployeeHTTP/team',
+                     'TestProgressEmployeeReceiptReview/captured', 'TestProgressEmployeeReceiptReview/missing',
+                     'TestProgressEmployeeReceiptReview/unknown'):
+            self.assertIn(name, driver.DURABLE_PROGRESS_SUBTESTS['./pkg/api'])
         self.assertIn('TestBotProgressPTYAcceptance', driver.DURABLE_PROGRESS_CASES['./cmd/astonish'])
         self.assertIn('TestBotProgressScheduledContinuation', driver.DURABLE_PROGRESS_CASES['./pkg/store/entstore'])
 

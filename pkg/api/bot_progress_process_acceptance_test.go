@@ -66,6 +66,47 @@ func TestProgressReceiptModelKeepsSourceContext(t *testing.T) {
 	}
 }
 
+type progressProcessReviewModel struct {
+	model.LLM
+	observer *interactiveHTTPModel
+}
+
+func (m *progressProcessReviewModel) ObserveProgressEmployeeReview(ctx context.Context, req *model.LLMRequest) error {
+	p, _ := execution.PrincipalFromContext(ctx)
+	if p.Subject != m.observer.principal.Subject || p.Authentication != m.observer.principal.Authentication || p.Surface != m.observer.principal.Surface {
+		return fmt.Errorf("review lost original principal")
+	}
+	m.observer.reviews++
+	return nil
+}
+
+func TestProgressProcessReviewComposition(t *testing.T) {
+	source, _ := bot.WithToolOutcomes(context.Background())
+	evaluator, _ := bot.WithToolOutcomes(context.Background())
+	observer := &interactiveHTTPModel{t: t}
+	receipts := &progressReceiptModel{ctx: source}
+	fixture := &progressEmployeeModel{LLM: &progressProcessReviewModel{LLM: receipts, observer: observer}, started: true, final: "The source says isolated receipt."}
+	raw := `{"employee_review_policy":"evidence_bound_v1","candidate":{"digest":"bound-candidate"},"criteria":[{"id":"receipt"}],"content_items":[{"id":"body:0:line:0","text":"The source says isolated receipt."}],"content_sources":{"source_7":"isolated receipt"}}`
+	req := &model.LLMRequest{Config: &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("BOT_WORK_REVIEW_V1", "system")}, Contents: []*genai.Content{genai.NewContentFromText(raw, "user")}}
+	responses := 0
+	for response, err := range fixture.GenerateContent(evaluator, req, false) {
+		if err != nil || response == nil {
+			t.Fatalf("review failed: %v", err)
+		}
+		responses++
+	}
+	if responses != 1 || observer.reviews != 1 || fixture.final != "The source says isolated receipt." || !fixture.started || receipts.ctx != source {
+		t.Fatalf("review displaced source state: responses=%d reviews=%d final=%q", responses, observer.reviews, fixture.final)
+	}
+	bot.RecordToolOutcome(receipts.ctx, "owned-write", bot.ToolOutcome{Verified: true})
+	if _, ok := bot.TakeToolOutcome(source, "owned-write"); !ok {
+		t.Fatal("review displaced confirmed write ledger")
+	}
+	if _, ok := bot.TakeToolOutcome(evaluator, "owned-write"); ok {
+		t.Fatal("write receipt leaked into review")
+	}
+}
+
 type progressProcessEvidence struct {
 	Dir   string
 	Bot   store.Bot
@@ -319,9 +360,10 @@ func progressProcessChild(t *testing.T, stage string) {
 	}}
 	mdl := &interactiveHTTPModel{principal: principal, t: t}
 	mdl.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-		if seq, ok := workerWorkAssessment(req, func(w *store.BotWorkState) bool {
-			return w.Candidate != nil && w.Candidate.Text == "The source says isolated receipt."
-		}); ok {
+		if response, ok := progressEmployeeReceiptReview(req); ok {
+			return response, true
+		}
+		if seq, ok := workerWorkAssessment(req, nil); ok {
 			for response, err := range seq {
 				if err != nil {
 					t.Fatal(err)
@@ -342,7 +384,7 @@ func progressProcessChild(t *testing.T, stage string) {
 		return pool.Call("", name, args)
 	}}
 	worker, err := daemon.NewBotWorker(daemon.BotWorkerConfig{Backend: db, Sandbox: synthesisHTTPBackend{files: files.disk}, Pool: pool, TurnRegistry: registry, WorkerID: uuid.NewString(), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
-		return progressEmployeeFixture(progressMeteredModel(mdl)), nil
+		return progressEmployeeFixture(&progressProcessReviewModel{LLM: progressMeteredModel(mdl), observer: mdl}), nil
 	}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		files.install(c, q, s)
 		return &launcher.BotChatSafeResources{PolicyRuntime: agent.BotPolicyRuntime{Classifier: composedWeatherClassifier{}, Guard: interactiveFixtureGuard{repo: repo, req: q}}, WorkspaceDir: "/isolated", ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, VerifyIsolation: func(c context.Context) error { return c.Err() }, Cleanup: func() {}}, nil
@@ -401,7 +443,10 @@ func progressProcessChild(t *testing.T, stage string) {
 	if after.Status != store.RunSucceeded || after.SessionID != evidence.Run.SessionID || after.Usage.ToolCalls != evidence.Run.Usage.ToolCalls || after.Usage.InputTokens < evidence.Run.Usage.InputTokens || after.Usage.RuntimeNanos < evidence.Run.Usage.RuntimeNanos || pool.calls != 0 {
 		t.Fatalf("unsafe restart result: %+v failure=%+v", after, after.Report.Failure)
 	}
-	if stage == "restart-settled-write" && (mdl.reviews == 0 || after.Report.EffectState != store.BotReportEffectsConfirmed) {
+	if stage == "restart-settled-write" && mdl.reviews != 1 {
+		t.Fatalf("employee receipt reviews=%d want exactly one", mdl.reviews)
+	}
+	if stage == "restart-settled-write" && after.Report.EffectState != store.BotReportEffectsConfirmed {
 		t.Fatalf("settled write lost effect evidence or bypassed employee assessment: reviews=%d effects=%s", mdl.reviews, after.Report.EffectState)
 	}
 	// Repeated recovery polling cannot republish the completed logical run.

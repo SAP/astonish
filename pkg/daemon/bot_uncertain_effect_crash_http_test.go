@@ -172,8 +172,9 @@ func (f *uncertainCrashFixture) approvals(id uuid.UUID) []store.BotApproval {
 }
 
 // This seam only delays returning the actual HTTP error to Chat. It neither
-// consumes approval nor persists a dispatch/result marker. The parent instructs
-// exit after independently checking the effect and nonterminal durable state.
+// consumes approval nor persists a dispatch/result marker. The parent verifies
+// the external effect before instructing exit, then reads nonterminal durable
+// state only after the child exits, avoiding migrations against its live store.
 type uncertainCrashPool struct{ *uncertainRestartHTTPPool }
 
 func (p *uncertainCrashPool) GetOrCreate(string) sandbox.ToolNodeClient                     { return p }
@@ -430,19 +431,16 @@ func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
 				waited = true
 				t.Fatalf("missing lost-response handshake: %s", childLog.String())
 			}
-			f = openUncertainCrashFixture(t, q, false)
-			unfinished := f.run(b.ID, run.ID)
-			if unfinished.Status != store.RunRunning || unfinished.FinishedAt != nil || unfinished.Report.EffectState == store.BotReportEffectsUncertain {
-				t.Fatalf("child already persisted terminal report: %+v", unfinished)
-			}
-			all = f.approvals(b.ID)
-			if len(all) != 1 || all[0].Status != store.ApprovalConsumed || posts.Load() != 1 || gets.Load() != 0 {
-				t.Fatalf("pre-crash durable evidence: approvals=%+v posts=%d gets=%d", all, posts.Load(), gets.Load())
-			}
 			raw, err = os.ReadFile(receiptPath)
 			var receipt uncertainRestartHTTPReceipt
 			if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt != want {
 				t.Fatalf("effect receipt: %s %v", raw, err)
+			}
+			if f != nil {
+				t.Fatal("parent worker/store reopened before effect-producing child exited")
+			}
+			if posts.Load() != 1 || gets.Load() != 0 {
+				t.Fatalf("pre-crash external evidence: posts=%d gets=%d", posts.Load(), gets.Load())
 			}
 			if _, err := stdin.Write([]byte("X")); err != nil {
 				t.Fatal(err)
@@ -453,11 +451,17 @@ func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 73 {
 				t.Fatalf("wrong owned process exit: %v %s", err, childLog.String())
 			}
-			f.close()
+			// The handshake blocks the tool error from returning to Chat until
+			// os.Exit, so this is the child's pre-terminal durable state. Reopen
+			// only after Wait: schema migrations must not race its heartbeat.
 			f = openUncertainCrashFixture(t, q, false)
-			unfinished = f.run(b.ID, run.ID)
-			if unfinished.Status != store.RunRunning || unfinished.FinishedAt != nil {
+			unfinished := f.run(b.ID, run.ID)
+			if unfinished.Status != store.RunRunning || unfinished.FinishedAt != nil || unfinished.Report.EffectState == store.BotReportEffectsUncertain {
 				t.Fatalf("terminal persistence survived killed worker: %+v", unfinished)
+			}
+			all = f.approvals(b.ID)
+			if len(all) != 1 || all[0].Status != store.ApprovalConsumed || posts.Load() != 1 || gets.Load() != 0 {
+				t.Fatalf("pre-terminal durable evidence after crash: approvals=%+v posts=%d gets=%d", all, posts.Load(), gets.Load())
 			}
 			// Advance the authoritative clock, retaining the persisted lease.
 			f.clock.AdvancePast(unfinished.Lease.ExpiresAt)

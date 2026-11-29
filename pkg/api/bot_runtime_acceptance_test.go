@@ -521,6 +521,7 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	dir := t.TempDir()
+	// This journey already provisions once per top-level test.
 	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
 	_, db, err := entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
@@ -1114,6 +1115,7 @@ func (m *chatFirstModel) GenerateContent(_ context.Context, req *model.LLMReques
 func TestBotChatFirstConversationHTTPAcceptance(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
+	// This journey already provisions once per top-level test.
 	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
 	_, db, err := entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {

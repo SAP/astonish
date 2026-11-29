@@ -47,27 +47,32 @@ type uncertainCrashCoordinates struct {
 }
 
 type uncertainCrashFixture struct {
-	t       *testing.T
-	q       uncertainCrashCoordinates
-	db      *entstore.Store
-	repo    store.BotStore
-	svc     *store.Services
-	auth    context.Context
-	worker  *BotWorker
-	backend *regressionHomeBackend
-	llm     *uncertainRestartHTTPModel
-	pool    *uncertainRestartHTTPPool
-	server  *httptest.Server
+	clock        *fakeClock
+	restoreClock func()
+	t            *testing.T
+	q            uncertainCrashCoordinates
+	db           *entstore.Store
+	repo         store.BotStore
+	svc          *store.Services
+	auth         context.Context
+	worker       *BotWorker
+	backend      *regressionHomeBackend
+	llm          *uncertainRestartHTTPModel
+	pool         *uncertainRestartHTTPPool
+	server       *httptest.Server
 }
 
 func openUncertainCrashFixture(t *testing.T, q uncertainCrashCoordinates, child bool) *uncertainCrashFixture {
 	t.Helper()
 	ctx := context.Background()
+	clock := newFakeClock(time.Now().UTC())
+	restoreClock := entstore.SetBotRepositoryClockForTest(clock.Now)
+	t.Cleanup(restoreClock)
 	_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(q.Dir, "platform.db"), DataDir: q.Dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &uncertainCrashFixture{t: t, q: q, db: db, backend: &regressionHomeBackend{fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: q.Home}}}, llm: &uncertainRestartHTTPModel{text: "Do not replay the write; independently reconcile the provider receipt."}, pool: &uncertainRestartHTTPPool{writeURL: q.Endpoint + "/effects", receiptURL: q.Endpoint + "/receipts/" + q.Key}}
+	f := &uncertainCrashFixture{clock: clock, restoreClock: restoreClock, t: t, q: q, db: db, backend: &regressionHomeBackend{fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: q.Home}}}, llm: &uncertainRestartHTTPModel{text: "Do not replay the write; independently reconcile the provider receipt."}, pool: &uncertainRestartHTTPPool{writeURL: q.Endpoint + "/effects", receiptURL: q.Endpoint + "/receipts/" + q.Key}}
 	if err := db.InstallBotContentHomeBackend(f.backend); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +90,7 @@ func openUncertainCrashFixture(t *testing.T, q uncertainCrashCoordinates, child 
 	if child {
 		pool = &uncertainCrashPool{uncertainRestartHTTPPool: f.pool}
 	}
-	f.worker, err = NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: f.backend, Pool: workerTestPool{}, LeaseTTL: 3 * time.Second, WorkerID: fmt.Sprintf("owned-crash-%d", os.Getpid()), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+	f.worker, err = NewBotWorker(BotWorkerConfig{Now: clock.Now, Backend: db, Sandbox: f.backend, Pool: workerTestPool{}, LeaseTTL: 3 * time.Second, WorkerID: fmt.Sprintf("owned-crash-%d", os.Getpid()), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 		return mediateDaemonModel(f.llm), nil
 	}, Prepare: func(_ context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		s.Services.BotFilesFactory = func(c context.Context, svc *store.Services, scope store.BotScope) (store.BotFiles, error) {
@@ -111,6 +116,7 @@ func openUncertainCrashFixture(t *testing.T, q uncertainCrashCoordinates, child 
 	return f
 }
 func (f *uncertainCrashFixture) close() {
+	defer f.restoreClock()
 	f.server.Close()
 	f.worker.Stop()
 	if err := f.db.Close(); err != nil {
@@ -450,17 +456,8 @@ func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
 			if unfinished.Status != store.RunRunning || unfinished.FinishedAt != nil {
 				t.Fatalf("terminal persistence survived killed worker: %+v", unfinished)
 			}
-			// Wait for the authoritative persisted lease; never forge an expired lease or
-			// edit database timestamps. Recovery itself is the production worker Poll.
-			delay := time.Until(unfinished.Lease.ExpiresAt) + 20*time.Millisecond
-			if delay > 5*time.Minute+time.Second {
-				t.Fatalf("unexpected fixture lease: %s", delay)
-			}
-			if delay > 0 {
-				timer := time.NewTimer(delay)
-				defer timer.Stop()
-				<-timer.C
-			}
+			// Advance the authoritative clock, retaining the persisted lease.
+			f.clock.AdvancePast(unfinished.Lease.ExpiresAt)
 			f.poll()
 			saved := f.run(b.ID, run.ID)
 			if saved.Status != store.RunInterrupted || saved.Report.EffectState != store.BotReportEffectsUncertain || len(saved.Report.Unverified) == 0 || len(saved.Report.Changed) != 0 {
@@ -479,6 +476,10 @@ func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
 			if posts.Load() != 1 || gets.Load() != 0 || f.pool.calls.Load() != 0 || f.llm.calls != 0 {
 				t.Fatal("recovery replayed or silently reconciled")
 			}
+			// Compose the independently authorized receipt read with a fresh clock;
+			// no recovery worker or expired claim is reused for new execution.
+			f.close()
+			f = openUncertainCrashFixture(t, q, false)
 			f.llm.args = map[string]any{"url": f.pool.receiptURL, "method": http.MethodGet, "timeout": 2, "max_bytes": 1024}
 			readPayload := fmt.Sprintf(`{"version":%d,"idempotency_key":"separate-receipt-read","instructions":"Read the provider receipt only; never retry the write"}`, b.Version)
 			var readRun store.BotRun

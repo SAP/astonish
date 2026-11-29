@@ -34,6 +34,7 @@ func (c contentFetchContext) Done() <-chan struct{}       { return c.ctx.Done() 
 // Real HTTP owner admission, isolated SQLite/worker/ChatRunner, actual HTTP mixed
 // source fetch. Only model decisions and the tool-node transport are controlled.
 func TestBotContentQualityHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	const ai = "Lab releases an open language model."
 	const gamingAI = "Studio demonstrates a language-model-powered game character."
 	const unrelated = "GTA release date announced."
@@ -65,7 +66,7 @@ func TestBotContentQualityHTTPAcceptance(t *testing.T) {
 					fmt.Fprint(w, bodyToServe)
 				}))
 				defer feed.Close()
-				f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "mixed-feed.xml"}, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "read_file", map[string]any{"path": "mixed-feed.xml"}, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				f.pool.callOverride = func(name string, args map[string]interface{}) (json.RawMessage, error) {
 					if name != "read_file" {

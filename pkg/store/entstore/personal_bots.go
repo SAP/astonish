@@ -32,10 +32,11 @@ type personalBotStore struct {
 	credentials  store.CredentialStore
 	client       *personalent.Client
 	auth         botRepositoryAuth
+	now          func() time.Time
 }
 
 func (s *personalBotStore) repository() *botRepository {
-	return &botRepository{auth: s.auth, db: personalBotDB{client: s.client, content: s.content}}
+	return &botRepository{auth: s.auth, db: personalBotDB{client: s.client, content: s.content}, now: s.now}
 }
 func (s *personalBotStore) Create(ctx context.Context, r store.BotCreateRequest) (*store.Bot, error) {
 	return s.repository().Create(ctx, r)

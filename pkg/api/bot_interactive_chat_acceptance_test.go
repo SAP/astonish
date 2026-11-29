@@ -3,6 +3,7 @@ package api_test
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	entsql "entgo.io/ent/dialect/sql"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
@@ -103,19 +106,19 @@ func TestCanonicalHTTPPublicationCounts(t *testing.T) {
 }
 
 type interactiveHTTPModel struct {
-	chatOnly    bool
-	deliverySet bool
-	qualityMode string
-	productions int
-	reviews     int
-	assessment  func(*model.LLMRequest) (*model.LLMResponse, bool)
-	work        func() *store.BotWorkState
-	name        string
-	args        map[string]any
-	called      bool
-	principal   execution.Principal
+	chatOnly          bool
+	deliverySet       bool
+	qualityMode       string
+	productions       int
+	reviews           int
+	assessment        func(*model.LLMRequest) (*model.LLMResponse, bool)
+	work              func() *store.BotWorkState
+	name              string
+	args              map[string]any
+	called            bool
+	principal         execution.Principal
 	validatePrincipal func(context.Context, *model.LLMRequest, execution.Principal)
-	t           *testing.T
+	t                 *testing.T
 }
 
 func (*interactiveHTTPModel) Name() string { return "interactive-http" }
@@ -236,19 +239,29 @@ type interactiveHTTPFixture struct {
 	model         *interactiveHTTPModel
 }
 
-func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]any, scopes []string, requestedScope ...store.BotScope) *interactiveHTTPFixture {
-	scope := store.BotScopeTeam
-	if len(requestedScope) > 0 {
-		scope = requestedScope[0]
-	}
+// interactiveHTTPDatabase owns the expensive platform, org, team and personal
+// schemas for one top-level test. Each case still owns its HTTP server, worker,
+// authorization registry, Home directory and uniquely identified Bot/run data.
+// Cases are serial; never share this backing across top-level tests.
+type interactiveHTTPDatabase struct {
+	cfg   entstore.Config
+	db    *entstore.Store
+	org   *store.Organization
+	team  *store.Team
+	owner string
+	reuse bool
+}
+
+func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
+	_, db, err := entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	org := &store.Organization{ID: uuid.NewString(), Slug: "interactive", Name: "Interactive", Status: "active"}
 	if err = db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)
@@ -274,6 +287,38 @@ func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]an
 	if err = ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner, TeamID: team.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
+	return &interactiveHTTPDatabase{cfg: cfg, db: db, org: org, team: team, owner: owner, reuse: true}
+}
+
+func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]any, scopes []string, requestedScope ...store.BotScope) *interactiveHTTPFixture {
+	t.Helper()
+	backing := newInteractiveHTTPDatabase(t)
+	backing.reuse = false
+	return newInteractiveHTTPFixtureWithDatabase(t, backing, toolName, args, scopes, requestedScope...)
+}
+
+func newInteractiveHTTPFixtureWithDatabase(t *testing.T, backing *interactiveHTTPDatabase, toolName string, args map[string]any, scopes []string, requestedScope ...store.BotScope) *interactiveHTTPFixture {
+	scope := store.BotScopeTeam
+	if len(requestedScope) > 0 {
+		scope = requestedScope[0]
+	}
+	t.Helper()
+	ctx := context.Background()
+	dir := backing.cfg.DataDir
+	if backing.reuse {
+		dir = t.TempDir()
+		// Protocol-pin helpers locate scoped SQL under dataDir, while each shared
+		// case keeps its retained Home/tool files separate.
+		if err := os.Symlink(filepath.Join(backing.cfg.DataDir, "orgs"), filepath.Join(dir, "orgs")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, org, team, owner := backing.db, backing.org, backing.team, backing.owner
+	ods, err := db.ForOrg(org.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createKey := uuid.NewString()
 	principal := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio, Subject: owner, OrgSlug: org.Slug, TeamSlug: team.Slug, Authenticated: true, Scopes: scopes}
 	auth := func(c context.Context) context.Context {
 		c, e := execution.WithPrincipal(c, principal)
@@ -348,12 +393,12 @@ func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]an
 			t.Fatal(e)
 		}
 		v.Charter = "Take responsibility for the owner's goals and deliver useful, verified outcomes. Perform routine work within your authorized mandate and existing permissions without extra review. Escalate genuine ambiguity or actions outside that scope for clarification or authorization. A request or this charter does not itself grant permission for external side effects."
-		seeded, e := repo.Create(ctx, store.BotCreateRequest{Name: "Interactive", OwnerID: uuid.MustParse(owner), Version: v, IdempotencyKey: "create"})
+		seeded, e := repo.Create(ctx, store.BotCreateRequest{Name: "Interactive", OwnerID: uuid.MustParse(owner), Version: v, IdempotencyKey: createKey})
 		if e != nil {
 			t.Fatal(e)
 		}
 		b = *seeded
-	} else if err = json.Unmarshal(request("POST", root, `{"name":"Interactive","idempotency_key":"create"}`, 201), &b); err != nil {
+	} else if err = json.Unmarshal(request("POST", root, fmt.Sprintf(`{"name":"Interactive","idempotency_key":%q}`, createKey), 201), &b); err != nil {
 		t.Fatal(err)
 	}
 	home := store.BotHomeBinding{ID: uuid.New(), BotID: b.ID, Scope: scope, Backend: "controlled", StorageKey: "journey-home", Revision: 1}
@@ -458,6 +503,19 @@ func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]an
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Workers enumerate the entire tenant, including deleted Bots with pending
+	// cleanup/outbox work. Clear this serial case's Bot records after stopping
+	// its worker; reusing schemas must not expose old runs to the next model.
+	t.Cleanup(func() {
+		worker.Stop()
+		if !backing.reuse {
+			return
+		}
+		paths := []string{filepath.Join(backing.cfg.DataDir, "orgs", org.Slug, "teams", "team.db"), filepath.Join(backing.cfg.DataDir, "orgs", org.Slug, "personal", owner+".db")}
+		for _, path := range paths {
+			clearInteractiveHTTPBotRows(t, path)
+		}
+	})
 	// Model selection updates the Bot revision; return the current CAS token.
 	updated, err = repo.Get(ctx, b.ID)
 	if err != nil {
@@ -466,6 +524,64 @@ func newInteractiveHTTPFixture(t *testing.T, toolName string, args map[string]an
 	b = *updated
 	return &interactiveHTTPFixture{workerConfig: workerConfig, policy: &policy, db: db, dataDir: dir, server: server, scope: scope, t: t, ctx: ctx, request: request, worker: worker, repo: repo, b: b, path: root + "/" + b.ID.String(), pool: pool, registry: registry, model: mdl}
 }
+
+// clearInteractiveHTTPBotRows resets only Bot data, not the expensive tenant
+// schemas or membership. SQL is confined to this fixture's owned SQLite files.
+func clearInteractiveHTTPBotRows(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return
+	} else if err != nil {
+		t.Error(err)
+		return
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=rw")
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	rows, err := db.Query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'bots' OR name GLOB 'bot_*')")
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Error(err)
+			break
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Error(err)
+	}
+	_ = rows.Close()
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		t.Error(err)
+		return
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer tx.Rollback()
+	for _, table := range tables {
+		query, args := entsql.Delete(table).Query()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Error(err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Error(err)
+	}
+}
+
 func (f *interactiveHTTPFixture) turn() *store.BotRun {
 	f.t.Helper()
 	var receipt store.BotMessageReceipt

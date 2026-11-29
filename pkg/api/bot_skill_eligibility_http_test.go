@@ -40,11 +40,12 @@ func waitBotLearningEligibilityRun(t *testing.T, f *interactiveHTTPFixture, run 
 
 // Exercise production HTTP admission, worker, skill staging and terminal commit.
 func TestBotAgentLearningEligibilityHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			for _, scenario := range []string{"partial-method", "unsupported-method", "rejected-method", "supported-method", "preselection-only", "postselection-use"} {
 				t.Run(string(scope)+"/"+string(mode)+"/"+scenario, func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					step := 0
 					f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {

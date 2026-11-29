@@ -153,6 +153,8 @@ func (s interruptedRecoveryPollStore) ConfirmCleanup(ctx context.Context, q stor
 func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 	for _, scope := range []store.BotScope{store.BotScopeTeam, store.BotScopePersonal} {
 		t.Run(string(scope), func(t *testing.T) {
+			clock := newFakeClock(time.Now().UTC())
+			defer entstore.SetBotRepositoryClockForTest(clock.Now)()
 			ctx := context.Background()
 			dir := t.TempDir()
 			cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
@@ -187,7 +189,7 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 				t.Fatal(err)
 			}
 			homeBackend := testRetainedContentBackend(t, backend)
-			w := &BotWorker{config: BotWorkerConfig{Backend: backend, WorkerID: "replacement", Sandbox: homeBackend, Pool: workerTestPool{}}}
+			w := &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement", Sandbox: homeBackend, Pool: workerTestPool{}}}
 			auth, _, err := w.authenticateOwner(ctx, BotSchedulerScope{org.Slug, team.Slug, owner.String()})
 			if err != nil {
 				t.Fatal(err)
@@ -245,10 +247,8 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 			if err := backend.InstallBotContentHomeBackend(homeBackend); err != nil {
 				t.Fatal(err)
 			}
-			w = &BotWorker{config: BotWorkerConfig{Backend: backend, WorkerID: "replacement"}}
-			if delay := time.Until(lease.ExpiresAt); delay > 0 {
-				time.Sleep(delay + 10*time.Millisecond)
-			}
+			w = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement"}}
+			clock.AdvancePast(lease.ExpiresAt)
 			if paused {
 				auth, data, err = w.authenticateOwner(ctx, BotSchedulerScope{org.Slug, team.Slug, owner.String()})
 				if err != nil {
@@ -261,7 +261,7 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 				physical := &cancellationReceiptBackend{err: errors.New("physical writer still exists")}
 				w.config.Sandbox = &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}
 				conversationCtx := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: b.ID, RunID: conversation.ID, Version: b.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug})
-				claim := store.BotClaimRequest{BotID: b.ID, RunID: conversation.ID, WorkerID: "replacement", ExpiresAt: time.Now().Add(time.Minute)}
+				claim := store.BotClaimRequest{BotID: b.ID, RunID: conversation.ID, WorkerID: "replacement", ExpiresAt: clock.Now().Add(time.Minute)}
 				pollRepo := interruptedRecoveryPollStore{BotStore: repo, BotPublicationStore: repo.(store.BotPublicationStore), BotPublicationMemoryStore: repo.(store.BotPublicationMemoryStore), BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore)}
 				if err = w.pollStore(auth, pollRepo, nil); err == nil {
 					t.Fatal("missing physical evidence not reported")

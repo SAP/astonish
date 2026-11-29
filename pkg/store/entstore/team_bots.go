@@ -34,10 +34,11 @@ type teamBotStore struct {
 	credentials  store.CredentialStore
 	client       *teament.Client
 	auth         botRepositoryAuth
+	now          func() time.Time
 }
 
 func (s *teamBotStore) repository() *botRepository {
-	return &botRepository{auth: s.auth, db: teamBotDB{client: s.client, content: s.content}}
+	return &botRepository{auth: s.auth, db: teamBotDB{client: s.client, content: s.content}, now: s.now}
 }
 func (s *teamBotStore) Create(ctx context.Context, r store.BotCreateRequest) (*store.Bot, error) {
 	return s.repository().Create(ctx, r)

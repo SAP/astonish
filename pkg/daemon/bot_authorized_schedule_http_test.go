@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +36,46 @@ import (
 )
 
 type authorizedScheduleQuotaAction uint8
+
+// fakeClock is a concurrency-safe test clock that normally tracks real wall
+// time (so production-shaped lease windows like ClaimRun's <=5m check stay
+// valid) but can be jumped forward on demand. Tests advance it past a
+// lease/mandate ExpiresAt so the worker's expiry recovery and the store's
+// lease/mandate checks observe expiry instantly instead of sleeping. It is
+// wired into both the scoped store (via entstore.SetBotRepositoryClockForTest)
+// and the worker (via BotWorkerConfig.Now) so every expiry read in a scenario
+// shares one clock. The stored offset is the delta added to real time; Advance
+// grows it, so concurrent real-time progress is preserved between jumps.
+type fakeClock struct {
+	mu     sync.Mutex
+	offset time.Duration
+}
+
+func newFakeClock(_ time.Time) *fakeClock { return &fakeClock{} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().UTC().Add(c.offset)
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
+}
+
+// AdvancePast jumps the clock just past the supplied deadline (relative to the
+// current clock reading), guaranteeing a subsequent expiry read observes the
+// deadline as lapsed. It is a no-op when the clock is already past the deadline.
+func (c *fakeClock) AdvancePast(deadline time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := time.Now().UTC().Add(c.offset)
+	if !cur.After(deadline) {
+		c.offset += deadline.Sub(cur) + 20*time.Millisecond
+	}
+}
 
 const (
 	authorizedScheduleQuotaReserve authorizedScheduleQuotaAction = iota
@@ -617,6 +658,13 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 	}
 	for _, scope := range scopes {
 		t.Run(string(scope), func(t *testing.T) {
+			// Deterministic lease/mandate expiry: a shared fake clock drives both
+			// the scoped store's expiry reads (via the test-only seam) and the
+			// worker's lease-expiry recovery (via workerConfig.Now). Scenarios
+			// advance this clock past a TTL instead of sleeping on real time.
+			clock := newFakeClock(time.Now().UTC())
+			restoreClock := entstore.SetBotRepositoryClockForTest(clock.Now)
+			defer restoreClock()
 			if real != nil {
 				real.model = &realScheduleHTTPModel{LLM: real.model.LLM, t: t}
 			}
@@ -712,7 +760,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			var abortBoundary context.CancelFunc
 			var workerForBoundary *BotWorker
 			budgetModel := &cumulativeScheduleHTTPModel{authorizedScheduleHTTPModel: llm}
-			workerConfig := BotWorkerConfig{Backend: db, MandatePolicy: policy, TurnRegistry: registry, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "schedule-http", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(c context.Context, _ execution.Principal, _ store.BotScope, _ string, _ string) (model.LLM, error) {
+			workerConfig := BotWorkerConfig{Now: clock.Now, Backend: db, MandatePolicy: policy, TurnRegistry: registry, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "schedule-http", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(c context.Context, _ execution.Principal, _ store.BotScope, _ string, _ string) (model.LLM, error) {
 				if scenario == "crash_schedule_committed" {
 					current, e := repo.GetRun(c, botIDForClarification, sourceRunForBoundary)
 					if e == nil && current.Status.Terminal() {
@@ -1093,22 +1141,17 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				}
 				worker.schedulerReady.Store(true)
 				if wantJobs == 0 {
-					wait := time.Until(before.Lease.ExpiresAt) + 20*time.Millisecond
-					if wait <= 0 || wait > workerConfig.LeaseTTL+time.Second {
-						t.Fatalf("invalid genuine expiry wait: %s", wait)
+					// Deterministic expiry: advance the shared fake clock past the
+					// original lease rather than sleeping on real wall time. The
+					// worker's expiry recovery and the store's lease check both read
+					// this clock, so the next Poll observes the lapse immediately.
+					if before.Lease.ExpiresAt.IsZero() {
+						t.Fatalf("expiry fixture lacks a genuine lease: %+v", before.Lease)
 					}
-					timer := time.NewTimer(wait)
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						timer.Stop()
-						t.Fatal(ctx.Err())
-					}
+					clock.AdvancePast(before.Lease.ExpiresAt)
 				}
 				if scenario == "crash_applied_before_presentation" {
-					if wait := time.Until(original.Mandate.ExpiresAt) + 20*time.Millisecond; wait > 0 {
-						time.Sleep(wait)
-					}
+					clock.AdvancePast(original.Mandate.ExpiresAt)
 				}
 				if e = worker.Poll(ctx); e != nil {
 					if wantJobs != 1 || !errors.Is(e, store.ErrBotConflict) {
@@ -1160,9 +1203,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				}
 				if wantJobs == 1 {
 					// Original persisted fixture authority; no replacement lease/grant.
-					if wait := time.Until(original.Mandate.ExpiresAt) + 20*time.Millisecond; wait > 0 {
-						time.Sleep(wait)
-					}
+					clock.AdvancePast(original.Mandate.ExpiresAt)
 					if e = worker.Poll(ctx); e != nil && !errors.Is(e, store.ErrBotConflict) {
 						t.Fatalf("expiry Poll: %v source artifacts=%+v work=%+v", e, before.Report.Artifacts, before.Work)
 					}
@@ -1253,6 +1294,12 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			if scenario != "" && scenario != "cumulative_tools" {
 				llm.finalText = "I could not enable the requested daily schedule."
 				captureObserved := false
+				pollCtx := ctx
+				var cancelExpiredAuthority context.CancelFunc
+				if scenario == "original_expiry" {
+					pollCtx, cancelExpiredAuthority = context.WithCancel(ctx)
+					defer cancelExpiredAuthority()
+				}
 				llm.pendingCapture = func() {
 					captureObserved = true
 					current, e := repo.GetRun(auth, b.ID, source.Run.ID)
@@ -1296,23 +1343,20 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 						if e != nil || !original.Mandate.ExpiresAt.Before(current.Lease.ExpiresAt) {
 							t.Fatalf("authority must expire before the original lease: %+v %v", original, e)
 						}
-						wait := time.Until(original.Mandate.ExpiresAt) + 20*time.Millisecond
-						if wait <= 0 || wait > 2*time.Second+time.Second {
-							t.Fatalf("invalid original authority expiry wait: %s", wait)
-						}
-						timer := time.NewTimer(wait)
-						select {
-						case <-timer.C:
-						case <-ctx.Done():
-							timer.Stop()
-							t.Fatal(ctx.Err())
-						}
-						if time.Now().Before(original.Mandate.ExpiresAt) {
-							t.Fatal("original mandate authority did not expire naturally")
+						// Deterministic authority expiry: advance the shared fake clock
+						// past the mandate ExpiresAt instead of sleeping. The store's
+						// mandate read evaluates expiry against this same clock.
+						clock.AdvancePast(original.Mandate.ExpiresAt)
+						// The supervisor's context deadline uses wall time. Deliver its
+						// cancellation at the same expiry boundary without waiting for
+						// that wall-clock timer; durable authority still uses the clock.
+						cancelExpiredAuthority()
+						if clock.Now().Before(original.Mandate.ExpiresAt) {
+							t.Fatal("original mandate authority did not expire under the advanced clock")
 						}
 						afterExpiry, e := mandates.ReadBotMandate(auth, *current.MandateRef)
 						if e != nil || !afterExpiry.Mandate.ExpiresAt.Equal(original.Mandate.ExpiresAt) || afterExpiry.Mandate.Limits != original.Mandate.Limits {
-							t.Fatalf("waiting renewed original authority: %+v %v", afterExpiry, e)
+							t.Fatalf("advancing the clock renewed original authority: %+v %v", afterExpiry, e)
 						}
 					}
 				}
@@ -1337,7 +1381,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 						t.Fatalf("failed final received successful facts: %s", encoded)
 					}
 				}
-				_ = worker.Poll(ctx) // Denials are expected; durable readback is the assertion.
+				_ = worker.Poll(pollCtx) // Denials are expected; durable readback is the assertion.
 				if scenario == "permission_denied" || scenario == "issuer_denied" {
 					// Restore directory access only for maintenance readback; discard
 					// the original live caller grant first. No execution is reauthorized.
@@ -1364,17 +1408,10 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					}
 					deniedRef, deniedUsage, deniedCalls := *failed.MandateRef, failed.Usage, llm.modelCalls
 					nextStage("real original lease expiry and terminal recovery")
-					wait := time.Until(deniedLease.ExpiresAt) + 20*time.Millisecond
-					if wait <= 0 || wait > workerConfig.LeaseTTL+time.Second {
-						t.Fatalf("original persisted lease wait out of bounds: %s", wait)
-					}
-					timer := time.NewTimer(wait)
-					select {
-					case <-timer.C:
-					case <-ctx.Done():
-						timer.Stop()
-						t.Fatal(ctx.Err())
-					}
+					// Deterministic lease expiry: advance the shared fake clock past
+					// the original persisted lease instead of sleeping. RecoverRun's
+					// expiry check reads this same clock.
+					clock.AdvancePast(deniedLease.ExpiresAt)
 					if e := repo.(interface {
 						RecoverRun(context.Context, store.BotLease) error
 					}).RecoverRun(auth, deniedLease); e != nil {
@@ -1384,7 +1421,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 					if e != nil || failed.Status != store.RunInterrupted || !failed.Lease.ExpiresAt.IsZero() || failed.MandateRef == nil || *failed.MandateRef != deniedRef || failed.Usage != deniedUsage || llm.modelCalls != deniedCalls || finalObserved {
 						t.Fatalf("recovery renewed authority/usage or redispatched model: %+v %v calls=%d/%d", failed, e, llm.modelCalls, deniedCalls)
 					}
-					t.Logf("original fixture lease=%s expired naturally at %s; premature recovery denied, terminal=%s, same authority/usage and model calls=%d", workerConfig.LeaseTTL, deniedLease.ExpiresAt.Format(time.RFC3339Nano), failed.Status, deniedCalls)
+					t.Logf("original fixture lease=%s expired under the advanced clock at %s; premature recovery denied, terminal=%s, same authority/usage and model calls=%d", workerConfig.LeaseTTL, deniedLease.ExpiresAt.Format(time.RFC3339Nano), failed.Status, deniedCalls)
 				}
 				if scenario != "permission_denied" && scenario != "issuer_denied" && scenario != "original_expiry" && (e != nil || failed.MandateRef == nil || (!failed.Status.Terminal() && failed.Status != store.RunInterrupted) || !failed.Lease.ExpiresAt.IsZero()) {
 					t.Fatalf("failed coordinator did not seal source: %+v %v", failed, e)

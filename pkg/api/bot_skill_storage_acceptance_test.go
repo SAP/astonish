@@ -44,8 +44,17 @@ type skillStorageHTTPFixture struct {
 	server        *httptest.Server
 }
 
-func newSkillStorageHTTPFixture(t *testing.T) *skillStorageHTTPFixture {
+func newSkillStorageHTTPFixture(t *testing.T, backing ...*skillStorageHTTPFixture) *skillStorageHTTPFixture {
 	t.Helper()
+	if len(backing) > 0 {
+		// Reuse all scoped schemas and identities, but keep the request server and
+		// testing.T local to this serial case. Bots and runs have unique IDs.
+		shared := backing[0]
+		f := &skillStorageHTTPFixture{t: t, cfg: shared.cfg, db: shared.db, base: shared.base, owner: shared.owner, member: shared.member, org: shared.org, team: shared.team}
+		f.start()
+		t.Cleanup(f.server.Close)
+		return f
+	}
 	dir := t.TempDir()
 	f := &skillStorageHTTPFixture{t: t, cfg: entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}, owner: uuid.NewString(), member: uuid.NewString(), org: &store.Organization{ID: uuid.NewString(), Slug: "skills-http", Name: "Skills HTTP", Status: "active"}, team: &store.Team{ID: uuid.NewString(), Slug: "team-a", Name: "Team A", SchemaName: "team_team-a"}}
 	f.open()
@@ -418,8 +427,9 @@ func (f *skillStorageHTTPFixture) updateOrientation(b *store.Bot, previous store
 }
 
 func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
+	backing := newSkillStorageHTTPFixture(t)
 	t.Run("empty", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 			b := f.bot(scope)
 			for i := 0; i < 2; i++ {
@@ -435,7 +445,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("worker-create-owner-read", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 			b := f.bot(scope)
 			_, q, result := f.create(b)
@@ -456,7 +466,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("cross-bot", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		b := f.bot(store.BotScopePersonal)
 		_, _, r := f.create(b)
 		other := f.bot(b.Scope)
@@ -467,7 +477,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		f.request("GET", skillPath(b, "/skills"), f.member, "", 404)
 	})
 	t.Run("personal-team", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 			b := f.bot(scope)
 			_, _, r := f.create(b)
@@ -482,7 +492,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("replay-digest", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		b := f.bot(store.BotScopePersonal)
 		worker, q, first := f.create(b)
 		again, err := f.skills(b.Scope).OrientSkill(worker, q)
@@ -499,7 +509,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("concurrent-revisions", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		b := f.bot(store.BotScopePersonal)
 		initialWorker, initialQ, initial := f.create(b)
 		f.finish(b, initialWorker, initialQ.Mutation.Lease)
@@ -545,10 +555,12 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("expired-lease", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		b := f.bot(store.BotScopePersonal)
+		now := time.Now().UTC()
+		t.Cleanup(entstore.SetBotRepositoryClockForTest(func() time.Time { return now }))
 		worker, q := f.orientation(b, 150*time.Millisecond)
-		time.Sleep(time.Until(q.Mutation.Lease.ExpiresAt) + 25*time.Millisecond)
+		now = q.Mutation.Lease.ExpiresAt.Add(25 * time.Millisecond)
 		if _, err := f.skills(b.Scope).OrientSkill(worker, q); !errors.Is(err, store.ErrBotExpired) && !errors.Is(err, store.ErrBotConflict) {
 			t.Fatalf("expired mutation: %v", err)
 		}
@@ -558,6 +570,8 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("pin-reopen", func(t *testing.T) {
+		// This case closes and reopens its store to prove persisted pins survive;
+		// keep separate handles so it cannot close the shared matrix backing.
 		f := newSkillStorageHTTPFixture(t)
 		b := f.bot(store.BotScopePersonal)
 		worker, q, result := f.create(b)
@@ -575,7 +589,7 @@ func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
 		}
 	})
 	t.Run("quota", func(t *testing.T) {
-		f := newSkillStorageHTTPFixture(t)
+		f := newSkillStorageHTTPFixture(t, backing)
 		b := f.bot(store.BotScopePersonal)
 		worker, q := f.orientation(b, time.Minute)
 		q.Draft.Method = []string{strings.Repeat("x", store.BotSkillMaxRevisionBytes)}

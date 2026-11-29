@@ -17,6 +17,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/scheduler"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 )
@@ -28,11 +29,13 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, scenario := range []string{"pending-model", "settled-tool", "pending-unknown-write", "unconfirmed", "foreign-teardown"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
+				clock := newFakeClock(time.Now().UTC())
+				defer entstore.SetBotRepositoryClockForTest(clock.Now)()
 				backend, owner := setupChannelResolverFixture(t, "recovery", "exact-team", "telegram", "linked")
 				ctx := t.Context()
 				homeBackend := testRetainedContentBackend(t, backend)
 				physical := &cancellationReceiptBackend{err: errors.New("exact old session still exists")}
-				worker := &BotWorker{config: BotWorkerConfig{Backend: backend, WorkerID: "replacement", Sandbox: homeBackend, Pool: workerTestPool{}}, runtime: admissionOnlyRuntime{}}
+				worker := &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement", Sandbox: homeBackend, Pool: workerTestPool{}}, runtime: admissionOnlyRuntime{}}
 				auth, org, err := worker.authenticateOwner(ctx, BotSchedulerScope{"recovery", "exact-team", owner})
 				if err != nil {
 					t.Fatal(err)
@@ -74,7 +77,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 				admit := worker.SchedulerCallbacks().Admission()
 				tick := func() scheduler.BotAdmission {
 					t.Helper()
-					due := time.Now().Add(-time.Millisecond).UTC()
+					due := clock.Now().Add(-time.Millisecond).UTC()
 					job = jobs.Get(ctx, job.ID)
 					job.NextRun = &due
 					if err := jobs.Update(ctx, job); err != nil {
@@ -119,8 +122,8 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				// Wait only for a fixture lease; no live DB edits or daemon restarts.
-				time.Sleep(time.Until(lease.ExpiresAt) + 10*time.Millisecond)
+				// Advance the fixture clock; do not edit the persisted lease.
+				clock.AdvancePast(lease.ExpiresAt)
 				if err := worker.pollStore(auth, repo, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -153,7 +156,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 					physical.err = nil
 					// A newly composed worker discovers the interrupted record; it does not
 					// execute or adopt the old run, and replays the durable receipt on retry.
-					worker = &BotWorker{config: BotWorkerConfig{Backend: backend, WorkerID: "replacement-2", Sandbox: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}}, runtime: admissionOnlyRuntime{}}
+					worker = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement-2", Sandbox: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}}, runtime: admissionOnlyRuntime{}}
 					if err := worker.pollStore(auth, repo, nil); err != nil {
 						t.Fatal(err)
 					}

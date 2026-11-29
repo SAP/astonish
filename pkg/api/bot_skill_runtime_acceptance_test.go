@@ -153,10 +153,11 @@ func assertCanonicalHTTPReport(t *testing.T, body, invocationID, wantText string
 
 // Controlled real HTTP/worker/factory test; no learning or orientation model.
 func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			t.Run(string(scope)+"/"+string(mode), func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				step := 0
 				f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
@@ -389,11 +390,12 @@ func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
 
 // Rejected optional learning is recoverable and must not erase a useful answer.
 func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			for _, scenario := range []string{"no-skill", "missing-evidence", "evidence-bound", "unsupported-owner-quotes", "unknown-field", "wrong-type"} {
 				t.Run(string(scope)+"/"+string(mode)+"/"+scenario, func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					steps := 0
 					const final = "The useful response remains available even when optional learning cannot be saved."
@@ -444,10 +446,11 @@ func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotAgentOptionalWorkSchemaHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 		for _, name := range []string{"bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"} {
 			t.Run(string(mode)+"/"+name, func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
 				defer f.worker.Stop()
 				steps := 0
 				const final = "A malformed optional request did not prevent this useful answer."
@@ -595,6 +598,7 @@ func botSkillProducerBody(t *testing.T, req *model.LLMRequest) string {
 // HTTP admission and readback use the production worker, factory and ChatRunner.
 // Only the model and sandbox tool transport are controlled; skills are not seeded.
 func TestBotSkillRuntimeHTTPAcceptance(t *testing.T) {
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		// Removed scenarios: "format-recovery" and "source-learning-reuse".
 		// They asserted a legacy (non-agent) work attempt would record a learned
@@ -615,7 +619,7 @@ func TestBotSkillRuntimeHTTPAcceptance(t *testing.T) {
 					toolName = "web_fetch"
 					args = map[string]any{"url": source.URL, "method": "GET"}
 				}
-				f := newInteractiveHTTPFixture(t, toolName, args, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, toolName, args, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				if scenario == "source-learning-reuse" || scenario == "format-recovery" {
 					f.pool.callOverride = func(name string, actual map[string]interface{}) (json.RawMessage, error) {

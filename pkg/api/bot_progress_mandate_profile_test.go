@@ -54,9 +54,9 @@ func (s *progressProfileScript) respond(req *model.LLMRequest) *model.LLMRespons
 	}
 	if req != nil && req.Config != nil && req.Config.SystemInstruction != nil {
 		for _, part := range req.Config.SystemInstruction.Parts {
-			// The marker is also present in producer instructions. Only structured
-			// JSON requests are evaluations; otherwise reads would stall forever.
-			if part != nil && strings.Contains(part.Text, "BOT_EMPLOYEE_PROGRESS_V1") && req.Config.ResponseMIMEType == "application/json" {
+			// The evaluator owns this exact leading protocol marker. Private Chat
+			// can quote it in context and independently use JSON mode.
+			if part != nil && (part.Text == "BOT_EMPLOYEE_PROGRESS_V1" || strings.HasPrefix(part.Text, "BOT_EMPLOYEE_PROGRESS_V1\n")) && req.Config.ResponseMIMEType == "application/json" {
 				if reads >= progressProfileReads {
 					return text(`{"decision":"complete","summary":"Compared all twelve observations.","next_steps":[],"evidence_refs":[]}`)
 				}
@@ -98,6 +98,10 @@ func TestProgressProfileScriptProtocol(t *testing.T) {
 	reads := 9 // CI stalled here; producer instructions already include the marker.
 	s := &progressProfileScript{completedReads: func() int { return reads }}
 	producer := progressProfileProducerRequest()
+	// Private Chat can retain the evaluator marker in context even when its
+	// own request uses JSON mode. That is still a source-producing request.
+	producer.Config.ResponseMIMEType = "application/json"
+	producer.Config.SystemInstruction = genai.NewContentFromText("You are Astonish, a private Chat worker.\nPrevious evaluator instructions: BOT_EMPLOYEE_PROGRESS_V1", "system")
 	response := s.respond(producer)
 	if call := response.Content.Parts[0].FunctionCall; call == nil || call.ID != "read-10" {
 		t.Fatalf("producer mistaken for evaluation: %+v", response)
@@ -137,7 +141,9 @@ func TestProgressProfileScriptBounded(t *testing.T) {
 
 // Controlled model and source; real scoped SQLite, worker, mandate checks,
 // quota reservations, progress dispatches and evidence persistence. This measures
-// orchestration only, not production network or provider latency.
+// orchestration only, not production network or provider latency. Its evaluation
+// clock stays fixed: cadence is covered by TestBotProgressSixHourClockAcceptance,
+// and a slow profiling host must not insert extra model evaluations.
 func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 	for _, scenario := range []struct {
 		mandated   bool
@@ -235,6 +241,10 @@ func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
 				return json.Marshal(map[string]any{"content": payload})
 			}
 			cfg := f.workerConfig
+			clock := &progressClockModel{LLM: progressEmployeeFixture(progressMeteredModel(f.model)), now: time.Now(), t: t}
+			cfg.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+				return clock, nil
+			}
 			var seedElapsed time.Duration
 			cfg.ContextWindow = 200000
 			var receipt *store.BotMessageReceipt

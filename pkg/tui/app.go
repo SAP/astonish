@@ -5846,18 +5846,32 @@ func (m model) renderFooterMeta() string {
 	}
 	left := modelFooterText(provider, modelName)
 	folder := footerWorkDirText(m.info.WorkingDir, m.info.GitBranch)
-	if m.info.Mode == "code" && m.info.WorkspaceMode != "" {
-		folder += " · " + string(m.info.WorkspaceMode)
+	if m.info.Mode == "code" && m.info.WorkspaceMode == backend.WorkspaceIndependent {
+		// In a workspace the full worktree path is long and meaningless; show a
+		// short, stable identifier (the branch if the detached worktree has one,
+		// else the short workspace id) plus the user-facing "workspace" tag.
+		label := m.info.GitBranch
+		if label == "" {
+			label = m.info.WorkspaceID
+			if len(label) > 8 {
+				label = label[:8]
+			}
+		}
+		folder = strings.TrimSpace(label) + " · workspace"
 	}
 	right := ""
 	if m.info.AutoApprove && m.info.Mode != "code" {
 		right = "auto-approve"
 	}
-	if permissions := m.codePermissionFooter(); permissions != "" {
-		if right != "" {
-			right += " · "
+	// The code-mode Folders/Tools approval badge moved to the hints line (see
+	// renderHints); keep it off this row.
+	if m.info.Mode != "code" {
+		if permissions := m.codePermissionFooter(); permissions != "" {
+			if right != "" {
+				right += " · "
+			}
+			right += permissions
 		}
-		right += permissions
 	}
 	if m.info.Mode == "code" && right != "" {
 		if m.width <= lipgloss.Width(right) {
@@ -5994,6 +6008,30 @@ func (m model) renderHints() string {
 	line := full
 	if m.width > 0 && lipgloss.Width(full) > m.width {
 		line = short
+	}
+	// In code mode the Folders/Tools approval badge lives on this last line,
+	// right-aligned. Drop it first if the terminal is too narrow for both.
+	badge := ""
+	if m.info.Mode == "code" {
+		badge = m.codePermissionFooter()
+	}
+	if badge != "" {
+		leftR := th.Hint.Render(line)
+		rightR := th.Hint.Render(badge)
+		gap := m.width - lipgloss.Width(leftR) - lipgloss.Width(rightR) - 1
+		if gap >= 1 {
+			return m.paintRow(leftR+strings.Repeat(" ", gap)+rightR, m.width)
+		}
+		// Not enough room for both: try the short hints next to the badge.
+		leftR = th.Hint.Render(short)
+		gap = m.width - lipgloss.Width(leftR) - lipgloss.Width(rightR) - 1
+		if gap >= 1 {
+			return m.paintRow(leftR+strings.Repeat(" ", gap)+rightR, m.width)
+		}
+		// Still too narrow: show the badge alone (approval state wins over hints).
+		if m.width >= lipgloss.Width(rightR) {
+			return m.paintRow(rightR, m.width)
+		}
 	}
 	if m.width > 0 && lipgloss.Width(line) > m.width {
 		// Last resort: hard truncate.

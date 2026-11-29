@@ -17,6 +17,10 @@ spec.loader.exec_module(driver)
 
 # Keep the real subprocess/coverage checks in the standard driver self-test gate.
 from bot_isolated_workflow_acceptance_test import IsolatedWorkflowEvidenceAcceptanceTests
+from bot_api_isolated_workflow_acceptance_test import (
+    IsolatedWorkflowEvidenceAcceptanceTests as APIIsolatedWorkflowEvidenceAcceptanceTests,
+    InternalIsolatedWorkflowEvidenceAcceptanceTests as APIInternalIsolatedWorkflowEvidenceAcceptanceTests,
+)
 
 
 class ActiveBotAcceptanceTests(unittest.TestCase):

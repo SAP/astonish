@@ -145,6 +145,9 @@ func progressFreshWorker(t *testing.T, f *interactiveHTTPFixture) *daemon.BotWor
 	return w
 }
 func TestBotProgressLifecycleHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f, before := progressControlFixture(t, scope)
@@ -249,6 +252,9 @@ func TestBotProgressLifecycleHTTP(t *testing.T) {
 	}
 }
 func TestBotProgressRestartHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f, before := progressControlFixture(t, scope)
@@ -270,6 +276,9 @@ func TestBotProgressRestartHTTP(t *testing.T) {
 	}
 }
 func TestBotProgressDeleteHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f, before := progressControlFixture(t, scope)
@@ -289,6 +298,9 @@ func TestBotProgressDeleteHTTP(t *testing.T) {
 	}
 }
 func TestBotProgressStateSSE(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f, before := progressControlFixture(t, scope)

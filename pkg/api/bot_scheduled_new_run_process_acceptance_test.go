@@ -49,6 +49,9 @@ type newRunProcessEvidence struct {
 // The local scheduled fixture executes a genuine scheduler occurrence and shared
 // worker against SQL. It does not claim physical Docker teardown acceptance.
 func TestBotDatabaseScheduledOccurrenceHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)

@@ -71,6 +71,9 @@ func (m *presentationHTTPModel) GenerateContent(_ context.Context, q *model.LLMR
 }
 
 func TestEmployeePresentationHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Run("unavailable-artifact-eligibility", employeePresentationUnavailableArtifactEligibility)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []string{"accepted", "model-failure", "cancelled", "expired", "operation-applied", "operation-blocked", "schedule-cancelled", "schedule-blocked-source"} {

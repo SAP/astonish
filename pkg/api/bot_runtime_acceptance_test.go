@@ -43,6 +43,9 @@ func (employeeArtifactClassifier) DescribeAction(_ context.Context, name string,
 }
 
 func TestBotEmployeeExplicitFileHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newInteractiveHTTPFixture(t, "read_file", nil, []string{"chat", "tool:execute"}, scope)
@@ -523,6 +526,9 @@ func (j *journeyJobs) Remove(id string) error { return j.store.Remove(j.ctx, id)
 // RunNow uses the same scheduler execution path without waiting for wall-clock
 // cadence; TestSchedulerStartAutomaticTick covers automatic dispatch in virtual time.
 func TestBotRuntimeHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	dir := t.TempDir()
@@ -1119,6 +1125,9 @@ func (m *chatFirstModel) GenerateContent(_ context.Context, req *model.LLMReques
 // Real HTTP admission, durable SQLite reopen and the production worker/factory.
 // No physical sandbox or external preparation callback is permitted for drafting.
 func TestBotChatFirstConversationHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	// This journey already provisions once per top-level test.

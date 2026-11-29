@@ -49,6 +49,9 @@ func (g privateMCPHTTPGuard) Authorize(ctx context.Context, action execution.Act
 }
 
 func TestEmployeePrivateConfiguredMCPHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, denied := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/denied=%t", scope, denied), func(t *testing.T) {

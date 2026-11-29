@@ -63,7 +63,7 @@ func (m *progressEmployeeModel) GenerateContent(ctx context.Context, req *model.
 		}
 		rawRequest, _ := json.Marshal(req.Contents)
 		for response, err := range m.LLM.GenerateContent(ctx, req, stream) {
-			if !strings.Contains(prompt, "BOT_EMPLOYEE_PROGRESS_V1") && response != nil && response.Content != nil {
+			if !progressEmployeeEvaluationRequest(req) && response != nil && response.Content != nil {
 				for _, p := range response.Content.Parts {
 					if p.Text != "" && !p.Thought && response.FinishReason != genai.FinishReasonMaxTokens && (!strings.Contains(string(rawRequest), "Synthesis reserve has begun") || response.TurnComplete || response.FinishReason == genai.FinishReasonStop) {
 						m.final = p.Text

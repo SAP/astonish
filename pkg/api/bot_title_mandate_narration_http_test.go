@@ -71,6 +71,9 @@ func (m titleMandateHTTPModel) GenerateContent(ctx context.Context, req *model.L
 }
 
 func TestBotTitleMandateAcknowledgementHomeHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, answer := range []struct{ name, wire, text string }{
 			{"option", "weekly", "Weekly roundup"},
@@ -456,6 +459,9 @@ func testTitleMandateAcknowledgementHomeHTTP(t *testing.T, scope store.BotScope,
 // configured-search executable. Only the external provider and retained transport
 // are controlled; no invented request/answer handler or search-shaped read_file.
 func TestBotEmployeeObjectiveInquiryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, adequate := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/adequate-first=%t", scope, adequate), func(t *testing.T) {

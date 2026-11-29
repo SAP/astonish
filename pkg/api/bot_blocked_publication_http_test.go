@@ -123,6 +123,9 @@ func readBlockedPublicationFrame(t *testing.T, r *bufio.Reader) blockedPublicati
 // Real HTTP admission -> production worker/ChatRunner -> SQLite commit -> Home
 // SSE live/replay and history. No live user data, external provider or mail send.
 func TestBotBlockedExplanationPublicationHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, rejectExplanation := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reject=%v", scope, rejectExplanation), func(t *testing.T) {

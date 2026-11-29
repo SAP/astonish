@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"strings"
 	"testing"
 	"time"
@@ -64,9 +65,82 @@ func assertProgressReportText(t *testing.T, history, invocationID, wantText stri
 	}
 }
 
+func progressEmployeeEvaluationRequest(req *model.LLMRequest) bool {
+	if req == nil || req.Config == nil || req.Config.SystemInstruction == nil || req.Config.ResponseMIMEType != "application/json" {
+		return false
+	}
+	for _, p := range req.Config.SystemInstruction.Parts {
+		// Private Chat can quote evaluator instructions, even in JSON mode.
+		// Only the evaluator owns the exact leading protocol marker.
+		if p != nil && (p.Text == "BOT_EMPLOYEE_PROGRESS_V1" || strings.HasPrefix(p.Text, "BOT_EMPLOYEE_PROGRESS_V1\n")) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestProgressEmployeeScriptProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt, mime string
+		want               bool
+	}{
+		{"quoted JSON producer", "You are Astonish, a private Chat worker.\nPrevious evaluator instructions: BOT_EMPLOYEE_PROGRESS_V1", "application/json", false},
+		{"quoted producer", "Previous evaluator instructions: BOT_EMPLOYEE_PROGRESS_V1", "", false},
+		{"marker without JSON", "BOT_EMPLOYEE_PROGRESS_V1", "", false},
+		{"exact evaluator", "BOT_EMPLOYEE_PROGRESS_V1", "application/json", true},
+		{"prefixed evaluator", "BOT_EMPLOYEE_PROGRESS_V1\nReturn the evaluation.", "application/json", true},
+		{"similar marker", "BOT_EMPLOYEE_PROGRESS_V1_QUOTED", "application/json", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &model.LLMRequest{Config: &genai.GenerateContentConfig{ResponseMIMEType: tc.mime, SystemInstruction: genai.NewContentFromText(tc.prompt, "system")}}
+			if got := progressEmployeeEvaluationRequest(req); got != tc.want {
+				t.Fatalf("evaluation=%t, want %t for %q", got, tc.want, tc.prompt)
+			}
+		})
+	}
+}
+
+type progressEmployeeProtocolProbe struct{ model.LLM }
+
+func (*progressEmployeeProtocolProbe) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		text := "The three observations agree: isolated receipt."
+		if progressEmployeeEvaluationRequest(req) {
+			text = `{"decision":"continue"}`
+		}
+		yield(&model.LLMResponse{Content: genai.NewContentFromText(text, "model"), TurnComplete: true}, nil)
+	}
+}
+
+func TestProgressEmployeeFixtureQuotedMarker(t *testing.T) {
+	m := progressEmployeeFixture(&progressEmployeeProtocolProbe{}).(*progressEmployeeModel)
+	producer := &model.LLMRequest{Config: &genai.GenerateContentConfig{ResponseMIMEType: "application/json", SystemInstruction: genai.NewContentFromText("Private Chat context quotes BOT_EMPLOYEE_PROGRESS_V1", "system")}}
+	for _, err := range m.GenerateContent(context.Background(), producer, false) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "The three observations agree: isolated receipt."
+	if m.final != want {
+		t.Fatalf("quoted-marker final=%q, want %q", m.final, want)
+	}
+	evaluator := &model.LLMRequest{Config: &genai.GenerateContentConfig{ResponseMIMEType: "application/json", SystemInstruction: genai.NewContentFromText("BOT_EMPLOYEE_PROGRESS_V1", "system")}}
+	for _, err := range m.GenerateContent(context.Background(), evaluator, false) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.final != want {
+		t.Fatalf("evaluation overwrote final=%q", m.final)
+	}
+}
+
 // Real HTTP admission, owner factory, worker and SQLite persistence. Provider
 // responses and the isolated tool-node transport are controlled, never live.
 func TestBotProgressEmployeeHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newProgressHTTPFixture(t, scope)
@@ -107,13 +181,7 @@ func TestBotProgressEmployeeHTTP(t *testing.T) {
 			}
 			readTransport := f.pool.callOverride
 			f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
-				text := ""
-				if req.Config != nil && req.Config.SystemInstruction != nil {
-					for _, p := range req.Config.SystemInstruction.Parts {
-						text += p.Text
-					}
-				}
-				if strings.Contains(text, "BOT_EMPLOYEE_PROGRESS_V1") {
+				if progressEmployeeEvaluationRequest(req) {
 					evaluations++
 					decision := "continue"
 					if evaluations == 2 {

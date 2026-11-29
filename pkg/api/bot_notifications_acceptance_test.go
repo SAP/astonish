@@ -50,9 +50,19 @@ func (n notificationHTTPTransport) Send(ctx context.Context, q bot.NotificationR
 // supply live authority. Versions are admitted through the production disk-backed
 // store. Fixture SQL sets readiness and hostile control-only target bindings that
 // the live notification claim gate must reject.
-func TestBotNotifications(t *testing.T) { testBotNotifications(t, false) }
+func TestBotNotifications(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+	testBotNotifications(t, false)
+}
 
-func TestBotAgentDeliveryHTTPAcceptance(t *testing.T) { testBotNotifications(t, true) }
+func TestBotAgentDeliveryHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+	testBotNotifications(t, true)
+}
 
 func testBotNotifications(t *testing.T, reopen bool) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {

@@ -27,6 +27,9 @@ import (
 
 // Exercise actual HTTP admission, title answer, worker, factory and provider input.
 func TestBotTitleSchedulingFollowupLatestInputHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	f := newInteractiveHTTPFixture(t, "ask_user", map[string]any{"kind": "select", "prompt": "Which AI news interests?", "allow_custom_answer": true, "options": []map[string]any{{"id": "models", "label": "Model releases"}, {"id": "policy", "label": "AI policy"}, {"id": "apps", "label": "AI applications"}}}, []string{"chat", "tool:execute"}, store.BotScopePersonal)
 	defer f.worker.Stop()
 	var receipt titleHTTPReceipt

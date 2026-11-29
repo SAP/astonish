@@ -143,6 +143,104 @@ reporting only orchestration coverage. Deliberately killed crash-handshake proce
 still cannot supply a normal-exit coverage receipt. This is controlled fixture
 concurrency, not proof of deployed-daemon parallelism or real-provider performance.
 
+## API process-isolated workflows — current source (2026-11-29)
+
+The API now isolates **36 top-level workflows** before fixture creation or
+process-global clock, model, transport and registry mutation. The external
+`api_test` helper (`pkg/api/bot_isolated_workflow_test.go`) and internal `api`
+helper (`pkg/api/bot_isolated_internal_workflow_test.go`) both use the exact-root
+`ASTONISH_TEST_ISOLATED_API_BOT_WORKFLOW` guard. Parents call `t.Parallel()`;
+only the matching child runs the original assertions. Children inherit the
+remaining parent deadline, active `-test.gocoverdir` and `-test.short` intent;
+each parent invocation executes its selected matrix once, including `-count=N`.
+No authority TTL, quota, scenario inventory or acceptance gate policy is relaxed.
+
+The current isolated root inventory is:
+
+- Runtime/delivery: `TestBotEmployeeExplicitFileHTTP`,
+  `TestBotRuntimeHTTPAcceptance`, `TestBotChatFirstConversationHTTPAcceptance`,
+  `TestBotMandateRuntimeHTTPAcceptance`, `TestBotAgentContinuityHTTPAcceptance`,
+  `TestBotNotifications`, `TestBotAgentDeliveryHTTPAcceptance`,
+  `TestBotHomeDeliveryComposedHTTPAcceptance`.
+- Progress/health: `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`,
+  `TestBotProgressDeleteHTTP`, `TestBotProgressStateSSE`,
+  `TestBotProgressEmployeeHTTP`, `TestBotProgressMandateTwelveReadProfile`,
+  `TestBotProgressRecoveryHTTP`, `TestBotProgressSynthesisReceiptHTTP`,
+  `TestBotProgressSixHourClockAcceptance`, `TestBotGenerationHealthHTTPQuick`,
+  `TestBotGenerationHealthHTTPStops`, `TestBotEventsHTTPAcceptance`.
+- Title/inquiry: `TestBotTitleSchedulingFollowupLatestInputHTTP`,
+  `TestBotTitleMandateAcknowledgementHomeHTTP`, `TestBotEmployeeObjectiveInquiryHTTP`,
+  `TestBotTitleConfirmationStateHTTPAcceptance`, `TestBotRunStateHTTPAcceptance`,
+  `TestBotTitleAnswerAuthorityHTTPRegression`,
+  `TestBotTitleConfirmedLaterQuestionContinuation`.
+- Skills/private workers/publication: `TestBotReviewedSkillFailurePublicationHTTPReopen`,
+  `TestBotSkillStorageHTTPAcceptance`, `TestBotSkillRecoveryHTTPAcceptance`,
+  `TestBotBlockedExplanationPublicationHTTP`, `TestBotSynthesisRecoveryHTTP`,
+  `TestEmployeePrivateChatHTTPAcceptance`, `TestEmployeePrivateConfiguredMCPHTTP`,
+  `TestEmployeePresentationHTTPAcceptance`, `TestBotDatabaseScheduledOccurrenceHTTP`.
+
+`TestBotProgressProcessRestartAcceptance` is separate: its existing stage children
+already own global fixtures; only its subprocess/listener orchestrator becomes
+parallel. This is not a 37th helper-isolated root or a replacement for its actual
+process-restart assertions.
+
+### Exact paths, coverage and evidence limits
+
+API replay has the same strict observed RUN/PASS contract as daemon replay above:
+zero child exit and a matching PASS for every observed RUN are required before
+parent leaves are emitted. FAIL, SKIP, missing, duplicate and malformed results
+cannot satisfy a leaf manifest. Replay preserves a nested `personal/leaf` and its
+actually executed `personal` parent, a slash-named `team/leaf` **without inventing
+`team`**, and actual duplicate names `duplicate`/`duplicate#01` without accidental
+`personal#01`. Parent replay acknowledges the completed child assertions; it is
+not a second HTTP execution.
+
+`bot_api_isolated_workflow_acceptance_test.py` uses each actual API helper in an
+owned temporary covered Go module. Its three checks per helper cover exact Go
+`test2json` identities, real child failure/skip rejection and equality of nonzero
+body-block coverage between direct and isolated execution. Direct execution has
+its own counters; isolated execution forwards the same coverage directory and
+retains separate child/parent counters. Both API classes are imported under
+unique names by `bots_acceptance_driver_test.py`, alongside the daemon class, so
+standard discovery includes all six API checks without overwriting daemon tests.
+They can also run independently:
+
+```sh
+python3 -B -m unittest discover -s tests/e2eboot -p bot_api_isolated_workflow_acceptance_test.py -v
+```
+
+Coverage forwarding does not prove complete API package coverage, unchanged
+coverage for all 36 real workflows, or a completed integrated acceptance report.
+Child diagnostics are retained as parent logs, **not separately child-test-bound
+marker evidence**; strict marker gates must still obtain their required attribution.
+Normal-exit receipts cannot be inferred from deliberately killed stage/crash
+workers. This is controlled source-test concurrency, not deployment, physical
+sandbox, paid-provider quality or the user's live daemon evidence.
+
+### Housekeeping and timing accounting
+
+The six real-helper API checks were reported passing before this documentation
+and import-registration work; they are not rerun merely to add the imports.
+Fresh focused validation passed: standard-module discovery finds three daemon,
+three external API and three internal API subprocess checks without running them;
+both relevant Python files compile; the documented inventory matches all 36
+current helper call sites; three scoped manifest checks pass (exit 0).
+The separate consolidation source-inventory check still fails on missing
+`TestBotPreparedPlanAnnouncementResume`, the previously recorded unrelated
+baseline failure. That failure is retained, not repaired or waived, and this is
+not a clean full driver-gate claim. Earlier daemon comparisons and dated
+full-suite failures above remain historical receipts, not current API acceptance claims.
+Temporary modules, binaries, JSONL and coverage belong to their test-owned roots;
+no production configuration, database, Bot or daemon is changed, and no commit
+or deployment is performed here.
+
+Keep build/compile time, Python self-test time, source-test subprocess wall time
+and physical runtime/provider latency separate. The helper's completion log is
+elapsed child launch/execution/collection time; it is neither isolated model
+latency nor deployed-daemon throughput. Concurrent parent durations must not be
+summed or compared with serial wall time to manufacture a performance receipt.
+No API timing improvement or integrated PASS is claimed by this source inventory.
+
 ## Fast replacement acceptance mapping — current source
 
 The canonical controller inventory redistributes Employee operations without dropping

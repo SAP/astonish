@@ -145,6 +145,9 @@ func TestProgressProfileScriptBounded(t *testing.T) {
 // clock stays fixed: cadence is covered by TestBotProgressSixHourClockAcceptance,
 // and a slow profiling host must not insert extra model evaluations.
 func TestBotProgressMandateTwelveReadProfile(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scenario := range []struct {
 		mandated   bool
 		ledgerRows int

@@ -41,6 +41,10 @@ func (m *skillFailureNarrator) GenerateContent(_ context.Context, req *model.LLM
 // work checkpoint after exhausted citation assessment. Composition, commit and
 // publication are production implementations; no historical user run is replayed.
 func TestBotReviewedSkillFailurePublicationHTTPReopen(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, kind := range []store.BotSkillReceiptKind{store.BotSkillCreated, store.BotSkillSelected, store.BotSkillDeferred} {
 			t.Run(string(scope)+"/"+string(kind), func(t *testing.T) {

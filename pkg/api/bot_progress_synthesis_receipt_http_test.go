@@ -30,6 +30,9 @@ type synthesisReceiptUnusedWorkspace struct{ bot.TaskWorkspace }
 // HTTP admission -> real file read -> synthesis rejects a Task update -> final
 // publication. Only the model and isolated tool-node transport are controlled.
 func TestBotProgressSynthesisReceiptHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newProgressHTTPFixture(t, scope)

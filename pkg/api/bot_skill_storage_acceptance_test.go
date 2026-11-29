@@ -427,6 +427,10 @@ func (f *skillStorageHTTPFixture) updateOrientation(b *store.Bot, previous store
 }
 
 func TestBotSkillStorageHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	backing := newSkillStorageHTTPFixture(t)
 	t.Run("empty", func(t *testing.T) {
 		f := newSkillStorageHTTPFixture(t, backing)

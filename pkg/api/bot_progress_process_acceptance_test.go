@@ -81,6 +81,9 @@ func TestBotProgressProcessRestartAcceptance(t *testing.T) {
 		progressProcessChild(t, stage)
 		return
 	}
+	// The orchestrator owns only subprocesses and listeners; process-global
+	// fixtures execute in its existing stage children, not in this parent.
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

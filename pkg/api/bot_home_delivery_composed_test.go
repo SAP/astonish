@@ -188,6 +188,9 @@ func (p *composedWeatherPool) GetOrCreateWithTemplate(string, string) sandbox.To
 // One composed HTTP -> interactive factory -> owner review -> scheduler -> worker
 // -> Home history journey. Only identity, model, weather tool and Home are controlled.
 func TestBotHomeDeliveryComposedHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})

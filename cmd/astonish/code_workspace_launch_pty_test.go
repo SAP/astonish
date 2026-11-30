@@ -65,7 +65,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 		return newHandoffPTY(t, cmd)
 	}
 	term := start("independent")
-	term.wait("Enter send")
+	term.wait("Message Astonish…")
 	term.send("Write a private marker with the shell tool.\r")
 	f.turn("shell_command", map[string]any{"command": "printf 'private\\n' > file; pwd", "timeout": 10})
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "PRIVATE WRITE FINISHED"})
@@ -102,7 +102,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 	// Resume from the original checkout: initialization must resolve the saved
 	// destination before wiring tools. The real shell writes there again.
 	term = start("current", "--resume", records[0].Sessions[0].SessionID)
-	term.wait("Enter send")
+	term.wait("Message Astonish…")
 	term.send("Write the resume marker with the shell tool.\r")
 	f.turn("shell_command", map[string]any{"command": "printf 'resumed\\n' > resume.marker; pwd", "timeout": 10})
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "RESUME WRITE FINISHED"})
@@ -120,7 +120,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 	busy.close()
 	term.close()
 	term = start("current")
-	term.wait("Enter send")
+	term.wait("Message Astonish…")
 	term.close()
 	records, e = manager.List(context.Background(), p)
 	if e != nil || len(records) != 1 {
@@ -131,7 +131,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 	cmd.Dir = f.work
 	cmd.Env = append(os.Environ(), "ASTONISH_WORKSPACE_HANDOFF_CHILD=1", "ASTONISH_WORKSPACE_HANDOFF_DIR="+records[0].InvocationDir, "ASTONISH_WORKSPACE_HANDOFF_SESSION="+records[0].Sessions[0].SessionID, "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	term = newHandoffPTY(t, cmd)
-	term.wait("Enter send", "session resumed")
+	term.wait("Message Astonish…", "session resumed")
 	term.send("Prove the fresh process with a private PID marker.\r")
 	f.turn("shell_command", map[string]any{"command": "printf 'handoff\\n' > handoff.marker; pwd", "timeout": 10})
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "HANDOFF WRITE FINISHED"})

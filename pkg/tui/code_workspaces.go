@@ -335,24 +335,23 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// "Work in a workspace" from /new always creates a NEW workspace (1:1
 		// with its session), so go straight to the copy-mode chooser — there is
 		// no reason to browse existing workspaces here (/workspaces does that).
-		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
+		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent}
 		p.stage = WorkspaceChoosingCopy
-		p.cursor = 1 // Moving current work defaults to preserving its files.
+		p.cursor = 1 // Default to preserving current files, not the conversation.
 		return m, nil
 	case WorkspaceChoosingCopy:
-		sessionID := p.request.SessionID
-		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, CopyMode: backend.WorkspaceCommitted, SessionID: sessionID}
+		// Copying files does not move or resume the active conversation.
+		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, CopyMode: backend.WorkspaceCommitted}
 		if p.cursor == 1 {
 			p.request.CopyMode = backend.WorkspaceCurrentWork
 		}
 		return m.dispatchWorkspace(workspaceLaunch)
 	case WorkspaceListing:
 		if p.cursor == 0 {
-			// Create a new workspace. An active session is moved into it; with no
-			// current session a fresh committed workspace is created.
-			p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
+			// Create a new workspace and conversation, not a move of the active session.
+			p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent}
 			p.stage = WorkspaceChoosingCopy
-			p.cursor = 1 // Moving current work defaults to preserving its files.
+			p.cursor = 1 // Default to preserving current files, not the conversation.
 			return m, nil
 		}
 		sel, ok := m.selectedWorkspace()

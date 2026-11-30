@@ -346,14 +346,23 @@ func TestCodeWorkspaceManagementAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.close()
-	local := &localAgentBackend{workspace: w, workingDir: dir}
+	local := newFileStoreBackend(t, t.TempDir(), codeUserIDForDir(dir))
+	local.workspace, local.workingDir = w, dir
 	lazy := &lazyCodeBackend{inner: local}
 	req, err := lazy.PrepareWorkspaceLaunch(ctx, backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Row Resume requires saved history; fresh checkout creation alone is orphaned.
+	created, err := local.fileStore.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: local.userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.manager.BindSession(ctx, w.project, req.WorkspaceID, gitutil.SessionBinding{SessionID: created.Session.ID(), AppName: codeAppName, UserID: local.userID}); err != nil {
+		t.Fatal(err)
+	}
 	opened, err := lazy.PrepareWorkspaceLaunch(ctx, backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: req.WorkspaceID, WorkingDir: dir})
-	if err != nil || opened.WorkingDir != req.WorkingDir {
+	if err != nil || opened.WorkingDir != req.WorkingDir || opened.SessionID != created.Session.ID() {
 		t.Fatalf("workspace ID resume: %+v %v", opened, err)
 	}
 	write := func(root, path, content string) {

@@ -104,7 +104,17 @@ func TestCodeWorkspaceSessionCleanupSharedAndForeign(t *testing.T) {
 	root, m, r := integrationFixture(t)
 	first := SessionBinding{SessionID: "same", AppName: "code", UserID: "one"}
 	second := SessionBinding{SessionID: "same", AppName: "other", UserID: "two"}
-	sessionCleanupBind(t, m, r, first, second)
+	sessionCleanupBind(t, m, r, first)
+	// Legacy registries can contain same-ID foreign owners. New binding writes
+	// reject this, but cleanup must still preserve exact ownership for old data.
+	if err := m.transaction(ctx, r.Project, func(reg *workspaceRegistry) error {
+		legacy := reg.Records[r.ID]
+		legacy.Sessions = append(legacy.Sessions, second)
+		reg.Records[r.ID] = legacy
+		return nil
+	}, true); err != nil {
+		t.Fatal(err)
+	}
 	workspaceTestWrite(t, r.Root, "private", []byte("retain while shared"))
 	for _, foreign := range []SessionBinding{
 		{SessionID: "same", AppName: "other", UserID: "one"},

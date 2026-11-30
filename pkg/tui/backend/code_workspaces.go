@@ -42,6 +42,10 @@ type WorkspaceSummary struct {
 	Active      bool
 	Retained    bool
 	Label       string
+	// SessionID is the validated conversation root, not a compaction tip.
+	SessionID string
+	// ResumeError keeps invalid/orphan rows visible for review and removal.
+	ResumeError string
 }
 type WorkspaceReview struct {
 	WorkspaceID string

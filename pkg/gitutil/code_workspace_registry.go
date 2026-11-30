@@ -177,6 +177,13 @@ func (m *CodeWorkspaceManager) BindSession(ctx context.Context, p ProjectIdentit
 		if r.State == WorkspaceRemoved || r.State == WorkspaceDeleting {
 			return ErrWorkspaceOwnership
 		}
+		for otherID, other := range reg.Records {
+			for _, s := range other.Sessions {
+				if s.SessionID == b.SessionID && (otherID != id || s.UserID != b.UserID || s.AppName != b.AppName) {
+					return fmt.Errorf("session %s already bound to workspace %s", b.SessionID, otherID)
+				}
+			}
+		}
 		for i, s := range r.Sessions {
 			if s.SessionID == b.SessionID && s.UserID == b.UserID && s.AppName == b.AppName {
 				r.Sessions[i] = b
@@ -194,12 +201,20 @@ func (m *CodeWorkspaceManager) FindSession(ctx context.Context, p ProjectIdentit
 	if e != nil {
 		return nil, nil, e
 	}
+	var found *WorkspaceRecord
+	var binding *SessionBinding
 	for _, r := range records {
 		for _, s := range r.Sessions {
 			if s.SessionID == sessionID {
-				return &r, &s, nil
+				if found != nil {
+					return nil, nil, fmt.Errorf("ambiguous workspace bindings for session %s", sessionID)
+				}
+				found, binding = &r, &s
 			}
 		}
+	}
+	if found != nil {
+		return found, binding, nil
 	}
 	return nil, nil, os.ErrNotExist
 }

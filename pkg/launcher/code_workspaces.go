@@ -358,21 +358,20 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 			}
 			label = gitutil.DetectBranch(r.Root)
 		}
-		if b.fileStore != nil {
-			for _, s := range r.Sessions {
-				if s.AppName != codeAppName {
-					continue
-				}
-				if meta, e := b.fileStore.GetSessionMeta(s.SessionID); e == nil && meta != nil && meta.Title != "" {
-					label = meta.Title
-				}
-				break
-			}
+		root, resolveErr := resolveWorkspaceConversation(ctx, w, b.fileStore, r)
+		if resolveErr == nil && root.Title != "" {
+			label = root.Title
 		}
 		if label == "" {
 			label = r.ID
 		}
-		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label})
+		sessionID, resumeError := "", ""
+		if resolveErr != nil {
+			resumeError = resolveErr.Error()
+		} else {
+			sessionID = root.ID
+		}
+		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label, SessionID: sessionID, ResumeError: resumeError})
 	}
 	return out, nil
 }
@@ -415,6 +414,11 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 		if err != nil {
 			return req, err
 		}
+		root, err := resolveWorkspaceConversation(ctx, w, b.fileStore, *r)
+		if err != nil {
+			return req, err
+		}
+		req.SessionID, req.Label = root.ID, root.Title
 		if err = b.validateWorkspaceHandoff(ctx, *r); err != nil {
 			return req, err
 		}
@@ -429,6 +433,11 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 		meta, e := b.fileStore.GetSessionMeta(req.SessionID)
 		if e != nil || meta == nil || meta.AppName != codeAppName || meta.UserID != b.effectiveUserID() {
 			return req, fmt.Errorf("active saved Code session required")
+		}
+		if _, _, err := findCodeWorkspaceSession(ctx, w, b.fileStore, req.SessionID); err == nil {
+			return req, fmt.Errorf("conversation is already bound to a workspace; resume it instead")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return req, err
 		}
 		copyMode := req.CopyMode
 		if copyMode == "" {
@@ -661,29 +670,107 @@ func (b *localAgentBackend) legacyWorkspaceResumeRequest(ctx context.Context, id
 	return req, fmt.Errorf("saved Code session belongs to another project")
 }
 
+// workspaceConversationRoot requires exact app/user metadata along the entire lineage.
+func workspaceConversationRoot(store *persistentsession.FileStore, binding gitutil.SessionBinding) (*persistentsession.SessionMeta, error) {
+	if store == nil || binding.AppName != codeAppName || binding.UserID == "" {
+		return nil, fmt.Errorf("workspace transcript ownership mismatch")
+	}
+	seen := map[string]bool{}
+	id := binding.SessionID
+	for id != "" && !seen[id] {
+		seen[id] = true
+		meta, err := store.GetSessionMeta(id)
+		if err != nil {
+			return nil, err
+		}
+		if meta == nil || meta.AppName != binding.AppName || meta.UserID != binding.UserID {
+			return nil, fmt.Errorf("workspace transcript ownership mismatch for %s", id)
+		}
+		if meta.ParentID == "" {
+			return meta, nil
+		}
+		id = meta.ParentID
+	}
+	return nil, fmt.Errorf("invalid workspace conversation lineage")
+}
+
+// resolveWorkspaceConversation is authoritative for both row titles and launch.
+// Multiple compaction bindings are one conversation; distinct roots are ambiguous.
+func resolveWorkspaceConversation(ctx context.Context, w *codeWorkspaceContext, store *persistentsession.FileStore, r gitutil.WorkspaceRecord) (*persistentsession.SessionMeta, error) {
+	var root *persistentsession.SessionMeta
+	for _, binding := range r.Sessions {
+		meta, err := workspaceConversationRoot(store, binding)
+		if err != nil {
+			return nil, err
+		}
+		if root != nil && root.ID != meta.ID {
+			return nil, fmt.Errorf("ambiguous conversations in workspace %s; checkout retained at %s", r.ID, r.InvocationDir)
+		}
+		root = meta
+	}
+	if root == nil {
+		return nil, fmt.Errorf("workspace %s has no saved conversation; checkout retained at %s", r.ID, r.InvocationDir)
+	}
+	found, _, err := findCodeWorkspaceSession(ctx, w, store, root.ID)
+	if err != nil {
+		return nil, err
+	}
+	if found.ID != r.ID {
+		return nil, fmt.Errorf("ambiguous workspace conversation binding")
+	}
+	return root, nil
+}
+
 func findCodeWorkspaceSession(ctx context.Context, w *codeWorkspaceContext, store *persistentsession.FileStore, id string) (*gitutil.WorkspaceRecord, *gitutil.SessionBinding, error) {
-	// Conversation roots are displayed in the picker, but only a compacted
-	// descendant may be bound. Prefer the same active tip used by history.
-	if store != nil {
-		tip := store.LatestDescendant(id)
-		if tip != id {
-			r, binding, err := w.manager.FindSession(ctx, w.project, tip)
-			if err == nil {
-				meta, err := store.GetSessionMeta(id)
-				if err != nil {
-					return nil, nil, err
-				}
-				if meta == nil || meta.AppName != codeAppName || binding.AppName != meta.AppName || binding.UserID != meta.UserID {
+	if store == nil {
+		return w.manager.FindSession(ctx, w.project, id)
+	}
+	requested, err := store.GetSessionMeta(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Preserve deletion retries after index cleanup: exact durable bindings remain discoverable.
+	if requested == nil {
+		return w.manager.FindSession(ctx, w.project, id)
+	}
+	root, err := workspaceConversationRoot(store, gitutil.SessionBinding{SessionID: id, AppName: requested.AppName, UserID: requested.UserID})
+	if err != nil {
+		return nil, nil, err
+	}
+	records, err := w.manager.List(ctx, w.project)
+	if err != nil {
+		return nil, nil, err
+	}
+	var found *gitutil.WorkspaceRecord
+	var binding *gitutil.SessionBinding
+	for _, r := range records {
+		for _, s := range r.Sessions {
+			if s.AppName != requested.AppName || s.UserID != requested.UserID {
+				if s.SessionID == id {
 					return nil, nil, fmt.Errorf("workspace transcript ownership mismatch")
 				}
-				return r, binding, nil
+				continue
 			}
-			if !errors.Is(err, os.ErrNotExist) {
-				return nil, nil, err
+			candidate, e := workspaceConversationRoot(store, s)
+			if e != nil {
+				if s.SessionID == id {
+					return nil, nil, e
+				}
+				continue
 			}
+			if candidate.ID != root.ID {
+				continue
+			}
+			if found != nil && found.ID != r.ID {
+				return nil, nil, fmt.Errorf("ambiguous workspace bindings for conversation %s", root.ID)
+			}
+			found, binding = &r, &s
 		}
 	}
-	return w.manager.FindSession(ctx, w.project, id)
+	if found != nil {
+		return found, binding, nil
+	}
+	return nil, nil, os.ErrNotExist
 }
 
 func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backend.SessionSummary) backend.SessionSummary {

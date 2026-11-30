@@ -3285,7 +3285,7 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 		}
 	}
 	if w := b.workspace; w != nil {
-		r, _, err := w.manager.FindSession(ctx, w.project, sessionID)
+		r, _, err := findCodeWorkspaceSession(ctx, w, b.fileStore, sessionID)
 		if err == nil && (w.record == nil || r.ID != w.record.ID) {
 			req, e := b.PrepareWorkspaceLaunch(ctx, backend.WorkspaceLaunchRequest{SessionID: sessionID})
 			if e != nil {

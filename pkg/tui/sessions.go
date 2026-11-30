@@ -256,6 +256,13 @@ func (m model) applySessionDeleted(msg sessionDeletedMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
+	var handoff *backend.WorkspaceHandoffError
+	if errors.As(msg.err, &handoff) {
+		m.workspaceHandoff = handoff
+		m.quitting = true
+		m.sessions = sessionsState{}
+		return m, tea.Quit
+	}
 	if msg.err != nil {
 		m.tr.Apply(events.NewError("Failed to load session: " + msg.err.Error()))
 		m.sessions = sessionsState{}

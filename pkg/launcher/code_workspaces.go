@@ -212,25 +212,25 @@ func resolveCodeWorkspace(ctx context.Context, cfg *CodeConfig) (*codeWorkspaceC
 		return nil, e
 	}
 	if cfg.SessionID != "" {
-		r, b, err := m.FindSession(ctx, p, cfg.SessionID)
+		app, err := config.LoadAppConfig()
+		if err != nil {
+			return nil, err
+		}
+		storage, err := codeSessionsDir(app)
+		if err != nil {
+			return nil, err
+		}
+		store, err := persistentsession.NewFileStore(storage)
+		if err != nil {
+			return nil, err
+		}
+		r, b, err := findCodeWorkspaceSession(ctx, w, store, cfg.SessionID)
 		if err == nil {
 			if b.AppName != codeAppName {
 				return nil, fmt.Errorf("workspace session ownership mismatch")
 			}
 			if err = m.Validate(ctx, *r); err != nil {
 				return nil, err
-			}
-			app, e := config.LoadAppConfig()
-			if e != nil {
-				return nil, e
-			}
-			storage, e := codeSessionsDir(app)
-			if e != nil {
-				return nil, e
-			}
-			store, e := persistentsession.NewFileStore(storage)
-			if e != nil {
-				return nil, e
 			}
 			meta, e := store.GetSessionMeta(cfg.SessionID)
 			if e != nil {
@@ -247,18 +247,6 @@ func resolveCodeWorkspace(ctx context.Context, cfg *CodeConfig) (*codeWorkspaceC
 		} else {
 			// Explicit legacy resumes are restricted to registered project owners and
 			// verified metadata. This preserves old directory-scoped sessions.
-			app, e := config.LoadAppConfig()
-			if e != nil {
-				return nil, e
-			}
-			storage, e := codeSessionsDir(app)
-			if e != nil {
-				return nil, e
-			}
-			store, e := persistentsession.NewFileStore(storage)
-			if e != nil {
-				return nil, e
-			}
 			meta, e := store.GetSessionMeta(cfg.SessionID)
 			if e != nil {
 				return nil, e
@@ -405,8 +393,10 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 	if req.Mode == backend.WorkspaceCurrent && req.WorkspaceID == "" {
 		boundToWorkspace := false
 		if req.SessionID != "" && w != nil {
-			if _, _, e := w.manager.FindSession(ctx, w.project, req.SessionID); e == nil {
+			if _, _, e := findCodeWorkspaceSession(ctx, w, b.fileStore, req.SessionID); e == nil {
 				boundToWorkspace = true
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return req, e
 			}
 		}
 		if !boundToWorkspace {
@@ -464,7 +454,7 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 		return req, nil
 	}
 	if req.SessionID != "" {
-		r, binding, e := w.manager.FindSession(ctx, w.project, req.SessionID)
+		r, binding, e := findCodeWorkspaceSession(ctx, w, b.fileStore, req.SessionID)
 		if errors.Is(e, os.ErrNotExist) {
 			return b.legacyWorkspaceResumeRequest(ctx, req.SessionID)
 		}
@@ -671,6 +661,31 @@ func (b *localAgentBackend) legacyWorkspaceResumeRequest(ctx context.Context, id
 	return req, fmt.Errorf("saved Code session belongs to another project")
 }
 
+func findCodeWorkspaceSession(ctx context.Context, w *codeWorkspaceContext, store *persistentsession.FileStore, id string) (*gitutil.WorkspaceRecord, *gitutil.SessionBinding, error) {
+	// Conversation roots are displayed in the picker, but only a compacted
+	// descendant may be bound. Prefer the same active tip used by history.
+	if store != nil {
+		tip := store.LatestDescendant(id)
+		if tip != id {
+			r, binding, err := w.manager.FindSession(ctx, w.project, tip)
+			if err == nil {
+				meta, err := store.GetSessionMeta(id)
+				if err != nil {
+					return nil, nil, err
+				}
+				if meta == nil || meta.AppName != codeAppName || binding.AppName != meta.AppName || binding.UserID != meta.UserID {
+					return nil, nil, fmt.Errorf("workspace transcript ownership mismatch")
+				}
+				return r, binding, nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, nil, err
+			}
+		}
+	}
+	return w.manager.FindSession(ctx, w.project, id)
+}
+
 func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backend.SessionSummary) backend.SessionSummary {
 	w := b.workspace
 	if w == nil {
@@ -678,7 +693,7 @@ func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backen
 	}
 	s.ProjectRoot = w.project.OriginalRoot
 	s.WorkspaceMode = backend.WorkspaceCurrent
-	r, _, err := w.manager.FindSession(ctx, w.project, s.ID)
+	r, _, err := findCodeWorkspaceSession(ctx, w, b.fileStore, s.ID)
 	if err == nil {
 		s.WorkspaceID = r.ID
 		s.WorkspacePath = r.InvocationDir

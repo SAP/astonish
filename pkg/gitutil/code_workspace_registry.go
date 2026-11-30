@@ -196,6 +196,40 @@ func (m *CodeWorkspaceManager) BindSession(ctx context.Context, p ProjectIdentit
 		return nil
 	}, true)
 }
+
+// RetireSessionBindings removes exact identities from one record, metadata only.
+// The survivor must already be bound; checkout, refs, receipts, state and leases
+// are never changed. Unlike ForgetSessions this cannot trigger last-owner cleanup.
+func (m *CodeWorkspaceManager) RetireSessionBindings(ctx context.Context, p ProjectIdentity, id string, survivor SessionBinding, bindings []SessionBinding) error {
+	return m.transaction(ctx, p, func(reg *workspaceRegistry) error {
+		r, ok := reg.Records[id]
+		if !ok {
+			return os.ErrNotExist
+		}
+		set := workspaceSessionSet(bindings)
+		keep := workspaceSessionKey{survivor.SessionID, survivor.AppName, survivor.UserID}
+		if set[keep] {
+			return ErrWorkspaceOwnership
+		}
+		found := false
+		for _, b := range r.Sessions {
+			found = found || (workspaceSessionKey{b.SessionID, b.AppName, b.UserID} == keep)
+		}
+		if !found {
+			return ErrWorkspaceOwnership
+		}
+		remaining := make([]SessionBinding, 0, len(r.Sessions))
+		for _, b := range r.Sessions {
+			if !set[workspaceSessionKey{b.SessionID, b.AppName, b.UserID}] {
+				remaining = append(remaining, b)
+			}
+		}
+		r.Sessions = remaining
+		reg.Records[id] = r
+		return nil
+	}, true)
+}
+
 func (m *CodeWorkspaceManager) FindSession(ctx context.Context, p ProjectIdentity, sessionID string) (*WorkspaceRecord, *SessionBinding, error) {
 	records, e := m.List(ctx, p)
 	if e != nil {

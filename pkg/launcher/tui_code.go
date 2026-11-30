@@ -4310,33 +4310,24 @@ func (b *localAgentBackend) RollbackTo(ctx context.Context, pointID string) ([]b
 		return nil, err
 	}
 
-	// Sessions that must be fully undone (file restore + delete): every
-	// descendant of ownerID in the current chain after ownerID itself.
+	var rollback *codeRollbackIntent
 	toDrop := []string{}
 	if b.fileStore != nil {
-		chain := b.fileStore.AncestorChain(activeID)
-		// chain is root → tip; drop everything after ownerID.
-		found := false
-		for _, sid := range chain {
-			if found {
-				toDrop = append(toDrop, sid)
-			}
-			if sid == ownerID {
-				found = true
-			}
+		var release func()
+		rollback, release, err = b.prepareCodeRollback(ctx, activeID, ownerID, targetIdx)
+		if err != nil {
+			return nil, err
 		}
-		// If active is a descendant of owner, also walk LatestDescendant from
-		// owner and drop the tip side if AncestorChain from active missed any
-		// (defensive: linear chain is the normal case).
-		if !found && ownerID != activeID {
-			// owner is not on the active's ancestor chain — treat as invalid.
-			return nil, fmt.Errorf("rollback point session %q is not on the active chain", ownerID)
+		defer release()
+		for _, meta := range rollback.Descendants {
+			toDrop = append(toDrop, meta.ID)
 		}
 	}
 
 	// 1) Revert file changes: full restore of every later child, then owner from targetIdx.
 	if b.checkpoints != nil {
-		for _, sid := range toDrop {
+		for i := len(toDrop) - 1; i >= 0; i-- {
+			sid := toDrop[i]
 			if _, err := b.checkpoints.RestoreTo(sid, 0); err != nil {
 				return nil, fmt.Errorf("failed to restore files for compacted session %s: %w", sid, err)
 			}
@@ -4349,7 +4340,9 @@ func (b *localAgentBackend) RollbackTo(ctx context.Context, pointID string) ([]b
 	// Permissions are explicit settings, not conversation history. Preserve the
 	// latest choice (including revocation), never replay an earlier grant.
 	var folderSettings agent.CodeSessionFolderSettings
-	if b.result != nil && b.result.ChatAgent != nil {
+	if rollback != nil {
+		folderSettings = rollback.FolderSettings
+	} else if b.result != nil && b.result.ChatAgent != nil {
 		if err := b.hydrateCodeFolders(ctx, activeID); err != nil {
 			return nil, err
 		}
@@ -4370,16 +4363,9 @@ func (b *localAgentBackend) RollbackTo(ctx context.Context, pointID string) ([]b
 		}
 		b.planHistoryTruncated[ownerID] = true
 		b.mu.Unlock()
-		// 3) Delete later children in the compaction chain (option A).
-		for _, sid := range toDrop {
-			_ = b.sessionSvc.Delete(ctx, &session.DeleteRequest{
-				AppName:   codeAppName,
-				UserID:    b.effectiveUserID(),
-				SessionID: sid,
-			})
-			if b.checkpoints != nil {
-				_ = b.checkpoints.DeleteSession(sid)
-			}
+		// 3) Remove validated descendants and retire exact metadata bindings only.
+		if err := b.finishCodeRollback(ctx, rollback); err != nil {
+			return nil, err
 		}
 	}
 
@@ -4394,6 +4380,11 @@ func (b *localAgentBackend) RollbackTo(ctx context.Context, pointID string) ([]b
 		b.result.ChatAgent.GetOrCreateAuthPolicy(ownerID).RevokeCodePlanFullAccess()
 		if err := b.hydrateCodeFolders(ctx, ownerID); err != nil {
 			return nil, err
+		}
+	}
+	if rollback != nil {
+		if err := b.clearCodeRollback(rollback); err != nil {
+			return nil, fmt.Errorf("clear rollback intent: %w", err)
 		}
 	}
 	// 4) Re-activate the owning session and reset usage.

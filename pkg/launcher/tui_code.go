@@ -3062,7 +3062,7 @@ func (b *localAgentBackend) localDelegationHandoff(selected session.Session, par
 	}
 	// Initial keys can be absent after FileStore reopens. Validate every key
 	// that did persist, without trusting optional selector hints as identity.
-	for key, want := range map[string]string{"batch_id": record.BatchID, "task_id": record.TaskID} {
+	for key, want := range map[string]string{"batch_id": record.BatchID, "task_id": record.TaskID, "child_session_id": record.ChildSessionID, persistentsession.StateKeyParentID: record.ParentSessionID} {
 		if got, err := selected.State().Get(key); err == nil && got != want {
 			return ""
 		}
@@ -3124,40 +3124,12 @@ func (b *localAgentBackend) LoadDelegationDetail(ctx context.Context, task event
 	var archivedSessions []session.Session
 	if task.ChildSessionID != "" {
 		child, childErr := b.fileStore.GetSessionMeta(task.ChildSessionID)
-		if childErr == nil && child != nil && child.ParentID != parent {
-			if !localDelegationOwnerAllowed(*child, owner) {
-				return nil, fmt.Errorf("child session not owned")
+		if childErr == nil && child != nil && (child.ParentID != parent || child.RollbackParentID != "") {
+			_, lineage, _, lineageErr := b.resolveLocalDelegationLineage(ctx, *child, parent, owner)
+			if lineageErr != nil {
+				return nil, lineageErr
 			}
-			selected, getErr := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: child.AppName, UserID: child.UserID, SessionID: child.ID})
-			if getErr != nil || selected == nil || selected.Session == nil || b.localDelegationHandoff(selected.Session, parent, child.ID, child.Title) == "" {
-				return nil, fmt.Errorf("child is not a member of this session")
-			}
-			captured, _ := selected.Session.State().Get(agent.DelegationHandoffStateKey)
-			// Walk only this exact attempt's archive chain, never arbitrary
-			// grandchildren. Every link must retain the runner identity and the
-			// same validated immutable capture, including the original parent.
-			seen := map[string]bool{child.ID: true}
-			ancestorID := child.ParentID
-			for ancestorID != parent {
-				if ancestorID == "" || seen[ancestorID] || len(archivedSessions) >= 64 {
-					return nil, fmt.Errorf("child is not a member of this session")
-				}
-				seen[ancestorID] = true
-				ancestor, metaErr := b.fileStore.GetSessionMeta(ancestorID)
-				if metaErr != nil || ancestor == nil || ancestor.AppName != child.AppName || ancestor.UserID != child.UserID {
-					return nil, fmt.Errorf("archive session not owned")
-				}
-				archive, getErr := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: ancestor.AppName, UserID: ancestor.UserID, SessionID: ancestor.ID})
-				if getErr != nil || archive == nil || archive.Session == nil || b.localDelegationHandoff(archive.Session, parent, child.ID, child.Title) == "" {
-					return nil, fmt.Errorf("invalid delegation archive")
-				}
-				archiveCapture, _ := archive.Session.State().Get(agent.DelegationHandoffStateKey)
-				if archiveCapture != captured {
-					return nil, fmt.Errorf("mismatched delegation archive")
-				}
-				archivedSessions = append(archivedSessions, archive.Session)
-				ancestorID = ancestor.ParentID
-			}
+			archivedSessions = lineage[1:]
 			children = []persistentsession.SessionMeta{*child}
 		}
 	}
@@ -3207,7 +3179,16 @@ func (b *localAgentBackend) LoadDelegationDetail(ctx context.Context, task event
 	if selected == nil {
 		return nil, fmt.Errorf("child is not a member of this session")
 	}
-	out := []events.DelegationActivity{{Type: "handoff", Text: b.localDelegationHandoff(selected, parent, selected.ID(), selectedName)}}
+	provenanceParent := parent
+	if childMeta, err := b.fileStore.GetSessionMeta(selected.ID()); err == nil && childMeta != nil {
+		if record, lineage, _, err := b.resolveLocalDelegationLineage(ctx, *childMeta, parent, owner); err == nil {
+			provenanceParent = record.ParentSessionID
+			archivedSessions = lineage[1:]
+		} else if childMeta.RollbackParentID != "" || childMeta.ParentID != parent {
+			return nil, err
+		}
+	}
+	out := []events.DelegationActivity{{Type: "handoff", Text: b.localDelegationHandoff(selected, provenanceParent, selected.ID(), selectedName)}}
 	// Archives contain pre-compaction calls/results that the summary cannot
 	// represent. Replay oldest first, deduplicating tail events retained by
 	// compaction so a call/result is not displayed more than once.

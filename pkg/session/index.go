@@ -19,19 +19,20 @@ type SessionIndex struct {
 
 // SessionMeta contains metadata about a single session.
 type SessionMeta struct {
-	ID           string    `json:"id"`
-	AppName      string    `json:"appName"`
-	UserID       string    `json:"userId"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
-	Title        string    `json:"title,omitempty"`
-	MessageCount int       `json:"messageCount"`
-	ParentID     string    `json:"parentId,omitempty"`     // Non-empty for sub-agent sessions
-	FleetKey     string    `json:"fleetKey,omitempty"`     // Non-empty for fleet sessions
-	FleetName    string    `json:"fleetName,omitempty"`    // Human-readable fleet name
-	IssueNumber  int       `json:"issueNumber,omitempty"`  // GitHub issue number (if triggered by issue)
-	Repo         string    `json:"repo,omitempty"`         // GitHub repo "owner/repo" (if triggered by issue)
-	WorkspaceDir string    `json:"workspaceDir,omitempty"` // Per-session workspace directory (for cleanup on delete)
+	ID               string    `json:"id"`
+	AppName          string    `json:"appName"`
+	UserID           string    `json:"userId"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+	Title            string    `json:"title,omitempty"`
+	MessageCount     int       `json:"messageCount"`
+	RollbackParentID string    `json:"rollbackParentId,omitempty"` // Original edge retained by validated rollback reparenting
+	ParentID         string    `json:"parentId,omitempty"`         // Non-empty for sub-agent sessions
+	FleetKey         string    `json:"fleetKey,omitempty"`         // Non-empty for fleet sessions
+	FleetName        string    `json:"fleetName,omitempty"`        // Human-readable fleet name
+	IssueNumber      int       `json:"issueNumber,omitempty"`      // GitHub issue number (if triggered by issue)
+	Repo             string    `json:"repo,omitempty"`             // GitHub repo "owner/repo" (if triggered by issue)
+	WorkspaceDir     string    `json:"workspaceDir,omitempty"`     // Per-session workspace directory (for cleanup on delete)
 }
 
 // IndexData is the top-level structure of the index file.
@@ -145,6 +146,43 @@ func (idx *SessionIndex) Remove(id string) error {
 		}
 
 		delete(index.Sessions, id)
+		return idx.saveUnsafe(index)
+	})
+}
+
+// ReparentExact preserves previously validated child roots under a retained
+// owner. It compares all identities/edges under the mutation lock and records
+// the original edge in RollbackParentID while changing ParentID. Already-moved
+// roots are accepted only with matching provenance for journal retries.
+func (idx *SessionIndex) ReparentExact(children []SessionMeta, owner SessionMeta) error {
+	if len(children) == 0 {
+		return nil
+	}
+	return idx.withWriteLock(func() error {
+		index, err := idx.loadUnsafe()
+		if err != nil {
+			return err
+		}
+		liveOwner, ok := index.Sessions[owner.ID]
+		if !ok || liveOwner.AppName != owner.AppName || liveOwner.UserID != owner.UserID || liveOwner.ParentID != owner.ParentID {
+			return fmt.Errorf("retained owner identity changed")
+		}
+		seen := map[string]bool{}
+		for _, child := range children {
+			live, ok := index.Sessions[child.ID]
+			if live.RollbackParentID != child.RollbackParentID && !(live.ParentID == owner.ID && live.RollbackParentID == child.ParentID) || !ok || child.ID == owner.ID || seen[child.ID] || live.AppName != child.AppName || live.UserID != child.UserID || live.Title != child.Title || live.FleetKey != child.FleetKey || live.FleetName != child.FleetName || live.IssueNumber != child.IssueNumber || live.Repo != child.Repo || live.WorkspaceDir != child.WorkspaceDir || (live.ParentID != child.ParentID && live.ParentID != owner.ID) {
+				return fmt.Errorf("preserved child identity changed: %s", child.ID)
+			}
+			seen[child.ID] = true
+		}
+		for _, child := range children {
+			live := index.Sessions[child.ID]
+			if live.ParentID != owner.ID && live.RollbackParentID == "" {
+				live.RollbackParentID = child.ParentID
+			}
+			live.ParentID = owner.ID
+			index.Sessions[child.ID] = live
+		}
 		return idx.saveUnsafe(index)
 	})
 }

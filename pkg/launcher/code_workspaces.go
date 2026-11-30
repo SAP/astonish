@@ -689,6 +689,16 @@ func workspaceConversationRoot(store *persistentsession.FileStore, binding gitut
 		if meta.ParentID == "" {
 			return meta, nil
 		}
+		parent, err := store.GetSessionMeta(meta.ParentID)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil || parent.AppName != binding.AppName || parent.UserID != binding.UserID {
+			return nil, fmt.Errorf("workspace transcript ownership mismatch")
+		}
+		if !store.IsCompactionEdge(*parent, *meta) {
+			return meta, nil
+		}
 		id = meta.ParentID
 	}
 	return nil, fmt.Errorf("invalid workspace conversation lineage")

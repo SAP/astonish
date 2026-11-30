@@ -19,6 +19,7 @@ import (
 // This rollback-only journal retains validated identities across partial index
 // deletion. It never participates in destructive workspace/session cleanup.
 type codeRollbackIntent struct {
+	Preserved      []persistentsession.SessionMeta `json:"preserved,omitempty"`
 	Owner          persistentsession.SessionMeta   `json:"owner"`
 	Descendants    []persistentsession.SessionMeta `json:"descendants"`
 	Active         string                          `json:"active"`
@@ -58,7 +59,7 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 		if err := json.Unmarshal(data, in); err != nil {
 			return fail(err)
 		}
-		if in.Owner.ID != owner || in.Target != target || in.Storage != b.fileStore.BaseDir() || (active != in.Active && active != owner) {
+		if in.Owner.ID != owner || in.Target != target || in.Storage != b.fileStore.BaseDir() {
 			return fail(gitutil.ErrWorkspaceOwnership)
 		}
 	} else {
@@ -85,6 +86,15 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 				in.Owner = *meta
 				found = true
 			}
+			if meta.ParentID != "" {
+				parentMeta, parentErr := b.fileStore.GetSessionMeta(meta.ParentID)
+				if parentErr != nil || parentMeta == nil || parentMeta.AppName != codeAppName || parentMeta.UserID != b.effectiveUserID() {
+					return fail(gitutil.ErrWorkspaceOwnership)
+				}
+				if !b.fileStore.IsCompactionEdge(*parentMeta, *meta) {
+					break
+				}
+			}
 			cur = meta.ParentID
 		}
 		if !found {
@@ -105,6 +115,13 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 					return fail(gitutil.ErrWorkspaceOwnership)
 				}
 				collected[child.ID] = true
+				if child.AppName != in.Owner.AppName {
+					if err := b.validateLegacyRollbackDelegate(ctx, child, child.ParentID, in.Owner.UserID); err != nil {
+						return fail(err)
+					}
+					in.Preserved = append(in.Preserved, child)
+					continue // preserve the entire subtree, never pass it to cascade deletion
+				}
 				metas = append(metas, child)
 			}
 		}
@@ -155,12 +172,49 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 	if !seen[in.Active] {
 		return fail(gitutil.ErrWorkspaceOwnership)
 	}
+	// Resume follows the newest surviving tip after a partial deletion. Only a
+	// live, exact member of the fully validated journal may retry.
+	if !seen[active] {
+		return fail(gitutil.ErrWorkspaceOwnership)
+	}
+	if _, exists := index.Sessions[active]; !exists {
+		return fail(gitutil.ErrWorkspaceOwnership)
+	}
+	preserved := map[string]bool{}
+	for _, meta := range in.Preserved {
+		if seen[meta.ID] || preserved[meta.ID] || !seen[meta.ParentID] {
+			return fail(gitutil.ErrWorkspaceOwnership)
+		}
+		live, exists := index.Sessions[meta.ID]
+		if !exists || live.AppName != meta.AppName || live.UserID != meta.UserID || live.Title != meta.Title || live.FleetKey != meta.FleetKey || live.FleetName != meta.FleetName || live.IssueNumber != meta.IssueNumber || live.Repo != meta.Repo || live.WorkspaceDir != meta.WorkspaceDir || (live.ParentID != meta.ParentID && !(pending && live.ParentID == owner)) {
+			return fail(gitutil.ErrWorkspaceOwnership)
+		}
+		// The journal captures the edge before this rollback, not necessarily
+		// the original runner edge. On retries only the exact retained owner
+		// may replace that captured parent, and original provenance must stay.
+		expectedOriginal := meta.RollbackParentID
+		if pending && live.ParentID == owner && meta.ParentID != owner && expectedOriginal == "" {
+			expectedOriginal = meta.ParentID
+		}
+		if live.RollbackParentID != expectedOriginal {
+			return fail(gitutil.ErrWorkspaceOwnership)
+		}
+		// Validate the current, already identity-checked edge separately from
+		// the immutable handoff. Do not rewrite the journal's pre-move edge.
+		if err := b.validateLegacyRollbackDelegate(ctx, live, live.ParentID, in.Owner.UserID); err != nil {
+			return fail(err)
+		}
+		preserved[meta.ID] = true
+	}
 	for _, meta := range metas {
 		children, err := b.fileStore.ListChildren(meta.ID)
 		if err != nil {
 			return fail(err)
 		}
 		for _, child := range children {
+			if preserved[child.ID] {
+				continue
+			}
 			if !seen[child.ID] || child.AppName != in.Owner.AppName || child.UserID != in.Owner.UserID {
 				return fail(gitutil.ErrWorkspaceOwnership)
 			}
@@ -222,7 +276,7 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 		}
 	}
 	// Persist reconciled consent before truncation can erase the newer event.
-	if pending || len(in.Descendants) > 0 {
+	if pending || len(in.Descendants) > 0 || len(in.Preserved) > 0 {
 		data, err := json.Marshal(in)
 		if err != nil {
 			return fail(err)
@@ -256,7 +310,49 @@ func rollbackBinding(meta persistentsession.SessionMeta) gitutil.SessionBinding 
 	return gitutil.SessionBinding{SessionID: meta.ID, AppName: meta.AppName, UserID: meta.UserID}
 }
 
+func (b *localAgentBackend) validateLegacyRollbackDelegate(ctx context.Context, meta persistentsession.SessionMeta, parent, owner string) error {
+	// A cross-app edge alone is not ownership. Only an exact same-user legacy
+	// delegate with durable immutable runner provenance can be preserved.
+	if !codeDeletionComponent.MatchString(meta.ID) || meta.AppName != "astonish" || meta.UserID != owner || meta.FleetKey != "" || meta.WorkspaceDir != "" {
+		return gitutil.ErrWorkspaceOwnership
+	}
+	resp, err := b.fileStore.Get(ctx, &adksession.GetRequest{AppName: meta.AppName, UserID: meta.UserID, SessionID: meta.ID})
+	if err != nil || resp == nil || resp.Session == nil {
+		return gitutil.ErrWorkspaceOwnership
+	}
+	captured, _ := resp.Session.State().Get(agent.DelegationHandoffStateKey)
+	text, ok := captured.(string)
+	var record agent.DelegationHandoff
+	if !ok || len(text) > agent.DelegationHandoffMaxBytes || json.Unmarshal([]byte(text), &record) != nil {
+		return gitutil.ErrWorkspaceOwnership
+	}
+	tip, err := b.fileStore.GetSessionMeta(record.ChildSessionID)
+	if err != nil || tip == nil {
+		return gitutil.ErrWorkspaceOwnership
+	}
+	_, _, lineage, err := b.resolveLocalDelegationLineage(ctx, *tip, parent, owner)
+	if err != nil {
+		return gitutil.ErrWorkspaceOwnership
+	}
+	for _, member := range lineage {
+		if !codeDeletionComponent.MatchString(member.ID) || member.FleetKey != "" || member.WorkspaceDir != "" {
+			return gitutil.ErrWorkspaceOwnership
+		}
+	}
+	for _, member := range lineage {
+		if member.ID == meta.ID {
+			return nil
+		}
+	}
+	return gitutil.ErrWorkspaceOwnership
+}
+
 func (b *localAgentBackend) finishCodeRollback(ctx context.Context, in *codeRollbackIntent) error {
+	// Reparent validated legacy roots before FileStore.Delete can cascade. This
+	// is metadata-only; transcripts, plans, checkpoints and their subtrees stay.
+	if err := b.fileStore.Index().ReparentExact(in.Preserved, in.Owner); err != nil {
+		return fmt.Errorf("preserve legacy rollback delegates: %w", err)
+	}
 	// Delete leaves first so FileStore's cascade cannot silently delete an
 	// unprocessed child's checkpoints or swallow its transcript removal error.
 	for i := len(in.Descendants) - 1; i >= 0; i-- {

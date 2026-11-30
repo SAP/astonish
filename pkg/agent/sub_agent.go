@@ -1260,6 +1260,43 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		userID = ctxUID
 	}
 
+	appName := m.AppName
+	if m.Config.CodeMode {
+		// Resolve local identity from the persisted parent, not a caller-supplied
+		// app/user hint. The scoped Get also verifies the requested owner.
+		if parentSessionID == "" || sessionSvc == nil {
+			return TaskResult{Name: task.Name, Status: "error", Error: "Code delegation requires a persisted parent"}
+		}
+		metaStore := sessionSvc
+		var parentMeta *persistentsession.SessionMeta
+		metadataAvailable := false
+		for range eventArchiverUnwrapDepth {
+			if reader, ok := metaStore.(interface {
+				GetSessionMeta(string) (*persistentsession.SessionMeta, error)
+			}); ok {
+				metadataAvailable = true
+				meta, err := reader.GetSessionMeta(parentSessionID)
+				if err == nil {
+					parentMeta = meta
+				}
+				break
+			}
+			wrapper, ok := metaStore.(interface{ Unwrap() adksession.Service })
+			if !ok {
+				break
+			}
+			metaStore = wrapper.Unwrap()
+		}
+		if metadataAvailable && (parentMeta == nil || parentMeta.ID != parentSessionID || parentMeta.AppName != appName || parentMeta.UserID != userID) {
+			return TaskResult{Name: task.Name, Status: "error", Error: "Code delegation parent metadata ownership mismatch"}
+		}
+		parent, err := sessionSvc.Get(taskCtx, &adksession.GetRequest{AppName: appName, UserID: userID, SessionID: parentSessionID})
+		if err != nil || parent == nil || parent.Session == nil || parent.Session.ID() != parentSessionID || parent.Session.AppName() != appName || parent.Session.UserID() != userID {
+			return TaskResult{Name: task.Name, Status: "error", Error: "Code delegation parent ownership mismatch"}
+		}
+		appName, userID = parent.Session.AppName(), parent.Session.UserID()
+	}
+
 	childSessionID := task.ChildSessionID
 	createState := map[string]any{"batch_id": task.BatchID, "task_id": task.TaskID, "child_session_id": childSessionID, "attempt": attempt}
 	if parentSessionID != "" {
@@ -1270,14 +1307,14 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	}
 	// Inject caller-provided session state
 	for k, v := range task.SessionState {
-		if task.hasDelegationHandoff() && reservedDelegationStateKey(k) {
+		if (task.hasDelegationHandoff() && reservedDelegationStateKey(k)) || (m.Config.CodeMode && k == persistentsession.StateKeyParentID) {
 			return TaskResult{Name: task.Name, Status: "error", Error: fmt.Sprintf("reserved delegation session state key %q", k)}
 		}
 		createState[k] = v
 	}
 
 	created, err := sessionSvc.Create(taskCtx, &adksession.CreateRequest{
-		AppName:   m.AppName,
+		AppName:   appName,
 		UserID:    userID,
 		SessionID: childSessionID,
 		State:     createState,
@@ -1292,6 +1329,18 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		return result
 	}
 
+	if m.Config.CodeMode && !task.hasDelegationHandoff() {
+		// Custom/legacy Code tasks still need durable runner identity so resume
+		// cannot confuse their same-app parent edge with a compaction edge.
+		identity := map[string]any{}
+		for _, key := range []string{persistentsession.StateKeyParentID, "batch_id", "task_id", "child_session_id", "attempt"} {
+			identity[key] = createState[key]
+		}
+		identity["child_session_id"] = created.Session.ID()
+		if err := sessionSvc.AppendEvent(taskCtx, created.Session, &adksession.Event{ID: uuid.NewString(), Author: "system", Timestamp: time.Now(), Actions: adksession.EventActions{StateDelta: identity}}); err != nil {
+			return TaskResult{Name: task.Name, Status: "error", Error: err.Error()}
+		}
+	}
 	if task.hasDelegationHandoff() {
 		if err := appendDelegationHandoff(taskCtx, sessionSvc, created.Session, task.frozenHandoff); err != nil {
 			return TaskResult{Name: task.Name, Status: "error", Error: err.Error()}
@@ -1333,14 +1382,13 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 			taskCompactor.PlanFilePath = ""
 		}
 		if archiver := asEventArchiver(sessionSvc); archiver != nil {
-			appName := m.AppName
-			uid := userID
+			// appName is the verified per-task identity, also used by the runner.
 			taskCompactor.SetPersistCompacted(func(_ context.Context, sid string, compacted []*genai.Content) error {
 				evs := persistentsession.ContentsToSessionEvents(compacted)
 				if len(evs) == 0 {
 					return nil
 				}
-				_, err := archiver.ArchiveAndReplaceEvents(appName, uid, sid, evs)
+				_, err := archiver.ArchiveAndReplaceEvents(appName, userID, sid, evs)
 				return err
 			})
 		}
@@ -1662,7 +1710,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 
 	// Create runner
 	r, err := runner.New(runner.Config{
-		AppName:        m.AppName,
+		AppName:        appName,
 		Agent:          childAgent,
 		SessionService: sessionSvc,
 	})

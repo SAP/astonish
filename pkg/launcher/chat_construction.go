@@ -712,6 +712,9 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		mgr.ToolGroups, mgr.ToolIndex = groups, index
 		mgr.SearchToolsFactory = tools.NewScopedSearchToolsTool
 		mgr.AppName, mgr.UserID = "astonish", store.SystemUserID
+		if cfg.CodeMode {
+			mgr.AppName = codeAppName
+		}
 		mgr.WorkDir = prompt.WorkspaceDir
 		mgr.SkillIndex = prompt.SkillIndex
 		if prompt.WebSearchAvailable {

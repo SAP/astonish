@@ -384,7 +384,35 @@ func TestCodeWorkspaceRollbackFailureRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fresh := &localAgentBackend{fileStore: store, sessionSvc: store, workspace: b.workspace, workingDir: dir, userID: b.userID, sessionID: owner, result: &ChatFactoryResult{ChatAgent: &agent.ChatAgent{}}}
+			fresh := &localAgentBackend{fileStore: store, sessionSvc: store, workspace: b.workspace, workingDir: dir, userID: b.userID, result: &ChatFactoryResult{ChatAgent: &agent.ChatAgent{}}}
+			if _, err := fresh.ResumeSession(ctx, owner); err != nil {
+				t.Fatalf("ordinary reopen resume: %v", err)
+			}
+			if failure == "partial-index" && fresh.sessionID == owner {
+				t.Fatal("resume did not follow surviving descendant")
+			}
+			activeMeta, err := store.GetSessionMeta(fresh.sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Index().Update(fresh.sessionID, func(meta *persistentsession.SessionMeta) { meta.UserID = "foreign-owner" }); err != nil {
+				t.Fatal(err)
+			}
+			if _, release, err := fresh.prepareCodeRollback(ctx, fresh.sessionID, owner, 1); !errors.Is(err, gitutil.ErrWorkspaceOwnership) {
+				if release != nil {
+					release()
+				}
+				t.Fatalf("changed retry identity accepted: %v", err)
+			}
+			if err := store.Index().Update(fresh.sessionID, func(meta *persistentsession.SessionMeta) { meta.UserID = activeMeta.UserID }); err != nil {
+				t.Fatal(err)
+			}
+			if _, release, err := fresh.prepareCodeRollback(ctx, "unrelated-retry", owner, 1); !errors.Is(err, gitutil.ErrWorkspaceOwnership) {
+				if release != nil {
+					release()
+				}
+				t.Fatalf("unrelated retry accepted: %v", err)
+			}
 			if _, err := fresh.RollbackTo(ctx, owner+":2"); !errors.Is(err, gitutil.ErrWorkspaceOwnership) {
 				t.Fatalf("changed target accepted: %v", err)
 			}

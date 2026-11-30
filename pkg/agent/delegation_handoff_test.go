@@ -78,6 +78,9 @@ func handoffFixture(t *testing.T) (*SubAgentManager, *handoffTestService, SubAge
 	svc := &handoffTestService{Service: adksession.InMemoryService()}
 	m := NewSubAgentManager(SubAgentConfig{})
 	m.SessionService, m.AppName, m.UserID, m.WorkDir = svc, "handoff-test", "user", t.TempDir()
+	if _, err := svc.Create(t.Context(), &adksession.CreateRequest{AppName: m.AppName, UserID: m.UserID, SessionID: "parent"}); err != nil {
+		t.Fatal(err)
+	}
 	seed, err := CaptureDelegationPlan(context.Background()).ForTask("do work", "prior findings: use exact path", "")
 	if err != nil {
 		t.Fatal(err)

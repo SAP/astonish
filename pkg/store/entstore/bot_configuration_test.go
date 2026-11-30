@@ -78,7 +78,6 @@ func (d failingConversionTx) pauseAdaptive(ctx context.Context, id uuid.UUID, ex
 	return errors.New("injected failure after original pause")
 }
 func TestBotAdaptiveConversionRollback(t *testing.T) {
-	t.Skip("flaky/broken on feat/bot-employee-runtime (bot revision/lease conflict before rollback injection) — tracked for follow-up")
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			repo, ctx, _, run, _, _ := botRunFixture(t, scope)
@@ -96,6 +95,11 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 				id = row.ID
+				// Use the persisted CAS token, not the create result's timestamp precision.
+				row, err = d.client.ScheduledJob.Get(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
 				updated = row.UpdatedAt
 				active = func() bool {
 					row, err := d.client.ScheduledJob.Get(ctx, id)
@@ -110,6 +114,11 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 				id = row.ID
+				// Use the persisted CAS token, not the create result's timestamp precision.
+				row, err = d.client.ScheduledJob.Get(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
 				updated = row.UpdatedAt
 				active = func() bool {
 					row, err := d.client.ScheduledJob.Get(ctx, id)
@@ -119,8 +128,6 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					return row.Status == "active"
 				}
 			}
-			// The SQLite driver persists timestamps at microsecond precision.
-			updated = updated.Truncate(time.Microsecond)
 			original := repo.db
 			repo.db = failingConversionDB{original}
 			q := store.BotConversionRequest{SourceJobID: id, ExpectedUpdatedAt: updated, Name: "replacement", IdempotencyKey: "rollback", Charter: "Observe", Reviewed: true, ReviewedForTeam: true}

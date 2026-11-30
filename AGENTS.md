@@ -87,7 +87,7 @@ cd web && npm run build           # typecheck + both Vite bundles
 
 Build uses the fast Go tier for pull requests (including `goadk_migration`) and non-main pushes; main pushes and plain `go test ./...` retain the full untagged suite. This is intentionally reduced pre-merge integration coverage: new integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. Fast coverage artifacts are not full integration or live-provider acceptance, and no under-five-minute runtime is promised before measurement.
 
-`tests/testtiers/controlled_integration.json` classifies composed HTTP/SQLite/worker/model or process-restart journeys by behavior, not name prefix or duration. Entries are exact package/test roots; mixed test files and helpers remain intact. When adding or renaming a controlled root, update its manifest entry and rationale and run selector self-tests plus both relevant tiers; stale names fail closed. Keep narrow security/codec/guard and isolated-evidence contracts fast. See `docs/architecture/testing.md` for selection/report invariants.
+`tests/testtiers/manifest.json` classifies composed HTTP/SQLite/worker/model or process-restart journeys by behavior, not name prefix or duration. Entries are exact package/test roots; mixed test files and helpers remain intact. When adding or renaming a controlled root, update its manifest entry and rationale and run selector self-tests plus both relevant tiers; stale names fail closed. Keep narrow security/codec/guard and isolated-evidence contracts fast. See `docs/architecture/testing.md` for selection/report invariants.
 
 External test tiers:
 

@@ -13,6 +13,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -269,10 +270,17 @@ type UserWithRole struct {
 	JoinedAt time.Time `json:"joined_at"`
 }
 
-// LoginSessionStore manages login sessions.
+// ErrLoginSessionRevoked means the session was absent, expired, or did not match.
+var ErrLoginSessionRevoked = errors.New("login session revoked")
+
+// LoginSessionStore manages login sessions. Missing/expired Validate returns nil, nil;
+// Delete is idempotent for absent sessions but returns persistence errors.
 type LoginSessionStore interface {
 	Create(ctx context.Context, session *LoginSession) error
 	Validate(ctx context.Context, tokenHash string) (*LoginSession, error)
+	// Rotate atomically consumes the matching live old session and inserts replacement.
+	// Exactly one concurrent caller succeeds; pre-commit failures roll back consumption.
+	Rotate(ctx context.Context, old *LoginSession, replacement *LoginSession) error
 	Delete(ctx context.Context, tokenHash string) error
 	DeleteExpired(ctx context.Context) error
 }

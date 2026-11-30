@@ -1054,7 +1054,7 @@ class ReviewBuildWiringTests(unittest.TestCase):
                     self.assertIn(command, text)
                 self.assertIn('pre-merge integration coverage', text)
                 self.assertIn('pre-merge controlled-integration enforcement are deferred', text)
-                self.assertIn('controlled_integration.json' if path == 'AGENTS.md' else 'manifest.json', text)
+                self.assertIn('manifest.json', text)
                 self.assertIn('fast', text)
                 self.assertIn('main', text)
 

@@ -19,7 +19,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/SAP/astonish/pkg/config"
@@ -447,21 +446,20 @@ func (pa *PlatformAuth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	// Verify the refresh token hasn't been revoked (e.g., by logout or admin action).
-	// The token hash must still exist in login_sessions and not be expired.
-	// Graceful degrade: if no row exists (legacy token issued before revocation tracking),
-	// allow the refresh and self-heal by inserting the hash after org resolution.
+	// Refresh authority requires a matching live persisted session. Untracked legacy
+	// tokens must authenticate again; resurrecting absent rows defeats logout.
 	tokenHash := hashRefreshToken(refreshTokenStr)
-	needsSelfHeal := false
-	if _, err := pa.pgStore.LoginSessions().Validate(ctx, tokenHash); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// Legacy token — no session row. Allow refresh but schedule self-heal.
-			slog.Info("refresh token not in login_sessions; will self-heal", "user_id", claims.UserID)
-			needsSelfHeal = true
-		} else {
-			// DB error — degrade gracefully, log and continue (don't lock user out)
-			slog.Warn("login_sessions.Validate error during refresh; allowing", "error", err)
-		}
+	session, err := pa.pgStore.LoginSessions().Validate(ctx, tokenHash)
+	if err != nil {
+		slog.Error("failed to validate refresh session", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to validate session")
+		return
+	}
+	if session == nil || session.TokenHash != tokenHash || session.UserID != claims.UserID ||
+		!session.ExpiresAt.After(time.Now()) {
+		clearAuthCookies(w, r)
+		respondError(w, http.StatusUnauthorized, "refresh session revoked; please login again")
+		return
 	}
 
 	// Verify user still exists and is active
@@ -480,16 +478,18 @@ func (pa *PlatformAuth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find the org from the refresh token claims, or default to first
+	// Require the original organization and current membership, never fall back.
 	var membership *store.OrgMembership
 	for _, m := range orgs {
-		if m.OrgSlug == claims.OrgSlug {
+		if m.OrgSlug == claims.OrgSlug && m.OrgID == session.OrgID && m.UserID == user.ID {
 			membership = m
 			break
 		}
 	}
 	if membership == nil {
-		membership = orgs[0]
+		clearAuthCookies(w, r)
+		respondError(w, http.StatusUnauthorized, "no organization membership")
+		return
 	}
 
 	org, err := pa.pgStore.Organizations().GetByID(ctx, membership.OrgID)
@@ -498,29 +498,16 @@ func (pa *PlatformAuth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if org == nil || org.ID != session.OrgID || org.Slug != claims.OrgSlug || org.Status != "active" {
+		clearAuthCookies(w, r)
+		respondError(w, http.StatusUnauthorized, "organization unavailable")
+		return
+	}
+
 	// Get user's team — preserve from refresh token if set, otherwise resolve from DB
 	teamSlug := claims.DefaultTeamSlug
 	if teamSlug == "" {
 		teamSlug = pa.resolveDefaultTeam(ctx, user.ID, org)
-	}
-
-	// Self-heal: insert the token hash into login_sessions so future refreshes are tracked.
-	// This handles legacy tokens issued before revocation tracking was added.
-	if needsSelfHeal {
-		loginSession := &store.LoginSession{
-			TokenHash: tokenHash,
-			UserID:    user.ID,
-			OrgID:     org.ID,
-			CreatedAt: time.Now(),
-			ExpiresAt: time.Now().Add(pa.jwt.RefreshTokenTTL()),
-			UserAgent: r.UserAgent(),
-			IPAddress: clientIP(r),
-		}
-		if err := pa.pgStore.LoginSessions().Create(ctx, loginSession); err != nil {
-			slog.Warn("failed to self-heal login session", "error", err)
-		} else {
-			slog.Info("self-healed login session", "user_id", user.ID)
-		}
 	}
 
 	// Issue new access token
@@ -541,9 +528,7 @@ func (pa *PlatformAuth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusInternalServerError, "failed to issue refresh token")
 			return
 		}
-		// Delete the old refresh token from login_sessions (prevents reuse)
-		_ = pa.pgStore.LoginSessions().Delete(ctx, tokenHash)
-		// Store new refresh token hash for revocation support
+		// Persist replacement and consume old authority in one transaction.
 		newTokenHash := hashRefreshToken(newRefreshToken)
 		loginSession := &store.LoginSession{
 			TokenHash: newTokenHash,
@@ -554,7 +539,16 @@ func (pa *PlatformAuth) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			UserAgent: r.UserAgent(),
 			IPAddress: clientIP(r),
 		}
-		_ = pa.pgStore.LoginSessions().Create(ctx, loginSession)
+		if err := pa.pgStore.LoginSessions().Rotate(ctx, session, loginSession); err != nil {
+			if errors.Is(err, store.ErrLoginSessionRevoked) {
+				clearAuthCookies(w, r)
+				respondError(w, http.StatusUnauthorized, "refresh session revoked; please login again")
+			} else {
+				slog.Error("failed to rotate refresh session", "error", err)
+				respondError(w, http.StatusInternalServerError, "failed to rotate session")
+			}
+			return
+		}
 	}
 
 	setAccessTokenCookie(w, r, accessToken, pa.jwt.AccessTokenTTL())
@@ -607,8 +601,10 @@ func (pa *PlatformAuth) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if refreshTokenStr != "" {
 		tokenHash := hashRefreshToken(refreshTokenStr)
 		if err := pa.pgStore.LoginSessions().Delete(r.Context(), tokenHash); err != nil {
-			slog.Debug("logout: failed to delete login session (may already be gone)",
-				"error", err)
+			slog.Error("logout: failed to revoke login session", "error", err)
+			clearAuthCookies(w, r)
+			respondError(w, http.StatusInternalServerError, "failed to revoke session")
+			return
 		}
 	}
 

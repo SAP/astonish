@@ -105,6 +105,9 @@ func TestBotTitleStartHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotTitleConfirmationStateHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []string{"option", "custom"} {
 			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
@@ -225,6 +228,9 @@ func TestBotTitleConfirmationStateHTTPAcceptance(t *testing.T) {
 }
 
 func TestBotRunStateHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newInteractiveHTTPFixture(t, "ask_user", map[string]any{"kind": "text", "prompt": "Which report?"}, []string{"chat", "tool:execute"}, scope)

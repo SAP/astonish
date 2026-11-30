@@ -19,6 +19,10 @@ import (
 // Real loopback HTTP, production routes/middleware and two independent SQLite
 // deployments. Cleanup is a controlled attestation, not physical-home evidence.
 func TestBotSkillRecoveryHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			source := newSkillStorageHTTPFixture(t)

@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -30,10 +32,8 @@ import (
 func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
-			t.Setenv("SUDO_USER", "")
 			if err := os.MkdirAll(filepath.Join(home, "astonish"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -97,10 +97,10 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			if err := client.SaveRemoteConfig(&client.RemoteConfig{URL: server.URL}); err != nil {
+			if err := client.SaveRemoteConfigTo(home, &client.RemoteConfig{URL: server.URL}); err != nil {
 				t.Fatal(err)
 			}
-			tokens, err := client.NewTokenStore()
+			tokens, err := client.NewTokenStoreFrom(home)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 			}
 			for restart := 0; restart < 2; restart++ {
 				cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "chat", "--bot", b.ID.String(), "--bot-scope", string(scope))
-				cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1")
+				cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=")
 				pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 42, Cols: 150})
 				if err != nil {
 					t.Fatal(err)

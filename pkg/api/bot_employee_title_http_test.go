@@ -143,6 +143,10 @@ func (g employeeHTTPGuard) Authorize(ctx context.Context, a execution.ActionDesc
 }
 
 func TestEmployeePrivateChatHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	for _, test := range []struct {
 		scope    store.BotScope
 		approval bool

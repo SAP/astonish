@@ -47,6 +47,24 @@ Store coordination tests cover personal/team success, denial, duplicate replay a
 exclusion from later activation. The focused HTTP gate also covers readiness,
 cancellation, restart and original-limit scenarios.
 
+### Original authority expiry contract
+
+`TestEmployeeOriginalAuthorityExpiryContract` owns `<personal|team>/original_expiry`,
+replacing the timing-sensitive `original_expiry` synchronous model callback. A real
+HTTP/private-worker capture leaves its original four-second mandate and running
+production-TTL lease intact. Exact-byte closed-store copies freeze durable observation
+through setup, reject the original mandate at its exact expiry, deliver the supervisor
+cancellation explicitly, and require source commit denial with no changed run or job.
+Premature recovery conflicts while that original lease is live. SQL close/reopen and
+recovery at its original lease expiry interrupt the source and cancel its pending
+operation without replay, renewal, quota changes, applied receipt or final Home speech.
+The separate `TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl` explicitly
+simulates setup longer than a two-second TTL, contrasting a wall-progressing clock
+with frozen validity and exact-boundary denial; no real delay is used. The Employee
+contracts and delivery manifests require both tests and both scope/expiry leaves.
+This proves controlled durable authority/recovery contracts, not wall-timer delivery,
+abrupt process death, deployed-daemon or live-provider behavior.
+
 ### Eventual terminal-stage recovery
 
 Before publication reconciliation, synchronous owner requests and owner-authenticated
@@ -73,12 +91,38 @@ This is delayed convergence, **not immediate crash recovery**: publication requi
 a subsequent authenticated owner poll after original authority expiry (and valid
 current scope access). Long original authority TTLs mean equally long abandonment
 waits. No synthetic assistant fallback is published for an unavailable final.
-`TestEmployeeSynchronousScheduleHTTPAcceptance` exercises actual loopback HTTP
-admission, scoped SQL close/reopen and Poll in both personal/team scopes at commit
-before coordination, applied-before-preparation, zero-turn claimed, started and
-settled-before-completion boundaries, and a poll during a live final. Its isolated
-fixtures persist short TTLs at original issuance and wait for those clocks;
-production authority records are never edited to accelerate recovery.
+`TestEmployeeSynchronousScheduleHTTPAcceptance` retains the no-artifact
+`crash_private_capture` boundary, where source commit has not occurred, and the
+ordinary native/proposal and progressive scheduling journeys. The five post-source
+commit boundaries belong to `TestEmployeeScheduleArtifactCrashRecoveryHTTP`:
+`<personal|team>/crash_before_coordinate`, `crash_applied_before_presentation`,
+`crash_schedule_committed` (zero-turn claimed), `crash_presentation_started` and
+`crash_presentation_settled` (settled before completion). One real loopback
+HTTP/private-worker/artifact journey per scope creates a closed SQL and retained
+Home seed; independent rows copy its exact bytes into owned temporary roots and
+execute the production coordinator and presentation APIs to reach their boundary.
+Rows do not repeat model admission, edit SQL/receipts, or infer a boundary from the
+seed's PASS. Each row checks exact source/operation identity, closes/reopens its own
+store, and invokes production Poll without the original caller registry or model
+replay. Publication retry and scoped HTTP download are checked after deleting the
+mutable Home artifact, proving retained content delivery.
+
+`TestEmployeeScheduleArtifactChangedJobExpiryHTTP` uses the same seed strategy in
+both scopes and retains four leaves per scope:
+`<scope>/<crash_applied_before_presentation|crash_schedule_committed>/<next_run_advanced|owner_disabled_updated>`.
+These rows mutate the committed job through the scheduler store, require independent
+readback conflict, and preserve both the historical applied receipt and the changed
+job through expiry. Both matrices preserve original authority, quota, model pins,
+paid-turn reservations/settlements and report digests. The copy helper walks an open
+`os.Root` filesystem, rejects nonregular entries, and uses root-relative reads/writes
+for both roots without lint suppressions. It is a test-owned closed-snapshot copy,
+not a production backup/restore API or a claim of abrupt process-kill recovery.
+The redundant no-file variants are not separate required cases. A poll during a
+live final remains exercised by the shared scenario. Isolated fixtures persist
+four-second TTLs at original issuance and advance a shared test clock beyond the
+original expiry; production authority records are never edited or renewed to
+accelerate recovery. These controlled HTTP/store fixtures establish source-level
+contracts, not deployed-daemon, paid-provider or physical-container acceptance.
 
 
 Final presentation separates `operations` (terminal outcomes) from

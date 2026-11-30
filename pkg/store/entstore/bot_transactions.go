@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -292,6 +293,41 @@ func (r *botRepository) clock() time.Time {
 		return r.now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// botRepositoryClockForTest is a TEST-ONLY injectable clock consulted by the
+// Bots() constructors (teamDataStore/personalDataStore). It is nil in
+// production, so botRepository.now stays nil and clock() resolves to real
+// time.Now().UTC() exactly as before — there is no request/config/env path
+// that can set it. SetBotRepositoryClockForTest (below) is the only mutator,
+// guarded by a mutex, and is used solely from _test.go in this and sibling
+// packages to make lease/mandate expiry deterministic.
+var (
+	botRepositoryClockMu   sync.Mutex
+	botRepositoryClockHook func() time.Time
+)
+
+// botRepositoryClockForTest returns the currently-injected test clock (or nil).
+func botRepositoryClockForTest() func() time.Time {
+	botRepositoryClockMu.Lock()
+	defer botRepositoryClockMu.Unlock()
+	return botRepositoryClockHook
+}
+
+// SetBotRepositoryClockForTest installs a test-only clock used by newly
+// constructed Bots() repositories for all lease/mandate/approval expiry reads.
+// It returns a restore func that clears the hook (restoring real-time
+// production behavior). Intended ONLY for tests; production never calls it.
+func SetBotRepositoryClockForTest(now func() time.Time) (restore func()) {
+	botRepositoryClockMu.Lock()
+	prev := botRepositoryClockHook
+	botRepositoryClockHook = now
+	botRepositoryClockMu.Unlock()
+	return func() {
+		botRepositoryClockMu.Lock()
+		botRepositoryClockHook = prev
+		botRepositoryClockMu.Unlock()
+	}
 }
 
 func (s *personalBotStore) WithBotFileCommit(ctx context.Context, home store.BotHomeBinding, lease store.BotLease, commit func() error) error {

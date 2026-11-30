@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -31,14 +33,12 @@ import (
 func TestDelegationLargePayloadCodePTYAcceptance(t *testing.T) {
 	for _, mib := range []int{1, 5} {
 		t.Run(fmt.Sprintf("%dMiB-per-result", mib), func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			work := filepath.Join(home, "project")
 			if err := os.Mkdir(work, 0700); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("HOME", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
-			t.Setenv("SUDO_USER", "")
 			var modelCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/models") {
@@ -51,10 +51,10 @@ func TestDelegationLargePayloadCodePTYAcceptance(t *testing.T) {
 			}))
 			defer server.Close()
 			cfg := &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}
-			if err := config.SaveAppConfig(cfg); err != nil {
+			if err := config.SaveAppConfigTo(home, cfg); err != nil {
 				t.Fatal(err)
 			}
-			base, err := config.GetSessionsDir(&cfg.Sessions)
+			base, err := config.SessionsDirFromBase(home, &cfg.Sessions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +154,7 @@ func TestDelegationLargePayloadCodePTYAcceptance(t *testing.T) {
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", work, "--resume", parent.Session.ID())
 			cmd.Dir = work
-			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "CLICOLOR_FORCE=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "CLICOLOR_FORCE=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			cleanEnv := cmd.Env[:0]
 			for _, entry := range cmd.Env {
 				if !strings.HasPrefix(entry, "NO_COLOR=") {

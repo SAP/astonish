@@ -15,6 +15,13 @@ spec = importlib.util.spec_from_file_location("driver", Path(__file__).with_name
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 
+# Keep the real subprocess/coverage checks in the standard driver self-test gate.
+from bot_isolated_workflow_acceptance_test import IsolatedWorkflowEvidenceAcceptanceTests
+from bot_api_isolated_workflow_acceptance_test import (
+    IsolatedWorkflowEvidenceAcceptanceTests as APIIsolatedWorkflowEvidenceAcceptanceTests,
+    InternalIsolatedWorkflowEvidenceAcceptanceTests as APIInternalIsolatedWorkflowEvidenceAcceptanceTests,
+)
+
 
 class ActiveBotAcceptanceTests(unittest.TestCase):
     def test_manifest_has_exact_scopes_and_no_migration(self):
@@ -198,6 +205,30 @@ class EmployeeAcceptanceTests(unittest.TestCase):
             phase = 'contracts' if package == './pkg/launcher' else 'delivery'
             self.assertIn(test, driver.employee_required(package, driver.EMPLOYEE_GATES[phase][package]))
             self.assertTrue(markers)
+
+    def test_original_authority_expiry_requires_both_scopes_and_negative_control(self):
+        package = './pkg/daemon'
+        parent = 'TestEmployeeOriginalAuthorityExpiryContract'
+        control = 'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl'
+        children = {parent + '/' + scope + suffix
+                    for scope in ('personal', 'team') for suffix in ('', '/original_expiry')}
+        for phase in ('contracts', 'delivery'):
+            names = driver.EMPLOYEE_GATES[phase][package]
+            self.assertIn(parent, names)
+            self.assertIn(control, names)
+            required = driver.employee_required(package, [parent, control])
+            self.assertEqual(set(required), {parent, control} | children)
+            for omitted in children | {control}:
+                with self.subTest(phase=phase, omitted=omitted):
+                    evidence = driver.EmployeeEvidence(required, io.StringIO(), {})
+                    for name in required:
+                        if name != omitted:
+                            evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon',
+                                                          Test=name, Action='pass')))
+                    evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon', Action='pass')))
+                    errors = driver.employee_exact_errors(evidence, package, required)
+                    self.assertTrue(errors)
+                    self.assertTrue(any(omitted in error for error in errors), errors)
 
     def test_explicit_file_delivery_requires_each_scope_and_runtime_marker(self):
         package = './pkg/api'
@@ -1511,9 +1542,12 @@ class AcceptanceDriverTests(unittest.TestCase):
     def search_retry_inventory():
         return {
             'controller-daemon': {
-                'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team'] +
+                'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team', 'personal/credential-drift'] +
                     [scope + '/' + drift + '-drift' for scope in ('personal', 'team')
-                     for drift in ('model', 'provider', 'credential', 'dispatch-credential', 'extra-tool')],
+                     for drift in ('dispatch-credential', 'extra-tool')],
+            },
+            'controller-launcher': {
+                'TestBotSharedSearchTargetDriftContract': ['model', 'provider', 'credential'],
             },
             'controller-api': {
                 'TestBotResumeUnusedTargetDenialRestoresExactAction': [],
@@ -1575,9 +1609,13 @@ class AcceptanceDriverTests(unittest.TestCase):
         for leaf in self.search_retry_inventory()['controller-store']['TestBotContentApprovalCodec']:
             self.assertIn('"' + leaf + '":', codec)
         source = (driver.ROOT / 'pkg/daemon/bot_configured_search_resume_test.go').read_text()
-        for drift in ('model', 'provider', 'credential', 'dispatch-credential', 'extra-tool'):
+        self.assertIn('{store.BotScopePersonal, "credential"}', source)
+        for drift in ('dispatch-credential', 'extra-tool'):
             for scope in ('Personal', 'Team'):
                 self.assertIn('{store.BotScope' + scope + ', "' + drift + '"}', source)
+        replacement = (driver.ROOT / 'pkg/launcher/bot_shared_search_target_contract_test.go').read_text()
+        self.assertIn('func TestBotSharedSearchTargetDriftContract(t *testing.T)', replacement)
+        self.assertIn('[]string{"model", "provider", "credential"}', replacement)
         self.assertIn('t.Run(name, func(t *testing.T)', source)
         self.assertIn('name += "/" + scenario.drift + "-drift"', source)
 
@@ -1622,21 +1660,20 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('Genuine infrastructure dependencies', text)
         self.assertIn('changed Bot version', text)
 
-    def test_protocol_production_manifest_requires_exact_nine_source_rows(self):
+    def test_protocol_production_manifest_requires_exact_seven_source_rows(self):
         tier, name = 'controller-daemon', 'TestBotConfiguredProtocolAdmissionHTTP'
         package, names = driver.CONSOLIDATION_CONTROLLER[tier]
         self.assertEqual(package, './pkg/daemon')
         self.assertEqual(names.count(name), 1)
         source = (driver.ROOT / 'pkg/daemon/bot_configured_protocol_admission_test.go').read_text()
         self.assertIn('func ' + name + '(t *testing.T)', source)
-        self.assertIn('modes := []string{"interactive", "scheduled-exact-boundary", "scheduled-mcp-exact-boundary", "scheduled-mcp-stale-config"}', source)
+        self.assertIn('modes := []string{"interactive", "scheduled-mcp-exact-boundary"}', source)
         self.assertIn('if scope == store.BotScopePersonal', source)
-        self.assertIn('modes = append([]string{"studio"}, modes...)', source)
-        leaves = ['personal/studio', 'personal/interactive',
-                  'personal/scheduled-exact-boundary', 'personal/scheduled-mcp-exact-boundary',
-                  'personal/scheduled-mcp-stale-config', 'team/interactive',
-                  'team/scheduled-exact-boundary', 'team/scheduled-mcp-exact-boundary',
-                  'team/scheduled-mcp-stale-config']
+        self.assertIn('modes = append([]string{"studio", "scheduled-exact-boundary", "scheduled-mcp-stale-config"}, modes...)', source)
+        leaves = ['personal/studio', 'personal/scheduled-exact-boundary',
+                  'personal/scheduled-mcp-stale-config', 'personal/interactive',
+                  'personal/scheduled-mcp-exact-boundary', 'team/interactive',
+                  'team/scheduled-mcp-exact-boundary']
         self.assertNotIn('personal', leaves)
         self.assertNotIn('team', leaves)
         # Go creates scope/mode as one t.Run name, not separate scope parents.
@@ -1647,6 +1684,27 @@ class AcceptanceDriverTests(unittest.TestCase):
             gate = driver.consolidation_progress_gate(tier, package, [name], {}, Path(directory))
         self.assertEqual(gate['status'], 'PASS')
         self.assertEqual(gate['required'], [name] + [name + '/' + leaf for leaf in leaves])
+
+    def test_protocol_policy_replacement_gate_requires_both_classifiers(self):
+        tier, name = 'controller-daemon', 'TestBotConfiguredProtocolPolicyBoundaries'
+        package, names = driver.CONSOLIDATION_CONTROLLER[tier]
+        self.assertEqual(1, names.count(name))
+        required = [name, name + '/mcp:configured-fixture/echo', name + '/perplexity_web_search']
+        self.assertEqual(required, driver.consolidation_required_tests(tier, [name]))
+        for omitted in required:
+            for failure in ('missing', 'skip', 'wrong-package', 'unfinished'):
+                evidence = driver.ConsolidationEvidence(required, io.StringIO(), {})
+                for expected in required:
+                    if expected == omitted and failure == 'missing':
+                        continue
+                    pkg = 'foreign' if expected == omitted and failure == 'wrong-package' else 'github.com/SAP/astonish/pkg/daemon'
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=expected, Action='run')))
+                    if expected == omitted and failure == 'unfinished':
+                        continue
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=expected,
+                        Action='skip' if expected == omitted and failure == 'skip' else 'pass')))
+                evidence.feed(json.dumps(dict(Package='github.com/SAP/astonish/pkg/daemon', Action='pass')))
+                self.assertTrue(driver.consolidation_exact_errors(evidence, package, required), (omitted, failure))
 
     def test_protocol_production_missing_skip_wrong_package_or_unfinished_fails(self):
         tier, name = 'controller-daemon', 'TestBotConfiguredProtocolAdmissionHTTP'
@@ -2343,6 +2401,47 @@ class AcceptanceDriverTests(unittest.TestCase):
                         self.assertEqual(gate['status'], 'FAIL')
                         self.assertIn(omitted, str(gate['errors']))
 
+    def test_configured_admission_guard_matrix_requires_both_scopes_and_tools(self):
+        name = 'TestBotChatConfiguredAdmissionPolicyMatrix'
+        tier = 'controller-daemon'
+        package, names = driver.CONSOLIDATION_CONTROLLER[tier]
+        children = ['personal', 'team'] + [scope + '/' + tool
+                    for scope in ('personal', 'team')
+                    for tool in ('write_file', 'read_file', 'shell_command', 'run_flow')]
+        self.assertEqual(names.count(name), 1)
+        self.assertCountEqual(driver.CONSOLIDATION_CONTROLLER_SUBTESTS[tier][name], children)
+        self.assertIsNotNone(re.fullmatch(driver.go_command(package, names)[-1], name))
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(driver, 'run', side_effect=self.consolidation_pass):
+            gate = driver.consolidation_progress_gate(tier, package, names, {}, Path(directory))
+        self.assertEqual(gate['status'], 'PASS')
+        for child in children:
+            self.assertIn(name + '/' + child, gate['required'])
+
+    def test_configured_admission_guard_missing_or_skipped_evidence_fails(self):
+        name = 'TestBotChatConfiguredAdmissionPolicyMatrix'
+        tier = 'controller-daemon'
+        package, names = driver.CONSOLIDATION_CONTROLLER[tier]
+        children = driver.CONSOLIDATION_CONTROLLER_SUBTESTS[tier][name]
+        for omitted in [name] + [name + '/' + child for child in children]:
+            for failure in ('missing', 'skip'):
+                with self.subTest(omitted=omitted, failure=failure), tempfile.TemporaryDirectory() as directory:
+                    def execute(command, env, evidence=None, **kwargs):
+                        self.assertIn(omitted, evidence.required)
+                        pkg = 'github.com/SAP/astonish/pkg/daemon'
+                        for required in evidence.required:
+                            if required == omitted and failure == 'missing':
+                                continue
+                            evidence.feed(json.dumps({'Package': pkg, 'Test': required, 'Action': 'run'}))
+                            action = 'skip' if required == omitted else 'pass'
+                            evidence.feed(json.dumps({'Package': pkg, 'Test': required, 'Action': action}))
+                        evidence.feed(json.dumps({'Package': pkg, 'Action': 'pass'}))
+                        return True
+                    with patch.object(driver, 'run', side_effect=execute):
+                        gate = driver.consolidation_progress_gate(tier, package, names, {}, Path(directory))
+                    self.assertEqual(gate['status'], 'FAIL')
+                    self.assertIn(omitted, str(gate['errors']))
+
     def test_admitted_configured_journeys_require_seven_rows_without_claiming_parity(self):
         name = 'TestBotChatConfiguredAdmissionParityHTTP'
         tier = 'controller-daemon'
@@ -2389,6 +2488,66 @@ class AcceptanceDriverTests(unittest.TestCase):
                         gate = driver.consolidation_progress_gate(tier, package, names, {}, Path(directory))
                     self.assertEqual(gate['status'], 'FAIL')
                     self.assertIn(omitted, str(gate['errors']))
+
+    @staticmethod
+    def fast_replacement_inventory():
+        return {
+            'TestBotEmployeeOperationsHTTPAcceptance': ('controller-daemon', './pkg/daemon',
+                [scope + '/' + case for scope in ('personal', 'team')
+                 for case in ('goal', 'task_once', 'priority_pause', 'memory_deny')]),
+            'TestEmployeeGoalExceptionDecisionContract': ('controller-store', './pkg/store/entstore',
+                [scope + '/' + case for scope in ('personal', 'team')
+                 for case in ('deny', 'approve', 'expiry')]),
+            'TestPausedGoalCaptureRequiresCompletionCriteria': ('controller-store', './pkg/store/entstore',
+                ['personal', 'team']),
+            'TestBotConfiguredSearchOwnerResumeHTTP': ('controller-daemon', './pkg/daemon',
+                ['personal', 'team', 'personal/credential-drift',
+                 'personal/dispatch-credential-drift', 'team/dispatch-credential-drift',
+                 'personal/extra-tool-drift', 'team/extra-tool-drift']),
+            'TestBotSharedSearchTargetDriftContract': ('controller-launcher', './pkg/launcher',
+                ['model', 'provider', 'credential']),
+        }
+
+    def test_fast_replacements_are_exact_mandatory_selectors(self):
+        for name, (tier, package, children) in self.fast_replacement_inventory().items():
+            with self.subTest(name=name):
+                actual_package, names = driver.CONSOLIDATION_CONTROLLER[tier]
+                self.assertEqual(actual_package, package)
+                self.assertEqual(names.count(name), 1)
+                self.assertCountEqual(driver.CONSOLIDATION_CONTROLLER_SUBTESTS[tier][name], children)
+                selector = driver.go_command(package, names)[-1]
+                self.assertIsNotNone(re.fullmatch(selector, name))
+                self.assertIsNone(re.fullmatch(selector, name + 'Helper'))
+                required = driver.consolidation_required_tests(tier, names)
+                for child in children:
+                    self.assertIn(name + '/' + child, required)
+        for name, phase in (('TestBotSharedSearchTargetDriftContract', 'contracts'),
+                            ('TestBotConfiguredSearchOwnerResumeHTTP', 'delivery')):
+            tier, package, children = self.fast_replacement_inventory()[name]
+            self.assertIn(name, driver.EMPLOYEE_GATES[phase][package])
+            self.assertCountEqual(driver.EMPLOYEE_SUBTESTS[name], children)
+
+    def test_missing_or_skipped_fast_replacement_fails_even_with_other_rows_passing(self):
+        for name, (tier, package, children) in self.fast_replacement_inventory().items():
+            names = driver.CONSOLIDATION_CONTROLLER[tier][1]
+            for omitted in [name] + [name + '/' + child for child in children]:
+                for failure in ('missing', 'skip'):
+                    with self.subTest(omitted=omitted, failure=failure), tempfile.TemporaryDirectory() as directory:
+                        def execute(command, env, evidence=None, **kwargs):
+                            pkg = 'github.com/SAP/astonish/' + package.removeprefix('./')
+                            self.assertIn(omitted, evidence.required)
+                            for required in evidence.required:
+                                if required == omitted and failure == 'missing':
+                                    continue
+                                evidence.feed(json.dumps({'Package': pkg, 'Test': required, 'Action': 'run'}))
+                                evidence.feed(json.dumps({'Package': pkg, 'Test': required,
+                                    'Action': 'skip' if required == omitted else 'pass'}))
+                            evidence.feed(json.dumps({'Package': pkg, 'Action': 'pass'}))
+                            return True
+                        with patch.object(driver, 'run', side_effect=execute):
+                            gate = driver.consolidation_progress_gate(tier, package, names, {}, Path(directory))
+                        self.assertEqual(gate['status'], 'FAIL')
+                        self.assertIn(omitted, str(gate['errors']))
 
     def test_child_and_uncertainty_manifests_require_exact_leaves(self):
         runtime = driver.CONSOLIDATION_RUNTIME['runtime-construction'][1]
@@ -3109,8 +3268,8 @@ class AcceptanceDriverTests(unittest.TestCase):
             data = json.loads(report.read_text())
             self.assertEqual(result, 2)
             self.assertEqual(data['status'], 'BLOCKED')
-            self.assertEqual(run.call_count, 4)
-            self.assertEqual([gate['status'] for gate in data['gates']], ['PASS', 'PASS', 'PASS', 'PASS', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED'])
+            self.assertEqual(run.call_count, 5)
+            self.assertEqual([gate['status'] for gate in data['gates']], ['PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'BLOCKED', 'BLOCKED', 'BLOCKED', 'BLOCKED'])
             self.assertEqual(data['phase_acceptance'], {'controller': 'BLOCKED'})
             self.assertTrue(data['remaining_requirements'])
 
@@ -3278,7 +3437,7 @@ class AcceptanceDriverTests(unittest.TestCase):
 
     def test_controller_manifest_preserves_required_acceptance_mapping(self):
         expected = {
-            'controller-api': ('./pkg/api', {'TestBotEnhancedChatBaseline',
+            'controller-api': ('./pkg/api', {'TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP',
                 'TestBotTitleConfirmedLaterQuestionContinuation', 'TestBotProgressRecoveryHTTP',
                 'TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP',
                 'TestBotTitleAnswerAuthorityHTTPRegression', 'TestBotHistoryStreamHTTPAcceptance',
@@ -3286,7 +3445,9 @@ class AcceptanceDriverTests(unittest.TestCase):
                 'TestBotResumeAmbiguousConsumptionNeverRetryable', 'TestBotChatExactApprovalContinuation',
                 'TestBotResumeModelPreservesExactNumbers', 'TestBotMCPApprovalCheckpointTargetBinding'}),
             'controller-daemon': ('./pkg/daemon', {'TestAllModeDockerFixtureContract', 'TestAllModeDockerModelScript',
-                'TestBotEnhancedChatBaseline', 'TestBotFileFirstWorkerHTTP',
+                'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+                'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+                'TestBotWorkerResumedBudgetExhausted', 'TestBotFileFirstWorkerHTTP',
                 'TestBotWorkerPollRecoversCrashAfterDatabaseReopen', 'TestBotWorkerPublicationIdlePollAndUncertainReplay',
                 'TestProductionBotWorkerBorrowsChatResources', 'TestBotHomeSessionRecoveryPreflight',
                  'TestProductionBotTemplateAssemblySource', 'TestProductionBotTemplateBootstrapCapture',
@@ -3294,8 +3455,9 @@ class AcceptanceDriverTests(unittest.TestCase):
                 'TestBotWorkerSharedLiveAuthority', 'TestBotUncertainEffectRestartHTTPNoReplay',
                 'TestBotUncertainEffectCrashHTTPNoReplay',
                 'TestBotIntentHTTPWorkerDraftApprovalExactOnce', 'TestBotApproveContinueHTTPWorkerExactOnce',
+                'TestBotChatConfiguredAdmissionPolicyMatrix',
                 'TestBotChatConfiguredAdmissionParityHTTP', 'TestBotChatConfiguredContinuousAdmissionParityHTTP',
-                 'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredSearchOwnerResumeHTTP',
+                 'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredProtocolPolicyBoundaries', 'TestBotConfiguredSearchOwnerResumeHTTP',
                  'TestBotConfigurationProductionPolicyHTTP'}),
             'controller-store': ('./pkg/store/entstore', {'TestBotRuntimeSupervisorLeaseLossCancels',
                 'TestBotHomeFileCommitFence', 'TestBotApprovalResumeFenced', 'TestBotApprovalRequeueCurrentAuthority',
@@ -3333,6 +3495,9 @@ class AcceptanceDriverTests(unittest.TestCase):
         expected['controller-store'][1].update({'TestBotPlanningDurableOwnerMode',
             'TestBotSQLiteSQLStorageLockOrderNoSessionReentry', 'TestBackupFileFirstSQLiteConcurrentRestoreArbitration'})
         expected['controller-store'][1].update(name for parents in self.restore_library_inventory().values() for name in parents)
+        expected['controller-launcher'] = ('./pkg/launcher', {'TestBotSharedSearchTargetDriftContract'})
+        expected['controller-store'][1].update({'TestEmployeeGoalExceptionDecisionContract',
+            'TestPausedGoalCaptureRequiresCompletionCriteria'})
         self.assertEqual(set(driver.CONSOLIDATION_CONTROLLER), set(expected))
         for tier, (package, names) in expected.items():
             actual_package, actual_names = driver.CONSOLIDATION_CONTROLLER[tier]
@@ -3340,10 +3505,26 @@ class AcceptanceDriverTests(unittest.TestCase):
             self.assertEqual(set(actual_names), names)
             self.assertEqual(len(actual_names), len(names))
         children = driver.CONSOLIDATION_CONTROLLER_SUBTESTS
+        self.assertEqual(driver.CONSOLIDATION_BASELINE['./pkg/api'],
+                         ['TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP'])
+        self.assertEqual(set(children['controller-api']['TestBotTitleMandateAcknowledgementHomeHTTP']),
+                         {scope + '/' + answer for scope in ('personal', 'team') for answer in ('option', 'custom')})
+        self.assertEqual(set(children['controller-api']['TestBotBudgetComposedHTTP']),
+                         {scope + '/scheduled=' + scheduled + '/partial=' + partial
+                          for scope in ('personal', 'team') for scheduled in ('false', 'true')
+                          for partial in ('false', 'true')})
         self.assertEqual(children['controller-store']['TestBotApprovalConcurrentConsumption'], ['personal', 'team'])
         self.assertEqual(len(children['controller-api']['TestBotTitleAnswerAuthorityHTTPRegression']), 16)
-        self.assertIn('title_configured_search/team/missing=true', children['controller-daemon']['TestBotEnhancedChatBaseline'])
-        self.assertIn('owner_priority_and_control/personal/priority_pause', children['controller-daemon']['TestBotEnhancedChatBaseline'])
+        self.assertEqual(driver.CONSOLIDATION_BASELINE['./pkg/daemon'], [
+            'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+            'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+            'TestBotWorkerResumedBudgetExhausted'])
+        self.assertIn('team/missing=true', children['controller-daemon']['TestBotTitleConfiguredSearchHTTP'])
+        self.assertIn('personal/priority_pause', children['controller-daemon']['TestBotEmployeeOperationsHTTPAcceptance'])
+        self.assertEqual(children['controller-daemon']['TestBotAuthorizedScheduleHTTPAcceptance'], ['personal', 'team'])
+        self.assertEqual(children['controller-daemon']['TestBotWorkerPauseRecoveryAfterDatabaseReopen'], ['personal', 'team'])
+        self.assertEqual(children['controller-daemon']['TestBotWorkerResumedBudgetExhausted'], [])
+        self.assertNotIn('TestBotEnhancedChatBaseline', children['controller-daemon'])
         self.assertIn('team/schedule_create/disabled-unrelated', children['controller-store']['TestBotAuthorizedScheduleQueuedReconciliation'])
         self.assertIn('personal/interrupt-sql', children['controller-store']['TestBackupFileFirstRestoreFilesBeforeSQL'])
         self.assertIn('team/interrupt-sql', children['controller-store']['TestBackupFileFirstRestoreFilesBeforeSQL'])
@@ -3629,7 +3810,7 @@ class AcceptanceDriverTests(unittest.TestCase):
             report = Path(directory) / 'report.json'
             self.assertEqual(driver.main(['--stage', 'chat-consolidation', '--phase', 'all', '--report', str(report)]), 2)
             data = json.loads(report.read_text())
-            self.assertEqual(len(data['gates']), 36)
+            self.assertEqual(len(data['gates']), 37)
             self.assertEqual({gate['tier'] for gate in data['gates'] if gate['phase'] == 'controller'},
                              set(driver.CONSOLIDATION_CONTROLLER))
             self.assertIn('controller-all-mode-no-python', [r['id'] for r in data['remaining_requirements']])
@@ -3824,8 +4005,13 @@ class AcceptanceDriverTests(unittest.TestCase):
             for name in names:
                 self.assertRegex(source, rf'func {re.escape(name)}\(t \*testing.T\)')
         for name in ('TestBotProgressSixHourClockAcceptance', 'TestBotProgressProcessRestartAcceptance',
+                     'TestProgressEmployeeControllerCadence', 'TestProgressEmployeeReceiptReview',
                      'TestBotProgressBrowserAcceptance', 'TestBotTitleConfirmationDockerBrowserAcceptance'):
             self.assertIn(name, driver.DURABLE_PROGRESS_CASES['./pkg/api'])
+        for name in ('TestBotProgressEmployeeHTTP/personal', 'TestBotProgressEmployeeHTTP/team',
+                     'TestProgressEmployeeReceiptReview/captured', 'TestProgressEmployeeReceiptReview/missing',
+                     'TestProgressEmployeeReceiptReview/unknown'):
+            self.assertIn(name, driver.DURABLE_PROGRESS_SUBTESTS['./pkg/api'])
         self.assertIn('TestBotProgressPTYAcceptance', driver.DURABLE_PROGRESS_CASES['./cmd/astonish'])
         self.assertIn('TestBotProgressScheduledContinuation', driver.DURABLE_PROGRESS_CASES['./pkg/store/entstore'])
 

@@ -278,9 +278,18 @@ func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, s
 	workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
 	var failures []error
 	// Enumerate canonical result activity identities, not model hints or run lengths.
+	// The live report reader filters unrelated outbox rows before hydration. Keep
+	// the full sequence scan on every poll: older Pending sources and expired
+	// Extracting attempts still require journal recovery after a restart.
+	list := repo.ListActivity
+	if reader, ok := repo.(interface {
+		ListBotPublicationActivity(context.Context, store.BotID, int64, int) ([]store.BotActivity, error)
+	}); ok {
+		list = reader.ListBotPublicationActivity
+	}
 	after := int64(0)
 	for {
-		activities, e := repo.ListActivity(c, b.ID, after, 200)
+		activities, e := list(c, b.ID, after, 200)
 		if e != nil {
 			return e
 		}

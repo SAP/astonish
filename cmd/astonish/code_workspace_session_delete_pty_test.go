@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -17,6 +19,7 @@ import (
 // This acceptance drives the actual Code CLI, native shell, Git worktree and
 // exec-replaced terminal. No reducer events or checkout deletion are injected.
 func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	ctx := context.Background()
 	git := func(args ...string) string {
@@ -43,7 +46,7 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", f.work, "--workspace", "independent", "--yolo")
 	cmd.Dir = f.work
-	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "ASTONISH_WORKSPACE_HANDOFF_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "ASTONISH_WORKSPACE_HANDOFF_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	term := newHandoffPTYSize(t, cmd, 180, 32)
 	term.mu.Lock()
 	term.screen = newSidebarPTYScreen(180, 32)
@@ -55,7 +58,7 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "PRIVATE DELETION FIXTURE READY"})
 	term.wait("PRIVATE DELETION FIXTURE READY")
 
-	configDir, err := config.GetConfigDir()
+	configDir, err := config.ConfigDirFromBase(f.home)
 	if err != nil {
 		t.Fatal(err)
 	}

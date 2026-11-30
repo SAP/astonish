@@ -38,12 +38,8 @@ import (
 // Real HTTP title admission, durable mandate/approval and worker/factory path.
 // A controlled HTTP source blocks before returning so Home delivery cannot be
 // mistaken for final publication. No live daemon, provider or user data is used.
-// TestBotEnhancedChatBaseline exercises real HTTP admission, public Home replay,
-// typed answers and budget enforcement with controlled model/compute dependencies.
-func TestBotEnhancedChatBaseline(t *testing.T) {
-	t.Run("title_question_answer_once", TestBotTitleMandateAcknowledgementHomeHTTP)
-	t.Run("budget_stops_without_replay", TestBotBudgetComposedHTTP)
-}
+// Run the API Enhanced-Chat baseline once through its independent canonical tests:
+// go test ./pkg/api -run '^(TestBotTitleMandateAcknowledgementHomeHTTP|TestBotBudgetComposedHTTP)$'
 
 // titleFixtureSourceAdmission records the authenticated caller ceiling without
 // leaving registry-backed execution authority alive after trusted provisioning.
@@ -75,6 +71,9 @@ func (m titleMandateHTTPModel) GenerateContent(ctx context.Context, req *model.L
 }
 
 func TestBotTitleMandateAcknowledgementHomeHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, answer := range []struct{ name, wire, text string }{
 			{"option", "weekly", "Weekly roundup"},
@@ -460,6 +459,9 @@ func testTitleMandateAcknowledgementHomeHTTP(t *testing.T, scope store.BotScope,
 // configured-search executable. Only the external provider and retained transport
 // are controlled; no invented request/answer handler or search-shaped read_file.
 func TestBotEmployeeObjectiveInquiryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, adequate := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/adequate-first=%t", scope, adequate), func(t *testing.T) {

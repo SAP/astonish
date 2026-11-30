@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -38,6 +40,7 @@ func TestCodeWorkspaceHandoffProcess(t *testing.T) {
 // Real Code CLI process and terminal, controlled loopback model, and native
 // shell tool. No injected reducer events or mock checkout operations.
 func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	git := func(args ...string) {
 		t.Helper()
@@ -58,7 +61,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 		args := append([]string{"-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", f.work, "--workspace", mode, "--yolo"}, extra...)
 		cmd := exec.Command(os.Args[0], args...)
 		cmd.Dir = f.work
-		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		return newHandoffPTY(t, cmd)
 	}
 	term := start("independent")
@@ -68,7 +71,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "PRIVATE WRITE FINISHED"})
 	term.wait("PRIVATE WRITE FINISHED")
 	term.close()
-	configDir, _ := config.GetConfigDir()
+	configDir, _ := config.ConfigDirFromBase(f.home)
 	configDir, _ = filepath.EvalSymlinks(configDir)
 	manager, e := gitutil.NewCodeWorkspaceManager(filepath.Join(configDir, "code-workspaces"))
 	if e != nil {
@@ -126,7 +129,7 @@ func TestCodeWorkspaceLaunchPTYAcceptance(t *testing.T) {
 	// Exercise the actual exec handoff on this terminal, not a mocked runner.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCodeWorkspaceHandoffProcess$")
 	cmd.Dir = f.work
-	cmd.Env = append(os.Environ(), "ASTONISH_WORKSPACE_HANDOFF_CHILD=1", "ASTONISH_WORKSPACE_HANDOFF_DIR="+records[0].InvocationDir, "ASTONISH_WORKSPACE_HANDOFF_SESSION="+records[0].Sessions[0].SessionID, "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "ASTONISH_WORKSPACE_HANDOFF_CHILD=1", "ASTONISH_WORKSPACE_HANDOFF_DIR="+records[0].InvocationDir, "ASTONISH_WORKSPACE_HANDOFF_SESSION="+records[0].Sessions[0].SessionID, "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	term = newHandoffPTY(t, cmd)
 	term.wait("Enter send", "session resumed")
 	term.send("Prove the fresh process with a private PID marker.\r")

@@ -212,6 +212,9 @@ func configuredBrowserCDP(t *testing.T, payload []byte) (*httptest.Server, *atom
 }
 
 func TestBotConfiguredBrowserAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SUDO_USER", "")
@@ -219,19 +222,26 @@ func TestBotConfiguredBrowserAdmissionHTTP(t *testing.T) {
 	if e := config.SaveAppConfig(&config.AppConfig{Sandbox: config.SandboxConfig{Enabled: &enabled, Backend: "mock"}}); e != nil {
 		t.Fatal(e)
 	}
+	backing := newConfiguredAdmissionBacking(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		modes := []string{"interactive", "scheduled-exact-resume", "scheduled-membership-drift"}
 		if scope == store.BotScopePersonal {
 			modes = append([]string{"studio"}, modes...)
 		}
 		for _, mode := range modes {
-			t.Run(string(scope)+"/"+mode, func(t *testing.T) { runConfiguredBrowserAdmission(t, scope, mode) })
+			t.Run(string(scope)+"/"+mode, func(t *testing.T) { runConfiguredBrowserAdmission(t, scope, mode, backing) })
 		}
 	}
 }
 
-func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode string) {
-	db, owner := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode string, backing ...*configuredAdmissionBacking) {
+	var db store.PlatformBackend
+	var owner string
+	if len(backing) > 0 {
+		db, owner = backing[0].row(t)
+	} else {
+		db, owner = setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+	}
 	org, e := db.ForOrg("admission")
 	if e != nil {
 		t.Fatal(e)

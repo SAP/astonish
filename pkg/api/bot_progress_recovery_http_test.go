@@ -21,6 +21,9 @@ import (
 )
 
 func TestBotProgressRecoveryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newProgressHTTPFixture(t, scope)

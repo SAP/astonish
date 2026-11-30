@@ -89,18 +89,26 @@ const configuredProtocolTask = "Read the configured echo fixture, search for con
 // Generic MCP annotations are not authority: the scheduled row must checkpoint
 // the exact action, rather than silently granting a supposedly read-only tool.
 func TestBotConfiguredProtocolAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tools.SetAllowPrivateNetworks(true)
 	defer tools.SetAllowPrivateNetworks(false)
+	backing := newConfiguredAdmissionBacking(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-		modes := []string{"interactive", "scheduled-exact-boundary", "scheduled-mcp-exact-boundary", "scheduled-mcp-stale-config"}
+		modes := []string{"interactive", "scheduled-mcp-exact-boundary"}
 		if scope == store.BotScopePersonal {
-			modes = append([]string{"studio"}, modes...)
+			// Exceptional boundaries need one full journey, not one per scope.
+			// Pure classifier/policy rules are covered below without workers;
+			// repository-specific drift still has a representative full journey.
+			// Each scope retains real transport, consumption and replay journeys.
+			modes = append([]string{"studio", "scheduled-exact-boundary", "scheduled-mcp-stale-config"}, modes...)
 		}
 		for _, mode := range modes {
 			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
-				backend, owner := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+				backend, owner := backing.row(t)
 				org, err := backend.ForOrg("admission")
 				if err != nil {
 					t.Fatal(err)
@@ -493,5 +501,98 @@ func TestBotConfiguredProtocolAdmissionHTTP(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// This is classifier/policy evidence only: no worker, HTTP admission, model or
+// transport is started. The HTTP journeys above independently prove checkpoint
+// persistence, usage, membership revocation, consumption, replay and cleanup.
+type configuredProtocolPolicyPool struct{ *configuredProtocolPool }
+
+func (*configuredProtocolPolicyPool) GetBackend() sandbox.Backend { return &templateWiringBackend{} }
+
+func TestBotConfiguredProtocolPolicyBoundaries(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	backing := newConfiguredAdmissionBacking(t)
+	backend, owner := backing.row(t)
+	org, err := backend.ForOrg("admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := org.ForTeam("team").MCPServers()
+	principal := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner, OrgSlug: "admission", TeamSlug: "team", Authenticated: true}
+	ctx, err := execution.WithPrincipal(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = store.WithCredentialStore(ctx, sessioncreds.NewStore(nil))
+	server := store.MCPServer{Name: "configured-fixture", Transport: "streamableHTTP", URL: "https://fixture.invalid/mcp", CachedTools: json.RawMessage(`[{"name":"echo","inputSchema":{"type":"object","properties":{"message":{"type":"string"}}}}]`)}
+	if err := servers.Save(ctx, &server); err != nil {
+		t.Fatal(err)
+	}
+	pool := &configuredProtocolPolicyPool{&configuredProtocolPool{endpoint: server.URL}}
+	adapters, cleanup, err := launcher.BotMCPTools(ctx, pool, "policy-only", servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	classifier := launcher.WithBotMCPClassifier(launcher.BotCatalogueClassifier{}, adapters)
+	// Scope does not alter this pure policy rule. Repository-specific wiring is
+	// exercised by the personal and team HTTP journeys, not duplicated here.
+	{
+		id := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: owner, OrgSlug: "admission", TeamSlug: "team"}
+		policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: id, Level: execution.AutonomyScoped, AllowedTools: []string{"mcp:configured-fixture/echo", "perplexity_web_search"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound := execution.WithRunPolicy(execution.WithBotRunIdentity(ctx, id), policy)
+		for _, name := range []string{"mcp:configured-fixture/echo", "perplexity_web_search"} {
+			t.Run(name, func(t *testing.T) {
+				a, err := classifier.DescribeAction(bound, name, json.RawMessage(`{"message":"controlled-question"}`))
+				if err != nil || a.Effect != execution.EffectUnknown || a.ConstraintsVerified {
+					t.Fatalf("generic adapter promoted authority: %+v %v", a, err)
+				}
+				if name == "mcp:configured-fixture/echo" && !strings.HasPrefix(a.TargetFingerprint, "mcp-config-v1:") {
+					t.Fatal("MCP target binding lost")
+				}
+				d := execution.EvaluateRunPolicy(bound, a, time.Now())
+				if d.Kind != execution.PolicyRequestApproval || d.ActionDigest == "" {
+					t.Fatalf("generic action bypassed exact approval: %+v", d)
+				}
+				grant := execution.ScopedGrant{ID: uuid.New(), Identity: id, ActionDigest: d.ActionDigest, ExpiresAt: time.Now().Add(time.Minute)}
+				approved, err := policy.WithGrant(grant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exact := execution.WithRunPolicy(bound, approved)
+				if got := execution.EvaluateRunPolicy(exact, a, time.Now()); got.Kind != execution.PolicyConsumeGrant || got.GrantID != grant.ID {
+					t.Fatalf("exact grant did not match: %+v", got)
+				}
+				changed := a
+				changed.Arguments = json.RawMessage(`{"message":"different-question"}`)
+				if got := execution.EvaluateRunPolicy(exact, changed, time.Now()); got.Kind != execution.PolicyRequestApproval {
+					t.Fatalf("argument drift inherited grant: %+v", got)
+				}
+				changed = a
+				changed.TargetFingerprint += "-changed"
+				if got := execution.EvaluateRunPolicy(exact, changed, time.Now()); got.Kind != execution.PolicyRequestApproval {
+					t.Fatalf("target drift inherited grant: %+v", got)
+				}
+			})
+		}
+	}
+	server.URL += "/changed"
+	if err := servers.Save(ctx, &server); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := classifier.DescribeAction(ctx, "mcp:configured-fixture/echo", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("prepared adapter accepted replaced configuration")
+	}
+	if len(pool.operations) != 0 {
+		t.Fatal("classification reached node transport")
 	}
 }

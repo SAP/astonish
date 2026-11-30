@@ -41,16 +41,15 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
-          cache: false  # Disable to ensure fresh embed of web/dist
+          cache: true
+          cache-dependency-path: go.sum
 
       - name: Download dependencies
         run: go mod download
 
       - name: Build
         run: |
-          # Force Go to see embed.go as modified so it re-embeds the dist folder
-          touch web/embed.go
-          go clean -cache
+          # Go's content-addressed build cache tracks changed embedded assets.
           go build -v -o astonish .
 
       - name: Build tree-sitter native library
@@ -63,13 +62,34 @@ jobs:
           test -f pkg/codeintel/native/dist/libastonish-treesitter.so
           command -v rg
 
+      - name: Test tier selector
+        run: python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+
       - name: Run tests
         env:
           ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so
-        run: go test -v -coverprofile=coverage.out ./...
+        # Review builds omit manifest-listed controlled integration journeys, not whole
+        # files/packages. Main retains the full untagged suite. PTY remains separately
+        # gated behind `pty`; run `make test-pty` locally for that coverage.
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
+            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
+          else
+            go test -v -coverprofile=coverage.out ./...
+          fi
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-test-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'full' || 'fast' }}-evidence
+          path: |
+            coverage.out
+            test-tier-results.json
+          if-no-files-found: warn
 
   build-extension:
     name: Build Extension

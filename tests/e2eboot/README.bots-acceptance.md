@@ -162,11 +162,22 @@ python3 -B tests/e2eboot/bots_acceptance_driver.py \
   --stage chat-consolidation --phase baseline
 ```
 
-This stage runs `TestBotEnhancedChatBaseline` in launcher, API and daemon packages
+This stage runs `TestBotEnhancedChatBaseline` in launcher, the five independent
+daemon contracts selected below,
+and the independent `TestBotTitleMandateAcknowledgementHomeHTTP` and
+`TestBotBudgetComposedHTTP` tests in API (without an aggregate wrapper),
 sequentially, using controlled models and isolated HTTP/store fixtures. It records
 package-qualified run/pass evidence and each executed subtest; skipped children,
 missing tests, foreign-package passes and unfinished packages fail. Separate owned
 JSONL logs and a JSON report are printed under `CHAT_CONSOLIDATION_REPORT`.
+The daemon contracts can also be selected directly without duplicate aggregates:
+
+```sh
+go test ./pkg/daemon -count=1 -run '^TestBot(TitleConfiguredSearchHTTP|AuthorizedScheduleHTTPAcceptance|EmployeeOperationsHTTPAcceptance|WorkerPauseRecoveryAfterDatabaseReopen|WorkerResumedBudgetExhausted)$'
+```
+
+Scheduled skill scenarios use `pkg/daemon::TestBotAgentScheduleHTTPAcceptance`;
+the retired skill-named wrapper executed the same helper and assertions.
 
 It then runs the success-asserting `TestBotEnhancedChatNoPythonDocker` against a
 new disposable session using the unchanged default template. Its **specific
@@ -224,6 +235,31 @@ invocation, not that it passed. No historical log or receipt is imported. Skips,
 missing children, wrong-package passes, absent run events, unfinished tests/packages
 and nonzero exits fail the gate. A PASS is **only that named subset**.
 
+The `controller-daemon` consolidation manifest separately requires
+`TestBotChatConfiguredAdmissionPolicyMatrix/personal|team` and all four tool
+leaves (`write_file`, `read_file`, `shell_command`, `run_flow`) in each scope.
+This is production classifier/policy/live-guard evidence with persisted-read
+fixtures, not tool transport. The admitted HTTP manifest still requires all seven
+mode rows: interactive retains actual shell approval/continuation in both scopes;
+personal Studio and both autonomous scopes retain actual file/read/shell/flow
+results. Continuous-read HTTP rows are unchanged. Missing or skipped guard leaves
+fail independently of passing HTTP rows; neither subset proves full parity.
+
+The current fast replacement inventory is mandatory, not a waiver: Employee HTTP
+operations retain eight `<personal|team>/<goal|task_once|priority_pause|memory_deny>`
+leaves, while `controller-store` independently requires
+`TestEmployeeGoalExceptionDecisionContract/<personal|team>/<deny|approve|expiry>`
+and `TestPausedGoalCaptureRequiresCompletionCriteria/personal|team`.
+Search owner resume retains seven worker leaves (`personal`, `team`,
+`personal/credential-drift`, both scope `dispatch-credential-drift`, both scope
+`extra-tool-drift`). `controller-launcher` requires the actual replacement symbol
+`TestBotSharedSearchTargetDriftContract/<model|provider|credential>`; Employee
+contracts and delivery also require this replacement and the seven retained search
+leaves. Missing or skipped replacements fail independently of passing HTTP tests.
+Repository decision/shared-target contracts do not claim durable worker restoration
+or deployed-daemon acceptance. See `docs/architecture/bot-runtime-evidence.md` for
+the redistributed boundaries; tenant pool closure documentation remains independent.
+
 `evidence_policy`, `phase_acceptance`, and named `remaining_requirements` make the
 non-completion explicit. Runtime still requires three-mode full capability parity,
 authority/budget/no-replay coverage, lazy/reused/recovered sessions on both backends
@@ -261,8 +297,8 @@ The controller now executes these fixed selectors, not an unconditional placehol
 
 | Tier | Required tests and boundary |
 | --- | --- |
-| `controller-api` | `pkg/api`: `TestBotEnhancedChatBaseline`, `TestBotTitleConfirmedLaterQuestionContinuation`, `TestBotProgressRecoveryHTTP`, `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`, `TestBotTitleAnswerAuthorityHTTPRegression`, `TestBotHistoryStreamHTTPAcceptance`, `TestBotResumeNoReplayAfterEffect`. Isolated HTTP/worker progress, typed answers and history plus adapter no-replay; controlled models, not physical compute. |
-| `controller-daemon` | `pkg/daemon`: `TestBotEnhancedChatBaseline`, `TestBotFileFirstWorkerHTTP`, `TestBotWorkerPollRecoversCrashAfterDatabaseReopen`, `TestBotWorkerPublicationIdlePollAndUncertainReplay`, `TestProductionBotWorkerBorrowsChatResources`, `TestBotHomeSessionRecoveryPreflight`, `TestBotIntentHTTPWorkerDraftApprovalExactOnce`, `TestBotApproveContinueHTTPWorkerExactOnce`, `TestBotUncertainEffectRestartHTTPNoReplay`. HTTP title/search/schedule/owner-priority and file-first fixtures plus narrower lifecycle/resource checks; approval journeys revoke membership after admission and approval/requeue before claim. |
+| `controller-api` | `pkg/api`: `TestBotTitleMandateAcknowledgementHomeHTTP`, `TestBotBudgetComposedHTTP`, `TestBotTitleConfirmedLaterQuestionContinuation`, `TestBotProgressRecoveryHTTP`, `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`, `TestBotTitleAnswerAuthorityHTTPRegression`, `TestBotHistoryStreamHTTPAcceptance`, `TestBotResumeNoReplayAfterEffect`. Isolated HTTP/worker progress, typed answers and history plus adapter no-replay; controlled models, not physical compute. |
+| `controller-daemon` | `pkg/daemon`: `TestBotTitleConfiguredSearchHTTP`, `TestBotAuthorizedScheduleHTTPAcceptance`, `TestBotEmployeeOperationsHTTPAcceptance`, `TestBotWorkerPauseRecoveryAfterDatabaseReopen`, `TestBotWorkerResumedBudgetExhausted`, `TestBotFileFirstWorkerHTTP`, `TestBotWorkerPollRecoversCrashAfterDatabaseReopen`, `TestBotWorkerPublicationIdlePollAndUncertainReplay`, `TestProductionBotWorkerBorrowsChatResources`, `TestBotHomeSessionRecoveryPreflight`, `TestBotIntentHTTPWorkerDraftApprovalExactOnce`, `TestBotApproveContinueHTTPWorkerExactOnce`, `TestBotUncertainEffectRestartHTTPNoReplay`. HTTP title/search/schedule/owner-priority and file-first fixtures plus narrower lifecycle/resource checks; approval journeys revoke membership after admission and approval/requeue before claim. |
 | `controller-store` | `pkg/store/entstore`: `TestBotRuntimeSupervisorLeaseLossCancels`, `TestBotHomeFileCommitFence`, `TestBotApprovalResumeFenced`, `TestBotApprovalRequeueCurrentAuthority`, `TestBotApprovalConcurrentConsumption`, `TestBotProgressQueuedAuthorityLoss`, `TestBotAuthorizedScheduleQueuedReconciliation`, `TestBackupFileFirstRestoreGuards`, `TestBackupFileFirstRestoreFilesBeforeSQL`, `TestBackupFileFirstRestore`, `TestBackupFileFirstMappingRunAuthorityAndOpaqueContent`, `TestBackupFileFirstMappingIndependentOwnership`, `TestBackupFileFirstReconciliationPreservesQuiescence`. Temporary SQLite authority plus the files-before-SQL fault fixture; not physical cross-backend restore. |
 | `controller-docker` | `pkg/daemon`: `TestBotEnhancedChatNoPythonDocker`, `TestBotNewMessageDockerBetweenCallReproduction`, `TestBotEnhancedChatTeamNoPythonDocker`. Explicit opt-in physical personal and team default-layer subset, including a stopped-compute read; no all-mode or live Kubernetes claim. |
 
@@ -427,6 +463,18 @@ An unresolved write waits
 for **real lease expiry** and stays interrupted without automatic replay or false
 success. This is host-process proof, distinct from injected crashes and from a
 Docker-host restart. No normal daemon or current user Bot is involved.
+
+`TestBotProgressEmployeeHTTP` freezes only the employee evaluation clock and
+requires zero evaluations, three scoped source reads and exactly one final public
+text in both personal/team scopes. The shared HTTP fixture retains its original
+four-second lease; the worker's real, updated live-lease guard remains authoritative.
+Exact cadence coverage is redistributed, not lost: the mandatory
+`TestProgressEmployeeControllerCadence` directly checks continue/replan decisions,
+no duplicate evaluation before the interval, and retry after a failed commit without
+advancing cadence. `TestProgressEmployeeReceiptReview` is also mandatory, with
+captured/missing/unknown claim scopes proving only captured receipt bytes satisfy
+review and review cannot overwrite the private answer. Lifecycle tests synchronize
+on the actual drain yield request, not a scheduling sleep.
 
 `TestBotProgressSixHourClockAcceptance` advances only the employee controller clock
 past six hours; lease, authentication and individual-operation clocks stay real.

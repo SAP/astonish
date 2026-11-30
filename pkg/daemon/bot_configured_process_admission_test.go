@@ -43,6 +43,7 @@ const configuredProcessCommand = `printf 'ready\n'; while IFS= read -r line; do 
 type configuredProcessRequest struct {
 	Session, Name, WaitFor string
 	Args                   map[string]any
+	Reset, Seed            bool
 }
 type configuredProcessResponse struct {
 	Result json.RawMessage
@@ -81,6 +82,31 @@ func TestBotConfiguredProcessNodeHelper(t *testing.T) {
 		execute := func() (any, error) {
 			if q.Session != owner {
 				return nil, fmt.Errorf("foreign node session")
+			}
+			if q.Seed {
+				// Fixture setup, not an admitted shell invocation. Start a real
+				// PTY through the manager and let the explicit ready handshake
+				// establish readiness instead of the shell tool's user-facing wait.
+				s, err := tools.GetProcessManager().Start(configuredProcessCommand, root, 0, 0)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"session_id": s.ID}, nil
+			}
+			if q.Reset {
+				// End the preceding row's owned PTYs without shutting down the
+				// helper's manager (the helper process is reused, not its PTYs).
+				for _, s := range tools.GetProcessManager().List() {
+					if s.IsRunning() {
+						if err := tools.GetProcessManager().Kill(s.ID); err != nil {
+							return nil, err
+						}
+					}
+					if s.IsRunning() {
+						return nil, fmt.Errorf("row process survived reap: %s", s.ID)
+					}
+				}
+				return map[string]any{"reaped": true}, nil
 			}
 			if q.WaitFor != "" {
 				s := tools.GetProcessManager().Get(q.Args["session_id"].(string))
@@ -137,6 +163,39 @@ type configuredProcessNode struct {
 	errors            []string
 }
 
+// configuredProcessLifetime follows the owning test, which may reuse a helper
+// across the whole matrix. A zero timeout preserves go test -timeout=0. Do not
+// use t.Context here: testing cancels it before Cleanup sends the graceful EOF.
+func configuredProcessLifetime(deadline time.Time, hasDeadline bool) (context.Context, context.CancelFunc, time.Duration) {
+	if hasDeadline {
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		return ctx, cancel, time.Until(deadline)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return ctx, cancel, 0
+}
+
+func TestConfiguredProcessLifetime(t *testing.T) {
+	deadline := time.Now().Add(3 * time.Minute)
+	ctx, cancel, timeout := configuredProcessLifetime(deadline, true)
+	defer cancel()
+	if got, ok := ctx.Deadline(); !ok || !got.Equal(deadline) {
+		t.Fatalf("helper deadline = %v, %v; want owner deadline %v", got, ok, deadline)
+	}
+	if timeout <= 85*time.Second || timeout > time.Until(deadline)+time.Second {
+		t.Fatalf("child timeout %v does not follow remaining owner budget", timeout)
+	}
+
+	unbounded, stop, timeout := configuredProcessLifetime(time.Time{}, false)
+	if _, ok := unbounded.Deadline(); ok || timeout != 0 {
+		t.Fatalf("timeout-disabled owner must have no helper deadline and child timeout zero: %v", timeout)
+	}
+	stop()
+	if unbounded.Err() != context.Canceled {
+		t.Fatal("helper lifetime must remain cancellable for cleanup")
+	}
+}
+
 func newConfiguredProcessNode(t *testing.T) *configuredProcessNode {
 	t.Helper()
 	executable, err := os.Executable()
@@ -154,8 +213,8 @@ func newConfiguredProcessNode(t *testing.T) *configuredProcessNode {
 		t.Fatal(err)
 	}
 	n := &configuredProcessNode{session: uuid.NewString(), root: t.TempDir(), input: inW, output: json.NewDecoder(outR)}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestBotConfiguredProcessNodeHelper$", "-test.timeout=85s")
+	ctx, cancel, timeout := configuredProcessLifetime(t.Deadline())
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestBotConfiguredProcessNodeHelper$", "-test.timeout="+timeout.String())
 	cmd.Env = append(os.Environ(), configuredProcessHelperEnv+"=1", "ASTONISH_ADMITTED_PROCESS_ROOT="+n.root, "ASTONISH_ADMITTED_PROCESS_SESSION="+n.session)
 	cmd.ExtraFiles = []*os.File{inR, outW}
 	logs := tools.NewRingBuffer(16 * 1024)
@@ -291,31 +350,54 @@ func (m *configuredProcessModel) GenerateContent(ctx context.Context, r *model.L
 }
 
 func TestBotConfiguredProcessAdmissionHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	backing := newConfiguredAdmissionBacking(t)
+	// Pay package initialization only once per independent manager. Foreign
+	// manager startup is lazy: positive-only filtered runs never create it.
+	var owned, foreign *configuredProcessNode
+	backing.processNode = func(other bool) *configuredProcessNode {
+		slot := &owned
+		if other {
+			slot = &foreign
+		}
+		if *slot == nil {
+			*slot = newConfiguredProcessNode(t)
+		}
+		return *slot
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		modes := []string{"interactive"}
 		if scope == store.BotScopePersonal {
 			modes = append([]string{"studio"}, modes...)
 		}
 		for _, mode := range modes {
-			t.Run(string(scope)+"/"+mode+"/lifecycle", func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, "lifecycle") })
+			t.Run(string(scope)+"/"+mode+"/lifecycle", func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, "lifecycle", backing) })
 			for _, leaf := range []string{"foreign-process_read", "foreign-process_write", "foreign-process_kill"} {
-				t.Run(string(scope)+"/"+mode+"/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, leaf) })
+				t.Run(string(scope)+"/"+mode+"/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, mode, leaf, backing) })
 			}
 		}
 		// Exact-action reports deliberately end after one leaf. These rows each
 		// prove a scheduled admitted leaf against its own test-owned process. They
 		// do NOT pretend that four new runs are one scheduled lifecycle continuation.
 		for _, leaf := range []string{"shell_command", "process_read", "process_write", "process_kill", "foreign-process_read", "foreign-process_write", "foreign-process_kill", "membership-loss"} {
-			t.Run(string(scope)+"/scheduled-exact/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, "scheduled-exact", leaf) })
+			t.Run(string(scope)+"/scheduled-exact/"+leaf, func(t *testing.T) { runConfiguredProcessAdmission(t, scope, "scheduled-exact", leaf, backing) })
 		}
 	}
 }
 
-func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, leaf string) {
+func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, leaf string, backing ...*configuredAdmissionBacking) {
 	t.Helper()
-	backend, owner := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+	var backend store.PlatformBackend
+	var owner string
+	if len(backing) > 0 {
+		backend, owner = backing[0].row(t)
+	} else {
+		backend, owner = setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
+	}
 	org, err := backend.ForOrg("admission")
 	if err != nil {
 		t.Fatal(err)
@@ -343,19 +425,52 @@ func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, lea
 			}
 		}
 	}
-	node, foreign := newConfiguredProcessNode(t), newConfiguredProcessNode(t)
+	denied := strings.HasPrefix(leaf, "foreign-")
+	acquire := func(other bool) *configuredProcessNode {
+		var n *configuredProcessNode
+		if len(backing) > 0 && backing[0].processNode != nil {
+			n = backing[0].processNode(other)
+		} else {
+			n = newConfiguredProcessNode(t)
+		}
+		t.Cleanup(func() {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if _, err := n.exchange(configuredProcessRequest{Session: n.session, Reset: true}); err != nil {
+				t.Errorf("row process cleanup: %v", err)
+			}
+			n.id, n.calls, n.results, n.errors = "", nil, nil, nil
+		})
+		return n
+	}
+	node := acquire(false)
+	var foreign *configuredProcessNode
+	if denied {
+		foreign = acquire(true)
+	}
 	start := func(n *configuredProcessNode) {
 		t.Helper()
-		if _, err := n.Call(n.session, "shell_command", map[string]any{"command": configuredProcessCommand, "background": true, "working_dir": n.root}); err != nil {
-			t.Fatal(err)
+		n.mu.Lock()
+		raw, err := n.exchange(configuredProcessRequest{Session: n.session, Seed: true})
+		var result struct {
+			SessionID string `json:"session_id"`
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &result)
+		}
+		n.id = result.SessionID
+		n.mu.Unlock()
+		if err != nil || result.SessionID == "" {
+			t.Fatalf("seed owned PTY: %s %v", raw, err)
 		}
 		n.handshake(t, "ready")
 	}
-	start(foreign)
+	if foreign != nil {
+		start(foreign)
+	}
 	pool := &configuredProcessPool{node: node, aliases: map[string]string{}}
 	shellArgs := map[string]any{"command": configuredProcessCommand, "background": true, "working_dir": node.root}
 	script := []configuredAdmissionCall{{"shell_command", shellArgs}, {"process_read", map[string]any{"session_id": "$owned-process"}}, {"process_write", map[string]any{"session_id": "$owned-process", "input": "admitted"}}, {"process_read", map[string]any{"session_id": "$owned-process"}}, {"process_kill", map[string]any{"session_id": "$owned-process"}}, {"process_read", map[string]any{"session_id": "$owned-process"}}}
-	denied := strings.HasPrefix(leaf, "foreign-")
 	if mode == "scheduled-exact" || denied {
 		toolName := strings.TrimPrefix(leaf, "foreign-")
 		if leaf == "membership-loss" {
@@ -647,9 +762,11 @@ func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, lea
 			}
 		}
 	}
-	// Foreign node remains independently live even after owner kill/denials; EOF
-	// cleanup/reaping below owns both helpers, never the daemon/user manager.
-	foreign.handshake(t, "ready")
+	// Denial rows retain independently live foreign PTYs. Row cleanup reaps
+	// PTYs before reuse; top-level cleanup owns EOF and both helper binaries.
+	if foreign != nil {
+		foreign.handshake(t, "ready")
+	}
 }
 
 func admitConfiguredProcessSchedule(t *testing.T, ctx context.Context, worker *BotWorker, repo store.BotStore, b *store.Bot, task string) []byte {

@@ -376,6 +376,10 @@ func readBotSSE(t *testing.T, r *bufio.Reader) botSSEFrame {
 // Real HTTP, production tenant middleware and SQLite. No runner, model provider
 // or credentials are installed; an open stream must never start execution.
 func TestBotEventsHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	ctx := context.Background()
 	dir := t.TempDir()
 	base, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})

@@ -196,6 +196,14 @@ validation; unknown formats and mixed/missing payloads fail closed. Database rea
 need no workspace opener; legacy reads do. No read silently migrates records or
 falls back from corrupt bytes to a newer file.
 
+Run/activity pages and filtered publication-activity pages resolve the runtime
+content scope once per synchronous decode, using a fresh `GetBot` on the exact
+scoped adapter/transaction. Each record still validates its tenant envelope,
+identity, byte count and digest, and checks cancellation. This binding dies with
+the page; it is never stored on a routed store, codec or caller context and is not
+reused by a subsequent read, model call or tool transaction. Single-record readers
+and workspace openers continue resolving fresh scope independently.
+
 Bot events reuse ordinary Chat's ADK serializers and scoped Session/SessionEvent
 storage. Ordered history is replayed before caller-requested history filtering, so
 early state deltas and pending tool-call/owner-answer correlation survive reload.

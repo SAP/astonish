@@ -45,20 +45,22 @@ class EmployeeHTTPEvidence(GoEvidence):
 QUALITY_TESTS = {
     "publication": ("./pkg/api", "TestBotWorkPublicationHTTPAcceptance", ("personal", "team")),
     "runtime": ("./pkg/api", "TestBotWorkRuntimeHTTPAcceptance", tuple(
-        f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("fail-repair-pass", "limits", "malformed", "forged-verdict",
-                         "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"))),
+        f"personal/{scenario}" for scenario in (
+            "fail-repair-pass", "limits", "malformed", "forged-verdict",
+            "missing-evidence", "provider-error", "trailing-json", "revoked-during-review"
+        )) + ("team/fail-repair-pass", "team/malformed")),
     "browser": ("./pkg/api", "TestBotWorkQualityBrowserAcceptance", ()),
     "terminal": ("./cmd/astonish", "TestBotWorkQualityPTYAcceptance", ()),
 }
 
 
 CONTENT_TEST = "TestBotContentQualityHTTPAcceptance"
-CONTENT_CASES = tuple(f"{scope}/{scenario}" for scope in ("personal", "team")
-                      for scenario in ("repair-ai", "broad-tech", "ai-gaming", "repair-exhausted",
-                                       "citation-repair", "citation-only", "citation-exhausted",
-                                       "citation-observation", "citation-missing-evidence",
-                                       "citation-verdict", "citation-explanation", "escaped-xml"))
+# Shared content policy edges run once; team retains scoped repair/publication.
+CONTENT_CASES = tuple(f"personal/{scenario}" for scenario in (
+    "repair-ai", "broad-tech", "ai-gaming", "repair-exhausted",
+    "citation-repair", "citation-only", "citation-exhausted", "citation-observation",
+    "citation-missing-evidence", "citation-verdict", "citation-explanation", "escaped-xml"
+)) + ("team/repair-ai",)
 
 
 class QualityEvidence(GoEvidence):
@@ -97,18 +99,34 @@ def quality_env(stage, source):
 
 
 SKILLS_TESTS = {
-    "scheduling": ("./pkg/daemon", "TestBotSkillScheduleHTTPAcceptance", tuple(
+    "scheduling": ("./pkg/daemon", "TestBotAgentScheduleHTTPAcceptance", tuple(
         f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("create-schedule", "duplicate-wake", "feedback-latest", "denied-resource",
-                         "task-once", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
+        for scenario in ("create-schedule", "duplicate-wake", "feedback-latest",
+                         "remaining-fresh-occurrence-admissions-after-restart", "denied-resource",
+                         "task-once", "enable-disable-state", "remove-then-manual",
+                         "import-rollback", "foreign-import", "legacy-import"))),
     "runtime": ("./pkg/api", "TestBotSkillRuntimeHTTPAcceptance", tuple(
-        f"{scope}/{scenario}" for scope in ("personal", "team")
-        for scenario in ("draft-before-tools", "reuse", "feedback", "greeting",
-                         "malformed", "sensitive-content", "revoked-orientation"))),
+        f"personal/{scenario}" for scenario in (
+            "draft-before-tools", "reuse", "feedback", "greeting", "malformed",
+            "sensitive-content", "revoked-orientation", "method-learning", "learning-rejected"
+        )) + ("team/draft-before-tools", "team/malformed")),
     "storage": ("./pkg/api", "TestBotSkillStorageHTTPAcceptance", (
         "empty", "worker-create-owner-read", "cross-bot", "personal-team",
         "replay-digest", "concurrent-revisions", "expired-lease", "pin-reopen",
         "quota", "schema-upgrade")),
+}
+
+# Fixture contracts are selected by exact entry point and leaf, not a broad
+# TestSkillSchedule regex that could silently omit or add an obligation.
+SKILLS_EXTRA_TESTS = {
+    "scheduling": (
+        ("TestSkillScheduleAgentToolsUseSharedCatalog", tuple(
+            f"interactive={interactive}/{stage}" for interactive in ("false", "true")
+            for stage in ("read", "select-skill", "fetch", "save-skill", "feedback"))),
+        ("TestSkillScheduleAutomaticReviewPreservesScriptAndCriteria",
+         ("controlled-placeholder", "unsupported-claim")),
+        ("TestSkillScheduleDeniedFixturePreservesUnfinishedWork", ()),
+    ),
 }
 
 
@@ -117,6 +135,9 @@ class SkillsEvidence(GoEvidence):
         package, test, cases = SKILLS_TESTS[stage]
         self.package = "github.com/SAP/astonish/" + package.removeprefix("./")
         self.required_names = {test, *(f"{test}/{case}" for case in cases)}
+        for extra_test, extra_cases in SKILLS_EXTRA_TESTS.get(stage, ()):
+            self.required_names.update({extra_test, *(
+                f"{extra_test}/{case}" for case in extra_cases)})
         super().__init__(self.required_names)
 
     def errors(self):
@@ -158,28 +179,38 @@ AGENT_SOURCE_CASES = tuple(f"{scope}/{mode}/{source}" for scope in ("personal", 
 
 
 AGENT_LEARNING_REJECTION_TEST = "TestBotAgentLearningRejectionHTTPAcceptance"
-AGENT_LEARNING_REJECTION_CASES = tuple(
-    f"{scope}/{mode}/{scenario}" for scope in ("personal", "team")
-    for mode in ("interactive", "autonomous")
-    for scenario in ("no-skill", "missing-evidence", "evidence-bound",
-                     "unsupported-owner-quotes", "unknown-field", "wrong-type"))
+# HTTP transport retains schema/eligibility representatives in both scopes/modes;
+# service rejection leaves below retain every shared semantic validation case.
+AGENT_LEARNING_REJECTION_CASES = (
+    "personal/interactive/unknown-field", "personal/autonomous/wrong-type",
+    "team/interactive/unknown-field", "team/autonomous/no-skill",
+)
+AGENT_LEARNING_SERVICE_TEST = "TestBotAgentLearningRejectionServiceContracts"
+AGENT_LEARNING_SERVICE_CASES = (
+    "missing-evidence", "evidence-bound", "unsupported-owner-quotes",
+)
 AGENT_LEARNING_ELIGIBILITY_TEST = "TestBotAgentLearningEligibilityHTTPAcceptance"
-AGENT_LEARNING_ELIGIBILITY_CASES = tuple(
-    f"{scope}/{mode}/{scenario}" for scope in ("personal", "team")
-    for mode in ("interactive", "autonomous")
-    for scenario in ("partial-method", "unsupported-method", "rejected-method",
-                     "supported-method", "preselection-only", "postselection-use"))
+AGENT_LEARNING_ELIGIBILITY_CASES = (
+    "personal/interactive/partial-method", "personal/interactive/unsupported-method",
+    "personal/autonomous/supported-method", "personal/autonomous/rejected-method",
+    "team/interactive/preselection-only", "team/autonomous/postselection-use",
+)
 AGENT_OPTIONAL_SCHEMA_TEST = "TestBotAgentOptionalWorkSchemaHTTPAcceptance"
 AGENT_OPTIONAL_SCHEMA_CASES = tuple(
-    f"{mode}/{tool}" for mode in ("interactive", "autonomous")
-    for tool in ("bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"))
-# The base learning suite includes sequential capture, fresh reuse, owner
-# correction/replacement, one-off and no-op feedback, and corrected reuse in
-# each scope/mode leaf. The other suites have independently required leaves.
+    f"{mode}/bot_work_update" for mode in ("interactive", "autonomous"))
+AGENT_OPTIONAL_SCHEMA_CONTRACT_TEST = "TestBotAgentOptionalWorkSchemaContracts"
+AGENT_OPTIONAL_SCHEMA_CONTRACT_CASES = (
+    "bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work",
+)
+# The base learning suite requires capture, fresh reuse, owner provenance and
+# durable preferences in every scope/mode. Personal/interactive alone owns the
+# complete correction/replacement, one-off/no-op feedback and corrected reuse tail.
 AGENT_EXTRA_TESTS = {
     "learning": ((AGENT_LEARNING_REJECTION_TEST, AGENT_LEARNING_REJECTION_CASES),
+                 (AGENT_LEARNING_SERVICE_TEST, AGENT_LEARNING_SERVICE_CASES),
                  (AGENT_LEARNING_ELIGIBILITY_TEST, AGENT_LEARNING_ELIGIBILITY_CASES),
-                 (AGENT_OPTIONAL_SCHEMA_TEST, AGENT_OPTIONAL_SCHEMA_CASES)),
+                 (AGENT_OPTIONAL_SCHEMA_TEST, AGENT_OPTIONAL_SCHEMA_CASES),
+                 (AGENT_OPTIONAL_SCHEMA_CONTRACT_TEST, AGENT_OPTIONAL_SCHEMA_CONTRACT_CASES)),
     "progress": ((AGENT_CHECK_TEST, AGENT_CHECK_CASES),
                  (AGENT_SOURCE_TEST, AGENT_SOURCE_CASES)),
 }
@@ -203,8 +234,8 @@ AGENT_CONTINUITY_TESTS = (
     ("pkg/daemon", "TestBotAgentScheduleHTTPAcceptance", tuple(
         f"{scope}/{scenario}" for scope in ("personal", "team")
         for scenario in ("create-schedule", "duplicate-wake", "feedback-latest",
-                         "remaining-fresh-occurrences-after-restart", "denied-resource", "task-once",
-                         "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
+                         "remaining-fresh-occurrence-admissions-after-restart", "denied-resource", "task-once",
+                         "enable-disable-state", "remove-then-manual", "import-rollback", "foreign-import", "legacy-import"))),
 )
 # Exact implemented integration entry points and leaves. Legacy skill tests are
 # NOT a substitute for agent CAS/projection/reopen and restore/quiescence proof.
@@ -342,7 +373,8 @@ def main(argv=None):
         return run_agent_stage(args.agent_stage, os.environ)
     if args.skills_stage:
         package, test, _ = SKILLS_TESTS[args.skills_stage]
-        return 0 if run(go_command(package, (test,)), skills_env(os.environ),
+        tests = (test, *(name for name, _ in SKILLS_EXTRA_TESTS.get(args.skills_stage, ())))
+        return 0 if run(go_command(package, tests), skills_env(os.environ),
                         SkillsEvidence(args.skills_stage)) else 1
     if args.quality_stage:
         package, test, _ = QUALITY_TESTS[args.quality_stage]

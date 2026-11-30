@@ -98,6 +98,7 @@ func (m *optionalSkillReadHTTPModel) GenerateContent(_ context.Context, req *mod
 }
 
 func TestBotOptionalSkillReadNoApprovalHTTP(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			backend, owner := setupChannelResolverFixture(t, "optional-skills", "team", "telegram", "linked")

@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -32,7 +34,7 @@ func startCodeThemePTY(t *testing.T, f *sidebarPTYFixture, noColor bool, args ..
 	if noColor {
 		plain = "1"
 	}
-	cmd.Env = append(cmd.Env, "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	term := newHandoffPTYSize(t, cmd, 120, 65)
 	term.mu.Lock()
 	colored := newSidebarPTYColorScreen(120, 65)
@@ -146,12 +148,13 @@ func assertCodeThemePTYCanvasPalette(t *testing.T, term *handoffPTY, colored *si
 func TestCodeThemesPickerPTYAcceptance(t *testing.T) {
 	for _, plain := range []bool{false, true} {
 		t.Run(fmt.Sprintf("plain=%v", plain), func(t *testing.T) {
+			t.Parallel()
 			f := newSidebarPTYFixture(t)
-			prefPath, err := config.GetCodeUIPreferencesPath()
+			prefPath, err := config.CodeUIPreferencesPathFromBase(f.home)
 			if err != nil {
 				t.Fatal(err)
 			}
-			configDir, err := config.GetConfigDir()
+			configDir, err := config.ConfigDirFromBase(f.home)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +191,7 @@ func TestCodeThemesPickerPTYAcceptance(t *testing.T) {
 			term.send("\r")
 			term.wait("Ready when you are.", "Enter send")
 			assertCodeThemePTYText(t, term, colored, "Ready when you are.", "#8a8a8a", "#111416", plain)
-			p, err := config.LoadCodeUIPreferences()
+			p, err := config.LoadCodeUIPreferencesFrom(f.home)
 			afterSaveConfig, configErr := os.ReadFile(configPath)
 			if configErr != nil || string(beforeConfig) != string(afterSaveConfig) {
 				t.Fatal("theme save changed config.yaml")
@@ -212,7 +215,7 @@ func TestCodeThemesPickerPTYAcceptance(t *testing.T) {
 			term, colored = startCodeThemePTY(t, f, plain, "code", "--theme", "blue-gray")
 			term.wait("Ready when you are.", "Enter send")
 			assertCodeThemePTYText(t, term, colored, "Ready when you are.", "#9cafbf", "#101922", plain)
-			p, err = config.LoadCodeUIPreferences()
+			p, err = config.LoadCodeUIPreferencesFrom(f.home)
 			if err != nil || p.ThemeID != "dark-orange" {
 				t.Fatal("override rewrote saved choice")
 			}
@@ -226,6 +229,7 @@ func TestCodeThemesPickerPTYAcceptance(t *testing.T) {
 			term.close()
 		})
 		t.Run(fmt.Sprintf("populated-restore/plain=%v", plain), func(t *testing.T) {
+			t.Parallel()
 			f := newSidebarPTYFixture(t)
 			args := []string{"code", "--dir", f.work, "--resume", f.sessionID}
 			term, colored := startCodeThemePTY(t, f, plain, args...)
@@ -310,7 +314,7 @@ func TestCodeThemesPickerPTYAcceptance(t *testing.T) {
 			term.wait("Enter send")
 			switchCodeThemePTY(t, term, colored, "Blue-gray", "#101922", plain)
 			assertCodeThemePTYText(t, term, colored, "Phase one", "#e2edf5", "#18232e", plain)
-			p, err := config.LoadCodeUIPreferences()
+			p, err := config.LoadCodeUIPreferencesFrom(f.home)
 			if err != nil || p.ThemeID != "blue-gray" {
 				t.Fatalf("Blue-gray not persisted: %+v %v", p, err)
 			}
@@ -367,6 +371,7 @@ func TestCodeThemePTYAcceptance(t *testing.T) {
 	for _, plain := range []bool{false, true} {
 		for _, launch := range []string{"bare", "default", "explicit"} {
 			t.Run(fmt.Sprintf("welcome/%s/plain=%v", launch, plain), func(t *testing.T) {
+				t.Parallel()
 				f := newSidebarPTYFixture(t)
 				// Keep the loopback model configured but do not submit any turn:
 				// an unconfigured backend deliberately shows /model guidance
@@ -375,7 +380,7 @@ func TestCodeThemePTYAcceptance(t *testing.T) {
 				// discovery metadata in this private HOME so the intentionally
 				// unavailable npx stub cannot replace the empty welcome with an
 				// MCP discovery warning. No MCP tool or model is invoked here.
-				configDir, err := config.GetConfigDir()
+				configDir, err := config.ConfigDirFromBase(f.home)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -554,6 +559,7 @@ func scrollCodeThemePTYHistory(t *testing.T, term *handoffPTY) {
 }
 
 func TestCodePlanSidebarStyledPTY(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	store, err := persistentsession.NewFileStore(f.storePath)
 	if err != nil {
@@ -589,7 +595,7 @@ func TestCodePlanSidebarStyledPTY(t *testing.T) {
 			if noColor {
 				plain = "1"
 			}
-			cmd.Env = append(cmd.Env, "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(cmd.Env, "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			term := newHandoffPTYSize(t, cmd, 120, 65)
 			term.mu.Lock()
 			colored := newSidebarPTYColorScreen(120, 65)
@@ -650,6 +656,7 @@ func TestCodePlanSidebarStyledPTY(t *testing.T) {
 func TestCodePlanSidebarPlanApprovalStyledPTY(t *testing.T) {
 	for _, noColor := range []bool{false, true} {
 		t.Run(fmt.Sprintf("plain=%v", noColor), func(t *testing.T) {
+			t.Parallel()
 			f := newSidebarPTYFixture(t)
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", f.work, "--resume", f.sessionID)
 			cmd.Dir = f.work
@@ -657,7 +664,7 @@ func TestCodePlanSidebarPlanApprovalStyledPTY(t *testing.T) {
 			if noColor {
 				plain = "1"
 			}
-			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "COLORTERM=truecolor", "NO_COLOR="+plain, "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			term := newHandoffPTYSize(t, cmd, 120, 65)
 			defer term.close()
 			term.mu.Lock()
@@ -837,6 +844,7 @@ func sidebarPTYIndexedRGB(index int) string {
 }
 
 func TestSidebarPTYColorScreen(t *testing.T) {
+	t.Parallel()
 	s := newSidebarPTYColorScreen(12, 4)
 	s.screen.p.Parse([]byte("\x1b[38;2;90;91;92m─│\x1b[0mX\x1b[2;1H\x1b[38;5;240mtest"))
 	if s.foreground.cells[0][0] == ' ' || s.foreground.cells[0][0] != s.foreground.cells[0][1] || s.foreground.cells[0][2] != ' ' {

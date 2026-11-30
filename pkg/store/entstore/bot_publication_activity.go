@@ -24,8 +24,9 @@ func (s *personalBotStore) ListBotPublicationActivity(ctx context.Context, id st
 		return nil, err
 	}
 	out := make([]store.BotActivity, 0, len(rows))
+	codec := pageBotContentCodec((personalBotDB{client: s.client, content: s.content}).contentCodec(), id)
 	for _, row := range rows {
-		a, err := (personalBotDB{client: s.client, content: s.content}).contentCodec().decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
+		a, err := codec.decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -45,8 +46,9 @@ func (s *teamBotStore) ListBotPublicationActivity(ctx context.Context, id store.
 		return nil, err
 	}
 	out := make([]store.BotActivity, 0, len(rows))
+	codec := pageBotContentCodec((teamBotDB{client: s.client, content: s.content}).contentCodec(), id)
 	for _, row := range rows {
-		a, err := (teamBotDB{client: s.client, content: s.content}).contentCodec().decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
+		a, err := codec.decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
 		if err != nil {
 			return nil, err
 		}

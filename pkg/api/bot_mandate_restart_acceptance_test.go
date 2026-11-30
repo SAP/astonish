@@ -52,6 +52,9 @@ func (g restartMandateGuard) Authorize(ctx context.Context, a execution.ActionDe
 }
 
 func TestBotAgentContinuityHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Run("sqlite-restart-once", func(t *testing.T) { testBotAgentContinuityRestartHTTP(t, false) })
 	t.Run("cancel-before-restart-no-replay", func(t *testing.T) { testBotAgentContinuityRestartHTTP(t, true) })
 }

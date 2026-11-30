@@ -141,6 +141,7 @@ func (m *correctionFollowupModel) GenerateContent(_ context.Context, r *model.LL
 // Only the model and sandbox isolation are controlled. No fabricated run result
 // or manually constructed memory/goal prompt is injected by this fixture.
 func TestBotCorrectionFollowupHTTPWorker(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			db, owner := setupChannelResolverFixture(t, "correction", "team", "telegram", "linked")

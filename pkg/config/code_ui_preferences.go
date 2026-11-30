@@ -19,7 +19,14 @@ type CodeUIPreferences struct {
 }
 
 func GetCodeUIPreferencesPath() (string, error) {
-	dir, err := GetConfigDir()
+	return CodeUIPreferencesPathFromBase("")
+}
+
+// CodeUIPreferencesPathFromBase resolves the Code UI preferences file path from
+// an explicit base directory. base == "" preserves GetCodeUIPreferencesPath's
+// behavior.
+func CodeUIPreferencesPathFromBase(base string) (string, error) {
+	dir, err := ConfigDirFromBase(base)
 	if err != nil {
 		return "", fmt.Errorf("resolve Code UI preferences directory: %w", err)
 	}
@@ -28,7 +35,13 @@ func GetCodeUIPreferencesPath() (string, error) {
 
 // LoadCodeUIPreferences never creates, repairs or rewrites a file. A missing file is unset.
 func LoadCodeUIPreferences() (CodeUIPreferences, error) {
-	path, err := GetCodeUIPreferencesPath()
+	return LoadCodeUIPreferencesFrom("")
+}
+
+// LoadCodeUIPreferencesFrom loads Code UI preferences resolved from an explicit
+// base directory. base == "" preserves LoadCodeUIPreferences's behavior.
+func LoadCodeUIPreferencesFrom(base string) (CodeUIPreferences, error) {
+	path, err := CodeUIPreferencesPathFromBase(base)
 	if err != nil {
 		return CodeUIPreferences{}, err
 	}

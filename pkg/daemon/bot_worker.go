@@ -54,6 +54,10 @@ type BotWorkerConfig struct {
 	// ChannelManager resolves the live transport after channel reloads. Nil uses
 	// the daemon's synchronized getter; no manager leaves notifications pending.
 	ChannelManager func() *channels.ChannelManager
+	// Now is a TEST-ONLY clock override for lease-expiry reads. Nil in
+	// production, so now() resolves to real time.Now().UTC(); only trusted test
+	// composition sets it to make lease expiry deterministic without sleeping.
+	Now func() time.Time
 }
 type BotWorker struct {
 	schedulerReady    atomic.Bool
@@ -129,6 +133,17 @@ func NewBotWorker(c BotWorkerConfig) (*BotWorker, error) {
 		installer.SetBotActivationReadiness(w.activationReady)
 	}
 	return w, nil
+}
+
+// now returns the worker's clock. It is time.Now().UTC() in production
+// (config.Now nil). Trusted test composition may set config.Now to make
+// lease-expiry recovery deterministic without sleeping on real time; this is
+// the only lease-expiry time source in the poll loop.
+func (w *BotWorker) now() time.Time {
+	if w.config.Now != nil {
+		return w.config.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // authenticateOwner establishes identity from live directory membership, not an
@@ -641,7 +656,7 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 						}
 						continue // Verify teardown only; never replay interrupted work.
 					}
-					if r.Status == store.RunRunning && !time.Now().Before(r.Lease.ExpiresAt) {
+					if r.Status == store.RunRunning && !w.now().Before(r.Lease.ExpiresAt) {
 						// The repository rechecks authoritative expiry and fence.
 						recovery, ok := repo.(interface {
 							RecoverRun(context.Context, store.BotLease) error
@@ -1163,7 +1178,7 @@ func (w *BotWorker) executeHint(ctx context.Context, h botDispatchHint) error {
 					continue
 				}
 				if old.Status == store.RunRunning {
-					if time.Now().Before(old.Lease.ExpiresAt) {
+					if w.now().Before(old.Lease.ExpiresAt) {
 						return store.ErrBotConflict
 					}
 					// Owner admission must not wait for the maintenance ticker. Recover
@@ -1215,7 +1230,7 @@ func (w *BotWorker) maintainBot(ctx context.Context, repo store.BotStore, ss sto
 					failures = append(failures, err)
 				}
 			}
-			if r.Status == store.RunRunning && !time.Now().Before(r.Lease.ExpiresAt) {
+			if r.Status == store.RunRunning && !w.now().Before(r.Lease.ExpiresAt) {
 				if recovery, ok := repo.(interface {
 					RecoverRun(context.Context, store.BotLease) error
 				}); ok {

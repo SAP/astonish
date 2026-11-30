@@ -1,5 +1,269 @@
 # Bot runtime report evidence
 
+## Isolated workflow execution and evidence — 2026-11-29
+
+Selected daemon workflow wrappers start the same test executable with an anchored,
+exact root selector. Only the selected child enters the unchanged fixture/matrix;
+parents replay observed child paths **after zero child exit and valid results**.
+This is source-level subprocess isolation, not a deployed-daemon or physical
+sandbox proof. Parent replay bodies acknowledge completed child assertions; they
+must not be described as a second execution of the HTTP journey.
+
+The acceptance-driver subprocess self-tests use the actual
+`pkg/daemon/bot_isolated_workflow_test.go` helper in an owned temporary Go module,
+not hand-authored passing JSON. They require real `test2json` root/leaf RUN/PASS,
+nested `personal/leaf` plus `personal` without accidental `personal#01`, a
+slash-named `team/leaf` without an invented `team` PASS, and genuine Go duplicate
+names `duplicate`/`duplicate#01`. Actual failing and skipped child assertions fail
+the wrapper and cannot satisfy leaf manifests. Covered body blocks match direct
+execution, with separate child and parent counter files in the forwarded
+`-test.gocoverdir`. The tests are imported by the standard
+`bots_acceptance_driver_test.py` gate and can also run independently:
+
+```sh
+python3 -B -m unittest discover -s tests/e2eboot -p bot_isolated_workflow_acceptance_test.py -v
+```
+
+Fresh scoped source evidence: three subprocess self-tests passed (exit 0).
+The actual full `TestBotConfiguredProtocolAdmissionHTTP` matrix was additionally
+run directly and through isolation using one covered daemon test binary.
+Both commands exited 0 and passed the unchanged controller manifest's root plus
+all seven exact retained leaves (8 qualified identities, no driver errors).
+Both executions covered exactly the same **517 daemon blocks**; direct execution
+wrote one counter file and isolated execution wrote two. Raw JSONL and merged
+coverage profiles are retained at
+`/var/folders/25/vdpvwgcn3l339t_2pkd70dmm0000gn/T/astonish-isolated-evidence-wpy1l_wy/`.
+This scoped comparison does not certify other matrices, an integrated acceptance
+report, paid providers, user runtime, or deployment. Diagnostic output from child
+logs is not promoted into separately test-bound parent marker evidence.
+
+The standard driver suite ran 192 tests with one unrelated source-inventory
+failure: `test_chat_consolidation_manifests_are_real_and_documented` could not
+find `TestBotPreparedPlanAnnouncementResume` in its collected source. The three
+new tests also passed through the standard suite's import independently (exit 0);
+this evidence does not claim a clean full driver gate. Full output is retained at
+`/tmp/astonish-isolated-driver-selftests.log`.
+
+
+## Reduced canonical contract matrices — current source
+
+Strict selectors require the actual retained leaves, not obsolete Cartesian
+products. `TestBotAgentLearningHTTPAcceptance` retains capture, draft/fresh reuse,
+owner provenance and durable preferences in all four scope/admission combinations;
+its complete correction/replacement, one-off/no-op and corrected-reuse tail runs in
+personal/interactive. Eligibility retains all six distinct rules distributed across
+all four combinations. Learning rejection keeps malformed-schema and no-skill HTTP
+representatives in all four combinations; `TestBotAgentLearningRejectionServiceContracts`
+requires missing evidence, evidence bounds and unsupported owner quotes against the
+actual request-scoped service during one live controlled attempt. The latter proves
+transport-independent validation and unchanged work, not three extra HTTP journeys.
+`TestBotAgentOptionalWorkSchemaContracts` requires each of `bot_work_read`,
+`bot_work_update`, `bot_evidence_read`, and `bot_check_work` through the real runnable
+or deferred bridge; both admission modes retain `bot_work_update` HTTP recovery.
+Every direct contract leaf is mandatory alongside the transport suites in
+`employee_http_acceptance.py`; missing or skipped evidence fails the learning gate.
+
+Work review retains all eight distinct personal protocol cases, with team repair
+and malformed-review publication. Legacy skill runtime retains all nine personal
+cases (including method learning and learning rejection), with team accepted draft
+and malformed draft. Shared policy cases are no longer duplicated per tenant;
+scoped transport and publication remain covered in both repositories.
+
+Content policy retains all twelve personal scenarios plus `team/repair-ai` for
+scoped repair/publication. `TestBotConfiguredProtocolAdmissionHTTP` requires seven
+leaves: personal Studio; personal/team interactive and scheduled MCP exact resume;
+personal scheduled search pending-only and MCP stale-config denial. The separate
+`TestBotConfiguredProtocolPolicyBoundaries` gate requires MCP and search classifier
+leaves, exact grants, argument/target drift and stale prepared configuration with
+zero transport. This is classifier/policy evidence, not HTTP consumption/replay;
+both scopes retain the real MCP transport, owner revoke/restore and no-replay journey.
+Historical nine-leaf inventories below remain historical, not the current manifest.
+
+`TestBotChatConfiguredAdmissionPolicyMatrix` separately requires personal/team
+scope parents and each `write_file`, `read_file`, `shell_command`, and `run_flow`
+leaf. Production classifier, run policy and live guard checks use a persisted-read
+store double: exact approval, argument drift, consumed approval, stale fence and
+foreign actor checks are guard evidence, not HTTP dispatch or grant consumption.
+The production mandate resolver retains shell/flow ceiling denial. The seven
+admitted HTTP rows retain actual shell approval/continuation in both interactive
+scopes and actual file/read/shell/flow results in personal Studio and both autonomous
+scopes; continuous-read rows are unchanged. These strict subsets do not establish
+three-mode full capability parity.
+
+Process admission retains all 28 rows. Helpers may be reused but owned PTYs and
+row call/result/error state are reset and reaped between rows; foreign managers are
+created only for namespace-denial rows. No production process manager is borrowed.
+Synchronous scheduling retains plain `crash_private_capture` in both scopes.
+`TestEmployeeOriginalAuthorityExpiryContract/<personal|team>/original_expiry`
+now owns the original-mandate-expiry contract independently of the synchronous
+scenario loop. Its real HTTP/private-capture seed retains the running production-TTL
+lease and an original four-second mandate. The copied closed store freezes observation
+time, denies that same mandate at its exact expiry, rejects a cancelled source commit
+and premature lease recovery, then reopens SQL and recovers at the original lease
+expiry without schedule activation, final Home speech, model replay or quota changes.
+`TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl` simulates a three-second
+setup against a two-second authority and contrasts wall-progressing rejection with
+frozen-clock validity, then checks the exact expiry boundary without sleeping.
+Both tests and both scope/expiry leaves are mandatory in Employee contracts and delivery
+manifests; missing evidence is rejected. This is controlled source-level evidence,
+not a deployed-daemon or wall-timer supervisor proof. The
+five later crash boundaries are owned by `TestEmployeeScheduleArtifactCrashRecoveryHTTP`
+at `<personal|team>/<boundary>`: `crash_before_coordinate`,
+`crash_applied_before_presentation`, `crash_schedule_committed`,
+`crash_presentation_started`, `crash_presentation_settled`.
+`TestEmployeeScheduleArtifactChangedJobExpiryHTTP` retains
+`<personal|team>/<crash_applied_before_presentation|crash_schedule_committed>/<next_run_advanced|owner_disabled_updated>`.
+Each matrix performs one real HTTP/private-worker/source-commit seed journey per
+scope, then executes each boundary's production durable APIs on isolated exact-byte
+copies of the closed SQL/retained Home fixture. No row's PASS is synthesized from
+seed success. Each retained leaf still checks close/reopen/Poll, original authority,
+quota and no replay, plus immutable artifact publication/retry/scoped HTTP download.
+Root-scoped snapshot copying rejects nonregular source entries and confines reads
+and writes to test-owned roots. Test clocks advance past the original short issued
+TTL, without changing stored authority. This is controlled source-level evidence,
+not abrupt process death, production backup, deployed-daemon or live-provider proof.
+No duplicate plain crash paths were present in the Python manifests. Historical
+completed reports below do not certify this new fixture or its redistributed paths;
+a fresh exact-leaf run is required.
+
+## Process-isolated workflow execution — current source
+
+Schedule admission, synchronous dispatch, artifact crash/expiry, uncertain-effect
+restart/crash and recovered-cleanup workflow parents call `runIsolatedBotWorkflow`
+before creating fixtures or changing clocks/transports. Parallel parents execute
+only their exact top-level test in separate copies of the current test executable;
+nested fixture helpers and the deliberate crash-handshake worker remain unchanged.
+Original authority TTLs, safety assertions and scenario inventories are not relaxed.
+
+Successful child subtest paths are replayed only after a zero child exit and an
+observed child PASS for every replayed result, retaining Go JSONL acceptance leaves.
+The helper forwards the active `-test.gocoverdir`, so successful workflow subprocess
+coverage contributes to the parent `go test -coverprofile` rather than silently
+reporting only orchestration coverage. Deliberately killed crash-handshake processes
+still cannot supply a normal-exit coverage receipt. This is controlled fixture
+concurrency, not proof of deployed-daemon parallelism or real-provider performance.
+
+## API process-isolated workflows — current source (2026-11-29)
+
+The API now isolates **36 top-level workflows** before fixture creation or
+process-global clock, model, transport and registry mutation. The external
+`api_test` helper (`pkg/api/bot_isolated_workflow_test.go`) and internal `api`
+helper (`pkg/api/bot_isolated_internal_workflow_test.go`) both use the exact-root
+`ASTONISH_TEST_ISOLATED_API_BOT_WORKFLOW` guard. Parents call `t.Parallel()`;
+only the matching child runs the original assertions. Children inherit the
+remaining parent deadline, active `-test.gocoverdir` and `-test.short` intent;
+each parent invocation executes its selected matrix once, including `-count=N`.
+No authority TTL, quota, scenario inventory or acceptance gate policy is relaxed.
+
+The current isolated root inventory is:
+
+- Runtime/delivery: `TestBotEmployeeExplicitFileHTTP`,
+  `TestBotRuntimeHTTPAcceptance`, `TestBotChatFirstConversationHTTPAcceptance`,
+  `TestBotMandateRuntimeHTTPAcceptance`, `TestBotAgentContinuityHTTPAcceptance`,
+  `TestBotNotifications`, `TestBotAgentDeliveryHTTPAcceptance`,
+  `TestBotHomeDeliveryComposedHTTPAcceptance`.
+- Progress/health: `TestBotProgressLifecycleHTTP`, `TestBotProgressRestartHTTP`,
+  `TestBotProgressDeleteHTTP`, `TestBotProgressStateSSE`,
+  `TestBotProgressEmployeeHTTP`, `TestBotProgressMandateTwelveReadProfile`,
+  `TestBotProgressRecoveryHTTP`, `TestBotProgressSynthesisReceiptHTTP`,
+  `TestBotProgressSixHourClockAcceptance`, `TestBotGenerationHealthHTTPQuick`,
+  `TestBotGenerationHealthHTTPStops`, `TestBotEventsHTTPAcceptance`.
+- Title/inquiry: `TestBotTitleSchedulingFollowupLatestInputHTTP`,
+  `TestBotTitleMandateAcknowledgementHomeHTTP`, `TestBotEmployeeObjectiveInquiryHTTP`,
+  `TestBotTitleConfirmationStateHTTPAcceptance`, `TestBotRunStateHTTPAcceptance`,
+  `TestBotTitleAnswerAuthorityHTTPRegression`,
+  `TestBotTitleConfirmedLaterQuestionContinuation`.
+- Skills/private workers/publication: `TestBotReviewedSkillFailurePublicationHTTPReopen`,
+  `TestBotSkillStorageHTTPAcceptance`, `TestBotSkillRecoveryHTTPAcceptance`,
+  `TestBotBlockedExplanationPublicationHTTP`, `TestBotSynthesisRecoveryHTTP`,
+  `TestEmployeePrivateChatHTTPAcceptance`, `TestEmployeePrivateConfiguredMCPHTTP`,
+  `TestEmployeePresentationHTTPAcceptance`, `TestBotDatabaseScheduledOccurrenceHTTP`.
+
+`TestBotProgressProcessRestartAcceptance` is separate: its existing stage children
+already own global fixtures; only its subprocess/listener orchestrator becomes
+parallel. This is not a 37th helper-isolated root or a replacement for its actual
+process-restart assertions.
+
+### Exact paths, coverage and evidence limits
+
+API replay has the same strict observed RUN/PASS contract as daemon replay above:
+zero child exit and a matching PASS for every observed RUN are required before
+parent leaves are emitted. FAIL, SKIP, missing, duplicate and malformed results
+cannot satisfy a leaf manifest. Replay preserves a nested `personal/leaf` and its
+actually executed `personal` parent, a slash-named `team/leaf` **without inventing
+`team`**, and actual duplicate names `duplicate`/`duplicate#01` without accidental
+`personal#01`. Parent replay acknowledges the completed child assertions; it is
+not a second HTTP execution.
+
+`bot_api_isolated_workflow_acceptance_test.py` uses each actual API helper in an
+owned temporary covered Go module. Its three checks per helper cover exact Go
+`test2json` identities, real child failure/skip rejection and equality of nonzero
+body-block coverage between direct and isolated execution. Direct execution has
+its own counters; isolated execution forwards the same coverage directory and
+retains separate child/parent counters. Both API classes are imported under
+unique names by `bots_acceptance_driver_test.py`, alongside the daemon class, so
+standard discovery includes all six API checks without overwriting daemon tests.
+They can also run independently:
+
+```sh
+python3 -B -m unittest discover -s tests/e2eboot -p bot_api_isolated_workflow_acceptance_test.py -v
+```
+
+Coverage forwarding does not prove complete API package coverage, unchanged
+coverage for all 36 real workflows, or a completed integrated acceptance report.
+Child diagnostics are retained as parent logs, **not separately child-test-bound
+marker evidence**; strict marker gates must still obtain their required attribution.
+Normal-exit receipts cannot be inferred from deliberately killed stage/crash
+workers. This is controlled source-test concurrency, not deployment, physical
+sandbox, paid-provider quality or the user's live daemon evidence.
+
+### Housekeeping and timing accounting
+
+The six real-helper API checks were reported passing before this documentation
+and import-registration work; they are not rerun merely to add the imports.
+Fresh focused validation passed: standard-module discovery finds three daemon,
+three external API and three internal API subprocess checks without running them;
+both relevant Python files compile; the documented inventory matches all 36
+current helper call sites; three scoped manifest checks pass (exit 0).
+The separate consolidation source-inventory check still fails on missing
+`TestBotPreparedPlanAnnouncementResume`, the previously recorded unrelated
+baseline failure. That failure is retained, not repaired or waived, and this is
+not a clean full driver-gate claim. Earlier daemon comparisons and dated
+full-suite failures above remain historical receipts, not current API acceptance claims.
+Temporary modules, binaries, JSONL and coverage belong to their test-owned roots;
+no production configuration, database, Bot or daemon is changed, and no commit
+or deployment is performed here.
+
+Keep build/compile time, Python self-test time, source-test subprocess wall time
+and physical runtime/provider latency separate. The helper's completion log is
+elapsed child launch/execution/collection time; it is neither isolated model
+latency nor deployed-daemon throughput. Concurrent parent durations must not be
+summed or compared with serial wall time to manufacture a performance receipt.
+No API timing improvement or integrated PASS is claimed by this source inventory.
+
+## Fast replacement acceptance mapping — current source
+
+The canonical controller inventory redistributes Employee operations without dropping
+required decisions: `TestBotEmployeeOperationsHTTPAcceptance` owns eight HTTP leaves
+`<personal|team>/<goal|task_once|priority_pause|memory_deny>`.
+`TestEmployeeGoalExceptionDecisionContract` owns six repository decision leaves
+`<personal|team>/<deny|approve|expiry>`, including stale-revision rejection and exact
+operation state preservation. `TestPausedGoalCaptureRequiresCompletionCriteria`
+retains both scope leaves for paused goal capture. These repository contracts are
+mandatory independently of the HTTP rows; they do not claim daemon/model dispatch.
+
+`TestBotConfiguredSearchOwnerResumeHTTP` owns exactly seven durable worker leaves:
+`personal`, `team`, `personal/credential-drift`, and both scopes' respective
+`dispatch-credential-drift` and `extra-tool-drift`. The separate
+`controller-launcher` gate requires the actual source symbol
+`TestBotSharedSearchTargetDriftContract/<model|provider|credential>` (not
+`TestBotSharedSearchTargetContract`). It exercises the shared executable target
+boundary without repeating worker bootstrap; it does not replace durable checkpoint
+restoration. The Employee contracts/delivery manifests also require these exact
+replacement and retained search leaves. Missing or skipped parent/leaf evidence fails
+even when the other journeys pass. Guard-matrix requirements above and continuous
+HTTP rows remain unchanged; historical completed receipts do not attest this mapping.
+
 ## Objective-owned employee acceptance tier — current source
 
 `--stage employee --employee-phase contracts|dispatch|delivery|latency|presentation|all`
@@ -916,6 +1180,28 @@ remain recorded separately; this continuation does not complete phase 4.
 The first consolidation phase added `TestBotEnhancedChatBaseline` in launcher,
 API and daemon packages, plus `TestBotEnhancedChatNoPythonDocker`. These are
 characterization/regression tests, not evidence that consolidation is complete.
+The API aggregate has since been replaced by direct selection of
+`TestBotTitleMandateAcknowledgementHomeHTTP` and `TestBotBudgetComposedHTTP`,
+retaining their assertions without executing them twice in package runs.
+The daemon aggregate is likewise replaced by the independent contracts:
+`TestBotTitleConfiguredSearchHTTP`, `TestBotAuthorizedScheduleHTTPAcceptance`,
+`TestBotEmployeeOperationsHTTPAcceptance`, `TestBotWorkerPauseRecoveryAfterDatabaseReopen`
+and `TestBotWorkerResumedBudgetExhausted`. Use this canonical focused command:
+
+```sh
+go test ./pkg/daemon -count=1 -run '^TestBot(TitleConfiguredSearchHTTP|AuthorizedScheduleHTTPAcceptance|EmployeeOperationsHTTPAcceptance|WorkerPauseRecoveryAfterDatabaseReopen|WorkerResumedBudgetExhausted)$'
+```
+
+`TestBotAgentScheduleHTTPAcceptance` is the canonical scheduled-skill HTTP journey;
+its former skill-named wrapper called the identical helper and was redundant. The
+current lifecycle coverage deliberately separates scheduler admission from worker
+execution; see [Bot scheduling and Home delivery](bot-schedule-home-delivery.md#scheduled-skill-lifecycle-evidence).
+Both exact scheduling and continuity manifests require the new
+`enable-disable-state` leaf and the accurately named
+`remaining-fresh-occurrence-admissions-after-restart` leaf in personal/team scopes.
+These selector changes are not proof of a fresh runtime or CI pass.
+`TestBotRuntimeHTTPAcceptance` is also the canonical occurrence-acknowledgement
+journey; its former occurrence-named forwarding wrapper was redundant.
 The new driver stage is `--stage chat-consolidation --phase baseline`; its latest
 sequential invocation exited **1/FAIL**. Launcher construction passed; API and
 daemon preserved-behavior suites failed. The physical Docker failure was separately

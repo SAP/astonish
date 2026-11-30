@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -16,6 +18,7 @@ import (
 // Real Code processes, native background PTY tool, graceful /quit (not the
 // harness's SIGKILL fallback). Another instance must keep writing throughout.
 func TestCodeWorkspaceLifecyclePTYAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newSidebarPTYFixture(t)
 	for _, args := range [][]string{{"init"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.test"}} {
 		if out, err := exec.Command("git", append([]string{"-C", f.work}, args...)...).CombinedOutput(); err != nil {
@@ -33,7 +36,7 @@ func TestCodeWorkspaceLifecyclePTYAcceptance(t *testing.T) {
 	start := func() *handoffPTY {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", f.work, "--workspace", "independent", "--yolo")
 		cmd.Dir = f.work
-		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		p := newHandoffPTY(t, cmd)
 		p.wait("Enter send")
 		return p
@@ -48,7 +51,7 @@ func TestCodeWorkspaceLifecyclePTYAcceptance(t *testing.T) {
 	f.turn("shell_command", map[string]any{"command": "while :; do printf x >> heartbeat; sleep 0.1; done", "background": true, "timeout": 10})
 	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "HEARTBEAT B STARTED"})
 	b.wait("HEARTBEAT B STARTED")
-	dir, err := config.GetConfigDir()
+	dir, err := config.ConfigDirFromBase(f.home)
 	if err == nil {
 		dir, err = filepath.EvalSymlinks(dir)
 	}

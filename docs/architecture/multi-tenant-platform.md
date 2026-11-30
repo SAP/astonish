@@ -145,6 +145,16 @@ Team and personal stores are opened lazily and auto-migrated on open. Credential
 
 Runtime PostgreSQL pools use pgx `exec` query execution. Astonish can reconcile schemas while other pods still have active connections during rolling deployments, and platform deployments may use transaction-pooling proxies. Executing each query in one protocol exchange without a prepared-statement cache avoids both stale result-type plans and proxy-local prepared-statement state. Database errors still propagate to callers rather than being retried or suppressed.
 
+### Tenant Pool Ownership and Shutdown
+
+`pkg/store/entstore/entstore.go` owns the platform pool, cached organization stores, and cached sandbox-session pools. Each `orgDataStore` in `tenant_router.go` owns its organization pool and its cached team and personal pools. This ownership applies to both PostgreSQL and SQLite.
+
+`Store.Close` delegates tenant cleanup to each cached organization's `Close` method, which holds the organization mutex while closing child pools and clearing the team/personal caches. The top-level close then removes organization cache entries, closes cached sandbox-session pools, and closes the platform Ent client (and its underlying SQL pool). Callers do not need to enumerate tenant pools separately. Repeated or simultaneous `Store.Close` calls are serialized; a successful return follows cleanup of the pools owned at shutdown.
+
+Before shutdown, callers must stop workers and requests and wait for all tenant opens (`ForOrg`, `ForTeam`, `ForUser`, and sandbox-session opens) to finish. Close serialization and the organization mutex do **not** make opening stores concurrently with shutdown safe: lazy opens can publish new pools after cache cleanup. Treat routed handles as invalid after their owner is closed; ordinary reopening requires a new `Store`, not reuse of old organization/team/personal handles. Offline SQLite reset-target restore has an explicit platform reopen path after its own quiesced cleanup.
+
+`TestStoreCloseClosesTenantPools` in `pkg/store/entstore/close_lifecycle_test.go` checks real SQLite platform/org/team/personal pools, verifies failed pings and zero open connections after simultaneous and repeated closes, and checks that the organization cache is empty. It deliberately quiesces opens first; it does not establish concurrent-open/shutdown safety.
+
 ### PostgreSQL Roles & Permissions
 
 ```sql

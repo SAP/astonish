@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"sync"
@@ -44,11 +45,97 @@ func (g interactiveFixtureGuard) Authorize(ctx context.Context, a execution.Acti
 	if err != nil {
 		return execution.PolicyDecision{}, err
 	}
-	if b.Version != g.req.Version.Version || b.Status == store.BotDeleted || r.Status != store.RunRunning || r.Lease.Fence != g.req.Run.Lease.Fence || time.Now().After(g.req.Run.Lease.ExpiresAt) {
+	// The captured request fixes identity, not expiry: supervisor renewals live
+	// in the authoritative run returned above, even after the snapshot expires.
+	lease := r.Lease
+	captured := g.req.Run.Lease
+	if b.Version != g.req.Version.Version || b.Status == store.BotDeleted || r.Status != store.RunRunning || lease.BotID != captured.BotID || lease.RunID != captured.RunID || lease.WorkerID != captured.WorkerID || lease.Fence != captured.Fence || !time.Now().Before(lease.ExpiresAt) {
 		return execution.PolicyDecision{}, store.ErrBotConflict
 	}
 	digest, err := a.Digest()
 	return execution.PolicyDecision{Kind: execution.PolicyAllow, ActionDigest: digest}, err
+}
+
+// Only the two authoritative reads are implemented; unexpected store calls fail.
+type interactiveGuardLeaseStore struct {
+	store.BotStore
+	bot store.Bot
+	run store.BotRun
+}
+
+func (s *interactiveGuardLeaseStore) Get(_ context.Context, id store.BotID) (*store.Bot, error) {
+	if id != s.bot.ID {
+		return nil, store.ErrBotForbidden
+	}
+	return &s.bot, nil
+}
+
+func (s *interactiveGuardLeaseStore) GetRun(_ context.Context, botID store.BotID, runID store.RunID) (*store.BotRun, error) {
+	if botID != s.bot.ID || runID != s.run.ID {
+		return nil, store.ErrBotForbidden
+	}
+	return &s.run, nil
+}
+
+type interactiveGuardToolAuthorizer struct {
+	execution.BotTurnAuthorizer
+}
+
+func (interactiveGuardToolAuthorizer) AuthorizeTool(ctx context.Context, _ string) error {
+	return ctx.Err()
+}
+
+func TestInteractiveFixtureGuardAuthoritativeLease(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	for _, tc := range []struct {
+		name         string
+		change       func(*store.BotLease)
+		wantConflict bool
+	}{
+		{name: "renewed_after_captured_expiry"},
+		{name: "live_expired", change: func(l *store.BotLease) { l.ExpiresAt = past }, wantConflict: true},
+		{name: "replaced_fence", change: func(l *store.BotLease) { l.Fence++ }, wantConflict: true},
+		{name: "replaced_worker", change: func(l *store.BotLease) { l.WorkerID = "replacement" }, wantConflict: true},
+		{name: "replaced_bot", change: func(l *store.BotLease) { l.BotID = store.BotID{} }, wantConflict: true},
+		{name: "replaced_run", change: func(l *store.BotLease) { l.RunID = store.RunID{} }, wantConflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// An old snapshot models arbitrarily slow execution without sleeping or
+			// widening the worker's four-second lease. Renewal changes only expiry.
+			lease := store.BotLease{BotID: store.BotID{1}, RunID: store.RunID{2}, WorkerID: "original", Fence: 3, ExpiresAt: past}
+			run := store.BotRun{ID: lease.RunID, BotID: lease.BotID, Status: store.RunRunning, ExecutionMode: execution.BotExecutionModeChatInteractive, Lease: lease}
+			budget, err := bot.NewRunAccounting(store.BudgetSpec{}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &interactiveGuardLeaseStore{bot: store.Bot{ID: lease.BotID, Version: 1}, run: run}
+			repo.run.Lease.ExpiresAt = future
+			if tc.change != nil {
+				tc.change(&repo.run.Lease)
+			}
+			// A still-fresh snapshot cannot rescue an expired authoritative lease.
+			if tc.name == "live_expired" {
+				run.Lease.ExpiresAt = future
+			}
+			guard := interactiveFixtureGuard{repo: repo, req: bot.RunRequest{Bot: repo.bot, Version: store.BotVersion{Version: 1}, Run: run, Budget: budget, Authorization: interactiveGuardToolAuthorizer{}}}
+			action := execution.ActionDescriptor{Tool: "read_file", Arguments: json.RawMessage(`{}`), Effect: execution.EffectRead, ConstraintsVerified: true}
+			digest, err := action.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 12; i++ {
+				decision, err := guard.Authorize(t.Context(), action)
+				if tc.wantConflict {
+					if !errors.Is(err, store.ErrBotConflict) || decision.Kind == execution.PolicyAllow {
+						t.Fatalf("read %d: expected conflict, decision=%+v err=%v", i, decision, err)
+					}
+				} else if err != nil || decision.Kind != execution.PolicyAllow || decision.ActionDigest != digest {
+					t.Fatalf("read %d: renewed lease denied, decision=%+v err=%v", i, decision, err)
+				}
+			}
+		})
+	}
 }
 
 // employeeMediatedHTTPModel adapts old action scripts to the Employee contract.

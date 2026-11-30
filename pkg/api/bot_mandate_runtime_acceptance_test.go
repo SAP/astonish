@@ -44,6 +44,9 @@ func (c mandateHTTPToolContext) FunctionCallID() string                         
 // This acceptance uses actual HTTP admission and an actual HTTP retrieval after
 // reconstructing the durable verifier, with no interactive registry available.
 func TestBotMandateRuntimeHTTPAcceptance(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	t.Run("SQLiteRestartWorkerFactory", testMandateWorkerRestartHTTP)
 	f := newInteractiveHTTPFixture(t, "web_fetch", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
 	calls := 0

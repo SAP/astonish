@@ -202,6 +202,7 @@ func (*titleProductionPool) Alias(string, string) {}
 func (*titleProductionPool) SetBotHome(string, *sandbox.BotHomeBinding) error { return nil }
 
 func TestBotTitleConfiguredSearchHTTP(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, missing := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/missing=%t", scope, missing), func(t *testing.T) {

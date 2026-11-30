@@ -12,6 +12,18 @@ func TestBotHomeHelmOptIn(t *testing.T) {
 		t.Skip("helm required for manifest rendering")
 	}
 	root := chartDir(t)
+	// Helm reports missing dependencies even when their condition is disabled.
+	// Only absent chart dependencies are a prerequisite skip; rendering errors fail.
+	deps, err := exec.Command("helm", "dependency", "list", root).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm dependency list: %v: %s", err, deps)
+	}
+	for _, line := range strings.Split(string(deps), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 4 && fields[len(fields)-1] == "missing" {
+			t.Skipf("missing Helm dependency %s; run helm dependency build %s", fields[0], root)
+		}
+	}
 	for _, tc := range []struct {
 		name                         string
 		set                          []string

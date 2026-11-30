@@ -36,6 +36,7 @@ func (m *checkpointHTTPModel) GenerateContent(_ context.Context, req *model.LLMR
 // Isolated HTTP admission, production worker/ChatRunner, SQLite commit and Home
 // publication. The model and Home are controlled; no user run is replayed.
 func TestBotCheckpointFailureCommittedHTTP(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			f := newInteractiveHTTPFixture(t, "read_file", map[string]any{"path": "receipt.txt"}, []string{"chat", "tool:execute"}, scope)

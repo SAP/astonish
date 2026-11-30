@@ -34,10 +34,11 @@ type teamBotStore struct {
 	credentials  store.CredentialStore
 	client       *teament.Client
 	auth         botRepositoryAuth
+	now          func() time.Time
 }
 
 func (s *teamBotStore) repository() *botRepository {
-	return &botRepository{auth: s.auth, db: teamBotDB{client: s.client, content: s.content}}
+	return &botRepository{auth: s.auth, db: teamBotDB{client: s.client, content: s.content}, now: s.now}
 }
 func (s *teamBotStore) Create(ctx context.Context, r store.BotCreateRequest) (*store.Bot, error) {
 	return s.repository().Create(ctx, r)
@@ -136,8 +137,9 @@ func (d teamBotDB) ReadActivity(ctx context.Context, id uuid.UUID, after int64, 
 		return nil, err
 	}
 	result := make([]store.BotActivity, 0, len(rows))
+	codec := pageBotContentCodec(d.contentCodec(), id)
 	for _, row := range rows {
-		a, err := d.contentCodec().decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
+		a, err := codec.decodeActivity(ctx, id, row.Sequence, store.BotActivityKind(row.Kind), row.CreatedAt, row.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -205,8 +207,9 @@ func (d teamBotDB) ReadRuns(ctx context.Context, id uuid.UUID, limit int, after 
 		return nil, err
 	}
 	out := make([]store.BotRun, 0, len(rows))
+	codec := pageBotContentCodec(d.contentCodec(), id)
 	for _, row := range rows {
-		r, err := decodeTeamBotRun(ctx, d.contentCodec(), row)
+		r, err := decodeTeamBotRun(ctx, codec, row)
 		if err != nil {
 			return nil, err
 		}

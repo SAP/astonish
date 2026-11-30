@@ -32,9 +32,11 @@ and reopen persistence; these are not claimed as browser account-switch tests.
 ## Quick Reference
 
 ```bash
-# Run everything
-make test                         # All Go tests
-cd web && npm run test            # All frontend tests
+# Full untagged suite (includes controlled integration, not all infrastructure tags)
+make test                         # Full untagged Go + frontend Vitest
+make test-unit                    # Compatibility alias, not unit-only
+make test-pr                      # Selector self-tests + fast Go + frontend Vitest
+make test-controlled              # Complementary controlled integration journeys
 
 # Run specific areas
 go test ./pkg/agent/...           # Agent package only
@@ -53,6 +55,40 @@ cd web && npm run test:coverage
 ```
 
 ---
+
+## Untagged execution tiers
+
+Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes retain `go test -v -coverprofile=coverage.out ./...`; plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
+
+Fast is the exact complement of `tests/testtiers/manifest.json`, initially 105 package-qualified controlled roots across four packages. Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
+
+```bash
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+python3 tests/testtiers/runner.py controlled --list  # Validate/discover, no execution
+python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
+  --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1 --report /tmp/controlled.json
+```
+
+`make test-pr` also runs selector self-tests and frontend Vitest. `make test-controlled` runs all complementary controlled journeys; use full `make test` when full untagged coverage is needed. Existing `integration`, `e2e` and `pty` infrastructure tags/targets remain separate and unchanged.
+
+This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence` on main contains full untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
+
+### Preparation, scheduling and timing evidence
+
+Coverage requests use atomic-coverage-compatible `go test -json -list '^Test' -covermode=atomic` discovery, without a discovery coverage profile. Plain listing stays non-coverage. Listing compiles and initializes binaries but runs no test bodies; names are freshly discovered, never stored in a custom cache inventory. Subsequent coverage execution reuses compatible Go compilation while `--count 1` forwards `-count=1` to disable test-result caching, not build caching.
+
+Execution remains bounded to two concurrent command groups. The ordinary-package group and entstore are submitted first, then API, launcher and daemon; canonical selection and report command ordering are unchanged. This fixed scheduling order does not change selectors, Go package parallelism, test assertions or coverage.
+
+The schema-version-1 report adds `timings` for `go_list_seconds`, `test_list_seconds`, `discovery_seconds`, `selection_seconds`, `execution_seconds`, `coverage_merge_seconds` and `total_seconds`. Legacy `wall_seconds` remains execution plus coverage merging, not end-to-end duration. Each command adds `submission_rank`, `submitted_offset_seconds`, and `timings` containing `start_offset_seconds`, `end_offset_seconds`, `queue_seconds`, `elapsed_seconds`, `first_package_start_offset_seconds` and `preparation_seconds`. Command offsets are relative to execution start; preparation is launch to first Go package-start event, not pure compiler CPU time. Unobserved starts/preparation are null, never invented zeroes. Concurrent command durations must not be summed as wall time. Stage timings are also printed in logs, including partial failure evidence.
+
+Build enables setup-go caching keyed by `go.sum`. The frontend is rebuilt before Go build; Go's content-addressed build cache includes embedded asset contents, so changed `web/dist` invalidates the embedding build without touching `web/embed.go` or globally clearing the cache. This caches modules/compilation, not successful fast-tier test results.
+
+```bash
+# Real temporary-module proofs with isolated GOCACHE; opt-in, not a full fast campaign
+ASTONISH_TESTTIERS_BEHAVIOR=1 python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+```
+
+These subprocess proofs check listing runs no bodies, atomic coverage reuses fixture compilation, `-count=1` reruns bodies, and cached builds embed changed assets. Local timings/cache proofs are not observed Linux GitHub Actions acceleration. Compare discovery, queue/preparation, execution and total times with the saved PR/push baseline (17m43s/13m17s) only with environment/cache differences stated; a fresh pushed CI run is required before claiming CI improvement.
 
 ## Test Architecture
 
@@ -112,8 +148,11 @@ These test individual packages in isolation. Each package directory contains `*_
 #### Running Go unit tests
 
 ```bash
-# All tests
+# Full untagged selection, including controlled integration (not unit-only)
 go test ./...
+
+# Fast review selection; see execution-tier limits above
+python3 tests/testtiers/runner.py fast --count 1
 
 # Single package
 go test ./pkg/tools
@@ -530,7 +569,7 @@ Runs `golangci-lint` on staged Go files. Tests are NOT run pre-commit (too slow)
 | Workflow | What it runs |
 |----------|-------------|
 | `lint.yml` | `golangci-lint run` |
-| `build.yml` | `make build-all` (compiles UI + Go binary) |
+| `build.yml` | UI/Go/native builds, frontend/extension checks; fast Go on PR/non-main push, full untagged Go on main push |
 
 ### Running the full CI equivalent locally
 

@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -26,6 +28,7 @@ import (
 func TestCodePlanRevisionPTYAcceptance(t *testing.T) {
 	for _, mode := range []agent.CodePlanExecutionMode{agent.CodePlanRunToCompletion, agent.CodePlanReviewEachPhase} {
 		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
 			f := newSidebarPTYFixture(t)
 			term := f.start()
 			f.announce(term, false)
@@ -123,8 +126,9 @@ func TestCodePlanRevisionPTYAcceptance(t *testing.T) {
 func TestCodePlanNarrowRevisionPTYAcceptance(t *testing.T) {
 	for _, mode := range []agent.CodePlanExecutionMode{agent.CodePlanRunToCompletion, agent.CodePlanReviewEachPhase} {
 		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
 			f := newSidebarPTYFixture(t)
-			requests := codeNarrowPTYCaptureRequests(t)
+			requests := codeNarrowPTYCaptureRequests(t, f.home)
 			term := f.start()
 			codeNarrowPTYAnnounce(t, f, term)
 			if mode == agent.CodePlanReviewEachPhase {
@@ -202,6 +206,7 @@ func TestCodePlanNarrowRevisionPTYAcceptance(t *testing.T) {
 	}
 
 	t.Run("changed_earlier_contract", func(t *testing.T) {
+		t.Parallel()
 		f := newSidebarPTYFixture(t)
 		term := f.start()
 		codeNarrowPTYAnnounce(t, f, term)
@@ -280,9 +285,9 @@ func codeNarrowPTYAssertPreserved(t *testing.T, f *sidebarPTYFixture, term *hand
 
 // Capture actual generated requests without changing the shared scripted provider.
 // A loopback reverse proxy forwards their unmodified bytes to that fixture.
-func codeNarrowPTYCaptureRequests(t *testing.T) <-chan string {
+func codeNarrowPTYCaptureRequests(t *testing.T, home string) <-chan string {
 	t.Helper()
-	cfg, err := config.LoadAppConfig()
+	cfg, err := config.LoadAppConfigFromBase(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +324,7 @@ func codeNarrowPTYCaptureRequests(t *testing.T) <-chan string {
 	}))
 	t.Cleanup(server.Close)
 	cfg.Providers["fixture"]["base_url"] = server.URL
-	if err := config.SaveAppConfig(cfg); err != nil {
+	if err := config.SaveAppConfigTo(home, cfg); err != nil {
 		t.Fatal(err)
 	}
 	return requests

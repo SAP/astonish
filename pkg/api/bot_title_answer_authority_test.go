@@ -28,6 +28,10 @@ import (
 // authenticated Studio caller retains its selected org/team, as in local mode.
 // Mandate admission must not depend on the ephemeral interactive registry.
 func TestBotTitleAnswerAuthorityHTTPRegression(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
+
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, durable := range []bool{false, true} {
 			for _, decision := range []string{"owner", "foreign", "revoked", "mandate-revoked", "policy-unavailable"} {

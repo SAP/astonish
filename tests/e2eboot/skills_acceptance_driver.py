@@ -11,7 +11,7 @@ MODULE = 'github.com/SAP/astonish/'
 RECOVERY = {'pkg/api': ['TestBotSkillRecoveryHTTPAcceptance']}
 POSTGRES = {'pkg/store/entstore': ['TestBotSkillPostgresPreSkillArchive', 'TestBotSkillPostgresRecovery']}
 CONTROLLED = {'pkg/api': ['TestBotSkillStorageHTTPAcceptance', 'TestBotSkillRuntimeHTTPAcceptance'],
-              'pkg/daemon': ['TestBotSkillScheduleHTTPAcceptance']}
+              'pkg/daemon': ['TestBotAgentScheduleHTTPAcceptance']}
 
 
 class ExactGoEvidence:

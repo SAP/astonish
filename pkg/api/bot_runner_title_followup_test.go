@@ -17,6 +17,9 @@ import (
 )
 
 func TestBotTitleConfirmedLaterQuestionContinuation(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	f := newInteractiveHTTPFixture(t, "ask_user", map[string]any{
 		"kind": "select", "prompt": "Which Boston weather assignment?",
 		"options":             []map[string]any{{"id": "forecast", "label": "Compare Boston forecasts"}, {"id": "climate", "label": "Explain Boston climate"}, {"id": "outing", "label": "Plan a Boston outing"}},

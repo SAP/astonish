@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -52,6 +54,7 @@ func (term *botPTYTerminal) respond(w io.Writer, output []byte) error {
 }
 
 func TestBotPTYTerminalQueries(t *testing.T) {
+	t.Parallel()
 	wire := "rendered\x1b[2J\x1b]11;?\x1b\\\x1b[6ntext\x1b]10;?\a\x1b]11;?\a\x1b]10;?\x1b\\\x1b[c\x1b[0c"
 	want := "\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[1;1R\x1b]10;rgb:ffff/ffff/ffff\a\x1b]11;rgb:0000/0000/0000\a\x1b]10;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c\x1b[?1;2c"
 	for size := 1; size <= len(wire); size++ {

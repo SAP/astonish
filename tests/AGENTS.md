@@ -10,10 +10,15 @@ Astonish's end-to-end and integration test infrastructure. Read this before addi
   - `apps/`
   - …plus additional packages for narrower scenarios.
 - `tests/e2eboot/` — the **custom test harness**. Owns DB creation/seed, provider-key gating, sandbox helpers, SSE helpers, HTTP client, inspector state.
+- `tests/testtiers/` — Python selector/self-tests and `manifest.json`, the exact package-qualified manifest of untagged controlled integration roots.
 - `tests/scenarios/` — YAML scenario catalog (`chat.yaml`, `apps.yaml`, `fleet.yaml`, `drill.yaml`, `flows.yaml`, `sandbox.yaml`) + Node reporter scripts (`stream.mjs`, `parse-run.mjs`, `report.mjs`).
 - `tools/e2e-inspector/` — long-lived `StudioServer` binary for post-run inspection (`make test-e2e-inspect`).
 
 ## How tests run
+- Untagged execution tiers: `make test-pr` runs selector self-tests, fast Go selection and frontend Vitest; `make test-controlled` runs the complementary manifest-listed journeys. `make test` / `make test-unit` and `go test ./...` remain full untagged execution.
+- Build uses fast selection for PRs and non-main pushes, full untagged selection on main. This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred; fast coverage/report artifacts are not full acceptance. Runtime must be measured, not promised under five minutes.
+- Classification is behavioral: composed controlled HTTP/SQLite/worker/model or process-restart journeys, not all HTTP tests or a duration threshold. Do not tag/exclude mixed files or helpers. Update exact package/test/source/rationale manifest entries when adding or renaming controlled roots; stale names and accidental excluded execution fail closed. Infrastructure tags remain separate.
+- Selector checks: `python3 -m unittest discover -s tests/testtiers -p '*_test.py'`. Inspect without execution: `python3 tests/testtiers/runner.py controlled --list`. Narrow a manual journey: `python3 tests/testtiers/runner.py controlled --package ./pkg/daemon --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1`. See `docs/architecture/testing.md` for report limitations.
 - Build tag `e2e`. Makefile targets:
   - `make test-e2e` — Postgres path (requires `ASTONISH_TEST_DSN`).
   - `make test-e2e-sqlite` — SQLite path (no `ASTONISH_TEST_DSN`).

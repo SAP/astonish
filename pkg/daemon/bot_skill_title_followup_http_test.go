@@ -138,6 +138,7 @@ func (p *titleSkillPool) Call(_ string, name string, args map[string]interface{}
 }
 
 func TestBotSkillTitleFollowupHTTPAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			backend, owner := setupChannelResolverFixture(t, "skill-schedule", "team", "telegram", "linked")

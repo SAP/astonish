@@ -1,0 +1,1063 @@
+"""Fail-closed fixtures, with opt-in real Go preparation/cache behavior proofs."""
+import argparse
+import contextlib
+import copy
+import io
+import json
+import os
+import re
+import shlex
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+import runner
+
+
+# These are real ordinary-discovery roots, not placeholder fixture names. None
+# requires external infrastructure; their passing terminal events prove execution.
+FAST_SENTINELS = {
+    './pkg/api': (
+        'TestBotConversationalControlHTTPAcceptance',
+        'TestScopedChatRuntimeParserWrapper',
+        'TestIsolatedBotWorkflowEvidence',
+        'TestInternalIsolatedBotWorkflowEvidence',
+    ),
+    './pkg/daemon': (
+        'TestBotConfiguredProtocolPolicyBoundaries',
+        'TestIsolatedBotWorkflowEvidence',
+        'TestBotIntentLiveGuardNeverElevatesConversation',
+    ),
+    './pkg/store/entstore': (
+        'TestBotContentVersionCodec',
+        'TestBotContentVersionCodecMissingStorage',
+    ),
+    './pkg/browser': ('TestNavigationGuardAllowLoopbackRetainsSSRFProtection',),
+}
+
+
+def assert_fast_report(report, entries, coverage):
+    """Validate a real, full fast-tier report without running Go test bodies."""
+    check = unittest.TestCase()
+    check.assertEqual(report['schema_version'], 1)
+    check.assertEqual(report['tier'], 'fast')
+    check.assertIs(report['success'], True)
+    check.assertIs(report['list_only'], False)
+    check.assertEqual(report['errors'], [])
+    check.assertEqual(len(entries), 105)
+    discovered = report['discovered_packages']
+    expected = runner.build_selection(discovered, entries, 'fast', count=report['count'])
+    check.assertEqual(report['selected_roots'], expected['selected_roots'])
+    check.assertEqual(report['excluded_roots'], expected['excluded_roots'])
+    check.assertEqual(set(report['packages']), set(report['selected_roots']))
+    for p, result in report['packages'].items():
+        # Coverage can report pass for packages without test files; ordinary
+        # discovery must confirm that identity before either status is accepted.
+        if discovered[p]['has_test_files']:
+            check.assertEqual(result['status'], 'pass', p)
+        else:
+            check.assertIn(result['status'], ('pass', 'skip'), p)
+    for command in report['commands']:
+        check.assertEqual(command['exit_code'], 0)
+        check.assertEqual(command['errors'], [])
+    controlled = {(e['package'], e['test']) for e in entries}
+    passed = {}
+    for observed in report['observed_tests']:
+        p, name = observed['package'], observed['test']
+        root = name.split('/', 1)[0]
+        check.assertNotIn((p, root), controlled, f'controlled root/descendant executed: {p}:{name}')
+        check.assertIn(root, report['selected_roots'][p])
+        check.assertNotEqual(observed['status'], 'fail', f'{p}:{name}')
+        if name == root and observed['status'] == 'pass':
+            passed[(p, root)] = passed.get((p, root), 0) + 1
+    for p, names in FAST_SENTINELS.items():
+        for name in names:
+            check.assertIn(name, discovered[p]['tests'], f'undiscovered sentinel: {p}:{name}')
+            check.assertEqual(passed.get((p, name), 0), report['count'], f'fast sentinel did not pass: {p}:{name}')
+    coverage = Path(coverage).resolve()
+    check.assertEqual(report['coverage_path'], str(coverage))
+    # Reuse the strict atomic profile parser, without overwriting the evidence.
+    with tempfile.TemporaryDirectory() as tmp:
+        runner.merge_coverage([(coverage, False)], Path(tmp) / 'validated.cover')
+    lines = coverage.read_text().splitlines()
+    check.assertGreater(len(lines), 1, 'coverage contains no statement blocks')
+    check.assertTrue(any(int(line.rsplit(' ', 1)[1]) > 0 for line in lines[1:]),
+                     'coverage contains no executed statements')
+
+
+def assert_timing_report(report):
+    """Validate wall-clock stages and real command evidence, never summed test CPU time."""
+    check = unittest.TestCase()
+    def number(value):
+        check.assertIn(type(value), (int, float))
+        check.assertTrue(runner.math.isfinite(value))
+        check.assertGreaterEqual(value, 0)
+        return value
+    stages = report['timings']
+    keys = ('go_list_seconds', 'test_list_seconds', 'discovery_seconds', 'selection_seconds',
+            'execution_seconds', 'coverage_merge_seconds', 'total_seconds')
+    for key in keys:
+        number(stages[key])
+    epsilon = 1e-6
+    check.assertGreaterEqual(stages['discovery_seconds'] + epsilon,
+                             stages['go_list_seconds'] + stages['test_list_seconds'])
+    check.assertGreaterEqual(stages['total_seconds'] + epsilon,
+                             sum(stages[k] for k in ('discovery_seconds', 'selection_seconds',
+                                                     'execution_seconds', 'coverage_merge_seconds')))
+    wall = number(report['wall_seconds'])
+    check.assertGreaterEqual(wall + epsilon, stages['execution_seconds'] + stages['coverage_merge_seconds'])
+    check.assertGreaterEqual(stages['total_seconds'] + epsilon, wall)
+    if report.get('list_only'):
+        check.assertEqual(stages['execution_seconds'], 0)
+        check.assertEqual(stages['coverage_merge_seconds'], 0)
+        return
+    ranks = [c['submission_rank'] for c in report['commands']]
+    check.assertEqual(sorted(ranks), list(range(len(ranks))))
+    check.assertTrue(report['commands'], 'no command completion evidence')
+    intervals = []
+    for command in report['commands']:
+        timing = command['timings']
+        submitted = number(command['submitted_offset_seconds'])
+        ended = number(timing['end_offset_seconds'])
+        queue = number(timing['queue_seconds'])
+        check.assertGreaterEqual(ended + epsilon, submitted)
+        check.assertLessEqual(ended, stages['execution_seconds'] + epsilon)
+        check.assertIn('exit_code', command)
+        check.assertIsInstance(command['errors'], list)
+        started = timing['start_offset_seconds']
+        if started is None:
+            check.assertIsNone(timing['elapsed_seconds'])
+            check.assertIsNone(timing['first_package_start_offset_seconds'])
+            check.assertIsNone(timing['preparation_seconds'])
+            check.assertIsNone(command['exit_code'])
+            check.assertTrue(command['errors'], 'unstarted command cannot claim success')
+            check.assertAlmostEqual(queue, ended - submitted, delta=epsilon)
+            continue
+        number(started)
+        check.assertGreaterEqual(started + epsilon, submitted)
+        check.assertGreaterEqual(ended + epsilon, started)
+        check.assertAlmostEqual(queue, started - submitted, delta=epsilon)
+        check.assertAlmostEqual(number(timing['elapsed_seconds']), ended - started, delta=epsilon)
+        check.assertIs(type(command['exit_code']), int)
+        first = timing['first_package_start_offset_seconds']
+        if first is None:
+            check.assertIsNone(timing['preparation_seconds'])
+        else:
+            number(first)
+            check.assertGreaterEqual(first + epsilon, started)
+            check.assertLessEqual(first, ended + epsilon)
+            check.assertAlmostEqual(number(timing['preparation_seconds']), first - started, delta=epsilon)
+        if command['exit_code'] == 0 and not command['errors']:
+            for p in command['packages']:
+                check.assertIn(report['packages'][p]['status'], ('pass', 'skip'))
+        if ended > started:
+            intervals.extend([(started, 1), (ended, -1)])
+    active = 0
+    for _, change in sorted(intervals):
+        active += change
+        check.assertLessEqual(active, 2, 'more than two overlapping command intervals')
+    check.assertEqual(active, 0)
+
+
+def assert_controlled_listing(report, entries):
+    """Prove all 105 excluded roots remain selectable after real discovery."""
+    check = unittest.TestCase()
+    check.assertEqual(len(entries), 105)
+    check.assertEqual(report['tier'], 'controlled')
+    check.assertIs(report['success'], True)
+    check.assertIs(report['list_only'], True)
+    check.assertEqual(report['errors'], [])
+    expected = runner.build_selection(report['discovered_packages'], entries, 'controlled')
+    check.assertEqual(report['selected_roots'], expected['selected_roots'])
+    check.assertEqual(sum(map(len, report['selected_roots'].values())), 105)
+    check.assertEqual(report['observed_tests'], [])
+
+
+def entry(package='./pkg/a', name='TestControlled'):
+    return {'package': package, 'test': name, 'source': package[2:] + '/journey_test.go',
+            'rationale': 'Composed controlled runtime journey.'}
+
+
+def package(name, tests=(), files=True):
+    return {'import_path': 'example.test/repo/' + name[2:], 'tests': list(tests), 'has_test_files': files}
+
+
+def event(identity, action, name=None, **extra):
+    value = {'Package': identity, 'Action': action}
+    if name is not None:
+        value['Test'] = name
+    value.update(extra)
+    return json.dumps(value) + '\n'
+
+
+class FakeProcess:
+    def __init__(self, output, code=0):
+        self.stdout = io.StringIO(output)
+        self.code = code
+        self.returncode = None
+        self.pid = 87654321
+        self.terminated = False
+
+    def wait(self, timeout=None):
+        self.returncode = self.code
+        return self.code
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        self.code = -15
+        self.returncode = -15
+
+    def kill(self):
+        self.terminate()
+
+
+class TierSelectorTests(unittest.TestCase):
+    def setUp(self):
+        self.entries = [entry()]
+        self.packages = {'./pkg/a': package('./pkg/a', ['TestControlled', 'TestGuard']),
+                         './pkg/b': package('./pkg/b', ['TestCodec', 'TestControlled']),
+                         './pkg/empty': package('./pkg/empty', [], False)}
+
+    def selection(self, tier='fast', **kwargs):
+        return runner.build_selection(self.packages, self.entries, tier, **kwargs)
+
+    def test_fast_and_controlled_partition(self):
+        fast, controlled = self.selection(), self.selection('controlled')
+        for p, info in self.packages.items():
+            f = set(fast['selected_roots'].get(p, []))
+            c = set(controlled['selected_roots'].get(p, []))
+            self.assertFalse(f & c)
+            self.assertEqual(f | c, set(info['tests']))
+        self.assertEqual(len(fast['commands']), 2)
+        self.assertNotIn('-skip', fast['commands'][1]['argv'])
+        self.assertIn('-skip', fast['commands'][0]['argv'])
+
+    def test_package_qualified_name_collision(self):
+        fast = self.selection()
+        self.assertNotIn('TestControlled', fast['selected_roots']['./pkg/a'])
+        self.assertIn('TestControlled', fast['selected_roots']['./pkg/b'])
+        self.assertEqual(self.selection('controlled')['selected_roots'], {'./pkg/a': ['TestControlled']})
+
+    def test_initial_105_manifest_and_fast_sentinels(self):
+        entries = runner.load_manifest()
+        self.assertEqual(len(entries), 105)
+        counts = {}
+        packages = {}
+        for e in entries:
+            counts[e['package']] = counts.get(e['package'], 0) + 1
+            packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
+            self.assertTrue((runner.ROOT / e['source']).is_file())
+        self.assertEqual(counts, {'./pkg/api': 57, './pkg/daemon': 37, './pkg/launcher': 8, './pkg/store/entstore': 3})
+        sentinels = FAST_SENTINELS
+        for p, names in sentinels.items():
+            packages.setdefault(p, package(p))['tests'].extend(names)
+        fast = runner.build_selection(packages, entries, 'fast')
+        for p, names in sentinels.items():
+            self.assertTrue(set(names) <= set(fast['selected_roots'][p]))
+        self.assertNotIn('TestBotConversationalControlHTTPAcceptance', fast['selected_roots']['./pkg/launcher'])
+        self.assertEqual(sum(map(len, runner.build_selection(packages, entries, 'controlled')['selected_roots'].values())), 105)
+
+    def load_data(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'manifest.json'
+            path.write_text(json.dumps(data))
+            return runner.load_manifest(path)
+
+    def test_manifest_rejects_invalid_version_empty_duplicates_identifiers_source(self):
+        base = {'schema_version': 1, 'controlled': self.entries}
+        mutations = [None, {}, dict(base, schema_version=2), dict(base, schema_version=True),
+                     dict(base, controlled=[]), dict(base, controlled=self.entries * 2)]
+        for field, value in [('test', 'TestControlled/sub'), ('test', 'Test$Oops'), ('package', './pkg/../bad'),
+                             ('rationale', ''), ('source', '/tmp/x_test.go'), ('source', 'pkg/b/x_test.go')]:
+            data = copy.deepcopy(base)
+            data['controlled'][0][field] = value
+            mutations.append(data)
+        for value in mutations:
+            with self.subTest(value=value), self.assertRaises(runner.TierError):
+                self.load_data(value)
+
+    def test_stale_unknown_bad_regex_and_empty_selection(self):
+        with self.assertRaisesRegex(runner.TierError, 'stale'):
+            runner.build_selection(self.packages, [entry(name='TestAbsent')], 'fast')
+        for kwargs in ({'package': './pkg/missing'}, {'run': '['}, {'run': '^Missing$'},
+                       {'count': 0}, {'count': -1}, {'count': True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(runner.TierError):
+                self.selection(**kwargs)
+        with self.assertRaisesRegex(runner.TierError, 'empty'):
+            self.selection('controlled', package='./pkg/b')
+        with self.assertRaisesRegex(runner.TierError, 'empty'):
+            self.selection(package='./pkg/empty')
+
+    def test_count_and_run_narrow_and_forward_exact_selectors(self):
+        report = self.selection(run='Controlled|Guard', count=3)
+        self.assertEqual(report['selected_roots']['./pkg/a'], ['TestGuard'])
+        argv = report['commands'][0]['argv']
+        self.assertIn('-count=3', argv)
+        self.assertEqual(argv[argv.index('-run') + 1], '^(TestGuard)$')
+        controlled = self.selection('controlled', run='^TestControlled$', count=2)
+        self.assertIn('-count=2', controlled['commands'][0]['argv'])
+        self.assertEqual(controlled['selected_roots'], {'./pkg/a': ['TestControlled']})
+        for value in ['0', '-2', 'x']:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                runner.positive_count(value)
+        self.assertEqual(runner.positive_count('4'), 4)
+
+    def evidence(self, tier='fast', **kwargs):
+        report = self.selection(tier, package='./pkg/a', **kwargs)
+        return runner.Evidence(report['commands'][0], report, self.packages)
+
+    def test_excluded_runtime_event_fails(self):
+        identity = self.packages['./pkg/a']['import_path']
+        for name in ('TestControlled', 'TestControlled/child/grandchild'):
+            with self.subTest(name=name), self.assertRaisesRegex(runner.TierError, 'excluded'):
+                self.evidence().feed(event(identity, 'run', name))
+        ev = runner.Evidence(self.selection()['commands'][1], self.selection(), self.packages)
+        ev.feed(event(self.packages['./pkg/b']['import_path'], 'run', 'TestControlled'))
+
+    def test_controlled_missing_or_skipped_root_fails(self):
+        identity = self.packages['./pkg/a']['import_path']
+        for status in (None, 'skip', 'fail'):
+            ev = self.evidence('controlled')
+            if status:
+                ev.feed(event(identity, 'run', 'TestControlled'))
+                ev.feed(event(identity, status, 'TestControlled'))
+            ev.feed(event(identity, 'pass'))
+            with self.subTest(status=status), self.assertRaises(runner.TierError):
+                ev.validate(0)
+        ev = self.evidence('controlled', count=2)
+        for _ in range(2):
+            ev.feed(event(identity, 'run', 'TestControlled'))
+            ev.feed(event(identity, 'pass', 'TestControlled', Elapsed=.1))
+        ev.feed(event(identity, 'pass', Elapsed=.5))
+        ev.validate(0)
+        self.assertEqual(len(ev.tests), 2)
+
+    def test_malformed_missing_completion_failed_and_canceled_commands(self):
+        identity = self.packages['./pkg/a']['import_path']
+        for output in ('not-json\n', '{}\n', event(identity, 'run', 'TestGuard'),
+                       event(identity, 'output', Output='[no tests to run]\n'),
+                       event(identity, 'pass')):
+            process = FakeProcess(output)
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(runner.ProcessRegistry, 'terminate', lambda self, p: p.terminate()):
+                report = self.selection(package='./pkg/a')
+                result = runner.execute_command(report['commands'][0], report, self.packages, runner.ROOT,
+                                                runner.ProcessRegistry(), popen=lambda *a, **k: process)
+            self.assertTrue(result['errors'])
+        for code in (1, -signal.SIGTERM):
+            ev = self.evidence()
+            ev.feed(event(identity, 'run', 'TestGuard'))
+            ev.feed(event(identity, 'pass', 'TestGuard'))
+            ev.feed(event(identity, 'pass'))
+            with self.assertRaisesRegex(runner.TierError, 'failed/canceled'):
+                ev.validate(code)
+
+    def test_no_test_packages_allowed_only_from_discovery(self):
+        report = self.selection()
+        command = {'argv': [], 'packages': ['./pkg/empty']}
+        ev = runner.Evidence(command, report, self.packages)
+        ev.feed(event(self.packages['./pkg/empty']['import_path'], 'skip', Output='[no test files]'))
+        ev.validate(0)
+        ev = self.evidence()
+        ev.feed(event(self.packages['./pkg/a']['import_path'], 'skip'))
+        with self.assertRaises(runner.TierError):
+            ev.validate(0)
+
+    def test_event_schema_unknown_package_duplicate_completion(self):
+        for line in ('[]', '{"Action":"surprise","Package":"p"}', event('p', 'pass', Elapsed=-1),
+                     event('p', 'run', Test=[])):
+            with self.subTest(line=line), self.assertRaises(runner.TierError):
+                runner.decode_event(line)
+        with self.assertRaises(runner.TierError):
+            self.evidence().feed(event('unknown', 'pass'))
+        ev = self.evidence()
+        identity = self.packages['./pkg/a']['import_path']
+        ev.feed(event(identity, 'pass'))
+        with self.assertRaises(runner.TierError):
+            ev.feed(event(identity, 'pass'))
+
+    def test_discovery_grouped_argv_no_bodies_and_no_test_identity(self):
+        calls = []
+        listing = [{'Dir': str(runner.ROOT / p[2:]), 'ImportPath': info['import_path'],
+                    'TestGoFiles': ['fixture_test.go'] if info['has_test_files'] else []}
+                   for p, info in self.packages.items()]
+        output = ''.join(event(info['import_path'], 'output', Output='\n'.join(info['tests']) + '\n') +
+                         event(info['import_path'], 'pass' if info['has_test_files'] else 'skip')
+                         for info in self.packages.values())
+        def capture(argv, root):
+            calls.append(argv)
+            return ''.join(json.dumps(v) + '\n' for v in listing) if argv[1] == 'list' else output
+        self.assertEqual(runner.discover(capture=capture), self.packages)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], ['go', 'list', '-json', './...'])
+        self.assertEqual(calls[1][:5], ['go', 'test', '-json', '-list', '^Test'])
+        for suffix in ('garbage\n', event(listing[0]['ImportPath'], 'run', 'TestGuard')):
+            with self.assertRaises(runner.TierError):
+                runner.discover(capture=lambda argv, root: ''.join(json.dumps(v) for v in listing) if argv[1] == 'list' else suffix)
+        with self.assertRaisesRegex(runner.TierError, 'missing'):
+            runner.discover(capture=lambda argv, root: ''.join(json.dumps(v) for v in listing) if argv[1] == 'list' else '')
+
+    def test_capture_subprocess_argv_and_failures(self):
+        with mock.patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ok', '')) as call:
+            self.assertEqual(runner.checked_capture(['go', 'list', './...'], runner.ROOT), 'ok')
+            self.assertNotIn('shell', call.call_args.kwargs)
+            self.assertEqual(call.call_args.args[0], ['go', 'list', './...'])
+        with mock.patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'bad')):
+            with self.assertRaises(runner.TierError):
+                runner.checked_capture(['go', 'list'], runner.ROOT)
+
+    def test_list_reports_without_execution_and_invalid_count(self):
+        with mock.patch.object(runner, 'load_manifest', return_value=self.entries), mock.patch.object(runner, 'discover', return_value=self.packages), mock.patch.object(runner, 'execute') as execute:
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(runner.main(['controlled', '--list']), 0)
+            report = json.loads(output.getvalue())
+            self.assertTrue(report['list_only'])
+            self.assertEqual(report['selected_roots'], {'./pkg/a': ['TestControlled']})
+            execute.assert_not_called()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner.main(['fast', '--count', '0'])
+
+    def test_canceled_registry_prevents_start(self):
+        registry = runner.ProcessRegistry()
+        registry.cancel()
+        report = self.selection(package='./pkg/a')
+        popen = mock.Mock()
+        result = runner.execute_command(report['commands'][0], report, self.packages, runner.ROOT, registry, popen)
+        self.assertIn('canceled', result['errors'][0])
+        popen.assert_not_called()
+
+    def test_registry_terminates_process_group_and_escalates(self):
+        process = FakeProcess('')
+        with mock.patch.object(runner.os, 'killpg') as killpg:
+            runner.ProcessRegistry().terminate(process)
+            killpg.assert_called_once_with(process.pid, signal.SIGTERM)
+        process = FakeProcess('')
+        with mock.patch.object(process, 'wait', side_effect=[subprocess.TimeoutExpired('go', 3), -9]), mock.patch.object(runner.os, 'killpg') as killpg:
+            runner.ProcessRegistry().terminate(process)
+            self.assertEqual([call.args[1] for call in killpg.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_coverage_merge_preserves_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, out = [Path(tmp) / name for name in ('a', 'b', 'out')]
+            a.write_text('mode: atomic\nz.go:2.1,3.2 2 4\na.go:1.1,1.3 1 0\n')
+            b.write_text('mode: atomic\nz.go:2.1,3.2 2 6\nb.go:1.1,2.3 3 2\n')
+            runner.merge_coverage([(a, False), (b, False)], out)
+            self.assertEqual(out.read_text(), 'mode: atomic\na.go:1.1,1.3 1 0\nb.go:1.1,2.3 3 2\nz.go:2.1,3.2 2 10\n')
+
+    def test_coverage_mismatch_malformed_missing_and_atomic_preservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, out = [Path(tmp) / name for name in ('a', 'b', 'out')]
+            a.write_text('mode: atomic\na.go:1.1,1.2 1 1\n')
+            out.write_text('previous valid output')
+            for content in ('mode: count\n', '', 'mode: atomic\ninvalid\n',
+                            'mode: atomic\na.go:1.1,1.2 2 4\n',
+                            'mode: atomic\na.go:0.1,1.2 1 4\n',
+                            'mode: atomic\na.go:1.1,1.2 1 -1\n',
+                            'mode: atomic\na.go:1.1,1.2 1 4\na.go:1.1,1.2 1 4\n'):
+                b.write_text(content)
+                with self.subTest(content=content), self.assertRaises(runner.TierError):
+                    runner.merge_coverage([(a, False), (b, False)], out)
+                self.assertEqual(out.read_text(), 'previous valid output')
+            b.unlink()
+            with self.assertRaisesRegex(runner.TierError, 'missing'):
+                runner.merge_coverage([(b, False)], out)
+            runner.merge_coverage([(b, True)], out)
+            self.assertEqual(out.read_text(), 'mode: atomic\n')
+
+    def test_execute_interruption_records_failure_and_cleans_children(self):
+        report = self.selection(package='./pkg/a')
+        future = mock.Mock()
+        future.result.side_effect = [KeyboardInterrupt(), {'exit_code': -15, 'errors': ['canceled'], 'packages': {}, 'tests': []}]
+        pool = mock.Mock()
+        pool.submit.return_value = future
+        with mock.patch.object(runner.concurrent.futures, 'ThreadPoolExecutor', return_value=pool), mock.patch.object(runner.ProcessRegistry, 'cancel') as cancel:
+            self.assertFalse(runner.execute(report, self.packages))
+            cancel.assert_called_once()
+        self.assertIn('interrupted', report['errors'][0])
+        self.assertEqual(report['commands'][0]['exit_code'], -15)
+        pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+
+    def test_failure_report_does_not_claim_success(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, 'load_manifest', side_effect=runner.TierError('stale fixture')), contextlib.redirect_stderr(io.StringIO()):
+            report = Path(tmp) / 'report.json'
+            self.assertEqual(runner.main(['fast', '--report', str(report)]), 1)
+            data = json.loads(report.read_text())
+            self.assertFalse(data['success'])
+            self.assertIn('stale fixture', data['errors'])
+
+    def test_execute_at_most_two_groups_coverage_and_cleanup(self):
+        report = self.selection()
+        gate, lock = threading.Event(), threading.Lock()
+        active = [0, 0]
+        temporary_paths = []
+        def fake_command(command, report, packages, root, registry):
+            with lock:
+                active[0] += 1
+                active[1] = max(active)
+                if active[0] == 2:
+                    gate.set()
+            self.assertTrue(gate.wait(3))
+            coverage_arg = next(v for v in command['argv'] if v.startswith('-coverprofile='))
+            profile = Path(coverage_arg.split('=', 1)[1])
+            temporary_paths.append(profile)
+            profile.write_text('mode: atomic\na.go:1.1,1.2 1 1\n')
+            with lock:
+                active[0] -= 1
+            return {'exit_code': 0, 'errors': [], 'packages': {p: {'status': 'pass'} for p in command['packages']}, 'tests': []}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(runner, 'execute_command', side_effect=fake_command):
+            coverage = Path(tmp) / 'merged'
+            self.assertTrue(runner.execute(report, self.packages, coverage=coverage))
+            self.assertEqual(active[1], 2)
+            self.assertIn('1 2', coverage.read_text())
+            self.assertEqual(report['coverage_path'], str(coverage.resolve()))
+            self.assertGreaterEqual(report['wall_seconds'], 0)
+        self.assertTrue(all(not p.exists() for p in temporary_paths))
+
+
+class PreparationTests(TierSelectorTests):
+    def test_coverage_discovery_matches_execution_instrumentation(self):
+        calls = []
+        p = './pkg/a'
+        identity = self.packages[p]['import_path']
+        def capture(argv, root):
+            calls.append(argv)
+            if argv[1] == 'list':
+                return json.dumps({'Dir': str(root / 'pkg/a'), 'ImportPath': identity,
+                                   'TestGoFiles': ['a_test.go']})
+            return event(identity, 'output', Output='TestGuard\n') + event(identity, 'pass')
+        packages = runner.discover(capture=capture, coverage=True)
+        self.assertEqual(packages[p]['tests'], ['TestGuard'])
+        self.assertIn('-covermode=atomic', calls[1])
+        self.assertFalse(any(a.startswith('-coverprofile') for a in calls[1]))
+        self.assertIn('-list', calls[1])
+        calls.clear()
+        runner.discover(capture=capture)
+        self.assertNotIn('-covermode=atomic', calls[1])
+
+    def test_discovery_timing_records_both_commands(self):
+        identity = 'example.test/a'
+        def capture(argv, root):
+            return (json.dumps({'Dir': str(root / 'pkg/a'), 'ImportPath': identity})
+                    if argv[1] == 'list' else event(identity, 'skip'))
+        timings = {}
+        with mock.patch.object(runner.time, 'monotonic', side_effect=[0, 1, 3, 4, 7, 8]):
+            runner.discover(capture=capture, timings=timings)
+        self.assertEqual(timings, {'go_list_seconds': 2, 'test_list_seconds': 3, 'discovery_seconds': 8})
+        for fail_stage, clock, expected in [('list', [0, 1, 3, 4], (2, 0, 4)),
+                                            ('test', [0, 1, 3, 4, 7, 8], (2, 3, 8))]:
+            def failing(argv, root):
+                if argv[1] == fail_stage:
+                    raise runner.TierError('discovery fixture failure')
+                return capture(argv, root)
+            with mock.patch.object(runner.time, 'monotonic', side_effect=clock), self.assertRaises(runner.TierError):
+                runner.discover(capture=failing, timings=timings)
+            self.assertEqual(tuple(timings[k] for k in ('go_list_seconds', 'test_list_seconds', 'discovery_seconds')), expected)
+
+    def scheduled_selection(self):
+        paths = ['./pkg/api', './pkg/daemon', './pkg/launcher', './pkg/store/entstore', './pkg/ordinary']
+        packages = {p: package(p, ['TestControlled' + str(i), 'TestGuard']) for i, p in enumerate(paths)}
+        entries = [entry(p, 'TestControlled' + str(i)) for i, p in enumerate(paths[:-1])]
+        return runner.build_selection(packages, entries, 'fast'), packages
+
+    def test_schedule_starts_ordinary_and_entstore_first(self):
+        report, packages = self.scheduled_selection()
+        original = list(report['commands'])
+        started = []
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        def fake(command, report, packages, root, registry):
+            with lock:
+                started.append(command['packages'])
+                first_pair = len(started) <= 2
+            if first_pair:
+                barrier.wait(timeout=3)
+            return {'exit_code': 0, 'errors': [], 'packages': {}, 'tests': []}
+        with mock.patch.object(runner, 'execute_command', side_effect=fake):
+            self.assertTrue(runner.execute(report, packages))
+        self.assertEqual({tuple(p) for p in started[:2]}, {('./pkg/ordinary',), ('./pkg/store/entstore',)})
+        self.assertEqual(report['commands'], original)
+        self.assertEqual([c['submission_rank'] for c in report['commands']], [2, 4, 3, 0, 1])
+        unknown = [{'argv': ['go', 'test', '-run', '^Test$'], 'packages': [p]} for p in ['./pkg/z', './pkg/y']]
+        self.assertEqual(sorted(unknown, key=runner.command_schedule_order), unknown)
+
+    def test_schedule_result_mapping_and_interruption(self):
+        for interrupt in (False, True):
+            report, packages = self.scheduled_selection()
+            pool = mock.Mock()
+            def submit(fn, command, *args):
+                future = mock.Mock()
+                p = command['packages'][0]
+                result = {'exit_code': 0, 'errors': [], 'packages': {p: {'status': 'pass'}},
+                          'tests': [{'package': p}]}
+                future.result.side_effect = ([KeyboardInterrupt(), result] if interrupt and p == './pkg/ordinary' else [result])
+                return future
+            pool.submit.side_effect = submit
+            with mock.patch.object(runner.concurrent.futures, 'ThreadPoolExecutor', return_value=pool), mock.patch.object(runner.ProcessRegistry, 'cancel'):
+                self.assertEqual(runner.execute(report, packages), not interrupt)
+            self.assertEqual(set(report['packages']), set(packages))
+            self.assertEqual(len(report['observed_tests']), len(packages))
+            self.assertTrue(all(c['exit_code'] == 0 for c in report['commands']))
+
+    def test_command_timing_success_failure_and_cancel(self):
+        identity = self.packages['./pkg/a']['import_path']
+        output = (event(identity, 'start') + event(identity, 'run', 'TestGuard') +
+                  event(identity, 'pass', 'TestGuard') + event(identity, 'pass'))
+        for code in (0, 1):
+            report = self.selection(package='./pkg/a')
+            registry = runner.ProcessRegistry()
+            registry.campaign_origin = 10
+            command = report['commands'][0]
+            command['submitted_offset_seconds'] = 1
+            with mock.patch.object(runner.time, 'monotonic', side_effect=[12, 13, 16]), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(registry, 'terminate', side_effect=lambda p: p.terminate()):
+                result = runner.execute_command(command, report, self.packages, runner.ROOT, registry,
+                                                popen=lambda *a, **k: FakeProcess(output, code))
+            self.assertEqual(result['timings'], {'start_offset_seconds': 2, 'end_offset_seconds': 6,
+                             'queue_seconds': 1, 'elapsed_seconds': 4, 'first_package_start_offset_seconds': 3,
+                             'preparation_seconds': 1})
+            self.assertEqual(bool(result['errors']), bool(code))
+        registry.cancelled.set()
+        with mock.patch.object(runner.time, 'monotonic', return_value=17):
+            result = runner.execute_command(command, report, self.packages, runner.ROOT, registry)
+        self.assertIsNone(result['timings']['start_offset_seconds'])
+        self.assertIsNone(result['timings']['elapsed_seconds'])
+        self.assertIsNone(result['timings']['preparation_seconds'])
+        self.assertEqual(result['timings']['queue_seconds'], 6)
+        with mock.patch.object(runner.time, 'monotonic', side_effect=[18, 19]):
+            result = runner.execute_command(command, report, self.packages, runner.ROOT, runner.ProcessRegistry(),
+                                            popen=mock.Mock(side_effect=OSError('launch failed')))
+        self.assertIsNone(result['timings']['start_offset_seconds'])
+        self.assertIsNone(result['timings']['preparation_seconds'])
+        self.assertTrue(result['errors'])
+
+    def test_timing_report_rejects_invalid_stages_overlap_and_missing_evidence(self):
+        report, packages = self.scheduled_selection()
+        report['wall_seconds'] = 5
+        report['timings'] = {'go_list_seconds': 1, 'test_list_seconds': 2, 'discovery_seconds': 3,
+                             'selection_seconds': 1, 'execution_seconds': 5,
+                             'coverage_merge_seconds': 0, 'total_seconds': 9}
+        report['packages'] = {p: {'status': 'pass'} for p in packages}
+        for rank, c in enumerate(report['commands']):
+            c.update(submission_rank=rank, submitted_offset_seconds=rank, exit_code=0, errors=[],
+                     timings={'start_offset_seconds': rank, 'end_offset_seconds': rank + 1,
+                              'queue_seconds': 0, 'elapsed_seconds': 1,
+                              'first_package_start_offset_seconds': None, 'preparation_seconds': None})
+        assert_timing_report(report)
+        for mutation in ('nan', 'negative', 'total', 'discovery', 'rank', 'completion', 'overlap', 'unobserved'):
+            bad = copy.deepcopy(report)
+            if mutation == 'nan':
+                bad['timings']['go_list_seconds'] = float('nan')
+            elif mutation == 'negative':
+                bad['commands'][0]['timings']['queue_seconds'] = -1
+            elif mutation == 'total':
+                bad['timings']['total_seconds'] = 5
+            elif mutation == 'discovery':
+                bad['timings']['discovery_seconds'] = 1
+            elif mutation == 'rank':
+                bad['commands'][1]['submission_rank'] = 0
+            elif mutation == 'completion':
+                bad['packages'].clear()
+            elif mutation == 'unobserved':
+                bad['commands'][0]['timings']['preparation_seconds'] = 0
+            else:
+                for c in bad['commands'][:3]:
+                    c['submitted_offset_seconds'] = 0
+                    c['timings'].update(start_offset_seconds=0, end_offset_seconds=1, elapsed_seconds=1)
+            with self.subTest(mutation=mutation), self.assertRaises((AssertionError, KeyError)):
+                assert_timing_report(bad)
+        canceled = report['commands'][0]
+        canceled.update(exit_code=None, errors=['canceled'])
+        canceled['timings'].update(start_offset_seconds=None, elapsed_seconds=None, queue_seconds=1)
+        assert_timing_report(report)
+
+    def test_schedule_collects_canceled_future(self):
+        report = self.selection(package='./pkg/a')
+        future = runner.concurrent.futures.Future()
+        future.cancel()
+        pool = mock.Mock()
+        pool.submit.return_value = future
+        with mock.patch.object(runner.concurrent.futures, 'ThreadPoolExecutor', return_value=pool):
+            self.assertFalse(runner.execute(report, self.packages))
+        command = report['commands'][0]
+        self.assertIsNone(command['exit_code'])
+        self.assertIsNone(command['timings']['start_offset_seconds'])
+        assert_timing_report(report)
+
+    def test_total_timing_includes_discovery(self):
+        clock = iter([0, 3, 4, 9])
+        def discover(**kwargs):
+            self.assertTrue(kwargs['coverage'])
+            kwargs['timings'].update(go_list_seconds=1, test_list_seconds=2, discovery_seconds=3)
+            return self.packages
+        def execute(report, packages, coverage):
+            report['timings'].update(execution_seconds=4, coverage_merge_seconds=0)
+            report['wall_seconds'] = 4
+            return True
+        with mock.patch.object(runner.time, 'monotonic', side_effect=lambda: next(clock)), mock.patch.object(runner, 'load_manifest', return_value=self.entries), mock.patch.object(runner, 'discover', side_effect=discover), mock.patch.object(runner, 'execute', side_effect=execute), contextlib.redirect_stderr(io.StringIO()), tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            self.assertEqual(runner.main(['fast', '--coverage', str(Path(tmp) / 'cover'), '--report', str(path)]), 0)
+            report = json.loads(path.read_text())
+        self.assertGreater(report['timings']['total_seconds'], report['wall_seconds'])
+        self.assertGreaterEqual(report['timings']['total_seconds'], sum(report['timings'][k] for k in ('discovery_seconds', 'selection_seconds', 'execution_seconds', 'coverage_merge_seconds')))
+
+
+class ReportAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.entries = runner.load_manifest()
+        self.packages = {}
+        for e in self.entries:
+            self.packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
+        for p, names in FAST_SENTINELS.items():
+            self.packages.setdefault(p, package(p))['tests'].extend(names)
+        self.packages['./pkg/no_tests'] = package('./pkg/no_tests', files=False)
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.coverage = Path(self.temporary.name) / 'fast.cover'
+        self.coverage.write_text('mode: atomic\na.go:1.1,2.2 1 1\n')
+        self.report = runner.build_selection(self.packages, self.entries, 'fast')
+        self.report.update(success=True, list_only=False, coverage_path=str(self.coverage.resolve()))
+        self.report['packages'] = {p: {'status': 'pass' if info['has_test_files'] else 'skip'}
+                                   for p, info in self.packages.items()}
+        self.report['observed_tests'] = [
+            {'package': p, 'test': name, 'status': 'pass', 'elapsed': .01}
+            for p, names in FAST_SENTINELS.items() for name in names]
+        self.report['timings'] = dict(go_list_seconds=1, test_list_seconds=2,
+                                     discovery_seconds=3, selection_seconds=1,
+                                     execution_seconds=len(self.report['commands']),
+                                     coverage_merge_seconds=0, total_seconds=4 + len(self.report['commands']))
+        self.report['wall_seconds'] = len(self.report['commands'])
+        for index, command in enumerate(self.report['commands']):
+            command.update(exit_code=0, errors=[], submission_rank=index,
+                           submitted_offset_seconds=0,
+                           timings=dict(start_offset_seconds=index,
+                                        end_offset_seconds=index + 1,
+                                        queue_seconds=index, elapsed_seconds=1,
+                                        first_package_start_offset_seconds=index + .1,
+                                        preparation_seconds=.1))
+
+    def test_complete_fast_report_accepts_real_named_sentinels_and_coverage(self):
+        assert_fast_report(self.report, self.entries, self.coverage)
+        assert_timing_report(self.report)
+
+    def test_fast_acceptance_requires_stage_timings_and_submission_evidence(self):
+        for mutation in ('missing-stage', 'missing-rank', 'missing-command-timing'):
+            report = copy.deepcopy(self.report)
+            if mutation == 'missing-stage':
+                del report['timings']['discovery_seconds']
+            elif mutation == 'missing-rank':
+                del report['commands'][0]['submission_rank']
+            else:
+                del report['commands'][0]['timings']
+            with self.subTest(mutation=mutation), self.assertRaises(KeyError):
+                assert_timing_report(report)
+
+    def test_confirmed_no_test_package_accepts_pass_or_skip_but_not_failure(self):
+        for status in ('pass', 'skip', 'fail'):
+            report = copy.deepcopy(self.report)
+            report['packages']['./pkg/no_tests']['status'] = status
+            with self.subTest(status=status):
+                if status == 'fail':
+                    with self.assertRaises(AssertionError):
+                        assert_fast_report(report, self.entries, self.coverage)
+                else:
+                    assert_fast_report(report, self.entries, self.coverage)
+        report = copy.deepcopy(self.report)
+        report['packages']['./pkg/api']['status'] = 'skip'
+        with self.assertRaises(AssertionError):
+            assert_fast_report(report, self.entries, self.coverage)
+
+    def test_report_rejects_controlled_roots_and_nested_descendants(self):
+        e = self.entries[0]
+        for suffix in ('', '/child/grandchild'):
+            report = copy.deepcopy(self.report)
+            report['observed_tests'].append({'package': e['package'], 'test': e['test'] + suffix, 'status': 'pass'})
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(AssertionError, 'controlled root/descendant'):
+                assert_fast_report(report, self.entries, self.coverage)
+
+    def test_report_rejects_missing_skipped_and_failed_sentinels(self):
+        for status in (None, 'skip', 'fail'):
+            report = copy.deepcopy(self.report)
+            if status is None:
+                report['observed_tests'].pop(0)
+            else:
+                report['observed_tests'][0]['status'] = status
+            with self.subTest(status=status), self.assertRaises(AssertionError):
+                assert_fast_report(report, self.entries, self.coverage)
+
+    def test_report_rejects_failed_missing_packages_commands_and_list_only(self):
+        for mutation in ('failed-package', 'missing-package', 'failed-command', 'list-only', 'errors', 'selection'):
+            report = copy.deepcopy(self.report)
+            if mutation == 'failed-package':
+                report['packages']['./pkg/api']['status'] = 'fail'
+            elif mutation == 'missing-package':
+                del report['packages']['./pkg/api']
+            elif mutation == 'failed-command':
+                report['commands'][0]['exit_code'] = 1
+            elif mutation == 'list-only':
+                report['list_only'] = True
+            elif mutation == 'errors':
+                report['errors'].append('incomplete execution')
+            else:
+                report['selected_roots']['./pkg/api'].pop()
+            with self.subTest(mutation=mutation), self.assertRaises(AssertionError):
+                assert_fast_report(report, self.entries, self.coverage)
+
+    def test_report_rejects_invalid_empty_unexecuted_or_missing_coverage(self):
+        for content in ('mode: count\na.go:1.1,2.2 1 1\n', 'mode: atomic\n',
+                        'mode: atomic\na.go:1.1,2.2 1 0\n', 'mode: atomic\ninvalid\n'):
+            self.coverage.write_text(content)
+            with self.subTest(content=content), self.assertRaises((AssertionError, runner.TierError)):
+                assert_fast_report(self.report, self.entries, self.coverage)
+        self.coverage.unlink()
+        with self.assertRaises(runner.TierError):
+            assert_fast_report(self.report, self.entries, self.coverage)
+
+    def test_controlled_listing_requires_all_105_discovered_roots(self):
+        report = runner.build_selection(self.packages, self.entries, 'controlled')
+        report.update(success=True, list_only=True)
+        assert_controlled_listing(report, self.entries)
+        report['selected_roots']['./pkg/api'].pop()
+        with self.assertRaises(AssertionError):
+            assert_controlled_listing(report, self.entries)
+
+
+@unittest.skipUnless(os.environ.get('ASTONISH_TESTTIERS_BEHAVIOR') == '1',
+                     'set ASTONISH_TESTTIERS_BEHAVIOR=1 for real Go subprocess proofs')
+class RealGoPreparationTests(unittest.TestCase):
+    """Self-contained modules: never use the repository cache or run its Go suite."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='astonish-testtiers-go-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.cache = self.root / 'cache'
+        self.cache.mkdir()
+        self.env = dict(os.environ, GOCACHE=str(self.cache), GOWORK='off', GOFLAGS='',
+                        GOTOOLCHAIN='local', GOPROXY='off', GOSUMDB='off')
+        (self.root / 'go.mod').write_text('module example.test/preparation\n\ngo 1.24\n')
+
+    def run_go(self, argv):
+        result = subprocess.run(argv, cwd=self.root, env=self.env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=180)
+        self.assertEqual(result.returncode, 0,
+                         f'{argv}\n{result.stdout}\n{result.stderr}')
+        if argv[1] == 'test' and '-json' in argv and '-x' in argv:
+            # New Go versions encode -x diagnostics as build-output JSON on
+            # stdout (older versions use stderr). These events arise only from
+            # our diagnostic -x and have ImportPath rather than Package.
+            output, diagnostics = [], []
+            for line in result.stdout.splitlines():
+                item = json.loads(line)
+                if item.get('Action') == 'build-output' and 'Package' not in item:
+                    diagnostics.append(item['Output'])
+                else:
+                    output.append(line)
+            result.stdout = '\n'.join(output) + '\n'
+            result.stderr += ''.join(diagnostics)
+        return result
+
+    def fixture_compiles(self, trace, identity):
+        # Match actual compiler argv and exact -p identity, not dependency builds,
+        # linker importcfg text, shell echoes, or substrings of another package.
+        matches = []
+        for line in trace.splitlines():
+            if not line.strip():
+                continue
+            argv = shlex.split(line)
+            if (argv and Path(argv[0]).name in ('compile', 'compile.exe') and
+                    '-p' in argv and argv[argv.index('-p') + 1] == identity):
+                matches.append(argv)
+        return matches
+
+    def test_real_coverage_discovery_reuses_build_and_runs_no_bodies(self):
+        fixture = self.root / 'fixture'
+        fixture.mkdir()
+        (fixture / 'guard.go').write_text('package fixture\nfunc Value() int { return 7 }\n')
+        (fixture / 'guard_test.go').write_text('''package fixture
+import ("os"; "testing")
+func TestGuard(t *testing.T) {
+    f, err := os.OpenFile(os.Getenv("GUARD_MARKER"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+    if err != nil { t.Fatal(err) }
+    if _, err := f.WriteString("ran\\n"); err != nil { t.Fatal(err) }
+    if err := f.Close(); err != nil { t.Fatal(err) }
+    if Value() != 7 { t.Fatal("wrong value") }
+}
+''')
+        marker = self.root / 'guard.marker'
+        self.env['GUARD_MARKER'] = str(marker)
+        traces = []
+        def capture(argv, root):
+            self.assertEqual(root, self.root)
+            traced = argv[:2] + ['-x'] + argv[2:] if argv[1] == 'test' else argv
+            result = self.run_go(traced)
+            if argv[1] == 'test':
+                traces.append(result.stderr)
+            return result.stdout
+        identity = 'example.test/preparation/fixture'
+        expected = {'./fixture': {'import_path': identity, 'tests': ['TestGuard'],
+                                 'has_test_files': True}}
+        # Existing non-coverage listing remains valid and runs no test bodies.
+        self.assertEqual(runner.discover(root=self.root, capture=capture), expected)
+        self.assertFalse(marker.exists(), 'non-coverage discovery ran a body')
+        discovered = runner.discover(root=self.root, capture=capture, coverage=True)
+        self.assertEqual(discovered, expected)
+        self.assertFalse(marker.exists(), 'coverage discovery ran a body')
+        self.assertTrue(self.fixture_compiles(traces[-1], identity),
+                        'coverage listing never compiled the exact fixture package')
+        report = runner.build_selection(discovered, [], 'fast', count=1)
+        command = report['commands'][0]
+        self.assertIn('-count=1', command['argv'])
+        for iteration in (1, 2):
+            profile = self.root / f'guard-{iteration}.cover'
+            argv = command['argv'][:2] + ['-x', '-covermode=atomic',
+                    f'-coverprofile={profile}'] + command['argv'][2:]
+            result = self.run_go(argv)
+            evidence = runner.Evidence(command, report, discovered)
+            for line in result.stdout.splitlines():
+                evidence.feed(line)
+            evidence.validate(result.returncode)
+            self.assertEqual(evidence.tests[0]['status'], 'pass')
+            self.assertEqual(marker.read_text(), 'ran\n' * iteration,
+                             'count=1 did not rerun the test body')
+            self.assertEqual(self.fixture_compiles(result.stderr, identity), [],
+                             'coverage execution recompiled the fixture package')
+            self.assertTrue(profile.is_file(), 'coverage profile absent')
+            runner.merge_coverage([(profile, False)], self.root / 'validated.cover')
+            blocks = profile.read_text().splitlines()[1:]
+            self.assertTrue(blocks, 'coverage contains no fixture statements')
+            self.assertTrue(any(int(line.rsplit(' ', 1)[1]) > 0 for line in blocks),
+                            'coverage contains no executed fixture statements')
+
+    def test_cached_build_refreshes_embedded_asset(self):
+        source = self.root / 'main.go'
+        source.write_text('''package main
+import (_ "embed"; "fmt")
+//go:embed asset.txt
+var asset string
+func main() { fmt.Print(asset) }
+''')
+        original_source = source.read_bytes()
+        asset = self.root / 'asset.txt'
+        binary = self.root / ('embed-proof.exe' if os.name == 'nt' else 'embed-proof')
+        for content in ('asset A\n', 'asset B\n'):
+            asset.write_text(content)
+            self.run_go(['go', 'build', '-o', str(binary), '.'])
+            self.assertTrue(binary.is_file(), 'embedded program absent')
+            result = subprocess.run([str(binary)], cwd=self.root, env=self.env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    check=False, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, content, 'cached build embedded stale content')
+            self.assertEqual(source.read_bytes(), original_source)
+        # Both builds share this cache; no go clean or source touch is involved.
+        self.assertTrue(any(self.cache.iterdir()), 'build cache was never populated')
+
+
+class ReviewBuildWiringTests(unittest.TestCase):
+    """Dependency-free structural contracts for CI, manual targets and guides."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(__file__).resolve().parents[2]
+        cls.workflow = (cls.root / '.github/workflows/build.yml').read_text()
+        cls.makefile = (cls.root / 'Makefile').read_text()
+
+    def test_review_branch_conditions_and_unchanged_full_main_command(self):
+        condition = ('if [[ "${{ github.event_name }}" == "pull_request" ]] || '
+                     '[[ "${{ github.event_name }}" == "push" && '
+                     '"${{ github.ref }}" != "refs/heads/main" ]]; then')
+        block = re.search(r'        run: \|\n          if .*?\n          fi', self.workflow, re.S)
+        self.assertIsNotNone(block)
+        self.assertIn(condition, block.group())
+        self.assertIn('            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json\n'
+                      '          else\n            go test -v -coverprofile=coverage.out ./...\n', block.group())
+        self.assertIn("branches: ['**']", self.workflow)
+        self.assertIn('branches: [main, goadk_migration]', self.workflow)
+        self.assertNotIn('continue-on-error', self.workflow)
+
+    def test_selector_checks_and_tier_labeled_optional_report_artifact(self):
+        self.assertIn("run: python3 -m unittest discover -s tests/testtiers -p '*_test.py'", self.workflow)
+        self.assertIn('run: go tool cover -func=coverage.out | tail -1', self.workflow)
+        self.assertIn('if: always()\n        uses: actions/upload-artifact@v7', self.workflow)
+        self.assertIn("name: go-test-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'full' || 'fast' }}-evidence", self.workflow)
+        self.assertIn('path: |\n            coverage.out\n            test-tier-results.json\n          if-no-files-found: warn', self.workflow)
+
+    def test_existing_frontend_native_build_extension_and_cache_checks(self):
+        for text in ('name: Build\n', 'contents: read', 'runs-on: ubuntu-latest',
+                     "node-version: '24'", "cache: 'npm'", 'cache-dependency-path: web/package-lock.json',
+                     'npm ci\n          npm run build', 'run: npm test\n        working-directory: web',
+                     'go-version-file:', 'cache: true', 'cache-dependency-path: go.sum', 'run: go mod download',
+                     'go build -v -o astonish .',
+                     'sudo apt-get install -y --no-install-recommends build-essential ripgrep',
+                     'make -C pkg/codeintel/native', 'test -f pkg/codeintel/native/dist/libastonish-treesitter.so',
+                     'ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so',
+                     'name: Build Extension', 'cache-dependency-path: extension/package-lock.json',
+                     'run: npm run typecheck\n        working-directory: extension',
+                     'run: npm test\n        working-directory: extension',
+                     'run: npm run build\n        working-directory: extension'):
+            with self.subTest(text=text):
+                self.assertIn(text, self.workflow)
+        self.assertNotIn('go clean -cache', self.workflow)
+        self.assertNotIn('touch web/embed.go', self.workflow)
+        self.assertLess(self.workflow.index('- name: Build frontend'),
+                        self.workflow.index('go build -v -o astonish .'))
+
+    def recipe(self, target):
+        match = re.search(r'^' + re.escape(target) + r':[^\n]*\n((?:\t[^\n]*\n)+)', self.makefile, re.M)
+        self.assertIsNotNone(match, target)
+        return match.group(1)
+
+    def test_manual_targets_full_default_and_existing_tagged_commands(self):
+        self.assertIn('test: test-unit', self.makefile)
+        self.assertIn('\tgo test ./...\n', self.recipe('test-unit'))
+        self.assertIn('cd $(WEB_DIR) && npm test -- --run', self.recipe('test-unit'))
+        self.assertIn('.PHONY: test-pr test-controlled', self.makefile)
+        self.assertEqual(self.recipe('test-pr'),
+                         "\tpython3 -m unittest discover -s tests/testtiers -p '*_test.py'\n"
+                         '\tpython3 tests/testtiers/runner.py fast --count 1\n'
+                         '\tcd $(WEB_DIR) && npm test -- --run\n')
+        self.assertEqual(self.recipe('test-controlled'), '\tpython3 tests/testtiers/runner.py controlled --count 1\n')
+        self.assertIn('go test -tags=pty -timeout=15m ./cmd/astonish/...', self.recipe('test-pty'))
+        self.assertIn('go test -tags=integration -count=1 -timeout=10m ./...', self.recipe('test-integration'))
+        self.assertIn('golangci-lint run --timeout=5m', self.recipe('lint'))
+        self.assertIn('go test -tags=e2e -count=1 -p 1 -timeout=15m', self.recipe('test-e2e'))
+
+    def test_guides_document_preparation_timing_and_cache_limits(self):
+        for path in ('docs/TESTING.md', 'docs/architecture/testing.md'):
+            with self.subTest(path=path):
+                text = (self.root / path).read_text()
+                for contract in ('tests/testtiers/manifest.json', '-covermode=atomic', '-count=1',
+                                 'two', 'entstore', 'API', 'launcher', 'daemon',
+                                 'go_list_seconds', 'test_list_seconds', 'discovery_seconds',
+                                 'selection_seconds', 'execution_seconds', 'coverage_merge_seconds',
+                                 'total_seconds', 'wall_seconds', 'submission_rank',
+                                 'submitted_offset_seconds', 'queue_seconds', 'preparation_seconds',
+                                 'first_package_start_offset_seconds', 'start_offset_seconds',
+                                 'end_offset_seconds', 'elapsed_seconds', 'null', 'go.sum',
+                                 'embedded asset', 'ASTONISH_TESTTIERS_BEHAVIOR=1', 'GOCACHE',
+                                 'Linux', 'fresh pushed'):
+                    self.assertIn(contract, text)
+        architecture = (self.root / 'docs/architecture/testing.md').read_text()
+        self.assertIn('`pkg/api`, `pkg/daemon`, `pkg/launcher`, and `pkg/store/entstore`', architecture)
+
+    def test_guides_document_commands_and_reduced_review_coverage(self):
+        for path in ('AGENTS.md', 'tests/AGENTS.md', 'docs/TESTING.md', 'docs/architecture/testing.md'):
+            with self.subTest(path=path):
+                text = (self.root / path).read_text()
+                for command in ('make test-pr', 'make test-controlled', 'make test-unit', 'go test ./...'):
+                    self.assertIn(command, text)
+                self.assertIn('pre-merge integration coverage', text)
+                self.assertIn('pre-merge controlled-integration enforcement are deferred', text)
+                self.assertIn('manifest.json', text)
+                self.assertIn('fast', text)
+                self.assertIn('main', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

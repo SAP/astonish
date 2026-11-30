@@ -40,11 +40,27 @@ func waitBotLearningEligibilityRun(t *testing.T, f *interactiveHTTPFixture, run 
 
 // Exercise production HTTP admission, worker, skill staging and terminal commit.
 func TestBotAgentLearningEligibilityHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
-			for _, scenario := range []string{"partial-method", "unsupported-method", "rejected-method", "supported-method", "preselection-only", "postselection-use"} {
+			// Eligibility is a shared policy, not a scope x transport policy.
+			// Every distinct case remains exercised with production staging/commit,
+			// and the representative journeys span all scope/admission combinations.
+			var scenarios []string
+			switch {
+			case scope == store.BotScopePersonal && mode == capabilityInteractive:
+				scenarios = []string{"partial-method", "unsupported-method"}
+			case scope == store.BotScopePersonal && mode == capabilityAutonomous:
+				scenarios = []string{"supported-method", "rejected-method"}
+			case scope == store.BotScopeTeam && mode == capabilityInteractive:
+				scenarios = []string{"preselection-only"}
+			case scope == store.BotScopeTeam && mode == capabilityAutonomous:
+				scenarios = []string{"postselection-use"}
+			}
+			for _, scenario := range scenarios {
 				t.Run(string(scope)+"/"+string(mode)+"/"+scenario, func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					step := 0
 					f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {

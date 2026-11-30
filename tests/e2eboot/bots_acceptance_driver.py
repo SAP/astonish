@@ -56,6 +56,7 @@ TITLE_CONFIRMATION_CASES = {
 
 DURABLE_PROGRESS_CASES = {
     './pkg/api': ['TestBotProgressSixHourClockAcceptance', 'TestBotProgressEmployeeHTTP',
+                  'TestProgressEmployeeControllerCadence', 'TestProgressEmployeeReceiptReview',
                   'TestBotProgressRecoveryHTTP', 'TestBotProgressLifecycleHTTP',
                   'TestBotProgressRestartHTTP', 'TestBotProgressDeleteHTTP', 'TestBotProgressStateSSE',
                   'TestBotProgressSynthesisReceiptHTTP', 'TestBotProgressProcessRestartAcceptance',
@@ -82,7 +83,12 @@ DURABLE_PROGRESS_SUBTESTS = {
                   'TestBotProgressProcessRestartAcceptance/settled-write',
                   'TestBotProgressProcessRestartAcceptance/in-flight',
                   'TestBotProgressSixHourClockAcceptance/personal',
-                  'TestBotProgressSixHourClockAcceptance/team'],
+                  'TestBotProgressSixHourClockAcceptance/team',
+                  'TestBotProgressEmployeeHTTP/personal',
+                  'TestBotProgressEmployeeHTTP/team',
+                  'TestProgressEmployeeReceiptReview/captured',
+                  'TestProgressEmployeeReceiptReview/missing',
+                  'TestProgressEmployeeReceiptReview/unknown'],
 }
 
 
@@ -737,8 +743,10 @@ def scenario_coverage_errors(evidences, root=ROOT):
 CONSOLIDATION_PHASES = ('baseline', 'runtime', 'storage', 'controller', 'events', 'clients', 'all')
 CONSOLIDATION_BASELINE = {
     './pkg/launcher': ['TestBotEnhancedChatBaseline'],
-    './pkg/api': ['TestBotEnhancedChatBaseline'],
-    './pkg/daemon': ['TestBotEnhancedChatBaseline'],
+    './pkg/api': ['TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP'],
+    './pkg/daemon': ['TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+                     'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+                     'TestBotWorkerResumedBudgetExhausted'],
 }
 
 
@@ -900,11 +908,13 @@ CONSOLIDATION_STORAGE = {
         'TestCompiledWorkspaceWarmNoHelper']),
 }
 CONSOLIDATION_CONTROLLER = {
+    'controller-launcher': ('./pkg/launcher', ['TestBotSharedSearchTargetDriftContract']),
     'controller-api': ('./pkg/api', [
         'TestBotAuthenticationEvidenceHTTPAcceptance', 'TestBotFileDeliveryHTTPNativeAuthorization',
         'TestBotContinueInteractiveRouteRequiresAuthentication', 'TestBotPlanningOwnerHTTPControls',
         'TestCapturedDrillOccurrenceExactAndNoReplay', 'TestCapturedDrillRepeatedOccurrenceConcurrentNoReplay',
-        'TestBotEnhancedChatBaseline', 'TestBotTitleConfirmedLaterQuestionContinuation',
+        'TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotBudgetComposedHTTP',
+        'TestBotTitleConfirmedLaterQuestionContinuation',
         'TestBotProgressRecoveryHTTP', 'TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP',
         'TestBotTitleAnswerAuthorityHTTPRegression', 'TestBotHistoryStreamHTTPAcceptance',
         'TestBotResumeNoReplayAfterEffect', 'TestBotResumeUnusedTargetDenialRestoresExactAction',
@@ -917,7 +927,9 @@ CONSOLIDATION_CONTROLLER = {
         'TestBotConfiguredServiceAdmissionHTTP', 'TestCapturedScheduledDrillDriftHTTP',
         'TestScheduledDrillApprovalHasNoCapturedChildAuthority',
         'TestAllModeDockerFixtureContract', 'TestAllModeDockerModelScript',
-        'TestBotEnhancedChatBaseline', 'TestBotFileFirstWorkerHTTP',
+        'TestBotTitleConfiguredSearchHTTP', 'TestBotAuthorizedScheduleHTTPAcceptance',
+        'TestBotEmployeeOperationsHTTPAcceptance', 'TestBotWorkerPauseRecoveryAfterDatabaseReopen',
+        'TestBotWorkerResumedBudgetExhausted', 'TestBotFileFirstWorkerHTTP',
         'TestBotWorkerPollRecoversCrashAfterDatabaseReopen', 'TestBotWorkerPublicationIdlePollAndUncertainReplay',
         'TestProductionBotWorkerBorrowsChatResources', 'TestBotHomeSessionRecoveryPreflight',
         'TestProductionBotTemplateAssemblySource', 'TestProductionBotTemplateBootstrapCapture',
@@ -925,10 +937,13 @@ CONSOLIDATION_CONTROLLER = {
         'TestBotWorkerSharedLiveAuthority', 'TestBotUncertainEffectRestartHTTPNoReplay',
         'TestBotUncertainEffectCrashHTTPNoReplay',
         'TestBotIntentHTTPWorkerDraftApprovalExactOnce', 'TestBotApproveContinueHTTPWorkerExactOnce',
+        'TestBotChatConfiguredAdmissionPolicyMatrix',
         'TestBotChatConfiguredAdmissionParityHTTP', 'TestBotChatConfiguredContinuousAdmissionParityHTTP',
-        'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredSearchOwnerResumeHTTP',
+        'TestBotConfiguredProtocolAdmissionHTTP', 'TestBotConfiguredProtocolPolicyBoundaries',
+        'TestBotConfiguredSearchOwnerResumeHTTP',
         'TestBotConfigurationProductionPolicyHTTP']),
     'controller-store': ('./pkg/store/entstore', [
+        'TestEmployeeGoalExceptionDecisionContract', 'TestPausedGoalCaptureRequiresCompletionCriteria',
         'TestBotSQLiteSQLStorageLockOrderNoSessionReentry', 'TestBackupFileFirstSQLiteConcurrentRestoreArbitration',
         'TestBotPlanningDurableOwnerMode', 'TestBotRuntimeSupervisorLeaseLossCancels', 'TestBotHomeFileCommitFence',
         'TestBotApprovalResumeFenced', 'TestBotApprovalRequeueCurrentAuthority',
@@ -972,6 +987,9 @@ CONSOLIDATION_CONTROLLER = {
 # Baseline names occur in multiple packages. Keep their child obligations qualified
 # by tier rather than applying one package's children to another package.
 CONSOLIDATION_CONTROLLER_SUBTESTS = {
+    'controller-launcher': {
+        'TestBotSharedSearchTargetDriftContract': ['model', 'provider', 'credential'],
+    },
     'controller-kubernetes-home': {
         'TestBotsLiveKubernetesAllModeRetainedLifecycle': ['personal', 'team'],
         'TestBotsLiveKubernetesNoPythonScheduledContinuationDelegate': ['personal', 'team'],
@@ -985,9 +1003,11 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
     'controller-api': {
         'TestBotPlanningOwnerHTTPControls': ['personal', 'team'],
         'TestBotAuthenticationEvidenceHTTPAcceptance': ['oauth_capability_deny', 'local_evidence'],
-        'TestBotEnhancedChatBaseline': ['title_question_answer_once', 'budget_stops_without_replay'] +
-            ['title_question_answer_once/' + scope + '/' + answer
-             for scope in ('personal', 'team') for answer in ('option', 'custom')],
+        'TestBotTitleMandateAcknowledgementHomeHTTP': [scope + '/' + answer
+            for scope in ('personal', 'team') for answer in ('option', 'custom')],
+        'TestBotBudgetComposedHTTP': [scope + '/scheduled=' + scheduled + '/partial=' + partial
+            for scope in ('personal', 'team') for scheduled in ('false', 'true')
+            for partial in ('false', 'true')],
         'TestBotProgressRecoveryHTTP': ['personal', 'team'],
         'TestBotProgressLifecycleHTTP': ['personal', 'team', 'personal/lost-authority', 'team/lost-authority'],
         'TestBotProgressRestartHTTP': ['personal', 'team'],
@@ -1019,14 +1039,13 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
             if scope == 'personal' or mode != 'studio'],
         'TestCapturedScheduledDrillDriftHTTP': [scope + '/' + variant
             for scope in ('personal', 'team') for variant in ('suite', 'tool', 'arguments', 'restricted-shell')],
-        'TestBotEnhancedChatBaseline': ['title_configured_search', 'schedule_confirmation_then_execution',
-            'owner_priority_and_control', 'paused_recovery', 'continuation_preserves_budget'] +
-            [child + '/' + scope for child in ('schedule_confirmation_then_execution', 'paused_recovery')
-             for scope in ('personal', 'team')] +
-            ['title_configured_search/' + scope + '/missing=' + missing
-             for scope in ('personal', 'team') for missing in ('false', 'true')] +
-            ['owner_priority_and_control/' + scope + '/' + scenario for scope in ('personal', 'team')
-             for scenario in ('goal', 'paused_goal', 'task_once', 'priority_pause', 'deny', 'memory_deny', 'approve', 'expiry')],
+        'TestBotTitleConfiguredSearchHTTP': [scope + '/missing=' + missing
+             for scope in ('personal', 'team') for missing in ('false', 'true')],
+        'TestBotAuthorizedScheduleHTTPAcceptance': ['personal', 'team'],
+        'TestBotEmployeeOperationsHTTPAcceptance': [scope + '/' + scenario for scope in ('personal', 'team')
+             for scenario in ('goal', 'task_once', 'priority_pause', 'memory_deny')],
+        'TestBotWorkerPauseRecoveryAfterDatabaseReopen': ['personal', 'team'],
+        'TestBotWorkerResumedBudgetExhausted': [],
         'TestBotFileFirstWorkerHTTP': ['personal', 'team'],
         'TestBotConfigurationProductionPolicyHTTP': ['personal', 'team'],
         # Real subprocess crash/reopen and loopback HTTP evidence, not physical Docker.
@@ -1034,8 +1053,15 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
         'TestBotUncertainEffectCrashHTTPNoReplay': ['personal', 'team'],
         'TestBotIntentHTTPWorkerDraftApprovalExactOnce': ['personal', 'team'],
         'TestBotApproveContinueHTTPWorkerExactOnce': ['personal', 'team'],
-        # Seven admitted rows; autonomous exact resume is one leaf per separate run,
-        # and routine production mandates deny shell/flow. Not continuous parity.
+        # Production guard/classifier matrix: exact approval, drift, replay and
+        # live fence/actor denial for every tool in both scopes; no tool transport.
+        'TestBotChatConfiguredAdmissionPolicyMatrix': ['personal', 'team'] +
+            [scope + '/' + tool for scope in ('personal', 'team')
+             for tool in ('write_file', 'read_file', 'shell_command', 'run_flow')],
+        # Seven admitted HTTP rows. Interactive retains an actual shell continuation;
+        # Studio/autonomous retain actual file/read/shell/flow results. Autonomous
+        # exact resume is one leaf per separate run; mandates deny shell/flow.
+        # Neither the matrix nor these rows claim continuous capability parity.
         'TestBotChatConfiguredAdmissionParityHTTP': ['personal', 'team', 'personal/studio'] +
             [scope + '/' + mode for scope in ('personal', 'team')
              for mode in ('interactive', 'interactive-mandate', 'autonomous')],
@@ -1044,17 +1070,26 @@ CONSOLIDATION_CONTROLLER_SUBTESTS = {
              for mode in ('interactive', 'autonomous')],
         # Personal-only Studio plus personal/team interactive, pending search,
         # exact MCP approval/resume and stale MCP configuration rejection.
-        'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team'] +
+        # Fingerprint-only drift is mandatory in controller-launcher; keep the
+        # full credential restore journey and both scope dispatch/extra-tool races.
+        'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team', 'personal/credential-drift'] +
             [scope + '/' + drift + '-drift' for scope in ('personal', 'team')
-             for drift in ('model', 'provider', 'credential', 'dispatch-credential', 'extra-tool')],
-        'TestBotConfiguredProtocolAdmissionHTTP': ['personal/studio'] +
+             for drift in ('dispatch-credential', 'extra-tool')],
+        # Keep transport/storage journeys in both scopes; shared exceptional
+        # policy boundaries run in personal, with a separate no-dispatch policy gate.
+        'TestBotConfiguredProtocolAdmissionHTTP': ['personal/studio',
+            'personal/scheduled-exact-boundary', 'personal/scheduled-mcp-stale-config'] +
             [scope + '/' + mode for scope in ('personal', 'team')
-             for mode in ('interactive', 'scheduled-exact-boundary',
-                          'scheduled-mcp-exact-boundary', 'scheduled-mcp-stale-config')],
+             for mode in ('interactive', 'scheduled-mcp-exact-boundary')],
+        'TestBotConfiguredProtocolPolicyBoundaries': ['mcp:configured-fixture/echo',
+            'perplexity_web_search'],
         'TestBotWorkerPollRecoversCrashAfterDatabaseReopen': ['personal', 'team'],
         'TestBotWorkerPublicationIdlePollAndUncertainReplay': ['none', 'before-publication', 'transport', 'after-send'],
     },
     'controller-store': {
+        'TestEmployeeGoalExceptionDecisionContract': [scope + '/' + decision
+            for scope in ('personal', 'team') for decision in ('deny', 'approve', 'expiry')],
+        'TestPausedGoalCaptureRequiresCompletionCriteria': ['personal', 'team'],
         'TestBotSQLiteSQLStorageLockOrderNoSessionReentry': ['personal', 'team'],
         'TestBackupFileFirstSQLiteConcurrentRestoreArbitration': ['personal', 'team'] + [
             scope + '/' + outcome for scope in ('personal', 'team')
@@ -1282,6 +1317,7 @@ CONSOLIDATION_SUBTESTS = {
                                        'private-link', 'missing-private', 'create-private'],
 }
 CONSOLIDATION_BOUNDARIES = {
+    'controller-launcher': 'TestBotSharedSearchTargetDriftContract model/provider/credential leaves exercise the actual shared executable target boundary before dispatch; no durable worker checkpoint restoration, HTTP approval consumption or physical compute claim',
     'controller-personal-mailbox': 'required fail-first personal mailbox persistence prerequisite: TestPersonalSettingsBotEmailRoundTripScopeAndClear; optional bot_email JSON configuration/scoped credential reference only, no secrets or mailbox content; schema/Ent expansion needs separate authorization, no production migration/deployment; failure is FAIL, never a skipped or dropped full service row',
     'runtime-captured-drill-tools': 'detached static captured suite/fingerprint and nonstatic rejection through actual shared drill handler; not live browser or full capability parity',
     'runtime-trusted-snapshot': 'production artifact reader trusted content snapshot, foreign run/owner/path and corrupt bytes rejection; not physical storage or a nonexistent launcher captured-drill test',
@@ -1299,7 +1335,7 @@ CONSOLIDATION_BOUNDARIES = {
     'events-projection': 'canonical payload/identity/privacy fixtures; not a complete UI parity matrix',
     'events-production-capture': 'actual ChatRunner ADK/runtime journal projected through terminal mapping; controlled model',
     'controller-api': 'TestBotPlanningOwnerHTTPControls parent/personal/team require durable owner HTTP planMode, explicit false and missing/imported/unknown/stale consent rejection; source-defined platform JWT/local/OAuth evidence checks (oauth_capability_deny/local_evidence), native ticket GET/HEAD/range exact bytes with fresh membership and expiry denial, anonymous interactive-continuation rejection; isolated HTTP admission/answers/progress/history plus no-replay adapter fixture; controlled models, not physical compute',
-    'controller-daemon': 'TestBotConfiguredProcessAdmissionHTTP requires its actual parent and all 28 slash-delimited rows (no synthetic scope/mode parents): personal Studio and personal/team interactive full shell/read/write/read/kill/final-read lifecycle plus foreign read/write/kill namespace denial; personal/team scheduled-exact shell/read/write/kill, foreign read/write/kill and membership-loss prove individual exact-action HTTP approval/resume, one dispatch, duplicate no-replay, fresh membership denial without consumption, and balanced borrowed cleanup; separate test-owned helper processes execute actual shared PTY tools, not continuous scheduled lifecycle or physical browser/Docker/Kubernetes; TestBotConfiguredBrowserAdmissionHTTP requires seven exact scope/mode rows: personal Studio and personal/team interactive, scheduled-exact-resume and scheduled-membership-drift; production browser_pdf and HTTP exact downloadable binary bytes through controlled CDP/process transport, exact owner resume/revocation/restoration, no replay/no host fallback and borrowed cleanup, not physical browser or independently verified effects; TestBotPreparedPlanAdmissionHTTP requires personal/team HTTP admission/decision/approve-and-continue with new fence, exact PLAN.md mirror once, denial without consumption and duplicate no-replay, not HTTP plan-selection consent or complete announcement/verifier/Results lifecycle; TestBotOwnerPlanConsentHTTP separately requires its actual parent and personal/team leaves: durable HTTP planMode admission, originating definition wait and exact approvedPlanExecution consent through continue-interactive, same run/session, fresh fence, real verifier once and persisted Results without SetApproved shortcuts; changed plan/revision/sequence and stale/completed consent 409, foreign session/missing/conflicting controls 400 and foreign owner 403 cause no verifier effect; controlled authenticated middleware/model/retained transport, not built client or physical compute; TestBotConfiguredServiceAdmissionHTTP requires all 15 actual a2a/email/drill rows: personal Studio plus personal/team interactive and scheduled-exact-resume; completed A2A five/team email two/drill five subsets do not waive the three failing personal email rows or full parent; separate controller-personal-mailbox persistence prerequisite required; TestCapturedScheduledDrillDriftHTTP requires both scopes suite/tool/arguments/restricted-shell denial; isolated HTTP worker/file-first and schedule flow plus lifecycle/shared-resource fixtures; TestBotConfiguredProtocolAdmissionHTTP executes configured loopback MCP/search/template adapters in personal Studio and personal/team interactive rows; scheduled-exact-boundary proves pending-only exact search approval with zero MCP/search dispatch, while scheduled-mcp-exact-boundary proves qualified config/argument-bound HTTP approval/resume, fresh owner revocation/restoration, exactly one actual MCP HTTP execution and duplicate no-replay; scheduled-mcp-stale-config rejects changed executable configuration without node dispatch or approval consumption; TestBotConfiguredSearchOwnerResumeHTTP separately proves search owner restoration at stable Bot version after model/provider/credential and dispatch-time credential drift: unchanged exact arguments/checkpoint, zero dispatch/consumption during denial, fresh lease retry and one configured provider HTTP execution; extra-tool drift denies post-resume actions with no replay; changed Bot version rejection remains mandatory in controller-store; not continuous scheduled MCP/search execution; not physical compute',
+    'controller-daemon': 'TestBotConfiguredProcessAdmissionHTTP requires its actual parent and all 28 slash-delimited rows (no synthetic scope/mode parents): personal Studio and personal/team interactive full shell/read/write/read/kill/final-read lifecycle plus foreign read/write/kill namespace denial; personal/team scheduled-exact shell/read/write/kill, foreign read/write/kill and membership-loss prove individual exact-action HTTP approval/resume, one dispatch, duplicate no-replay, fresh membership denial without consumption, and balanced borrowed cleanup; separate test-owned helper processes execute actual shared PTY tools, not continuous scheduled lifecycle or physical browser/Docker/Kubernetes; TestBotConfiguredBrowserAdmissionHTTP requires seven exact scope/mode rows: personal Studio and personal/team interactive, scheduled-exact-resume and scheduled-membership-drift; production browser_pdf and HTTP exact downloadable binary bytes through controlled CDP/process transport, exact owner resume/revocation/restoration, no replay/no host fallback and borrowed cleanup, not physical browser or independently verified effects; TestBotPreparedPlanAdmissionHTTP requires personal/team HTTP admission/decision/approve-and-continue with new fence, exact PLAN.md mirror once, denial without consumption and duplicate no-replay, not HTTP plan-selection consent or complete announcement/verifier/Results lifecycle; TestBotOwnerPlanConsentHTTP separately requires its actual parent and personal/team leaves: durable HTTP planMode admission, originating definition wait and exact approvedPlanExecution consent through continue-interactive, same run/session, fresh fence, real verifier once and persisted Results without SetApproved shortcuts; changed plan/revision/sequence and stale/completed consent 409, foreign session/missing/conflicting controls 400 and foreign owner 403 cause no verifier effect; controlled authenticated middleware/model/retained transport, not built client or physical compute; TestBotConfiguredServiceAdmissionHTTP requires all 15 actual a2a/email/drill rows: personal Studio plus personal/team interactive and scheduled-exact-resume; completed A2A five/team email two/drill five subsets do not waive the three failing personal email rows or full parent; separate controller-personal-mailbox persistence prerequisite required; TestCapturedScheduledDrillDriftHTTP requires both scopes suite/tool/arguments/restricted-shell denial; isolated HTTP worker/file-first and schedule flow plus lifecycle/shared-resource fixtures; TestBotConfiguredProtocolAdmissionHTTP executes configured loopback MCP/search/template adapters in personal Studio and personal/team interactive rows; scheduled-exact-boundary in personal proves pending-only exact search approval with zero MCP/search dispatch, while scheduled-mcp-exact-boundary proves qualified config/argument-bound HTTP approval/resume, fresh owner revocation/restoration, exactly one actual MCP HTTP execution and duplicate no-replay; scheduled-mcp-stale-config rejects changed executable configuration without node dispatch or approval consumption; TestBotConfiguredSearchOwnerResumeHTTP separately retains seven durable worker rows: both scopes normal/dispatch-time credential drift/extra-tool denial plus personal search owner restoration at stable Bot version; unchanged exact arguments/checkpoint, zero dispatch/consumption during denial, fresh lease retry and one configured provider HTTP execution; model/provider/credential target-boundary replacement is independently mandatory in controller-launcher; extra-tool drift denies post-resume actions with no replay; changed Bot version rejection remains mandatory in controller-store; not continuous scheduled MCP/search execution; not physical compute',
     'controller-store': 'TestBotPlanningDurableOwnerMode parent/personal/team require durable private owner mode, new-turn noninheritance, same-run explicit false, mode-bound idempotency and foreign/missing/stale/imported consent denial; temporary SQLite lease/approval/queued-authority and new-format restore guards; not physical restore ordering',
     'controller-docker': 'opt-in physical personal and team default-layer no-Python success, exact retained-byte recovery after eviction, stopped-compute read, 24 total/8 per-key hydration-open limits and 15s controlled overhead limit; no all-mode or live Kubernetes claim',
     'controller-docker-allmode': 'opt-in physical personal/team unchanged default-template no-Python title/answer, shared read_file, scheduled execution, compute eviction and original-session same-run continuation, real delegate child transcripts with exact 165-byte content and cold HTTP browse/download/run inspection without GET-triggered work; controlled model, not live Kubernetes or full capability/authority parity',
@@ -3025,8 +3061,10 @@ EMPLOYEE_GATES = {
     'contracts': {
         './pkg/launcher': ['TestBotSharedResearchAdvertisedSchema', 'TestBotSharedResearchToolErrorCorrection',
                            'TestChatRuntimeConfiguredSearchProviderParity', 'TestBotScopedChatConfigStrict',
-                           'TestBotSharedSearchFailsClosed'],
+                           'TestBotSharedSearchFailsClosed', 'TestBotSharedSearchTargetDriftContract'],
         './pkg/api': ['TestBotAgentNonexecutionOutcomeBinding', 'TestBotAgentBridgeNonexecutionConcreteIdentity'],
+        './pkg/daemon': ['TestEmployeeOriginalAuthorityExpiryContract',
+                         'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl'],
     },
     'dispatch': {
         './pkg/daemon': ['TestBotPromptDispatchMaintenanceBlocked',
@@ -3049,6 +3087,8 @@ EMPLOYEE_GATES = {
                       'TestBotEmployeeObjectiveInquiryHTTP', 'TestBotEmployeeExplicitFileHTTP',
                       'TestBotInteractiveAuthorityHTTPAcceptance'],
         './pkg/daemon': ['TestBotTitleConfiguredSearchHTTP', 'TestBotTaskScheduleHTTPAcceptance',
+                         'TestEmployeeOriginalAuthorityExpiryContract',
+                         'TestEmployeeOriginalAuthorityExpiryFrozenClockNegativeControl',
                          'TestBotUncertainEffectCrashHTTPNoReplay', 'TestBotConfiguredSearchOwnerResumeHTTP'],
         './pkg/launcher': ['TestBotAutonomousFetchFinalHomePublication'],
     },
@@ -3066,6 +3106,12 @@ EMPLOYEE_GATES = {
     },
 }
 EMPLOYEE_SUBTESTS = {
+    'TestEmployeeOriginalAuthorityExpiryContract': ['personal', 'team'] +
+        [scope + '/original_expiry' for scope in ('personal', 'team')],
+    'TestBotSharedSearchTargetDriftContract': ['model', 'provider', 'credential'],
+    'TestBotConfiguredSearchOwnerResumeHTTP': ['personal', 'team', 'personal/credential-drift'] +
+        [scope + '/' + drift + '-drift' for scope in ('personal', 'team')
+         for drift in ('dispatch-credential', 'extra-tool')],
     'TestBotEmployeeExplicitFileHTTP': ['personal', 'team'],
     'TestBotEmployeeObjectiveInquiryHTTP': [scope + '/adequate-first=' + adequate
         for scope in ('personal', 'team') for adequate in ('false', 'true')],

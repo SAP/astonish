@@ -1367,7 +1367,7 @@ func (t *teamDataStore) BotTemplates() store.BotTemplateStore {
 }
 
 func (t *teamDataStore) Bots() store.BotStore {
-	return &teamBotStore{client: t.client, content: t.parentOrg.parentStore.scopedBotContentCodec(t.orgSlug, t.teamSlug), credentials: t.Credentials(), auth: botRepositoryAuth{orgSlug: t.orgSlug, teamSlug: t.teamSlug, scope: store.BotScopeTeam, checkDelivery: t.parentOrg.parentStore.checkBotDelivery, readiness: t.parentOrg.parentStore.checkBotActivation, check: func(ctx context.Context, userID string) (string, error) {
+	return &teamBotStore{now: botRepositoryClockForTest(), client: t.client, content: t.parentOrg.parentStore.scopedBotContentCodec(t.orgSlug, t.teamSlug), credentials: t.Credentials(), auth: botRepositoryAuth{orgSlug: t.orgSlug, teamSlug: t.teamSlug, scope: store.BotScopeTeam, checkDelivery: t.parentOrg.parentStore.checkBotDelivery, readiness: t.parentOrg.parentStore.checkBotActivation, check: func(ctx context.Context, userID string) (string, error) {
 		if _, err := t.parentOrg.botMembership(ctx, userID); err != nil {
 			return "", err
 		}
@@ -1394,7 +1394,7 @@ func (p *personalDataStore) Bots() store.BotStore {
 	if p.parentOrg != nil && p.parentOrg.parentStore != nil {
 		content = p.parentOrg.parentStore.scopedBotContentCodec(auth.orgSlug, "")
 	}
-	return &personalBotStore{client: p.client, content: content, credentials: p.Credentials(), auth: auth}
+	return &personalBotStore{now: botRepositoryClockForTest(), client: p.client, content: content, credentials: p.Credentials(), auth: auth}
 }
 
 func (t *teamDataStore) Sessions() store.SessionStore {

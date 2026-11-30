@@ -31,6 +31,42 @@ When `~/.config/astonish/remote.yaml` exists and has a URL configured, user-faci
 - **Encrypted credential storage**: JWT tokens are stored locally using the same AES-256-GCM mechanism as the credential store.
 - **Auto-refresh**: Access tokens (15 min TTL) are refreshed transparently. Expired refresh tokens (90 days) prompt re-login.
 
+## Refresh-session authority and revocation
+
+`pkg/api/auth_platform.go` requires both a valid refresh JWT and a live
+`login_sessions` row matching its SHA-256 token hash, user and organization.
+The user must remain active and a member of the token's original organization;
+refresh never falls back to a different organization. Missing/expired rows and
+identity mismatches return 401. Database lookup failures return 500 without
+issuing access credentials. **Compatibility change:** untracked legacy refresh
+tokens must log in again; refresh no longer inserts absent rows (self-healing
+would resurrect logged-out credentials).
+
+Browser cookie refresh keeps the existing refresh token and issues only a new
+access cookie. CLI body refresh retains the existing success JSON shape and
+rotates the refresh token. `LoginSessionStore.Rotate` consumes a matching live
+old row and inserts its replacement in one transaction using a conditional
+DELETE: exactly one concurrent caller can succeed, and insert/consume failures
+roll back without returning new tokens. Password login, first-user registration
+and OIDC callback also persist the refresh row before exposing tokens/cookies.
+
+Logout deletes the presented refresh row; an already-absent row is successful
+and idempotent. A deletion database error clears local cookies but returns 500,
+not a false server-side revocation success. Replay after successful logout or
+CLI rotation is rejected. This is **refresh-session** revocation, not an access
+JWT denylist: already-issued, unexpired access tokens remain valid until their
+short TTL elapses; expired access tokens are rejected normally. Logout cannot
+instantly revoke an outstanding access JWT. Revocation is exact-token, not
+session-family revocation: if CLI rotation commits before logout presents the old
+hash, logout does not revoke the already-issued replacement. Clients must log out
+with their current refresh token. In-flight browser refreshes may complete after
+validation; subsequent replay of the deleted token is denied.
+
+Regression harness: `go test ./pkg/api ./pkg/store/entstore -run
+'^(TestRefreshSessionHTTP|TestLoginSessionRotation)' -count=1` exercises real
+loopback HTTP handlers with SQLite fixtures, signed local OIDC discovery/token
+exchange, concurrent rotation and persistence fault injection.
+
 ## Command Classification
 
 ### User-Facing (Become Remote)

@@ -117,6 +117,9 @@ func (b synthesisHTTPBackend) WriteBotHomeFile(ctx context.Context, _ *sandbox.B
 // production worker/factory owns admission, metering, reserve transitions and
 // publication; only the model and isolated tool-node transport are controlled.
 func TestBotSynthesisRecoveryHTTP(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, missingTerminal := range []bool{false, true} {
 			name := string(scope) + "/output_limit"

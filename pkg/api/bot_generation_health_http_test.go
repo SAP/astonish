@@ -34,6 +34,9 @@ func TestBotGenerationHealthHTTP130Seconds(t *testing.T) {
 }
 
 func TestBotGenerationHealthHTTPQuick(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	runBotGenerationHealthHTTP(t, 150*time.Millisecond, 25*time.Millisecond)
 }
 
@@ -49,6 +52,9 @@ const (
 )
 
 func TestBotGenerationHealthHTTPStops(t *testing.T) {
+	if runIsolatedBotWorkflow(t) {
+		return
+	}
 	for name, scenario := range map[string]generationHealthScenario{"stalled": generationHealthStalled, "cancelled": generationHealthCancelled, "revoked": generationHealthRevoked} {
 		t.Run(name, func(t *testing.T) { runBotGenerationHealthHTTP(t, 0, 25*time.Millisecond, scenario) })
 	}

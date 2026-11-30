@@ -748,15 +748,17 @@ coverage in gaming, rather than imposing keyword bans. A repeated bad-draft case
 exhausts exactly the existing two repairs, publishes no rejected story or artifact,
 and does not replay the source fetch. Unit coverage also checks compound lines,
 private-draft isolation and oversized review rejection. The `escaped-xml` case in
-both scopes fetches an actual HTTP RSS entity/backslash fixture and cites its
+personal fetches an actual HTTP RSS entity/backslash fixture and cites its
 XML-decoded node, accepts in one review without citation correction, and publishes
 once. `TestBotContentDecoded*` exercises production capture through durable JSON
 round trip, schema/validator ref parity, multiline quotes, pointer escaping,
 single XML decode including CDATA, malformed XML fallback, field/node boundaries,
 altered quote rejection, raw digest preservation, deterministic refs and limits.
 The strict runtime quality stage requires both `TestBotWorkRuntimeHTTPAcceptance`
-and every personal/team `TestBotContentQualityHTTPAcceptance` case, failing if any
-is skipped or absent. The `citation-observation` case uses the real `WebFetch`
+and all twelve personal `TestBotContentQualityHTTPAcceptance` policy cases plus
+`team/repair-ai`, failing if any canonical case is skipped or absent. Content policy
+is shared; the team representative preserves real scoped admission, SQL storage,
+repair and final publication without multiplying each policy edge by scope. The `citation-observation` case uses the real `WebFetch`
 HTML-to-markdown implementation with a local HTTP fixture and a heading plus eight
 AI stories. A first-heading `observation:0` citation is rejected; one correction
 uses `source_1` on identical input/schema; the retained unsupported-number finding
@@ -771,7 +773,7 @@ across normal, pending and blocked schemas: zero passages permit only empty sour
 arrays and unsupported factual passes downgrade to repair findings, not citation
 protocol errors.
 
-Both scopes also exercise `citation-verdict` and `citation-explanation`: malformed
+The personal canonical cases also exercise `citation-verdict` and `citation-explanation`: malformed
 review fields formerly aborted at zero repairs. One correction now retains an
 independently valid unsupported-number finding even when the correction forges a
 pass, then one content repair publishes only the corrected result. Candidate and

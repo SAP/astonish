@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,8 +13,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/model"
+	"google.golang.org/adk/tool"
 	"google.golang.org/genai"
 )
 
@@ -153,10 +157,12 @@ func assertCanonicalHTTPReport(t *testing.T, body, invocationID, wantText string
 
 // Controlled real HTTP/worker/factory test; no learning or orientation model.
 func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
 			t.Run(string(scope)+"/"+string(mode), func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				step := 0
 				f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
@@ -317,6 +323,13 @@ func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
 				if len(withPreference.Expectations) != len(original.Expectations)+1 {
 					t.Fatal("owner preference missing")
 				}
+				// The four journeys above prove admission-specific owner provenance,
+				// draft/reuse, fresh evidence, and durable preference persistence.
+				// Replacement/rejection/idempotency use the same service regardless
+				// of scope or transport; exercise their complete journey only once.
+				if scope != store.BotScopePersonal || mode != capabilityInteractive {
+					return
+				}
 				preferenceID := withPreference.Expectations[len(withPreference.Expectations)-1].ID
 				const corrected = "For future receipt summaries, use a compact paragraph instead of bullet points."
 				updated := feedback("correct-preference", corrected, corrected, "skill", []string{preferenceID}, true)
@@ -389,11 +402,26 @@ func TestBotAgentLearningHTTPAcceptance(t *testing.T) {
 
 // Rejected optional learning is recoverable and must not erase a useful answer.
 func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
-			for _, scenario := range []string{"no-skill", "missing-evidence", "evidence-bound", "unsupported-owner-quotes", "unknown-field", "wrong-type"} {
+			// Keep all malformed/unsupported proposal cases, but do not multiply
+			// shared schema/service validation by unrelated scope and transport.
+			var scenarios []string
+			switch {
+			case scope == store.BotScopePersonal && mode == capabilityInteractive:
+				scenarios = []string{"unknown-field"}
+			case scope == store.BotScopePersonal && mode == capabilityAutonomous:
+				scenarios = []string{"wrong-type"}
+			case scope == store.BotScopeTeam && mode == capabilityInteractive:
+				scenarios = []string{"unknown-field"}
+			case scope == store.BotScopeTeam && mode == capabilityAutonomous:
+				scenarios = []string{"no-skill"}
+			}
+			for _, scenario := range scenarios {
 				t.Run(string(scope)+"/"+string(mode)+"/"+scenario, func(t *testing.T) {
-					f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
+					f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, scope)
 					defer f.worker.Stop()
 					steps := 0
 					const final = "The useful response remains available even when optional learning cannot be saved."
@@ -443,11 +471,133 @@ func TestBotAgentLearningRejectionHTTPAcceptance(t *testing.T) {
 	}
 }
 
-func TestBotAgentOptionalWorkSchemaHTTPAcceptance(t *testing.T) {
-	for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
+// Service validation is transport-independent. Run the entire rejection matrix
+// inside one live attempt, invoking the adapter's actual scoped service directly;
+// each subtest measures the contract, not another migration/factory/Chat journey.
+func TestBotAgentLearningRejectionServiceContracts(t *testing.T) {
+	t.Parallel()
+	f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
+	defer f.worker.Stop()
+	const final = "The useful response remains available even when optional learning cannot be saved."
+	calls := 0
+	f.model.validatePrincipal = func(ctx context.Context, req *model.LLMRequest, p execution.Principal) {
+		if p.Subject != f.model.principal.Subject || p.Authentication != f.model.principal.Authentication || p.Surface != f.model.principal.Surface {
+			t.Errorf("provider lost original principal: %+v", p)
+		}
+		// Work is initialized only when the producer begins, not during setup.
+		if calls != 0 || bot.BotWorkServicesFromContext(ctx) == nil {
+			return
+		}
+		calls++
+		svc := bot.BotWorkServicesFromContext(ctx)
+		before := f.model.work()
+		for _, scenario := range []string{"missing-evidence", "evidence-bound", "unsupported-owner-quotes"} {
+			t.Run(scenario, func(t *testing.T) {
+				refs := []string{"capture:absent"}
+				if scenario == "evidence-bound" {
+					for i := 1; i < 26; i++ {
+						refs = append(refs, fmt.Sprintf("capture:absent-%d", i))
+					}
+				}
+				proposal := bot.BotWorkLearningProposal{CallID: "invalid-save-" + scenario, ExpectedRevision: before.Revision, Title: "Must not save", Method: []string{"Read receipt"}, EvidenceRefs: refs}
+				if scenario == "unsupported-owner-quotes" {
+					proposal.OwnerQuotes = []string{"Only for this answer, use bullet points"}
+				}
+				wantErr := store.ErrBotInvalid
+				if scenario == "missing-evidence" {
+					wantErr = store.ErrBotNotFound
+				}
+				if err := svc.StageLearning(ctx, proposal); !errors.Is(err, wantErr) {
+					t.Fatalf("rejection = %v, want %v", err, wantErr)
+				}
+				if after := f.model.work(); !reflect.DeepEqual(after, before) {
+					t.Fatal("rejected proposal mutated work or staged learning")
+				}
+			})
+		}
+	}
+	f.model.assessment = func(*model.LLMRequest) (*model.LLMResponse, bool) {
+		return &model.LLMResponse{Content: genai.NewContentFromText(final, "model")}, true
+	}
+	run := f.capabilityTurn(capabilityInteractive, []string{"bot_skill_save"})
+	if calls != 1 || run.Status != store.RunSucceeded || run.Report.Skill != nil || run.Report.Quality != nil || f.pool.calls != 0 {
+		t.Fatalf("service rejection disrupted answer: calls=%d run=%+v", calls, run)
+	}
+	list, err := f.repo.(store.BotSkillStore).ListSkills(f.ctx, f.b.ID, store.BotSkillPage{})
+	if err != nil || len(list.Skills) != 0 {
+		t.Fatalf("rejection created a method: %+v %v", list, err)
+	}
+	history := string(f.request("GET", f.path+"/sessions/"+f.b.HomeSessionID.String()+"/stream", "", 200))
+	assertCanonicalHTTPReport(t, history, "bot-report:"+run.ID.String(), final)
+}
+
+// Malformed arguments are a tool contract, not eight independent worker
+// journeys. Run every tool against its genuine request-bound runnable once.
+func TestBotAgentOptionalWorkSchemaContracts(t *testing.T) {
+	t.Parallel()
+	f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
+	defer f.worker.Stop()
+	calls := 0
+	f.model.validatePrincipal = func(ctx context.Context, req *model.LLMRequest, p execution.Principal) {
+		if p.Subject != f.model.principal.Subject || p.Authentication != f.model.principal.Authentication || p.Surface != f.model.principal.Surface {
+			t.Errorf("provider lost original principal: %+v", p)
+		}
+		if calls != 0 || bot.BotWorkServicesFromContext(ctx) == nil || len(req.Tools) == 0 {
+			return
+		}
+		calls++
+		before := f.model.work()
 		for _, name := range []string{"bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"} {
+			t.Run(name, func(t *testing.T) {
+				runnable, ok := req.Tools[name].(interface {
+					Run(tool.Context, any) (map[string]any, error)
+				})
+				args := map[string]any{"unexpected": true}
+				if !ok {
+					// Deferred tools still execute the actual shared bridge, not
+					// a schema copy or fake work-service implementation.
+					runnable, ok = req.Tools["execute_tool"].(interface {
+						Run(tool.Context, any) (map[string]any, error)
+					})
+					args = map[string]any{"name": name, "arguments": args}
+				}
+				if !ok {
+					t.Fatal("missing executable optional tool")
+				}
+				tc := mandateHTTPToolContext{base: ctx, session: store.SessionIDFromContext(ctx)}
+				response, err := runnable.Run(tc, args)
+				if err != nil {
+					t.Fatalf("schema rejection was not recoverable: %v", err)
+				}
+				raw, _ := json.Marshal(response)
+				if !strings.Contains(string(raw), `"status":"invalid_request"`) && !strings.Contains(string(raw), `tool \"`+name+`\":`) {
+					t.Fatalf("missing schema feedback: %s", raw)
+				}
+				if !reflect.DeepEqual(f.model.work(), before) {
+					t.Fatal("malformed request mutated work or certified a check")
+				}
+			})
+		}
+	}
+	const final = "A malformed optional request did not prevent this useful answer."
+	f.model.assessment = func(*model.LLMRequest) (*model.LLMResponse, bool) {
+		return &model.LLMResponse{Content: genai.NewContentFromText(final, "model")}, true
+	}
+	run := f.capabilityTurn(capabilityInteractive, []string{"bot_work_read", "bot_work_update", "bot_evidence_read", "bot_check_work"})
+	if calls != 1 || run.Status != store.RunSucceeded || f.pool.calls != 0 {
+		t.Fatalf("schema contracts disrupted answer: calls=%d run=%+v", calls, run)
+	}
+	history := string(f.request("GET", f.path+"/sessions/"+f.b.HomeSessionID.String()+"/stream", "", 200))
+	assertCanonicalHTTPReport(t, history, "bot-report:"+run.ID.String(), final)
+}
+
+func TestBotAgentOptionalWorkSchemaHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
+	for _, mode := range []capabilityHTTPMode{capabilityInteractive, capabilityAutonomous} {
+		for _, name := range []string{"bot_work_update"} {
 			t.Run(string(mode)+"/"+name, func(t *testing.T) {
-				f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, "", nil, []string{"chat", "tool:execute"}, store.BotScopePersonal)
 				defer f.worker.Stop()
 				steps := 0
 				const final = "A malformed optional request did not prevent this useful answer."
@@ -595,13 +745,22 @@ func botSkillProducerBody(t *testing.T, req *model.LLMRequest) string {
 // HTTP admission and readback use the production worker, factory and ChatRunner.
 // Only the model and sandbox tool transport are controlled; skills are not seeded.
 func TestBotSkillRuntimeHTTPAcceptance(t *testing.T) {
+	t.Parallel()
+	backing := newInteractiveHTTPDatabase(t)
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		// Removed scenarios: "format-recovery" and "source-learning-reuse".
 		// They asserted a legacy (non-agent) work attempt would record a learned
 		// web source, but the Employee private-worker model only records observed
 		// HTTP sources on the agent-led path — the two scenarios contradicted the
 		// shipped design and were branch-introduced, not a real product contract.
-		for _, scenario := range []string{"draft-before-tools", "reuse", "feedback", "greeting", "malformed", "sensitive-content", "revoked-orientation", "method-learning", "learning-rejected"} {
+		// Keep one accepted draft and one format rejection in each scoped HTTP
+		// repository. Multi-turn reuse/feedback and the remaining shared policy
+		// cases keep their full assertions once, without a second tenant journey.
+		scenarios := []string{"draft-before-tools", "malformed"}
+		if scope == store.BotScopePersonal {
+			scenarios = []string{"draft-before-tools", "reuse", "feedback", "greeting", "malformed", "sensitive-content", "revoked-orientation", "method-learning", "learning-rejected"}
+		}
+		for _, scenario := range scenarios {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
 				toolName := "read_file"
 				args := map[string]any{"path": "receipt.txt"}
@@ -615,7 +774,7 @@ func TestBotSkillRuntimeHTTPAcceptance(t *testing.T) {
 					toolName = "web_fetch"
 					args = map[string]any{"url": source.URL, "method": "GET"}
 				}
-				f := newInteractiveHTTPFixture(t, toolName, args, []string{"chat", "tool:execute"}, scope)
+				f := newInteractiveHTTPFixtureWithDatabase(t, backing, toolName, args, []string{"chat", "tool:execute"}, scope)
 				defer f.worker.Stop()
 				if scenario == "source-learning-reuse" || scenario == "format-recovery" {
 					f.pool.callOverride = func(name string, actual map[string]interface{}) (json.RawMessage, error) {

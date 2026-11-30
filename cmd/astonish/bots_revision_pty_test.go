@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -25,10 +27,8 @@ import (
 // Real Execute + Bubble Tea process. A deliberately delayed pre-commit header
 // read cannot mask the gap by polling before the next native composer send.
 func TestBotComposerRevisionPTYAcceptance(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	if err := os.MkdirAll(filepath.Join(home, "astonish"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -124,10 +124,10 @@ func TestBotComposerRevisionPTYAcceptance(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if err := client.SaveRemoteConfig(&client.RemoteConfig{URL: server.URL}); err != nil {
+	if err := client.SaveRemoteConfigTo(home, &client.RemoteConfig{URL: server.URL}); err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := client.NewTokenStore()
+	tokens, err := client.NewTokenStoreFrom(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestBotComposerRevisionPTYAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "chat")
-	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1")
+	cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=")
 	pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 45, Cols: 140})
 	if err != nil {
 		t.Fatal(err)

@@ -95,6 +95,11 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 				id = row.ID
+				// Use the persisted CAS token, not the create result's timestamp precision.
+				row, err = d.client.ScheduledJob.Get(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
 				updated = row.UpdatedAt
 				active = func() bool {
 					row, err := d.client.ScheduledJob.Get(ctx, id)
@@ -109,6 +114,11 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 				id = row.ID
+				// Use the persisted CAS token, not the create result's timestamp precision.
+				row, err = d.client.ScheduledJob.Get(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
 				updated = row.UpdatedAt
 				active = func() bool {
 					row, err := d.client.ScheduledJob.Get(ctx, id)
@@ -118,8 +128,6 @@ func TestBotAdaptiveConversionRollback(t *testing.T) {
 					return row.Status == "active"
 				}
 			}
-			// The SQLite driver persists timestamps at microsecond precision.
-			updated = updated.Truncate(time.Microsecond)
 			original := repo.db
 			repo.db = failingConversionDB{original}
 			q := store.BotConversionRequest{SourceJobID: id, ExpectedUpdatedAt: updated, Name: "replacement", IdempotencyKey: "rollback", Charter: "Observe", Reviewed: true, ReviewedForTeam: true}

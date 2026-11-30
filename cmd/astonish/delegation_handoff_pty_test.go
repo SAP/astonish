@@ -1,3 +1,5 @@
+//go:build pty
+
 package astonish
 
 import (
@@ -26,6 +28,7 @@ import (
 // test. Only the provider is scripted: delegate_tasks, child edit_file, durable
 // session state, detail loading, terminal input and rendering are production.
 func TestDelegationHandoffCodePTYAcceptance(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	work := filepath.Join(home, "project")
 	if err := os.Mkdir(work, 0700); err != nil {
@@ -35,9 +38,6 @@ func TestDelegationHandoffCodePTYAcceptance(t *testing.T) {
 	if err := os.WriteFile(target, []byte("before-child-edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("SUDO_USER", "")
 	const parentSecret = "PARENT-PRIVATE-CONTEXT-7b19"
 	const task = "Update the greeting file"
 	const instructions = "CHILD-ASSIGNMENT-42: change only greeting.txt."
@@ -109,7 +109,7 @@ func TestDelegationHandoffCodePTYAcceptance(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if err := config.SaveAppConfig(&config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}); err != nil {
+	if err := config.SaveAppConfigTo(home, &config.AppConfig{General: config.GeneralConfig{DefaultProvider: "fixture", DefaultModel: "pty-model"}, Providers: map[string]config.ProviderConfig{"fixture": {"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}}}); err != nil {
 		t.Fatal(err)
 	}
 	// Keep the optional CodeGraph startup from downloading npm packages. This
@@ -128,7 +128,7 @@ func TestDelegationHandoffCodePTYAcceptance(t *testing.T) {
 		}
 		cmd := exec.Command(os.Args[0], args...)
 		cmd.Dir = work
-		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		term := newHandoffPTY(t, cmd)
 		term.mu.Lock()
 		term.screen = newSidebarPTYScreen(72, 26)

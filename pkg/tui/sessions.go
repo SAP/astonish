@@ -150,12 +150,24 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		item := m.sessions.items[m.sessions.cursor]
 		id := item.ID
-		if m.workspaceCap() != nil && item.WorkspaceID != "" && item.WorkspacePath != "" && filepath.Clean(item.WorkspacePath) != filepath.Clean(m.info.WorkingDir) {
-			next, _ := m.openWorkspacePicker(false)
-			n := next.(model)
-			n.sessions = sessionsState{}
-			n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: item.WorkspacePath, SessionID: id}
-			return n.dispatchWorkspace(workspaceLaunch)
+		if m.workspaceCap() != nil {
+			// Determine the target working dir for this session: its own
+			// workspace checkout, or the project's original checkout when the
+			// session has no workspace. If that differs from where this process
+			// currently runs, hand off to a fresh process rooted there so the
+			// agent's file tools operate in the right tree (one session = one
+			// working dir). Resuming in place is only correct when the dirs match.
+			targetDir := item.WorkspacePath
+			if targetDir == "" {
+				targetDir = m.info.ProjectRoot
+			}
+			if targetDir != "" && filepath.Clean(targetDir) != filepath.Clean(m.info.WorkingDir) {
+				next, _ := m.openWorkspacePicker(false)
+				n := next.(model)
+				n.sessions = sessionsState{}
+				n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: targetDir, ProjectRoot: m.info.ProjectRoot, SessionID: id}
+				return n.dispatchWorkspace(workspaceLaunch)
+			}
 		}
 		m.sessions = sessionsState{loading: true, open: true}
 		return m, m.resumeSessionCmd(id)
@@ -334,8 +346,8 @@ func (m model) renderSessionsOverlay() string {
 		}
 		s := m.sessions.items[m.sessions.cursor]
 		if m.info.Mode == "code" && s.WorkspaceID != "" {
-			body.WriteString(th.Danger.Render("Delete this session and its dedicated workspace? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
-			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards workspace files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved. Shared workspaces are retained.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
+			body.WriteString(th.Danger.Render("Delete this session and its workspace? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
+			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards the workspace's files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
 		} else {
 			body.WriteString(th.Danger.Render("Delete this session? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
 			body.WriteString(th.Muted.Render("This removes the saved transcript. Press y to delete or Esc to cancel."))
@@ -365,6 +377,7 @@ func (m model) renderSessionsOverlay() string {
 			updated string
 		}
 		rows := make([]rowData, 0, end-start)
+		maxID := 0
 		maxTitle := 0
 		maxMsgs := 0
 		for i := start; i < end; i++ {
@@ -374,7 +387,14 @@ func (m model) renderSessionsOverlay() string {
 				id = id[:8]
 			}
 			if s.WorkspaceMode != "" {
-				id += " · " + string(s.WorkspaceMode)
+				// Map the internal mode to user-facing wording: a "current"
+				// session runs on the project branch; "independent" runs in a
+				// dedicated workspace.
+				label := "branch"
+				if s.WorkspaceMode == backend.WorkspaceIndependent {
+					label = "workspace"
+				}
+				id += " · " + label
 			}
 			if s.WorkspaceActive {
 				id += " · busy"
@@ -387,6 +407,9 @@ func (m model) renderSessionsOverlay() string {
 			updated := s.UpdatedAt
 
 			rows = append(rows, rowData{id: id, title: title, msgs: msgs, updated: updated})
+			if l := len([]rune(id)); l > maxID {
+				maxID = l
+			}
 			if len(title) > maxTitle {
 				maxTitle = len(title)
 			}
@@ -396,7 +419,7 @@ func (m model) renderSessionsOverlay() string {
 		}
 
 		// Cap title width to leave room for other columns.
-		availForTitle := w - 8 - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
+		availForTitle := w - maxID - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
 		if availForTitle < 12 {
 			availForTitle = 12
 		}
@@ -406,6 +429,12 @@ func (m model) renderSessionsOverlay() string {
 
 		for idx, r := range rows {
 			i := start + idx
+			// Pad the id/mode column so the title column aligns regardless of the
+			// mode-label length ("branch" vs "workspace") or the "busy" suffix.
+			idPad := maxID - len([]rune(r.id))
+			if idPad < 0 {
+				idPad = 0
+			}
 			// Truncate title if it exceeds the column width.
 			title := r.title
 			titleRunes := []rune(title)
@@ -426,14 +455,14 @@ func (m model) renderSessionsOverlay() string {
 
 			var line string
 			if r.updated != "" {
-				line = fmt.Sprintf("%s  %s%s  %s%s  %s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s  %s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs,
 					r.updated)
 			} else {
-				line = fmt.Sprintf("%s  %s%s  %s%s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs)
 			}

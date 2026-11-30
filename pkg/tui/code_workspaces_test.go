@@ -89,21 +89,31 @@ func TestCodeWorkspaceNewChoicesAndHandoff(t *testing.T) {
 	owner := m.tr
 	n, _ := m.startNewSession()
 	m = n.(model)
-	if m.workspacePicker.stage != WorkspaceChoosingMode || b.calls != 0 || b.newCalls != 0 {
+	if m.workspacePicker.stage != WorkspaceChoosingMode || !m.workspacePicker.fromNew || b.calls != 0 || b.newCalls != 0 {
 		t.Fatal("chooser not read only")
 	}
-	m, _ = workspaceKey(m, "down")
-	m, _ = workspaceKey(m, "enter")
-	if m.workspacePicker.stage != WorkspaceChoosingCopy {
-		t.Fatal("no copy chooser")
+	// Row 0 = "Work in current branch", row 1 = "Work in a workspace".
+	rows := m.workspaceRows()
+	if len(rows) != 2 || rows[0] != "Work in current branch" || rows[1] != "Work in a workspace" {
+		t.Fatalf("mode rows = %v", rows)
 	}
-	m, _ = workspaceKey(m, "esc")
-	if m.workspacePicker.stage != WorkspaceChoosingMode {
-		t.Fatal("no back")
-	}
-	m, _ = workspaceKey(m, "enter")
+	// Choosing "Work in a workspace" goes STRAIGHT to the copy-mode chooser —
+	// no intermediate workspace list, because /new always creates a new one.
 	m, _ = workspaceKey(m, "down")
 	m, cmd := workspaceKey(m, "enter")
+	if cmd != nil || m.workspacePicker.stage != WorkspaceChoosingCopy {
+		t.Fatalf("workspace did not go directly to copy chooser: stage=%v", m.workspacePicker.stage)
+	}
+	// Esc from the copy chooser returns to the 2-row mode prompt (not a list).
+	m, _ = workspaceKey(m, "esc")
+	if m.workspacePicker.stage != WorkspaceChoosingMode {
+		t.Fatal("esc did not return to mode prompt")
+	}
+	// Choose workspace again, pick copy-with-current-work, launch.
+	m, _ = workspaceKey(m, "down")
+	m, _ = workspaceKey(m, "enter") // -> copy chooser
+	m, _ = workspaceKey(m, "down")  // select "include current work"
+	m, cmd = workspaceKey(m, "enter")
 	if !m.workspacePicker.loading || cmd == nil {
 		t.Fatal("not preparing")
 	}
@@ -136,14 +146,36 @@ func TestCodeWorkspaceCurrentCancelBusy(t *testing.T) {
 		}
 	}
 }
+
+// From inside an independent workspace, "Work in current branch" must hand off
+// to the project's original checkout rather than starting a session in place
+// (which would open it inside the workspace).
+func TestCodeWorkspaceNewCurrentBranchReturnsToProjectRoot(t *testing.T) {
+	m, b := workspaceModel(t)
+	// Simulate running inside a workspace: working dir differs from project root
+	// and a WorkspaceID is set.
+	m.info.WorkingDir = "/private"
+	m.info.ProjectRoot = "/original"
+	m.info.WorkspaceID = "private"
+	n, _ := m.startNewSession()
+	m = n.(model)
+	m, cmd := workspaceKey(m, "enter") // Work in current branch
+	if cmd == nil || b.newCalls != 0 {
+		t.Fatal("expected a handoff, not an in-place new session")
+	}
+	m = workspaceReply(m, cmd)
+	if m.workspaceHandoff == nil || b.request.WorkingDir != "/original" || b.request.WorkspaceID != "" || b.request.SessionID != "" {
+		t.Fatalf("current branch did not hand off to project root: %+v", b.request)
+	}
+}
 func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 	m, b := workspaceModel(t)
 	b.fail = true
 	n, _ := m.startNewSession()
 	m = n.(model)
 	m, _ = workspaceKey(m, "down")
-	m, _ = workspaceKey(m, "enter")
-	m, cmd := workspaceKey(m, "enter")
+	m, _ = workspaceKey(m, "enter")   // choose workspace -> copy chooser
+	m, cmd := workspaceKey(m, "enter") // launch (fails)
 	r := cmd().(workspaceResultMsg)
 	old := m
 	m.tr = events.NewTranscript()
@@ -168,10 +200,10 @@ func TestCodeWorkspaceManagement(t *testing.T) {
 	m, b := workspaceModel(t)
 	n, cmd := m.openWorkspacePicker(true)
 	m = workspaceReply(n.(model), cmd)
-	m, _ = workspaceKey(m, "down") // select existing workspace after migrate action
-	m, _ = workspaceKey(m, "enter")
+	// Flat list: cursor 0 = Create new workspace, cursor 1 = the workspace.
 	m, _ = workspaceKey(m, "down")
-	m, cmd = workspaceKey(m, "enter")
+	// a = apply changes back to the original checkout (review first).
+	m, cmd = workspaceKey(m, "a")
 	m = workspaceReply(m, cmd)
 	if m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.renderWorkspacePicker(), "b.bin") {
 		t.Fatal("review missing")
@@ -180,42 +212,37 @@ func TestCodeWorkspaceManagement(t *testing.T) {
 	if m.workspacePicker.stage != WorkspaceConfirmingApply {
 		t.Fatal("no confirmation")
 	}
-	m, _ = workspaceKey(m, "esc")
-	if b.applied {
-		t.Fatal("cancel applied")
+	m, _ = workspaceKey(m, "esc") // esc from apply confirm returns to the flat list
+	if b.applied || m.workspacePicker.stage != WorkspaceListing {
+		t.Fatal("cancel applied or did not return to list")
 	}
+	// Re-select the workspace (review reset the cursor to 0) and confirm apply.
+	m, _ = workspaceKey(m, "down")
+	m, cmd = workspaceKey(m, "a")
+	m = workspaceReply(m, cmd)
 	m, _ = workspaceKey(m, "enter")
 	m, cmd = workspaceKey(m, "enter")
 	m = workspaceReply(m, cmd)
 	if !b.applied || m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.workspacePicker.notice, "No commit") {
 		t.Fatal("apply result")
 	}
-	m, _ = workspaceKey(m, "esc")
-	m.workspacePicker.cursor = 2
-	m, _ = workspaceKey(m, "enter")
-	m, _ = workspaceKey(m, "t")
-	m, cmd = workspaceKey(m, "enter")
-	m = workspaceReply(m, cmd)
-	if b.branch != "t" {
-		t.Fatal("branch")
+	m, _ = workspaceKey(m, "esc") // back to list
+	// d = delete; n cancels.
+	m, _ = workspaceKey(m, "down")
+	m, _ = workspaceKey(m, "d")
+	if !m.workspacePicker.confirmRemove || !strings.Contains(m.renderWorkspacePicker(), "Delete workspace") {
+		t.Fatal("no delete confirmation")
 	}
-	m.workspacePicker.cursor = 3
-	m, _ = workspaceKey(m, "enter")
-	m, _ = workspaceKey(m, "esc")
-	if b.removed {
+	m, _ = workspaceKey(m, "n")
+	if m.workspacePicker.confirmRemove || b.removed {
 		t.Fatal("cancel removed")
 	}
-	m.workspacePicker.cursor = 3
-	m, _ = workspaceKey(m, "enter")
-	m, cmd = workspaceKey(m, "enter")
+	// d then y removes the workspace; the result refreshes the list.
+	m, _ = workspaceKey(m, "d")
+	m, cmd = workspaceKey(m, "y")
 	m = workspaceReply(m, cmd)
-	if !b.removed || m.workspacePicker.selected.State != "removed" {
+	if !b.removed {
 		t.Fatal("remove")
-	}
-	m.workspacePicker.cursor = 0
-	m, cmd = workspaceKey(m, "enter")
-	if cmd != nil || !strings.Contains(m.workspacePicker.err, "missing") {
-		t.Fatal("removed recreated")
 	}
 }
 func TestCodeWorkspaceStagesGeometryAndGating(t *testing.T) {
@@ -241,7 +268,9 @@ func TestCodeWorkspaceStagesGeometryAndGating(t *testing.T) {
 	}
 }
 func TestCodeWorkspaceSessionDestination(t *testing.T) {
+	// Resuming a session bound to a different workspace hands off to its checkout.
 	m, b := workspaceModel(t)
+	m.info.ProjectRoot = "/original"
 	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "resume-A", WorkspaceID: "A", WorkspacePath: "/other"}}}
 	n, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = n.(model)
@@ -249,8 +278,26 @@ func TestCodeWorkspaceSessionDestination(t *testing.T) {
 		t.Fatal("no handoff")
 	}
 	m = workspaceReply(m, cmd)
-	if b.request.SessionID != "resume-A" || m.workspaceHandoff == nil {
-		t.Fatal("wrong resume")
+	if b.request.SessionID != "resume-A" || b.request.WorkingDir != "/other" || m.workspaceHandoff == nil {
+		t.Fatalf("wrong resume: %+v", b.request)
+	}
+}
+
+// Switching to a session with no workspace, from inside a workspace, hands off
+// to the project's original checkout (not the current workspace dir).
+func TestCodeWorkspaceSwitchToNonWorkspaceSession(t *testing.T) {
+	m, b := workspaceModel(t)
+	m.info.WorkingDir = "/private" // currently inside a workspace
+	m.info.ProjectRoot = "/original"
+	m.sessions = sessionsState{open: true, items: []backend.SessionSummary{{ID: "plain", WorkspaceID: "", WorkspacePath: ""}}}
+	n, cmd := m.handleSessionsKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = n.(model)
+	if cmd == nil {
+		t.Fatal("expected a handoff to the project root")
+	}
+	m = workspaceReply(m, cmd)
+	if b.request.SessionID != "plain" || b.request.WorkingDir != "/original" || b.request.WorkspaceID != "" || m.workspaceHandoff == nil {
+		t.Fatalf("non-workspace session did not return to project root: %+v", b.request)
 	}
 }
 func TestCodeWorkspaceDualBackendMutationGuard(t *testing.T) {

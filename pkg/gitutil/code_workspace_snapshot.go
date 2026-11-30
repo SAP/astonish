@@ -70,7 +70,7 @@ func captureWorkspaceSnapshot(ctx context.Context, root string) (*workspaceSnaps
 func excludedWorkspaceUntracked(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		switch part {
-		case "node_modules", "vendor", ".venv", "venv", "__pycache__", ".cache", "dist", "build", "target", ".env":
+		case "node_modules", "vendor", ".venv", "venv", "__pycache__", ".cache", "dist", "build", "target", ".env", ".codegraph":
 			return true
 		}
 		if strings.HasPrefix(part, ".env.") || strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") {

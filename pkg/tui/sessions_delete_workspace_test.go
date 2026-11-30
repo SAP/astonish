@@ -31,7 +31,7 @@ func TestCodeSessionDeleteConfirmationAndCancellation(t *testing.T) {
 			t.Fatal("delete must require confirmation")
 		}
 		plain := stripANSI(m.renderSessionsOverlay())
-		for _, want := range []string{"Delete this session and its dedicated workspace?", "permanently discards workspace files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Shared workspaces are retained", "Code returns to the original checkout"} {
+		for _, want := range []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Code returns to the original checkout"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("missing %q in %s", want, plain)
 			}
@@ -40,6 +40,23 @@ func TestCodeSessionDeleteConfirmationAndCancellation(t *testing.T) {
 		m = next.(model)
 		if cmd != nil || m.sessions.confirmDelete || b.deletedID != "" || b.newCalled {
 			t.Fatal("cancellation mutated session")
+		}
+	}
+}
+
+// A workspace-backed session deletes its workspace on confirm (1:1 model).
+func TestCodeSessionDeleteRemovesWorkspace(t *testing.T) {
+	for _, key := range []tea.KeyPressMsg{{Code: 'y', Text: "y"}, {Code: tea.KeyEnter}} {
+		m, b := codeSessionDeleteModel(t)
+		m.sessions.confirmDelete = true
+		next, cmd := m.handleSessionsKey(key)
+		m = next.(model)
+		if cmd == nil || !m.sessions.deleting {
+			t.Fatalf("delete not dispatched for %v", key)
+		}
+		cmd()
+		if b.deletedID != "active" {
+			t.Fatalf("key %v: deletedID=%q", key, b.deletedID)
 		}
 	}
 }
@@ -53,7 +70,7 @@ func TestCodeSessionDeleteRemoteWordingUnchanged(t *testing.T) {
 		}
 		m.sessions.confirmDelete = true
 		plain := stripANSI(m.renderSessionsOverlay())
-		if !strings.Contains(plain, "Delete this session?") || !strings.Contains(plain, "This removes the saved transcript. Press y to delete or Esc to cancel.") || strings.Contains(plain, "dedicated workspace") {
+		if !strings.Contains(plain, "Delete this session?") || !strings.Contains(plain, "This removes the saved transcript. Press y to delete or Esc to cancel.") || strings.Contains(plain, "its workspace") {
 			t.Fatal(plain)
 		}
 	}

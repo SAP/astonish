@@ -174,7 +174,7 @@ func TestCodePermissionsOverlayLifecycle(t *testing.T) {
 	if !m.permissions.known || m.permissions.loading {
 		t.Fatalf("load failed %+v", m.permissions)
 	}
-	if !strings.Contains(m.renderFooterMeta(), "Folders ✓") {
+	if !strings.Contains(stripANSI(m.renderHints()), "Folders ✓") {
 		t.Fatal("missing live footer")
 	}
 	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -184,7 +184,7 @@ func TestCodePermissionsOverlayLifecycle(t *testing.T) {
 	}
 	next, _ = m.Update(cmd())
 	m = next.(model)
-	if b.revoked != backend.CodePermissionSessionAllFolders || strings.Contains(m.renderFooterMeta(), "Folders ✓") {
+	if b.revoked != backend.CodePermissionSessionAllFolders || strings.Contains(stripANSI(m.renderHints()), "Folders ✓") {
 		t.Fatal("revoke not reflected")
 	}
 	if !strings.Contains(m.renderCodePermissions(), "Ask outside project") {
@@ -253,7 +253,7 @@ func TestCodePermissionsStaleRefreshAndConfirmedReenable(t *testing.T) {
 	m = next.(model)
 	next, _ = m.Update(cmd())
 	m = next.(model)
-	if b.enabled != 1 || !strings.Contains(m.renderFooterMeta(), "Folders ✓  Tools ✓") {
+	if b.enabled != 1 || !strings.Contains(stripANSI(m.renderHints()), "Folders ✓  Tools ✓") {
 		t.Fatal("reenable not reflected")
 	}
 	m.tr = events.NewTranscript()

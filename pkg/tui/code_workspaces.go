@@ -54,6 +54,9 @@ type workspacePickerState struct {
 	request             backend.WorkspaceLaunchRequest
 	op                  workspaceOperation
 	loading             bool
+	fromNew             bool
+	confirmSwitch       bool
+	confirmRemove       bool
 	err, notice, branch string
 }
 type workspaceResultMsg struct {
@@ -89,6 +92,7 @@ func (m model) openWorkspacePicker(list bool) (tea.Model, tea.Cmd) {
 		m.workspacePicker.stage = WorkspaceListing
 		return m.dispatchWorkspace(workspaceList)
 	}
+	m.workspacePicker.fromNew = true
 	p, err := config.LoadCodeWorkspacePreferences()
 	if err != nil {
 		m.workspacePicker.notice = err.Error()
@@ -193,11 +197,13 @@ func (m model) applyWorkspaceResult(r workspaceResultMsg) (tea.Model, tea.Cmd) {
 		p.notice = "Changes applied to original checkout; staging preserved. No commit created."
 		p.review.Digest = ""
 	case workspaceRemove:
-		p.stage = WorkspaceDetail
+		// Return to the flat list and reflect the removal; refresh so the row
+		// shows its new state (or disappears on the next list load).
 		p.selected.State = "removed"
-		p.notice = "Checkout removed; transcript and branch retained."
+		p.notice = "Workspace deleted; transcript and branch retained."
+		return m.dispatchWorkspace(workspaceList)
 	case workspaceBranch:
-		p.stage = WorkspaceDetail
+		p.stage = WorkspaceListing
 		p.notice = "Branch created; no checkout switch or commit."
 	}
 	return m, nil
@@ -212,16 +218,27 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if k == "esc" || k == "ctrl+c" {
 		switch p.stage {
 		case WorkspaceChoosingCopy:
-			p.stage = WorkspaceChoosingMode
-			p.cursor = 1
-		case WorkspaceDetail:
+			// From /new the copy chooser is reached directly from the 2-row
+			// prompt; from /workspaces it is reached via the list.
+			if p.fromNew {
+				p.stage = WorkspaceChoosingMode
+				p.cursor = 1
+			} else {
+				p.stage = WorkspaceListing
+				p.cursor = 0
+			}
+		case WorkspaceListing:
+			// Inline confirmations cancel back to the list, not out of it.
+			if p.confirmSwitch || p.confirmRemove {
+				p.confirmSwitch = false
+				p.confirmRemove = false
+				p.err = ""
+				return m, nil
+			}
+			p.open = false
+			m.workspaceGeneration++
+		case WorkspaceReviewing, WorkspaceConfirmingApply:
 			p.stage = WorkspaceListing
-			p.cursor = 0
-		case WorkspaceReviewing, WorkspaceConfirmingRemove, WorkspaceBranchName:
-			p.stage = WorkspaceDetail
-			p.cursor = 0
-		case WorkspaceConfirmingApply:
-			p.stage = WorkspaceReviewing
 		default:
 			p.open = false
 			m.workspaceGeneration++
@@ -234,23 +251,26 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if p.stage == WorkspaceBranchName {
+	// Inline confirmations on the flat workspace list.
+	if p.stage == WorkspaceListing && p.confirmSwitch {
 		switch k {
-		case "enter":
-			if strings.TrimSpace(p.branch) == "" {
-				p.err = "Enter a branch name"
-				return m, nil
-			}
-			return m.dispatchWorkspace(workspaceBranch)
-		case "backspace":
-			r := []rune(p.branch)
-			if len(r) > 0 {
-				p.branch = string(r[:len(r)-1])
-			}
-		default:
-			if len([]rune(k)) == 1 {
-				p.branch += k
-			}
+		case "y", "enter":
+			p.confirmSwitch = false
+			return m.dispatchWorkspace(workspaceLaunch)
+		case "n":
+			p.confirmSwitch = false
+			p.err = ""
+		}
+		return m, nil
+	}
+	if p.stage == WorkspaceListing && p.confirmRemove {
+		switch k {
+		case "y", "enter":
+			p.confirmRemove = false
+			return m.dispatchWorkspace(workspaceRemove)
+		case "n":
+			p.confirmRemove = false
+			p.err = ""
 		}
 		return m, nil
 	}
@@ -269,33 +289,56 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if p.stage == WorkspaceListing && k == "n" {
 		return m.openWorkspacePicker(false)
 	}
+	// a = apply the selected workspace's changes back to the original checkout.
+	if p.stage == WorkspaceListing && k == "a" && p.cursor > 0 {
+		if sel, ok := m.selectedWorkspace(); ok {
+			p.selected = sel
+			return m.dispatchWorkspace(workspaceReview)
+		}
+		return m, nil
+	}
+	// d = delete the selected workspace (inline confirm).
+	if p.stage == WorkspaceListing && (k == "d" || k == "x") && p.cursor > 0 {
+		if sel, ok := m.selectedWorkspace(); ok {
+			if sel.Active && filepath.Clean(sel.WorkingDir) != filepath.Clean(m.info.WorkingDir) {
+				p.err = "This workspace is open in another window; close it first"
+				return m, nil
+			}
+			p.selected = sel
+			p.confirmRemove = true
+			p.err = ""
+		}
+		return m, nil
+	}
 	if k != "enter" {
 		return m, nil
 	}
 	switch p.stage {
 	case WorkspaceChoosingMode:
-		if p.cursor >= 2 {
-			mode := "current"
-			if p.cursor == 3 {
-				mode = "independent"
-			}
-			if err := config.SaveCodeWorkspacePreferences(config.CodeWorkspacePreferences{NewSessionMode: mode}); err != nil {
-				p.err = err.Error()
-			} else {
-				p.notice = "Saved new-session preference"
-			}
-			return m, nil
-		}
 		if m.workspaceBusy() {
 			p.err = "Finish or cancel the current operation first"
 			return m, nil
 		}
 		if p.cursor == 0 {
+			// "Work in current branch" must land in the project's original
+			// checkout. If this process is already inside an independent
+			// workspace, start the new session there by handing off to the
+			// original checkout instead of calling NewSession in-place (which
+			// would open the session inside the current workspace).
+			if m.info.WorkspaceID != "" && m.info.ProjectRoot != "" && filepath.Clean(m.info.ProjectRoot) != filepath.Clean(m.info.WorkingDir) {
+				p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkingDir: m.info.ProjectRoot, ProjectRoot: m.info.ProjectRoot}
+				return m.dispatchWorkspace(workspaceLaunch)
+			}
 			p.open = false
 			return m.startCurrentSession()
 		}
+		// "Work in a workspace" from /new always creates a NEW workspace (1:1
+		// with its session), so go straight to the copy-mode chooser — there is
+		// no reason to browse existing workspaces here (/workspaces does that).
+		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
 		p.stage = WorkspaceChoosingCopy
-		p.cursor = 0
+		p.cursor = 1 // Moving current work defaults to preserving its files.
+		return m, nil
 	case WorkspaceChoosingCopy:
 		sessionID := p.request.SessionID
 		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, CopyMode: backend.WorkspaceCommitted, SessionID: sessionID}
@@ -305,39 +348,33 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.dispatchWorkspace(workspaceLaunch)
 	case WorkspaceListing:
 		if p.cursor == 0 {
-			if m.tr.SessionID == "" {
-				p.err = "Send a message first so the current session can be moved"
-				return m, nil
-			}
+			// Create a new workspace. An active session is moved into it; with no
+			// current session a fresh committed workspace is created.
 			p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceIndependent, SessionID: m.tr.SessionID}
 			p.stage = WorkspaceChoosingCopy
 			p.cursor = 1 // Moving current work defaults to preserving its files.
 			return m, nil
 		}
-		p.selected = p.items[p.cursor-1]
-		p.stage = WorkspaceDetail
-		p.cursor = 0
-	case WorkspaceDetail:
-		if p.selected.Active && filepath.Clean(p.selected.WorkingDir) != filepath.Clean(m.info.WorkingDir) {
-			p.err = "Workspace active elsewhere; writer operations unavailable"
+		sel, ok := m.selectedWorkspace()
+		if !ok {
 			return m, nil
 		}
-		switch p.cursor {
-		case 0:
-			if p.selected.State == "removed" {
-				p.err = "Checkout missing; history retained. No automatic recreation."
-				return m, nil
-			}
-			p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: p.selected.ID, WorkingDir: p.selected.WorkingDir}
-			return m.dispatchWorkspace(workspaceLaunch)
-		case 1:
-			return m.dispatchWorkspace(workspaceReview)
-		case 2:
-			p.stage = WorkspaceBranchName
-			p.branch = ""
-		case 3:
-			p.stage = WorkspaceConfirmingRemove
+		if sel.State == "removed" {
+			p.err = "Checkout missing; history retained. No automatic recreation."
+			return m, nil
 		}
+		p.selected = sel
+		p.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: sel.ID, WorkingDir: sel.WorkingDir}
+		// Opening is a process handoff that resumes this workspace's session in
+		// its checkout. If another live process holds it, the handoff's own lease
+		// acquisition fails with a clear "open in another window" error. Switching
+		// away from an active session is still worth a confirm.
+		if m.tr.SessionID != "" {
+			p.confirmSwitch = true
+			p.err = ""
+			return m, nil
+		}
+		return m.dispatchWorkspace(workspaceLaunch)
 	case WorkspaceReviewing:
 		if len(p.review.Conflicts) > 0 {
 			p.err = "Conflicts must be resolved before apply"
@@ -349,41 +386,44 @@ func (m model) handleWorkspaceKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		p.stage = WorkspaceConfirmingApply
 	case WorkspaceConfirmingApply:
 		return m.dispatchWorkspace(workspaceApply)
-	case WorkspaceConfirmingRemove:
-		return m.dispatchWorkspace(workspaceRemove)
 	}
 	return m, nil
+}
+
+// selectedWorkspace returns the workspace under the cursor on the listing stage
+// (cursor 0 is the Create-new row, so items are offset by one).
+func (m model) selectedWorkspace() (backend.WorkspaceSummary, bool) {
+	p := m.workspacePicker
+	idx := p.cursor - 1
+	if idx < 0 || idx >= len(p.items) {
+		return backend.WorkspaceSummary{}, false
+	}
+	return p.items[idx], true
 }
 func (m model) workspaceRows() []string {
 	p := m.workspacePicker
 	switch p.stage {
 	case WorkspaceChoosingMode:
-		return []string{"Current workspace", "Independent workspace", "Always current (save preference)", "Always independent (save preference)"}
+		return []string{"Work in current branch", "Work in a workspace"}
 	case WorkspaceChoosingCopy:
 		return []string{"Committed HEAD (clean base)", "Include current staged, unstaged and untracked work"}
 	case WorkspaceListing:
-		r := []string{"Move current session to independent workspace"}
+		r := []string{"Create new workspace"}
 		for _, w := range p.items {
-			label := first(w.Label, w.ID) + " · " + string(w.Mode) + " · " + w.State
+			// Row = session title (or branch); the only status worth surfacing is
+			// whether the workspace is currently open. Internal lifecycle states
+			// (ready/retained/detached) are not shown — they confuse more than help.
+			label := first(w.Label, w.ID)
 			if w.Active {
 				label += " · active"
-			}
-			if w.Retained {
-				label += " · retained"
 			}
 			r = append(r, label)
 		}
 		return r
-	case WorkspaceDetail:
-		return []string{"Resume", "Review changes", "Create branch", "Remove checkout"}
 	case WorkspaceReviewing:
 		return []string{"Enter review / apply changes", p.review.Summary, fmt.Sprintf("%d paths · %d conflicts", len(p.review.Files), len(p.review.Conflicts))}
 	case WorkspaceConfirmingApply:
 		return []string{"Apply to " + p.selected.ProjectRoot + "?", "Preserve current staging · Enter confirm"}
-	case WorkspaceConfirmingRemove:
-		return []string{"Remove checkout " + p.selected.WorkingDir + "?", "Transcript and branch retained · Enter confirm"}
-	case WorkspaceBranchName:
-		return []string{"Branch name: " + p.branch, "Enter create · Esc cancel"}
 	case WorkspaceError:
 		return []string{p.err, "r retry · Esc close"}
 	default:
@@ -418,10 +458,27 @@ func (m model) renderWorkspacePicker() string {
 		}
 		lines = append(lines, style.Render(truncateToWidth(s, width)))
 	}
-	footer := first(p.err, p.notice, "↑/↓ select · Enter choose · Esc back · r refresh")
+	// Inline confirmation prompts on the flat listing.
+	if p.stage == WorkspaceListing {
+		name := first(p.selected.Label, p.selected.ID)
+		if p.confirmSwitch {
+			lines = append(lines, m.theme.Brand.Render(truncateToWidth("Switch current session to workspace "+name+"? y confirm · n cancel", width)))
+		} else if p.confirmRemove {
+			lines = append(lines, m.theme.Error.Render(truncateToWidth("Delete workspace "+name+"? y confirm · n cancel", width)))
+		}
+	}
+	footer := first(p.err, p.notice, workspaceFooterHelp(p.stage))
 	lines = append(lines, m.theme.Muted.Render(truncateToWidth(footer, width)))
 	if len(lines) > height {
 		lines = lines[:height]
 	}
 	return box.Render(strings.Join(lines, "\n"))
+}
+
+// workspaceFooterHelp returns the key legend for the given stage.
+func workspaceFooterHelp(stage WorkspacePickerStage) string {
+	if stage == WorkspaceListing {
+		return "↑/↓ move · Enter open · a apply · d delete · Esc back"
+	}
+	return "↑/↓ select · Enter choose · Esc back · r refresh"
 }

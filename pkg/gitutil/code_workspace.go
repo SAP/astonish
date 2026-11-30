@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,6 +306,10 @@ func (m *CodeWorkspaceManager) Create(ctx context.Context, o WorkspaceCreateOpti
 	} else if actual, err := canonicalWorkspacePath(r.InvocationDir); err != nil || (actual != r.Root && !strings.HasPrefix(actual, r.Root+string(filepath.Separator))) {
 		r.InvocationDir = r.Root
 	}
+	// Seed the codegraph index from the source checkout so the new workspace
+	// does not re-index from scratch. Best-effort: a copy failure must not
+	// block workspace creation (the fresh process will index on demand).
+	copyCodegraphIndex(p.OriginalRoot, r.Root)
 	r.State = WorkspaceReady
 	if e = m.store(ctx, *r, false); e != nil {
 		return fail(e)
@@ -384,4 +389,79 @@ func (m *CodeWorkspaceManager) Validate(ctx context.Context, r WorkspaceRecord) 
 		return ErrWorkspaceOwnership
 	}
 	return nil
+}
+
+// copyCodegraphIndex copies the source checkout's .codegraph index into a
+// freshly created workspace so the codegraph MCP server reuses it instead of
+// re-indexing from scratch. It is best-effort: any error is ignored and leaves
+// the workspace to index on demand.
+//
+// The source .codegraph is often a symlink into a shared cache (e.g. omo), so
+// we resolve it to the real directory first. The index can be large (hundreds
+// of MB) and contains transient daemon/lock files, so files are streamed and
+// the live SQLite sidecars (-shm/-wal) plus pid/socket/log files are skipped —
+// a fresh codegraph daemon rebuilds those from codegraph.db.
+func copyCodegraphIndex(sourceRoot, workspaceRoot string) {
+	link := filepath.Join(sourceRoot, ".codegraph")
+	// Follow a symlinked index to its real directory. Stat (not Lstat) so a
+	// symlink to a directory resolves to the target.
+	info, err := os.Stat(link)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	src, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return
+	}
+	dst := filepath.Join(workspaceRoot, ".codegraph")
+	if _, err := os.Stat(dst); err == nil {
+		return // workspace already has an index; don't clobber it
+	}
+	if err := os.MkdirAll(dst, 0700); err != nil {
+		return
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return
+	}
+	for _, d := range entries {
+		name := d.Name()
+		// Skip transient runtime state; the codegraph daemon rebuilds it.
+		switch name {
+		case "codegraph.db-shm", "codegraph.db-wal", "daemon.pid", "writer.pid", "daemon.log":
+			continue
+		}
+		if d.IsDir() {
+			continue // index layout is flat; ignore unexpected subdirs
+		}
+		fi, err := d.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue // skip symlinks and special files
+		}
+		if err := copyFileContents(filepath.Join(src, name), filepath.Join(dst, name), fi.Mode().Perm()); err != nil {
+			// Partial copy would leave a corrupt index; remove it and bail so the
+			// fresh process re-indexes cleanly rather than reading half a DB.
+			_ = os.RemoveAll(dst)
+			return
+		}
+	}
+}
+
+// copyFileContents streams src to dst without loading the whole file into
+// memory (codegraph.db can be hundreds of MB).
+func copyFileContents(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

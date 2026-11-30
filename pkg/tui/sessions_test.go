@@ -241,6 +241,53 @@ func TestRenderSessionsOverlayShowsTitleAndTime(t *testing.T) {
 	}
 }
 
+// Workspace-backed session rows use user-facing wording ("branch"/"workspace")
+// and pad the id/mode column so the title column stays aligned regardless of
+// the mode label's length.
+func TestRenderSessionsOverlayWorkspaceModeLabels(t *testing.T) {
+	m := newModel(context.Background(), Config{Backend: staticBackend{}, Width: 120, Height: 30})
+	m.theme.NoColor = true
+	m.sessions = sessionsState{
+		open: true,
+		items: []backend.SessionSummary{
+			{ID: "branch01-full-id", Title: "On the project branch", WorkspaceMode: backend.WorkspaceCurrent},
+			{ID: "wkspc001-full-id", Title: "In a workspace", WorkspaceMode: backend.WorkspaceIndependent},
+		},
+	}
+	plain := stripANSI(m.renderSessionsOverlay())
+	if !strings.Contains(plain, "branch01 · branch") {
+		t.Errorf("expected 'branch01 · branch' row label in output:\n%s", plain)
+	}
+	if !strings.Contains(plain, "wkspc001 · workspace") {
+		t.Errorf("expected 'wkspc001 · workspace' row label in output:\n%s", plain)
+	}
+	if strings.Contains(plain, "· current") || strings.Contains(plain, "· independent") {
+		t.Errorf("session rows must not show internal mode names:\n%s", plain)
+	}
+	// Title column must start at the same rune offset on both rows even though
+	// "branch" and "workspace" differ in length.
+	modeLines := []string{}
+	for _, l := range strings.Split(plain, "\n") {
+		if strings.Contains(l, "On the project branch") || strings.Contains(l, "In a workspace") {
+			modeLines = append(modeLines, l)
+		}
+	}
+	if len(modeLines) != 2 {
+		t.Fatalf("expected 2 mode-labeled rows, got %d:\n%s", len(modeLines), plain)
+	}
+	titleIdx := func(l string) int {
+		for _, sub := range []string{"On the project branch", "In a workspace"} {
+			if b := strings.Index(l, sub); b >= 0 {
+				return len([]rune(l[:b]))
+			}
+		}
+		return -1
+	}
+	if titleIdx(modeLines[0]) != titleIdx(modeLines[1]) {
+		t.Errorf("title column misaligned across mode labels:\n%q\n%q", modeLines[0], modeLines[1])
+	}
+}
+
 func TestSessionsPickerDeleteActiveSessionStartsNewSession(t *testing.T) {
 	b := &sessionDeleteBackend{staticBackend: staticBackend{info: backend.Info{SessionID: "sess-1"}}}
 	m := newModel(context.Background(), Config{Backend: b, Width: 100, Height: 30})

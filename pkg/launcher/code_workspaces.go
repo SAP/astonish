@@ -345,10 +345,20 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 	if e != nil {
 		return nil, e
 	}
-	out := []backend.WorkspaceSummary{{ProjectRoot: w.project.OriginalRoot, WorkingDir: w.project.OriginalRoot, Mode: backend.WorkspaceCurrent, State: "current"}}
+	// The list contains only managed independent workspaces. "Work in current
+	// branch" is offered by the /new prompt and the Create-new row, so no
+	// synthetic "current" entry is listed here. Removed tombstones are kept in
+	// the registry for retryable cleanup but are not shown to the user.
+	out := []backend.WorkspaceSummary{}
 	for _, r := range records {
+		if r.State == gitutil.WorkspaceRemoved {
+			continue
+		}
 		active := w.record != nil && r.ID == w.record.ID && w.lease != nil
-		label := "detached"
+		// One workspace maps to one session; the row label is that session's
+		// title, falling back to the branch name. Avoid cryptic internal states
+		// like "detached" — the branch (or title) is enough.
+		label := ""
 		if r.State == gitutil.WorkspaceReady || r.State == gitutil.WorkspaceRetained {
 			if !active {
 				lease, err := w.manager.AcquireLease(ctx, w.project, r.ID)
@@ -358,9 +368,21 @@ func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.W
 					_ = lease.Close()
 				}
 			}
-			if branch := gitutil.DetectBranch(r.Root); branch != "" {
-				label = branch
+			label = gitutil.DetectBranch(r.Root)
+		}
+		if b.fileStore != nil {
+			for _, s := range r.Sessions {
+				if s.AppName != codeAppName {
+					continue
+				}
+				if meta, e := b.fileStore.GetSessionMeta(s.SessionID); e == nil && meta != nil && meta.Title != "" {
+					label = meta.Title
+				}
+				break
 			}
+		}
+		if label == "" {
+			label = r.ID
 		}
 		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label})
 	}
@@ -375,9 +397,24 @@ func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req back
 		return req, err
 	}
 	w := b.workspace
-	if req.Mode == backend.WorkspaceCurrent && req.SessionID == "" && req.WorkspaceID == "" {
-		req.WorkingDir = b.workingDir
-		return req, nil
+	// Current-mode handoffs that carry no workspace binding. "Work in current
+	// branch" (no session) and resuming a session that lives in the original
+	// checkout both land directly in the provided WorkingDir (the project root),
+	// not the current process's possibly-workspace dir. A session that actually
+	// belongs to a workspace falls through to the workspace resume path.
+	if req.Mode == backend.WorkspaceCurrent && req.WorkspaceID == "" {
+		boundToWorkspace := false
+		if req.SessionID != "" && w != nil {
+			if _, _, e := w.manager.FindSession(ctx, w.project, req.SessionID); e == nil {
+				boundToWorkspace = true
+			}
+		}
+		if !boundToWorkspace {
+			if req.WorkingDir == "" {
+				req.WorkingDir = b.workingDir
+			}
+			return req, nil
+		}
 	}
 	if w == nil {
 		return req, fmt.Errorf("Independent workspace requires a non-bare Git project")

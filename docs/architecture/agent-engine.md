@@ -48,6 +48,14 @@ ADK provides a solid foundation (session management, tool dispatch, streaming) b
 
 ADK's callback system (BeforeToolCallbacks, AfterToolCallbacks, BeforeModelCallbacks) provides the extension points, but the coordination between them is Astonish-specific.
 
+### Bounded discovery feedback
+
+`ChatAgent.Run` creates an invocation-local guard for `search_tools`, `describe_tools`, and `skill_lookup`. A repeated identical call is suppressed before execution and returns `blocked_duplicate_discovery` with guidance to use the previous result and proceed to a concrete authorized tool or answer. A second attempt therefore does not kill the turn before the model can recover. Third identical attempts terminate before the next provider dispatch; the total ceiling remains twelve discovery attempts per turn (the twelfth is not executed). Reservations are mutex-protected, including multiple calls in one model response. The history gate remains a fallback for calls that do not pass tool callbacks; prior turns are baselined out.
+
+Direct and `execute_tool` calls share successful effective identities, including normalized bridge arguments. Failed direct discovery may still recover through the deferred transport, while both attempts count toward the total ceiling. The guard stores only fingerprints and success flags, never skill contents, credential values, or dynamic catalog results, and never replays output across invocations. It precedes Bot's specialized dispatch paths but only suppresses calls: permitted calls still traverse unchanged Code/Chat/Bot authorization, scope, substitution, execution and redaction. No SSE event or Studio/TUI rendering contract changes.
+
+`TestChatAgentRunDuplicatePRReviewRecovers` reproduces two identical successful `skill_lookup pr-review` calls followed by a productive read and final reply using the actual ADK runner with a scripted model, including Code, bridge and batched-call variants. Guard tests cover persistent repetition, overall budget, prior-turn baselines and failed direct-to-deferred recovery. This is local deterministic runtime evidence, not proof that a paid-provider live session or deployed daemon has been recovered.
+
 ### Why a Three-Tier System Prompt
 
 The system prompt uses a deliberate tiered architecture to balance token efficiency with comprehensive guidance:

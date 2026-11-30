@@ -508,6 +508,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 				redactedOutput = c.extractAndStripFlowOutput(redactedOutput)
 			}
 
+			discoveryGuard.recordResult(t.Name(), input, redactedOutput, err)
 			trace.RecordStep(t.Name(), input, redactedOutput, err)
 
 			// Attach sub-agent execution traces to the delegate_tasks step.
@@ -1141,6 +1142,15 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			}
 			return called, botExecutableIdentity(called), args, nil
 		})
+		// The guard never executes or replays a tool. Keep it outside the Bot
+		// callback dispatcher so its specialized discovery paths are bounded too.
+		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(call tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+			resolved, input := c.effectiveToolCall(call, t, args)
+			if t.Name() == executeToolName && resolved.Name() != t.Name() {
+				args = map[string]any{"name": resolved.Name(), "arguments": input}
+			}
+			return discoveryGuard.beforeCall(t.Name(), args), nil
+		}}, beforeToolCallbacks...)
 		codeLoop := newCodePlanLoop(ctx)
 		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{codeLoop.beforeTool}, beforeToolCallbacks...)
 		beforeModelCallbacks = append(beforeModelCallbacks, codeLoop.beforeModel)

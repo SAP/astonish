@@ -23,6 +23,7 @@ type AppConfig struct {
 	BotMandates          *BotMandateConfig           `yaml:"bot_mandates,omitempty" json:"bot_mandates,omitempty"`
 	ProviderTokenRefresh ProviderTokenRefreshFunc    `yaml:"-" json:"-"`
 
+	Features            FeatureFlagsConfig         `yaml:"feature_flags,omitempty" json:"feature_flags,omitempty"`
 	General             GeneralConfig              `yaml:"general"`
 	WebServers          map[string]WebServerConfig `yaml:"web_servers,omitempty" json:"web_servers,omitempty"`
 	PerplexityWebSearch PerplexityWebSearchConfig  `yaml:"perplexity_web_search,omitempty" json:"perplexity_web_search,omitempty"`

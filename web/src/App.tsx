@@ -250,6 +250,7 @@ function App() {
   const [aiFocusedNode, setAIFocusedNode] = useState<FocusedNodeData | null>(null)  // Node being edited when AI chat opens
   const [aiSelectedNodeIds, setAISelectedNodeIds] = useState<string[]>([])  // Multi-selected nodes for AI
   const [defaultProvider, setDefaultProvider] = useState(() => localStorage.getItem('astonish_provider') || '')
+  const [botsUiEnabled, setBotsUiEnabled] = useState(false)
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem('astonish_model') || '')
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -475,10 +476,13 @@ function App() {
   }, [toast])
 
   const loadSettings = async () => {
+    // Visibility is opt-in, never restored from browser storage or a failed load.
+    setBotsUiEnabled(false)
     try {
       const res = await teamFetch('/api/settings/config')
       if (res.ok) {
         const data = await res.json()
+        setBotsUiEnabled(data.bots_ui_enabled === true)
         // Use display name from API for proper formatting
         const provider = data.general?.default_provider_display_name || data.general?.default_provider || ''
         const model = data.general?.default_model || ''
@@ -1645,6 +1649,7 @@ layout:
               key={activeTeam || 'personal'}
               theme={theme}
               userId={auth.user?.id}
+              botsUiEnabled={botsUiEnabled}
               botRoute={path.params.botId ? { botId: path.params.botId, scope: path.params.botScope === 'team' ? 'team' : 'personal', runId: path.params.runId } : undefined}
               initialSessionId={path.view === 'chat' ? path.params.sessionId : ''}
               pendingChatMessage={pendingChatMessage}

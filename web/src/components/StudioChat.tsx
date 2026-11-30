@@ -301,6 +301,7 @@ interface PendingAttachment {
 
 interface StudioChatProps {
   theme: string
+  botsUiEnabled?: boolean
   hideSidebar?: boolean
   botRoute?: import('./bots/botRoute').BotRoute
   userId?: string
@@ -356,11 +357,17 @@ function writeDebugPreference(enabled: boolean) {
   catch { /* Browser storage may be unavailable in restricted contexts. */ }
 }
 
-export default function StudioChat({ theme, initialSessionId, pendingChatMessage, onPendingChatMessageConsumed, onSessionChange, userDisplayName, platformRole, isPlatformMode = false, hideSidebar = false, botRoute, botThread, userId }: StudioChatProps) {
+export default function StudioChat({ theme, initialSessionId, pendingChatMessage, onPendingChatMessageConsumed, onSessionChange, userDisplayName, platformRole, isPlatformMode = false, hideSidebar = false, botsUiEnabled = false, botRoute, botThread, userId }: StudioChatProps) {
+  // Disabled direct Bot hashes fall back to ordinary Chat without mounting Bot data hooks.
+  if (!botsUiEnabled) botRoute = undefined
   const [promoteOpen, setPromoteOpen] = useState(false)
   const [sourceIntake, setSourceIntake] = useState<{ resumeId?: string } | null>(null)
   useEffect(() => {
-    if (hideSidebar) return
+    if (hideSidebar || !botsUiEnabled) {
+      setSourceIntake(null)
+      setPromoteOpen(false)
+      return
+    }
     // A second sidebar action must not remount/reset an unfinished editor.
     // The current intake has explicit Save and close / Discard actions.
     const open = (event: Event) => {
@@ -371,7 +378,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
     window.addEventListener('astonish:source-intake', open)
     return () => window.removeEventListener('astonish:source-intake', open)
-  }, [hideSidebar])
+  }, [hideSidebar, botsUiEnabled])
   const [botSubmitting, setBotSubmitting] = useState(false)
   const [botSendError, setBotSendError] = useState('')
   const [botStreamError, setBotStreamError] = useState('')
@@ -2738,6 +2745,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     >
       {/* Session Sidebar */}
       {!hideSidebar && <SessionSidebar
+        botsUiEnabled={botsUiEnabled}
         sessions={filteredSessions}
         activeSessionId={botRoute ? null : activeSessionId}
         activeBotId={botRoute?.botId}
@@ -2754,14 +2762,14 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         theme={theme}
       />}
 
-      {sourceIntake && <div className="flex flex-col flex-1 min-w-0"><BotCreateDialog inline open resumeId={sourceIntake.resumeId} onClose={() => setSourceIntake(null)} /></div>}
+      {botsUiEnabled && sourceIntake && <div className="flex flex-col flex-1 min-w-0"><BotCreateDialog inline open resumeId={sourceIntake.resumeId} onClose={() => setSourceIntake(null)} /></div>}
       {botRoute && <div className={sourceIntake ? 'hidden' : 'contents'}><BotWorkspace key={`${botRoute.scope}/${botRoute.botId}`} route={botRoute} theme={theme} userId={userId} /></div>}
       {/* Keep ordinary Chat mounted and hidden: unsent text and attachments survive Bot navigation. */}
-      <div className={botRoute || sourceIntake ? 'hidden' : 'contents'}>
+      <div className={botRoute || (botsUiEnabled && sourceIntake) ? 'hidden' : 'contents'}>
       {/* Chat Area */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         {/* Chat promotion entry point is deferred; keep the dialog wiring for a future UI. */}
-        {promoteOpen && <BotCreateDialog inline open sourceSession={activeSessionId} onClose={() => setPromoteOpen(false)} />}
+        {botsUiEnabled && promoteOpen && <BotCreateDialog inline open sourceSession={activeSessionId} onClose={() => setPromoteOpen(false)} />}
         {/* Toolbar bar — always visible */}
         <div
           className={botThread ? 'hidden' : 'flex shrink-0 items-center justify-between border-b border-border bg-transparent px-3 py-1.5'}

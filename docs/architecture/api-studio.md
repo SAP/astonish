@@ -4,6 +4,28 @@
 
 Astonish provides a comprehensive REST API (51 files in `pkg/api/`) that powers the Studio web UI -- a React-based visual interface for chat, flow editing, fleet management, drill execution, settings, and more. The API uses Server-Sent Events (SSE) for real-time chat streaming and standard JSON REST endpoints for CRUD operations.
 
+## Bots UI rollout flag
+
+`pkg/config.FeatureFlagsConfig` is an installation-wide presentation flag loaded
+from the operator's `config.yaml` in both local and platform Studio. Omission
+uses `config.DefaultBotsUIEnabled` (currently `false`); an explicit boolean is
+preserved across load/save and continues to win if the code default changes.
+
+```yaml
+feature_flags:
+  bots_ui: true # use false to keep Bots hidden explicitly
+```
+
+The existing authenticated `GET /api/settings/config` response includes the
+resolved top-level `bots_ui_enabled` boolean (including `false`), alongside
+`general` and masked `providers`. This is a safe DTO, not raw AppConfig transport.
+The value is not part of PUT settings DTOs or user/org/team settings: tenant
+provider/default cascades do not change it. Studio hides Bots entry points until
+this value is explicitly true; loading, missing-field and fetch-error states
+remain hidden. The flag grants no execution authority and does not disable Bot
+routes, routines, tools, authorization or background work. Flipping the single
+`DefaultBotsUIEnabled` constant later changes only omitted overrides.
+
 ## Artifact access boundary
 
 Platform artifact content, downloads and PDF source reads require an existing authorized session, including for superadmins. They never read daemon-host paths or daemon-local transcripts. The source for a growing Markdown document is the authorized destination file in the sandbox backend; there is no secondary job store or reconstruction from persisted chunks. Trusted local-code mode retains host-file access. Downloads set `nosniff` and a sandboxed `default-src 'none'` CSP; HTML and JavaScript remain attachments. Reconnect/restore never grants cross-user lookup, and no existing artifact endpoint or authorization rule is weakened. A partial destination is visible and usable through this same boundary; the existing `astonish-report` fence publishes it as a report only after the continuation marker has been removed.

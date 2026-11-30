@@ -139,9 +139,25 @@ it('keeps personal inventory and does not select a same-ID row after team naviga
   expect(screen.getByRole('link')).not.toHaveAttribute('aria-current')
   expect(vi.mocked(bots.listBots).mock.calls.every(([scope]) => scope === 'personal')).toBe(true)
 })
+it.each([false, undefined])('SessionSidebar omits Bots without fetching when flag is %s', async botsUiEnabled => {
+  const props = { sessions: [], activeSessionId: null, sessionFilter: '', onSessionFilterChange: vi.fn(), isLoadingSessions: false, onToggleSidebar: vi.fn(), onSelectSession: vi.fn(), onNewSession: vi.fn(), onDeleteSession: vi.fn(), onStartFleet: vi.fn(), theme: 'dark' }
+  const { rerender } = render(<SessionSidebar {...props} botsUiEnabled={botsUiEnabled} sidebarCollapsed={false} />)
+  expect(screen.queryByRole('region', { name: 'Bots' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'New Bot' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'New conversation' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }))
+  expect(props.onToggleSidebar).toHaveBeenCalledOnce()
+  expect(bots.listBots).not.toHaveBeenCalled()
+  rerender(<SessionSidebar {...props} botsUiEnabled={botsUiEnabled} sidebarCollapsed />)
+  expect(screen.getAllByRole('button')).toHaveLength(1)
+  expect(bots.listBots).not.toHaveBeenCalled()
+  rerender(<SessionSidebar {...props} botsUiEnabled sidebarCollapsed={false} />)
+  expect(await screen.findByRole('link', { name: 'Watcher' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'New Bot' })).toBeInTheDocument()
+})
 it('SessionSidebar collapses to one expand button without mounting Bots and restores controls', async () => {
   const newChat = vi.fn(), toggle = vi.fn()
-  const props = { sessions: [], activeSessionId: null, sessionFilter: '', onSessionFilterChange: vi.fn(), isLoadingSessions: false, onToggleSidebar: toggle, onSelectSession: vi.fn(), onNewSession: newChat, onDeleteSession: vi.fn(), onStartFleet: vi.fn(), theme: 'dark', activeBotId: bot.id, activeBotScope: 'team' as const }
+  const props = { botsUiEnabled: true, sessions: [], activeSessionId: null, sessionFilter: '', onSessionFilterChange: vi.fn(), isLoadingSessions: false, onToggleSidebar: toggle, onSelectSession: vi.fn(), onNewSession: newChat, onDeleteSession: vi.fn(), onStartFleet: vi.fn(), theme: 'dark', activeBotId: bot.id, activeBotScope: 'team' as const }
   const { rerender, container } = render(<SessionSidebar {...props} sidebarCollapsed />)
   expect(screen.getAllByRole('button')).toHaveLength(1)
   expect(screen.queryByRole('link')).not.toBeInTheDocument()

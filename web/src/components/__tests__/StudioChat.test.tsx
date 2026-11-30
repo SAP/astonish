@@ -678,8 +678,26 @@ describe('StudioChat', () => {
     fetch.mockRestore()
   })
 
+  it.each([false, undefined])('keeps Bot deep links and source intake hidden when flag is %s', async botsUiEnabled => {
+    const { listBots } = await import('../../api/bots')
+    vi.mocked(listBots).mockClear()
+    vi.mocked(snapshots.getBotSnapshot).mockClear()
+    vi.mocked(connectBotEvents).mockClear()
+    const view = render(<StudioChat theme="dark" botsUiEnabled={botsUiEnabled} botRoute={{ botId: 'hidden', scope: 'personal', runId: 'hidden-run' }} />)
+    await screen.findByTestId('home-page')
+    expect(screen.getByTestId('home-page')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Bots' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New Bot' })).not.toBeInTheDocument()
+    act(() => window.dispatchEvent(new CustomEvent('astonish:source-intake', { detail: { scope: 'personal', resumeId: 'hidden-intake' } })))
+    expect(screen.queryByLabelText('Bot name')).not.toBeInTheDocument()
+    expect(listBots).not.toHaveBeenCalled()
+    expect(snapshots.getBotSnapshot).not.toHaveBeenCalled()
+    expect(connectBotEvents).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
   it('opens sidebar source intake inline without replacing an unfinished intake', async () => {
-    render(<StudioChat {...defaultProps} />)
+    render(<StudioChat {...defaultProps} botsUiEnabled />)
     act(() => window.dispatchEvent(new CustomEvent('astonish:source-intake', { detail: { scope: 'personal' } })))
     fireEvent.change(screen.getByLabelText('Bot name'), { target: { value: 'Unfinished local edit' } })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

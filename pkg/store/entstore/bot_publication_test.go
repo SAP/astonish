@@ -594,3 +594,133 @@ func TestEmployeeOnlyArtifactsIgnoreSpeechSuppression(t *testing.T) {
 		t.Fatalf("speech suppression blocked file: %+v %v", file, err)
 	}
 }
+
+func TestBotNotificationVerifierOutageRecovery(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		for _, prefs := range []string{"", `{"defer_seconds":60}`} {
+			for _, failure := range []string{"missing", "unsupported", "cancelled", "timeout", "backend", "not-found", "forbidden"} {
+				t.Run(string(scope)+"/"+prefs+"/"+failure, func(t *testing.T) {
+					repo, ctx, run, now, target := publicationFixture(t, scope, store.BotReport{Summary: "Changed", Changed: []store.BotEvidence{{Summary: "A"}}}, prefs)
+					p, err := repo.PublishReport(ctx, store.BotPublicationRequest{BotID: run.BotID, RunID: run.ID})
+					if err != nil || len(p.Notifications) != 1 {
+						t.Fatalf("publication: %+v %v", p, err)
+					}
+					original := p.Notifications[0]
+					*now = original.AvailableAt.Add(time.Second)
+					verify := repo.auth.checkDelivery
+					wantErr := map[string]error{"missing": store.ErrBotUnsupported, "unsupported": store.ErrBotUnsupported, "cancelled": context.Canceled, "timeout": context.DeadlineExceeded, "backend": errors.New("channel database unavailable"), "not-found": store.ErrBotNotFound, "forbidden": store.ErrBotForbidden}[failure]
+					if failure == "missing" {
+						repo.auth.checkDelivery = nil
+					} else {
+						repo.auth.checkDelivery = func(context.Context, uuid.UUID, store.BotChannelBinding) error { return wantErr }
+					}
+					claim := store.BotNotificationClaim{BotID: run.BotID, RunID: run.ID, BindingID: target.ID, Now: *now}
+					n, send, err := repo.ClaimNotification(ctx, claim)
+					if failure == "forbidden" {
+						if err != nil || send || n.State != store.BotNotificationSkipped {
+							t.Fatalf("semantic denial: %+v %v %v", n, send, err)
+						}
+						return
+					}
+					if !errors.Is(err, wantErr) || send || n == nil || *n != original {
+						t.Fatalf("outage consumed unsent notification: %+v send=%v err=%v want=%v", n, send, err, wantErr)
+					}
+					// Reconstruct the repository over durable SQL, dropping all per-call state.
+					repo = &botRepository{db: repo.db, auth: repo.auth, now: repo.now}
+					repo.auth.checkDelivery = verify
+					notifier := &publicationTransport{}
+					publisher := &botdomain.Publisher{Store: repo, Notifier: notifier, Now: func() time.Time { return *now }}
+					for i := 0; i < 2; i++ {
+						p, err = publisher.Publish(ctx, run.BotID, run.ID)
+						if err != nil || p.Notifications[0].State != store.BotNotificationDelivered || len(notifier.calls) != 1 {
+							t.Fatalf("recovery replay %d: %+v calls=%d err=%v", i, p, len(notifier.calls), err)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+type notificationIdentityBackend struct {
+	store.PlatformBackend
+	owner uuid.UUID
+	links store.UserChannelStore
+}
+
+func (b notificationIdentityBackend) Users() store.UserStore {
+	return notificationIdentityUsers{owner: b.owner}
+}
+func (b notificationIdentityBackend) Organizations() store.OrganizationStore {
+	return notificationIdentityOrgs{}
+}
+func (b notificationIdentityBackend) ForOrg(string) (store.OrgDataStore, error) {
+	return notificationIdentityOrg{}, nil
+}
+func (b notificationIdentityBackend) UserChannels() store.UserChannelStore { return b.links }
+
+type notificationIdentityUsers struct {
+	store.UserStore
+	owner uuid.UUID
+}
+
+func (u notificationIdentityUsers) GetByID(context.Context, string) (*store.User, error) {
+	return &store.User{ID: u.owner.String(), Status: "active"}, nil
+}
+
+type notificationIdentityOrgs struct{ store.OrganizationStore }
+
+func (notificationIdentityOrgs) GetBySlug(context.Context, string) (*store.Organization, error) {
+	return &store.Organization{ID: "org", Status: "active"}, nil
+}
+func (notificationIdentityOrgs) GetMemberRole(context.Context, string, string) (string, error) {
+	return "member", nil
+}
+
+type notificationIdentityOrg struct{ store.OrgDataStore }
+
+func (notificationIdentityOrg) Teams() store.TeamManagementStore { return notificationIdentityTeams{} }
+
+type notificationIdentityTeams struct{ store.TeamManagementStore }
+
+func (notificationIdentityTeams) IsTeamMember(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
+type notificationIdentityLinks struct {
+	store.UserChannelStore
+	err error
+}
+
+func (l notificationIdentityLinks) GetByID(context.Context, string) (*store.UserChannel, error) {
+	return nil, l.err
+}
+
+func TestBotNotificationVerifierLookupClassification(t *testing.T) {
+	owner := uuid.New()
+	ctx, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := store.BotChannelBinding{ID: uuid.New(), Channel: "telegram", ChatID: "123"}
+	outage := errors.New("backend unavailable")
+	for _, tc := range []struct {
+		name  string
+		links store.UserChannelStore
+		want  error
+	}{
+		{"missing-verifier", nil, store.ErrBotUnsupported},
+		{"nil-absence", notificationIdentityLinks{}, store.ErrBotForbidden},
+		{"definitive-absence", notificationIdentityLinks{err: fmt.Errorf("lookup: %w", store.ErrBotNotFound)}, store.ErrBotForbidden},
+		{"outage", notificationIdentityLinks{err: outage}, outage},
+		{"cancelled", notificationIdentityLinks{err: context.Canceled}, context.Canceled},
+		{"timeout", notificationIdentityLinks{err: context.DeadlineExceeded}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := store.CheckBotDeliveryIdentity(ctx, notificationIdentityBackend{owner: owner, links: tc.links}, owner, target)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("classification: %v want %v", err, tc.want)
+			}
+		})
+	}
+}

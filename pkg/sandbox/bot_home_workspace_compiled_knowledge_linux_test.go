@@ -89,8 +89,9 @@ func TestCompiledKnowledgeRoundTripAndFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	r["id"] = "next"
-	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, r, "commit\n", io.Discard); err == nil || !strings.Contains(err.Error(), "knowledge CAS") {
-		t.Fatal(err)
+	var stale bytes.Buffer
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, r, "commit\n", &stale); err != nil || DecodeBotKnowledgeWorkspaceError(stale.Bytes()) == nil {
+		t.Fatalf("stale classification: %v %s", err, stale.String())
 	}
 	for _, p := range props {
 		b, err := os.ReadFile(filepath.Join(root.Name(), ".knowledge", p["path"].(string)))

@@ -395,6 +395,20 @@ func runAllModeDockerWithDenial(f *allModeDockerFixture, denial string) {
 		t.Fatalf("scheduled read failed: run=%+v err=%v calls=%d exact=%d", saved, err, mdl.calls, mdl.exactReads)
 	}
 	f.assertPhysical("scheduled", selectedTemplate)
+	// The run alias is only a logical join key. Acceptance must record the
+	// server-owned physical generation, not infer cancellation from alias absence.
+	controls, ok := f.repo.(store.BotRunExecutorStore)
+	if !ok {
+		t.Fatal("physical fixture missing durable executor controls")
+	}
+	control, err := controls.GetBotRunExecutor(ctx, f.bot.ID, saved.ID, saved.Lease.Fence)
+	if err != nil || control == nil || control.Identity == nil || control.Identity.ResourceID == "" || control.Reservation.CanonicalSessionID != current.HomeSessionID.String() {
+		t.Fatalf("scheduled immutable executor receipt missing: %+v %v", control, err)
+	}
+	if err := f.worker.config.Sandbox.(sandbox.BotRunExecutorBackend).VerifyBotRunExecutor(ctx, *control.Identity); err == nil {
+		t.Fatal("live canonical scheduled writer certified absent")
+	}
+	t.Logf("ALL_MODE executor_generation=%s immutable_id=%s logical_alias=%s canonical=%s", control.Reservation.Generation, control.Identity.ResourceID, saved.SessionID, control.Reservation.CanonicalSessionID)
 	approvals, err := f.repo.ListApprovals(ctx, f.bot.ID, store.BotPage{})
 	if err != nil {
 		t.Fatal(err)

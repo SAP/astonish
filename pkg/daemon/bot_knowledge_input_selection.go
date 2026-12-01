@@ -128,25 +128,58 @@ func projectKnowledgeCurrent(rows []store.BotTranscriptEvent) (any, []store.BotK
 		ID         string   `json:"id"`
 		Invocation string   `json:"invocation"`
 		Author     string   `json:"author"`
+		Worker     string   `json:"worker,omitempty"`
+		Dispatch   string   `json:"dispatch,omitempty"`
 		Text       []string `json:"text,omitempty"`
 		Tools      []string `json:"tools,omitempty"`
 	}
 	out := []item{}
 	tools := []store.BotKnowledgeToolEvidence{}
-	type key struct{ invocation, branch, call string }
+	type key struct{ worker, dispatch, invocation, branch, call string }
 	calls := map[key]int{}
 	answered := map[key]bool{}
-	complete := true
-	for _, row := range rows {
+	complete := len(rows) <= knowledgeCurrentEvents
+	inputBytes := 0
+	seenEvents := map[string]bool{}
+	for n, row := range rows {
+		if n >= knowledgeCurrentEvents {
+			break
+		}
 		e := row.Event
 		if e == nil {
 			complete = false
 			continue
 		}
+		rawEvent, marshalErr := json.Marshal(e)
+		inputBytes += len(rawEvent)
+		if marshalErr != nil || inputBytes > knowledgeCurrentBytes {
+			complete = false
+			break
+		}
+		worker, dispatch := "", ""
+		trace, present, decodeErr := store.DecodeBotPrivateWorkerTrace(e)
+		if decodeErr != nil {
+			complete = false
+			continue
+		}
+		if present {
+			if trace.Phase != store.BotPrivateWorkerEvent {
+				continue
+			}
+			worker, dispatch = trace.WorkerID, trace.DispatchID
+			e = trace.Event
+		}
 		if e.Content == nil {
 			continue
 		}
-		it := item{Cursor: row.Cursor, ID: e.ID, Invocation: e.InvocationID, Author: e.Author}
+		// Exact repeated evidence is one observation, not a new invocation.
+		innerRaw, _ := json.Marshal(e)
+		identity := store.BotKnowledgeDigest([]string{worker, dispatch, string(innerRaw)})
+		if seenEvents[identity] {
+			continue
+		}
+		seenEvents[identity] = true
+		it := item{Cursor: row.Cursor, ID: e.ID, Invocation: e.InvocationID, Author: e.Author, Worker: worker, Dispatch: dispatch}
 		for _, p := range e.Content.Parts {
 			if p == nil {
 				complete = false
@@ -156,12 +189,8 @@ func projectKnowledgeCurrent(rows []store.BotTranscriptEvent) (any, []store.BotK
 				it.Text = append(it.Text, p.Text)
 			}
 			if f := p.FunctionCall; f != nil {
-				k := key{e.InvocationID, e.Branch, f.ID}
+				k := key{worker, dispatch, e.InvocationID, e.Branch, f.ID}
 				if f.ID == "" || f.Name == "" {
-					complete = false
-					continue
-				}
-				if _, exists := calls[k]; exists {
 					complete = false
 					continue
 				}
@@ -170,21 +199,33 @@ func projectKnowledgeCurrent(rows []store.BotTranscriptEvent) (any, []store.BotK
 					complete = false
 					continue
 				}
-				id := store.BotKnowledgeDigest([]string{k.invocation, k.branch, k.call})
+				if idx, exists := calls[k]; exists {
+					if tools[idx].Name != f.Name || tools[idx].Arguments != string(args) {
+						complete = false
+					}
+					continue
+				}
+				id := store.BotKnowledgeDigest([]string{k.worker, k.dispatch, k.invocation, k.branch, k.call})
 				calls[k] = len(tools)
 				tools = append(tools, store.BotKnowledgeToolEvidence{ID: id, Name: f.Name, Arguments: string(args)})
 				it.Tools = append(it.Tools, id)
 			}
 			if f := p.FunctionResponse; f != nil {
-				k := key{e.InvocationID, e.Branch, f.ID}
+				k := key{worker, dispatch, e.InvocationID, e.Branch, f.ID}
 				idx, exists := calls[k]
-				if !exists || answered[k] || tools[idx].Name != f.Name {
+				if !exists || tools[idx].Name != f.Name {
 					complete = false
 					continue
 				}
 				result, err := json.Marshal(f.Response)
 				if err != nil {
 					complete = false
+					continue
+				}
+				if answered[k] {
+					if tools[idx].Result != string(result) {
+						complete = false
+					}
 					continue
 				}
 				tools[idx].Result = string(result)
@@ -212,7 +253,7 @@ func projectKnowledgeCurrent(rows []store.BotTranscriptEvent) (any, []store.BotK
 		Tools any
 	}{out, tools})
 	if len(data) > knowledgeCurrentBytes {
-		complete = false
+		return []item{}, nil, false
 	}
 	return out, tools, complete
 }

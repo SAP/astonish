@@ -48,6 +48,9 @@ func cleanupDeleteFixture(t *testing.T, repo *botRepository, ctx context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Install an explicit immutable executor receipt for this controlled fixture.
+	// Production legacy rows remain blocked; alias absence is never a receipt.
+	installExecutorReceiptFixture(t, repo, ctx, lease, b.Home)
 	deleted, err := repo.BeginDelete(ctx, store.BotLifecycleRequest{BotID: b.ID, ExpectedRevision: b.Revision, ActorID: b.OwnerID, Reason: "test cleanup seam"})
 	if err != nil {
 		t.Fatal(err)

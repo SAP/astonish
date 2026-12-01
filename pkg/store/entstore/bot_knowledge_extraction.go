@@ -34,6 +34,123 @@ func knowledgeRepository(s store.BotStore) (*botRepository, error) {
 	return nil, store.ErrBotUnsupported
 }
 
+// ReadCommittedBotKnowledge holds the same SQL root lock as publication across
+// head resolution and the physical snapshot. Resolve the saved Home before this
+// call; snapshot must use that binding without nested SQL transactions.
+func ReadCommittedBotKnowledge(c context.Context, s store.BotStore, id store.BotID, snapshot store.BotKnowledgeRecallSnapshot) (store.BotKnowledgeRecallProjection, error) {
+	r, err := knowledgeRepository(s)
+	if err != nil {
+		return store.BotKnowledgeRecallProjection{}, err
+	}
+	return r.ReadCommittedBotKnowledge(c, id, snapshot)
+}
+
+type knowledgeRecallHead struct {
+	Path, Digest string
+	ExtractionID uuid.UUID
+	Revision     int64
+}
+type botKnowledgeRecallDB interface {
+	readKnowledgeRecallHeads(context.Context, uuid.UUID) ([]knowledgeRecallHead, error)
+}
+
+func (r *botRepository) ReadCommittedBotKnowledge(c context.Context, id store.BotID, snapshot store.BotKnowledgeRecallSnapshot) (store.BotKnowledgeRecallProjection, error) {
+	out := store.BotKnowledgeRecallProjection{}
+	if id == uuid.Nil {
+		return out, store.ErrBotInvalid
+	}
+	err := r.db.Transaction(c, func(tx botDB) error {
+		_, actor, err := r.knowledgeAuthority(c, tx, id)
+		if err != nil {
+			return err
+		}
+		d, ok := tx.(botKnowledgeRecallDB)
+		if !ok {
+			return store.ErrBotUnsupported
+		}
+		heads, err := d.readKnowledgeRecallHeads(c, id)
+		if err != nil {
+			return err
+		}
+		if len(heads) > store.BotKnowledgeRecallMaxFiles {
+			return store.ErrBotKnowledgeRecallTooLarge
+		}
+		if len(heads) == 0 {
+			return nil
+		}
+		files := make([]store.BotKnowledgeRecallFile, 0, len(heads))
+		for _, head := range heads {
+			v, e := tx.(botKnowledgeDB).readKnowledge(c, id, head.ExtractionID)
+			if e != nil {
+				if errors.Is(e, store.ErrBotNotFound) || errors.Is(e, store.ErrBotInvalid) {
+					return store.ErrBotKnowledgeRecallInconsistent
+				}
+				return e
+			}
+			record := v.Record
+			if v.ActorID != actor {
+				return store.ErrBotForbidden
+			}
+			if record.State != store.BotKnowledgeExtractionCommitted || record.ID != head.ExtractionID || record.Input.Source.BotID != id || record.Input.Validate() != nil || record.Decision == nil || record.Decision.Validate() != nil || record.Decision.Kind != store.BotKnowledgeDecisionChanges || record.DecisionDigest != store.BotKnowledgeDigest(*record.Decision) || head.Revision < 1 {
+				return store.ErrBotKnowledgeRecallInconsistent
+			}
+			found := false
+			for _, proposal := range record.Decision.Proposals {
+				if proposal.Path == head.Path && skillSHA(proposal.Content) == head.Digest {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return store.ErrBotKnowledgeRecallInconsistent
+			}
+			files = append(files, store.BotKnowledgeRecallFile{Path: head.Path, Digest: head.Digest, ExtractionID: head.ExtractionID, Revision: head.Revision, Source: record.Input.Source})
+		}
+		if snapshot == nil {
+			return store.ErrBotUnsupported
+		}
+		physical, err := snapshot(c)
+		if err != nil {
+			return err
+		}
+		if len(physical) > store.BotKnowledgeRecallMaxFiles {
+			return store.ErrBotKnowledgeRecallTooLarge
+		}
+		byPath := map[string]store.BotKnowledgeFileSummary{}
+		bytes := 0
+		for _, f := range physical {
+			bytes += len(f.Path) + len(f.Digest) + len(f.Summary)
+			if bytes > store.BotKnowledgeRecallMaxSnapshotBytes {
+				return store.ErrBotKnowledgeRecallTooLarge
+			}
+			if _, exists := byPath[f.Path]; exists {
+				return store.ErrBotKnowledgeRecallInconsistent
+			}
+			byPath[f.Path] = f
+		}
+		for i := range files {
+			f, exists := byPath[files[i].Path]
+			if !exists || f.Digest != files[i].Digest || skillSHA(f.Summary) != files[i].Digest {
+				return store.ErrBotKnowledgeRecallInconsistent
+			}
+			files[i].Content = f.Summary
+		}
+		// Fresh authority after IO: revoked readers receive no partial projection.
+		if _, err = r.auth.authorize(c, actor, true); err != nil {
+			return err
+		}
+		if err = c.Err(); err != nil {
+			return err
+		}
+		out, err = store.NewBotKnowledgeRecallProjection(files)
+		return err
+	})
+	if err != nil {
+		return store.BotKnowledgeRecallProjection{}, err
+	}
+	return out, nil
+}
+
 // ReadBotKnowledgeTurnInput reads issuer-owned evidence for a running turn;
 // LoadRunInput is deliberately admission-only and must not be reused after claim.
 func ReadBotKnowledgeTurnInput(c context.Context, s store.BotStore, lease store.BotLease) (*store.BotRunInput, error) {
@@ -77,13 +194,22 @@ func PublishBotKnowledgeExtraction(c context.Context, s store.BotStore, l store.
 	if publish == nil || verify == nil {
 		return store.ErrBotUnsupported
 	}
-	return r.db.Transaction(c, func(tx botDB) error {
+	stale := false
+	physicalStale := false
+	err = r.db.Transaction(c, func(tx botDB) error {
 		v, err := r.knowledgeLease(c, tx, l)
 		if err != nil {
 			return err
 		}
 		if v.Record.Revision != revision || (v.Record.State != store.BotKnowledgeExtractionPrepared && v.Record.State != store.BotKnowledgeExtractionFilesReady) {
 			return store.ErrBotConflict
+		}
+		if e := tx.(botKnowledgeDB).validateKnowledgeHeads(c, v.Record); e != nil {
+			if !errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
+				return e
+			}
+			stale = true
+			return r.holdKnowledgeStaleCAS(c, tx, v, l, revision)
 		}
 		check := func(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
@@ -97,6 +223,7 @@ func PublishBotKnowledgeExtraction(c context.Context, s store.BotStore, l store.
 		}
 		readback, err := publish(c, v.Record.Clone(), check)
 		if err != nil {
+			physicalStale = errors.Is(err, store.ErrBotKnowledgeStaleCAS)
 			return err
 		}
 		if err := check(c); err != nil {
@@ -130,6 +257,37 @@ func PublishBotKnowledgeExtraction(c context.Context, s store.BotStore, l store.
 		}
 		return c.Err()
 	})
+	if physicalStale {
+		// The physical transaction rolled back. Reacquire root authority and
+		// recheck revision + lease before committing the terminal classification.
+		err = r.db.Transaction(c, func(tx botDB) error {
+			v, e := r.knowledgeLease(c, tx, l)
+			if e != nil {
+				return e
+			}
+			if e = tx.(botKnowledgeDB).validateKnowledgeHeads(c, v.Record); e != nil && !errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
+				return e
+			}
+			return r.holdKnowledgeStaleCAS(c, tx, v, l, revision)
+		})
+		stale = err == nil
+	}
+	if err == nil && stale {
+		return store.ErrBotKnowledgeStaleCAS
+	}
+	return err
+}
+
+func (r *botRepository) holdKnowledgeStaleCAS(c context.Context, tx botDB, v *knowledgeEnvelope, l store.BotKnowledgeExtractionLease, revision int64) error {
+	q := store.BotKnowledgeExtractionTransition{Lease: l, ExpectedRevision: revision, From: v.Record.State, To: store.BotKnowledgeExtractionHeld, Reason: store.BotKnowledgeHoldStaleCAS}
+	if e := q.Validate(v.Record, r.clock()); e != nil {
+		return e
+	}
+	v.Record.State = q.To
+	v.Record.HoldReason = q.Reason
+	v.Record.Revision++
+	v.Lease.ExpiresAt = r.clock().UTC().Truncate(time.Microsecond)
+	return tx.(botKnowledgeDB).saveKnowledge(c, *v, revision)
 }
 
 // RecordBotKnowledgeUsage persists the cumulative shared meter without modifying
@@ -254,6 +412,7 @@ type botKnowledgeDB interface {
 	readKnowledge(context.Context, uuid.UUID, uuid.UUID) (*knowledgeEnvelope, error)
 	findKnowledge(context.Context, store.BotKnowledgeExtractionSource) (*knowledgeEnvelope, error)
 	saveKnowledge(context.Context, knowledgeEnvelope, int64) error
+	validateKnowledgeHeads(context.Context, store.BotKnowledgeExtraction) error
 	commitKnowledgeHeads(context.Context, store.BotKnowledgeExtraction) error
 }
 
@@ -506,6 +665,7 @@ func (r *botRepository) BeginBotKnowledgeExtraction(c context.Context, l store.B
 	return
 }
 func (r *botRepository) TransitionBotKnowledgeExtraction(c context.Context, q store.BotKnowledgeExtractionTransition) (out *store.BotKnowledgeExtraction, err error) {
+	stale := false
 	err = r.db.Transaction(c, func(tx botDB) error {
 		v, e := r.knowledgeLease(c, tx, q.Lease)
 		if e != nil {
@@ -515,6 +675,13 @@ func (r *botRepository) TransitionBotKnowledgeExtraction(c context.Context, q st
 			return e
 		}
 		if q.To == store.BotKnowledgeExtractionFilesReady || q.To == store.BotKnowledgeExtractionCommitted {
+			if e = tx.(botKnowledgeDB).validateKnowledgeHeads(c, v.Record); e != nil {
+				if !errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
+					return e
+				}
+				stale = true
+				return r.holdKnowledgeStaleCAS(c, tx, v, q.Lease, q.ExpectedRevision)
+			}
 			verify, ok := c.Value(knowledgeVerifierKey{}).(func(context.Context, store.BotKnowledgeExtractionLease, store.BotKnowledgeExtraction, []store.BotKnowledgeFileReadback) error)
 			if !ok || verify == nil {
 				return store.ErrBotUnsupported
@@ -545,5 +712,8 @@ func (r *botRepository) TransitionBotKnowledgeExtraction(c context.Context, q st
 		out = &v.Record
 		return c.Err()
 	})
+	if err == nil && stale {
+		err = store.ErrBotKnowledgeStaleCAS
+	}
 	return
 }

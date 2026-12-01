@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"github.com/SAP/astonish/pkg/agent"
+	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/chatruntime"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/docs/slides"
 	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/sandbox/openshell"
 	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
@@ -17,6 +20,7 @@ import (
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
 	"log/slog"
+	"sync"
 )
 
 // ChatCatalogResources contains executables or explicitly supplied scoped resources.
@@ -37,6 +41,123 @@ type ChatCatalogResources struct {
 	FilesystemSkills                                                     []skills.Skill
 	Groups                                                               map[string]*agent.ToolGroup
 	SubAgentManager                                                      *agent.SubAgentManager
+}
+
+// SharedChatExecutionResources owns infrastructure above resettable Chat models
+// and catalogs. Call Shutdown only after all borrowers have been cancelled/joined.
+// Backend pool cleanup closes compute, not retained Home storage.
+type SharedChatExecutionResources struct {
+	resources      ChatCatalogResources
+	backendCleanup func()
+	closeOnce      sync.Once
+}
+
+func (o *SharedChatExecutionResources) Borrow() *ChatCatalogResources {
+	if o == nil {
+		return nil
+	}
+	r := o.resources
+	return &r
+}
+
+func (o *SharedChatExecutionResources) Shutdown() { o.Close() }
+func (o *SharedChatExecutionResources) Close() {
+	if o == nil {
+		return
+	}
+	o.closeOnce.Do(func() {
+		if o.resources.BrowserManager != nil {
+			o.resources.BrowserManager.Cleanup()
+		}
+		if o.resources.Pool != nil {
+			o.resources.Pool.Cleanup()
+		}
+		if o.backendCleanup != nil {
+			o.backendCleanup()
+		}
+	})
+}
+
+// NewSharedChatExecutionResources initializes lazy execution independently of
+// provider credentials/model initialization. It never creates a tenant session.
+func NewSharedChatExecutionResources(ctx context.Context, cfg *config.AppConfig) (*SharedChatExecutionResources, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("execution configuration required")
+	}
+	o := &SharedChatExecutionResources{}
+	o.resources.BrowserManager = browser.NewManager(browserConfigFromApp(cfg))
+	if !sandbox.IsSandboxEnabled(&cfg.Sandbox) {
+		return o, nil
+	}
+	sandbox.SetSandboxConfig(&cfg.Sandbox)
+	var registry *sandbox.SessionRegistry
+	if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
+		if provider, ok := svc.Platform.(store.SandboxSessionProvider); ok {
+			org, team := store.OrgSlugFromContext(ctx), store.TeamSlugFromContext(ctx)
+			if org == "" {
+				org = cfg.Storage.Auth.GetDefaultOrgSlug()
+			}
+			if team == "" {
+				team = "general"
+			}
+			if org != "" {
+				if ss := provider.SandboxSessionsForTeam(ctx, org, team); ss != nil {
+					registry = sandbox.NewSessionRegistryFromStore(ss)
+				}
+			}
+			if registry != nil {
+				registry.SetStoreResolver(func(org, team string) store.SandboxSessionStore {
+					if org == "" || team == "" {
+						return nil
+					}
+					return provider.SandboxSessionsForTeam(ctx, org, team)
+				})
+			}
+		}
+	}
+	if registry == nil {
+		var err error
+		registry, err = sandbox.NewSessionRegistry()
+		if err != nil {
+			o.Close()
+			return nil, err
+		}
+	}
+	b, cleanup, err := sandbox.BackendFromAppConfigWithSessions(cfg, registry)
+	if err != nil {
+		o.Close()
+		return nil, err
+	}
+	o.backendCleanup = cleanup
+	o.resources.Backend, o.resources.SessionRegistry = b, registry
+	o.resources.Pool = sandbox.NewBackendPool(b, sandbox.ToResourceLimits(sandbox.EffectiveLimits(&cfg.Sandbox)), registry)
+	o.resources.TemplateRegistry, err = sandbox.NewTemplateRegistry()
+	if err != nil {
+		o.Close()
+		return nil, err
+	}
+	mgr, pool := o.resources.BrowserManager, o.resources.Pool
+	kind := sandbox.BackendKind(cfg.Sandbox.BackendKind())
+	if kind == sandbox.BackendKindOpenShell {
+		if osb, ok := b.(*openshell.OpenShellBackend); ok && osb.Gateway() != nil {
+			reg := osb.Sessions()
+			if WireOpenShellBrowserManager(mgr, osb.Gateway(), reg, reg.TouchActivity) {
+				mgr.ContainerEnsureReadyFunc = func(ctx context.Context, sid string) error {
+					client := sandbox.GetPoolClientFromContext(ctx, pool, sid)
+					if client == nil {
+						return fmt.Errorf("no sandbox client for session %q", sid)
+					}
+					return client.EnsureReady(sid)
+				}
+				api.SetVNCContainerDialFunc(mgr.ContainerDialFunc)
+				api.SetPDFBrowserCallbacksForBackend(string(kind), newBackendPDFResolveFunc(b, registry), mgr.ContainerStartBrowserFunc, mgr.ContainerDialFunc)
+			}
+		}
+	} else if sandbox.WireBackendBrowserManager(mgr, b, registry, pool, registry.TouchActivity) {
+		api.SetVNCContainerDialFunc(mgr.ContainerDialFunc)
+		api.SetPDFBrowserCallbacksForBackend(string(kind), newBackendPDFResolveFunc(b, registry), mgr.ContainerStartBrowserFunc, mgr.ContainerDialFunc)
+	}
+	return o, nil
 }
 
 // ChatCatalog keeps identical executable objects in direct and discovery views.

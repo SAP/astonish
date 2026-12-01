@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/SAP/astonish/pkg/store"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"strings"
+	"sync"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	corev1 "k8s.io/api/core/v1"
@@ -13,6 +16,108 @@ import (
 )
 
 const mountBotHomeScope = "/mnt/astonish-bot-scope"
+
+var executorLifecycleLocks sync.Map
+
+func (b *K8sBackend) executorDeployment() string {
+	if b.restConfig == nil {
+		return ""
+	}
+	return b.restConfig.Host
+}
+func (b *K8sBackend) lockExecutor(ctx context.Context, id string) (func(), error) {
+	key := b.executorDeployment() + "|" + b.cfg.Namespace + "|" + id
+	candidate := make(chan struct{}, 1)
+	candidate <- struct{}{}
+	value, _ := executorLifecycleLocks.LoadOrStore(key, candidate)
+	token := value.(chan struct{})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-token:
+		return func() { token <- struct{}{} }, nil
+	}
+}
+
+func (b *K8sBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil || h.Backend != sandbox.BackendKindK8s || commit == nil {
+		return nil, store.ErrBotInvalid
+	}
+	if b.client == nil || b.sessions == nil || b.executorDeployment() == "" {
+		return nil, store.ErrBotUnsupported
+	}
+	unlock, err := b.lockExecutor(ctx, r.CanonicalSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return commit(func() (*store.BotExecutorIdentity, error) {
+		name := podNameForSession(r.CanonicalSessionID)
+		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err == nil {
+			return nil, store.ErrBotConflict
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		spec, present := sandbox.BotExecutorSessionSpec(ctx)
+		if !present {
+			spec = sandbox.SessionSpec{}
+		}
+		spec.SessionID, spec.BotHome, spec.Type = r.CanonicalSessionID, h, sandbox.SessionTypeChat
+		spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
+		if rec, err := b.sessions.GetSession(r.CanonicalSessionID); err != nil {
+			return nil, err
+		} else if rec != nil {
+			spec.TemplateID = rec.TemplateID
+			spec.LayerChain = layerChainFromSessionRecord(rec)
+		}
+		if spec.Labels == nil {
+			spec.Labels = make(map[string]string)
+		}
+		for k, v := range sandbox.BotExecutorLabels(r) {
+			spec.Labels[k] = v
+		}
+		if _, err := b.CreateSession(ctx, spec); err != nil {
+			return nil, err
+		}
+		pod, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if pod.UID == "" {
+			return nil, store.ErrBotConflict
+		}
+		for k, v := range sandbox.BotExecutorLabels(r) {
+			if pod.Labels[k] != v {
+				return nil, store.ErrBotConflict
+			}
+		}
+		return &store.BotExecutorIdentity{Reservation: r, Backend: string(sandbox.BackendKindK8s), DeploymentLocator: b.executorDeployment(), Namespace: b.cfg.Namespace, ResourceName: name, ResourceID: string(pod.UID)}, nil
+	})
+}
+
+func (b *K8sBackend) WaitBotRunExecutorReady(ctx context.Context, i store.BotExecutorIdentity) error {
+	if err := b.validateExecutorIdentity(i); err != nil {
+		return err
+	}
+	unlock, err := b.lockExecutor(ctx, i.Reservation.CanonicalSessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pod, err := b.client.CoreV1().Pods(i.Namespace).Get(ctx, i.ResourceName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if string(pod.UID) != i.ResourceID {
+		return store.ErrBotConflict
+	}
+	return b.WaitForSessionReady(ctx, i.Reservation.CanonicalSessionID)
+}
+
+var _ sandbox.BotRunExecutorBackend = (*K8sBackend)(nil)
 
 // BindBotHomeSession is an in-memory trusted composition boundary. It never
 // reenters a session repository (callers may already own its transaction).

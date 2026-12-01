@@ -24,6 +24,134 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestBotKnowledgeToolsCommittedRecallBoundaries(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	scope := knowledgeScope(f)
+	calls := 0
+	file := store.BotKnowledgeRecallFile{Path: "preferences/currency.md", Digest: strings.Repeat("a", 64), Content: "Prefer EUR. {untrusted}"}
+	scope.KnowledgeRecall = func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		calls++
+		return store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file}}, nil
+	}
+	all, err := BotKnowledgeTools(f.req, scope, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[string]botRunnableTool{}
+	for _, candidate := range all {
+		if strings.HasPrefix(candidate.Name(), "bot_knowledge_") {
+			selected[candidate.Name()] = candidate.(botRunnableTool)
+		}
+	}
+	if len(selected) != 2 {
+		t.Fatal("missing read tools")
+	}
+	ctx := knowledgeCtx(f)
+	get := selected["bot_knowledge_get"]
+	result, err := get.Run(ctx, map[string]any{"path": file.Path, "digest": file.Digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	if !strings.Contains(string(raw), "EUR") || strings.Contains(string(raw), "{untrusted}") {
+		t.Fatalf("unsafe retrieval %s", raw)
+	}
+	if !botProgressPinnedRead(get, nil) || botProgressPinnedRead(progressNamedTool{name: "bot_knowledge_get"}, nil) {
+		t.Fatal("name instead of implementation pinned")
+	}
+	for _, a := range []map[string]any{{"path": "../secrets", "digest": file.Digest}, {"path": file.Path, "digest": strings.Repeat("b", 64)}} {
+		if _, err = get.Run(ctx, a); !errors.Is(err, store.ErrBotNotFound) {
+			t.Fatalf("foreign head accepted: %v", err)
+		}
+	}
+	search := selected["bot_knowledge_search"]
+	result, err = search.Run(ctx, map[string]any{"query": "EUR", "limit": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(result)
+	if strings.Contains(string(raw), "Prefer EUR") || !strings.Contains(string(raw), file.Path) {
+		t.Fatalf("search unbounded/body leak: %s", raw)
+	}
+	file.Content = strings.Repeat("x", store.BotKnowledgeRecallMaxGetBytes+1)
+	if _, err = get.Run(ctx, map[string]any{"path": file.Path, "digest": file.Digest}); !errors.Is(err, store.ErrBotKnowledgeRecallTooLarge) {
+		t.Fatalf("oversize %v", err)
+	}
+	file.Content = "Prefer EUR. {untrusted}"
+	if !botProgressPinnedRead(search, nil) || botProgressPinnedRead(progressNamedTool{name: "bot_knowledge_search"}, nil) {
+		t.Fatal("search read semantics must be implementation pinned")
+	}
+	for _, args := range []map[string]any{{"query": strings.Repeat("x", 1025)}, {"limit": -1}, {"limit": 65}, {"path": strings.Repeat("x", 513)}, {"digest": strings.Repeat("a", 65)}} {
+		before := calls
+		if _, err := search.Run(ctx, args); !errors.Is(err, store.ErrBotInvalid) || calls != before {
+			t.Fatalf("invalid request reached recall: %v calls=%d", err, calls-before)
+		}
+	}
+	scope.KnowledgeRecall = nil // closures capture the original callback, not mutable scope fields.
+	empty, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		return store.BotKnowledgeRecallProjection{}, nil
+	}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = empty[0].(botRunnableTool).Run(ctx, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(result)
+	if !strings.Contains(string(raw), `"files":[]`) || !strings.Contains(string(raw), `"omitted":0`) || !strings.Contains(string(raw), `"advisory":true`) {
+		t.Fatalf("empty recall result: %s", raw)
+	}
+	for _, recallErr := range []error{store.ErrBotKnowledgeRecallInconsistent, store.ErrBotKnowledgeRecallTooLarge, store.ErrBotUnsupported, store.ErrBotForbidden} {
+		unavailable, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+			return store.BotKnowledgeRecallProjection{}, recallErr
+		}, func(context.Context) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range unavailable {
+			if result, err := candidate.(botRunnableTool).Run(ctx, map[string]any{}); !errors.Is(err, recallErr) || result != nil {
+				t.Fatalf("typed recall failure lost: %v %v", result, err)
+			}
+		}
+	}
+	checks := 0
+	revoked, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		return store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file}}, nil
+	}, func(context.Context) error {
+		checks++
+		if checks == 2 {
+			return store.ErrBotForbidden
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := revoked[0].(botRunnableTool).Run(ctx, map[string]any{}); !errors.Is(err, store.ErrBotForbidden) || result != nil || checks != 2 {
+		t.Fatalf("revocation during tool recall leaked data: %v %v checks=%d", result, err, checks)
+	}
+	bounded, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		return store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file, file, file}}, nil
+	}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = bounded[0].(botRunnableTool).Run(ctx, map[string]any{"limit": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(result)
+	if !strings.Contains(string(raw), `"omitted":2`) || strings.Contains(string(raw), "Prefer EUR") || len(raw) > store.BotKnowledgeRecallMaxGetBytes {
+		t.Fatalf("bounded search omission/body: %s", raw)
+	}
+	before := calls
+	ctx.base = execution.WithBotRunIdentity(f.ctx, execution.BotRunIdentity{})
+	if _, err = get.Run(ctx, map[string]any{"path": file.Path, "digest": file.Digest}); !errors.Is(err, store.ErrBotForbidden) || calls != before {
+		t.Fatalf("cross scope snapshot called %v", err)
+	}
+}
+
 type optionalKnowledgeContext struct{ knowledgeContext }
 
 func (optionalKnowledgeContext) FunctionCallID() string { return "optional-test" }

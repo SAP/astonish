@@ -1,8 +1,11 @@
 package docker_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +15,8 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // botHomeAcceptanceInputs never supplies defaults for an explicitly requested
@@ -68,7 +73,7 @@ func runBotHomeDockerPersistence(t *testing.T) {
 	if err := botHomeAcceptanceInputs(image, layers); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 	dockerCommand := func(args ...string) string {
 		t.Helper()
@@ -161,7 +166,7 @@ func runBotHomeDockerPersistence(t *testing.T) {
 		}
 		return home
 	}
-	scope := sandbox.BotHomeScope{UserID: "physical-test", BotID: nonce}
+	scope := sandbox.BotHomeScope{UserID: "physical-test", BotID: uuid.NewString()}
 	home := ensure(scope)
 	volumes = append(volumes, home.Ref)
 	otherHome := ensure(sandbox.BotHomeScope{UserID: scope.UserID, BotID: nonce + "-other"})
@@ -239,12 +244,11 @@ func runBotHomeDockerPersistence(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "docker", "inspect", a).CombinedOutput(); err == nil || !strings.Contains(strings.ToLower(string(out)), "no such") {
 		t.Fatalf("run A container was not destroyed: %s %v", out, err)
 	}
-	// Reopen both registry and backend; obtain the home from its server scope,
-	// rather than reusing an in-memory binding from the previous backend.
+	// Recovery must consume the saved generation, never call Ensure to select it.
 	b, reg = openBackend()
-	reopened := ensure(scope)
-	if !home.Equal(reopened) {
-		t.Fatal("reopened home binding changed")
+	reopened := home.Clone()
+	if err := b.(sandbox.BotHomeRecoveryBackend).RecoverBotHome(ctx, reopened); err != nil {
+		t.Fatal(err)
 	}
 	create(second, reopened)
 	check(second, `test "$PWD" = /root && test "$(cat relative-marker)" = relative && test "$(cat stream-marker)" = stream && test ! -e /tmp/stream-marker`)
@@ -282,6 +286,129 @@ func runBotHomeDockerPersistence(t *testing.T) {
 	if _, err := reader.ReadBotHomeArtifact(ctx, home, "marker", 3); err == nil {
 		t.Fatal("oversized artifact accepted")
 	}
+	// Restore into a distinct generation in the same logical scope. This fixture
+	// owns all writers synchronously; backend attachment admission remains real.
+	target, err := b.(interface {
+		CreateBotHomeRestoreTarget(context.Context, sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error)
+	}).CreateBotHomeRestoreTarget(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumes = append(volumes, target.Ref)
+	payload := []byte("restored-generation")
+	manifest := &sandbox.BotHomeArchiveManifest{Version: 1, Binding: scope.Key(), Entries: []sandbox.BotHomeArchiveEntry{{Root: sandbox.BotHomeArchiveHome, Path: "restored-marker", Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload)), Mode: 0600}}}
+	barrier := func(c context.Context, selected *sandbox.BotHomeBinding, op func(context.Context) error) error {
+		if !target.Equal(selected) {
+			return store.ErrBotConflict
+		}
+		return op(c)
+	}
+	if err := b.(sandbox.BotHomeStreamArchiveBackend).RestoreBotHomeArchive(ctx, target, manifest, bytes.NewReader(payload), barrier); err != nil {
+		t.Fatal(err)
+	}
+	b, reg = openBackend()
+	if err := b.(sandbox.BotHomeRecoveryBackend).RecoverBotHome(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	create(first, target)
+	if err := b.StopSession(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.(sandbox.BotHomeSessionPreparer).PrepareBotHomeSession(ctx, target, first); err != nil {
+		t.Fatal(err)
+	}
+	check(first, `test "$(cat restored-marker)" = restored-generation && test ! -e marker`)
+	if err := b.DestroySession(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+
+	// Immutable teardown is not an unused alias lookup. Keep a canonical writer
+	// alive, then reuse its name for a successor and apply old cleanup again.
+	executors := b.(sandbox.BotRunExecutorBackend)
+	reservation := store.BotExecutorReservation{BotID: uuid.MustParse(scope.BotID), RunID: uuid.New(), Fence: 1, WorkerID: "physical-fixture", Generation: uuid.New(), CanonicalSessionID: first, Home: store.BotHomeBinding{BotID: uuid.MustParse(scope.BotID), Backend: string(target.Backend), StorageKey: target.Ref}, HomeScope: store.BotExecutorHomeScope{UserID: scope.UserID, BotID: scope.BotID}}
+	admit := func(op func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) { return op() }
+	old, err := executors.PrepareBotRunExecutor(ctx, reservation, admit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.(sandbox.BotRunExecutorReadinessBackend).WaitBotRunExecutorReady(ctx, *old); err != nil {
+		t.Fatal(err)
+	}
+	check(first, `test "$(cat restored-marker)" = restored-generation`)
+	alias := nonce + "-never-submitted"
+	if err := b.(interface {
+		VerifySessionDestroyed(context.Context, string) error
+	}).VerifySessionDestroyed(ctx, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := executors.VerifyBotRunExecutor(ctx, *old); err == nil {
+		t.Fatal("unused alias certified a live canonical executor")
+	}
+	if err := executors.RevokeBotRunExecutor(ctx, *old); err != nil {
+		t.Fatal(err)
+	}
+	reservation.Generation, reservation.RunID, reservation.Fence = uuid.New(), uuid.New(), 2
+	successor, err := executors.PrepareBotRunExecutor(ctx, reservation, admit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if successor.ResourceID == old.ResourceID {
+		t.Fatal("successor reused immutable ID")
+	}
+	if err := b.(sandbox.BotRunExecutorReadinessBackend).WaitBotRunExecutorReady(ctx, *successor); err != nil {
+		t.Fatal(err)
+	}
+	if err := executors.RevokeBotRunExecutor(ctx, *old); err != nil {
+		t.Fatal(err)
+	}
+	check(first, `test "$(cat restored-marker)" = restored-generation && printf successor > survivor`)
+	if err := executors.RevokeBotRunExecutor(ctx, *successor); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DestroySession(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause preparation at the actual backend commit seam. A revoked admission
+	// must not invoke submission, even when the delayed preparation returns later.
+	entered, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		_, e := executors.PrepareBotRunExecutor(ctx, reservation, func(op func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+			close(entered)
+			select {
+			case <-release:
+				return nil, store.ErrBotConflict
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		result <- e
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(release)
+	if err := <-result; !errors.Is(err, store.ErrBotConflict) {
+		t.Fatalf("revoked delayed preparation: %v", err)
+	}
+	if out := dockerCommand("ps", "-aq", "--filter", "label=astonish.session_id="+first); out != "" {
+		t.Fatalf("revoked preparation submitted %s", out)
+	}
+	if err := b.(sandbox.BotHomeDeleteBackend).DeleteBotHome(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	volumes = volumes[:len(volumes)-1]
+	before := dockerCommand("volume", "ls", "-q")
+	if err := b.(sandbox.BotHomeRecoveryBackend).RecoverBotHome(ctx, target); err == nil {
+		t.Fatal("missing restored generation recovered")
+	}
+	if after := dockerCommand("volume", "ls", "-q"); after != before {
+		t.Fatalf("recovery created replacement storage: before=%s after=%s", before, after)
+	}
+
 	foreign := home.Clone()
 	foreign.Ref = otherHome.Ref
 	if err := deleter.DeleteBotHome(ctx, foreign); err == nil {

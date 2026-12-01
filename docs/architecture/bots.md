@@ -20,15 +20,15 @@ This document describes the current design and its boundaries. General authentic
 
 The production composition root is `pkg/daemon/run.go`. Studio Chat, rather than optional messaging channels, supplies Bot infrastructure:
 
-1. Construct Studio and its shared Chat factory resources.
-2. Run Chat prewarming. A provider initialization failure leaves settings available for repair rather than turning the HTTP server into a model-only availability gate.
-3. Extract the unprepared resource bundle through `productionBotChatResources`.
+1. Construct daemon-owned `SharedChatExecutionResources` independently of provider initialization; its lazy backend, pool and browser wiring live above resettable Chat models/catalogs.
+2. Construct Studio with a borrowed catalog, then run Chat prewarming. A provider initialization failure leaves settings available for repair rather than turning the HTTP server into a model-only availability gate.
+3. Supply the same borrowed execution bundle through `productionBotChatResources` to Bot composition.
 4. In worker-enabled modes, construct `newProductionBotWorker`, attach Home/files and interactive adapters, and install scheduler callbacks.
 5. Start the worker and scoped scheduler; serve HTTP. Optional inbound channels initialize separately.
 
 API-only mode does not start a Bot worker. Retained-file access uses the existing Studio backend, with a separately configured offline adapter where supported; absence does not authorize a host-filesystem fallback.
 
-The worker borrows the shared sandbox backend and tool-node pool. It owns its dispatch loops, leases and attempts, not the shared infrastructure or retained Home lifecycle. Stopping an attempt must not destroy retained Home data. Worker shutdown cancels and joins its work; scheduler, HTTP, channels and shared Chat resources retain their own shutdown responsibilities.
+The worker and resettable Studio factories borrow the shared sandbox backend and tool-node pool. Settings Reset closes model/catalog-local resources, not the borrowed pool; idle and active Bot attempts retain the same execution owner. The worker owns its dispatch loops, leases and attempts, not the shared infrastructure or retained Home lifecycle. Stopping an attempt must not destroy retained Home data. Worker shutdown cancels and joins its work; daemon-owned execution resources shut down once, after all borrowers have been cancelled and joined.
 
 Scheduler readiness is established when the Bot callbacks are installed. Activation of an enabled trigger requires that wiring, current owner membership, matching revision/version, registered Home and configured model readiness. This readiness check is not an eager model call or permission to create arbitrary compute.
 
@@ -87,7 +87,22 @@ The supervisor loads admitted input, validates Bot/version/run/trigger linkage, 
 
 Model resolution uses the authorized settings cascade and persistent Home model selection. A run session is not an independent override for that selection. Failed settings reads do not silently use bootstrap providers or another user's private credentials. Team execution does not borrow the viewer's personal store; production configured provider access is confined to its permitted scope.
 
-Catalog construction remains lazy. The server selects the retained binding and mount target, pins `HomeSessionID`, and aliases the run session to that retained client. It does not execute a shell probe or create compute merely to discover a working directory. The first authorized executable uses the normal node readiness path.
+Catalog construction remains lazy. The server selects the retained binding and mount target, pins `HomeSessionID`, and aliases the logical run session to that retained client. It does not execute a shell probe or create compute merely to discover a working directory. The first authorized executable uses the normal node readiness path, with immutable executor readiness rather than name-based recreation. Task workspace mutations also join that same configured, leased pool client before entering their commit barrier: automatic capture after a daemon-side configured search is a publication even when no NodeTool ran. Reads and receipt verification remain storage-only; neither the workspace backend nor the capture path invents a launch recipe or retries the search.
+
+### Private per-fence executor control
+
+Logical Home/run session IDs are routing identities, not proof that a physical writer has stopped. `BotRunExecutorStore` persists one reservation per exact run fence, including worker, selected Home scope/binding, canonical session and unique generation. `BotRunExecutorBackend` prepares, revokes and verifies immutable backend identity (Docker container ID or Kubernetes pod UID plus deployment/namespace locator). No generic backend signature or public run schema changes.
+
+| State | Transition and recovery boundary |
+|---|---|
+| Reserved | SQL lease/root checks reserve the generation before preparation; revocation can prevent submission |
+| Submitted | Persisted before backend create/start under lifecycle and SQL fence locks; failed or ambiguous identity recording never permits generic resubmission |
+| Bound | Successful identity commit pins the exact resource; readiness checks it without recreating by canonical name |
+| Revoking | Lease exclusion precedes durable revocation; join preparation/execution and delete only the matching immutable resource |
+| Quiesced | Trusted exact-object verification confirms teardown for that fence; alias absence alone is insufficient |
+| RestoredHeld | Backup-imported source controls carry no authority to delete or certify a source-deployment resource; reconciliation must not adopt them |
+
+An old cleanup cannot delete a newer generation sharing a canonical name. Interrupted work stays a predecessor until exact teardown confirmation, and unknown submission or verifier failure remains unresolved rather than permitting replay. Private executor controls are versioned; unsupported versions fail closed. Compatible rewrites preserve the controls, while rollback to binaries that cannot preserve/validate them is unsupported.
 
 ## Assignments and continuation
 
@@ -152,7 +167,7 @@ The storage model is hybrid:
 
 Runtime record bytes are not universally externalized into Home files. Configuration selection copies the supported Bot-owned reference closure into the registered Home adapter without transferring ownership of independent intake/template objects. Selection does not itself authorize staging garbage collection.
 
-Home registration is server-owned and validated against tenant, Bot and owner. A stable conversation ID does not mean Home has been physically provisioned. Reads recover existing storage rather than provision it or replace a missing binding with viewer-owned storage. Attempt/container cleanup retains Home; physical purge belongs to a separate authorized retention operation.
+Home registration is server-owned and validated against tenant, Bot and owner. The selected backend binding, including its exact saved storage scope/reference, is durable authority for recovery; current personal/team principal selection must not reconstruct or substitute that scope. A stable conversation ID does not mean Home has been physically provisioned. `EnsureBotHome` remains explicit provisioning; `RecoverBotHome` checks only the registered selection, without allocation or compute startup. Missing storage, mismatched bindings or unsupported recovery fail closed, creating no replacement volume/subtree and never selecting viewer-owned storage. Attempt/container cleanup retains Home; physical purge belongs to a separate authorized retention operation.
 
 Writes stage bytes and cross a live lease/CAS commit barrier before atomic selection. Reads validate scope, kind, revision, size and digest. Mutable working files cannot substitute for immutable selected records. Protected credential/runtime paths are not ordinary user files.
 
@@ -166,11 +181,17 @@ Tasks organize durable work and its retained workspace. Design assets, working f
 
 Skills and learned knowledge describe methods or facts. They are not executable approval, policy replacement or authority escalation. Selection/commit validates ownership and source references; runtime reads use the exact selected revision rather than arbitrary retained paths.
 
+Ordinary Bot turns load a bounded advisory index/evidence projection from SQL-committed knowledge heads, alongside the critical Home documents and `MEMORY.md`; extraction publication does not require a later `memory_save` to become recallable. `ReadCommittedBotKnowledge` resolves committed journals/heads and the exact saved Home snapshot under the publication root lock, verifies source/revision/digests and rechecks current authority after I/O. Prepared files, uncommitted filesystem residue and legacy memory/report rows are not recall sources. Scoped read-only `bot_knowledge_search` returns bounded head paths/digests and `bot_knowledge_get` requires both; learned Markdown is quoted, placeholder-escaped and redacted, never treated as instructions or effect evidence. Missing/inconsistent recall produces no partial projection or alternate-storage fallback.
+
 Knowledge extraction selects complete mandatory current-run evidence plus bounded optional recent Home and prior-file context. Its versioned selection receipt records session/cursor ranges, counts, completeness, historical omission and full-content versus excerpted file paths. Current evidence is limited to 128 events/128 KiB; recent Home uses up to 24 events/32 KiB. Prior-file selection retains at most 64 paths, digest/size metadata, a 32 KiB full-summary budget and up to 256-byte UTF-8 excerpts for files that do not fit. Excerpts do not establish exact prior content for replacement; publication retains its existing source/digest and overwrite checks. The final encoded extraction input remains subject to the store's input-size limit.
 
-`Complete` describes the selected mandatory source, not exhaustive lifetime Home history. A Home-backed turn begins at its exact admitted owner-event cursor; separate run sessions start at their own beginning. Tool calls/results are paired by invocation, branch and call identity and included once. Missing, ambiguous, unsupported, credential-bearing or oversized mandatory evidence remains Held rather than silently truncated into a learnable source. Omitting older Home history alone does not make the current source incomplete. Readers without bounded transcript support fail closed for learning rather than loading lifetime history. See [bounded Bot learning transcript reads](sessions.md#bounded-bot-learning-transcript-reads).
+`Complete` describes the selected mandatory source, not exhaustive lifetime Home history. A Home-backed turn begins at its exact admitted owner-event cursor; separate run sessions start at their own beginning. Typed private-worker envelopes retain bounded issuer-owned tool evidence even when the outer event has no public content. Tool calls/results are paired by worker/dispatch, invocation, branch and call identity and included once; exact duplicates do not create another observation. Unknown envelope versions, malformed payloads and conflicting duplicates cannot certify completeness. Missing, ambiguous, unsupported, credential-bearing or oversized mandatory evidence remains Held rather than silently truncated into a learnable source. Private evidence is not promoted to public prose. Omitting older Home history alone does not make the current source incomplete. Readers without bounded transcript support fail closed for learning rather than loading lifetime history. See [bounded Bot learning transcript reads](sessions.md#bounded-bot-learning-transcript-reads).
 
 Selection bounds learning context, not all storage I/O: the prior-file snapshot still runs under the existing workspace/backend file-count and byte bounds before selection, and safety checks include omitted prior-file content. Selection metadata participates in source/digest validation, with legacy digest compatibility only when selection is absent. Older binaries do not understand the additive selection receipt/private controls; rollback to such binaries after writing these records is unsupported, not a reason to discard metadata or weaken validation. Independent intake/template storage remains independently owned even when a Bot references it.
+
+Prepared/FilesReady publication reuses its persisted decision rather than calling the model again. A stale expected knowledge head/file CAS settles durably as Held (`ErrBotKnowledgeStaleCAS`), excludes that journal from actionable discovery and preserves the newer selection. Transient backend/verifier errors are not automatically stale conflicts or terminal denials.
+
+Cumulative accounting checkpoints preserve a known cost value across restart and merge; unknown cost stays unknown rather than inventing a price. Auxiliary extraction persists outstanding shared-meter reservations before generation and actual aggregate usage before settlement, without charging the same call twice or refunding an uncertain crash.
 
 ## Publication and delivery
 
@@ -180,7 +201,7 @@ Report publication validates committed source identity, report sequence, eligibl
 
 Home conversation, private worker execution, run inspection and external notification are distinct surfaces. Private text and raw worker tool outcomes are not automatically promoted into Employee-facing narration. Projection occurs before generic artifact discovery so alternate aliases cannot reconstruct protected raw execution output.
 
-External delivery validates exact authorized bindings and destinations. A notification claim records uncertainty before transport I/O; ambiguous outcomes are not reclaimed for blind retries. Positive transport evidence is required for delivered state. Delivery evidence is separate from factual quality or the truth of an external effect claim.
+External delivery validates exact authorized bindings and destinations. A transient destination/verifier outage before transport defers the unsent notification for retry rather than permanently skipping it; explicit authorization/destination denial remains distinct. A notification claim records uncertainty before transport I/O; ambiguous outcomes are not reclaimed for blind retries. Positive transport evidence is required for delivered state. Delivery evidence is separate from factual quality or the truth of an external effect claim.
 
 Dedicated previews apply scoped redaction. Authorized raw downloads retain their exact-byte semantics, and team exposure policy must account for that distinction. Download tickets are short-lived, exact-object authorization mechanisms, not general login credentials; their membership/account checks remain part of redemption.
 

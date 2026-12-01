@@ -22,6 +22,18 @@ import (
 	"github.com/gorilla/mux"
 )
 
+type recoveredScheduleExecutorBackend struct {
+	*regressionCancellationBackend
+	session string
+}
+
+func (b *recoveredScheduleExecutorBackend) VerifyBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	if i.DeploymentLocator != "controlled-worker" || i.ResourceID != i.Reservation.Generation.String() || b.session == "" {
+		return store.ErrBotConflict
+	}
+	return b.receipt.VerifySessionDestroyed(ctx, b.session)
+}
+
 // Production worker recovery/poll, cleanup transaction, scheduler callback and
 // HTTP reads over routed SQLite. Physical teardown is a controlled attestation,
 // not proof that Docker removed a container or an OS daemon was restarted.
@@ -58,7 +70,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 				}
 				backend.(store.BotActivationInstaller).SetBotActivationReadiness(func(context.Context, store.Bot, store.BotVersion) error { return nil })
 				b, err = worker.provisionHome(auth, repo, b.ID, b.Revision)
-				worker.config.Sandbox = &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}
+				worker.config.Sandbox = &recoveredScheduleExecutorBackend{regressionCancellationBackend: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -104,6 +116,17 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 				runCtx := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: b.ID, RunID: run.ID, Version: b.Version, ActorID: owner, OrgSlug: "recovery", TeamSlug: "exact-team"})
 				lease, err := repo.ClaimRun(runCtx, store.BotClaimRequest{BotID: b.ID, RunID: run.ID, WorkerID: "old-worker", ExpiresAt: time.Now().Add(250 * time.Millisecond)})
 				if err != nil {
+					t.Fatal(err)
+				}
+				worker.config.Sandbox.(*recoveredScheduleExecutorBackend).session = run.SessionID.String()
+				executors := repo.(store.BotRunExecutorStore)
+				reservation, err := executors.ReserveBotRunExecutor(runCtx, lease, b.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := executors.WithBotRunExecutorCommit(runCtx, *reservation, func() (*store.BotExecutorIdentity, error) {
+					return &store.BotExecutorIdentity{Reservation: *reservation, Backend: b.Home.Backend, DeploymentLocator: "controlled-worker", ResourceName: reservation.CanonicalSessionID, ResourceID: reservation.Generation.String()}, nil
+				}); err != nil {
 					t.Fatal(err)
 				}
 				work, err := repo.(store.BotWorkStore).LoadWork(runCtx, lease)
@@ -159,7 +182,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 					physical.err = nil
 					// A newly composed worker discovers the interrupted record; it does not
 					// execute or adopt the old run, and replays the durable receipt on retry.
-					worker = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement-2", Sandbox: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}}, runtime: admissionOnlyRuntime{}}
+					worker = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement-2", Sandbox: &recoveredScheduleExecutorBackend{regressionCancellationBackend: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}, session: run.SessionID.String()}}, runtime: admissionOnlyRuntime{}}
 					if err := worker.pollStore(auth, repo, nil); err != nil {
 						t.Fatal(err)
 					}

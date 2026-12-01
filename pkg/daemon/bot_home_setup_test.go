@@ -23,8 +23,9 @@ import (
 
 type setupHomeBackend struct {
 	sandbox.Backend
-	calls  int
-	before func()
+	calls    int
+	before   func()
+	bindings map[string]sandbox.BotHomeBinding
 }
 
 func (s *setupHomeBackend) EnsureBotHome(_ context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
@@ -32,7 +33,26 @@ func (s *setupHomeBackend) EnsureBotHome(_ context.Context, scope sandbox.BotHom
 	if s.before != nil {
 		s.before()
 	}
-	return &sandbox.BotHomeBinding{Scope: scope, Backend: "controlled", Ref: "home-" + scope.BotID}, nil
+	h := sandbox.BotHomeBinding{Scope: scope, Backend: "controlled", Ref: "home-" + scope.BotID}
+	if s.bindings == nil {
+		s.bindings = make(map[string]sandbox.BotHomeBinding)
+	}
+	s.bindings[scope.BotID] = h
+	return &h, nil
+}
+
+func (s *setupHomeFilesBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h == nil {
+		return store.ErrBotNotFound
+	}
+	saved, ok := s.bindings[h.Scope.BotID]
+	if !ok || saved != *h {
+		return store.ErrBotNotFound
+	}
+	return nil
 }
 
 type setupHomeFilesBackend struct {
@@ -45,6 +65,12 @@ type setupHomeFilesBackend struct {
 func (s *setupHomeFilesBackend) ListBotHomeFiles(_ context.Context, h *sandbox.BotHomeBinding, _ string, _ string, _ int) (*store.BotFilePage, error) {
 	s.lastBinding = *h
 	return &store.BotFilePage{Entries: []store.BotFileEntry{{Path: "MEMORY.md", Kind: store.BotFileRegular}}}, nil
+}
+
+type configuredSetupHomeBackend struct{ *regressionHomeBackend }
+
+func (s *configuredSetupHomeBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	return s.setupHomeFilesBackend.RecoverBotHome(ctx, h)
 }
 
 // Real HTTP routes and tenant middleware, SQLite and the daemon's installed
@@ -105,7 +131,10 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 		}
 	}
 	unlockProvisioning()
-	backend := &setupHomeFilesBackend{documentsRoot: t.TempDir()}
+	backend := &configuredSetupHomeBackend{newRegressionHomeBackend(t)}
+	if err := db.InstallBotContentHomeBackend(backend); err != nil {
+		t.Fatal(err)
+	}
 	worker := &BotWorker{config: BotWorkerConfig{Backend: db, Sandbox: backend, WorkerID: "home-test"}}
 	svc.BotFilesFactory = worker.filesForRequest
 	svc.BotHomeSetup = worker.provisionHome

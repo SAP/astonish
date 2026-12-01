@@ -236,6 +236,9 @@ func quiesceRestoredBotRow(table string, row map[string]any) error {
 		data["restore_reconciliation_required"] = true
 		row["data"] = data
 	case "bot_runs":
+		if err := holdRestoredExecutorRow(row); err != nil {
+			return err
+		}
 		if err := advanceRestoredBotCounter(row, "fence"); err != nil {
 			return err
 		}

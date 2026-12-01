@@ -23,6 +23,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"google.golang.org/adk/model"
@@ -31,7 +32,26 @@ import (
 
 type knowledgeHTTPBackend struct {
 	fileFirstHTTPBackend
-	root string
+	exact            sandbox.BotHomeBinding
+	root             string
+	publicationError error
+	publicationCalls int
+}
+
+func (b *knowledgeHTTPBackend) EnsureBotHome(c context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
+	h, err := b.setupHomeBackend.EnsureBotHome(c, scope)
+	if err == nil {
+		b.exact = *h
+	}
+	return h, err
+}
+
+func (b *knowledgeHTTPBackend) RecoverBotHome(c context.Context, h *sandbox.BotHomeBinding) error {
+	return (&selectedHTTPBackend{fileFirstHTTPBackend: b.fileFirstHTTPBackend, exact: b.exact}).RecoverBotHome(c, h)
+}
+
+func (b *knowledgeHTTPBackend) PutBotContent(c context.Context, h *sandbox.BotHomeBinding, k store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
+	return (&selectedHTTPBackend{fileFirstHTTPBackend: b.fileFirstHTTPBackend, exact: b.exact}).PutBotContent(c, h, k, size, body, revision, guard)
 }
 
 func (b *knowledgeHTTPBackend) SnapshotBotKnowledge(_ context.Context, _ *sandbox.BotHomeBinding) ([]store.BotKnowledgeFileSummary, error) {
@@ -45,6 +65,10 @@ func (b *knowledgeHTTPBackend) SnapshotBotKnowledge(_ context.Context, _ *sandbo
 	return []store.BotKnowledgeFileSummary{{Path: "preferences/format.md", Summary: string(data), Digest: (sandbox.BotHomeWorkspaceFile{Data: data}).Digest()}}, nil
 }
 func (b *knowledgeHTTPBackend) PublishBotKnowledge(c context.Context, h *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction, check func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
+	b.publicationCalls++
+	if b.publicationError != nil {
+		return nil, b.publicationError
+	}
 	if err := check(c); err != nil {
 		return nil, err
 	}
@@ -95,7 +119,10 @@ func (b *knowledgeHTTPBackend) VerifyBotKnowledge(c context.Context, h *sandbox.
 
 // Real HTTP admission/history, scoped SQLite commit, controlled generation and
 // retained bytes; no external provider or Docker prerequisite.
-func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
+func TestKnowledgeInputLargeHomeHTTP(t *testing.T)      { knowledgeInputHTTP(t, false) }
+func TestBotKnowledgeEvidenceConflictHTTP(t *testing.T) { knowledgeInputHTTP(t, true) }
+
+func knowledgeInputHTTP(t *testing.T, conflict bool) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			db, owner := setupChannelResolverFixture(t, "knowledge-http", "team", "telegram", "linked")
@@ -115,6 +142,9 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			}
 			auth = store.WithTenantContext(auth, &store.TenantContext{OrgSlug: "knowledge-http", TeamSlug: "team", UserID: owner})
 			backend := &knowledgeHTTPBackend{fileFirstHTTPBackend: fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}, root: t.TempDir()}
+			if err = db.(*entstore.Store).InstallBotContentHomeBackend(backend); err != nil {
+				t.Fatal(err)
+			}
 			llm := &knowledgeAdapterModel{}
 			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "knowledge-http", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 				return llm, nil
@@ -141,6 +171,9 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err = (&launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}).Snapshot(auth, b.ID); err != nil {
+				t.Fatalf("recover selected Home for knowledge: %v", err)
+			}
 			if err = pin(auth, b.HomeSessionID.String(), "controlled", "model"); err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +192,11 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			router.HandleFunc("/bots/{botID}/messages", api.BotMessageHandler).Methods("POST")
 			router.HandleFunc("/bots/{botID}/sessions/{sessionID}/events", api.BotEventsHandler).Methods("GET")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				router.ServeHTTP(w, r.WithContext(store.WithServices(auth, svc)))
+				requestCtx, cancelRequest := context.WithCancel(auth)
+				stop := context.AfterFunc(r.Context(), cancelRequest)
+				defer stop()
+				defer cancelRequest()
+				router.ServeHTTP(w, r.WithContext(store.WithServices(requestCtx, svc)))
 			}))
 			defer server.Close()
 			journal := repo.(store.BotKnowledgeExtractionStore)
@@ -188,6 +225,37 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 					row := knowledgeSelectionEvent(1, "huge", "current", "", &genai.Part{FunctionCall: &genai.FunctionCall{ID: "huge", Name: "read", Args: map[string]any{"data": strings.Repeat("x", knowledgeCurrentBytes+1)}}})
 					if e = ss.AppendFleetEvent(auth, receipt.Run.SessionID.String(), row.Event); e != nil {
 						t.Fatal(e)
+					}
+				}
+				if conflict && !huge {
+					for n, part := range []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "private-call", Name: "read", Args: map[string]any{"path": "source"}}}, {FunctionResponse: &genai.FunctionResponse{ID: "private-call", Name: "read", Response: map[string]any{"result": "private-evidence-marker"}}}} {
+						inner := knowledgeSelectionEvent(int64(n+1), fmt.Sprintf("worker-%d", n), "worker", "invocation", part).Event
+						outer := knowledgeSelectionEvent(int64(n+1), fmt.Sprintf("private-%d", n), "bot_runtime", "", nil).Event
+						outer.Author = "bot_runtime"
+						outer.Content = nil
+						outer.Actions.StateDelta = map[string]any{store.BotPrivateWorkerTraceKey: store.BotPrivateWorkerTrace{WorkerID: "reader", DispatchID: "dispatch", Phase: store.BotPrivateWorkerEvent, Event: inner}}
+						if e = ss.AppendFleetEvent(auth, receipt.Run.SessionID.String(), outer); e != nil {
+							t.Fatal(e)
+						}
+					}
+				}
+				if !huge {
+					page, pageErr := ss.(store.BoundedTranscriptReader).ReadTranscriptPage(worker, "astonish", owner, receipt.Run.SessionID.String(), store.TranscriptPageRequest{Direction: store.TranscriptAscending, Limit: knowledgeCurrentEvents, MaxBytes: knowledgeCurrentBytes})
+					if pageErr != nil {
+						t.Fatalf("persisted current evidence read: %v", pageErr)
+					}
+					privateEvents := 0
+					for _, row := range page.Events {
+						_, present, decodeErr := store.DecodeBotPrivateWorkerTrace(row.Event)
+						if decodeErr != nil {
+							t.Fatalf("persisted private evidence decode: %v", decodeErr)
+						}
+						if present {
+							privateEvents++
+						}
+					}
+					if conflict && privateEvents != 2 {
+						t.Fatalf("persisted private envelopes: got %d, want 2", privateEvents)
 					}
 				}
 				worker = w.knowledgeCommitContext(worker, repo, ss)
@@ -219,6 +287,13 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 				return nil
 			}
 			r := commit("Use compact bullets", false)
+			var second *store.BotKnowledgeExtraction
+			if conflict {
+				second = commit("Use numbered bullets", false)
+				if len(r.Input.Outcome.Tools) != 1 || !strings.Contains(r.Input.Outcome.Tools[0].Result, "private-evidence-marker") || len(second.Input.Outcome.Tools) != 1 {
+					t.Fatalf("private evidence missing: %+v %+v", r.Input.Outcome.Tools, second.Input.Outcome.Tools)
+				}
+			}
 			raw, _ := json.Marshal(r.Input)
 			if r.State != store.BotKnowledgeExtractionPending || len(raw) > store.BotKnowledgeExtractionMaxInputBytes || !r.Input.Selection.RecentHome.OmittedBefore {
 				t.Fatalf("not bounded pending %+v bytes %d", r, len(raw))
@@ -226,11 +301,43 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/format.md", Content: "# Format\nUse compact bullets.\n"}}}
 			decision, _ := json.Marshal(d)
 			llm.response = &model.LLMResponse{Content: genai.NewContentFromText(string(decision), "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 50}}
-			if err = w.reconcileKnowledge(auth, repo, ss, *b); err != nil {
+			if conflict {
+				workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
+				backend.publicationError = fmt.Errorf("temporary publication unavailable")
+				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r); err == nil {
+					t.Fatal("transient disappeared")
+				}
+				transient, e := journal.ReadBotKnowledgeExtraction(auth, r.Input.Source)
+				if e != nil || transient.State != store.BotKnowledgeExtractionPrepared || llm.calls != 1 {
+					t.Fatalf("transient: %+v %v", transient, e)
+				}
+				backend.publicationError = nil
+				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, transient); err != nil {
+					t.Fatal(err)
+				}
+				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, second); err != nil {
+					t.Fatal(err)
+				}
+				held, e := journal.ReadBotKnowledgeExtraction(auth, second.Input.Source)
+				if e != nil || held.State != store.BotKnowledgeExtractionHeld || held.HoldReason != store.BotKnowledgeHoldStaleCAS || llm.calls != 2 {
+					t.Fatalf("stale: %+v %v calls=%d", held, e, llm.calls)
+				}
+				calls := backend.publicationCalls
+				w.Stop()
+				restarted := &BotWorker{config: w.config}
+				for range 2 {
+					if err = restarted.reconcileKnowledge(auth, repo, ss, *b); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if backend.publicationCalls != calls || llm.calls != 2 {
+					t.Fatal("restart retried or regenerated")
+				}
+			} else if err = w.reconcileKnowledge(auth, repo, ss, *b); err != nil {
 				t.Fatal(err)
 			}
 			saved, err := journal.ReadBotKnowledgeExtraction(auth, r.Input.Source)
-			if err != nil || saved.State != store.BotKnowledgeExtractionCommitted || llm.calls != 1 {
+			if err != nil || saved.State != store.BotKnowledgeExtractionCommitted || (!conflict && llm.calls != 1) {
 				t.Fatalf("learned %+v %v calls %d", saved, err, llm.calls)
 			}
 			data, err := os.ReadFile(filepath.Join(backend.root, "preferences", "format.md"))
@@ -240,7 +347,15 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			// Real read-only history still serves the retained Home independently.
 			streamCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			req, _ := http.NewRequestWithContext(streamCtx, "GET", server.URL+"/bots/"+b.ID.String()+"/sessions/"+b.HomeSessionID.String()+"/events?scope="+string(scope), nil)
+			historySession := b.HomeSessionID.String()
+			if conflict {
+				run, e := repo.GetRun(auth, b.ID, r.Input.Source.RunID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				historySession = run.SessionID.String()
+			}
+			req, _ := http.NewRequestWithContext(streamCtx, "GET", server.URL+"/bots/"+b.ID.String()+"/sessions/"+historySession+"/events?scope="+string(scope), nil)
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -252,6 +367,9 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			scan.Buffer(make([]byte, 4096), 1024*1024)
 			replayed := false
 			for scan.Scan() {
+				if strings.Contains(scan.Text(), "private-evidence-marker") || strings.Contains(scan.Text(), store.BotPrivateWorkerTraceKey) {
+					t.Fatal("public history leaked private evidence")
+				}
 				if scan.Text() == "event: replay_complete" {
 					replayed = true
 					break
@@ -261,6 +379,9 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T) {
 			cancel()
 			if !replayed {
 				t.Fatal("history missing replay", scan.Err())
+			}
+			if conflict {
+				return
 			}
 			for _, tc := range []struct {
 				message string

@@ -237,6 +237,40 @@ func (journeyHomeBackend) EnsureBotHome(_ context.Context, s sandbox.BotHomeScop
 	return &sandbox.BotHomeBinding{Scope: s, Backend: "controlled", Ref: "journey-home"}, nil
 }
 
+func (journeyHomeBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h == nil || h.Validate() != nil || h.Backend != "controlled" || h.Ref != "journey-home" {
+		return store.ErrBotNotFound
+	}
+	return nil
+}
+
+// Controlled executors have no OS processes; the durable commit still records
+// one immutable generation before any scripted model or tool can run.
+func (journeyHomeBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil {
+		return nil, err
+	}
+	if err = (journeyHomeBackend{}).RecoverBotHome(ctx, h); err != nil {
+		return nil, err
+	}
+	return commit(func() (*store.BotExecutorIdentity, error) {
+		return &store.BotExecutorIdentity{Reservation: r, Backend: r.Home.Backend, DeploymentLocator: "controlled-http", ResourceName: r.CanonicalSessionID, ResourceID: r.Generation.String()}, nil
+	})
+}
+func (journeyHomeBackend) RevokeBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	if i.DeploymentLocator != "controlled-http" || i.ResourceID != i.Reservation.Generation.String() {
+		return store.ErrBotConflict
+	}
+	return ctx.Err()
+}
+func (b journeyHomeBackend) VerifyBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	return b.RevokeBotRunExecutor(ctx, i)
+}
+
 type journeyFilesBackend struct{ synthesisHTTPBackend }
 
 func (b journeyFilesBackend) OpenBotContent(ctx context.Context, binding *sandbox.BotHomeBinding, ref store.BotContentRef, r store.BotFileRange) (*store.BotFileStream, error) {
@@ -668,6 +702,9 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	if b.Status != store.BotPaused {
 		t.Fatal("reviewed configuration resumed the paused Bot")
 	}
+	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
+		t.Fatal(err)
+	}
 	home := store.BotHomeBinding{ID: uuid.New(), BotID: b.ID, Scope: store.BotScopePersonal, Backend: "controlled", StorageKey: "journey-home", Revision: 1}
 	registryCtx, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindService, ClientID: "journey-registry", Authentication: execution.AuthMethod("internal"), Surface: execution.SurfaceCode, Actor: "journey-registry", OrgSlug: org.Slug, TeamSlug: team.Slug, Authenticated: true, Scopes: []string{entstore.BotHomeRegistrationScope}})
 	if err != nil {
@@ -927,12 +964,41 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	assertHomeReports(0)
 	firstSession := run.SessionID
 	firstFence := run.Lease.Fence
+	// This controlled synchronous executor has joined and has no OS processes.
+	// Settle its immutable generation before reopening the approval continuation.
+	settleControlledRun := func(r store.BotRun) {
+		t.Helper()
+		executors := repo.(store.BotRunExecutorStore)
+		control, err := executors.GetBotRunExecutor(ownerCtx, b.ID, r.ID, r.Lease.Fence)
+		if err != nil || control == nil || control.Identity == nil {
+			t.Fatalf("controlled executor binding: %+v err=%v", control, err)
+		}
+		cleanup, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindService, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, ClientID: "journey-cleanup", OrgSlug: org.Slug, TeamSlug: team.Slug, Scopes: []string{store.BotCleanupScope}, Authenticated: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = executors.BeginBotRunExecutorRevocation(cleanup, b.ID, r.ID, r.Lease.Fence); err != nil {
+			t.Fatal(err)
+		}
+		identity := *control.Identity
+		if err = pool.ReleaseBotRunExecutor(identity); err != nil {
+			t.Fatal(err)
+		}
+		cleanup = store.WithBotExecutorQuiescenceVerifier(cleanup, (journeyHomeBackend{}).VerifyBotRunExecutor)
+		if err = executors.ConfirmBotRunExecutorQuiesced(cleanup, identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settleControlledRun(run)
 	worker.Stop()
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	_, db, err = entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
 		t.Fatal(err)
 	}
 	worker = makeWorker(true)
@@ -1042,6 +1108,7 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	if secondApproval.ID == uuid.Nil {
 		t.Fatal("missing second approval")
 	}
+	settleControlledRun(secondRun)
 	request("POST", path+"/approvals/"+secondApproval.ID.String()+"/decision", fmt.Sprintf(`{"status":"approved","action_digest":%q}`, secondApproval.ActionDigest), 200)
 	request("POST", secondPath+"/resume", fmt.Sprintf(`{"approval_id":%q}`, secondApproval.ID.String()), 202)
 	worker.Stop()
@@ -1250,6 +1317,9 @@ func TestBotChatFirstConversationHTTPAcceptance(t *testing.T) {
 	}
 	_, db, err = entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
 		t.Fatal(err)
 	}
 	request(path, body, 202, &replay)

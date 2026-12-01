@@ -35,6 +35,9 @@ func sqlRunControlFromRow(id, rid uuid.UUID, version int64, status, worker strin
 		return sqlRunControl{}, err
 	}
 	control := record.Control
+	if err := validateBotExecutorControls(control); err != nil {
+		return sqlRunControl{}, err
+	}
 	if err := validateRuntimePayload(record.botRuntimeInline); err != nil {
 		return sqlRunControl{}, err
 	}

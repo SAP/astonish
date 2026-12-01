@@ -120,6 +120,8 @@ func (o *botStoredOutcome) UnmarshalJSON(raw []byte) error {
 }
 
 type botStoredRun struct {
+	ExecutorControlVersion      int                                `json:"-"`
+	Executors                   map[int64]store.BotExecutorControl `json:"-"`
 	TeardownConfirmedFence      int64                              `json:"-"`
 	EmployeeOutcomes            map[int64]botStoredOutcome         `json:"employee_outcomes,omitempty"`
 	EmployeeScheduleCoordinator bool                               `json:"employee_schedule_coordinator,omitempty"`
@@ -749,6 +751,14 @@ func (r *botRepository) ClaimRun(ctx context.Context, req store.BotClaimRequest)
 		}
 		if !interactiveStatus(run.Run, rec.Bot.Status) || rec.Bot.Version != run.Run.Version || rec.ActiveRunID != nil || run.Run.Status != store.RunQueued {
 			return store.ErrBotConflict
+		}
+		if db, ok := tx.(botExecutorDB); ok {
+			if err := db.lockExecutorRoot(ctx, *rec); err != nil {
+				return err
+			}
+			if err := db.executorPredecessors(ctx, req.BotID, req.RunID, -1); err != nil {
+				return err
+			}
 		}
 		queuedAt := run.Run.StateCommittedAt
 		if queuedAt.IsZero() {

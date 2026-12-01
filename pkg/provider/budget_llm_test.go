@@ -34,6 +34,30 @@ func meter(t *testing.T, tokens int64) *bot.SharedRunBudget {
 	}
 	return b
 }
+func TestBudgetLLMPriceSnapshotDoesNotCharge(t *testing.T) {
+	b := meter(t, 1000)
+	before := b.Usage()
+	options := budgetOptions()
+	value := int64(17)
+	options.Price = func(int64, int64) (*int64, error) { return &value, nil }
+	llm := wrap(t, &budgetTestLLM{}, b, options)
+	cost, err := llm.Price(3, 4)
+	if err != nil || cost == nil || *cost != 17 {
+		t.Fatal(cost, err)
+	}
+	*cost = 99
+	if value != 17 {
+		t.Fatal("tariff pointer was not detached")
+	}
+	after := b.Usage()
+	if before.InputTokens != after.InputTokens || before.OutputTokens != after.OutputTokens || (before.CostMicros == nil) != (after.CostMicros == nil) || before.CostMicros != nil && *before.CostMicros != *after.CostMicros {
+		t.Fatal("price inquiry charged budget")
+	}
+	if _, err := llm.Price(3, 4); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func budgetOptions() provider.BudgetLLMOptions {
 	return provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 10, nil }}
 }

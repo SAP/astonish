@@ -77,6 +77,12 @@ func (b *BotHomeBinding) Equal(other *BotHomeBinding) bool {
 // BotHomeBackend is optional. Ensure is idempotent and never adopts storage with
 // conflicting ownership. DestroySession must not delete the independent home.
 // Purging a home is deliberately not part of run/session cleanup.
+// BotHomeRecoveryBackend checks an exact registered binding without allocating
+// replacement storage or starting compute. Ensure remains explicit provisioning.
+type BotHomeRecoveryBackend interface {
+	RecoverBotHome(context.Context, *BotHomeBinding) error
+}
+
 type BotHomeBackend interface {
 	EnsureBotHome(context.Context, BotHomeScope) (*BotHomeBinding, error)
 }

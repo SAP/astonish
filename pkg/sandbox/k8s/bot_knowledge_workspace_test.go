@@ -118,6 +118,28 @@ func TestBotKnowledgeValidation(t *testing.T) {
 	}
 }
 
+func TestBotKnowledgeK8sClassification(t *testing.T) {
+	for _, code := range []string{sandbox.BotKnowledgeWorkspaceStaleCASCode, "unknown", ""} {
+		t.Run(code, func(t *testing.T) {
+			b, h, _ := knowledgeBackend(t, false)
+			l, r := knowledgeFixture(h)
+			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
+				return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
+					if _, e := bufio.NewReader(o.Stdin).ReadBytes('\n'); e != nil {
+						return e
+					}
+					return json.NewEncoder(o.Stdout).Encode(map[string]string{"error_code": code})
+				}), nil
+			}
+			ctx := sandbox.WithBotKnowledgeCommitBarrier(t.Context(), func(f func() error) error { return f() })
+			_, e := b.PublishBotKnowledge(ctx, h, l, r, func(context.Context) error { return nil })
+			if errors.Is(e, store.ErrBotKnowledgeStaleCAS) != (code == sandbox.BotKnowledgeWorkspaceStaleCASCode) || e == nil {
+				t.Fatalf("classification %s: %v", code, e)
+			}
+		})
+	}
+}
+
 func TestBotKnowledgeWarmCommitTransport(t *testing.T) {
 	b, h, client := knowledgeBackend(t, false)
 	l, r := knowledgeFixture(h)

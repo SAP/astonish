@@ -129,19 +129,19 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 		}); ok {
 			scope.Services.BotContentStagingFactory = staging.BotContentStaging
 		}
-		files, filesOK := b.(sandbox.BotHomeFilesBackend)
-		homes, homesOK := b.(sandbox.BotHomeBackend)
-		if !filesOK || !homesOK {
+		recovery, recoveryOK := b.(sandbox.BotHomeRecoveryBackend)
+		if !recoveryOK {
 			return nil, store.ErrBotUnsupported
 		}
-		exact, err := homes.EnsureBotHome(ctx, sandbox.BotHomeScope{OrgID: r.Principal.OrgSlug, TeamID: r.Principal.TeamSlug, UserID: r.Bot.OwnerID.String(), BotID: r.Bot.ID.String()})
+		selected, saved, err := entstore.ResolveBotHomeBinding(ctx, repo, r.Bot.ID)
 		if err != nil {
 			return nil, err
 		}
-		if exact == nil {
+		if selected.Home != r.Bot.Home {
 			return nil, store.ErrBotConflict
 		}
-		if err := entstore.SelectBotHomeConfiguration(ctx, repo, *exact, files); err != nil {
+		exact := &saved
+		if err = recovery.RecoverBotHome(ctx, exact); err != nil {
 			return nil, err
 		}
 		guard := botLiveGuard{repo: repo, request: r}
@@ -177,17 +177,22 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 		if r.Bot.HomeSessionID == uuid.Nil {
 			return nil, store.ErrBotConflict
 		}
-		if binder, ok := b.(sandbox.BotHomeSessionBinder); ok {
-			if err := binder.BindBotHomeSession(exact, id); err != nil {
-				return nil, err
-			}
+		// Admission belongs exclusively to Supervisor/HomeManager. Production
+		// validates that reservation instead of allocating canonical compute here.
+		executors, ok := repo.(store.BotRunExecutorStore)
+		if !ok {
+			return nil, store.ErrBotUnsupported
 		}
-		pool.SetSessionScope(id, r.Principal.OrgSlug, r.Principal.TeamSlug)
-		if err := sandbox.BindBotHome(pool, id, exact); err != nil {
+		if _, ok := b.(sandbox.BotRunExecutorBackend); !ok {
+			return nil, store.ErrBotUnsupported
+		}
+		control, err := executors.GetBotRunExecutor(ctx, r.Bot.ID, r.Run.ID, r.Run.Lease.Fence)
+		if err != nil {
 			return nil, err
 		}
-		pool.GetOrCreateWithTemplate(id, r.Version.SandboxTemplate)
-		pool.Alias(r.Run.SessionID.String(), id)
+		if control.Reservation.Home != r.Bot.Home || control.Reservation.CanonicalSessionID != id || control.Reservation.WorkerID != r.Run.Lease.WorkerID || (control.State != store.BotExecutorReserved && control.State != store.BotExecutorBound) {
+			return nil, store.ErrBotConflict
+		}
 		catalog := *shared
 		// These are the retained Home mount targets installed by the backends,
 		// not the daemon HOME or ephemeral /workspace. Resolve the target from
@@ -211,7 +216,14 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 			VerifyIsolation: guard.check, Cleanup: func() {}}
 		if workspaceBackend, ok := b.(sandbox.BotHomeWorkspaceBackend); ok {
 			if tasks, ok := repo.(store.BotTaskStore); ok {
-				workspace := &launcher.BotTaskWorkspace{Backend: workspaceBackend, Bots: repo, Tasks: tasks}
+				workspace := &launcher.BotTaskWorkspace{Backend: workspaceBackend, Bots: repo, Tasks: tasks, PrepareMutation: func(live context.Context) error {
+					if err := guard.check(live); err != nil {
+						return err
+					}
+					// BindRun already staged the exact configured template and leased
+					// reservation. Join that client, never invent a backend recipe.
+					return sandbox.EnsureToolClientReady(live, pool.GetOrCreate(id), id)
+				}}
 				if err := workspace.Install(); err != nil {
 					return resources, err
 				}

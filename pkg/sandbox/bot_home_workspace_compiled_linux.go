@@ -98,6 +98,12 @@ func (p *compiledWorkspace) run(line []byte, err error) error {
 		defer unix.Flock(int(lifetime.Fd()), unix.LOCK_UN)
 	}
 	lockFlags := unix.O_RDWR
+	switch p.q.Op {
+	case "resolve", "read", "snapshot", "list", workspaceKnowledgeSnapshot, workspaceKnowledgeVerify:
+		// Shared flock needs only a read descriptor. O_RDWR fails on the
+		// read-only retained-storage attachment used before lazy execution.
+		lockFlags = unix.O_RDONLY
+	}
 	if p.q.Op == "publish" || p.q.Op == "write" || p.q.Op == "restore" || p.q.Op == workspaceKnowledgePublish {
 		lockFlags |= unix.O_CREAT
 	}
@@ -1541,7 +1547,7 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 			digest = workspaceHash(b)
 		}
 		if digest != prop.ExpectedDigest {
-			return nil, errors.New("knowledge CAS")
+			return map[string]string{"error_code": BotKnowledgeWorkspaceStaleCASCode}, nil
 		}
 		staged[prop.Path] = []byte(prop.Content)
 	}

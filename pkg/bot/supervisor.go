@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -137,10 +138,14 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 				return zero, errors.Join(err, claimErr)
 			}
 			result := supervisorOutcome(zero, err)
+			result.Usage = input.Run.Usage
+			if input.Run.Lease.Fence == 0 && input.Run.StartedAt == nil && len(input.Run.Checkpoint) == 0 && input.Run.Usage == (store.BotUsage{}) {
+				result.Usage.CostMicros = new(int64)
+			}
 			if bindErr := s.bindFailureWork(ctx, lease, &result, err); bindErr != nil {
 				return result, errors.Join(err, bindErr)
 			}
-			commitErr := s.config.Store.CommitRun(ctx, store.BotRunCommit{ModelSelection: result.ModelSelection, Lease: lease, Status: result.Status, Report: result.Report})
+			commitErr := s.config.Store.CommitRun(ctx, store.BotRunCommit{ModelSelection: result.ModelSelection, Lease: lease, Status: result.Status, Report: result.Report, Usage: result.Usage})
 			return result, errors.Join(err, commitErr)
 		}
 		return zero, err
@@ -211,6 +216,19 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 	lease, err := s.config.Store.ClaimRun(ctx, store.BotClaimRequest{BotID: botID, RunID: runID, WorkerID: s.config.WorkerID, Now: now, ExpiresAt: now.Add(s.config.LeaseDuration)})
 	if err != nil {
 		return zero, err
+	}
+	var reservation *store.BotExecutorReservation
+	var executorCommit sandbox.BotExecutorCommit
+	if input.Run.RequiresPhysicalHome() {
+		if executors, ok := s.config.Store.(store.BotRunExecutorStore); ok {
+			reservation, err = executors.ReserveBotRunExecutor(ctx, lease, home)
+			if err != nil {
+				return zero, err
+			}
+			executorCommit = func(work func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+				return executors.WithBotRunExecutorCommit(ctx, *reservation, work)
+			}
+		}
 	}
 	var expiry time.Time
 	if prepared.Mandate != nil {
@@ -286,7 +304,7 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 		request.Work, err = workStore.LoadWork(runCtx, lease)
 	}
 	if err == nil && input.Run.RequiresPhysicalHome() {
-		err = s.config.Homes.BindRun(runCtx, HomeRunBinding{Home: home, PhysicalSessionID: input.Run.SessionID, Lease: lease})
+		err = s.config.Homes.BindRun(runCtx, HomeRunBinding{Template: input.Version.SandboxTemplate, Executor: reservation, ExecutorCommit: executorCommit, Home: home, PhysicalSessionID: input.Run.SessionID, Lease: lease})
 	}
 	if err == nil {
 		err = runCtx.Err()

@@ -343,7 +343,19 @@ func (w *BotWorker) loadScope(ctx context.Context, r bot.RunRequest) (*launcher.
 		}
 		return observeBotResolvedModel(r, w.config.WorkerID, p, m, llm), nil
 	}}
-	return &launcher.BotChatScope{Services: svc, Sessions: ss, Models: resolver, OwnerEmail: w.ownerEmailResolver(r), Cleanup: func() {}}, nil
+	recall := func(c context.Context) (store.BotKnowledgeRecallProjection, error) {
+		backend, ok := w.config.Sandbox.(launcher.BotKnowledgeHomePublisher)
+		if !ok {
+			return store.BotKnowledgeRecallProjection{}, store.ErrBotUnsupported
+		}
+		repo := svc.Bots
+		if r.Bot.Scope == store.BotScopePersonal {
+			repo = svc.PersonalBots
+		}
+		workspace := launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
+		return workspace.ReadCommitted(c, r.Bot.ID)
+	}
+	return &launcher.BotChatScope{Services: svc, Sessions: ss, Models: resolver, KnowledgeRecall: recall, OwnerEmail: w.ownerEmailResolver(r), Cleanup: func() {}}, nil
 }
 
 func (w *BotWorker) Start(ctx context.Context) {
@@ -664,7 +676,7 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 							continue
 						}
 					}
-					if r.Status == store.RunInterrupted {
+					if r.Status == store.RunInterrupted || r.Status.Terminal() {
 						if err := w.confirmCancelledRun(ctx, repo, b.ID, r.ID); err != nil && !errors.Is(err, store.ErrBotConflict) && !errors.Is(err, store.ErrBotUnsupported) {
 							failures = append(failures, err)
 						}

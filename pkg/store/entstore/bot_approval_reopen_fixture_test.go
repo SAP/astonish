@@ -11,6 +11,7 @@ import (
 	personalent "github.com/SAP/astonish/ent/personal"
 	teament "github.com/SAP/astonish/ent/team"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
@@ -90,6 +91,35 @@ func ApprovalScopeReopenFixture(t *testing.T, scope store.BotScope, protocols ..
 		err = teamClient.Bot.UpdateOneID(b.ID).SetStatus("active").SetHomeBinding(data).Exec(ctx)
 	} else {
 		err = client.Bot.UpdateOneID(b.ID).SetStatus("active").SetHomeBinding(data).Exec(ctx)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pin the trusted controlled locator as production provisioning now does.
+	// These protocol fixtures retain staging IO; they do not claim physical storage.
+	selection, err := botJSONMap(botContentHomeSelection{Home: home, Binding: sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "org", TeamID: "team", UserID: owner.String(), BotID: b.ID.String()}, Backend: "controlled", Ref: home.StorageKey}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]any
+	if scope == store.BotScopeTeam {
+		row, e := teamClient.Bot.Get(ctx, b.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		metadata = row.Data
+	} else {
+		row, e := client.Bot.Get(ctx, b.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		metadata = row.Data
+	}
+	metadata[botContentHomeSelectionKey] = selection
+	if scope == store.BotScopeTeam {
+		err = teamClient.Bot.UpdateOneID(b.ID).SetData(metadata).Exec(ctx)
+	} else {
+		err = client.Bot.UpdateOneID(b.ID).SetData(metadata).Exec(ctx)
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -158,6 +158,9 @@ func testBotAgentContinuityRestartHTTP(t *testing.T, cancel bool) {
 		return json.Marshal(map[string]any{"url": url, "final_url": url, "status": response.StatusCode, "content": string(body), "content_type": response.Header.Get("Content-Type"), "truncated": false})
 	}
 	files := newComposedHTTPFiles(t, f.dataDir, repo, f.b, nil)
+	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
+		t.Fatal(err)
+	}
 	worker, err := daemon.NewBotWorker(daemon.BotWorkerConfig{Backend: db, Sandbox: synthesisHTTPBackend{files: files.disk}, Pool: f.pool, MandatePolicy: policy, WorkerID: "restart-worker", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(_ context.Context, principal execution.Principal, _ store.BotScope, _, _ string) (model.LLM, error) {
 		// Resolution also covers the post-run Employee presentation, which uses
 		// the production directory-authenticated owner, not an execution mandate.

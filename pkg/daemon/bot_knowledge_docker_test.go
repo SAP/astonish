@@ -3,12 +3,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"iter"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
+	configpkg "github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/provider"
@@ -27,6 +33,19 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 	if os.Getenv("ASTONISH_TEST_TASK_WORKSPACE") != "1" {
 		t.Skip("explicit owned Docker acceptance required")
 	}
+	image := os.Getenv("ASTONISH_SANDBOX_IMAGE")
+	layers := os.Getenv("ASTONISH_BOT_HOME_TEST_LAYERS")
+	if image == "" || !filepath.IsAbs(layers) {
+		t.Fatal("explicit existing local ASTONISH_SANDBOX_IMAGE and absolute ASTONISH_BOT_HOME_TEST_LAYERS required")
+	}
+	if _, err := os.Stat(filepath.Join(layers, sandbox.BaseTemplateID, "rootfs", "bin", "sh")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput()
+	if err != nil {
+		t.Fatalf("existing local image required (no pulls): %v %s", err, out)
+	}
+	image = strings.TrimSpace(string(out))
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +60,7 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer platform.Close()
+			defer func() { platform.Close() }()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "knowledge", Name: "Knowledge", Status: "active"}
 			if err = platform.Organizations().Create(c, org); err != nil {
 				t.Fatal(err)
@@ -71,8 +90,11 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			backend, err := docker.New(docker.Config{Sessions: sandbox.NewSessionRegistryFromStore(sessionStore), LayersDir: os.Getenv("ASTONISH_BOT_HOME_TEST_LAYERS"), OverlayMode: "fuse", UppersDir: filepath.Join(dir, "uppers"), SandboxImage: os.Getenv("ASTONISH_SANDBOX_IMAGE")})
+			backend, err := docker.New(docker.Config{Sessions: sandbox.NewSessionRegistryFromStore(sessionStore), LayersDir: layers, OverlayMode: "fuse", UppersDir: filepath.Join(dir, "uppers"), SandboxImage: image})
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err = platform.InstallBotContentHomeBackend(backend); err != nil {
 				t.Fatal(err)
 			}
 			llm := &knowledgeAdapterModel{}
@@ -134,6 +156,12 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 			if err = backend.WaitForSessionReady(auth, b.HomeSessionID.String()); err != nil {
 				t.Fatal(err)
 			}
+			if err = backend.RecoverBotHome(auth, h); err != nil {
+				t.Fatal(err)
+			}
+			if err = entstore.SelectBotHomeConfiguration(auth, repo, *h, backend); err != nil {
+				t.Fatal(err)
+			}
 			if err = pin(auth, b.HomeSessionID.String(), "controlled", "model"); err != nil {
 				t.Fatal(err)
 			}
@@ -142,8 +170,16 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err = repo.Get(auth, b.ID)
-			if err != nil {
+			if err = initializeBotHomeDocuments(auth, backend, h, v, func(commit func() error) error {
+				live, e := entstore.AuthorizeBotHomeSetup(auth, repo, b.ID, b.Revision)
+				if e != nil {
+					return e
+				}
+				if live.Home != b.Home || live.Version != b.Version {
+					return store.ErrBotConflict
+				}
+				return commit()
+			}); err != nil {
 				t.Fatal(err)
 			}
 			journal := repo.(store.BotKnowledgeExtractionStore)
@@ -278,7 +314,137 @@ func TestBotKnowledgeDockerEveryTurn(t *testing.T) {
 			if llm.calls != 2 {
 				t.Fatalf("prepared/committed model replay: %d", llm.calls)
 			}
-			t.Log("physical committed preference after first turn, short correction, prepared worker restart; no save tool or model replay")
+			// Reopen SQL and the backend registry before a fresh ordinary answer.
+			// The scripted model derives its reply from production recall context;
+			// the new question contains none of the retained preference.
+			platform.Close()
+			_, platform, err = entstore.NewPlatformServices(c, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err = platform.ForOrg(org.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, ss = data.ForTeam(team.Slug).Bots(), data.ForTeam(team.Slug).Sessions()
+			if scope == store.BotScopePersonal {
+				repo, ss = data.ForUser(owner.String()).Bots(), data.ForUser(owner.String()).Sessions()
+			}
+			sessionStore, err = sandbox.NewLocalSessionStore(filepath.Join(dir, "registry"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend, err = docker.New(docker.Config{Sessions: sandbox.NewSessionRegistryFromStore(sessionStore), LayersDir: layers, OverlayMode: "fuse", UppersDir: filepath.Join(dir, "uppers"), SandboxImage: image})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = platform.InstallBotContentHomeBackend(backend); err != nil {
+				t.Fatal(err)
+			}
+			platform.SetBotActivationReadiness(func(context.Context, store.Bot, store.BotVersion) error { return nil })
+			if err = backend.RecoverBotHome(c, h); err != nil {
+				t.Fatal(err)
+			}
+			if err = backend.BindBotHomeSession(h, b.HomeSessionID.String()); err != nil {
+				t.Fatal(err)
+			}
+			if err = backend.PrepareBotHomeSession(c, h, b.HomeSessionID.String()); err != nil {
+				t.Fatal(err)
+			}
+			answer := &physicalKnowledgeAnswerModel{}
+			pool := sandbox.NewBackendPool(backend, sandbox.ResourceLimits{}, sandbox.NewSessionRegistryFromStore(sessionStore))
+			config.Backend, config.Sandbox, config.Pool = platform, backend, pool
+			config.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+				return answer, nil
+			}
+			config.Prepare = func(context.Context, bot.RunRequest, *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+				return &launcher.BotChatSafeResources{ChatConfig: &configpkg.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: "/root", PolicyRuntime: agent.BotPolicyRuntime{Guard: recallAnswerGuard{}, Classifier: botUnknownClassifier{}}, VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}, nil
+			}
+			restarted, err = NewBotWorker(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth, _, err = restarted.authenticateOwner(c, BotSchedulerScope{org.Slug, team.Slug, owner.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = repo.Get(auth, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			question := "How should you format the next report?"
+			run, err := repo.RequestRun(auth, store.BotRunRequest{BotID: b.ID, Version: b.Version, Trigger: store.TriggerManual, Instructions: question, IdempotencyKey: "ordinary-reopened-answer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity := execution.BotRunIdentity{BotID: b.ID, RunID: run.ID, Version: b.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug}
+			worker := execution.WithBotRunIdentity(auth, identity)
+			_, err = repo.ClaimRun(worker, store.BotClaimRequest{BotID: b.ID, RunID: run.ID, WorkerID: config.WorkerID, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err = repo.GetRun(worker, b.ID, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, err := repo.GetVersion(worker, b.ID, b.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomySupervised})
+			if err != nil {
+				t.Fatal(err)
+			}
+			budget, err := bot.NewRunBudget(version.Budget, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			principal, _ := execution.PrincipalFromContext(auth)
+			result, err := restarted.runtime.Start(auth, bot.RunRequest{Bot: *b, Version: *version, Run: *run, Principal: principal, Policy: policy, Budget: budget, Instructions: question}, func(context.Context, bot.RuntimeEvent) error { return nil })
+			if err != nil {
+				var cause error
+				if result.Failure != nil {
+					cause = result.Failure.Cause
+				}
+				t.Fatalf("ordinary runtime: %v; failure=%+v; cause=%v", err, result.Failure, cause)
+			}
+			// The production review may request bounded text repairs because this
+			// provider-only script supplies no factual-source attestation. Require
+			// the delivered recalled answer, not a single producer invocation.
+			if (result.Status != store.RunSucceeded && result.Status != store.RunPartial) || answer.calls < 1 || answer.calls > 3 || answer.memorySaves != 0 || !strings.Contains(result.Report.Summary, "compact bullets and dated headings") {
+				t.Fatalf("ordinary recalled answer: %+v model=%+v", result, answer)
+			}
+			t.Log("physical committed preference and correction survive reopened SQL/registry and ordinary answer; no memory_save or paid provider")
 		})
+	}
+}
+
+// No provider/network path: fail unless the ordinary runtime supplied the
+// committed advisory context, then answer using those exact retained bytes.
+type physicalKnowledgeAnswerModel struct{ calls, memorySaves int }
+
+func (*physicalKnowledgeAnswerModel) Name() string { return "physical-knowledge-script" }
+func (m *physicalKnowledgeAnswerModel) GenerateContent(_ context.Context, r *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	if response, ok := workerWorkAssessment(r, nil); ok {
+		return response
+	}
+	return func(yield func(*model.LLMResponse, error) bool) {
+		m.calls++
+		raw, _ := json.Marshal(r)
+		for _, content := range r.Contents {
+			if content == nil {
+				continue
+			}
+			for _, part := range content.Parts {
+				if part != nil && part.FunctionCall != nil && part.FunctionCall.Name == "memory_save" {
+					m.memorySaves++
+				}
+			}
+		}
+		if !strings.Contains(string(raw), "Use compact bullets and dated headings") {
+			yield(nil, fmt.Errorf("ordinary turn lacks committed corrected knowledge"))
+			return
+		}
+		yield(&model.LLMResponse{Content: genai.NewContentFromText("Use compact bullets and dated headings.", "model"), TurnComplete: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 7, CandidatesTokenCount: 3, TotalTokenCount: 10}}, nil)
 	}
 }

@@ -50,6 +50,11 @@ func NewBudgetLLM(inner model.LLM, budget execution.RunBudget, options BudgetLLM
 
 func (b *BudgetLLM) Name() string { return b.inner.Name() }
 
+// Price exposes the selected request-local tariff without another charge.
+func (b *BudgetLLM) Price(input, output int64) (*int64, error) {
+	return b.price(input, output)
+}
+
 func (b *BudgetLLM) price(input, output int64) (*int64, error) {
 	if b.options.Price == nil {
 		return nil, nil

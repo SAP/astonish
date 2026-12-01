@@ -35,9 +35,9 @@ describe('Harness Panel Layout', () => {
     })
 
     const chat = within(result.container)
-    // Expanded sidebar shows both section headings and the collapse control.
+    // Expanded ordinary-chat sidebar uses the helper default botsUiEnabled=false.
     await waitFor(() => {
-      expect(chat.getByText('Bots', { exact: true })).toBeVisible()
+      expect(chat.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
       expect(chat.getByText('Chats', { exact: true })).toBeVisible()
       expect(chat.getByTitle('Hide sidebar')).toBeVisible()
     })
@@ -46,7 +46,7 @@ describe('Harness Panel Layout', () => {
 
     await waitFor(() => {
       expect(result.container.querySelector('[data-testid="harness-panel"]')).toBeTruthy()
-      // Collapsed strip hides both headings and exposes the expand control.
+      // Collapsed strip hides Chats and exposes the expand control; Bots stays absent.
       expect(chat.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
       expect(chat.queryByText('Chats', { exact: true })).not.toBeInTheDocument()
       expect(chat.queryByTitle('Hide sidebar')).not.toBeInTheDocument()

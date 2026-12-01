@@ -10,10 +10,27 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/adk/session"
 	"google.golang.org/genai"
 
 	"github.com/SAP/astonish/pkg/store"
 )
+
+// botSkillEvidenceContent accepts only final, valid private evidence and retains
+// the inner observation time, not the later envelope persistence timestamp.
+func botSkillEvidenceContent(event *session.Event) (*genai.Content, time.Time) {
+	if event == nil {
+		return nil, time.Time{}
+	}
+	trace, present, err := store.DecodeBotPrivateWorkerTrace(event)
+	if present {
+		if err != nil || trace.Phase != store.BotPrivateWorkerEvent || trace.Event.Partial {
+			return nil, event.Timestamp
+		}
+		return trace.Event.Content, trace.Event.Timestamp
+	}
+	return event.Content, event.Timestamp
+}
 
 // commitBotSkill runs inside CommitRun's lease-fenced transaction. Semantic
 // conflicts produce a durable receipt, never discard an accepted deliverable.
@@ -43,23 +60,7 @@ func (r *botRepository) commitBotSkill(ctx context.Context, tx botDB, saved *bot
 			if err != nil {
 				return err
 			}
-			content := event.Content
-			observedAt := event.Timestamp
-			if event.Author == "bot_runtime" && event.Content == nil && !event.Partial {
-				var trace struct {
-					Phase string `json:"phase"`
-					Event *struct {
-						Content   *genai.Content
-						Timestamp time.Time
-						Partial   bool
-					} `json:"event"`
-				}
-				raw, marshalErr := json.Marshal(event.Actions.StateDelta["bot_private_worker_v1"])
-				if marshalErr == nil && json.Unmarshal(raw, &trace) == nil && trace.Phase == "event" && trace.Event != nil && !trace.Event.Partial {
-					content = trace.Event.Content
-					observedAt = trace.Event.Timestamp
-				}
-			}
+			content, observedAt := botSkillEvidenceContent(event)
 			if observedAt.After(*state.SelectedAt) && !event.Partial && content != nil {
 				for _, part := range content.Parts {
 					if part != nil && part.FunctionResponse != nil && part.FunctionResponse.Name == "execute_tool" {

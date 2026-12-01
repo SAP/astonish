@@ -26,6 +26,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/SAP/astonish/pkg/tools"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -33,8 +34,196 @@ import (
 	"google.golang.org/genai"
 )
 
+// selectedHTTPBackend checks an immutable restored locator before every cold read.
+type selectedHTTPBackend struct {
+	fileFirstHTTPBackend
+	exact      sandbox.BotHomeBinding
+	recoveries int
+	missing    bool
+}
+
+func (s *selectedHTTPBackend) RecoverBotHome(_ context.Context, h *sandbox.BotHomeBinding) error {
+	s.recoveries++
+	if *h != s.exact {
+		return store.ErrBotConflict
+	}
+	if s.missing {
+		return store.ErrBotNotFound
+	}
+	return nil
+}
+func (s *selectedHTTPBackend) PutBotContent(c context.Context, h *sandbox.BotHomeBinding, k store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
+	if *h != s.exact {
+		return nil, store.ErrBotConflict
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	key := "content-v1/" + uuid.NewString()
+	err = guard(func() error {
+		target := filepath.Join(s.documentsRoot, h.Scope.BotID, ".snapshots", key)
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0600)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &store.BotContentRef{Format: store.BotContentFormatVersion, Scope: store.BotContentScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, OwnerID: h.Scope.UserID, BotID: uuid.MustParse(h.Scope.BotID)}, Kind: k, Key: key, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), SizeBytes: size, Revision: revision}, nil
+}
+func (s *selectedHTTPBackend) ListBotHomeFiles(c context.Context, h *sandbox.BotHomeBinding, path, cursor string, limit int) (*store.BotFilePage, error) {
+	if *h != s.exact {
+		return nil, store.ErrBotConflict
+	}
+	s.lastBinding = *h
+	entries, err := os.ReadDir(filepath.Join(s.documentsRoot, h.Scope.BotID))
+	if err != nil {
+		return nil, err
+	}
+	page := &store.BotFilePage{Entries: []store.BotFileEntry{}}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		stat, err := s.StatBotHomeFile(c, h, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		page.Entries = append(page.Entries, *stat)
+	}
+	return page, nil
+}
+func TestBotSelectedHomeRecoveryHTTP(t *testing.T) {
+	db, owner := setupChannelResolverFixture(t, "selected-home", "original", "telegram", "linked")
+	org, err := db.ForOrg("selected-home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := org.ForUser(owner).Bots()
+	auth, _ := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner, OrgSlug: "selected-home", TeamSlug: "original", Authenticated: true})
+	version := store.DefaultBotVersion()
+	version.Charter = "Retain selected Home"
+	b, err := repo.Create(auth, store.BotCreateRequest{Name: "Selected", OwnerID: uuid.MustParse(owner), Version: version, IdempotencyKey: "selected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := store.BotHomeBinding{ID: uuid.New(), BotID: b.ID, Scope: store.BotScopePersonal, Backend: "docker", StorageKey: "restored-generation-7", Revision: 1}
+	service, _ := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindService, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceCode, OrgSlug: "selected-home", TeamSlug: "original", ClientID: "selected-home-test", Scopes: []string{entstore.BotHomeRegistrationScope}, Authenticated: true})
+	if err = entstore.RegisterBotHomeBinding(service, repo, entstore.BotHomeRegistration{BotID: b.ID, ExpectedRevision: b.Revision, Home: home}, func(context.Context, entstore.BotHomeRegistration) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	backend := &selectedHTTPBackend{exact: sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "selected-home", TeamID: "original", UserID: owner, BotID: b.ID.String()}, Backend: "docker", Ref: home.StorageKey}}
+	backend.documentsRoot = t.TempDir()
+	if err = os.MkdirAll(filepath.Join(backend.documentsRoot, b.ID.String()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(backend.documentsRoot, b.ID.String(), "MEMORY.md"), []byte("retained generation seven\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.(*entstore.Store).InstallBotContentHomeBackend(backend); err != nil {
+		t.Fatal(err)
+	}
+	if err = entstore.SelectBotHomeConfiguration(auth, repo, backend.exact, backend); err != nil {
+		t.Fatal(err)
+	}
+	team := &store.Team{ID: uuid.NewString(), Slug: "new-team", Name: "New", SchemaName: "team_new_team"}
+	unlock := lockDaemonFixtureProvisioning(t)
+	if err = org.Teams().CreateTeam(auth, team); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	if err = org.Teams().AddMember(auth, &store.TeamMembership{UserID: owner, TeamID: team.ID, Role: "member"}); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	if org.ForTeam(team.Slug) == nil {
+		unlock()
+		t.Fatal("new team unavailable")
+	}
+	unlock()
+	switchedPrincipal, _ := execution.PrincipalFromContext(auth)
+	switchedPrincipal.TeamSlug = team.Slug
+	switched, err := execution.WithPrincipal(auth, switchedPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &BotWorker{config: BotWorkerConfig{Sandbox: backend}}
+	if err = worker.prepareExistingBotHomeSession(switched, repo, b.ID); err != nil {
+		t.Fatalf("cold exact preflight: %v", err)
+	}
+	svc := &store.Services{Mode: store.ModePlatform, BotFilesFactory: (&BotWorker{config: BotWorkerConfig{Sandbox: backend}}).filesForRequest}
+	router := mux.NewRouter()
+	api.RegisterRoutes(router, svc, db, entstore.TenantMiddleware(db.(*entstore.Store)))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := execution.PrincipalFromContext(auth)
+		p.TeamSlug = team.Slug
+		c, _ := execution.WithPrincipal(r.Context(), p)
+		c = store.WithTenantContext(c, &store.TenantContext{OrgSlug: p.OrgSlug, TeamSlug: p.TeamSlug, UserID: owner})
+		router.ServeHTTP(w, r.WithContext(c))
+	}))
+	defer server.Close()
+	path := "/api/studio/bots/" + b.ID.String() + "/files?scope=personal"
+	response, err := server.Client().Get(server.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != 200 || !strings.Contains(string(raw), "MEMORY.md") || backend.lastBinding != backend.exact || backend.calls != 0 || backend.recoveries == 0 {
+		t.Fatalf("saved recovery status=%d body=%s binding=%+v ensures=%d recoveries=%d", response.StatusCode, raw, backend.lastBinding, backend.calls, backend.recoveries)
+	}
+	response, err = server.Client().Get(server.URL + "/api/studio/bots/" + b.ID.String() + "/files/download?scope=personal&path=MEMORY.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || string(raw) != "retained generation seven\n" {
+		t.Fatalf("saved bytes: status=%d body=%s err=%v", response.StatusCode, raw, err)
+	}
+	backend.missing = true
+	response, err = server.Client().Get(server.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode == 200 || backend.calls != 0 {
+		t.Fatalf("missing selected storage replaced: status=%d ensures=%d", response.StatusCode, backend.calls)
+	}
+}
+
 // Controlled compute, real temporary retained bytes. No Docker or external model
 // is involved; physical backend/remount acceptance remains a separate tier.
+func (b *fileFirstHTTPBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h == nil || h.Validate() != nil || h.Backend != "controlled" || h.Ref != "home-"+h.Scope.BotID {
+		return store.ErrBotNotFound
+	}
+	return nil
+}
+
+func (*fileFirstHTTPBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return commit(func() (*store.BotExecutorIdentity, error) {
+		return &store.BotExecutorIdentity{Reservation: r, Backend: r.Home.Backend, DeploymentLocator: "controlled-worker", ResourceName: r.CanonicalSessionID, ResourceID: r.Generation.String()}, nil
+	})
+}
+func (*fileFirstHTTPBackend) RevokeBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	if err := (workerTestPool{}).ReleaseBotRunExecutor(i); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+func (b *fileFirstHTTPBackend) VerifyBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	return b.RevokeBotRunExecutor(ctx, i)
+}
+
 type fileFirstHTTPBackend struct{ setupHomeFilesBackend }
 
 func (*fileFirstHTTPBackend) DestroySession(context.Context, string) error         { return nil }
@@ -102,6 +291,10 @@ func (s *fileFirstHTTPBackend) PublishBotArtifactSnapshot(c context.Context, h *
 		return nil, err
 	}
 	return &store.BotContentRef{Format: store.BotContentFormatVersion, Scope: store.BotContentScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, OwnerID: h.Scope.UserID, BotID: uuid.MustParse(h.Scope.BotID)}, Kind: store.BotContentArtifact, Key: key, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), SizeBytes: int64(len(data)), Revision: 1}, nil
+}
+
+func (s *fileFirstHTTPBackend) PutBotContent(c context.Context, h *sandbox.BotHomeBinding, k store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
+	return (&selectedHTTPBackend{fileFirstHTTPBackend: *s, exact: *h}).PutBotContent(c, h, k, size, body, revision, guard)
 }
 
 func (s *fileFirstHTTPBackend) OpenBotContent(c context.Context, h *sandbox.BotHomeBinding, ref store.BotContentRef, r store.BotFileRange) (*store.BotFileStream, error) {
@@ -362,6 +555,9 @@ func TestBotFileFirstWorkerHTTP(t *testing.T) {
 			registry := execution.NewBotTurnAuthorizationRegistry(10)
 			defer registry.Close()
 			backend := &fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}
+			if err = db.(*entstore.Store).InstallBotContentHomeBackend(backend); err != nil {
+				t.Fatal(err)
+			}
 			mdl := &fileFirstHTTPModel{t: t, bridge: scope == store.BotScopeTeam}
 			policy := newProductionBotMandatePolicy(db, &config.AppConfig{})
 			var receipts *launcher.BotFileReceipts

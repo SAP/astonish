@@ -3,11 +3,159 @@ package entstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"testing"
 	"time"
 )
+
+func TestBotKnowledgeRecallSQLHeadLimit(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, c, input, _ := knowledgeStorageFixture(t, scope)
+			for i := 0; i <= store.BotKnowledgeRecallMaxFiles; i++ {
+				path := fmt.Sprintf("knowledge/%03d.md", i)
+				var err error
+				switch d := r.db.(type) {
+				case personalBotDB:
+					_, err = d.client.BotKnowledgeFileHead.Create().SetBotID(input.Source.BotID).SetPath(path).SetDigest(skillSHA("fact")).SetExtractionID(uuid.New()).Save(c)
+				case teamBotDB:
+					_, err = d.client.BotKnowledgeFileHead.Create().SetBotID(input.Source.BotID).SetPath(path).SetDigest(skillSHA("fact")).SetExtractionID(uuid.New()).Save(c)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			_, err := ReadCommittedBotKnowledge(c, r, input.Source.BotID, func(context.Context) ([]store.BotKnowledgeFileSummary, error) { calls++; return nil, nil })
+			if !errors.Is(err, store.ErrBotKnowledgeRecallTooLarge) || calls != 0 {
+				t.Fatalf("head overflow %v snapshot calls=%d", err, calls)
+			}
+		})
+	}
+}
+
+func TestBotKnowledgeRecallCommittedOnly(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, c, input, _ := knowledgeStorageFixture(t, scope)
+			empty, err := ReadCommittedBotKnowledge(c, r, input.Source.BotID, nil)
+			if err != nil || len(empty.Files) != 0 {
+				t.Fatalf("empty: %+v %v", empty, err)
+			}
+			record, err := r.EnqueueBotKnowledgeExtraction(c, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := r.ClaimBotKnowledgeExtraction(c, input.Source, "recall", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begun, _, err := r.BeginBotKnowledgeExtraction(c, lease, record.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "preference", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/currency.md", Content: "Prefer EUR."}}}
+			prepared, err := r.TransitionBotKnowledgeExtraction(c, store.BotKnowledgeExtractionTransition{Lease: lease, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionPrepared, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := []store.BotKnowledgeFileSummary{{Path: decision.Proposals[0].Path, Digest: skillSHA(decision.Proposals[0].Content), Summary: decision.Proposals[0].Content}, {Path: "knowledge/unheaded.md", Digest: skillSHA("PRIVATE"), Summary: "PRIVATE"}, {Path: ".receipts/private.md", Digest: skillSHA("RECEIPT"), Summary: "RECEIPT"}}
+			calls := 0
+			snapshot := func(context.Context) ([]store.BotKnowledgeFileSummary, error) { calls++; return files, nil }
+			got, err := ReadCommittedBotKnowledge(c, r, input.Source.BotID, snapshot)
+			if err != nil || len(got.Files) != 0 || calls != 0 {
+				t.Fatalf("prepared recalled: %+v %v calls=%d", got, err, calls)
+			}
+			readback := []store.BotKnowledgeFileReadback{{Path: files[0].Path, Digest: files[0].Digest}}
+			entered, release := make(chan struct{}), make(chan struct{})
+			published := make(chan error, 1)
+			go func() {
+				published <- PublishBotKnowledgeExtraction(c, r, lease, prepared.Revision, func(context.Context, store.BotKnowledgeExtraction, func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
+					close(entered)
+					<-release
+					return readback, nil
+				}, func(context.Context, store.BotKnowledgeExtractionLease, store.BotKnowledgeExtraction, []store.BotKnowledgeFileReadback) error {
+					return nil
+				})
+			}()
+			<-entered
+			recalled := make(chan error, 1)
+			go func() {
+				projection, e := ReadCommittedBotKnowledge(c, r, input.Source.BotID, func(context.Context) ([]store.BotKnowledgeFileSummary, error) { return files, nil })
+				if e == nil && (len(projection.Files) != 1 || projection.Files[0].Content != "Prefer EUR.") {
+					e = errors.New("mixed publication projection")
+				}
+				recalled <- e
+			}()
+			select {
+			case e := <-recalled:
+				close(release)
+				t.Fatalf("recall escaped publication lock: %v", e)
+			case <-time.After(30 * time.Millisecond):
+			}
+			close(release)
+			if e := <-published; e != nil {
+				t.Fatal(e)
+			}
+			if e := <-recalled; e != nil {
+				t.Fatal(e)
+			}
+			got, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, snapshot)
+			if err != nil || len(got.Files) != 1 || got.Files[0].Content != "Prefer EUR." {
+				t.Fatalf("recall: %+v %v", got, err)
+			}
+			files[0].Summary = "Prefer USD."
+			if _, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, snapshot); !errors.Is(err, store.ErrBotKnowledgeRecallInconsistent) {
+				t.Fatalf("mismatch: %v", err)
+			}
+			files[0].Summary = decision.Proposals[0].Content
+			if _, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, func(context.Context) ([]store.BotKnowledgeFileSummary, error) { return files[1:], nil }); !errors.Is(err, store.ErrBotKnowledgeRecallInconsistent) {
+				t.Fatalf("head-only %v", err)
+			}
+			revoked := false
+			oldCheck := r.auth.check
+			r.auth.check = func(ctx context.Context, user string) (string, error) {
+				if revoked {
+					return "", store.ErrBotForbidden
+				}
+				return oldCheck(ctx, user)
+			}
+			if _, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, func(context.Context) ([]store.BotKnowledgeFileSummary, error) { revoked = true; return files, nil }); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatalf("revoked during physical IO %v", err)
+			}
+			r.auth.check = oldCheck
+			if _, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, nil); !errors.Is(err, store.ErrBotUnsupported) {
+				t.Fatalf("missing physical capability %v", err)
+			}
+			if _, err = ReadCommittedBotKnowledge(c, r, uuid.New(), snapshot); !errors.Is(err, store.ErrBotNotFound) {
+				t.Fatalf("foreign Bot %v", err)
+			}
+			// A head pointing at a prepared journal is never authority, even when
+			// physical bytes and digests happen to agree.
+			err = r.db.Transaction(c, func(tx botDB) error {
+				v, e := tx.(botKnowledgeDB).readKnowledge(c, input.Source.BotID, prepared.ID)
+				if e != nil {
+					return e
+				}
+				old := v.Record.Revision
+				v.Record.State = store.BotKnowledgeExtractionPrepared
+				v.Record.Revision++
+				return tx.(botKnowledgeDB).saveKnowledge(c, *v, old)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = ReadCommittedBotKnowledge(c, r, input.Source.BotID, snapshot); !errors.Is(err, store.ErrBotKnowledgeRecallInconsistent) {
+				t.Fatalf("uncommitted head %v", err)
+			}
+			if _, err = ReadCommittedBotKnowledge(context.Background(), r, input.Source.BotID, snapshot); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatalf("revoked: %v", err)
+			}
+		})
+	}
+}
 
 func knowledgeStorageFixture(t *testing.T, scope store.BotScope) (*botRepository, context.Context, store.BotKnowledgeExtractionInput, *time.Time) {
 	t.Helper()
@@ -35,6 +183,71 @@ func knowledgeStorageFixture(t *testing.T, scope store.BotScope) (*botRepository
 	})
 	return r, owner, input, now
 }
+func TestBotKnowledgeStaleCASAndTransientPublication(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		for _, mode := range []string{"sql", "physical", "transient", "conflict"} {
+			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
+				r, c, input, _ := knowledgeStorageFixture(t, scope)
+				record, e := r.EnqueueBotKnowledgeExtraction(c, input)
+				if e != nil {
+					t.Fatal(e)
+				}
+				lease, e := r.ClaimBotKnowledgeExtraction(c, input.Source, "publisher", time.Minute)
+				if e != nil {
+					t.Fatal(e)
+				}
+				begun, _, e := r.BeginBotKnowledgeExtraction(c, lease, record.Revision)
+				if e != nil {
+					t.Fatal(e)
+				}
+				decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalKnowledge, Path: "knowledge/source.md", Content: "new"}}}
+				prepared, e := r.TransitionBotKnowledgeExtraction(c, store.BotKnowledgeExtractionTransition{Lease: lease, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionPrepared, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)})
+				if e != nil {
+					t.Fatal(e)
+				}
+				if mode == "sql" {
+					if e := r.db.Transaction(c, func(tx botDB) error { return tx.(botKnowledgeDB).commitKnowledgeHeads(c, *prepared) }); e != nil {
+						t.Fatal(e)
+					}
+				}
+				calls := 0
+				failure := errors.New("transport unavailable")
+				if mode == "physical" {
+					failure = store.ErrBotKnowledgeStaleCAS
+				}
+				if mode == "conflict" {
+					failure = store.ErrBotConflict
+				}
+				e = PublishBotKnowledgeExtraction(c, r, lease, prepared.Revision, func(context.Context, store.BotKnowledgeExtraction, func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
+					calls++
+					return nil, failure
+				}, func(context.Context, store.BotKnowledgeExtractionLease, store.BotKnowledgeExtraction, []store.BotKnowledgeFileReadback) error {
+					return nil
+				})
+				got, err := r.ReadBotKnowledgeExtraction(c, input.Source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stale := mode == "sql" || mode == "physical"
+				if stale {
+					if !errors.Is(e, store.ErrBotKnowledgeStaleCAS) || got.State != store.BotKnowledgeExtractionHeld || got.HoldReason != store.BotKnowledgeHoldStaleCAS || got.DecisionDigest != prepared.DecisionDigest || got.Revision != prepared.Revision+1 {
+						t.Fatalf("stale not durable: %+v error=%v", got, e)
+					}
+					pending, err := r.ListPendingBotKnowledgeExtractions(c, input.Source.BotID, store.BotKnowledgeExtractionPendingQuery{Now: r.clock().Add(time.Hour), WorkerID: "restart", Page: store.BotPage{Limit: 10}})
+					if err != nil || len(pending) != 0 {
+						t.Fatalf("held retry: %v %v", pending, err)
+					}
+				} else if !errors.Is(e, failure) || got.State != store.BotKnowledgeExtractionPrepared || got.Revision != prepared.Revision {
+					t.Fatalf("transient became terminal: %+v %v", got, e)
+				}
+				if mode == "sql" && calls != 0 {
+					t.Fatal("physical called for stale SQL head")
+				}
+			})
+		}
+	}
+}
+
 func TestBotKnowledgeUsageReservationDurable(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -223,7 +436,7 @@ func TestBotKnowledgeExtractionPublicationCAS(t *testing.T) {
 			if e != nil || committed.State != store.BotKnowledgeExtractionCommitted {
 				t.Fatalf("commit %+v %v", committed, e)
 			}
-			if e = r.db.Transaction(c, func(tx botDB) error { return tx.(botKnowledgeDB).commitKnowledgeHeads(c, *prepared) }); !errors.Is(e, store.ErrBotConflict) {
+			if e = r.db.Transaction(c, func(tx botDB) error { return tx.(botKnowledgeDB).commitKnowledgeHeads(c, *prepared) }); !errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
 				t.Fatalf("overwrite without expected head %v", e)
 			}
 		})

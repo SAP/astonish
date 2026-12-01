@@ -478,6 +478,9 @@ type HomeRequest struct {
 	Template string
 }
 type HomeRunBinding struct {
+	Template          string
+	Executor          *store.BotExecutorReservation
+	ExecutorCommit    sandbox.BotExecutorCommit
 	Home              store.BotHomeBinding
 	PhysicalSessionID uuid.UUID
 	Lease             store.BotLease

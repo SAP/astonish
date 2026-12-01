@@ -124,6 +124,38 @@ func knowledgeFixture(b *sandbox.BotHomeBinding) (store.BotKnowledgeExtractionLe
 	return store.BotKnowledgeExtractionLease{BotID: botID, ExtractionID: id, WorkerID: "knowledge-test", Fence: 1, ExpiresAt: time.Now().Add(4 * time.Minute)}, store.BotKnowledgeExtraction{ID: id, Input: input, State: store.BotKnowledgeExtractionPrepared, Revision: 3, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)}
 }
 
+func TestBotKnowledgeLegacyClassification(t *testing.T) {
+	root := t.TempDir()
+	program := strings.Replace(botWorkspaceProgram, "root=os.open('/mnt/astonish-bot-home',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)", "root=os.open(sys.argv[1],os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)", 1)
+	call := func(record store.BotKnowledgeExtraction) []byte {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"op": "knowledge-publish", "binding": "test", "record": record})
+		cmd := exec.Command("python3", "-I", "-c", program, root)
+		cmd.Stdin = bytes.NewReader(append(append(raw, '\n'), []byte("commit\n")...))
+		out, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatalf("legacy helper: %v %s", e, out)
+		}
+		return bytes.ReplaceAll(out, []byte("WORKSPACE_READY\n"), nil)
+	}
+	_, record := knowledgeFixture(&sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{BotID: uuid.NewString()}})
+	call(record)
+	record.ID = uuid.New()
+	raw := call(record)
+	if !errors.Is(sandbox.DecodeBotKnowledgeWorkspaceError(raw), store.ErrBotKnowledgeStaleCAS) {
+		t.Fatalf("legacy stale: %s", raw)
+	}
+}
+
+func TestBotKnowledgeDockerClassification(t *testing.T) {
+	for _, raw := range []string{`{"error_code":"bot_knowledge_stale_cas_v1"}`, `{"error_code":"unknown"}`, `{"error":"knowledge CAS"}`, `{"error_code":`, `[]`} {
+		e := sandbox.DecodeBotKnowledgeWorkspaceError([]byte(raw))
+		if errors.Is(e, store.ErrBotKnowledgeStaleCAS) != (raw == `{"error_code":"bot_knowledge_stale_cas_v1"}`) {
+			t.Fatalf("classification %s: %v", raw, e)
+		}
+	}
+}
+
 func TestBotKnowledgeRequiresRepositoryBarrier(t *testing.T) {
 	b := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "knowledge-test", TeamID: "owned", UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
 	b.Ref = botHomeVolume(b.Scope)

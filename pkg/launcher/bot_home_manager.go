@@ -13,6 +13,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 )
 
@@ -23,6 +24,9 @@ type BotHomeManager struct {
 	Backend sandbox.BotHomeBackend
 	Pool    sandbox.ToolNodePool
 	Bots    store.BotStore
+	// resolveBinding is an internal composition/test seam; production defaults to
+	// the concrete scoped SQL registry resolver, never request-supplied metadata.
+	resolveBinding func(context.Context, store.BotStore, store.BotID) (store.Bot, sandbox.BotHomeBinding, error)
 	// Scope is required for the optional file service; unset fails closed.
 	Scope store.BotScope
 	// AuthorizeFileCommit is installed by trusted composition bound to the live
@@ -60,20 +64,12 @@ func (m *BotHomeManager) fileBinding(ctx context.Context, id store.BotID) (*stor
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
 		return nil, nil, nil, store.ErrBotForbidden
 	}
-	b, err := m.Bots.Get(ctx, id)
+	b, binding, err := m.resolve(ctx, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if b == nil || id == uuid.Nil || b.ID != id || b.OwnerID == uuid.Nil || b.Scope != m.Scope || (m.Scope == store.BotScopePersonal && b.OwnerID.String() != p.Subject) {
+	if b.Scope != m.Scope {
 		return nil, nil, nil, store.ErrBotForbidden
-	}
-	h := b.Home
-	if h.ID == uuid.Nil || h.BotID != id || h.Scope != m.Scope || h.Revision < 1 {
-		return nil, nil, nil, store.ErrBotConflict
-	}
-	binding := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: b.OwnerID.String(), BotID: id.String()}, Backend: sandbox.BackendKind(h.Backend), Ref: h.StorageKey}
-	if binding.Validate() != nil {
-		return nil, nil, nil, store.ErrBotConflict
 	}
 	if binder, ok := backend.(sandbox.BotHomeSessionBinder); ok {
 		if b.HomeSessionID == uuid.Nil {
@@ -90,6 +86,9 @@ func (m *BotHomeManager) List(ctx context.Context, id store.BotID, directory, cu
 	_, binding, backend, err := m.fileBinding(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if directory == "" {
+		directory = "."
 	}
 	if directory != "." && sandbox.ValidateBotHomeArtifactPath(directory) != nil {
 		return nil, store.ErrBotInvalid
@@ -264,33 +263,43 @@ func (m *BotHomeManager) PublishSnapshot(ctx context.Context, id store.BotID, pa
 	return checkedBotContentRef(ref, binding, id, store.BotContentArtifact)
 }
 
+func (m *BotHomeManager) resolve(ctx context.Context, id store.BotID) (*store.Bot, *sandbox.BotHomeBinding, error) {
+	if m == nil || m.Bots == nil {
+		return nil, nil, store.ErrBotUnsupported
+	}
+	resolver := m.resolveBinding
+	if resolver == nil {
+		resolver = entstore.ResolveBotHomeBinding
+	}
+	b, h, err := resolver(ctx, m.Bots, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	recovery, ok := m.Backend.(sandbox.BotHomeRecoveryBackend)
+	if !ok {
+		return nil, nil, store.ErrBotUnsupported
+	}
+	if err = recovery.RecoverBotHome(ctx, &h); err != nil {
+		return nil, nil, err
+	}
+	return &b, &h, nil
+}
 func (m *BotHomeManager) binding(ctx context.Context, id store.BotID) (*store.Bot, *sandbox.BotHomeBinding, error) {
-	if m == nil || m.Backend == nil || m.Pool == nil || m.Bots == nil {
+	if m == nil || m.Pool == nil {
 		return nil, nil, store.ErrBotUnsupported
 	}
 	p, ok := execution.PrincipalFromContext(ctx)
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
 		return nil, nil, store.ErrBotForbidden
 	}
-	b, err := m.Bots.Get(ctx, id)
+	b, h, err := m.resolve(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	if b == nil || b.ID != id || b.OwnerID.String() != p.Subject {
+	if b.OwnerID.String() != p.Subject {
 		return nil, nil, store.ErrBotForbidden
 	}
-	if b.Home.ID == uuid.Nil || b.Home.BotID != id || b.Home.Scope != b.Scope || b.Home.Revision < 1 {
-		return nil, nil, store.ErrBotUnsupported
-	}
-	scope := sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: p.Subject, BotID: id.String()}
-	actual, err := m.Backend.EnsureBotHome(ctx, scope)
-	if err != nil {
-		return nil, nil, err
-	}
-	if actual == nil || actual.Validate() != nil || actual.Scope != scope || string(actual.Backend) != b.Home.Backend || actual.Ref != b.Home.StorageKey {
-		return nil, nil, store.ErrBotConflict
-	}
-	return b, actual, nil
+	return b, h, nil
 }
 func (m *BotHomeManager) Ensure(ctx context.Context, r bot.HomeRequest) (store.BotHomeBinding, error) {
 	b, _, err := m.binding(ctx, r.BotID)
@@ -317,6 +326,17 @@ func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) erro
 	if run == nil || run.Status != store.RunRunning || run.SessionID != r.PhysicalSessionID || run.Lease.Fence != r.Lease.Fence || run.Lease.WorkerID != r.Lease.WorkerID || !time.Now().Before(run.Lease.ExpiresAt) {
 		return store.ErrBotConflict
 	}
+	if r.Executor != nil {
+		executors, ok := m.Pool.(sandbox.BotRunExecutorPool)
+		if !ok || r.ExecutorCommit == nil || r.Executor.BotID != b.ID || r.Executor.RunID != r.Lease.RunID || r.Executor.Fence != r.Lease.Fence || r.Executor.WorkerID != r.Lease.WorkerID || r.Executor.Home != r.Home || r.Executor.CanonicalSessionID != b.HomeSessionID.String() {
+			return store.ErrBotUnsupported
+		}
+		if err := executors.BindBotRunExecutor(b.HomeSessionID.String(), *r.Executor, r.ExecutorCommit); err != nil {
+			return err
+		}
+	} else if _, ok := m.Backend.(sandbox.BotRunExecutorBackend); ok {
+		return store.ErrBotUnsupported
+	}
 	if binder, ok := m.Backend.(sandbox.BotHomeSessionBinder); ok {
 		if b.HomeSessionID == uuid.Nil {
 			return store.ErrBotConflict
@@ -327,7 +347,7 @@ func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) erro
 		if err := sandbox.BindBotHome(m.Pool, b.HomeSessionID.String(), binding); err != nil {
 			return err
 		}
-		m.Pool.GetOrCreate(b.HomeSessionID.String()) // metadata-only lazy client
+		m.Pool.GetOrCreateWithTemplate(b.HomeSessionID.String(), r.Template) // metadata-only lazy client
 		m.Pool.Alias(r.PhysicalSessionID.String(), b.HomeSessionID.String())
 		return nil
 	}
@@ -348,7 +368,7 @@ func (m *BotHomeManager) ReadArtifact(ctx context.Context, home store.BotHomeBin
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
 		return nil, store.ErrBotForbidden
 	}
-	b, err := m.Bots.Get(ctx, home.BotID)
+	b, binding, err := m.resolve(ctx, home.BotID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +386,6 @@ func (m *BotHomeManager) ReadArtifact(ctx context.Context, home store.BotHomeBin
 			return nil, store.ErrBotInvalid
 		}
 	}
-	binding := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: p.Subject, BotID: b.ID.String()}, Backend: sandbox.BackendKind(home.Backend), Ref: home.StorageKey}
 	data, err := reader.ReadBotHomeArtifact(ctx, binding, artifact.RelativePath, sandbox.MaxBotHomeArtifactBytes)
 	if err != nil {
 		return nil, err

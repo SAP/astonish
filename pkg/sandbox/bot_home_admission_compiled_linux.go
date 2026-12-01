@@ -24,6 +24,57 @@ func RunBotHomeAdmission(mode BotHomeAdmissionMode, input *os.File, output io.Wr
 	return runBotHomeAdmission(root, mode, input, output)
 }
 
+// RunBotHomeAdmissionCheck opens only the already mounted read-only PVC root.
+// No SubPath preparation, lock acquisition, initialization or write is permitted.
+func RunBotHomeAdmissionCheck(selected, owner string, output io.Writer) error {
+	fd, err := unix.Open("/mnt/astonish-bot-home", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	root := os.NewFile(uintptr(fd), "admission-claim")
+	defer root.Close()
+	return checkBotHomeAdmission(root, selected, owner, output)
+}
+
+func checkBotHomeAdmission(root *os.File, selected, owner string, output io.Writer) error {
+	parts, err := homeParts(selected, false)
+	if err != nil || len(parts) != 1 {
+		return errHomeForbidden
+	}
+	mount, err := homeOpen(root, selected, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer mount.Close()
+	home, private, err := OpenBotHomeFileRoots(mount, owner, true, false)
+	if err != nil {
+		return err
+	}
+	defer home.Close()
+	defer private.Close()
+	// Re-resolve from the original PVC descriptor, not a potentially moved scope.
+	for name, opened := range map[string]*os.File{"": mount, "/data": home, "/workspace-private": private} {
+		current, err := homeOpen(root, selected+name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		a, err := homeStat(opened, false)
+		if err == nil {
+			var b unix.Stat_t
+			b, err = homeStat(current, false)
+			if err == nil && (a.Dev != b.Dev || a.Ino != b.Ino || b.Mode&unix.S_IFMT != unix.S_IFDIR) {
+				err = errHomeForbidden
+			}
+		}
+		err = errors.Join(err, current.Close())
+		if err != nil {
+			return err
+		}
+	}
+	_, err = io.WriteString(output, "{\"checked\":true}\n")
+	return err
+}
+
 func runBotHomeAdmission(root *os.File, mode BotHomeAdmissionMode, input *os.File, output io.Writer) error {
 	if mode != BotHomeAdmissionWait && mode != BotHomeAdmissionTry {
 		return errors.New("invalid admission mode")

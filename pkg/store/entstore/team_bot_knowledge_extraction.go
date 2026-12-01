@@ -11,6 +11,24 @@ import (
 	"time"
 )
 
+var _ store.BotKnowledgeRecallStore = (*teamBotStore)(nil)
+
+func (s *teamBotStore) ReadCommittedBotKnowledge(c context.Context, id store.BotID, snapshot store.BotKnowledgeRecallSnapshot) (store.BotKnowledgeRecallProjection, error) {
+	return s.repository().ReadCommittedBotKnowledge(c, id, snapshot)
+}
+
+func (d teamBotDB) readKnowledgeRecallHeads(c context.Context, id uuid.UUID) ([]knowledgeRecallHead, error) {
+	rows, err := d.client.BotKnowledgeFileHead.Query().Where(kh.BotIDEQ(id)).Order(teament.Asc(kh.FieldPath)).Limit(store.BotKnowledgeRecallMaxFiles + 1).All(c)
+	if err != nil {
+		return nil, teamBotError(err)
+	}
+	out := make([]knowledgeRecallHead, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, knowledgeRecallHead{Path: row.Path, Digest: row.Digest, ExtractionID: row.ExtractionID, Revision: row.Revision})
+	}
+	return out, nil
+}
+
 var _ store.BotKnowledgeExtractionStore = (*teamBotStore)(nil)
 var _ store.BotKnowledgeExtractionPendingStore = (*teamBotStore)(nil)
 
@@ -117,7 +135,31 @@ func (d teamBotDB) saveKnowledge(c context.Context, v knowledgeEnvelope, expecte
 	}
 	return nil
 }
+func (d teamBotDB) validateKnowledgeHeads(c context.Context, r store.BotKnowledgeExtraction) error {
+	if r.Decision == nil {
+		return store.ErrBotInvalid
+	}
+	for _, p := range r.Decision.Proposals {
+		head, e := d.client.BotKnowledgeFileHead.Query().Where(kh.BotIDEQ(r.Input.Source.BotID), kh.PathEQ(p.Path)).Only(c)
+		if teament.IsNotFound(e) {
+			if p.ExpectedDigest != "" {
+				return store.ErrBotKnowledgeStaleCAS
+			}
+			continue
+		}
+		if e != nil {
+			return teamBotError(e)
+		}
+		if p.ExpectedDigest == "" || head.Digest != p.ExpectedDigest {
+			return store.ErrBotKnowledgeStaleCAS
+		}
+	}
+	return nil
+}
 func (d teamBotDB) commitKnowledgeHeads(c context.Context, r store.BotKnowledgeExtraction) error {
+	if e := d.validateKnowledgeHeads(c, r); e != nil {
+		return e
+	}
 	for _, p := range r.Decision.Proposals {
 		digest := skillSHA(p.Content)
 		if p.ExpectedDigest == "" {

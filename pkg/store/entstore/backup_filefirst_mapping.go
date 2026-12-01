@@ -569,6 +569,9 @@ func mapFileFirstInline(record any, m *fileFirstMapping) error {
 	}
 	in.Scope = next
 	if run, ok := record.(*botRunRecord); ok {
+		if err := holdRestoredBotExecutors(&run.Control); err != nil {
+			return err
+		}
 		var body botRunContent
 		if err := botBackupDecode(bytes.NewReader(in.Inline), &body); err != nil {
 			return err

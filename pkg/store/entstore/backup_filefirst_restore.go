@@ -406,6 +406,9 @@ func quiesceFileFirstRestoreRow(table string, row map[string]any, state *fileFir
 		}
 		row["home_binding"] = string(rawHome)
 	case "bot_runs":
+		if err := holdRestoredExecutorRow(row); err != nil {
+			return err
+		}
 		// Only terminal runs pass archive verification. Typed content and its
 		// SQL envelope have already had admission/lease authority scrubbed.
 		row["worker_id"] = ""

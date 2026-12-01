@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/SAP/astonish/pkg/agent"
+	"github.com/SAP/astonish/pkg/config"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,8 +61,21 @@ type pendingHTTPHome struct {
 	files map[string]string
 }
 
-func (h *pendingHTTPHome) SnapshotBotKnowledge(context.Context, *sandbox.BotHomeBinding) ([]store.BotKnowledgeFileSummary, error) {
-	return nil, nil
+func (h *pendingHTTPHome) RecoverBotHome(c context.Context, b *sandbox.BotHomeBinding) error {
+	_, err := h.StatBotHomeFile(c, b, "MEMORY.md")
+	return err
+}
+
+func (h *pendingHTTPHome) SnapshotBotKnowledge(_ context.Context, b *sandbox.BotHomeBinding) ([]store.BotKnowledgeFileSummary, error) {
+	var files []store.BotKnowledgeFileSummary
+	for key, content := range h.files {
+		if !strings.HasPrefix(key, b.Scope.BotID+"/") {
+			continue
+		}
+		files = append(files, store.BotKnowledgeFileSummary{Path: strings.TrimPrefix(key, b.Scope.BotID+"/"), Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte(content)}).Digest(), Summary: content})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
 }
 func (h *pendingHTTPHome) PublishBotKnowledge(c context.Context, b *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction, check func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
 	if e := check(c); e != nil {
@@ -92,6 +110,262 @@ func (h *pendingHTTPHome) VerifyBotKnowledge(c context.Context, b *sandbox.BotHo
 		return store.ErrBotConflict
 	}
 	return nil
+}
+
+// The scripted answering provider derives its answer from actual shared Chat
+// context and exercises exact-head readonly retrieval, never memory_save.
+type recallAnswerModel struct {
+	context            string
+	calls, memorySaves int
+	retrievalDigest    string
+	retrievalCalls     int
+	retrievalResponse  string
+}
+
+func (*recallAnswerModel) Name() string { return "controlled" }
+func (m *recallAnswerModel) GenerateContent(c context.Context, q *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	if response, ok := workerWorkAssessment(q, nil); ok {
+		return response
+	}
+	raw, _ := json.Marshal(q)
+	if m.context == "" {
+		m.context = string(raw)
+	}
+	m.calls++
+	for _, content := range q.Contents {
+		for _, p := range content.Parts {
+			if p.FunctionCall != nil && p.FunctionCall.Name == "memory_save" {
+				m.memorySaves++
+			}
+		}
+	}
+	if m.calls == 1 {
+		return func(yield func(*model.LLMResponse, error) bool) {
+			yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "recall-get", Name: "bot_knowledge_get", Args: map[string]any{"path": "preferences/currency.md", "digest": m.retrievalDigest}}}}}, TurnComplete: true}, nil)
+		}
+	}
+	for _, content := range q.Contents {
+		for _, part := range content.Parts {
+			if part.FunctionResponse != nil && part.FunctionResponse.Name == "bot_knowledge_get" {
+				data, _ := json.Marshal(part.FunctionResponse.Response)
+				m.retrievalResponse = string(data)
+				if strings.Contains(string(data), "Prefer EUR, not USD") && strings.Contains(string(data), m.retrievalDigest) {
+					m.retrievalCalls++
+				}
+			}
+		}
+	}
+	answer := "Unknown currency"
+	if strings.Contains(m.context, "Prefer EUR, not USD") && m.retrievalCalls > 0 {
+		answer = "Your preferred currency is EUR."
+	}
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(&model.LLMResponse{Content: genai.NewContentFromText(answer, "model"), TurnComplete: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 7, CandidatesTokenCount: 3, TotalTokenCount: 10}}, nil)
+	}
+}
+
+type recallAnswerGuard struct{}
+
+func (recallAnswerGuard) Authorize(ctx context.Context, action execution.ActionDescriptor) (execution.PolicyDecision, error) {
+	return execution.EvaluateRunPolicy(ctx, action, time.Now()), nil
+}
+
+type recallAnswerClassifier struct{}
+
+func (recallAnswerClassifier) DescribeAction(_ context.Context, name string, args json.RawMessage) (execution.ActionDescriptor, error) {
+	if name == "bot_knowledge_get" || name == "bot_knowledge_search" {
+		return execution.ActionDescriptor{Tool: name, Arguments: args, Effect: execution.EffectRead, ConstraintsVerified: true}, nil
+	}
+	return execution.ActionDescriptor{}, store.ErrBotForbidden
+}
+
+func TestBotKnowledgeRecallReopenedChatWithoutMemorySave(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			c := t.Context()
+			dir := t.TempDir()
+			cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
+			_, db, err := entstore.NewPlatformServices(c, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { db.Close() }()
+			org := &store.Organization{ID: uuid.NewString(), Slug: "recall", Name: "Recall", Status: "active"}
+			if err = db.Organizations().Create(c, org); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.ProvisionOrg(c, org.ID, org.Slug); err != nil {
+				t.Fatal(err)
+			}
+			ods, err := db.ForOrg(org.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			team := &store.Team{ID: uuid.NewString(), Slug: "team", Name: "Team", SchemaName: "team_team"}
+			if err = ods.Teams().CreateTeam(c, team); err != nil {
+				t.Fatal(err)
+			}
+			owner := uuid.New()
+			if err = db.Users().Create(c, &store.User{ID: owner.String(), Email: owner.String() + "@test.invalid", DisplayName: "Owner", Status: "active"}); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.Organizations().AddMember(c, owner.String(), org.ID, "member"); err != nil {
+				t.Fatal(err)
+			}
+			if err = ods.Teams().AddMember(c, &store.TeamMembership{UserID: owner.String(), TeamID: team.ID, Role: "member"}); err != nil {
+				t.Fatal(err)
+			}
+			home := &pendingHTTPHome{regressionHomeBackend: newRegressionHomeBackend(t), files: map[string]string{}}
+			if err = db.InstallBotContentHomeBackend(home); err != nil {
+				t.Fatal(err)
+			}
+			answer := &recallAnswerModel{}
+			pool := &titleSkillPool{}
+			makeWorker := func() *BotWorker {
+				w, e := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: home, Pool: pool, WorkerID: "recall-worker", ContextWindow: 32768, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+					return answer, nil
+				}, Prepare: func(_ context.Context, _ bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+					return &launcher.BotChatSafeResources{ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: "/workspace", PolicyRuntime: agent.BotPolicyRuntime{Guard: recallAnswerGuard{}, Classifier: botUnknownClassifier{}}, VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}, nil
+				}})
+				if e != nil {
+					t.Fatal(e)
+				}
+				return w
+			}
+			w := makeWorker()
+			auth, _, err := w.authenticateOwner(c, BotSchedulerScope{org.Slug, team.Slug, owner.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := ods.ForTeam(team.Slug).Bots()
+			ss := ods.ForTeam(team.Slug).Sessions()
+			if scope == store.BotScopePersonal {
+				repo = ods.ForUser(owner.String()).Bots()
+				ss = ods.ForUser(owner.String()).Sessions()
+			}
+			v := store.DefaultBotVersion()
+			v.Charter = "Remember owner preferences"
+			b, err := repo.Create(auth, store.BotCreateRequest{Name: "Recall", OwnerID: owner, Version: v, IdempotencyKey: "recall"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = w.provisionHome(auth, repo, b.ID, b.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin := ods.ForTeam(team.Slug).SetSessionPin
+			if scope == store.BotScopePersonal {
+				pin = ods.ForUser(owner.String()).SetSessionPin
+			}
+			if err = pin(auth, b.HomeSessionID.String(), "controlled", "model"); err != nil {
+				t.Fatal(err)
+			}
+			run, err := repo.RequestRun(auth, store.BotRunRequest{BotID: b.ID, Version: b.Version, Trigger: store.TriggerManual, Instructions: "Correction: prefer EUR, not USD", IdempotencyKey: "correction"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: b.ID, RunID: run.ID, Version: b.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug})
+			lease, err := repo.ClaimRun(worker, store.BotClaimRequest{BotID: b.ID, RunID: run.ID, WorkerID: w.config.WorkerID, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker = w.knowledgeCommitContext(worker, repo, ss)
+			report := reviewedRecoveryReply(t, repo, worker, lease, "No tools needed")
+			if err = repo.CommitRun(worker, store.BotRunCommit{Lease: lease, Status: store.RunSucceeded, Report: report}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := repo.(store.BotKnowledgeExtractionPendingStore).ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID})
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("pending: %v %v", rows, err)
+			}
+			journal := repo.(store.BotKnowledgeExtractionStore)
+			l, err := journal.ClaimBotKnowledgeExtraction(auth, rows[0].Input.Source, w.config.WorkerID, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begun, started, err := journal.BeginBotKnowledgeExtraction(auth, l, rows[0].Revision)
+			if err != nil || !started {
+				t.Fatalf("begin %v", err)
+			}
+			decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "Owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/currency.md", Content: "# Currency\nPrefer EUR, not USD."}}}
+			prepared, err := journal.TransitionBotKnowledgeExtraction(auth, store.BotKnowledgeExtractionTransition{Lease: l, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionPrepared, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer.retrievalDigest = (sandbox.BotHomeWorkspaceFile{Data: []byte(decision.Proposals[0].Content)}).Digest()
+			workspace := launcher.BotKnowledgeWorkspace{Backend: home, Bots: repo}
+			if err = workspace.PublishCommitted(auth, l, *prepared); err != nil {
+				t.Fatal(err)
+			}
+			committed, err := journal.ReadBotKnowledgeExtraction(auth, rows[0].Input.Source)
+			if err != nil || committed.State != store.BotKnowledgeExtractionCommitted {
+				t.Fatalf("commit %v %v", committed, err)
+			}
+			db.Close()
+			_, db, err = entstore.NewPlatformServices(c, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = db.InstallBotContentHomeBackend(home); err != nil {
+				t.Fatal(err)
+			}
+			ods, err = db.ForOrg(org.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo = ods.ForTeam(team.Slug).Bots()
+			if scope == store.BotScopePersonal {
+				repo = ods.ForUser(owner.String()).Bots()
+			}
+			w = makeWorker()
+			auth, _, err = w.authenticateOwner(c, BotSchedulerScope{org.Slug, team.Slug, owner.String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = repo.Get(auth, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Ask a fresh ordinary turn after reopen; neither the question nor prior answer
+			// contains EUR, so only the committed knowledge projection supplies it.
+			run, err = repo.RequestRun(auth, store.BotRunRequest{BotID: b.ID, Version: b.Version, Trigger: store.TriggerManual, Instructions: "What currency should you use?", IdempotencyKey: "answer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity := execution.BotRunIdentity{BotID: b.ID, RunID: run.ID, Version: b.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug}
+			worker = execution.WithBotRunIdentity(auth, identity)
+			_, err = repo.ClaimRun(worker, store.BotClaimRequest{BotID: b.ID, RunID: run.ID, WorkerID: w.config.WorkerID, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err = repo.GetRun(worker, b.ID, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, err := repo.GetVersion(worker, b.ID, b.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomySupervised, AllowedTools: []string{"bot_knowledge_get", "bot_knowledge_search"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			budget, err := bot.NewRunBudget(version.Budget, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			principal, _ := execution.PrincipalFromContext(auth)
+			req := bot.RunRequest{Bot: *b, Version: *version, Run: *run, Principal: principal, Policy: policy, Budget: budget, Instructions: "What currency should you use?"}
+			auth = agent.WithBotPolicyRuntime(auth, agent.BotPolicyRuntime{Guard: recallAnswerGuard{}, Classifier: recallAnswerClassifier{}})
+			result, err := w.runtime.Start(auth, req, func(context.Context, bot.RuntimeEvent) error { return nil })
+			if err != nil {
+				t.Fatalf("%v retrievals=%d response=%s", err, answer.retrievalCalls, answer.retrievalResponse)
+			}
+			if (result.Status != store.RunSucceeded && result.Status != store.RunPartial) || result.Usage.ToolCalls != 1 || answer.retrievalCalls == 0 || !strings.Contains(result.Report.Summary, "EUR") || !strings.Contains(answer.context, "Prefer EUR, not USD") || answer.calls == 0 || answer.memorySaves != 0 {
+				t.Fatalf("result=%+v calls=%d memory_save=%d context=%s", result, answer.calls, answer.memorySaves, answer.context)
+			}
+		})
+	}
 }
 
 func TestBotKnowledgePendingReopenHTTP(t *testing.T) {

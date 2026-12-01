@@ -55,6 +55,20 @@ func botRunCandidatePredicate(s *sql.Selector, kind store.BotRunCandidateKind, n
 		}
 		b.WriteString(" <> ").Ident(s.C("fence"))
 	})
+	unknownExecutorVersion := sql.P(func(b *sql.Builder) {
+		if s.Dialect() == dialect.Postgres {
+			b.WriteString("COALESCE(((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->>'executor_control_version')::bigint, 0) NOT IN (0, 1)")
+		} else {
+			b.WriteString("COALESCE(json_extract(json_extract(").Ident(s.C("data")).WriteString(", '$.bot_record_v2'), '$.control.executor_control_version'), 0) NOT IN (0, 1)")
+		}
+	})
+	unresolvedExecutor := sql.Or(unknownExecutorVersion, sql.P(func(b *sql.Builder) {
+		if s.Dialect() == dialect.Postgres {
+			b.WriteString("EXISTS (SELECT 1 FROM jsonb_each(COALESCE((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->'executors', '{}'::jsonb)) AS executor WHERE executor.value->>'State' IS DISTINCT FROM 'quiesced')")
+		} else {
+			b.WriteString("EXISTS (SELECT 1 FROM json_each(json_extract(json_extract(").Ident(s.C("data")).WriteString(", '$.bot_record_v2'), '$.control.executors')) AS executor WHERE COALESCE(json_extract(executor.value, '$.State'), '') <> 'quiesced')")
+		}
+	}))
 	interrupted := sql.And(sql.EQ(s.C("status"), string(store.RunInterrupted)), sql.Or(sql.LTE(s.C("fence"), 0), unconfirmed))
 	running := sql.EQ(s.C("status"), string(store.RunRunning))
 	if kind != store.BotRunCandidatePredecessors {
@@ -64,9 +78,9 @@ func botRunCandidatePredicate(s *sql.Selector, kind store.BotRunCandidateKind, n
 	case store.BotRunCandidateDispatch:
 		s.Where(sql.EQ(s.C("status"), string(store.RunQueued)))
 	case store.BotRunCandidatePoll:
-		s.Where(sql.Or(sql.In(s.C("status"), string(store.RunQueued), string(store.RunWaitingApproval)), running, interrupted))
+		s.Where(sql.Or(sql.In(s.C("status"), string(store.RunQueued), string(store.RunWaitingApproval)), running, interrupted, unresolvedExecutor))
 	default:
-		s.Where(sql.Or(running, interrupted))
+		s.Where(sql.Or(running, interrupted, unresolvedExecutor))
 	}
 }
 func (d personalBotDB) ReadRunCandidates(ctx context.Context, id uuid.UUID, kind store.BotRunCandidateKind, now time.Time, limit int, after uuid.UUID) ([]store.BotRun, error) {
@@ -122,6 +136,27 @@ func teardownControlData(data map[string]any, q store.BotRunTeardownConfirmation
 		return nil, err
 	}
 	c := record.Control
+	if err := validateBotExecutorControls(c); err != nil {
+		return nil, err
+	}
+	if c.ExecutorControlVersion != 0 {
+		matched := false
+		for fence, e := range c.Executors {
+			if e.State != store.BotExecutorQuiesced || e.Identity == nil {
+				return nil, store.ErrBotConflict
+			}
+			if fence == q.RunFence {
+				matched = true
+			}
+		}
+		if !matched {
+			return nil, store.ErrBotConflict
+		}
+		// Only exact current fence can replace a historical marker.
+		if c.Lease.Fence == q.RunFence {
+			c.TeardownConfirmedFence = 0
+		}
+	}
 	if c.BotID != q.BotID || c.ID != q.RunID || c.SessionID != q.SessionID || c.TeardownConfirmedFence < 0 || c.TeardownConfirmedFence != 0 && c.TeardownConfirmedFence != q.RunFence {
 		return nil, store.ErrBotConflict
 	}

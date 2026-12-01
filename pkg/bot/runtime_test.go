@@ -13,6 +13,71 @@ import (
 	"github.com/google/uuid"
 )
 
+type executorSupervisorStore struct {
+	store.BotStore
+	store.BotRunExecutorStore
+	input             store.BotRunInput
+	claimed, reserved bool
+}
+
+func (s *executorSupervisorStore) LoadRunInput(context.Context, store.BotID, store.RunID) (*store.BotRunInput, error) {
+	return &s.input, nil
+}
+func (s *executorSupervisorStore) ClaimRun(_ context.Context, q store.BotClaimRequest) (store.BotLease, error) {
+	s.claimed = true
+	return store.BotLease{BotID: q.BotID, RunID: q.RunID, WorkerID: q.WorkerID, Fence: 1, ExpiresAt: q.ExpiresAt}, nil
+}
+func (s *executorSupervisorStore) ReserveBotRunExecutor(_ context.Context, l store.BotLease, home store.BotHomeBinding) (*store.BotExecutorReservation, error) {
+	if !s.claimed || l.RunID != s.input.Run.ID || home != s.input.Bot.Home {
+		return nil, store.ErrBotForbidden
+	}
+	s.reserved = true
+	return nil, store.ErrBotConflict
+}
+
+type executorSupervisorHome struct {
+	HomeManager
+	home store.BotHomeBinding
+}
+
+func (h executorSupervisorHome) Ensure(context.Context, HomeRequest) (store.BotHomeBinding, error) {
+	return h.home, nil
+}
+
+func TestBotExecutorSupervisorClaimsBeforeReservation(t *testing.T) {
+	owner, id, rid := uuid.New(), uuid.New(), uuid.New()
+	p := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true}
+	ctx, err := execution.WithPrincipal(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := store.DefaultBotVersion()
+	version.BotID = id
+	version.Charter = "work"
+	home := store.BotHomeBinding{ID: uuid.New(), BotID: id, Scope: store.BotScopePersonal, Revision: 1, Backend: "docker", StorageKey: "opaque"}
+	repo := &executorSupervisorStore{input: store.BotRunInput{Bot: store.Bot{ID: id, OwnerID: owner, Status: store.BotActive, Scope: home.Scope, Home: home, Version: 1, HomeSessionID: uuid.New()}, Version: version, Run: store.BotRun{ID: rid, BotID: id, Version: 1, SessionID: uuid.New(), Status: store.RunQueued, Trigger: store.TriggerManual, Intent: store.BotIntentRegular, ExecutionMode: execution.BotExecutionModeChatInteractive, CallerCeiling: &execution.BotCallerCeiling{Principal: p, ExpiresAt: time.Now().Add(time.Hour)}}, Instructions: "work"}}
+	budget, err := NewRunBudget(version.Budget, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{inputs: repo, config: SupervisorConfig{Store: repo, Homes: executorSupervisorHome{home: home}, WorkerID: "worker", LeaseDuration: time.Minute, Ready: func(context.Context, store.BotRunInput) (RunPreparation, error) {
+		return RunPreparation{Authorization: interactiveSupervisorAuth{}, Budget: budget}, nil
+	}}}
+	if _, err = s.Execute(ctx, id, rid); !errors.Is(err, store.ErrBotConflict) || !repo.claimed || !repo.reserved {
+		t.Fatal("executor admission not fenced before runtime", err)
+	}
+}
+
+func TestBotExecutorHomeBindingOptional(t *testing.T) {
+	if reflect.TypeOf((*HomeManager)(nil)).Elem().NumMethod() != 4 || reflect.TypeOf((*Runtime)(nil)).Elem().NumMethod() != 3 {
+		t.Fatal("executor metadata changed mandatory interfaces")
+	}
+	var binding HomeRunBinding
+	if binding.Executor != nil || binding.ExecutorCommit != nil {
+		t.Fatal("legacy binding implicitly admits executor")
+	}
+}
+
 func TestBotRuntimePolicyVersionValidation(t *testing.T) {
 	v := store.DefaultBotVersion()
 	v.BotID = uuid.New()

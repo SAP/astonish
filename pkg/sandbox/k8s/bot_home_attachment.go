@@ -36,6 +36,11 @@ func botHomeFenceName(h *sandbox.BotHomeBinding) string {
 // mutateBotHomeFence serializes attachment admission with future deletion via
 // resourceVersion CAS. No owner references/TTL: losing this state is unsafe.
 func (b *K8sBackend) mutateBotHomeFence(ctx context.Context, h *sandbox.BotHomeBinding, change func(botHomeFenceState, map[string]botHomeReservation) error) error {
+	return b.mutateBotHomeFenceMode(ctx, h, false, change)
+}
+
+// Existing-only recovery must not reconstruct a lost attachment fence.
+func (b *K8sBackend) mutateBotHomeFenceMode(ctx context.Context, h *sandbox.BotHomeBinding, existingOnly bool, change func(botHomeFenceState, map[string]botHomeReservation) error) error {
 	if err := b.validateBotHome(h); err != nil {
 		return err
 	}
@@ -46,6 +51,9 @@ func (b *K8sBackend) mutateBotHomeFence(ctx context.Context, h *sandbox.BotHomeB
 	return retry.OnError(retry.DefaultRetry, func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }, func() error {
 		cm, err := cms.Get(ctx, botHomeFenceName(h), metav1.GetOptions{})
 		fresh := apierrors.IsNotFound(err)
+		if fresh && existingOnly {
+			return fmt.Errorf("sandbox/k8s: retained home fence missing: %w", err)
+		}
 		if fresh {
 			raw, _ := json.Marshal(h)
 			cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: botHomeFenceName(h), Namespace: b.cfg.Namespace}, Data: map[string]string{"binding": string(raw), "state": string(botHomeActive), "reservations": "{}"}}
@@ -117,10 +125,14 @@ func (b *K8sBackend) cancelUnsubmittedBotHome(ctx context.Context, h *sandbox.Bo
 }
 
 func (b *K8sBackend) settleBotHome(ctx context.Context, h *sandbox.BotHomeBinding, token string) error {
+	return b.settleBotHomeMode(ctx, h, token, false)
+}
+
+func (b *K8sBackend) settleBotHomeMode(ctx context.Context, h *sandbox.BotHomeBinding, token string, existingOnly bool) error {
 	if h == nil {
 		return nil
 	}
-	return b.mutateBotHomeFence(ctx, h, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
+	return b.mutateBotHomeFenceMode(ctx, h, existingOnly, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
 		r, ok := rs[token]
 		if !ok {
 			return fmt.Errorf("sandbox/k8s: missing home reservation")
@@ -144,10 +156,14 @@ func (b *K8sBackend) settleBotHome(ctx context.Context, h *sandbox.BotHomeBindin
 // Called only once the creating invocation has finished. A successful DELETE
 // is not evidence of absence (finalizers and termination can retain the pod).
 func (b *K8sBackend) releaseBotHomePod(ctx context.Context, h *sandbox.BotHomeBinding, pod string) error {
+	return b.releaseBotHomePodMode(ctx, h, pod, false)
+}
+
+func (b *K8sBackend) releaseBotHomePodMode(ctx context.Context, h *sandbox.BotHomeBinding, pod string, existingOnly bool) error {
 	if h == nil {
 		return nil
 	}
-	return b.mutateBotHomeFence(ctx, h, func(_ botHomeFenceState, rs map[string]botHomeReservation) error {
+	return b.mutateBotHomeFenceMode(ctx, h, existingOnly, func(_ botHomeFenceState, rs map[string]botHomeReservation) error {
 		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, pod, metav1.GetOptions{})
 		if !apierrors.IsNotFound(err) {
 			if err != nil {

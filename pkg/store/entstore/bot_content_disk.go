@@ -105,6 +105,8 @@ type botDiskContent struct {
 	authorize func(context.Context) error
 	root      *os.Root
 	scope     store.BotContentScope
+	// Optional instance-local durability dependency; nil uses os.File.Sync.
+	syncFile func(*os.File) error
 }
 
 func newBotDiskContent(directory string, scope store.BotContentScope) (*botDiskContent, error) {
@@ -143,10 +145,31 @@ func (d *botDiskContent) namespace() string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
+func (d *botDiskContent) sync(f *os.File) error {
+	if d.syncFile != nil {
+		return d.syncFile(f)
+	}
+	return f.Sync()
+}
+
+func (d *botDiskContent) syncDirectory(root *os.Root) error {
+	// Open through the retained descriptor, never through an ambient path.
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.sync(dir), dir.Close())
+}
+
 func (d *botDiskContent) scopeRoot(create bool) (*os.Root, error) {
 	name := d.namespace()
 	if create {
 		if err := d.root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		// Also sync an existing namespace: its creator may not yet have
+		// persisted the parent entry (including a concurrent creator).
+		if err := d.syncDirectory(d.root); err != nil {
 			return nil, err
 		}
 	}
@@ -228,7 +251,7 @@ func (d *botDiskContent) Put(ctx context.Context, kind store.BotContentKind, rev
 		return nil, err
 	}
 	ref.SHA256 = hex.EncodeToString(hash.Sum(nil))
-	if err = file.Sync(); err != nil {
+	if err = d.sync(file); err != nil {
 		return nil, err
 	}
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
@@ -260,12 +283,7 @@ func (d *botDiskContent) Put(ctx context.Context, kind store.BotContentKind, rev
 		if err := root.Remove(temp); err != nil {
 			return err
 		}
-		dir, err := root.Open(".")
-		if err != nil {
-			return err
-		}
-		defer dir.Close()
-		return dir.Sync()
+		return d.syncDirectory(root)
 	})
 	if err = errors.Join(err, commitErr); err != nil {
 		return nil, err

@@ -316,7 +316,15 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 	if err != nil {
 		return nil, store.ErrBotInvalid
 	}
-	return &botStoredRun{Run: store.BotRun{ID: rid, BotID: id, SessionID: session, Status: status, Lease: store.BotLease{BotID: id, RunID: rid, Fence: fence}}, CommitHash: marker}, nil
+	result := &botStoredRun{Run: store.BotRun{ID: rid, BotID: id, SessionID: session, Status: status, Lease: store.BotLease{BotID: id, RunID: rid, Fence: fence}}, CommitHash: marker}
+	if executor, ok := cleanupBaseDB(db).(botExecutorDB); ok {
+		rec, _, err := executor.readExecutorRecord(ctx, id, rid)
+		if err != nil {
+			return nil, err
+		}
+		result.ExecutorControlVersion, result.Executors = rec.Control.ExecutorControlVersion, rec.Control.Executors
+	}
+	return result, nil
 }
 
 type cleanupAuthorityRow struct {

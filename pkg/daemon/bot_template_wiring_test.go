@@ -38,7 +38,7 @@ func TestProductionBotTemplateAssemblySource(t *testing.T) {
 		if !ok {
 			return true
 		}
-		if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "productionBotChatResources" {
+		if name, ok := call.Fun.(*ast.SelectorExpr); ok && name.Sel.Name == "NewSharedChatExecutionResources" {
 			found = true
 		}
 		return true

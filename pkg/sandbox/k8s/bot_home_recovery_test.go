@@ -2,13 +2,145 @@ package k8s
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/remotecommand"
 )
 
+func TestBotHomeRecoveryMissingStorageDoesNotProvision(t *testing.T) {
+	for _, mode := range []string{"nil", "reference", "claim", "fence", "malformed", "deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := homeBackend(t)
+			client := b.client.(*fake.Clientset)
+			ctx := context.Background()
+			raw, _ := json.Marshal(h)
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: botHomeFenceName(h)}, Data: map[string]string{"binding": string(raw), "state": string(botHomeActive), "reservations": "{}"}}
+			if mode != "fence" {
+				if _, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "nil":
+				h = nil
+			case "reference":
+				h.Ref += "-invalid"
+			case "claim":
+				if err := client.CoreV1().PersistentVolumeClaims(b.cfg.Namespace).Delete(ctx, b.cfg.HomesPVCName, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "malformed", "deleted":
+				if mode == "malformed" {
+					cm.Data["binding"] = "{}"
+				} else {
+					cm.Data["state"] = string(botHomeDeleted)
+				}
+				if _, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client.ClearActions()
+			if err := b.RecoverBotHome(ctx, h); err == nil {
+				t.Fatal("recovered invalid storage")
+			}
+			for _, a := range client.Actions() {
+				if a.GetVerb() != "get" {
+					t.Fatalf("recovery mutated missing storage: %s %s", a.GetVerb(), a.GetResource().Resource)
+				}
+			}
+		})
+	}
+}
+
+func TestBotHomeRestoredGenerationExactRecovery(t *testing.T) {
+	for _, mode := range []string{"success", "missing-subtree", "cleanup", "mutated-mount"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := homeBackend(t)
+			h.Ref += botHomeRestoreSeparator + uuid.NewString()
+			ctx := context.Background()
+			client := b.client.(*fake.Clientset)
+			raw, _ := json.Marshal(h)
+			if _, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: botHomeFenceName(h)}, Data: map[string]string{"binding": string(raw), "state": string(botHomeActive), "reservations": "{}"}}, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			b.restConfig = &rest.Config{Host: "https://fake.invalid"}
+			client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
+				if len(p.Spec.InitContainers) != 0 || len(p.Spec.Volumes) != 1 || !p.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || !p.Spec.Containers[0].VolumeMounts[0].ReadOnly || p.Spec.Containers[0].VolumeMounts[0].SubPath != "" || p.Spec.Containers[0].VolumeMounts[0].SubPathExpr != "" {
+					t.Fatal("recovery can create a subtree")
+				}
+				p.Status.Phase = corev1.PodRunning
+				p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: containerName, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+				return false, nil, nil
+			})
+			if mode == "cleanup" {
+				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+					return true, nil, errors.New("cleanup denied")
+				})
+			}
+			if mode == "mutated-mount" {
+				client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+					obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, a.(k8stesting.GetAction).GetName())
+					if err != nil {
+						return true, nil, err
+					}
+					p := obj.(*corev1.Pod).DeepCopy()
+					p.Spec.Containers[0].VolumeMounts[0].SubPath = h.Scope.Key()
+					return true, p, nil
+				})
+			}
+			called := false
+			b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
+				called = true
+				args := u.Query()["command"]
+				if len(args) != 6 || args[2] != "--internal-home-admission" || args[3] != "check" || args[4] != botHomeStorageSubPath(h) || args[5] != botHomeStorageOwner(h) || strings.Contains(strings.Join(args, " "), "mkdir") {
+					t.Fatalf("wrong check: %q", args)
+				}
+				return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
+					if mode == "missing-subtree" {
+						return errors.New("missing subtree")
+					}
+					_, err := io.WriteString(o.Stdout, "{\"checked\":true}\n")
+					return err
+				}), nil
+			}
+			err := b.RecoverBotHome(ctx, h)
+			if (err == nil) != (mode == "success") {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			if mode == "mutated-mount" && called {
+				t.Fatal("executed mutated mount")
+			}
+			pods, err := client.CoreV1().Pods(b.cfg.Namespace).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "cleanup" && len(pods.Items) != 0 {
+				t.Fatal("helper not joined")
+			}
+			rs := homeReservations(t, b, h)
+			if mode == "cleanup" && len(rs) == 0 {
+				t.Fatal("released failed cleanup")
+			}
+			if mode != "cleanup" && len(rs) != 0 {
+				t.Fatal("leaked reservation")
+			}
+		})
+	}
+}
 func TestBotHomeRejectUnsafeRecoveredPod(t *testing.T) {
 	mutations := map[string]func(*corev1.Pod){
 		"claim-root":          func(p *corev1.Pod) { p.Spec.Containers[0].VolumeMounts[3].SubPath = "" },

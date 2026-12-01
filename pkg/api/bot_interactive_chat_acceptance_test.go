@@ -195,6 +195,17 @@ type interactiveHTTPPool struct {
 
 // Controlled transport has no credential push backend; never dispatch through
 // the nil embedded pool when a network tool checks this optional capability.
+func (p *interactiveHTTPPool) BindBotRunExecutor(id string, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) error {
+	if id != r.CanonicalSessionID {
+		return store.ErrBotConflict
+	}
+	_, err := (journeyHomeBackend{}).PrepareBotRunExecutor(context.Background(), r, commit)
+	return err
+}
+func (p *interactiveHTTPPool) ReleaseBotRunExecutor(i store.BotExecutorIdentity) error {
+	return (journeyHomeBackend{}).RevokeBotRunExecutor(context.Background(), i)
+}
+
 func (p *interactiveHTTPPool) GetBackend() sandbox.Backend                      { return nil }
 func (p *interactiveHTTPPool) SetBotHome(string, *sandbox.BotHomeBinding) error { return nil }
 func (p *interactiveHTTPPool) GetOrCreate(string) sandbox.ToolNodeClient        { return p }
@@ -269,6 +280,9 @@ func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err = db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "interactive", Name: "Interactive", Status: "active"}
 	if err = db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

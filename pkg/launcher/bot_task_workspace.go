@@ -25,10 +25,13 @@ var _ bot.TaskWorkspace = (*BotTaskWorkspace)(nil)
 var _ bot.WorkspaceScriptBackend = (*BotTaskWorkspace)(nil)
 
 type BotTaskWorkspace struct {
-	Backend       sandbox.BotHomeWorkspaceBackend
-	Bots          store.BotStore
-	Tasks         store.BotTaskStore
-	commitBarrier func(context.Context, store.BotTaskMutation, func() error) error
+	Backend sandbox.BotHomeWorkspaceBackend
+	Bots    store.BotStore
+	Tasks   store.BotTaskStore
+	// PrepareMutation joins the trusted run's configured lazy executor before
+	// writable workspace IO. Reads and receipt verification never invoke it.
+	PrepareMutation func(context.Context) error
+	commitBarrier   func(context.Context, store.BotTaskMutation, func() error) error
 }
 
 func (w *BotTaskWorkspace) binding(c context.Context, b store.BotID) (*sandbox.BotHomeBinding, error) {
@@ -225,9 +228,23 @@ func (w *BotTaskWorkspace) Write(c context.Context, m store.BotTaskMutation, f s
 		return e
 	}
 	c = w.guardedContext(c, m, nil)
+	if e := w.prepareMutation(c, m); e != nil {
+		return e
+	}
 	f.BeforeCommit = w.barrier(c, m)
 	return w.Backend.WriteBotHomeWorkspace(c, h, f)
 }
+func (w *BotTaskWorkspace) prepareMutation(c context.Context, m store.BotTaskMutation) error {
+	if w.PrepareMutation == nil {
+		return nil // unsupported compositions retain backend fail-closed behavior
+	}
+	if err := w.PrepareMutation(c); err != nil {
+		return err
+	}
+	_, err := w.authorize(c, m) // readiness may wait; never retain a stale lease
+	return err
+}
+
 func (w *BotTaskWorkspace) Publish(c context.Context, q store.BotTaskPrepareRequest) (*store.BotTask, error) {
 	if w == nil || w.Tasks == nil {
 		return nil, store.ErrBotUnsupported
@@ -268,6 +285,12 @@ func (w *BotTaskWorkspace) Publish(c context.Context, q store.BotTaskPrepareRequ
 		return nil, err
 	}
 	c = w.guardedContext(c, q.Mutation, nil)
+	// Publication may be automatic capture after a daemon-side search, before
+	// any NodeTool has requested compute. Prepare outside the commit barrier;
+	// repository/lifecycle re-entry while its transaction is held is unsafe.
+	if e := w.prepareMutation(c, q.Mutation); e != nil {
+		return nil, e
+	}
 	receipt, e := w.Backend.PublishBotHomeWorkspace(c, h, sandbox.BotHomeWorkspacePublishRequest{PublicationID: p.ID.String(), TaskPath: q.Task.HomePath, ExpectedDigest: expected, Files: files, BeforeCommit: w.barrier(c, q.Mutation)})
 	if e != nil {
 		return nil, e
@@ -357,6 +380,9 @@ func (w *BotTaskWorkspace) Execute(c context.Context, m store.BotTaskMutation, r
 		return nil, e
 	}
 	c = w.guardedContext(c, m, budget)
+	if e := w.prepareMutation(c, m); e != nil {
+		return nil, e
+	}
 	guard := w.barrier(c, m)
 	return backend.RunBotHomeWorkspaceScript(c, h, sandbox.BotHomeWorkspaceScriptRequest{TaskPath: "tasks/" + ref.TaskID.String(), PublicationID: r.ID.String(), ScriptPath: script, Digest: digest, BeforeCommit: func(commit func() error) error {
 		if e := budget.Check(c); e != nil {

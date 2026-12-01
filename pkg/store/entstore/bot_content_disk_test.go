@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/store"
@@ -206,5 +207,148 @@ func TestBotContentDiskRequiresDurableRoot(t *testing.T) {
 			d.Close()
 			t.Fatal("invalid root accepted", path)
 		}
+	}
+}
+
+func TestBotContentNamespaceDurability(t *testing.T) {
+	for _, mode := range []string{"first", "existing", "parent-failure", "child-failure", "rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			path := t.TempDir()
+			d, err := newBotDiskContent(path, store.BotContentScope{OrgID: "org", TeamID: "team"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if mode == "existing" {
+				if err := d.root.Mkdir(d.namespace(), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent, err := d.root.Stat(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order []string
+			injected := errors.New("injected durability failure")
+			d.syncFile = func(f *os.File) error {
+				info, err := f.Stat()
+				if err != nil {
+					return err
+				}
+				kind := "file"
+				if os.SameFile(info, parent) {
+					kind = "parent"
+				} else if info.IsDir() {
+					kind = "child"
+				}
+				order = append(order, kind)
+				if mode == kind+"-failure" {
+					return injected
+				}
+				return f.Sync()
+			}
+			barrier := func(f func() error) error {
+				order = append(order, "barrier")
+				if err := f(); err != nil {
+					return err
+				}
+				if mode == "rollback" {
+					return injected
+				}
+				return nil
+			}
+			ref, err := d.Put(t.Context(), store.BotContentTemplate, 1, 3, strings.NewReader("abc"), barrier)
+			if mode == "parent-failure" {
+				if ref != nil || !errors.Is(err, injected) || strings.Join(order, ",") != "parent" {
+					t.Fatalf("parent failure: ref=%+v err=%v order=%v", ref, err, order)
+				}
+			} else {
+				if strings.Join(order, ",") != "parent,file,barrier,child" {
+					t.Fatalf("durability ordering: %v", order)
+				}
+				if mode == "child-failure" || mode == "rollback" {
+					if ref != nil || !errors.Is(err, injected) {
+						t.Fatalf("failure selected reference: %+v %v", ref, err)
+					}
+				} else if ref == nil || err != nil {
+					t.Fatalf("put: %+v %v", ref, err)
+				}
+			}
+			entries, err := os.ReadDir(filepath.Join(path, d.namespace()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if mode == "parent-failure" {
+				want = 0
+			}
+			if len(entries) != want {
+				t.Fatalf("objects: %v", entries)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".stage-") {
+					t.Fatal("temporary object retained")
+				}
+			}
+		})
+	}
+}
+
+func TestBotContentNamespaceReadNoCreate(t *testing.T) {
+	d, err := newBotDiskContent(t.TempDir(), store.BotContentScope{OrgID: "org", TeamID: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.syncFile = func(*os.File) error { t.Fatal("read synced parent"); return nil }
+	if root, err := d.scopeRoot(false); root != nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read created namespace: %v %v", root, err)
+	}
+	if _, err := d.root.Lstat(d.namespace()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("namespace exists: %v", err)
+	}
+}
+
+func TestBotContentNamespaceConcurrentCreation(t *testing.T) {
+	path := t.TempDir()
+	scope := store.BotContentScope{OrgID: "org", TeamID: "team"}
+	first, err := newBotDiskContent(path, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := newBotDiskContent(path, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	first.syncFile = func(f *os.File) error {
+		close(entered)
+		<-release
+		return f.Sync()
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var firstErr error
+	go func() {
+		defer wg.Done()
+		root, err := first.scopeRoot(true)
+		firstErr = err
+		if root != nil {
+			root.Close()
+		}
+	}()
+	<-entered // namespace exists, but its creator has not synced the parent.
+	count := 0
+	second.syncFile = func(f *os.File) error { count++; return f.Sync() }
+	root, secondErr := second.scopeRoot(true)
+	if root != nil {
+		root.Close()
+	}
+	close(release)
+	wg.Wait()
+	if firstErr != nil || secondErr != nil || count != 1 {
+		t.Fatalf("concurrent namespace relied on unsynced creator: %v %v syncs=%d", firstErr, secondErr, count)
 	}
 }

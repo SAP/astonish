@@ -976,7 +976,12 @@ func (r *botRepository) ClaimNotification(ctx context.Context, q store.BotNotifi
 			return skip("channel binding changed")
 		}
 		if err := r.authorizeDeliveryIdentity(ctx, rec.Bot.OwnerID, n.Target); err != nil {
-			return skip("notification destination authority revoked or unproven")
+			if errors.Is(err, store.ErrBotForbidden) {
+				return skip("notification destination authority revoked or unproven")
+			}
+			// Infrastructure uncertainty is not revocation. No claim has been
+			// persisted: retain state and availability for a safe retry.
+			return err
 		}
 		// Goal-scoped notifications are obsolete once the goal completes, even if a
 		// reminder was deferred while it was still active.

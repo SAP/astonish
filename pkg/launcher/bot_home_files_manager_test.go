@@ -21,6 +21,10 @@ type filesManagerBackend struct {
 	beforeStage            func()
 }
 
+func (b *filesManagerBackend) RecoverBotHome(_ context.Context, h *sandbox.BotHomeBinding) error {
+	b.binding = *h
+	return nil
+}
 func (b *filesManagerBackend) EnsureBotHome(context.Context, sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
 	b.ensures++
 	return nil, errors.New("must not allocate")
@@ -82,7 +86,7 @@ func filesManagerFixture(t *testing.T) (context.Context, *BotHomeManager, *files
 	}
 	repo := &homeManagerStore{b: store.Bot{ID: id, OwnerID: owner, Scope: store.BotScopePersonal, Home: store.BotHomeBinding{ID: uuid.New(), BotID: id, Scope: store.BotScopePersonal, Backend: "docker", StorageKey: "registered", Revision: 1}}}
 	backend := &filesManagerBackend{stream: &filesManagerStream{Reader: strings.NewReader("retained bytes")}}
-	return ctx, &BotHomeManager{Bots: repo, Backend: backend, Scope: store.BotScopePersonal}, backend, repo
+	return ctx, &BotHomeManager{Bots: repo, Backend: backend, Scope: store.BotScopePersonal, resolveBinding: resolveManagerTestBinding}, backend, repo
 }
 func TestBotHomeFilesAuthorizedTeamViewer(t *testing.T) {
 	ctx, m, backend, repo := filesManagerFixture(t)

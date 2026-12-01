@@ -69,6 +69,44 @@ func TestNewBotGenerationModelNumericCapabilities(t *testing.T) {
 	}
 }
 
+func TestBotGenerationKnownPriceAndZeroPrice(t *testing.T) {
+	for _, tc := range []struct {
+		prompt, completion string
+		in, out            int64
+		want               *int64
+	}{
+		{"0.0000001", "0.0000002", 1, 1, new(int64(1))},
+		{"0", "0.0", 100, 5000, new(int64(0))},
+		{"0.000001", "0.000002", 100, 5000, new(int64(10100))},
+		{"", "0", 1, 1, nil}, {"-1", "0", 1, 1, nil}, {"NaN", "0", 1, 1, nil},
+		{"1/2", "0", 1, 1, nil}, {"9223372036854775808", "0", 1, 1, nil},
+	} {
+		price := botDecimalModelPrice(tc.prompt, tc.completion)
+		var got *int64
+		if price != nil {
+			got, _ = price(tc.in, tc.out)
+		}
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Fatalf("%q/%q cost=%v want=%v", tc.prompt, tc.completion, got, tc.want)
+		}
+	}
+	resolved := &botGenerationModel{LLM: &generationCaptureModel{}, price: botDecimalModelPrice("0.000001", "0.000002")}
+	opts := botModelBudgetOptions(resolved, provider.BudgetLLMOptions{})
+	cost, err := opts.Price(100, 5000)
+	if err != nil || cost == nil || *cost != 10100 {
+		t.Fatal(cost, err)
+	}
+	override := botModelBudgetOptions(resolved, provider.BudgetLLMOptions{Price: botDecimalModelPrice("0", "0")})
+	cost, err = override.Price(100, 5000)
+	if err != nil || cost == nil || *cost != 0 {
+		t.Fatal("trusted override lost", cost, err)
+	}
+	cfg := &config.AppConfig{Providers: map[string]config.ProviderConfig{"scoped": {"type": "sap_ai_core"}}}
+	if botResolvedModelPrice("scoped", "openai/gpt-4", cfg) != nil {
+		t.Fatal("cross-provider price borrowed")
+	}
+}
+
 type generationCaptureModel struct{ cap int32 }
 
 func (*generationCaptureModel) Name() string { return "gpt-5.6-terra" }

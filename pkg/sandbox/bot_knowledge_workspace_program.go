@@ -51,7 +51,7 @@ def knowledgeoperation():
  if op=='knowledge-verify': raise ValueError('knowledge receipt missing')
  for p in props:
   old=files.get(p['path']);digest=hashlib.sha256(old).hexdigest() if old is not None else ''
-  if digest!=p['expected_digest']: raise ValueError('knowledge CAS')
+  if digest!=p['expected_digest']: return {'error_code':'bot_knowledge_stale_cas_v1'}
   files[p['path']]=p['content'].encode()
  if len(files)>64 or sum(len(b) for b in files.values())>1048576: raise ValueError('knowledge quota')
  stage='.knowledge-stage-'+uuid.uuid4().hex

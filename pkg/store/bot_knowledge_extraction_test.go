@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,64 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func TestBotKnowledgeRecallBounds(t *testing.T) {
+	source := BotKnowledgeExtractionSource{BotID: uuid.New(), RunID: uuid.New(), OutcomeDigest: strings.Repeat("a", 64), Sequence: 1, Version: 1}
+	file := func(path, content string) BotKnowledgeRecallFile {
+		h := sha256.Sum256([]byte(content))
+		return BotKnowledgeRecallFile{Path: path, Content: content, Digest: hex.EncodeToString(h[:]), Source: source, ExtractionID: uuid.New(), Revision: 1}
+	}
+	f := file("preferences/currency.md", "Prefer EUR")
+	p, err := NewBotKnowledgeRecallProjection([]BotKnowledgeRecallFile{f})
+	if err != nil || !strings.Contains(p.Index, f.Path) || !strings.Contains(p.HotContext, f.Content) {
+		t.Fatalf("projection %+v %v", p, err)
+	}
+	if _, err = p.Get(f.Path, strings.Repeat("0", 64)); err != ErrBotNotFound {
+		t.Fatalf("unpinned get %v", err)
+	}
+	large := file("knowledge/large.md", strings.Repeat("x", BotKnowledgeRecallMaxHotBytes+1))
+	p, err = NewBotKnowledgeRecallProjection([]BotKnowledgeRecallFile{large})
+	if err != nil || p.HotOmitted != 1 || p.HotContext != "" || p.Files[0].Content != large.Content {
+		t.Fatalf("oversize truncation %+v %v", p, err)
+	}
+	if _, err = p.Get(large.Path, large.Digest); err != ErrBotKnowledgeRecallTooLarge {
+		t.Fatalf("oversized get %v", err)
+	}
+	files := []BotKnowledgeRecallFile{}
+	for i := 0; i < BotKnowledgeRecallMaxFiles; i++ {
+		files = append(files, file("knowledge/"+strings.Repeat("p", 150)+fmt.Sprint(i)+".md", "fact"))
+	}
+	p, err = NewBotKnowledgeRecallProjection(files)
+	if err != nil || len(p.Index) > BotKnowledgeRecallMaxIndexBytes || p.IndexOmitted == 0 {
+		t.Fatalf("index bound %d omitted=%d err=%v", len(p.Index), p.IndexOmitted, err)
+	}
+	if _, err = NewBotKnowledgeRecallProjection(append(files, f)); err != ErrBotKnowledgeRecallTooLarge {
+		t.Fatalf("file bound %v", err)
+	}
+	if _, err = NewBotKnowledgeRecallProjection([]BotKnowledgeRecallFile{file("knowledge/huge.md", strings.Repeat("x", BotKnowledgeRecallMaxSnapshotBytes))}); err != ErrBotKnowledgeRecallTooLarge {
+		t.Fatalf("snapshot bound %v", err)
+	}
+	if _, err = NewBotKnowledgeRecallProjection([]BotKnowledgeRecallFile{file(".receipts/private.md", "secret")}); err != ErrBotKnowledgeRecallInconsistent {
+		t.Fatalf("receipt %v", err)
+	}
+}
+
+func TestBotKnowledgeStaleCASCannotRebase(t *testing.T) {
+	now := time.Now()
+	id := uuid.New()
+	input := knowledgeTestInput()
+	decision := BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: BotKnowledgeDecisionChanges, Reason: "correction", Proposals: []BotKnowledgeProposal{{Kind: BotKnowledgeProposalKnowledge, Path: "knowledge/x.md", Content: "x"}}}
+	current := BotKnowledgeExtraction{ID: id, Input: input, Revision: 4, State: BotKnowledgeExtractionHeld, HoldReason: BotKnowledgeHoldStaleCAS, Decision: &decision, DecisionDigest: BotKnowledgeDigest(decision)}
+	lease := BotKnowledgeExtractionLease{BotID: input.Source.BotID, ExtractionID: id, WorkerID: "worker", Fence: 1, ExpiresAt: now.Add(time.Minute)}
+	q := BotKnowledgeExtractionTransition{Lease: lease, ExpectedRevision: 4, From: current.State, To: BotKnowledgeExtractionPrepared}
+	if q.Validate(current, now) == nil {
+		t.Fatal("stale decision replayed")
+	}
+	q.To = BotKnowledgeExtractionAborted
+	if e := q.Validate(current, now); e != nil {
+		t.Fatal(e)
+	}
+}
 
 func knowledgeSelectedTestInput() BotKnowledgeExtractionInput {
 	i := knowledgeTestInput()

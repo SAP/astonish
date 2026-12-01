@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -15,6 +16,118 @@ import (
 	"testing"
 	"time"
 )
+
+func botHomeRecoveryRuntime(t *testing.T, volumes map[string]map[string]any) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "trace")
+	runtime := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quoteShell(trace) + "\ncase \"$*\" in\n"
+	for ref, volume := range volumes {
+		raw, err := json.Marshal([]map[string]any{volume})
+		if err != nil {
+			t.Fatal(err)
+		}
+		script += quoteShell("volume inspect "+ref) + ") printf '%s\\n' " + quoteShell(string(raw)) + ";;\n"
+	}
+	script += "'volume inspect '*) echo 'No such volume' >&2; exit 1;;\n*) echo 'unexpected mutation or compute command' >&2; exit 1;;\nesac\n"
+	if err := os.WriteFile(runtime, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return runtime, trace
+}
+
+func botHomeRecoveryVolume(h *sandbox.BotHomeBinding, private bool) map[string]any {
+	ref, version := h.Ref, "1"
+	if private {
+		ref, version = workspaceVolume(h), "workspace-1"
+	}
+	return map[string]any{"Name": ref, "Driver": "local", "Options": map[string]string{}, "Labels": map[string]string{botHomeScopeLabel: h.Scope.Key(), botHomeVersionLabel: version}}
+}
+
+func TestBotHomeMissingStorageDoesNotProvision(t *testing.T) {
+	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
+	h.Ref = botHomeVolume(h.Scope)
+	for _, missing := range []string{"home", "private"} {
+		t.Run(missing, func(t *testing.T) {
+			volumes := map[string]map[string]any{}
+			want := "volume inspect " + h.Ref + "\n"
+			if missing == "private" {
+				volumes[h.Ref] = botHomeRecoveryVolume(h, false)
+				want += "volume inspect " + workspaceVolume(h) + "\n"
+			}
+			runtime, trace := botHomeRecoveryRuntime(t, volumes)
+			db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
+			if err := db.RecoverBotHome(t.Context(), h); err == nil {
+				t.Fatal("missing retained storage accepted")
+			}
+			got, err := os.ReadFile(trace)
+			if err != nil || string(got) != want {
+				t.Fatalf("recovery must only inspect exact storage: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestBotHomeRestoredGenerationExactRecovery(t *testing.T) {
+	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: uuid.NewString(), TeamID: uuid.NewString(), UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
+	h.Ref = botHomeVolume(h.Scope) + "-restore-" + uuid.NewString()
+	runtime, trace := botHomeRecoveryRuntime(t, map[string]map[string]any{h.Ref: botHomeRecoveryVolume(h, false), workspaceVolume(h): botHomeRecoveryVolume(h, true)})
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
+	before := h.Clone()
+	if err := db.RecoverBotHome(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Equal(before) {
+		t.Fatal("recovery rewrote selected binding")
+	}
+	got, err := os.ReadFile(trace)
+	want := "volume inspect " + h.Ref + "\nvolume inspect " + workspaceVolume(h) + "\n"
+	if err != nil || string(got) != want {
+		t.Fatalf("recovery selected another generation or started compute: %q, %v", got, err)
+	}
+}
+
+func TestBotHomeRecoveryRejectsVolumeMismatch(t *testing.T) {
+	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
+	h.Ref = botHomeVolume(h.Scope)
+	for _, private := range []bool{false, true} {
+		for _, field := range []string{"Name", "Driver", "Options", "scope", "version"} {
+			t.Run(fmt.Sprintf("private=%t/%s", private, field), func(t *testing.T) {
+				volume := botHomeRecoveryVolume(h, private)
+				switch field {
+				case "Name", "Driver":
+					volume[field] = "different"
+				case "Options":
+					volume[field] = map[string]string{"type": "none", "device": "/host", "o": "bind"}
+				case "scope":
+					volume["Labels"].(map[string]string)[botHomeScopeLabel] = "other"
+				case "version":
+					volume["Labels"].(map[string]string)[botHomeVersionLabel] = "other"
+				}
+				volumes := map[string]map[string]any{h.Ref: botHomeRecoveryVolume(h, false), workspaceVolume(h): botHomeRecoveryVolume(h, true)}
+				ref := h.Ref
+				if private {
+					ref = workspaceVolume(h)
+				}
+				volumes[ref] = volume
+				runtime, trace := botHomeRecoveryRuntime(t, volumes)
+				db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
+				if err := db.RecoverBotHome(t.Context(), h); err == nil {
+					t.Fatal("conflicting volume accepted")
+				}
+				got, err := os.ReadFile(trace)
+				want := "volume inspect " + h.Ref + "\n"
+				if private {
+					want += "volume inspect " + workspaceVolume(h) + "\n"
+				}
+				if err != nil || string(got) != want {
+					t.Fatalf("unexpected recovery commands: %q, %v", got, err)
+				}
+			})
+		}
+	}
+}
 
 func TestBotFileSessionBindingIsLazyAndExact(t *testing.T) {
 	db := &DockerBackend{cfg: Config{ContainerRuntimePath: "/must-not-execute", UppersDir: t.TempDir()}}

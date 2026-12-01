@@ -227,6 +227,14 @@ func (b *K8sBackend) executeWorkspaceCommand(ctx context.Context, name string, c
 	if err = control.Finish(); err != nil {
 		return err
 	}
+	var request struct {
+		Op string `json:"op"`
+	}
+	if json.Unmarshal(raw, &request) == nil && request.Op == "knowledge-publish" {
+		if err = sandbox.DecodeBotKnowledgeWorkspaceError(stdout.Bytes()); err != nil {
+			return err
+		}
+	}
 	if out != nil {
 		return json.Unmarshal(stdout.Bytes(), out)
 	}

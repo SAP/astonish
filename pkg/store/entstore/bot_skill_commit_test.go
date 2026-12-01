@@ -3,8 +3,41 @@ package entstore
 import (
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
+	"google.golang.org/adk/model"
+	"google.golang.org/adk/session"
+	"google.golang.org/genai"
 	"testing"
+	"time"
 )
+
+func TestBotSkillCommitPrivateWorkerEvidence(t *testing.T) {
+	observed := time.Now().Add(-time.Minute)
+	inner := &session.Event{Timestamp: observed, LLMResponse: model.LLMResponse{Content: genai.NewContentFromText("private result", "tool")}}
+	wrap := func(trace store.BotPrivateWorkerTrace) *session.Event {
+		return &session.Event{Author: "bot_runtime", Timestamp: time.Now(), Actions: session.EventActions{StateDelta: map[string]any{store.BotPrivateWorkerTraceKey: trace}}}
+	}
+	trace := store.BotPrivateWorkerTrace{WorkerID: "worker", DispatchID: "dispatch", Phase: store.BotPrivateWorkerEvent, Event: inner}
+	e := wrap(trace)
+	content, at := botSkillEvidenceContent(e)
+	if content == nil || !at.Equal(observed) {
+		t.Fatal("lost private evidence or observation time")
+	}
+	trace.DispatchID = ""
+	if content, _ = botSkillEvidenceContent(wrap(trace)); content != nil {
+		t.Fatal("malformed trace attested use")
+	}
+	trace.DispatchID = "dispatch"
+	inner.Partial = true
+	if content, _ = botSkillEvidenceContent(wrap(trace)); content != nil {
+		t.Fatal("partial trace attested use")
+	}
+	inner.Partial = false
+	e.Author = "model"
+	e.Content = inner.Content
+	if content, _ = botSkillEvidenceContent(e); content != nil {
+		t.Fatal("spoofed wrapper attested use")
+	}
+}
 
 func TestBotAgentSkillCommitRequiresProposalEvidence(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {

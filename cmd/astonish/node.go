@@ -83,6 +83,9 @@ func (v *sessionVault) credentialStore() store.CredentialStore {
 //	Error:    {"id":"1","error":"file not found"}\n
 func handleNodeCommand(args []string) error {
 	if len(args) > 0 && args[0] == "--internal-home-admission" {
+		if len(args) == 4 && sandbox.BotHomeAdmissionMode(args[1]) == sandbox.BotHomeAdmissionCheck {
+			return sandbox.RunBotHomeAdmissionCheck(args[2], args[3], os.Stdout)
+		}
 		if len(args) != 2 || (sandbox.BotHomeAdmissionMode(args[1]) != sandbox.BotHomeAdmissionWait && sandbox.BotHomeAdmissionMode(args[1]) != sandbox.BotHomeAdmissionTry) {
 			return fmt.Errorf("invalid internal admission invocation")
 		}

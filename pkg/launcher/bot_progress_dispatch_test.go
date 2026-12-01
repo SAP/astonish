@@ -17,23 +17,27 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
+	"google.golang.org/genai"
 )
 
 type progressDispatchProbe struct {
-	began, settled int
-	outcome        store.BotProgressDispatchOutcome
-	evidence       string
-	fail           error
+	began, settled          int
+	outcome                 store.BotProgressDispatchOutcome
+	evidence                string
+	beginUsage, actualUsage store.BotUsage
+	fail                    error
 }
 
-func (p *progressDispatchProbe) Begin(context.Context, store.BotProgressDispatchKind, string, store.BotUsage) (*store.BotProgressDispatchReceipt, error) {
+func (p *progressDispatchProbe) Begin(_ context.Context, _ store.BotProgressDispatchKind, _ string, usage store.BotUsage) (*store.BotProgressDispatchReceipt, error) {
+	p.beginUsage = usage
 	p.began++
 	if p.fail != nil {
 		return nil, p.fail
 	}
 	return &store.BotProgressDispatchReceipt{DispatchID: uuid.New()}, nil
 }
-func (p *progressDispatchProbe) Settle(_ context.Context, _ uuid.UUID, o store.BotProgressDispatchOutcome, _ store.BotUsage, evidence string) error {
+func (p *progressDispatchProbe) Settle(_ context.Context, _ uuid.UUID, o store.BotProgressDispatchOutcome, usage store.BotUsage, evidence string) error {
+	p.actualUsage = usage
 	p.evidence = evidence
 	p.settled++
 	p.outcome = o
@@ -75,8 +79,68 @@ func TestBotProgressDispatchToolWaitsForPersistedBoundary(t *testing.T) {
 	if err = b.progress.boundary(b.owner); err != nil {
 		t.Fatal(err)
 	}
+	if p.beginUsage.CostMicros == nil || *p.beginUsage.CostMicros != 0 || p.actualUsage.CostMicros == nil || *p.actualUsage.CostMicros != 0 {
+		t.Fatalf("free tool lost known-zero cost: begin=%+v actual=%+v", p.beginUsage, p.actualUsage)
+	}
 	if p.outcome != store.BotProgressDispatchUncertain {
 		t.Fatal("response prose attested external effect")
+	}
+}
+
+type pricedProgressModel struct {
+	model.LLM
+	response *model.LLMResponse
+	unknown  bool
+}
+
+func (m *pricedProgressModel) Price(in, out int64) (*int64, error) {
+	if m.unknown {
+		return nil, nil
+	}
+	cost := in + 2*out
+	return &cost, nil
+}
+func (m *pricedProgressModel) GenerateContent(context.Context, *model.LLMRequest, bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(m.response, nil)
+		// Repeated cumulative trailers must not add a second charge.
+		yield(m.response, nil)
+	}
+}
+
+func TestBotProgressModelKnownPriceAndUnknownCost(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response *model.LLMResponse
+		unknown  bool
+		want     *int64
+	}{
+		{"priced", &model.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 3, CandidatesTokenCount: 4}}, false, new(int64(11))},
+		{"unknown tariff", &model.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 3, CandidatesTokenCount: 4}}, true, nil},
+		{"missing usage", &model.LLMResponse{}, false, nil},
+		{"partial usage", &model.LLMResponse{Partial: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 3, CandidatesTokenCount: 4}}, false, nil},
+		{"interrupted", &model.LLMResponse{Interrupted: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 3, CandidatesTokenCount: 4}}, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &progressDispatchProbe{}
+			b := progressBindingForTest(p)
+			llm := &botProgressLLM{LLM: &pricedProgressModel{response: tc.response, unknown: tc.unknown}, binding: b}
+			for _, err := range llm.GenerateContent(b.owner, &model.LLMRequest{}, false) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := b.progress.boundary(b.owner); err != nil {
+				t.Fatal(err)
+			}
+			got := p.actualUsage.CostMicros
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("cost=%v want=%v", got, tc.want)
+			}
+			if p.began != 1 || p.settled != 1 {
+				t.Fatalf("double dispatch: %+v", p)
+			}
+		})
 	}
 }
 

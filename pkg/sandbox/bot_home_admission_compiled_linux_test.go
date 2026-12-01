@@ -17,6 +17,86 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestCompiledAdmissionCheckExistingOnly(t *testing.T) {
+	owner := "k8s-home-v1:" + fmt.Sprintf("%064x", 1)
+	for _, mode := range []string{"success", "missing", "owner", "data", "private", "symlink", "hardlink", "traversal", "restored"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			selected := "selected"
+			if mode == "restored" {
+				selected += "-restore-generation"
+			}
+			base := filepath.Join(root, selected)
+			if mode != "missing" {
+				if err := os.MkdirAll(filepath.Join(base, "data"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(base, "workspace-private"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(base, ".owner"), []byte(owner+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "owner":
+				if err := os.WriteFile(filepath.Join(base, ".owner"), []byte("wrong\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "data", "private":
+				name := "data"
+				if mode == "private" {
+					name = "workspace-private"
+				}
+				if err := os.Remove(filepath.Join(base, name)); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.RemoveAll(base); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(t.TempDir(), base); err != nil {
+					t.Fatal(err)
+				}
+			case "hardlink":
+				if err := os.Link(filepath.Join(base, ".owner"), filepath.Join(base, "alias")); err != nil {
+					t.Fatal(err)
+				}
+			case "traversal":
+				selected = "../selected"
+			}
+			before, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			var out bytes.Buffer
+			err = checkBotHomeAdmission(f, selected, owner, &out)
+			ok := mode == "success" || mode == "restored"
+			if (err == nil) != ok {
+				t.Fatalf("check %s: %v", mode, err)
+			}
+			if ok && out.String() != "{\"checked\":true}\n" || !ok && out.Len() != 0 {
+				t.Fatalf("output: %q", out.String())
+			}
+			after, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(before) != len(after) {
+				t.Fatal("check created storage")
+			}
+			if _, err := os.Stat(filepath.Join(base, "workspace-private", ".workspace-lock")); !os.IsNotExist(err) {
+				t.Fatal("check created lock", err)
+			}
+		})
+	}
+}
+
 func TestCompiledAdmissionChild(t *testing.T) {
 	root := os.Getenv("ASTONISH_ADMISSION_ROOT")
 	if root == "" {

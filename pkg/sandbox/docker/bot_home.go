@@ -456,6 +456,37 @@ func (db *DockerBackend) ReadBotHomeArtifact(ctx context.Context, b *sandbox.Bot
 	return stdout.Bytes(), nil
 }
 
+// RecoverBotHome checks the exact retained Home and its private workspace. It
+// never provisions replacement storage, selects another generation, or starts
+// compute. Callers must authorize the saved binding before recovery.
+func (db *DockerBackend) RecoverBotHome(ctx context.Context, binding *sandbox.BotHomeBinding) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateBotHomeReference(binding); err != nil {
+		return err
+	}
+	if err := db.validateBotHome(ctx, binding); err != nil {
+		return err
+	}
+	ref := workspaceVolume(binding)
+	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "volume", "inspect", ref)
+	if err != nil {
+		return fmt.Errorf("sandbox/docker: retained bot private workspace unavailable: %w", err)
+	}
+	var info []struct {
+		Name, Driver    string
+		Labels, Options map[string]string
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return err
+	}
+	if len(info) != 1 || info[0].Name != ref || info[0].Driver != "local" || len(info[0].Options) != 0 || info[0].Labels[botHomeScopeLabel] != binding.Scope.Key() || info[0].Labels[botHomeVersionLabel] != "workspace-1" {
+		return errors.New("sandbox/docker: private workspace volume ownership or driver mismatch; storage retained")
+	}
+	return nil
+}
+
 // EnsureBotHome provisions only a local, independently retained named volume.
 // Inspect after create also detects a concurrent conflicting adoption. Never
 // accept driver options (which could turn a named volume into a host bind).

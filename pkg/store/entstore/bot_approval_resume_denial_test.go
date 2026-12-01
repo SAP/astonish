@@ -21,12 +21,17 @@ func TestEmployeeWorkerDurableApprovalBinding(t *testing.T) {
 	}
 	start := event("bot_runtime", "worker", "dispatch", "started", uuid.Nil, "")
 	approval := event("bot_runtime", "worker", "dispatch", "approval", a.ID, a.ActionDigest)
+	malformedStart := event("bot_runtime", "worker", "dispatch", "started", a.ID, a.ActionDigest)
+	contentful := event("bot_runtime", "worker", "dispatch", "started", uuid.Nil, "")
+	contentful.Partial = true
 	for _, test := range []struct {
 		name    string
 		events  []*session.Event
 		allowed bool
 	}{
 		{"exact", []*session.Event{start, approval}, true},
+		{"phase-fields", []*session.Event{malformedStart, approval}, false},
+		{"partial-wrapper", []*session.Event{contentful, approval}, false},
 		{"no-history", nil, false},
 		{"owner-spoof", []*session.Event{start, event("user", "worker", "dispatch", "approval", a.ID, a.ActionDigest)}, false},
 		{"model-spoof", []*session.Event{start, event("model", "worker", "dispatch", "approval", a.ID, a.ActionDigest)}, false},

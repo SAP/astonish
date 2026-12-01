@@ -1,47 +1,40 @@
 package daemon
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"context"
+	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/provider"
+	"github.com/SAP/astonish/pkg/store"
 	"testing"
+	"time"
 )
 
-// Guard the actual worker composition, not just the accounting constructor.
+// Auxiliary accounting uses the same detached selected tariff with one meter,
+// without wrapping the extraction model in a second BudgetLLM.
 func TestBotKnowledgeWorkerRestoresAccounting(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "bot_knowledge_extraction.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, declaration := range file.Decls {
-		fn, ok := declaration.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "reconcileKnowledge" {
-			continue
+	for _, unknown := range []bool{false, true} {
+		initial := store.BotUsage{InputTokens: 17, CostMicros: new(int64(10))}
+		if unknown {
+			initial.CostMicros = nil
 		}
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pkg, ok := selector.X.(*ast.Ident)
-			if !ok || pkg.Name != "bot" {
-				return true
-			}
-			if selector.Sel.Name == "RestoreRunBudget" {
-				t.Error("knowledge worker reinstates historic execution caps")
-			}
-			if selector.Sel.Name == "RestoreRunAccounting" {
-				found = true
-			}
-			return true
-		})
-	}
-	if !found {
-		t.Fatal("knowledge worker does not restore cumulative accounting")
+		budget, err := bot.RestoreRunAccounting(store.DefaultBotVersion().Budget, time.Now(), initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected := &botGenerationModel{price: botDecimalModelPrice("0.000001", "0.000002")}
+		price := botModelBudgetOptions(selected, provider.BudgetLLMOptions{}).Price
+		estimate, _ := price(3, 4)
+		reservation, err := budget.ReserveModel(context.Background(), execution.BudgetReservation{InputTokens: 3, OutputTokens: 4, CostMicros: estimate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = budget.SettleModel(context.Background(), reservation.ID, execution.BudgetUsage{InputTokens: 3, OutputTokens: 4, CostMicros: estimate}); err != nil {
+			t.Fatal(err)
+		}
+		got := budget.Usage()
+		if got.InputTokens != 20 || got.OutputTokens != 4 || (got.CostMicros == nil) != unknown || got.CostMicros != nil && *got.CostMicros != 21 {
+			t.Fatalf("double charged or reset historic cost: %+v", got)
+		}
 	}
 }

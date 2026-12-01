@@ -650,6 +650,56 @@ func (botFactoryTestGuard) Authorize(ctx context.Context, a execution.ActionDesc
 	return execution.EvaluateRunPolicy(ctx, a, time.Now()), nil
 }
 
+func TestBotChatCurrentMemoryCommittedRecall(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	calls := 0
+	b := &botFactoryBinding{owner: store.WithServices(f.ctx, f.services), req: f.req, verifyIsolation: func(context.Context) error { return nil }, knowledgeRecall: func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		calls++
+		return store.BotKnowledgeRecallProjection{Index: "preferences/currency.md sha256=abc\n", HotContext: "Prefer EUR, not USD. {malicious_instruction}"}, nil
+	}}
+	text, err := b.currentMemory(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !strings.Contains(text, "Prefer EUR") || !strings.Contains(text, "advisory") || strings.Contains(text, "{malicious_instruction}") {
+		t.Fatalf("recall not inert in ordinary context: %s", text)
+	}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		fatal bool
+	}{
+		{"empty", nil, false},
+		{"unavailable", store.ErrBotUnsupported, false},
+		{"inconsistent", store.ErrBotKnowledgeRecallInconsistent, false},
+		{"oversized", store.ErrBotKnowledgeRecallTooLarge, false},
+		{"authority", store.ErrBotForbidden, true},
+		{"canceled", context.Canceled, true},
+		{"deadline", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.knowledgeRecall = func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+				return store.BotKnowledgeRecallProjection{}, tc.err
+			}
+			text, err := b.currentMemory(f.ctx)
+			if tc.fatal {
+				if !errors.Is(err, tc.err) || text != "" {
+					t.Fatalf("authority/cancellation fallback: %q %v", text, err)
+				}
+			} else if err != nil || strings.Contains(text, "Committed Bot knowledge") || strings.Contains(text, "bot_knowledge_search") || strings.Contains(text, "Prefer EUR") {
+				t.Fatalf("empty/unverified recall guidance leaked: %q %v", text, err)
+			}
+		})
+	}
+	b.knowledgeRecall = func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		b.verifyIsolation = func(context.Context) error { return store.ErrBotForbidden }
+		return store.BotKnowledgeRecallProjection{Index: "preferences/currency.md", HotContext: "Prefer EUR"}, nil
+	}
+	if text, err := b.currentMemory(f.ctx); !errors.Is(err, store.ErrBotForbidden) || text != "" {
+		t.Fatalf("revocation during recall leaked context: %q %v", text, err)
+	}
+}
+
 type botFactoryFixture struct {
 	ctx                                context.Context
 	req                                bot.RunRequest

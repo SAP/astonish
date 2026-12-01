@@ -128,7 +128,21 @@ func TestBotWorkerCancellationRequiresPhysicalReceipt(t *testing.T) {
 	if err = worker.confirmCancelledRun(ctx, repo, id, rid); err != nil || repo.confirmed || physical.session != "" {
 		t.Fatal("running worker inspected", err)
 	}
+	for _, status := range []store.RunStatus{store.RunWaitingApproval, store.RunQueued} {
+		repo.run.Status = status
+		repo.run.Checkpoint = []byte(`{"saved":true}`)
+		repo.run.Lease.ExpiresAt = time.Time{}
+		if err = worker.confirmCancelledRun(ctx, repo, id, rid); !errors.Is(err, store.ErrBotUnsupported) || repo.confirmed || physical.session != "" {
+			t.Fatal("safe handoff accepted legacy alias proof", err)
+		}
+		repo.run.Lease.ExpiresAt = time.Now().Add(time.Minute)
+		if err = worker.confirmCancelledRun(ctx, repo, id, rid); err != nil || physical.session != "" {
+			t.Fatal("unreleased handoff inspected", err)
+		}
+	}
 	repo.run.Status = store.RunInterrupted
+	repo.run.Checkpoint = nil
+	repo.run.Lease.ExpiresAt = time.Time{}
 	repo.bot.OwnerID = uuid.New()
 	if err = worker.confirmCancelledRun(ctx, repo, id, rid); !errors.Is(err, store.ErrBotForbidden) || physical.session != "" {
 		t.Fatal("foreign owner inspected", err)
@@ -141,6 +155,10 @@ func TestBotWorkerCancellationRequiresPhysicalReceipt(t *testing.T) {
 		t.Fatal("missing session accepted as physical evidence", err)
 	}
 	repo.run.SessionID = sessionID
+	worker.config.Sandbox = &executorReceiptBackend{live: true}
+	if err = worker.confirmCancelledRun(ctx, repo, id, rid); !errors.Is(err, store.ErrBotUnsupported) || repo.confirmed {
+		t.Fatal("executor backend downgraded to legacy alias proof", err)
+	}
 	worker.config.Sandbox = nil
 	if err = worker.confirmCancelledRun(ctx, repo, id, rid); !errors.Is(err, store.ErrBotUnsupported) || repo.confirmed {
 		t.Fatal("missing verifier accepted")

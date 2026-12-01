@@ -96,8 +96,8 @@ func TestKnowledgeInputStablePairing(t *testing.T) {
 	}
 	rows[1].Event.InvocationID = "one"
 	rows = append(rows, rows[0])
-	if _, _, ok := projectKnowledgeCurrent(rows); ok {
-		t.Fatal("duplicate accepted")
+	if _, tools, ok := projectKnowledgeCurrent(rows); !ok || len(tools) != 2 {
+		t.Fatal("exact evidence duplicate was not deduplicated")
 	}
 }
 func TestKnowledgeInputPriorIndexBounded(t *testing.T) {
@@ -124,5 +124,44 @@ func TestKnowledgeInputPriorIndexBounded(t *testing.T) {
 	_, s = selectKnowledgePriorFiles(files, true)
 	if s.Complete {
 		t.Fatal("partial index claimed complete")
+	}
+}
+
+func TestKnowledgeInputPrivateWorkerEvidence(t *testing.T) {
+	rows := []store.BotTranscriptEvent{}
+	wrap := func(worker, dispatch string, e *session.Event) store.BotTranscriptEvent {
+		trace := store.BotPrivateWorkerTrace{WorkerID: worker, DispatchID: dispatch, Phase: store.BotPrivateWorkerEvent, Event: e}
+		return store.BotTranscriptEvent{Event: &session.Event{Author: "bot_runtime", Actions: session.EventActions{StateDelta: map[string]any{store.BotPrivateWorkerTraceKey: trace}}}}
+	}
+	for n, ns := range [][2]string{{"a", "d"}, {"b", "d"}, {"a", "e"}} {
+		call := knowledgeSelectionEvent(1, "call", "same", "branch", &genai.Part{FunctionCall: &genai.FunctionCall{ID: "x", Name: "read", Args: map[string]any{"path": "private"}}})
+		result := knowledgeSelectionEvent(2, "result", "same", "branch", &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "x", Name: "read", Response: map[string]any{"ok": n == 0, "error": n != 0}}})
+		rows = append(rows, wrap(ns[0], ns[1], call.Event), wrap(ns[0], ns[1], result.Event))
+	}
+	rows = append(rows, rows[0], rows[1])
+	projection, tools, complete := projectKnowledgeCurrent(rows)
+	raw, _ := json.Marshal(projection)
+	if !complete || len(tools) != 3 || tools[0].ID == tools[1].ID || tools[0].ID == tools[2].ID || !strings.Contains(tools[1].Result, `"error":true`) || strings.Contains(string(raw), `"path"`) {
+		t.Fatalf("private evidence %+v complete=%v projection=%s", tools, complete, raw)
+	}
+	rows[0].Event.Author = "model"
+	if _, _, ok := projectKnowledgeCurrent(rows); ok {
+		t.Fatal("untrusted wrapper accepted")
+	}
+}
+
+func TestKnowledgeInputPrivateWorkerMalformedHeld(t *testing.T) {
+	for _, value := range []any{nil, map[string]any{"worker_id": "w", "phase": "event"}, map[string]any{"worker_id": "w", "dispatch_id": "d", "phase": "future"}, store.BotPrivateWorkerTrace{WorkerID: "w", DispatchID: "d", Phase: store.BotPrivateWorkerStarted, Event: &session.Event{}}} {
+		e := &session.Event{Author: "bot_runtime", Actions: session.EventActions{StateDelta: map[string]any{store.BotPrivateWorkerTraceKey: value}}}
+		if _, _, ok := projectKnowledgeCurrent([]store.BotTranscriptEvent{{Event: e}}); ok {
+			t.Fatalf("malformed accepted: %+v", value)
+		}
+	}
+	rows := make([]store.BotTranscriptEvent, knowledgeCurrentEvents+1)
+	for n := range rows {
+		rows[n] = knowledgeSelectionEvent(int64(n), "x", "", "", genai.NewPartFromText("text"))
+	}
+	if _, _, ok := projectKnowledgeCurrent(rows); ok {
+		t.Fatal("expanded input accepted")
 	}
 }

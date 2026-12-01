@@ -251,39 +251,25 @@ func privateWorkerApprovalBinding(ctx context.Context, tx botDB, b store.Bot, ru
 	return matchPrivateWorkerApproval(events, a)
 }
 
-type privateWorkerPhase string
-
 const (
-	privateWorkerStarted  privateWorkerPhase = "started"
-	privateWorkerEvent    privateWorkerPhase = "event"
-	privateWorkerApproval privateWorkerPhase = "approval"
-	privateWorkerResuming privateWorkerPhase = "resuming"
-	privateWorkerSettled  privateWorkerPhase = "settled"
+	privateWorkerStarted  = store.BotPrivateWorkerStarted
+	privateWorkerEvent    = store.BotPrivateWorkerEvent
+	privateWorkerApproval = store.BotPrivateWorkerApproval
+	privateWorkerResuming = store.BotPrivateWorkerResuming
+	privateWorkerSettled  = store.BotPrivateWorkerSettled
 )
 
 // Match the persisted v1 envelope without importing API (which depends on entstore).
 func matchPrivateWorkerApproval(events []*session.Event, a store.BotApproval) error {
-	type trace struct {
-		WorkerID     string             `json:"worker_id"`
-		DispatchID   string             `json:"dispatch_id"`
-		Phase        privateWorkerPhase `json:"phase"`
-		Event        *session.Event     `json:"event,omitempty"`
-		ApprovalID   uuid.UUID          `json:"approval_id,omitempty"`
-		ActionDigest string             `json:"action_digest,omitempty"`
-	}
+	type trace = store.BotPrivateWorkerTrace
 	workers := map[string]trace{}
 	for _, e := range events {
-		if e == nil || e.Author != "bot_runtime" || e.Content != nil {
-			continue
-		}
-		value, ok := e.Actions.StateDelta["bot_private_worker_v1"]
-		if !ok {
-			continue
-		}
-		raw, err := json.Marshal(value)
-		var t trace
-		if err != nil || json.Unmarshal(raw, &t) != nil || t.WorkerID == "" || t.DispatchID == "" {
+		t, present, err := store.DecodeBotPrivateWorkerTrace(e)
+		if err != nil {
 			return store.ErrBotForbidden
+		}
+		if !present {
+			continue
 		}
 		w := workers[t.WorkerID]
 		switch t.Phase {

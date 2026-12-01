@@ -8,7 +8,6 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
-	"github.com/google/uuid"
 )
 
 // BotKnowledgeHomePublisher is an optional, trusted retained-Home capability.
@@ -34,22 +33,21 @@ func (w *BotKnowledgeWorkspace) binding(c context.Context, b store.BotID) (*sand
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
 		return nil, store.ErrBotForbidden
 	}
-	owned, e := w.Bots.Get(c, b)
+	owned, h, e := entstore.ResolveBotHomeBinding(c, w.Bots, b)
 	if e != nil {
 		return nil, e
 	}
-	if owned == nil || owned.OwnerID.String() != p.Subject {
+	if owned.OwnerID.String() != p.Subject {
 		return nil, store.ErrBotForbidden
 	}
-	h := owned.Home
-	if h.ID == uuid.Nil || h.BotID != b || h.Scope != owned.Scope || h.Revision < 1 {
+	recovery, ok := w.Backend.(sandbox.BotHomeRecoveryBackend)
+	if !ok {
 		return nil, store.ErrBotUnsupported
 	}
-	binding := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: p.Subject, BotID: b.String()}, Backend: sandbox.BackendKind(h.Backend), Ref: h.StorageKey}
-	if binding.Validate() != nil {
-		return nil, store.ErrBotConflict
+	if e = recovery.RecoverBotHome(c, &h); e != nil {
+		return nil, e
 	}
-	return binding, nil
+	return &h, nil
 }
 
 // PublishCommitted resolves the immutable scoped Home before taking the database
@@ -74,6 +72,18 @@ func (w *BotKnowledgeWorkspace) PublishCommitted(c context.Context, l store.BotK
 		}, func(ctx context.Context, lease store.BotKnowledgeExtractionLease, current store.BotKnowledgeExtraction, readback []store.BotKnowledgeFileReadback) error {
 			return w.Backend.VerifyBotKnowledge(ctx, h, lease, current, readback)
 		})
+}
+
+// ReadCommitted resolves saved storage before root serialization. Its snapshot
+// callback does no store reads and cannot open a nested transaction.
+func (w *BotKnowledgeWorkspace) ReadCommitted(c context.Context, b store.BotID) (store.BotKnowledgeRecallProjection, error) {
+	h, err := w.binding(c, b)
+	if err != nil {
+		return store.BotKnowledgeRecallProjection{}, err
+	}
+	return entstore.ReadCommittedBotKnowledge(c, w.Bots, b, func(ctx context.Context) ([]store.BotKnowledgeFileSummary, error) {
+		return w.Backend.SnapshotBotKnowledge(ctx, h)
+	})
 }
 
 func (w *BotKnowledgeWorkspace) Snapshot(c context.Context, b store.BotID) ([]store.BotKnowledgeFileSummary, error) {

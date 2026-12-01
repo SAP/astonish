@@ -191,8 +191,13 @@ func (b *titleProductionHomeBackend) EnsureBotHome(c context.Context, s sandbox.
 	h, err := b.regressionHomeBackend.EnsureBotHome(c, s)
 	if h != nil {
 		h.Backend = sandbox.BackendKindDocker
+		b.bindings[s.BotID] = *h
 	}
 	return h, err
+}
+
+func (b *titleProductionHomeBackend) RecoverBotHome(c context.Context, h *sandbox.BotHomeBinding) error {
+	return b.setupHomeFilesBackend.RecoverBotHome(c, h)
 }
 
 type titleProductionPool struct{ titleSkillPool }

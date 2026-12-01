@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/mail"
 	"strconv"
@@ -92,10 +93,18 @@ func CheckBotDeliveryIdentity(ctx context.Context, backend PlatformBackend, owne
 	if err != nil {
 		return err
 	}
-	if target.ID == uuid.Nil || backend.UserChannels() == nil {
+	if target.ID == uuid.Nil {
 		return deny()
 	}
+	if backend.UserChannels() == nil {
+		return fmt.Errorf("%w: notification destination verifier unavailable", ErrBotUnsupported)
+	}
 	linked, err := backend.UserChannels().GetByID(ctx, target.ID.String())
+	// Only a definitive lookup absence is a semantic denial. Other backend
+	// failures must remain distinguishable from revoked authority.
+	if errors.Is(err, ErrBotNotFound) {
+		return deny()
+	}
 	if err != nil {
 		return err
 	}

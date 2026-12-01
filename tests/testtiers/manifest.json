@@ -103,5 +103,11 @@
 {"package":"./pkg/launcher","test":"TestBotConversationalControlHTTPAcceptance","source":"pkg/launcher/bot_proposal_http_test.go","rationale":"Real HTTP socket, SQLite, production ChatRunner and leased worker commit."},
 {"package":"./pkg/store/entstore","test":"TestBotApprovalSQLiteReopenChatRunner","source":"pkg/store/entstore/bot_approval_chat_test.go","rationale":"SQLite approval reopen through production ChatRunner."},
 {"package":"./pkg/store/entstore","test":"TestBotQuestionSQLiteReopenChatRunner","source":"pkg/store/entstore/bot_interaction_chat_test.go","rationale":"SQLite question reopen through production ChatRunner."},
-{"package":"./pkg/store/entstore","test":"TestBotApproveContinueQuestionHTTP","source":"pkg/store/entstore/bot_interaction_chat_test.go","rationale":"HTTP approve-continue question and SQLite ChatRunner journey."}
+{"package":"./pkg/store/entstore","test":"TestBotApproveContinueQuestionHTTP","source":"pkg/store/entstore/bot_interaction_chat_test.go","rationale":"HTTP approve-continue question and SQLite ChatRunner journey."},
+{"package":"./pkg/daemon","test":"TestBotSelectedHomeRecoveryHTTP","source":"pkg/daemon/bot_filefirst_worker_http_test.go","rationale":"HTTP selected Home recovery across owner team changes without replacement provisioning."},
+{"package":"./pkg/daemon","test":"TestBotSharedResourcesResetHTTP","source":"pkg/daemon/bot_shared_resources_test.go","rationale":"HTTP settings reset with a started worker borrowing daemon-owned execution resources."},
+{"package":"./pkg/daemon","test":"TestBotExecutorIdentityHTTP","source":"pkg/daemon/bot_worker_candidates_test.go","rationale":"HTTP fenced executor identity and interrupted predecessor reconciliation journey."},
+{"package":"./pkg/daemon","test":"TestBotKnowledgeEvidenceConflictHTTP","source":"pkg/daemon/bot_knowledge_input_http_test.go","rationale":"HTTP private worker evidence and durable stale knowledge conflict settlement."},
+{"package":"./pkg/daemon","test":"TestBotKnowledgeRecallReopenedChatWithoutMemorySave","source":"pkg/daemon/bot_knowledge_pending_test.go","rationale":"Committed knowledge recall in a reopened ordinary Chat without memory_save."},
+{"package":"./pkg/daemon","test":"TestBotCostDeliveryDurabilityHTTP","source":"pkg/daemon/bot_worker_meter_resume_test.go","rationale":"HTTP known-cost restart durability and deferred notification retry journey."}
 ]}

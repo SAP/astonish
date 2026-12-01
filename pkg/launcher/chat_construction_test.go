@@ -86,6 +86,84 @@ func (scopedBrowserToolContext) SessionID() string { return "browser-owner-sessi
 
 // Protocol fixture, not physical browser evidence. Common tools execute through
 // the real runtime callbacks and fake session backend; no user's Chrome starts.
+type countedExecutionPool struct {
+	sandbox.ToolNodePool
+	closed atomic.Int32
+}
+
+func (p *countedExecutionPool) Cleanup() {
+	p.closed.Add(1)
+	p.ToolNodePool.Cleanup()
+}
+
+func TestChatConstructionSharedResourcesOwnership(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	enabled := true
+	disabled := false
+	app := &config.AppConfig{}
+	app.Sandbox.Enabled = &enabled
+	app.Sandbox.Backend = "mock"
+	app.Skills.Enabled = &disabled
+	owner, err := NewSharedChatExecutionResources(t.Context(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	counted := &countedExecutionPool{ToolNodePool: owner.resources.Pool}
+	owner.resources.Pool = counted
+	var backendCloses atomic.Int32
+	originalBackendCleanup := owner.backendCleanup
+	owner.backendCleanup = func() {
+		if counted.closed.Load() != 1 {
+			t.Error("backend closed before pool or pool closed more than once")
+		}
+		backendCloses.Add(1)
+		if originalBackendCleanup != nil {
+			originalBackendCleanup()
+		}
+	}
+	borrowed := owner.Borrow()
+	client := borrowed.Pool.GetOrCreate("idle")
+	for i := 0; i < 2; i++ {
+		r, err := NewWiredChatAgent(t.Context(), &ChatFactoryConfig{AppConfig: app, PlatformMode: true, AllowMissingProvider: true, ExecutionResources: borrowed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.SandboxPool != borrowed.Pool || r.SharedResources.Backend != borrowed.Backend || r.SharedResources.BrowserManager != borrowed.BrowserManager {
+			t.Fatal("borrow replaced")
+		}
+		r.Cleanup()
+		if borrowed.Pool.GetOrCreate("idle") != client {
+			t.Fatal("factory closed shared pool")
+		}
+	}
+	bad := *borrowed
+	bad.Backend = &scopedBrowserTestBackend{}
+	if _, err := NewWiredChatAgent(t.Context(), &ChatFactoryConfig{AppConfig: app, PlatformMode: true, AllowMissingProvider: true, ExecutionResources: &bad}); err == nil {
+		t.Fatal("mixed infrastructure accepted")
+	}
+	owner.Shutdown()
+	owner.Close()
+	if counted.closed.Load() != 1 || backendCloses.Load() != 1 {
+		t.Fatal("owner cleanup was not exactly once")
+	}
+	if borrowed.Pool.GetOrCreate("after-close") != nil {
+		t.Fatal("owner failed to close pool")
+	}
+	app.Sandbox.Enabled = &disabled
+	code, err := NewWiredChatAgent(t.Context(), &ChatFactoryConfig{AppConfig: app, CodeMode: true, AllowMissingProvider: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer code.Cleanup()
+	if code.SharedResources != nil || code.SandboxPool != nil {
+		t.Fatal("nil input changed standalone Code ownership")
+	}
+}
+
 func TestChatRuntimeScopedBrowserArtifactsAndHandoff(t *testing.T) {
 	f := newBotFactoryFixture(t)
 	cfg := &config.AppConfig{}

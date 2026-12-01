@@ -25,6 +25,22 @@ func fullConfigSecuritySetup(t *testing.T, proxy, cdp string) *config.AppConfig 
 	return cfg
 }
 
+func TestFullConfigSandboxRequiresRestartBeforePersist(t *testing.T) {
+	cfg := fullConfigSecuritySetup(t, "", "")
+	path, _ := config.GetConfigPath()
+	before, _ := os.ReadFile(path)
+	w := httptest.NewRecorder()
+	UpdateFullConfigHandler(w, httptest.NewRequest(http.MethodPut, "/api/settings/full", strings.NewReader(`{"chat":{"system_prompt":"must not persist"},"sandbox":{"enabled":false}}`)))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "restart") {
+		t.Fatalf("sandbox change accepted: %d %s", w.Code, w.Body.String())
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) {
+		t.Fatal("rejected mixed update persisted")
+	}
+	_ = cfg
+}
+
 func TestFullConfigBrowserSecretResponse(t *testing.T) {
 	proxy := "http://proxy-user:proxy-password@proxy.example:8080"
 	cdp := "wss://cdp-user:cdp-password@browser.example/devtools?token=cdp-token&custom=custom-secret#fragment-secret"

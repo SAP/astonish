@@ -113,7 +113,7 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	finish, err := b.beginProgress(ctx, store.BotProgressDispatchTool, struct {
 		Name string
 		Args any
-	}{t.Name(), args}, store.BotUsage{ToolCalls: 1})
+	}{t.Name(), args}, store.BotUsage{ToolCalls: 1, CostMicros: new(int64)})
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 			evidence = "tool-receipt:" + ctx.FunctionCallID()
 		}
 	}
-	finish(outcome, store.BotUsage{}, evidence)
+	finish(outcome, store.BotUsage{CostMicros: new(int64)}, evidence)
 	return result, callErr
 }
 
@@ -169,6 +169,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 // that the requested source was retrieved.
 func botProgressPinnedRead(t botRunnableTool, args any) bool {
 	switch concrete := t.(type) {
+	case *botKnowledgeRecallTool:
+		return true
 	case *botWorkflowTool:
 		// The factory-pinned generic question handler has no external effect.
 		// Interactive caller-ceiling dispatch intentionally has no autonomous
@@ -235,7 +237,7 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 			}
 			return
 		}
-		finish, err := l.binding.beginProgress(ctx, store.BotProgressDispatchModel, request.Contents, store.BotUsage{})
+		finish, err := l.binding.beginProgress(ctx, store.BotProgressDispatchModel, request.Contents, store.BotUsage{CostMicros: new(int64)})
 		if err != nil {
 			yield(nil, err)
 			return
@@ -249,7 +251,19 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 		var usage store.BotUsage
 		failed := false
 		joined := false
+		finalUsage := false
 		defer func() {
+			// No usage metadata is not proof that a dispatched model was free.
+			// Only a joined successful final snapshot supports an actual tariff.
+			if priced, ok := l.LLM.(interface {
+				Price(int64, int64) (*int64, error)
+			}); ok && joined && !failed && call.Err() == nil && finalUsage {
+				cost, priceErr := priced.Price(usage.InputTokens, usage.OutputTokens)
+				if priceErr == nil && cost != nil && *cost >= 0 {
+					value := *cost
+					usage.CostMicros = &value
+				}
+			}
 			finish(store.BotProgressDispatchSettled, usage, "")
 			if call.Err() == nil && !failed && joined {
 				entstore.BeginImmutableReadWindow(ctx)
@@ -258,9 +272,10 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 			}
 		}()
 		for r, e := range l.LLM.GenerateContent(call, request, stream) {
-			failed = failed || e != nil
+			failed = failed || e != nil || r != nil && (r.ErrorCode != "" || r.Interrupted)
 			if r != nil && r.UsageMetadata != nil {
 				input, output := bot.ModelUsageTokens(r.UsageMetadata)
+				finalUsage = finalUsage || (!r.Partial && input+output > 0)
 				// Usage snapshots are cumulative, including repeated trailers.
 				usage.InputTokens = max(usage.InputTokens, input)
 				usage.OutputTokens = max(usage.OutputTokens, output)

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/provider"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
@@ -30,6 +32,62 @@ import (
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 )
+
+// This journey provisions two Bots; each saved binding must remain recoverable
+// after provisioning the other, rather than sharing a last-provisioned locator.
+type efficiencyHTTPBackend struct {
+	knowledgeHTTPBackend
+	mu        sync.Mutex
+	homes     map[sandbox.BotHomeBinding]bool
+	executors *durabilityCostPool
+}
+
+func (b *efficiencyHTTPBackend) EnsureBotHome(c context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
+	h, err := b.setupHomeBackend.EnsureBotHome(c, scope)
+	if err == nil {
+		b.mu.Lock()
+		b.homes[*h] = true
+		b.mu.Unlock()
+	}
+	return h, err
+}
+func (b *efficiencyHTTPBackend) RecoverBotHome(c context.Context, h *sandbox.BotHomeBinding) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	if h == nil || h.Validate() != nil {
+		return store.ErrBotInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.homes[*h] {
+		return store.ErrBotNotFound
+	}
+	return nil
+}
+func (b *efficiencyHTTPBackend) PutBotContent(c context.Context, h *sandbox.BotHomeBinding, k store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
+	if err := b.RecoverBotHome(c, h); err != nil {
+		return nil, err
+	}
+	return (&selectedHTTPBackend{fileFirstHTTPBackend: b.fileFirstHTTPBackend, exact: *h}).PutBotContent(c, h, k, size, body, revision, guard)
+}
+
+func (b *efficiencyHTTPBackend) PrepareBotRunExecutor(c context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.RecoverBotHome(c, h); err != nil {
+		return nil, err
+	}
+	return (&durabilityCostBackend{pool: b.executors}).PrepareBotRunExecutor(c, r, commit)
+}
+func (b *efficiencyHTTPBackend) RevokeBotRunExecutor(c context.Context, i store.BotExecutorIdentity) error {
+	return (&durabilityCostBackend{pool: b.executors}).RevokeBotRunExecutor(c, i)
+}
+func (b *efficiencyHTTPBackend) VerifyBotRunExecutor(c context.Context, i store.BotExecutorIdentity) error {
+	return (&durabilityCostBackend{pool: b.executors}).VerifyBotRunExecutor(c, i)
+}
 
 type efficiencyBarrierModel struct {
 	entered, release chan struct{}
@@ -105,9 +163,12 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			auth = store.WithTenantContext(auth, &store.TenantContext{OrgSlug: "efficiency", TeamSlug: "team", UserID: owner})
-			home := &knowledgeHTTPBackend{fileFirstHTTPBackend: fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}, root: t.TempDir()}
+			home := &efficiencyHTTPBackend{knowledgeHTTPBackend: knowledgeHTTPBackend{fileFirstHTTPBackend: fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}, root: t.TempDir()}, homes: make(map[sandbox.BotHomeBinding]bool), executors: &durabilityCostPool{active: make(map[string]store.BotExecutorIdentity)}}
+			if err := db.(*entstore.Store).InstallBotContentHomeBackend(home); err != nil {
+				t.Fatal(err)
+			}
 			llm := &efficiencyBarrierModel{entered: make(chan struct{}), release: make(chan struct{})}
-			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: home, Pool: workerTestPool{}, WorkerID: "efficiency-worker", Now: clock.Now, PollInterval: 20 * time.Millisecond, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: home, Pool: home.executors, WorkerID: "efficiency-worker", Now: clock.Now, PollInterval: 20 * time.Millisecond, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 				return llm, nil
 			}, Prepare: func(context.Context, bot.RunRequest, *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 				return nil, store.ErrBotUnsupported
@@ -228,7 +289,7 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 			pending := commit("Use compact bullets", false)
 			raw, _ := json.Marshal(pending.Input)
 			if pending.State != store.BotKnowledgeExtractionPending || len(raw) > store.BotKnowledgeExtractionMaxInputBytes || !pending.Input.Selection.RecentHome.OmittedBefore {
-				t.Fatal("unbounded correction")
+				t.Fatalf("unbounded correction: state=%s reason=%s bytes=%d selection=%+v", pending.State, pending.HoldReason, len(raw), pending.Input.Selection)
 			}
 			for _, tc := range []struct {
 				message, reason string
@@ -247,6 +308,17 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 			fc := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: other.ID, RunID: foreign.ID, Version: other.Version, ActorID: owner, OrgSlug: "efficiency", TeamSlug: "team"})
 			lease, err := repo.ClaimRun(fc, store.BotClaimRequest{BotID: other.ID, RunID: foreign.ID, WorkerID: "foreign-worker", ExpiresAt: time.Now().Add(10 * time.Second)})
 			if err != nil {
+				t.Fatal(err)
+			}
+			// The simulated foreign worker must submit a trusted immutable executor
+			// before its lease expires; alias absence cannot prove its teardown.
+			reservation, err := repo.(store.BotRunExecutorStore).ReserveBotRunExecutor(fc, lease, other.Home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := home.executors.BindBotRunExecutor(other.HomeSessionID.String(), *reservation, func(work func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+				return repo.(store.BotRunExecutorStore).WithBotRunExecutorCommit(fc, *reservation, work)
+			}); err != nil {
 				t.Fatal(err)
 			}
 			queued, err := repo.RequestRun(auth, store.BotRunRequest{BotID: other.ID, Version: other.Version, Trigger: store.TriggerManual, Instructions: "Observe", IdempotencyKey: "queued"})

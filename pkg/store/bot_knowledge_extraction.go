@@ -5,12 +5,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
+
+// ErrBotKnowledgeStaleCAS is positive evidence of an expected-head mismatch,
+// not authority loss, contention or an uncertain transport failure.
+var ErrBotKnowledgeStaleCAS = errors.New("bot knowledge stale CAS")
+
+const BotKnowledgeHoldStaleCAS = "stale_cas"
 
 const BotKnowledgeExtractionSchemaVersion = 1
 const BotKnowledgeExtractionMaxInputBytes = 256 * 1024
@@ -407,6 +416,9 @@ func (q BotKnowledgeExtractionTransition) Validate(current BotKnowledgeExtractio
 	if q.Lease.Validate(now) != nil || q.Lease.ExtractionID != current.ID || q.Lease.BotID != current.Input.Source.BotID || q.ExpectedRevision != current.Revision || q.From != current.State {
 		return ErrBotConflict
 	}
+	if current.State == BotKnowledgeExtractionHeld && current.HoldReason == BotKnowledgeHoldStaleCAS && q.To != BotKnowledgeExtractionAborted {
+		return ErrBotConflict
+	}
 	if err := ValidateBotKnowledgeExtractionTransition(q.From, q.To, current.Decision != nil); err != nil {
 		return err
 	}
@@ -483,6 +495,103 @@ type BotKnowledgeExtractionPendingStore interface {
 // reclaims fresh authority and retries only stored decisions. FilesReady requires
 // all expected file digest CAS checks AND exact readback of staged durable bytes;
 // Committed atomically publishes the scoped head/receipt after rechecking authority.
+// Recall is a bounded, read-only view of SQL-committed advisory evidence. Snapshot
+// callbacks are trusted composition wiring, never model supplied, and must not
+// open another store transaction: they run inside the publication root lock.
+const (
+	BotKnowledgeRecallMaxFiles         = 64
+	BotKnowledgeRecallMaxSnapshotBytes = 1024 * 1024
+	BotKnowledgeRecallMaxIndexBytes    = 8 * 1024
+	BotKnowledgeRecallMaxHotBytes      = 32 * 1024
+	BotKnowledgeRecallMaxGetBytes      = 16 * 1024
+)
+
+var ErrBotKnowledgeRecallInconsistent = errors.New("bot knowledge recall inconsistent")
+var ErrBotKnowledgeRecallTooLarge = errors.New("bot knowledge recall too large")
+
+type BotKnowledgeRecallSnapshot func(context.Context) ([]BotKnowledgeFileSummary, error)
+
+type BotKnowledgeRecallStore interface {
+	ReadCommittedBotKnowledge(context.Context, BotID, BotKnowledgeRecallSnapshot) (BotKnowledgeRecallProjection, error)
+}
+
+type BotKnowledgeRecallFile struct {
+	Path         string                       `json:"path"`
+	Digest       string                       `json:"digest"`
+	ExtractionID uuid.UUID                    `json:"extraction_id"`
+	Revision     int64                        `json:"revision"` // SQL file-head revision, not journal revision.
+	Source       BotKnowledgeExtractionSource `json:"source"`
+	Content      string                       `json:"content"`
+}
+
+type BotKnowledgeRecallProjection struct {
+	Files        []BotKnowledgeRecallFile `json:"files"`
+	Index        string                   `json:"index"`
+	HotContext   string                   `json:"hot_context"`
+	IndexOmitted int                      `json:"index_omitted"`
+	HotOmitted   int                      `json:"hot_omitted"`
+}
+
+// NewBotKnowledgeRecallProjection bounds presentation without truncating any
+// selected object. Files must already have been verified against committed SQL.
+func NewBotKnowledgeRecallProjection(files []BotKnowledgeRecallFile) (BotKnowledgeRecallProjection, error) {
+	out := BotKnowledgeRecallProjection{}
+	if len(files) > BotKnowledgeRecallMaxFiles {
+		return out, ErrBotKnowledgeRecallTooLarge
+	}
+	files = append([]BotKnowledgeRecallFile{}, files...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	total := 0
+	for i, f := range files {
+		if !knowledgePath(f.Path) || f.ExtractionID == uuid.Nil || f.Revision < 1 || f.Source.Validate() != nil || !utf8.ValidString(f.Content) || strings.TrimSpace(f.Content) == "" || (i > 0 && files[i-1].Path == f.Path) {
+			return out, ErrBotKnowledgeRecallInconsistent
+		}
+		for _, segment := range strings.Split(f.Path, "/") {
+			if strings.HasPrefix(segment, ".") {
+				return out, ErrBotKnowledgeRecallInconsistent
+			}
+		}
+		h := sha256.Sum256([]byte(f.Content))
+		if f.Digest != hex.EncodeToString(h[:]) {
+			return out, ErrBotKnowledgeRecallInconsistent
+		}
+		total += len(f.Path) + len(f.Digest) + len(f.Content)
+		if total > BotKnowledgeRecallMaxSnapshotBytes {
+			return out, ErrBotKnowledgeRecallTooLarge
+		}
+		line := f.Path + " sha256=" + f.Digest + "\n"
+		if len(out.Index)+len(line) <= BotKnowledgeRecallMaxIndexBytes {
+			out.Index += line
+		} else {
+			out.IndexOmitted++
+		}
+		if strings.HasPrefix(f.Path, "preferences/") || strings.HasPrefix(f.Path, "knowledge/") {
+			entry := "\n[Advisory evidence: " + f.Path + "]\n" + f.Content + "\n"
+			if len(out.HotContext)+len(entry) <= BotKnowledgeRecallMaxHotBytes {
+				out.HotContext += entry
+			} else {
+				out.HotOmitted++
+			}
+		}
+	}
+	out.Files = files
+	return out, nil
+}
+
+// Get requires an exact pinned head digest. Oversized objects are rejected, not
+// returned as apparently complete partial text. No filesystem paths are resolved.
+func (p BotKnowledgeRecallProjection) Get(path, digest string) (BotKnowledgeRecallFile, error) {
+	for _, f := range p.Files {
+		if f.Path == path && f.Digest == digest {
+			if len(f.Content) > BotKnowledgeRecallMaxGetBytes {
+				return BotKnowledgeRecallFile{}, ErrBotKnowledgeRecallTooLarge
+			}
+			return f, nil
+		}
+	}
+	return BotKnowledgeRecallFile{}, ErrBotNotFound
+}
+
 // Source run success is NOT extraction completion. Expired Extracting is Held,
 // never Pending. No-change is a durable, explicit terminal decision.
 type BotKnowledgeExtractionStore interface {

@@ -146,6 +146,9 @@ func (r *botRepository) ConfirmBotRunTeardown(ctx context.Context, q store.BotRu
 		if err != nil {
 			return err
 		}
+		if err := requireExecutorTeardownReceipt(db, run, q.RunFence); err != nil {
+			return err
+		}
 		if run.Run.Status != store.RunInterrupted || run.Run.SessionID != q.SessionID || run.Run.Lease.Fence != q.RunFence || run.Run.BotID != q.BotID || run.Run.ID != q.RunID {
 			return store.ErrBotConflict
 		}
@@ -188,6 +191,28 @@ func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupReq
 		return nil
 	}
 	return writer.SaveRunTeardown(ctx, store.BotRunTeardownConfirmation{BotID: q.BotID, RunID: q.RunID, SessionID: run.Run.SessionID, RunFence: q.RunFence})
+}
+
+func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) error {
+	if _, production := db.(botExecutorDB); !production {
+		return nil
+	}
+	if run.ExecutorControlVersion != 1 {
+		return store.ErrBotConflict
+	}
+	matched := false
+	for f, e := range run.Executors {
+		if e.State != store.BotExecutorQuiesced || e.Identity == nil {
+			return store.ErrBotConflict
+		}
+		if f == fence {
+			matched = true
+		}
+	}
+	if !matched {
+		return store.ErrBotConflict
+	}
+	return nil
 }
 
 func botCleanupReceiptKey(kind store.BotCleanupKind) string {
@@ -245,7 +270,21 @@ func (r *botRepository) checkCleanup(ctx context.Context, db botDB, rec botStore
 	default:
 		return false, store.ErrBotConflict
 	}
+	if q.Kind == store.BotCleanupRunTeardown {
+		run, err := readCleanupRun(ctx, db, q.BotID, q.RunID)
+		if err != nil {
+			return false, err
+		}
+		if err = requireExecutorTeardownReceipt(db, run, q.RunFence); err != nil {
+			return false, err
+		}
+	}
 	if q.Kind == store.BotCleanupHome {
+		if executor, ok := db.(botExecutorDB); ok {
+			if err := executor.executorPredecessors(ctx, q.BotID, uuid.Nil, 0); err != nil {
+				return false, err
+			}
+		}
 		if rec.Bot.Status != store.BotDeleted || rec.Bot.RestoreUntil == nil || rec.Bot.DeletedAt == nil || rec.Bot.RestoreUntil.After(r.clock()) {
 			return false, store.ErrBotConflict
 		}

@@ -3,8 +3,11 @@
 package bots_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/tests/e2eboot"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -105,14 +109,21 @@ func TestBotsLiveKubernetesRetainedHome(t *testing.T) {
 	create := func(owner *store.Bot, home *sandbox.BotHomeBinding) {
 		t.Helper()
 		runCtx, run := runtime.Claim(t, owner.ID)
-		id := run.SessionID.String()
+		id := owner.HomeSessionID.String()
 		ids = append(ids, id)
 		runs[id], runContexts[id] = run, runCtx
 		registered, err := runtime.Manager.Ensure(runCtx, bot.HomeRequest{BotID: owner.ID, Scope: owner.Scope})
 		if err != nil {
 			t.Fatal(err)
 		}
-		binding := bot.HomeRunBinding{Home: registered, PhysicalSessionID: run.SessionID, Lease: run.Lease}
+		executorStore := runtime.Bots.(store.BotRunExecutorStore)
+		reservation, err := executorStore.ReserveBotRunExecutor(runCtx, run.Lease, registered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := bot.HomeRunBinding{Home: registered, PhysicalSessionID: run.SessionID, Lease: run.Lease, Executor: reservation, ExecutorCommit: func(op func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+			return executorStore.WithBotRunExecutorCommit(runCtx, *reservation, op)
+		}}
 		stale := binding
 		stale.Lease.Fence--
 		if err := runtime.Manager.BindRun(runCtx, stale); !errors.Is(err, store.ErrBotConflict) {
@@ -187,6 +198,126 @@ func TestBotsLiveKubernetesRetainedHome(t *testing.T) {
 	create(owner, home)
 	check(ids[0], `printf durable-marker > marker && printf scratch > /tmp/run-only && ln -s /etc/passwd escape && ln -s marker local-link && mkdir folder`)
 	destroy(ids[0])
+	// Real restore into a sibling generation before any other PVC attachment.
+	target, err := b.(interface {
+		CreateBotHomeRestoreTarget(context.Context, sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error)
+	}).CreateBotHomeRestoreTarget(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homes = append(homes, target)
+	// A generation with no initialized subtree is not recoverable. Successful
+	// subsequent restore (which rejects existing .owner) proves check-only recovery.
+	if err := b.(sandbox.BotHomeRecoveryBackend).RecoverBotHome(ctx, target); err == nil {
+		t.Fatal("missing restored subtree recovered")
+	}
+	payload := []byte("selected-generation")
+	manifest := &sandbox.BotHomeArchiveManifest{Version: 1, Binding: scope.Key(), Entries: []sandbox.BotHomeArchiveEntry{{Root: sandbox.BotHomeArchiveHome, Path: "restored-marker", Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload)), Mode: 0600}}}
+	barrier := func(c context.Context, selected *sandbox.BotHomeBinding, op func(context.Context) error) error {
+		if !target.Equal(selected) {
+			return store.ErrBotConflict
+		}
+		return op(c)
+	}
+	if err := b.(sandbox.BotHomeStreamArchiveBackend).RestoreBotHomeArchive(ctx, target, manifest, bytes.NewReader(payload), barrier); err != nil {
+		t.Fatal(err)
+	}
+	b, reg = open()
+	if err := b.(sandbox.BotHomeRecoveryBackend).RecoverBotHome(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	executors := b.(sandbox.BotRunExecutorBackend)
+	reservation := store.BotExecutorReservation{BotID: owner.ID, RunID: uuid.New(), Fence: 1, WorkerID: "retained-physical", Generation: uuid.New(), CanonicalSessionID: owner.HomeSessionID.String(), Home: store.BotHomeBinding{BotID: owner.ID, Backend: string(target.Backend), StorageKey: target.Ref}, HomeScope: store.BotExecutorHomeScope{OrgID: scope.OrgID, TeamID: scope.TeamID, UserID: scope.UserID, BotID: scope.BotID}}
+	// Register exact canonical cleanup before the first generation submission.
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		if err := destroySession(c, reservation.CanonicalSessionID); err != nil {
+			t.Errorf("restored executor cleanup: %v", err)
+		}
+	})
+	admit := func(op func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) { return op() }
+	physical, err := executors.PrepareBotRunExecutor(ctx, reservation, admit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.(sandbox.BotRunExecutorReadinessBackend).WaitBotRunExecutorReady(ctx, *physical); err != nil {
+		t.Fatal(err)
+	}
+	if physical.ResourceID == "" {
+		t.Fatal("missing immutable UID")
+	}
+	check(reservation.CanonicalSessionID, `test "$(cat restored-marker)" = selected-generation && test ! -e marker`)
+	if err := b.StopSession(ctx, reservation.CanonicalSessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.(sandbox.BotHomeSessionPreparer).PrepareBotHomeSession(ctx, target, reservation.CanonicalSessionID); err != nil {
+		t.Fatal(err)
+	}
+	check(reservation.CanonicalSessionID, `test "$(cat restored-marker)" = selected-generation`)
+	// Resume may replace a pod; acquire that exact UID before immutable teardown.
+	raw := kubectl("get", "pod", "-n", physical.Namespace, physical.ResourceName, "-o", "json")
+	var resumed corev1.Pod
+	if err := json.Unmarshal([]byte(raw), &resumed); err != nil {
+		t.Fatal(err)
+	}
+	physical.ResourceID = string(resumed.UID)
+	if err := executors.RevokeBotRunExecutor(ctx, *physical); err != nil {
+		t.Fatal(err)
+	}
+	if err := destroySession(ctx, reservation.CanonicalSessionID); err != nil {
+		t.Fatal(err)
+	}
+	reservation.Generation, reservation.RunID = uuid.New(), uuid.New()
+	successor, err := executors.PrepareBotRunExecutor(ctx, reservation, admit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.(sandbox.BotRunExecutorReadinessBackend).WaitBotRunExecutorReady(ctx, *successor); err != nil {
+		t.Fatal(err)
+	}
+	if successor.ResourceID == physical.ResourceID {
+		t.Fatal("UID reused")
+	}
+	if err := executors.RevokeBotRunExecutor(ctx, *physical); err == nil {
+		t.Fatal("old UID deletion falsely confirmed replacement death")
+	}
+	check(reservation.CanonicalSessionID, `test "$(cat restored-marker)" = selected-generation`)
+	if err := executors.RevokeBotRunExecutor(ctx, *successor); err != nil {
+		t.Fatal(err)
+	}
+	if err := destroySession(ctx, reservation.CanonicalSessionID); err != nil {
+		t.Fatal(err)
+	}
+	entered, release, delayed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, e := executors.PrepareBotRunExecutor(ctx, reservation, func(op func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+			close(entered)
+			select {
+			case <-release:
+				return nil, store.ErrBotConflict
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		delayed <- e
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(release)
+	if err := <-delayed; !errors.Is(err, store.ErrBotConflict) {
+		t.Fatalf("revoked delayed submission: %v", err)
+	}
+	if got := kubectl("get", "pod", "-n", physical.Namespace, physical.ResourceName, "--ignore-not-found", "-o", "name"); got != "" {
+		t.Fatalf("delayed submission created %s", got)
+	}
+	if err := b.(sandbox.BotHomeDeleteBackend).DeleteBotHome(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	homes = homes[:len(homes)-1]
 	// Reopen registry and factory, discarding the old pool and in-memory binding.
 	b, reg = open()
 	pool = sandbox.NewBackendPool(b, sandbox.ResourceLimits{}, reg)

@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"github.com/google/uuid"
+)
 
 // BotCleanupKind separates cancelling physical run workers from retiring a home.
 // Releasing a run teardown barrier never authorizes retention purge.
@@ -51,6 +54,69 @@ func BotRunTeardownVerifierFromContext(ctx context.Context) (BotRunTeardownVerif
 		return nil, false
 	}
 	v, ok := ctx.Value(botRunTeardownVerifierKey{}).(BotRunTeardownVerifier)
+	return v, ok && v != nil
+}
+
+// BotExecutorState is private durable attempt coordination, never a public DTO.
+type BotExecutorState string
+
+const (
+	BotExecutorReserved     BotExecutorState = "reserved"
+	BotExecutorSubmitted    BotExecutorState = "submitted"
+	BotExecutorBound        BotExecutorState = "bound"
+	BotExecutorRevoking     BotExecutorState = "revoking"
+	BotExecutorQuiesced     BotExecutorState = "quiesced"
+	BotExecutorRestoredHeld BotExecutorState = "restored_held"
+)
+
+type BotExecutorHomeScope struct{ OrgID, TeamID, UserID, BotID string }
+type BotExecutorReservation struct {
+	BotID              BotID
+	RunID              RunID
+	Fence              int64
+	WorkerID           string
+	Home               BotHomeBinding
+	Generation         uuid.UUID
+	CanonicalSessionID string
+	HomeScope          BotExecutorHomeScope
+}
+type BotExecutorIdentity struct {
+	Reservation                                                     BotExecutorReservation
+	Backend, DeploymentLocator, ResourceName, ResourceID, Namespace string
+}
+type BotExecutorControl struct {
+	Reservation BotExecutorReservation
+	Identity    *BotExecutorIdentity
+	State       BotExecutorState
+}
+
+// The caller holds its backend lifecycle lock before entering the SQL fence.
+// Submitted commits before backend work; ambiguous work cannot be resubmitted.
+// The callback runs under the root SQL writer fence and must not reenter the
+// store; it creates/starts the exact object and returns its immutable identity.
+// Revocation requires prior lease exclusion (root fence > attempt fence). It
+// commits before callers join preparation/exec or delete the immutable object.
+// Confirmation requires a trusted cleanup service context and an exact-object
+// verifier installed with WithBotExecutorQuiescenceVerifier. RestoredHeld source
+// identities confer no deletion authority and cannot be revoked or confirmed.
+type BotRunExecutorStore interface {
+	ReserveBotRunExecutor(context.Context, BotLease, BotHomeBinding) (*BotExecutorReservation, error)
+	WithBotRunExecutorCommit(context.Context, BotExecutorReservation, func() (*BotExecutorIdentity, error)) (*BotExecutorIdentity, error)
+	GetBotRunExecutor(context.Context, BotID, RunID, int64) (*BotExecutorControl, error)
+	BeginBotRunExecutorRevocation(context.Context, BotID, RunID, int64) (*BotExecutorControl, error)
+	ConfirmBotRunExecutorQuiesced(context.Context, BotExecutorIdentity) error
+}
+type BotExecutorQuiescenceVerifier func(context.Context, BotExecutorIdentity) error
+type botExecutorQuiescenceKey struct{}
+
+func WithBotExecutorQuiescenceVerifier(ctx context.Context, verify BotExecutorQuiescenceVerifier) context.Context {
+	return context.WithValue(ctx, botExecutorQuiescenceKey{}, verify)
+}
+func BotExecutorQuiescenceVerifierFromContext(ctx context.Context) (BotExecutorQuiescenceVerifier, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	v, ok := ctx.Value(botExecutorQuiescenceKey{}).(BotExecutorQuiescenceVerifier)
 	return v, ok && v != nil
 }
 

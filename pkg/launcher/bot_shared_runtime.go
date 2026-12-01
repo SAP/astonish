@@ -204,6 +204,17 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 			}
 		}
 	}
+	// Committed advisory retrieval is a local readonly capability in both the
+	// Employee and private execution modes; it requires no execution discovery.
+	recall, e := newBotKnowledgeRecallTools(in.scope.KnowledgeRecall, func(c context.Context) error { return b.check(b.bind(c)) })
+	if e != nil {
+		return nil, e
+	}
+	hooks.AdditionalTools = append(hooks.AdditionalTools, recall...)
+	if len(recall) > 0 {
+		in.safe.PolicyRuntime.Classifier = botCommittedRecallClassifier{tool: "bot_knowledge_get", fallback: botCommittedRecallClassifier{tool: "bot_knowledge_search", fallback: in.safe.PolicyRuntime.Classifier}}
+		b.owner = agent.WithBotPolicyRuntime(b.owner, in.safe.PolicyRuntime)
+	}
 	memory, e := b.currentMemory(ctx)
 	if e != nil {
 		return nil, e
@@ -390,6 +401,12 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		}
 		employeeTools = append(employeeTools, inspection)
 		for _, t := range wired.InternalTools {
+			if wrapped, ok := t.(*chatRuntimeTool); ok {
+				if _, pinned := wrapped.chatRuntimeRunnable.(*botKnowledgeRecallTool); pinned {
+					employeeTools = append(employeeTools, t)
+					continue
+				}
+			}
 			switch t.Name() {
 			case "ask_user", "propose_bot_control", botWorkReadTool, botWorkUpdateTool, botEvidenceReadTool, botCheckWorkTool:
 				employeeTools = append(employeeTools, t)
@@ -694,6 +711,23 @@ func (h botSharedDispatch) Dispatch(ctx tool.Context, t tool.Tool, args any, nex
 		}
 	}
 	return (&botBoundTool{identity: identity, botRunnableTool: target, binding: &binding, next: next}).Run(ctx, args)
+}
+
+// Installed only after the dispatch target is proven to be the local recall
+// implementation. It classifies the read; ordinary policy still authorizes it.
+type botCommittedRecallClassifier struct {
+	tool     string
+	fallback agent.BotActionClassifier
+}
+
+func (c botCommittedRecallClassifier) DescribeAction(ctx context.Context, name string, args json.RawMessage) (execution.ActionDescriptor, error) {
+	if name == c.tool {
+		return execution.ActionDescriptor{Tool: name, Arguments: args, Effect: execution.EffectRead, ConstraintsVerified: true}, nil
+	}
+	if c.fallback != nil {
+		return c.fallback.DescribeAction(ctx, name, args)
+	}
+	return execution.ActionDescriptor{}, store.ErrBotForbidden
 }
 
 type botSharedMCPClassifier struct {

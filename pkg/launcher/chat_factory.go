@@ -40,6 +40,10 @@ type ChatFactoryConfig struct {
 	// CatalogResources supplies explicitly scoped executable dependencies; no host bootstrap.
 	CatalogResources *ChatCatalogResources
 
+	// ExecutionResources is borrowed daemon-lifetime infrastructure. Nil preserves
+	// standalone/Code ownership; factory cleanup never closes borrowed resources.
+	ExecutionResources *ChatCatalogResources
+
 	AppConfig    *config.AppConfig
 	ProviderName string
 	ModelName    string
@@ -569,7 +573,16 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 
 	// --- 2f. Initialize browser automation tools → deferred category ---
 	browserCfg := browserConfigFromApp(cfg.AppConfig)
-	browserMgr := browser.NewManager(browserCfg)
+	browserMgr := (*browser.Manager)(nil)
+	if cfg.ExecutionResources != nil {
+		browserMgr = cfg.ExecutionResources.BrowserManager
+		if browserMgr == nil {
+			return nil, fmt.Errorf("borrowed browser manager required")
+		}
+	} else {
+		browserMgr = browser.NewManager(browserCfg)
+		cleanups = append(cleanups, browserMgr.Cleanup)
+	}
 	browserToolsSlice, browserErr := browserToolsForFactory(cfg, browserMgr)
 	if browserErr != nil {
 		if cfg.DebugMode {
@@ -577,7 +590,6 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 		}
 		browserToolsSlice = nil
 	}
-	cleanups = append(cleanups, browserMgr.Cleanup)
 
 	// --- 2f-ii. Initialize email tools → deferred category ---
 	// Create the email client here (before GetEmailTools) so tools are available
@@ -773,7 +785,28 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 	var backendSandboxPool sandbox.ToolNodePool      // hoisted for sub-agent alias and template tools
 	var backendSessRegistry *sandbox.SessionRegistry // hoisted for sub-agent alias
 	var backendSandbox sandbox.Backend               // hoisted for save/use sandbox template tools
-	if cfg.AppConfig != nil && sandbox.IsSandboxEnabled(&cfg.AppConfig.Sandbox) {
+	if cfg.ExecutionResources != nil {
+		r := cfg.ExecutionResources
+		if cfg.CodeMode || r.Prepared || (r.Backend == nil) != (r.Pool == nil) {
+			return nil, fmt.Errorf("invalid borrowed execution infrastructure")
+		}
+		if r.Pool != nil {
+			identity, ok := r.Pool.(interface{ GetBackend() sandbox.Backend })
+			if !ok || identity.GetBackend() != r.Backend {
+				return nil, fmt.Errorf("borrowed pool/backend mismatch")
+			}
+			coreTools = sandbox.WrapToolsWithPool(coreTools, r.Pool)
+			credToolsSlice = sandbox.WrapToolsWithPool(credToolsSlice, r.Pool)
+			schedToolsSlice = sandbox.WrapToolsWithPool(schedToolsSlice, r.Pool)
+			distillToolsSlice = sandbox.WrapToolsWithPool(distillToolsSlice, r.Pool)
+			emailToolsSlice = sandbox.WrapToolsWithPool(emailToolsSlice, r.Pool)
+			for _, lt := range lazyToolsets {
+				wireMCPToolset(lt, r.Pool)
+			}
+		}
+		backendSandboxPool, backendSandbox = r.Pool, r.Backend
+		backendSessRegistry, sandboxTplRegistry = r.SessionRegistry, r.TemplateRegistry
+	} else if cfg.AppConfig != nil && sandbox.IsSandboxEnabled(&cfg.AppConfig.Sandbox) {
 		sandbox.SetSandboxConfig(&cfg.AppConfig.Sandbox)
 		kind := sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind())
 

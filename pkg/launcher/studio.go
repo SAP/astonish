@@ -58,15 +58,16 @@ func studioChatComponentsFromFactoryResult(result *ChatFactoryResult, sandboxEna
 
 // StudioServer wraps the HTTP server with lifecycle management.
 type StudioServer struct {
-	server          *http.Server
-	listener        net.Listener
-	port            int
-	platformAuth    *api.PlatformAuth               // non-nil in platform mode
-	backend         studioBackend                   // non-nil in platform mode
-	tenantMW        func(http.Handler) http.Handler // tenant resolution middleware
-	services        *store.Services
-	oauthServer     *oauthserver.Server
-	chatInitialized func(*ChatFactoryResult)
+	server             *http.Server
+	listener           net.Listener
+	port               int
+	platformAuth       *api.PlatformAuth               // non-nil in platform mode
+	backend            studioBackend                   // non-nil in platform mode
+	tenantMW           func(http.Handler) http.Handler // tenant resolution middleware
+	services           *store.Services
+	oauthServer        *oauthserver.Server
+	chatInitialized    func(*ChatFactoryResult)
+	executionResources *ChatCatalogResources
 }
 
 // StudioOption configures optional StudioServer behavior.
@@ -120,6 +121,16 @@ func WithStudioChatInitialized(callback func(*ChatFactoryResult)) StudioOption {
 	return func(s *StudioServer) { s.chatInitialized = callback }
 }
 
+// WithStudioExecutionResources supplies immutable borrowed daemon infrastructure.
+func WithStudioExecutionResources(resources *ChatCatalogResources) StudioOption {
+	return func(s *StudioServer) {
+		if resources != nil {
+			r := *resources
+			s.executionResources = &r
+		}
+	}
+}
+
 // NewStudioServer creates a configured Studio server without starting it.
 func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 	s := &StudioServer{port: port}
@@ -146,6 +157,7 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 			slog.Info("studio pre-warm deferring LLM binding: no deployable default", "component", "studio-chat")
 		}
 		factoryCfg := &ChatFactoryConfig{
+			ExecutionResources:   s.executionResources,
 			AppConfig:            appCfg,
 			ProviderName:         providerName,
 			ModelName:            modelName,

@@ -77,26 +77,19 @@ type BotEmployeeWorkerRequest struct {
 	Sessions       session.Service
 }
 
-const botEmployeeWorkerTraceKey = "bot_private_worker_v1"
+const botEmployeeWorkerTraceKey = store.BotPrivateWorkerTraceKey
 
-type botEmployeeWorkerPhase string
+type botEmployeeWorkerPhase = store.BotPrivateWorkerPhase
 
 const (
-	botEmployeeWorkerStarted  botEmployeeWorkerPhase = "started"
-	botEmployeeWorkerEvent    botEmployeeWorkerPhase = "event"
-	botEmployeeWorkerApproval botEmployeeWorkerPhase = "approval"
-	botEmployeeWorkerResuming botEmployeeWorkerPhase = "resuming"
-	botEmployeeWorkerSettled  botEmployeeWorkerPhase = "settled"
+	botEmployeeWorkerStarted  = store.BotPrivateWorkerStarted
+	botEmployeeWorkerEvent    = store.BotPrivateWorkerEvent
+	botEmployeeWorkerApproval = store.BotPrivateWorkerApproval
+	botEmployeeWorkerResuming = store.BotPrivateWorkerResuming
+	botEmployeeWorkerSettled  = store.BotPrivateWorkerSettled
 )
 
-type botEmployeeWorkerTrace struct {
-	WorkerID     string                 `json:"worker_id"`
-	DispatchID   string                 `json:"dispatch_id"`
-	Phase        botEmployeeWorkerPhase `json:"phase"`
-	Event        *session.Event         `json:"event,omitempty"`
-	ApprovalID   uuid.UUID              `json:"approval_id,omitempty"`
-	ActionDigest string                 `json:"action_digest,omitempty"`
-}
+type botEmployeeWorkerTrace = store.BotPrivateWorkerTrace
 type botEmployeeWorker struct {
 	id           string
 	events       []*session.Event
@@ -120,6 +113,9 @@ type botEmployeeChatService struct {
 func (s *botEmployeeChatService) record(ctx context.Context, trace botEmployeeWorkerTrace) error {
 	if s.resources == nil || s.resources.Transcript == nil {
 		return store.ErrBotUnsupported
+	}
+	if err := trace.Validate(); err != nil {
+		return err
 	}
 	raw, err := json.Marshal(trace)
 	if err != nil {
@@ -146,20 +142,12 @@ func (s *botEmployeeChatService) restore(events session.Events) error {
 		return nil
 	}
 	for e := range events.All() {
-		if e == nil || e.Author != "bot_runtime" {
-			continue
-		}
-		value, ok := e.Actions.StateDelta[botEmployeeWorkerTraceKey]
-		if !ok {
-			continue
-		}
-		raw, err := json.Marshal(value)
+		trace, present, err := store.DecodeBotPrivateWorkerTrace(e)
 		if err != nil {
 			return err
 		}
-		var trace botEmployeeWorkerTrace
-		if json.Unmarshal(raw, &trace) != nil || trace.WorkerID == "" {
-			return store.ErrBotInvalid
+		if !present {
+			continue
 		}
 		w := s.workers[trace.WorkerID]
 		if w == nil {

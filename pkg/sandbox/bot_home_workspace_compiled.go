@@ -7,9 +7,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/SAP/astonish/pkg/store"
 )
 
 const workspaceScript = "script"
+
+// Reserved private helper response: only this exact code certifies stale CAS.
+const BotKnowledgeWorkspaceStaleCASCode = "bot_knowledge_stale_cas_v1"
+
+func DecodeBotKnowledgeWorkspaceError(raw []byte) error {
+	var response struct {
+		Code string `json:"error_code"`
+	}
+	if json.Unmarshal(raw, &response) == nil && response.Code == BotKnowledgeWorkspaceStaleCASCode {
+		return store.ErrBotKnowledgeStaleCAS
+	}
+	return nil
+}
 
 // ValidateLegacyWorkspaceSnapshot accepts both the historical Go validator's
 // digest and Python's ensure_ascii=True physical-inventory digest. File bytes,

@@ -34,6 +34,13 @@ type employeeOperationsHomeBackend struct {
 	session string
 }
 
+func (b *employeeOperationsHomeBackend) VerifyBotRunExecutor(ctx context.Context, identity store.BotExecutorIdentity) error {
+	if err := b.regressionHomeBackend.VerifyBotRunExecutor(ctx, identity); err != nil {
+		return err
+	}
+	return b.VerifySessionDestroyed(ctx, identity.ResourceName)
+}
+
 func (b *employeeOperationsHomeBackend) VerifySessionDestroyed(_ context.Context, id string) error {
 	b.session = id
 	if b.pending {
@@ -238,6 +245,16 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					controls := repo.(store.BotRunExecutorStore)
+					reservation, e := controls.ReserveBotRunExecutor(wc, busyLease, b.Home)
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, e = physical.PrepareBotRunExecutor(wc, *reservation, func(create func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+						return controls.WithBotRunExecutorCommit(wc, *reservation, create)
+					}); e != nil {
+						t.Fatal(e)
+					}
 					physical.pending = true
 				}
 				svc := &store.Services{Mode: store.ModePlatform, TenantRouter: db, BotMandatePolicy: policy, BotTurnRegistry: registry, BotHomeSetup: worker.provisionHome}
@@ -282,7 +299,7 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 					if !jobs.List(auth)[0].Enabled {
 						t.Fatal("admission disabled scheduling")
 					}
-					if physical.session != busy.SessionID.String() {
+					if physical.session != b.HomeSessionID.String() {
 						t.Fatal("wrong session verified")
 					}
 					physical.pending = false

@@ -27,6 +27,14 @@ func TestBotSupervisorExecutesValidatedExternalAdmissions(t *testing.T) {
 		for _, kind := range []store.TriggerKind{store.TriggerHook, store.TriggerWebhook, store.TriggerChannel} {
 			t.Run(string(scope)+"/"+string(kind), func(t *testing.T) {
 				repo, scoped, ctx, seed, home := runtimeFixture(t, scope)
+				// This admission-only runtime owns no physical executor. Preserve its
+				// legacy capability set instead of advertising the scoped store's
+				// optional executor interface without a selected physical Home.
+				scoped = struct {
+					store.BotStore
+					store.BotRuntimeStore
+					store.BotWorkStore
+				}{scoped, scoped.(store.BotRuntimeStore), scoped.(store.BotWorkStore)}
 				ctx = store.WithServices(ctx, &store.Services{Credentials: triggerCredentials{}, PersonalCredentials: triggerCredentials{}})
 				tid := uuid.New()
 				binding := store.BotChannelBinding{ID: uuid.New(), Channel: "slack", ChatID: "exact"}

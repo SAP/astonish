@@ -257,9 +257,18 @@ type approvalHome struct{ home store.BotHomeBinding }
 func (h approvalHome) Ensure(context.Context, bot.HomeRequest) (store.BotHomeBinding, error) {
 	return h.home, nil
 }
-func (h approvalHome) BindRun(_ context.Context, b bot.HomeRunBinding) error {
+func (h approvalHome) BindRun(ctx context.Context, b bot.HomeRunBinding) error {
 	if b.Home != h.home {
 		return store.ErrBotConflict
+	}
+	if b.Executor != nil {
+		if b.ExecutorCommit == nil || b.Executor.Home != h.home || b.Executor.Fence != b.Lease.Fence {
+			return store.ErrBotConflict
+		}
+		_, err := b.ExecutorCommit(func() (*store.BotExecutorIdentity, error) {
+			return &store.BotExecutorIdentity{Reservation: *b.Executor, Backend: h.home.Backend, DeploymentLocator: "controlled-approval", ResourceName: b.Executor.CanonicalSessionID, ResourceID: b.Executor.Generation.String()}, ctx.Err()
+		})
+		return err
 	}
 	return nil
 }
@@ -268,6 +277,39 @@ func (approvalHome) ReadArtifact(context.Context, store.BotHomeBinding, store.Bo
 }
 func (approvalHome) Delete(context.Context, store.BotHomeBinding) error {
 	return store.ErrBotUnsupported
+}
+
+// settleApprovalInvocation is used only after synchronous Execute has joined.
+// approvalHome owns no backend processes: its entire executor is the invocation.
+func settleApprovalInvocation(t *testing.T, ctx context.Context, scoped store.BotStore, botID, runID uuid.UUID, fence int64) {
+	t.Helper()
+	run, err := scoped.GetRun(ctx, botID, runID)
+	if err != nil || run == nil || run.Status != store.RunWaitingApproval || !run.Lease.ExpiresAt.IsZero() {
+		t.Fatalf("invocation has not released its checkpoint: %+v err=%v", run, err)
+	}
+	executors := scoped.(store.BotRunExecutorStore)
+	control, err := executors.GetBotRunExecutor(ctx, botID, runID, fence)
+	if err != nil || control == nil || control.Identity == nil {
+		t.Fatalf("controlled executor binding: %+v err=%v", control, err)
+	}
+	p, _ := execution.PrincipalFromContext(ctx)
+	cleanup, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindService, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, ClientID: "approval-fixture", OrgSlug: p.OrgSlug, TeamSlug: p.TeamSlug, Scopes: []string{store.BotCleanupScope}, Authenticated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = executors.BeginBotRunExecutorRevocation(cleanup, botID, runID, fence); err != nil {
+		t.Fatal(err)
+	}
+	identity := *control.Identity
+	cleanup = store.WithBotExecutorQuiescenceVerifier(cleanup, func(c context.Context, got store.BotExecutorIdentity) error {
+		if got != identity || got.DeploymentLocator != "controlled-approval" || got.ResourceID != got.Reservation.Generation.String() {
+			return store.ErrBotConflict
+		}
+		return c.Err()
+	})
+	if err = executors.ConfirmBotRunExecutorQuiesced(cleanup, identity); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertContinuationProtocolReport(t *testing.T, report store.BotReport, protocol store.BotWorkProtocol, text string) {
@@ -351,6 +393,7 @@ func testBotApprovalSQLiteReopenChatRunner(t *testing.T, protocol store.BotWorkP
 		t.Fatal(err)
 	}
 	oldLease := saved.Lease
+	settleApprovalInvocation(t, ctx, scoped, botID, runID, oldLease.Fence)
 	// Close all connections, discard supervisor/model/store/session objects; decide
 	// and resume solely from reopened SQLite state and current owner authority.
 	scoped, ss = reopen()

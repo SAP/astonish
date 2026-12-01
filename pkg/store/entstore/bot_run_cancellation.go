@@ -94,6 +94,14 @@ func (r *botRepository) cancelRunTx(ctx context.Context, tx botDB, rec *botStore
 	if previous == store.RunRunning && (rec.ActiveRunID == nil || *rec.ActiveRunID != rid || rec.Fence != saved.Run.Lease.Fence) {
 		return store.ErrBotConflict
 	}
+	if previous == store.RunRunning {
+		for fence, executor := range saved.Executors {
+			if executor.State == store.BotExecutorReserved || executor.State == store.BotExecutorSubmitted || executor.State == store.BotExecutorBound {
+				executor.State = store.BotExecutorRevoking
+				saved.Executors[fence] = executor
+			}
+		}
+	}
 	now := r.clock()
 	saved.Run.ContinuationReason = ""
 	if previous == store.RunRunning && (saved.Progress != nil || saved.ProgressCursor != 0) {

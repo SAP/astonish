@@ -13,7 +13,7 @@ func (s *Store) checkBotDelivery(ctx context.Context, owner uuid.UUID, target st
 }
 func (r *botRepository) authorizeDeliveryIdentity(ctx context.Context, owner uuid.UUID, target store.BotChannelBinding) error {
 	if r.auth.checkDelivery == nil {
-		return fmt.Errorf("%w: notification destination verifier unavailable", store.ErrBotForbidden)
+		return fmt.Errorf("%w: notification destination verifier unavailable", store.ErrBotUnsupported)
 	}
 	return r.auth.checkDelivery(ctx, owner, target)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -92,6 +93,131 @@ func selectionFixture(t *testing.T, scope store.BotScope) (*botRepository, conte
 	}
 	return r, ctx, *b, sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "org", TeamID: "team", UserID: owner.String(), BotID: b.ID.String()}, Backend: "docker", Ref: home.StorageKey}, backend
 }
+
+type recoveringSelectionBackend struct {
+	*contentHomeBackend
+	exact      sandbox.BotHomeBinding
+	missing    bool
+	recoveries int
+}
+
+func (b *recoveringSelectionBackend) RecoverBotHome(_ context.Context, h *sandbox.BotHomeBinding) error {
+	b.recoveries++
+	if *h != b.exact {
+		return store.ErrBotConflict
+	}
+	if b.missing {
+		return store.ErrBotNotFound
+	}
+	return nil
+}
+func TestBotHomeRecoveryLegacyExistingOnly(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+			recovery := &recoveringSelectionBackend{contentHomeBackend: backend, exact: h, missing: missing}
+			codec := r.db.(personalBotDB).content
+			botHomeCodecBackends.Store(codec, func() sandbox.BotHomeFilesBackend { return recovery })
+			_, got, err := ResolveBotHomeBinding(ctx, r, b.ID)
+			if missing {
+				if !errors.Is(err, store.ErrBotNotFound) {
+					t.Fatal(err)
+				}
+			} else if err != nil || got != h {
+				t.Fatalf("legacy selection: %+v %v", got, err)
+			}
+			row, e := r.db.GetBot(ctx, b.ID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			_, selected := row.Metadata[botContentHomeSelectionKey]
+			if selected == missing || recovery.recoveries != 1 {
+				t.Fatalf("existing-only selection: selected=%v missing=%v recoveries=%d", selected, missing, recovery.recoveries)
+			}
+		})
+	}
+}
+func TestBotHomePersonalTeamSwitchSavedScope(t *testing.T) {
+	r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+	if err := r.selectHomeConfiguration(ctx, h, backend); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := execution.PrincipalFromContext(ctx)
+	p.TeamSlug = "other"
+	ctx, _ = execution.WithPrincipal(ctx, p)
+	got, exact, err := ResolveBotHomeBinding(ctx, r, b.ID)
+	if err != nil || got.Home != b.Home || exact != h {
+		t.Fatalf("saved team lost: %+v %v", exact, err)
+	}
+}
+func TestBotHomeRecoveryMalformedSelection(t *testing.T) {
+	for _, mode := range []string{"malformed", "stale-home", "foreign-org", "foreign-owner", "foreign-bot", "foreign-team", "foreign-ref", "foreign-backend", "unknown-field"} {
+		t.Run(mode, func(t *testing.T) {
+			r, ctx, b, h, backend := selectionFixture(t, store.BotScopeTeam)
+			if err := r.selectHomeConfiguration(ctx, h, backend); err != nil {
+				t.Fatal(err)
+			}
+			selection := botContentHomeSelection{Home: b.Home, Binding: h}
+			switch mode {
+			case "stale-home":
+				selection.Home.Revision++
+			case "foreign-org":
+				selection.Binding.Scope.OrgID = "other"
+			case "foreign-owner":
+				selection.Binding.Scope.UserID = uuid.NewString()
+			case "foreign-bot":
+				selection.Binding.Scope.BotID = uuid.NewString()
+			case "foreign-team":
+				selection.Binding.Scope.TeamID = "other"
+			case "foreign-ref":
+				selection.Binding.Ref = "other"
+			case "foreign-backend":
+				selection.Binding.Backend = "k8s"
+			}
+			var raw any = selection
+			if mode == "malformed" {
+				raw = "bad"
+			}
+			if mode == "unknown-field" {
+				data, _ := json.Marshal(selection)
+				var fields map[string]any
+				json.Unmarshal(data, &fields)
+				fields["unknown"] = true
+				raw = fields
+			}
+			row, err := r.db.GetBot(ctx, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.Metadata[botContentHomeSelectionKey] = raw
+			if err = r.db.(botHomeConfigurationDB).selectHomeConfigurationRecords(ctx, *row, nil, row.Metadata); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = ResolveBotHomeBinding(ctx, r, b.ID); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("malformed recovered: %v", err)
+			}
+		})
+	}
+}
+func TestBotHomeRestoredGenerationExactRecovery(t *testing.T) {
+	r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+	h.Ref = "restored-generation-7"
+	b.Home.StorageKey = h.Ref
+	b.Home.Revision = 7
+	data, _ := botJSONMap(b.Home)
+	db := r.db.(personalBotDB)
+	if err := db.client.Bot.UpdateOneID(b.ID).SetHomeBinding(data).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.selectHomeConfiguration(ctx, h, backend); err != nil {
+		t.Fatal(err)
+	}
+	_, exact, err := ResolveBotHomeBinding(ctx, r, b.ID)
+	if err != nil || exact != h {
+		t.Fatalf("restored locator: %+v %v", exact, err)
+	}
+}
+
 func configurationRecords(t *testing.T, r *botRepository, ctx context.Context, id store.BotID) []botHomeConfigurationRecord {
 	t.Helper()
 	rows, err := r.db.(botHomeConfigurationDB).homeConfigurationRecords(ctx, id)

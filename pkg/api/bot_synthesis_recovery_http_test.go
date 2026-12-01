@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 )
@@ -69,11 +71,44 @@ func (synthesisHTTPBackend) ListBotHomeFiles(context.Context, *sandbox.BotHomeBi
 func (synthesisHTTPBackend) StatBotHomeFile(context.Context, *sandbox.BotHomeBinding, string) (*store.BotFileEntry, error) {
 	return nil, store.ErrBotUnsupported
 }
-func (synthesisHTTPBackend) PutBotContent(context.Context, *sandbox.BotHomeBinding, store.BotContentKind, int64, io.Reader, int64, func(func() error) error) (*store.BotContentRef, error) {
-	return nil, store.ErrBotUnsupported
+func (b synthesisHTTPBackend) PutBotContent(ctx context.Context, h *sandbox.BotHomeBinding, kind store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != size {
+		return nil, store.ErrBotInvalid
+	}
+	key := "content-v1/" + fmt.Sprintf("%x", sha256.Sum256([]byte(h.Scope.BotID+string(kind)+fmt.Sprint(revision)+string(data))))
+	err = guard(func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(b.files.root, "content-v1"), 0700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(b.files.root, key), data, 0600)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &store.BotContentRef{Format: store.BotContentFormatVersion, Scope: store.BotContentScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, OwnerID: h.Scope.UserID, BotID: uuid.MustParse(h.Scope.BotID)}, Kind: kind, Key: key, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), SizeBytes: size, Revision: revision}, nil
 }
-func (synthesisHTTPBackend) OpenBotContent(context.Context, *sandbox.BotHomeBinding, store.BotContentRef, store.BotFileRange) (*store.BotFileStream, error) {
-	return nil, store.ErrBotUnsupported
+func (b synthesisHTTPBackend) OpenBotContent(ctx context.Context, h *sandbox.BotHomeBinding, ref store.BotContentRef, r store.BotFileRange) (*store.BotFileStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(ref.Key, "content-v1/") || ref.Validate() != nil || ref.Scope.BotID.String() != h.Scope.BotID {
+		return nil, store.ErrBotForbidden
+	}
+	data, err := os.ReadFile(filepath.Join(b.files.root, ref.Key))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != ref.SizeBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != ref.SHA256 {
+		return nil, store.ErrBotConflict
+	}
+	return &store.BotFileStream{ReadCloser: io.NopCloser(bytes.NewReader(data))}, nil
 }
 func (synthesisHTTPBackend) PublishBotArtifactSnapshot(context.Context, *sandbox.BotHomeBinding, string, string, func(func() error) error) (*store.BotContentRef, error) {
 	return nil, store.ErrBotUnsupported

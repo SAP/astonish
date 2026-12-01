@@ -353,6 +353,10 @@ SELECT printf('00000000-0000-0000-0000-%012d', n), bot_id, version, printf('1000
 func teardownFixture(t *testing.T, scope store.BotScope) (*botRepository, context.Context, store.BotRunTeardownConfirmation, *time.Time) {
 	t.Helper()
 	repo, ctx, _, run, lease, now := botRunFixture(t, scope)
+	// Historical teardown confirmation requires an already quiesced immutable
+	// control; this fixture tests the independent exact-session receipt gate,
+	// not permission to synthesize executor proof from a legacy alias.
+	installExecutorReceiptFixture(t, repo, ctx, lease, store.BotHomeBinding{})
 	*now = now.Add(2 * time.Minute)
 	if err := repo.RecoverRun(ctx, lease); err != nil {
 		t.Fatal(err)

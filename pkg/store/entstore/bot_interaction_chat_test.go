@@ -200,6 +200,11 @@ func testBotQuestionSQLiteReopenChatRunner(t *testing.T, scope store.BotScope, c
 	if protocol == store.BotWorkProtocolAgentLedV1 && len(waiting.Report.Unverified) != 0 {
 		t.Fatalf("ordinary read was treated as an unattested effect: %+v", waiting.Report)
 	}
+	joined, err := scoped.GetRun(ctx, botID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleApprovalInvocation(t, ctx, scoped, botID, runID, joined.Lease.Fence)
 	scoped, ss = reopen()
 	approvals, err := scoped.ListApprovals(ctx, botID, store.BotPage{})
 	if err != nil || len(approvals) != 1 {

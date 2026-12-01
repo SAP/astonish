@@ -5,6 +5,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 )
 
@@ -25,13 +26,8 @@ func prepareBoundBotHomeSession(ctx context.Context, backend sandbox.Backend, bi
 	return backend.WaitForSessionReady(ctx, sessionID)
 }
 
-// prepareExistingBotHomeSession is a trusted lifecycle boundary, never a codec callback.
+// prepareExistingBotHomeSession verifies retained storage without starting compute.
 func (w *BotWorker) prepareExistingBotHomeSession(ctx context.Context, repo store.BotStore, id store.BotID) error {
-	if _, ok := w.config.Sandbox.(sandbox.BotHomeSessionBinder); !ok {
-		return nil
-	}
-	// Get reads control metadata only. Recover the authorized recipe before
-	// run/version hydration can open retained content inside a transaction.
 	b, err := repo.Get(ctx, id)
 	if err != nil {
 		return err
@@ -40,31 +36,38 @@ func (w *BotWorker) prepareExistingBotHomeSession(ctx context.Context, repo stor
 		return nil
 	}
 	p, ok := execution.PrincipalFromContext(ctx)
-	if !ok || p.Subject != b.OwnerID.String() {
+	if !ok || p.Validate() != nil || p.Subject != b.OwnerID.String() {
 		return store.ErrBotForbidden
 	}
-	owner, _, err := w.authenticateOwner(ctx, BotSchedulerScope{p.OrgSlug, p.TeamSlug, b.OwnerID.String()})
+	_, h, err := entstore.ResolveBotHomeBinding(ctx, repo, id)
 	if err != nil {
 		return err
 	}
-	binding := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: b.OwnerID.String(), BotID: b.ID.String()}, Backend: sandbox.BackendKind(b.Home.Backend), Ref: b.Home.StorageKey}
-	return prepareBoundBotHomeSession(owner, w.config.Sandbox, binding, b.HomeSessionID.String())
+	recovery, ok := w.config.Sandbox.(sandbox.BotHomeRecoveryBackend)
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	return recovery.RecoverBotHome(ctx, &h)
 }
-
 func prepareBotHomeSession(ctx context.Context, backend sandbox.Backend, pool sandbox.ToolNodePool, b store.Bot, binding *sandbox.BotHomeBinding, template string) error {
 	binder, ok := backend.(sandbox.BotHomeSessionBinder)
 	if !ok {
 		return nil
 	}
 	p, ok := execution.PrincipalFromContext(ctx)
-	if !ok || b.HomeSessionID == uuid.Nil || pool == nil || binding == nil || binding.Scope.UserID != b.OwnerID.String() || p.Subject != b.OwnerID.String() || p.OrgSlug != binding.Scope.OrgID || p.TeamSlug != binding.Scope.TeamID {
+	if !ok || b.HomeSessionID == uuid.Nil || pool == nil || binding == nil || binding.Scope.UserID != b.OwnerID.String() || p.Subject != b.OwnerID.String() || p.OrgSlug != binding.Scope.OrgID || (b.Scope == store.BotScopeTeam && p.TeamSlug != binding.Scope.TeamID) {
 		return store.ErrBotForbidden
+	}
+	// Provisioning registers storage; executor-capable backends must wait for
+	// the supervisor's durable leased reservation before allocating any compute.
+	if _, ok := backend.(sandbox.BotRunExecutorBackend); ok {
+		return nil
 	}
 	id := b.HomeSessionID.String()
 	if err := binder.BindBotHomeSession(binding, id); err != nil {
 		return err
 	}
-	pool.SetSessionScope(id, p.OrgSlug, p.TeamSlug)
+	pool.SetSessionScope(id, binding.Scope.OrgID, binding.Scope.TeamID)
 	if err := sandbox.BindBotHome(pool, id, binding); err != nil {
 		return err
 	}

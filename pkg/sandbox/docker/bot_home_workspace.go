@@ -40,7 +40,20 @@ func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBindin
 	if err = db.validateBotHome(ctx, b); err != nil {
 		return err
 	}
-	id, e := db.botFileSession(ctx, b)
+	// Read-only storage checks may precede the lazy executor's launch recipe.
+	// Select existing storage before dispatch, never retry a failed exec.
+	readOnly := false
+	switch q["op"] {
+	case "resolve", "read", "list", "snapshot", "knowledge-snapshot", "knowledge-verify":
+		readOnly = true
+	}
+	var id string
+	var e error
+	if readOnly {
+		id, e = db.botFileAccessSession(ctx, b)
+	} else {
+		id, e = db.botFileSession(ctx, b)
+	}
 	if e != nil {
 		return e
 	}
@@ -52,11 +65,29 @@ func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBindin
 	program := strings.Replace(botWorkspaceProgram, "root=os.open('/mnt/astonish-bot-home',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)", "root=os.dup(8)", 1)
 	cmd := db.botSessionCommand(ctx, id, program)
 	if sandbox.IsCompiledWorkspaceOperation(q["op"]) {
-		target, resolveErr := db.resolveBotFileTarget(ctx, id, b)
-		if resolveErr != nil {
-			return resolveErr
+		var target string
+		if id != "" {
+			target, e = db.resolveBotFileTarget(ctx, id, b)
+		} else {
+			// Workspace snapshot is a read, unlike the files protocol's snapshot.
+			// Explicit attachment flags avoid allocating or writing private storage.
+			var release func(bool) error
+			ctx, target, release, e = db.borrowExistingHomeFiles(ctx, b, map[string]any{"private": true})
+			if e == nil {
+				defer func() { err = errors.Join(err, release(err == nil && ctx.Err() == nil)) }()
+			}
+		}
+		if e != nil {
+			return e
 		}
 		cmd = db.botCompiledWorkspaceCommand(ctx, target)
+		if id == "" {
+			// Owned attachments have no writable /tmp; removal after the joined
+			// exec is their cancellation boundary, not session PID markers.
+			script := fmt.Sprintf("exec 8<%s; exec 9<%s; exec /usr/local/bin/astonish-host node --internal-home-workspace", botPrivateMount, botHomeMount)
+			cmd = exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, "exec", "--interactive", target, "/bin/sh", "-ec", script)
+			cmd.WaitDelay = 3 * time.Second
+		}
 	}
 	input, approval, pipeErr := os.Pipe()
 	if pipeErr != nil {
@@ -84,6 +115,11 @@ func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBindin
 	}
 	if err = control.Finish(); err != nil {
 		return err
+	}
+	if q["op"] == "knowledge-publish" {
+		if err = sandbox.DecodeBotKnowledgeWorkspaceError(stdout.Bytes()); err != nil {
+			return err
+		}
 	}
 	if out != nil {
 		return json.Unmarshal(stdout.Bytes(), out)

@@ -383,6 +383,9 @@ func progressProcessChild(t *testing.T, stage string) {
 	files := &composedHTTPFiles{disk: &synthesisHTTPFiles{root: evidence.Dir}, repo: repo, id: evidence.Bot.ID, scope: evidence.Scope, fetch: func(name string, args map[string]interface{}) (json.RawMessage, error) {
 		return pool.Call("", name, args)
 	}}
+	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
+		t.Fatal(err)
+	}
 	worker, err := daemon.NewBotWorker(daemon.BotWorkerConfig{Backend: db, Sandbox: synthesisHTTPBackend{files: files.disk}, Pool: pool, TurnRegistry: registry, WorkerID: uuid.NewString(), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 		return progressEmployeeFixture(&progressProcessReviewModel{LLM: progressMeteredModel(mdl), observer: mdl}), nil
 	}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {

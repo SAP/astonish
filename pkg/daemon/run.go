@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -922,6 +923,14 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
+	// Execution has one daemon lifetime, independent of model pre-warm success.
+	executionOwner, executionErr := launcher.NewSharedChatExecutionResources(store.WithServices(ctx, svc), appCfg)
+	if executionErr != nil {
+		return fmt.Errorf("initialize shared execution: %w", executionErr)
+	}
+	defer executionOwner.Close()
+	sharedExecution := executionOwner.Borrow()
+
 	// reloadChannels re-reads config, stops existing channels, and starts new
 	// ones. Called by the POST /api/channels/reload endpoint so that CLI
 	// commands like "astonish channels setup telegram" can activate changes
@@ -963,6 +972,7 @@ func Run(cfg RunConfig) error {
 		if anyChannelEnabled(reloadChCfg) && factoryResult == nil {
 			logger.Printf("Initializing ChatAgent for newly enabled channels...")
 			fr, factoryErr := launcher.NewWiredChatAgent(ctx, &launcher.ChatFactoryConfig{
+				ExecutionResources:      sharedExecution,
 				AppConfig:               freshCfg,
 				ProviderName:            freshCfg.General.DefaultProvider,
 				ModelName:               freshCfg.General.DefaultModel,
@@ -1656,13 +1666,7 @@ func Run(cfg RunConfig) error {
 	// Create and start the Studio server
 	studioServerStarted := time.Now()
 	var studioOpts []launcher.StudioOption
-	var studioChatResult *launcher.ChatFactoryResult
-	var studioBootstrapOnce sync.Once
-	studioOpts = append(studioOpts, launcher.WithStudioChatInitialized(func(result *launcher.ChatFactoryResult) {
-		// Startup consumes only the first bootstrap. Reset callbacks must not
-		// mutate worker state or publish a second worker from a request goroutine.
-		studioBootstrapOnce.Do(func() { studioChatResult = result })
-	}))
+	studioOpts = append(studioOpts, launcher.WithStudioExecutionResources(sharedExecution))
 	studioOpts = append(studioOpts, launcher.WithServices(svc))
 	if platformAuth != nil && backend != nil {
 		studioOpts = append(studioOpts, launcher.WithPlatformAuth(platformAuth, entStore))
@@ -1737,7 +1741,7 @@ func Run(cfg RunConfig) error {
 	close(studioPreWarmDone)
 
 	// Borrow the real Studio bootstrap in every mode, independently of channels.
-	shared := productionBotChatResources(studioChatResult)
+	shared := sharedExecution
 	if daemonMode != config.DaemonModeAPI {
 		var botCleanup func()
 		botWorker, botCleanup, err = newProductionBotWorker(backend, appCfg, shared, svc.BotTurnRegistry)
@@ -1874,7 +1878,8 @@ func Run(cfg RunConfig) error {
 		fmt.Printf("Log: %s\n", logger.filePath)
 	}
 
-	// Wait for signal or server error
+	// Wait for signal or server error; both paths must join borrowers.
+	var serveErr error
 	select {
 	case sig := <-sigCh:
 		logger.Printf("Received signal %v, shutting down...", sig)
@@ -1882,7 +1887,7 @@ func Run(cfg RunConfig) error {
 	case err := <-errCh:
 		if err != nil {
 			logger.Printf("Server error: %v", err)
-			return err
+			serveErr = err
 		}
 	}
 
@@ -1912,19 +1917,23 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
-	// Stop sandbox containers gracefully (preserve them for reconnection after restart).
-	// Unlike Reset(), this does NOT destroy containers — sessions persist and will
-	// get their containers back via EnsureSessionContainer on the next tool call.
-	logger.Printf("Stopping sandbox containers...")
-	api.GetChatManager().ShutdownContainers()
-
+	// Drain HTTP admissions before reset-local cleanup or shared owner shutdown.
 	if err := studio.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("Shutdown error: %v", err)
-		return fmt.Errorf("shutdown error: %w", err)
+		serveErr = errors.Join(serveErr, fmt.Errorf("shutdown error: %w", err))
 	}
+	if botWorker != nil {
+		botWorker.Stop()
+	}
+	api.SetPreWarmContextFunc(nil)
+	api.GetChatManager().Reset()
+	if factoryResult != nil && factoryResult.Cleanup != nil {
+		factoryResult.Cleanup()
+	}
+	executionOwner.Shutdown()
 
 	logger.Printf("Daemon stopped cleanly")
-	return nil
+	return serveErr
 }
 
 // makeHeadlessRunner creates a RunHeadlessFunc that bridges the scheduler's

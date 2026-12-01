@@ -12,7 +12,86 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"google.golang.org/adk/session"
 )
+
+// BotPrivateWorkerTraceKey is a private durable ledger key, never public content.
+const BotPrivateWorkerTraceKey = "bot_private_worker_v1"
+
+type BotPrivateWorkerPhase string
+
+const (
+	BotPrivateWorkerStarted  BotPrivateWorkerPhase = "started"
+	BotPrivateWorkerEvent    BotPrivateWorkerPhase = "event"
+	BotPrivateWorkerApproval BotPrivateWorkerPhase = "approval"
+	BotPrivateWorkerResuming BotPrivateWorkerPhase = "resuming"
+	BotPrivateWorkerSettled  BotPrivateWorkerPhase = "settled"
+)
+
+// BotPrivateWorkerTrace preserves the existing v1 wire format. It establishes
+// attribution only; consumers still enforce their own dispatch/replay boundaries.
+type BotPrivateWorkerTrace struct {
+	WorkerID     string                `json:"worker_id"`
+	DispatchID   string                `json:"dispatch_id"`
+	Phase        BotPrivateWorkerPhase `json:"phase"`
+	Event        *session.Event        `json:"event,omitempty"`
+	ApprovalID   uuid.UUID             `json:"approval_id,omitempty"`
+	ActionDigest string                `json:"action_digest,omitempty"`
+}
+
+func (t BotPrivateWorkerTrace) Validate() error {
+	if strings.TrimSpace(t.WorkerID) == "" || strings.TrimSpace(t.DispatchID) == "" {
+		return ErrBotInvalid
+	}
+	switch t.Phase {
+	case BotPrivateWorkerStarted, BotPrivateWorkerSettled:
+		if t.Event != nil || t.ApprovalID != uuid.Nil || t.ActionDigest != "" {
+			return ErrBotInvalid
+		}
+	case BotPrivateWorkerEvent:
+		if t.Event == nil || t.ApprovalID != uuid.Nil || t.ActionDigest != "" {
+			return ErrBotInvalid
+		}
+		if _, nested := t.Event.Actions.StateDelta[BotPrivateWorkerTraceKey]; nested {
+			return ErrBotInvalid
+		}
+	case BotPrivateWorkerApproval, BotPrivateWorkerResuming:
+		if t.Event != nil || t.ApprovalID == uuid.Nil || strings.TrimSpace(t.ActionDigest) == "" {
+			return ErrBotInvalid
+		}
+	default:
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+// DecodeBotPrivateWorkerTrace distinguishes absent (false, nil) from a recognized
+// but malformed envelope (true, error), including untrusted/contentful wrappers.
+func DecodeBotPrivateWorkerTrace(e *session.Event) (BotPrivateWorkerTrace, bool, error) {
+	var t BotPrivateWorkerTrace
+	if e == nil {
+		return t, false, nil
+	}
+	value, present := e.Actions.StateDelta[BotPrivateWorkerTraceKey]
+	if !present {
+		return t, false, nil
+	}
+	if e.Author != "bot_runtime" || e.Content != nil || e.Partial {
+		return t, true, ErrBotInvalid
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return t, true, ErrBotInvalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&t) != nil {
+		return t, true, ErrBotInvalid
+	}
+	return t, true, t.Validate()
+}
 
 // BotScheduledOccurrence contains identifiers only. The scoped store resolves the
 // enabled schedule, version and instructions transactionally. An authenticated,

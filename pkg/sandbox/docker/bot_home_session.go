@@ -5,15 +5,108 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+	"strings"
 )
 
 const botPrivateMount = "/mnt/astonish-bot-private"
+
+func (db *DockerBackend) executorDeployment() string {
+	return db.cfg.ContainerRuntimePath + "|" + os.Getenv("DOCKER_HOST") + "|" + os.Getenv("DOCKER_CONTEXT")
+}
+
+func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil || h.Backend != sandbox.BackendKindDocker || commit == nil {
+		return nil, store.ErrBotInvalid
+	}
+	unlock, err := db.lockSession(ctx, r.CanonicalSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return commit(func() (*store.BotExecutorIdentity, error) {
+		// A previous live object is NEVER adopted, even with the same Home.
+		_, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", containerName(r.CanonicalSessionID))
+		if err == nil {
+			return nil, store.ErrBotConflict
+		}
+		if !isDockerNotFoundError(err) {
+			return nil, err
+		}
+		spec, present := sandbox.BotExecutorSessionSpec(ctx)
+		if !present {
+			spec = sandbox.SessionSpec{SessionID: r.CanonicalSessionID}
+		}
+		spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
+		meta, err := db.readSessionMetadata(r.CanonicalSessionID)
+		if err != nil {
+			return nil, err
+		}
+		if meta != nil {
+			spec, err = db.recoverySpec(meta, spec, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+		spec.Type = sandbox.SessionTypeChat
+		spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
+		if spec.Labels == nil {
+			spec.Labels = make(map[string]string)
+		}
+		for k, v := range sandbox.BotExecutorLabels(r) {
+			spec.Labels[k] = v
+		}
+		// Refresh the persisted launch recipe so createSessionLocked preserves the
+		// new server generation, not the predecessor's identity labels.
+		if meta != nil {
+			meta.Labels = spec.Labels
+			if err := db.writeSessionMetadata(meta); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := db.createSessionLocked(ctx, spec); err != nil {
+			return nil, err
+		}
+		raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", containerName(r.CanonicalSessionID))
+		if err != nil {
+			return nil, err
+		}
+		id := strings.TrimSpace(string(raw))
+		if id == "" {
+			return nil, store.ErrBotConflict
+		}
+		return &store.BotExecutorIdentity{Reservation: r, Backend: string(sandbox.BackendKindDocker), DeploymentLocator: db.executorDeployment(), ResourceName: containerName(r.CanonicalSessionID), ResourceID: id}, nil
+	})
+}
+
+func (db *DockerBackend) WaitBotRunExecutorReady(ctx context.Context, identity store.BotExecutorIdentity) error {
+	unlock, err := db.lockSession(ctx, identity.Reservation.CanonicalSessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := db.validateExecutorIdentity(identity); err != nil {
+		return err
+	}
+	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", identity.ResourceName)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(raw)) != identity.ResourceID {
+		return store.ErrBotConflict
+	}
+	return db.WaitForSessionReady(ctx, identity.Reservation.CanonicalSessionID)
+}
+
+var _ sandbox.BotRunExecutorBackend = (*DockerBackend)(nil)
 
 // resolveBotFileTarget pins mounts and execution to one physical container.
 // It deliberately never consults a session store or performs lifecycle work.

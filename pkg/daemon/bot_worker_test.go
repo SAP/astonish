@@ -39,6 +39,22 @@ func (workerTestBackend) EnsureBotHome(context.Context, sandbox.BotHomeScope) (*
 
 type workerTestPool struct{ sandbox.ToolNodePool }
 
+func (workerTestPool) BindBotRunExecutor(id string, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) error {
+	if id != r.CanonicalSessionID {
+		return store.ErrBotConflict
+	}
+	_, err := commit(func() (*store.BotExecutorIdentity, error) {
+		return &store.BotExecutorIdentity{Reservation: r, Backend: r.Home.Backend, DeploymentLocator: "controlled-worker", ResourceName: id, ResourceID: r.Generation.String()}, nil
+	})
+	return err
+}
+func (workerTestPool) ReleaseBotRunExecutor(i store.BotExecutorIdentity) error {
+	if i.DeploymentLocator != "controlled-worker" || i.ResourceID != i.Reservation.Generation.String() {
+		return store.ErrBotConflict
+	}
+	return nil
+}
+
 func (workerTestPool) SetBotHome(string, *sandbox.BotHomeBinding) error { return nil }
 
 type workerTestModel struct {

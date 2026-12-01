@@ -479,11 +479,12 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		}
 		// Exactly one meter owns the auxiliary reservation; do not wrap this
 		// model in BudgetLLM and charge the same call twice.
+		price := botModelBudgetOptions(selected.LLM, w.config.ModelOptions).Price
 		extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
-			if w.config.ModelOptions.Price == nil {
+			if price == nil {
 				return nil
 			}
-			cost, e := w.config.ModelOptions.Price(in, out)
+			cost, e := price(in, out)
 			if e != nil {
 				return nil
 			}
@@ -509,7 +510,11 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 	if e != nil {
 		return e
 	}
-	return workspace.PublishCommitted(c, lease, *record)
+	e = workspace.PublishCommitted(c, lease, *record)
+	if errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
+		return nil
+	} // repository durably Held; never regenerate
+	return e
 }
 
 // The production composition installs its scoped redactor and inert-file policy

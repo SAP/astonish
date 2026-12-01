@@ -1,5 +1,42 @@
 # Sandbox Backends (Docker OverlayFS, Kubernetes, OpenShell)
 
+## Optional existing-only Home recovery and fenced executors
+
+`BotHomeRecoveryBackend.RecoverBotHome` is separate from explicit
+`BotHomeBackend.EnsureBotHome` provisioning. Trusted composition authorizes and
+loads the exact saved backend binding, scope and reference, rather than deriving
+storage from the owner's current team or a viewer's principal. Recovery checks
+existing storage only: Docker must not create a missing retained volume, and
+Kubernetes must not create a missing PVC/subtree or initialize it during remount.
+It starts no compute. Missing/mismatched storage and unsupported capabilities
+fail closed, with no host or provisioning fallback.
+
+`BotRunExecutorBackend` and optional `BotRunExecutorReadinessBackend` extend Bot
+execution without changing generic `Backend` session operations. The daemon-owned
+shared execution pool survives resettable Studio model/catalog cleanup. Before
+backend work, SQL reserves the exact run fence and unique generation, then commits
+Submitted under lifecycle/root fence locks. Successful creation records immutable
+Docker container ID or Kubernetes pod UID with deployment/namespace locator;
+readiness must check that object, never recreate it by canonical session name.
+Revoking is durable before joining preparation/execution and deleting the exact
+object. Quiesced requires exact-object verification: absence of an unused logical
+run alias cannot certify that a canonical Home writer stopped, and delayed old
+cleanup cannot destroy a successor using the same name. Ambiguous submissions and
+verifier outages do not permit generic retry. Imported executor controls remain
+RestoredHeld and confer no source-deployment deletion or teardown authority.
+
+Private executor controls and compiled helper exchanges are versioned. Unknown
+versions/capabilities fail closed; compatible rewrites preserve controls, and
+rollback to binaries that would drop or misinterpret them is unsupported. The
+existing-only helper operation must be understood by the deployed Linux helper;
+matching helper/binary builds use canonical project targets, not hand-edited
+generated artifacts. Interface conformance and controlled tests establish source
+contracts, not physical Docker/Kubernetes parity. Dedicated configured live
+acceptance is separate; absent infrastructure blocks that evidence. OpenShell's
+ordinary session/retained interfaces remain unchanged and do not imply support
+for these optional file-first executor capabilities.
+See [private per-fence executor control](bots.md#private-per-fence-executor-control).
+
 ## Optional Bot Task workspace capability
 
 Docker implements confined retained Task bundles and network-disabled Python/SQLite
@@ -10,7 +47,16 @@ installation or host fallback occurs. Physical Docker acceptance lives in
 `BotHomeWorkspaceBackend`, but not the optional script-execution interface;
 physical support requires its dedicated live acceptance, not merely interface
 conformance. OpenShell exposes neither workspace interface.
-Existing Home lifecycle and deletion contracts remain unchanged.
+Existing Home lifecycle and deletion contracts remain unchanged. Docker's
+read-only compiled workspace operations (`resolve`, `read`, `list`, `snapshot`
+and Knowledge reads) select an existing running authorized session or borrow
+an operation-owned inert storage attachment before dispatch. A cold lazy
+executor needs no launch recipe for these retained reads: both volume mounts
+are read-only, `.workspace-lock` opens read-only with shared flock, and no
+private volume is allocated. Inspection/ownership errors and exec failures are
+terminal, not retry signals. Mutations and scripts still require prepared
+trusted session compute. Configured-search provider guards can therefore verify
+retained Task receipts before the first node tool launches the executor.
 See [Task workspace](bots.md#tasks-skills-and-knowledge) for limits and publication recovery.
 
 ## Additive retained-file capability (file-first foundation)

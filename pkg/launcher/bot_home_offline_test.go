@@ -18,11 +18,18 @@ type offlineHomeBackend struct {
 	ensures, reads, deletes int
 	data                    []byte
 	last                    *sandbox.BotHomeBinding
+	binding                 sandbox.BotHomeBinding
 }
 
 func (b *offlineHomeBackend) EnsureBotHome(context.Context, sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
 	b.ensures++
 	return nil, errors.New("must not provision")
+}
+func (b *offlineHomeBackend) RecoverBotHome(_ context.Context, home *sandbox.BotHomeBinding) error {
+	if home == nil || *home != b.binding {
+		return store.ErrBotConflict
+	}
+	return nil
 }
 func (b *offlineHomeBackend) ReadBotHomeArtifact(_ context.Context, home *sandbox.BotHomeBinding, _ string, max int64) ([]byte, error) {
 	b.reads++
@@ -43,8 +50,8 @@ func TestBotHomeManagerOfflineAuthorizationAndDigest(t *testing.T) {
 	ctx, _ := execution.WithPrincipal(context.Background(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true})
 	home := store.BotHomeBinding{ID: uuid.New(), BotID: id, Scope: store.BotScopeTeam, Backend: "docker", StorageKey: "opaque", Revision: 1}
 	repo := homeManagerStore{b: store.Bot{ID: id, OwnerID: owner, Scope: home.Scope, Home: home}}
-	backend := &offlineHomeBackend{data: []byte("old artifact")}
-	manager := &BotHomeManager{Backend: backend, Bots: repo} // deliberately no pool or physical run
+	backend := &offlineHomeBackend{data: []byte("old artifact"), binding: sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "org", TeamID: "team", UserID: owner.String(), BotID: id.String()}, Backend: sandbox.BackendKindDocker, Ref: home.StorageKey}}
+	manager := &BotHomeManager{Backend: backend, Bots: repo, resolveBinding: resolveManagerTestBinding} // deliberately no pool or physical run
 	artifact := store.BotArtifact{HomeID: home.ID, RelativePath: "results/report", SHA256: fmt.Sprintf("%x", sha256.Sum256(backend.data))}
 	r, err := manager.ReadArtifact(ctx, home, artifact)
 	if err != nil {

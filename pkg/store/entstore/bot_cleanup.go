@@ -64,8 +64,24 @@ func (r *botRepository) ConfirmCleanup(ctx context.Context, q store.BotCleanupRe
 		return err
 	}
 	replay, err := r.checkCleanup(ctx, r.db, *rec, q)
-	if err != nil || replay {
+	if err != nil {
 		return err
+	}
+	if replay {
+		return r.db.Transaction(ctx, func(tx botDB) error {
+			rec, err := tx.GetBot(ctx, q.BotID)
+			if err != nil {
+				return err
+			}
+			replay, err := r.checkCleanup(ctx, tx, *rec, q)
+			if err != nil {
+				return err
+			}
+			if !replay {
+				return store.ErrBotConflict
+			}
+			return markCleanupRunTeardown(ctx, tx, q)
+		})
 	}
 	if err := verify(ctx, q); err != nil {
 		return fmt.Errorf("verify bot cleanup: %w", err)
@@ -76,8 +92,11 @@ func (r *botRepository) ConfirmCleanup(ctx context.Context, q store.BotCleanupRe
 			return err
 		}
 		replay, err := r.checkCleanup(ctx, tx, *rec, q)
-		if err != nil || replay {
+		if err != nil {
 			return err
+		}
+		if replay {
+			return markCleanupRunTeardown(ctx, tx, q)
 		}
 		data := make(map[string]any, len(rec.Metadata)+1)
 		for k, v := range rec.Metadata {
@@ -98,6 +117,77 @@ func (r *botRepository) ConfirmCleanup(ctx context.Context, q store.BotCleanupRe
 		}
 		return insertCleanupActivity(ctx, tx, store.BotActivity{BotID: q.BotID, Sequence: rec.LastSequence + 1, Kind: store.BotActivityLifecycle, Payload: payload, CreatedAt: now}, fmt.Sprintf("cleanup-confirmed:%s:%d:%d", q.Kind, q.ExpectedRevision, q.Fence))
 	})
+}
+
+func (s *personalBotStore) ConfirmBotRunTeardown(ctx context.Context, q store.BotRunTeardownConfirmation) error {
+	return s.repository().ConfirmBotRunTeardown(ctx, q)
+}
+func (s *teamBotStore) ConfirmBotRunTeardown(ctx context.Context, q store.BotRunTeardownConfirmation) error {
+	return s.repository().ConfirmBotRunTeardown(ctx, q)
+}
+func (r *botRepository) ConfirmBotRunTeardown(ctx context.Context, q store.BotRunTeardownConfirmation) error {
+	p, ok := execution.PrincipalFromContext(ctx)
+	verify, trusted := store.BotRunTeardownVerifierFromContext(ctx)
+	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindService || p.Subject != "" || p.Surface != execution.SurfaceCode || !p.HasScope(store.BotCleanupScope) || r.auth.orgSlug == "" || p.OrgSlug != r.auth.orgSlug || r.auth.teamSlug != "" && p.TeamSlug != r.auth.teamSlug || !trusted {
+		return store.ErrBotForbidden
+	}
+	if q.BotID == uuid.Nil || q.RunID == uuid.Nil || q.SessionID == uuid.Nil || q.RunFence < 1 {
+		return store.ErrBotInvalid
+	}
+	check := func(db botDB) error {
+		rec, err := db.GetBot(ctx, q.BotID)
+		if err != nil {
+			return err
+		}
+		if r.auth.scope == store.BotScopePersonal && (r.auth.userID == "" || rec.Bot.OwnerID.String() != r.auth.userID) {
+			return store.ErrBotForbidden
+		}
+		run, err := readCleanupRun(ctx, db, q.BotID, q.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Run.Status != store.RunInterrupted || run.Run.SessionID != q.SessionID || run.Run.Lease.Fence != q.RunFence || run.Run.BotID != q.BotID || run.Run.ID != q.RunID {
+			return store.ErrBotConflict
+		}
+		return nil
+	}
+	if err := check(r.db); err != nil {
+		return err
+	}
+	if err := verify(ctx, q); err != nil {
+		return fmt.Errorf("verify bot run teardown: %w", err)
+	}
+	return r.db.Transaction(ctx, func(tx botDB) error {
+		if err := check(tx); err != nil {
+			return err
+		}
+		db, ok := tx.(botRunTeardownDB)
+		if !ok {
+			return store.ErrBotUnsupported
+		}
+		return db.SaveRunTeardown(ctx, q)
+	})
+}
+func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupRequest) error {
+	if q.Kind != store.BotCleanupRunTeardown {
+		return nil
+	}
+	run, err := readCleanupRun(ctx, db, q.BotID, q.RunID)
+	if err != nil {
+		return err
+	}
+	if run.Run.Lease.Fence != q.RunFence {
+		return store.ErrBotConflict
+	}
+	if run.Run.Status != store.RunInterrupted {
+		return nil
+	}
+	// Optional wrappers used by stores without this capability retain old behavior.
+	writer, ok := db.(botRunTeardownDB)
+	if !ok {
+		return nil
+	}
+	return writer.SaveRunTeardown(ctx, store.BotRunTeardownConfirmation{BotID: q.BotID, RunID: q.RunID, SessionID: run.Run.SessionID, RunFence: q.RunFence})
 }
 
 func botCleanupReceiptKey(kind store.BotCleanupKind) string {
@@ -231,7 +321,7 @@ func (d personalBotDB) SaveCleanup(ctx context.Context, rec botStoredRecord, q s
 	if n != 1 {
 		return store.ErrBotConflict
 	}
-	return nil
+	return markCleanupRunTeardown(ctx, d, q)
 }
 
 func (d teamBotDB) SaveCleanup(ctx context.Context, rec botStoredRecord, q store.BotCleanupRequest, data map[string]any, now time.Time) error {
@@ -253,5 +343,5 @@ func (d teamBotDB) SaveCleanup(ctx context.Context, rec botStoredRecord, q store
 	if n != 1 {
 		return store.ErrBotConflict
 	}
-	return nil
+	return markCleanupRunTeardown(ctx, d, q)
 }

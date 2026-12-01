@@ -224,6 +224,31 @@ type knowledgeEnvelope struct {
 	ActorID   uuid.UUID                         `json:"actor_id"`
 	RootFence int64                             `json:"root_fence"`
 }
+type botKnowledgePendingDB interface {
+	readPendingKnowledge(context.Context, uuid.UUID, store.BotKnowledgeExtractionPendingQuery, int, uuid.UUID) ([]store.BotKnowledgeExtraction, error)
+}
+
+func (r *botRepository) ListPendingBotKnowledgeExtractions(c context.Context, id store.BotID, q store.BotKnowledgeExtractionPendingQuery) ([]store.BotKnowledgeExtraction, error) {
+	if _, e := r.Get(c, id); e != nil {
+		return nil, e
+	}
+	if q.Now.IsZero() || strings.TrimSpace(q.WorkerID) == "" {
+		return nil, store.ErrBotInvalid
+	}
+	limit, after, e := botPage(q.Page)
+	if e != nil {
+		return nil, e
+	}
+	d, ok := r.db.(botKnowledgePendingDB)
+	if !ok {
+		return nil, store.ErrBotUnsupported
+	}
+	// Typed SQLite timestamps are stored in UTC; use the same representation for
+	// lease comparisons (PostgreSQL compares the equivalent instant directly).
+	q.Now = q.Now.UTC()
+	return d.readPendingKnowledge(c, id, q, limit, after)
+}
+
 type botKnowledgeDB interface {
 	lockKnowledgeRoot(context.Context, uuid.UUID) error
 	readKnowledge(context.Context, uuid.UUID, uuid.UUID) (*knowledgeEnvelope, error)
@@ -313,6 +338,9 @@ func (r *botRepository) enqueueBotKnowledgeExtractionTx(c context.Context, tx bo
 	}
 	if activity.Sequence != input.Source.Sequence || activity.RunID == nil || *activity.RunID != input.Source.RunID || activity.Kind != store.BotActivityReport {
 		return nil, fmt.Errorf("knowledge activity sequence=%v run=%v kind=%v: %w", activity.Sequence == input.Source.Sequence, activity.RunID != nil && *activity.RunID == input.Source.RunID, activity.Kind == store.BotActivityReport, store.ErrBotConflict)
+	}
+	if input.Source.OutcomeDigest != store.BotKnowledgeDigest(input.Outcome) {
+		return nil, store.ErrBotConflict
 	}
 	// Validate issuer evidence before applying the trusted retention policy.
 	verify, ok := c.Value(knowledgeSourceVerifierKey{}).(func(context.Context, store.BotKnowledgeExtractionInput) error)

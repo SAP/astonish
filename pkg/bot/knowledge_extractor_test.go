@@ -232,6 +232,38 @@ func TestKnowledgeExtractorSharedBudgetAndMissingDI(t *testing.T) {
 	}
 }
 
+func TestKnowledgeExtractorSelectionFullFileCAS(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		i := extractionInput()
+		i.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "preferences/currency.md", Digest: store.BotKnowledgeDigest("complete bytes"), Summary: "context"}}
+		i.Selection = &store.BotKnowledgeInputSelection{Policy: store.BotKnowledgeSelectionCurrentRunRecentHomeV1, Version: 1, CurrentRun: store.BotKnowledgeTranscriptSelection{SessionID: "run", Complete: true}, RecentHome: store.BotKnowledgeTranscriptSelection{SessionID: "home", Complete: true, OmittedBefore: true}, PriorFiles: store.BotKnowledgePriorFileSelection{Complete: true}}
+		if full {
+			i.Selection.PriorFiles.FullContentPaths = []string{i.PriorFiles[0].Path}
+		} else {
+			i.Selection.PriorFiles.ExcerptPaths = []string{i.PriorFiles[0].Path}
+		}
+		d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: i.PriorFiles[0].Path, ExpectedDigest: i.PriorFiles[0].Digest, Content: "EUR"}}}
+		raw, _ := json.Marshal(d)
+		e, s, m := extractionRunner(t, string(raw))
+		_, err := e.Extract(t.Context(), i)
+		if full && (err != nil || s.record.State != store.BotKnowledgeExtractionPrepared) || !full && (err == nil || s.record.HoldReason != "invalid_evidence") {
+			t.Fatalf("full %v state %s error %v", full, s.record.State, err)
+		}
+		if !strings.Contains(m.request.SystemInstruction, "omitted historical") {
+			t.Fatal("omissions not explained")
+		}
+		d.Proposals[0].Path = "preferences/new.md"
+		d.Proposals[0].ExpectedDigest = ""
+		if err := validateKnowledgeEvidence(i, d); err != nil {
+			t.Fatal("complete index cannot admit new path", err)
+		}
+		i.Selection.PriorFiles.Complete = false
+		if err := validateKnowledgeEvidence(i, d); err == nil {
+			t.Fatal("incomplete absence accepted")
+		}
+	}
+}
+
 func TestKnowledgeExtractorSafetyHeld(t *testing.T) {
 	e, s, _ := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"x"}`)
 	e.safety = func(context.Context, store.BotKnowledgeExtractionInput, store.BotKnowledgeExtractionDecision) error {

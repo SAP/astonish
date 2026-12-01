@@ -67,6 +67,7 @@ type BotWorker struct {
 	pollCancels       map[uint64]context.CancelFunc
 	pollSerial        uint64
 	started           bool
+	learning          botLearningMailbox
 	config            BotWorkerConfig
 	runtime           bot.Runtime
 	cancel            context.CancelFunc
@@ -356,7 +357,8 @@ func (w *BotWorker) Start(ctx context.Context) {
 	loops, cancel := context.WithCancel(ctx)
 	w.loopCancel = cancel
 	w.initDispatchLocked()
-	w.wg.Add(3)
+	w.initLearningLocked()
+	w.wg.Add(4)
 	w.lifecycleMu.Unlock()
 	go func() {
 		defer w.wg.Done()
@@ -369,6 +371,7 @@ func (w *BotWorker) Start(ctx context.Context) {
 			w.dispatchPending(ctx)
 		}
 	}()
+	go w.learningLoop(loops)
 	go w.workerLoop(loops, func(c context.Context) error { return w.scan(c, botScanDiscovery) })
 	go w.workerLoop(loops, func(c context.Context) error { return w.scan(c, botScanMaintenance) })
 }
@@ -396,6 +399,11 @@ func (w *BotWorker) Drain(ctx context.Context) error {
 	w.lifecycleMu.Lock()
 	w.activationStopped.Store(true)
 	w.progressDrain.Store(true)
+	if w.learning.cancel != nil {
+		w.learning.cancel()
+	}
+	// Admitted Poll runs must reach their settled progress boundary. Cancel only
+	// auxiliary learning here; Stop cancels Poll if the drain deadline expires.
 	if w.loopCancel != nil {
 		w.loopCancel()
 	}
@@ -417,6 +425,9 @@ func (w *BotWorker) Stop() {
 	w.activationStopped.Store(true)
 	if w.cancel != nil {
 		w.cancel()
+	}
+	if w.learning.cancel != nil {
+		w.learning.cancel()
 	}
 	for _, cancel := range w.activeCancels {
 		cancel()
@@ -459,6 +470,9 @@ func (w *BotWorker) Poll(ctx context.Context) error {
 }
 
 func (w *BotWorker) scan(ctx context.Context, mode botScanMode) error {
+	if mode == botScanMaintenance {
+		w.beginLearningRefill()
+	}
 	ctx = context.WithValue(ctx, botScanModeKey{}, mode)
 	var cleanupErr error
 	if mode != botScanDiscovery {
@@ -607,7 +621,7 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 			var lanes [3][]store.BotRun
 			runPage := store.BotPage{Limit: 200}
 			for {
-				runs, err := repo.ListRuns(ctx, b.ID, runPage)
+				runs, err := w.runCandidates(ctx, repo, b.ID, store.BotRunCandidatePoll, runPage)
 				if err != nil {
 					return err
 				}
@@ -678,7 +692,7 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 				}
 
 			}
-			if err := w.reconcileKnowledge(ctx, repo, ss, b); err != nil {
+			if err := w.synchronousLearning(ctx, repo, ss, b); err != nil {
 				failures = append(failures, err)
 			}
 			if err := w.reconcileRetention(ctx, repo, b); err != nil {
@@ -1009,7 +1023,7 @@ func (w *BotWorker) discoverBot(ctx context.Context, repo store.BotStore, b stor
 	p, _ := execution.PrincipalFromContext(ctx)
 	page := store.BotPage{Limit: 200}
 	for {
-		runs, err := repo.ListRuns(ctx, b.ID, page)
+		runs, err := w.runCandidates(ctx, repo, b.ID, store.BotRunCandidateDispatch, page)
 		if err != nil {
 			return err
 		}
@@ -1169,7 +1183,7 @@ func (w *BotWorker) executeHint(ctx context.Context, h botDispatchHint) error {
 		// owner hint. Another worker's live claim cannot be bypassed locally.
 		page := store.BotPage{Limit: 200}
 		for {
-			runs, err := repo.ListRuns(owner, b.ID, page)
+			runs, err := w.runCandidates(owner, repo, b.ID, store.BotRunCandidatePredecessors, page)
 			if err != nil {
 				return err
 			}
@@ -1220,7 +1234,7 @@ func (w *BotWorker) maintainBot(ctx context.Context, repo store.BotStore, ss sto
 	var failures []error
 	page := store.BotPage{Limit: 200}
 	for {
-		runs, err := repo.ListRuns(ctx, b.ID, page)
+		runs, err := w.runCandidates(ctx, repo, b.ID, store.BotRunCandidateMaintenance, page)
 		if err != nil {
 			return err
 		}
@@ -1247,6 +1261,7 @@ func (w *BotWorker) maintainBot(ctx context.Context, repo store.BotStore, ss sto
 		}
 		page.After = runs[len(runs)-1].ID.String()
 	}
-	failures = append(failures, w.reconcileAuthorizedOperations(ctx, repo, b.ID), w.reconcilePublications(ctx, repo, b.ID), w.reconcileKnowledge(ctx, repo, ss, b), w.reconcileRetention(ctx, repo, b))
+	failures = append(failures, w.reconcileAuthorizedOperations(ctx, repo, b.ID), w.reconcilePublications(ctx, repo, b.ID), w.reconcileRetention(ctx, repo, b))
+	w.enqueueLearning(learningHint(ctx, b), true)
 	return errors.Join(failures...)
 }

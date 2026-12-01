@@ -104,6 +104,25 @@ func TestBotContentKnowledgeDecisionShape(t *testing.T) {
 	}
 }
 
+func TestBotContentKnowledgeSelectedRoundTrip(t *testing.T) {
+	v := knowledgeContentFixture()
+	v.Record.Input.Selection = &store.BotKnowledgeInputSelection{
+		Policy: store.BotKnowledgeSelectionCurrentRunRecentHomeV1, Version: 1,
+		CurrentRun: store.BotKnowledgeTranscriptSelection{SessionID: "run", Complete: true},
+		RecentHome: store.BotKnowledgeTranscriptSelection{SessionID: "home", Complete: true, OmittedBefore: true},
+		PriorFiles: store.BotKnowledgePriorFileSelection{Complete: true, ExcerptPaths: []string{"knowledge/prior.md"}},
+	}
+	codec := newBotContentCodec(t.TempDir(), store.BotContentScope{OrgID: "org", TeamID: "team", OwnerID: uuid.NewString()})
+	data, err := codec.encodeKnowledge(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, data)
+	if err != nil || !reflect.DeepEqual(v, *got) {
+		t.Fatal("selected omission metadata or exact digest changed", err)
+	}
+}
+
 func TestBotContentKnowledgeSQLite(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -112,6 +131,8 @@ func TestBotContentKnowledgeSQLite(t *testing.T) {
 			v.Record.Input.Source = input.Source
 			v.Record.Input.Source.OutcomeDigest = store.BotKnowledgeDigest(v.Record.Input.Outcome)
 			v.Lease.BotID = input.Source.BotID
+			// Creation stores an unclaimed journal; SQL has no lease expiry yet.
+			v.Lease.ExpiresAt = time.Time{}
 			db := r.db.(botKnowledgeDB)
 			if err := db.saveKnowledge(ctx, v, 0); err != nil {
 				t.Fatal(err)

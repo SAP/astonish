@@ -13,6 +13,36 @@ import (
 )
 
 var _ store.BotKnowledgeExtractionStore = (*personalBotStore)(nil)
+var _ store.BotKnowledgeExtractionPendingStore = (*personalBotStore)(nil)
+
+func (s *personalBotStore) ListPendingBotKnowledgeExtractions(c context.Context, id store.BotID, q store.BotKnowledgeExtractionPendingQuery) ([]store.BotKnowledgeExtraction, error) {
+	return s.repository().ListPendingBotKnowledgeExtractions(c, id, q)
+}
+
+func (d personalBotDB) readPendingKnowledge(c context.Context, id uuid.UUID, query store.BotKnowledgeExtractionPendingQuery, limit int, after uuid.UUID) ([]store.BotKnowledgeExtraction, error) {
+	expired := kb.Or(kb.LeaseExpiresAtIsNil(), kb.LeaseExpiresAtLTE(query.Now))
+	q := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.Or(
+		kb.And(kb.StateIn(kb.StatePending, kb.StateExtracting), expired),
+		kb.And(kb.StateIn(kb.StatePrepared, kb.StateFilesReady), kb.Or(expired, kb.WorkerIDEQ(query.WorkerID))),
+	)).Order(personalent.Asc(kb.FieldID)).Limit(limit)
+	if after != uuid.Nil {
+		q.Where(kb.IDGT(after))
+	}
+	rows, e := q.All(c)
+	if e != nil {
+		return nil, personalBotError(e)
+	}
+	out := make([]store.BotKnowledgeExtraction, 0, len(rows))
+	for _, row := range rows {
+		v, e := d.decodePersonalKnowledge(c, row)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, v.Record.Clone())
+	}
+	return out, nil
+}
+
 var _ botKnowledgeDB = personalBotDB{}
 
 func knowledgeFenceString(f int64) string { return fmt.Sprint(f) }
@@ -47,10 +77,10 @@ func (d personalBotDB) decodePersonalKnowledge(c context.Context, row *personale
 		return nil, e
 	}
 	s := v.Record.Input.Source
-	if v.Record.ID != row.ID || s.BotID != row.BotID || s.RunID != row.RunID || s.OutcomeDigest != row.OutcomeDigest || s.Sequence != row.SourceSequence || s.Version != row.SourceVersion || v.Record.Revision != row.Revision || v.Record.State != store.BotKnowledgeExtractionState(row.State) || !validKnowledgeRetainedInput(v.Record) || v.Lease.Fence != row.Fence || v.Lease.WorkerID != row.WorkerID {
+	if s.Validate() != nil || v.Record.ID != row.ID || s.BotID != row.BotID || s.RunID != row.RunID || s.OutcomeDigest != row.OutcomeDigest || s.Sequence != row.SourceSequence || s.Version != row.SourceVersion || v.Record.Revision != row.Revision || v.Record.State != store.BotKnowledgeExtractionState(row.State) || !validKnowledgeRetainedInput(v.Record) || v.Lease.Fence != row.Fence || v.Lease.WorkerID != row.WorkerID {
 		return nil, store.ErrBotInvalid
 	}
-	if row.LeaseExpiresAt != nil && !v.Lease.ExpiresAt.Equal(*row.LeaseExpiresAt) {
+	if (row.LeaseExpiresAt == nil && !v.Lease.ExpiresAt.IsZero()) || (v.Lease.Fence > 0 && (v.Lease.BotID != row.BotID || v.Lease.ExtractionID != row.ID)) || (row.LeaseExpiresAt != nil && !v.Lease.ExpiresAt.Equal(*row.LeaseExpiresAt)) {
 		return nil, store.ErrBotInvalid
 	}
 	return v, nil

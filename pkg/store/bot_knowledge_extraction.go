@@ -67,9 +67,11 @@ type BotKnowledgeOutcome struct {
 	Tools   []BotKnowledgeToolEvidence `json:"tools"`
 }
 
-// Complete means no source history, actual calls/results or reviews were silently
-// truncated. Oversize sources must be held, not fed a misleading partial snapshot.
+// Complete means all mandatory current evidence is present. With nil Selection,
+// it additionally means no history was omitted (the legacy contract).
 // Upstream must redact credentials before creating this durable source snapshot.
+// Selection-bearing records require a selection-aware binary: rollback to older
+// binaries is unsupported until those journals are drained; never rewrite records.
 type BotKnowledgeExtractionInput struct {
 	SchemaVersion int                          `json:"schema_version"`
 	Source        BotKnowledgeExtractionSource `json:"source"`
@@ -78,6 +80,88 @@ type BotKnowledgeExtractionInput struct {
 	Conversation  string                       `json:"conversation"`
 	Outcome       BotKnowledgeOutcome          `json:"outcome"`
 	PriorFiles    []BotKnowledgeFileSummary    `json:"prior_files"`
+	Selection     *BotKnowledgeInputSelection  `json:"selection,omitempty"`
+}
+
+type BotKnowledgeSelectionPolicy string
+
+const BotKnowledgeSelectionCurrentRunRecentHomeV1 BotKnowledgeSelectionPolicy = "current_run_recent_home_v1"
+
+// Cursor bounds describe persisted rows, not positions in an in-memory slice.
+// After is exclusive, Through inclusive; First/Last are the selected boundaries.
+type BotKnowledgeTranscriptSelection struct {
+	SessionID     string `json:"session_id"`
+	After         int64  `json:"after"`
+	Through       int64  `json:"through"`
+	First         int64  `json:"first"`
+	Last          int64  `json:"last"`
+	Count         int    `json:"count"`
+	Complete      bool   `json:"complete"`
+	OmittedBefore bool   `json:"omitted_before"`
+}
+
+type BotKnowledgePriorFileSelection struct {
+	Complete         bool     `json:"complete"`
+	FullContentPaths []string `json:"full_content_paths"`
+	ExcerptPaths     []string `json:"excerpt_paths"`
+}
+
+type BotKnowledgeInputSelection struct {
+	Policy     BotKnowledgeSelectionPolicy     `json:"policy"`
+	Version    int                             `json:"version"`
+	CurrentRun BotKnowledgeTranscriptSelection `json:"current_run"`
+	RecentHome BotKnowledgeTranscriptSelection `json:"recent_home"`
+	PriorFiles BotKnowledgePriorFileSelection  `json:"prior_files"`
+}
+
+func (s BotKnowledgeTranscriptSelection) Validate() error {
+	if strings.TrimSpace(s.SessionID) == "" || s.After < 0 || s.Through < s.After || s.Count < 0 {
+		return ErrBotInvalid
+	}
+	if s.Count == 0 {
+		if s.First != 0 || s.Last != 0 {
+			return ErrBotInvalid
+		}
+	} else if s.First <= s.After || s.Last < s.First || s.Last > s.Through || int64(s.Count) > s.Last-s.First+1 {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+func (s BotKnowledgeInputSelection) Validate(prior []BotKnowledgeFileSummary) error {
+	if s.Policy != BotKnowledgeSelectionCurrentRunRecentHomeV1 || s.Version != 1 || s.CurrentRun.Validate() != nil || s.RecentHome.Validate() != nil || !s.CurrentRun.Complete || s.CurrentRun.OmittedBefore || s.CurrentRun.After != 0 && s.CurrentRun.SessionID != s.RecentHome.SessionID || !s.RecentHome.Complete || !s.PriorFiles.Complete {
+		return ErrBotInvalid
+	}
+	if s.CurrentRun.SessionID == s.RecentHome.SessionID && s.CurrentRun.After != s.RecentHome.Through {
+		return ErrBotInvalid
+	}
+	index := make(map[string]bool, len(prior))
+	for _, f := range prior {
+		index[f.Path] = true
+	}
+	seen := map[string]bool{}
+	for _, paths := range [][]string{s.PriorFiles.FullContentPaths, s.PriorFiles.ExcerptPaths} {
+		for _, p := range paths {
+			if !index[p] || seen[p] {
+				return ErrBotInvalid
+			}
+			seen[p] = true
+		}
+	}
+	if len(seen) != len(index) {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+func (s BotKnowledgeInputSelection) Clone() BotKnowledgeInputSelection {
+	if s.PriorFiles.FullContentPaths != nil {
+		s.PriorFiles.FullContentPaths = append([]string{}, s.PriorFiles.FullContentPaths...)
+	}
+	if s.PriorFiles.ExcerptPaths != nil {
+		s.PriorFiles.ExcerptPaths = append([]string{}, s.PriorFiles.ExcerptPaths...)
+	}
+	return s
 }
 
 func BotKnowledgeDigest(v any) string {
@@ -111,11 +195,22 @@ func (i BotKnowledgeExtractionInput) Validate() error {
 		}
 		seen[file.Path] = true
 	}
+	if i.Selection != nil && i.Selection.Validate(i.PriorFiles) != nil {
+		return ErrBotInvalid
+	}
 	return nil
 }
 func (i BotKnowledgeExtractionInput) Clone() BotKnowledgeExtractionInput {
-	i.Outcome.Tools = append([]BotKnowledgeToolEvidence(nil), i.Outcome.Tools...)
-	i.PriorFiles = append([]BotKnowledgeFileSummary(nil), i.PriorFiles...)
+	if i.Selection != nil {
+		s := i.Selection.Clone()
+		i.Selection = &s
+	}
+	if i.Outcome.Tools != nil {
+		i.Outcome.Tools = append([]BotKnowledgeToolEvidence{}, i.Outcome.Tools...)
+	}
+	if i.PriorFiles != nil {
+		i.PriorFiles = append([]BotKnowledgeFileSummary{}, i.PriorFiles...)
+	}
 	return i
 }
 
@@ -362,6 +457,20 @@ func (q BotKnowledgeExtractionTransition) Validate(current BotKnowledgeExtractio
 		}
 	}
 	return nil
+}
+
+// BotKnowledgeExtractionPendingQuery selects actionable durable journals. Page is
+// ordered by journal ID, not report sequence; Now is captured once per scan.
+type BotKnowledgeExtractionPendingQuery struct {
+	Now      time.Time
+	WorkerID string
+	Page     BotPage
+}
+
+// BotKnowledgeExtractionPendingStore is optional for backward-compatible adapters.
+// Implementations filter state, lease, cursor and limit before decoding input.
+type BotKnowledgeExtractionPendingStore interface {
+	ListPendingBotKnowledgeExtractions(context.Context, BotID, BotKnowledgeExtractionPendingQuery) ([]BotKnowledgeExtraction, error)
 }
 
 // Optional extension: do not add this to generic BotStore or grant child Tasks.

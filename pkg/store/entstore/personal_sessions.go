@@ -33,6 +33,100 @@ type personalSessionStore struct {
 
 var _ store.SessionStore = (*personalSessionStore)(nil)
 var _ store.SessionIDEnumerator = (*personalSessionStore)(nil)
+var _ store.BoundedTranscriptReader = (*personalSessionStore)(nil)
+
+func (ss *personalSessionStore) ReadTranscriptPage(ctx context.Context, appName, userID, id string, q store.TranscriptPageRequest) (*store.TranscriptPage, error) {
+	if q.Validate() != nil || id == "" {
+		return nil, store.ErrBotInvalid
+	}
+	owner, err := ss.client.Session.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if extractAppName(owner.Metadata) != appName || uuidPtrToStr(owner.UserID) != userID {
+		return nil, store.ErrBotForbidden
+	}
+	through := int64(0)
+	if q.Through != nil {
+		through = *q.Through
+	} else {
+		latest, err := ss.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id)).Order(sessionevent.ByID(sql.OrderDesc())).Select(sessionevent.FieldID).Limit(1).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(latest) > 0 {
+			through = int64(latest[0].ID)
+		}
+	}
+	query := ss.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id), sessionevent.IDGT(int(q.After)), sessionevent.IDLTE(int(through)))
+	if q.Direction == store.TranscriptDescending {
+		query.Order(sessionevent.ByID(sql.OrderDesc()))
+	} else {
+		query.Order(sessionevent.ByID())
+	}
+	rows, err := query.Limit(q.Limit + 1).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]boundedStoredTranscriptEvent, 0, len(rows))
+	for _, row := range rows {
+		selected = append(selected, boundedStoredTranscriptEvent{int64(row.ID), row.EventData})
+	}
+	return decodeBoundedTranscriptPage(ctx, q, through, selected, func(ctx context.Context, data map[string]any) (*adksession.Event, error) {
+		return ss.decodeStoredEvent(ctx, id, data)
+	})
+}
+
+type boundedStoredTranscriptEvent struct {
+	cursor int64
+	data   map[string]any
+}
+
+// The sentinel is never decoded. Stored JSON is checked before hydration; a
+// decoded body is checked again so unknown storage expansion cannot exceed budget.
+func decodeBoundedTranscriptPage(ctx context.Context, q store.TranscriptPageRequest, through int64, rows []boundedStoredTranscriptEvent, decode func(context.Context, map[string]any) (*adksession.Event, error)) (*store.TranscriptPage, error) {
+	out := &store.TranscriptPage{Through: through, Next: q.After, HasMore: len(rows) > q.Limit}
+	if q.Direction == store.TranscriptDescending {
+		out.Next = through + 1
+	}
+	if len(rows) > q.Limit {
+		rows = rows[:q.Limit]
+	}
+	used := 0
+	for _, row := range rows {
+		raw, err := json.Marshal(row.data)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > q.MaxBytes-used {
+			out.ByteLimitReached = true
+			out.HasMore = true
+			break
+		}
+		e, err := decode(ctx, row.data)
+		if err != nil {
+			return nil, err
+		}
+		raw, err = json.Marshal(e)
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > q.MaxBytes-used {
+			out.ByteLimitReached = true
+			out.HasMore = true
+			break
+		}
+		used += len(raw)
+		out.Events = append(out.Events, store.BotTranscriptEvent{Cursor: row.cursor, Event: e})
+		out.Next = row.cursor
+	}
+	if q.Direction == store.TranscriptDescending {
+		for a, b := 0, len(out.Events)-1; a < b; a, b = a+1, b-1 {
+			out.Events[a], out.Events[b] = out.Events[b], out.Events[a]
+		}
+	}
+	return out, nil
+}
 
 // ---------------------------------------------------------------------------
 // personalSession implements adksession.Session interface

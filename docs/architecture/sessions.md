@@ -32,6 +32,14 @@ Scoped Ent metadata projects `botId`, `botRunId`, `purpose` and `retention` for 
 
 Bot artifact content/download access reuses the scoped session resolver and reconstructs bytes from the authorized transcript. It remains available when a sandbox registry row exists, but does not authorize that compute: generic sandbox visibility rejects known Bot linkage before `CreatedBy` fallback, and generic live artifact reading returns before backend construction/resume. PDF export returns 503 until a dedicated Bot-safe render adapter exists. Request context and recorded owner propagate to transcript reads after viewer authorization. Tests cover retained transcript bytes and revoked membership, not retained-volume retrieval or physical run cleanup.
 
+## Bounded Bot learning transcript reads
+
+`store.BoundedTranscriptReader` is an optional learning-specific capability; public full-transcript reads and ordinary Chat history/compaction remain unchanged. Personal/team Ent implementations check the exact app and recorded session owner before selecting event rows; scoped Bot authority and event linkage are additionally validated when Bot event bodies are decoded. Pages use stable SQL event-row cursors (not slice positions), ascending/descending direction, an exclusive `After` and optional inclusive `Through`, event-count and byte limits. Selection and limits precede event-body hydration; a returned page exposes its selected cursor range, `HasMore` and `ByteLimitReached` rather than silently claiming exhaustion.
+
+Bot learning reads the mandatory current run ascending (up to 128 events/128 KiB) and optional recent Home context descending (up to 24 events/32 KiB). When the run uses the Home session, admission's exact `HistoryCursor`/`UserEventID` anchors the current turn and limits prior Home context to before that event. Current overflow or an anchor mismatch leaves the extraction incomplete/Held. Older Home omission is recorded explicitly and does not invalidate complete current-run evidence. Invocation/branch/call identity binds tool pairs; unsupported parts or incomplete pairs are not made complete by projection. No bounded-reader capability means Held learning, not fallback to a full history load.
+
+The versioned selection receipt records ranges/counts, current completeness, Home omission and prior-file full/excerpt paths. Its digest binds the selected evidence; legacy inputs without selection retain their legacy digest. An older binary that cannot interpret these additive records is not a supported rollback target after they are written. Learning context bounds do not remove the existing prior-file snapshot's physical I/O bounds, change retained transcript ownership, or grant execution authority. Background learning discovery and its one-slot lifecycle are described in [Bots](bots.md#bounded-background-work).
+
 ## Key Design Decisions
 
 ### Why File-Based Instead of a Database

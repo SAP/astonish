@@ -26,6 +26,7 @@ type botRunRecord struct {
 }
 
 type botRunControl struct {
+	TeardownConfirmedFence     int64             `json:"teardown_confirmed_fence,omitempty"`
 	PreparedPlanHashes         map[string]string `json:",omitempty"`
 	ID                         store.RunID
 	BotID                      store.BotID
@@ -186,7 +187,7 @@ func (b botPreparedPlanBytes) plan() store.BotPreparedPlan {
 }
 func runContentControl(v botStoredRun) botRunControl {
 	r := v.Run
-	c := botRunControl{ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
+	c := botRunControl{TeardownConfirmedFence: v.TeardownConfirmedFence, ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
 		StateSequence: r.StateSequence, StateCommittedAt: r.StateCommittedAt, SkillID: r.SkillID, Task: r.Task,
 		MandateRef: r.MandateRef, CallerCeiling: r.CallerCeiling, RuntimeAccountingRecorded: r.RuntimeAccountingRecorded,
 		ExecutionMode: r.ExecutionMode, ContinuationReason: r.ContinuationReason, Presentation: r.Presentation,
@@ -249,6 +250,7 @@ func runContentDigest(v any) (string, error) {
 // applyRunControl reconstructs the public run from SQL coordination and only
 // copies the explicitly content-bearing fields from the authenticated object.
 func applyRunControl(v *botStoredRun, c botRunControl) {
+	v.TeardownConfirmedFence = c.TeardownConfirmedFence
 	body := v.Run
 	v.Run = store.BotRun{ID: c.ID, BotID: c.BotID, Version: c.Version, SessionID: c.SessionID,
 		StateSequence: c.StateSequence, StateCommittedAt: c.StateCommittedAt, SkillID: c.SkillID, Task: c.Task,
@@ -308,7 +310,7 @@ func (c *botContentCodec) decodeRun(ctx context.Context, id store.BotID, data ma
 		return nil, err
 	}
 	r := record.Control
-	if id == uuid.Nil || r.BotID != id || r.ID == uuid.Nil || r.Version < 1 || len(record.LogicalDigest) != 64 {
+	if id == uuid.Nil || r.BotID != id || r.ID == uuid.Nil || r.Version < 1 || r.TeardownConfirmedFence < 0 || len(record.LogicalDigest) != 64 {
 		return nil, store.ErrBotInvalid
 	}
 	if err := validateRuntimePayload(record.botRuntimeInline); err != nil {

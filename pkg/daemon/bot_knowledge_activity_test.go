@@ -100,13 +100,14 @@ func knowledgeActivityFixture(t *testing.T, id store.BotID) *knowledgeActivityRe
 			s.activities = append(s.activities, store.BotActivity{BotID: id, Sequence: int64(len(s.activities) + 1), Kind: store.BotActivityRun, Payload: json.RawMessage(`{"tool_or_mandate_history":true}`)})
 		}
 		runID := uuid.New()
-		source := store.BotKnowledgeExtractionSource{BotID: id, RunID: runID, Sequence: int64(len(s.activities) + 1), Version: 1, OutcomeDigest: store.BotKnowledgeDigest(n)}
+		outcome := store.BotKnowledgeOutcome{Status: string(store.RunSucceeded)}
+		source := store.BotKnowledgeExtractionSource{BotID: id, RunID: runID, Sequence: int64(len(s.activities) + 1), Version: 1, OutcomeDigest: store.BotKnowledgeDigest(outcome)}
 		payload, err := json.Marshal(map[string]any{"knowledge_source": source})
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.activities = append(s.activities, store.BotActivity{BotID: id, RunID: &runID, Sequence: source.Sequence, Kind: store.BotActivityReport, Payload: payload})
-		s.runs[runID] = store.BotRun{ID: runID, Status: store.RunSucceeded}
+		s.runs[runID] = store.BotRun{ID: runID, Version: source.Version, Status: store.RunSucceeded}
 		state := store.BotKnowledgeExtractionHeld
 		switch n {
 		case 1:
@@ -116,7 +117,7 @@ func knowledgeActivityFixture(t *testing.T, id store.BotID) *knowledgeActivityRe
 		case 3:
 			state = store.BotKnowledgeExtractionFilesReady
 		}
-		s.records[source] = store.BotKnowledgeExtraction{Input: store.BotKnowledgeExtractionInput{Source: source}, State: state}
+		s.records[source] = store.BotKnowledgeExtraction{Input: store.BotKnowledgeExtractionInput{Source: source, Outcome: outcome}, State: state}
 	}
 	// Publication receipts and legacy reports have no knowledge source. A report
 	// without RunID is skipped before payload parsing, exactly like the fallback.

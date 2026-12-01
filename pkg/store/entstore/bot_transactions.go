@@ -120,6 +120,7 @@ func (o *botStoredOutcome) UnmarshalJSON(raw []byte) error {
 }
 
 type botStoredRun struct {
+	TeardownConfirmedFence      int64                              `json:"-"`
 	EmployeeOutcomes            map[int64]botStoredOutcome         `json:"employee_outcomes,omitempty"`
 	EmployeeScheduleCoordinator bool                               `json:"employee_schedule_coordinator,omitempty"`
 	EmployeePresentation        *store.BotEmployeePresentation     `json:"-"`

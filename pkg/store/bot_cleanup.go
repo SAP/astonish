@@ -29,6 +29,31 @@ type BotCleanupRequest struct {
 	RunFence         int64
 }
 
+// BotRunTeardownConfirmation binds physical proof to an interrupted session,
+// independently of the mutable Bot root. It cannot release a root barrier.
+type BotRunTeardownConfirmation struct {
+	BotID     BotID
+	RunID     RunID
+	SessionID RunID
+	RunFence  int64
+}
+type BotRunTeardownConfirmationStore interface {
+	ConfirmBotRunTeardown(context.Context, BotRunTeardownConfirmation) error
+}
+type BotRunTeardownVerifier func(context.Context, BotRunTeardownConfirmation) error
+type botRunTeardownVerifierKey struct{}
+
+func WithBotRunTeardownVerifier(ctx context.Context, verify BotRunTeardownVerifier) context.Context {
+	return context.WithValue(ctx, botRunTeardownVerifierKey{}, verify)
+}
+func BotRunTeardownVerifierFromContext(ctx context.Context) (BotRunTeardownVerifier, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	v, ok := ctx.Value(botRunTeardownVerifierKey{}).(BotRunTeardownVerifier)
+	return v, ok && v != nil
+}
+
 // BotCleanupStore is optional; public BotStore implementations need not support
 // runtime cleanup. ConfirmCleanup records an attestation; it performs no physical
 // deletion and makes no independent claim that a sandbox or home was deleted.

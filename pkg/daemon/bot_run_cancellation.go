@@ -65,11 +65,17 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	if !errors.Is(err, store.ErrBotConflict) {
 		return err
 	}
-	// A later run may have advanced the Bot root beyond this exact teardown
-	// fence after the cleanup receipt was committed. The store correctly refuses
-	// to rewrite historical coordination at a stale fence. For admission, direct
-	// destruction proof for this exact interrupted session is sufficient to show
-	// that it cannot overlap the new run; no work is replayed and no receipt is
-	// invented or replaced.
-	return verify.VerifySessionDestroyed(c, run.SessionID.String())
+	// A stale root cannot be rewritten. Persist only exact physical session proof.
+	confirmation, ok := repo.(store.BotRunTeardownConfirmationStore)
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	proof := store.BotRunTeardownConfirmation{BotID: id, RunID: rid, SessionID: run.SessionID, RunFence: run.Lease.Fence}
+	internal = store.WithBotRunTeardownVerifier(internal, func(c context.Context, got store.BotRunTeardownConfirmation) error {
+		if got != proof {
+			return store.ErrBotForbidden
+		}
+		return verify.VerifySessionDestroyed(c, got.SessionID.String())
+	})
+	return confirmation.ConfirmBotRunTeardown(internal, proof)
 }

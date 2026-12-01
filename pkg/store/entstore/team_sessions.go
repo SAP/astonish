@@ -32,6 +32,49 @@ type teamSessionStore struct {
 
 var _ store.SessionStore = (*teamSessionStore)(nil)
 var _ store.SessionIDEnumerator = (*teamSessionStore)(nil)
+var _ store.BoundedTranscriptReader = (*teamSessionStore)(nil)
+
+func (s *teamSessionStore) ReadTranscriptPage(ctx context.Context, appName, userID, id string, q store.TranscriptPageRequest) (*store.TranscriptPage, error) {
+	if q.Validate() != nil || id == "" {
+		return nil, store.ErrBotInvalid
+	}
+	owner, err := s.client.Session.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if extractAppName(owner.Metadata) != appName || uuidPtrToStr(owner.UserID) != userID {
+		return nil, store.ErrBotForbidden
+	}
+	through := int64(0)
+	if q.Through != nil {
+		through = *q.Through
+	} else {
+		latest, err := s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id)).Order(sessionevent.ByID(sql.OrderDesc())).Select(sessionevent.FieldID).Limit(1).All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(latest) > 0 {
+			through = latest[0].ID
+		}
+	}
+	query := s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id), sessionevent.IDGT(q.After), sessionevent.IDLTE(through))
+	if q.Direction == store.TranscriptDescending {
+		query.Order(sessionevent.ByID(sql.OrderDesc()))
+	} else {
+		query.Order(sessionevent.ByID())
+	}
+	rows, err := query.Limit(q.Limit + 1).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	selected := make([]boundedStoredTranscriptEvent, 0, len(rows))
+	for _, row := range rows {
+		selected = append(selected, boundedStoredTranscriptEvent{row.ID, row.EventData})
+	}
+	return decodeBoundedTranscriptPage(ctx, q, through, selected, func(ctx context.Context, data map[string]any) (*adksession.Event, error) {
+		return s.decodeStoredEvent(ctx, id, data)
+	})
+}
 
 // ---------------------------------------------------------------------------
 // teamSession implements adksession.Session interface

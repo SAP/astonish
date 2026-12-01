@@ -18,8 +18,8 @@ import (
 	"google.golang.org/genai"
 )
 
-// Extraction is synchronous within the existing worker Poll: Stop cancels and
-// joins the owning Poll goroutine. There is no learner scheduler or producer tool.
+// Learning is synchronous for explicit Poll and isolated in one joined auxiliary
+// slot for a started worker. Durable extraction journals are the source of truth.
 type botKnowledgeModel struct {
 	llm    model.LLM
 	before func(context.Context) error
@@ -107,6 +107,7 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 	var expected store.BotKnowledgeExtractionInput
 	var sourceRedactor *credentials.Redactor
 	var safetyUnavailable bool
+	var credentialSource bool
 	c = entstore.WithBotKnowledgeSourceVerifier(c, func(_ context.Context, i store.BotKnowledgeExtractionInput) error {
 		check := i.Clone()
 		check.Source = store.BotKnowledgeExtractionSource{}
@@ -139,13 +140,30 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 		}
 		clean := r.Redact(string(raw))
 		reason := ""
-		if clean != string(raw) {
+		if clean != string(raw) || credentialSource {
 			reason = "credential_source"
 		}
 		if e := json.Unmarshal([]byte(clean), &input); e != nil {
 			return input, "", e
 		}
-		if !input.Complete {
+		var conversation struct {
+			Current json.RawMessage `json:"current"`
+		}
+		if e := json.Unmarshal([]byte(input.Conversation), &conversation); e != nil && input.Conversation != "" {
+			return input, "", e
+		}
+		essential, e := json.Marshal(struct {
+			Owner   string
+			Current json.RawMessage
+			Outcome store.BotKnowledgeOutcome
+		}{input.OwnerMessage, conversation.Current, input.Outcome})
+		if e != nil {
+			return input, "", e
+		}
+		if len(essential) > knowledgeCurrentBytes {
+			input.Complete = false
+		}
+		if !input.Complete && reason == "" {
 			reason = "incomplete_source"
 		}
 		if len(clean) > store.BotKnowledgeExtractionMaxInputBytes-4096 {
@@ -154,7 +172,9 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.PriorFiles = nil
 			input.Outcome.Tools = nil
 			input.Outcome.Review = ""
-			reason = "source_too_large"
+			if reason != "credential_source" {
+				reason = "source_too_large"
+			}
 		}
 		// Huge owner text/answer is not silently described as complete, and is not
 		// duplicated into the journal. The immutable source tuple remains the receipt.
@@ -162,7 +182,9 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.OwnerMessage = "[oversize source retained in canonical run]"
 			input.Outcome.Answer = ""
 			input.Complete = false
-			reason = "source_too_large"
+			if reason != "credential_source" {
+				reason = "source_too_large"
+			}
 		}
 		if reason == "" && input.Validate() != nil {
 			input.Complete = false
@@ -178,7 +200,9 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.Conversation = ""
 			input.PriorFiles = nil
 			input.Outcome = store.BotKnowledgeOutcome{Status: input.Outcome.Status}
-			reason = "source_too_large"
+			if reason != "credential_source" {
+				reason = "source_too_large"
+			}
 		}
 		return input, reason, nil
 	})
@@ -195,45 +219,18 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 		if e != nil {
 			return expected, e
 		}
-		home, homeErr := ss.ReadTranscriptEvents(live, "astonish", b.OwnerID.String(), b.HomeSessionID.String())
-		turn, turnErr := ss.ReadTranscriptEvents(live, "astonish", b.OwnerID.String(), run.SessionID.String())
-		raw, e := json.Marshal(struct {
-			Home any `json:"home"`
-			Turn any `json:"turn"`
-		}{home, turn})
-		if e != nil {
-			return expected, e
-		}
 		files, fileErr := workspace.Snapshot(live, l.BotID)
-		snapshot := store.BotKnowledgeExtractionInput{SchemaVersion: 1, Complete: fileErr == nil && homeErr == nil && turnErr == nil, OwnerMessage: in.Instructions, Conversation: string(raw), PriorFiles: files}
+		snapshot := selectedKnowledgeInput(live, ss, *b, *run, in.Instructions, files, fileErr)
+		if len(in.Attachments) != 0 {
+			// Binary/attachment source parts are not silently described as complete.
+			snapshot.Complete = false
+		}
 		if in.Work != nil && in.Work.Review != nil {
 			review, e := json.Marshal(in.Work.Review)
 			if e != nil {
 				return expected, e
 			}
 			snapshot.Outcome.Review = string(review)
-		}
-		tools := map[string]int{}
-		for _, event := range turn {
-			if event == nil || event.Content == nil {
-				continue
-			}
-			for _, p := range event.Content.Parts {
-				if p == nil {
-					continue
-				}
-				if f := p.FunctionCall; f != nil {
-					args, _ := json.Marshal(f.Args)
-					tools[f.ID] = len(snapshot.Outcome.Tools)
-					snapshot.Outcome.Tools = append(snapshot.Outcome.Tools, store.BotKnowledgeToolEvidence{ID: f.ID, Name: f.Name, Arguments: string(args)})
-				}
-				if f := p.FunctionResponse; f != nil {
-					if idx, ok := tools[f.ID]; ok {
-						result, _ := json.Marshal(f.Response)
-						snapshot.Outcome.Tools[idx].Result = string(result)
-					}
-				}
-			}
 		}
 		redactor := credentials.RedactorFromContext(live)
 		if w.config.KnowledgeRedactor != nil {
@@ -256,17 +253,53 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			expected = snapshot.Clone()
 			return snapshot, nil
 		}
-		encoded, e := json.Marshal(snapshot)
-		if e != nil {
-			return expected, e
+		// A credential in omitted prior-file content still makes the source unsafe.
+		for _, file := range files {
+			if redactor.Redact(file.Summary) != file.Summary {
+				credentialSource = true
+			}
 		}
-		if e = json.Unmarshal([]byte(redactor.Redact(string(encoded))), &snapshot); e != nil {
-			return expected, e
-		}
-		snapshot.OwnerMessage = in.Instructions // exact issuer binding; sanitizer runs before journal persistence
+		// Canonical evidence is verified before redaction or bounded retention.
 		expected = snapshot.Clone()
 		return snapshot, nil
 	})
+}
+
+func (w *BotWorker) reconcileKnowledgePage(c context.Context, repo store.BotStore, ss store.SessionStore, b store.Bot, after string) (error, string, bool) {
+	pending, ok := repo.(store.BotKnowledgeExtractionPendingStore)
+	if !ok {
+		return w.reconcileKnowledge(c, repo, ss, b), "", false
+	}
+	journal, ok := repo.(store.BotKnowledgeExtractionStore)
+	if !ok {
+		return store.ErrBotUnsupported, "", false
+	}
+	end := entstore.ObserveBotExecutionStage(c, entstore.BotStageLearningDiscovery)
+	records, err := pending.ListPendingBotKnowledgeExtractions(c, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: w.now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 200, After: after}})
+	end(err)
+	if err != nil {
+		return err, "", false
+	}
+	backend, _ := w.config.Sandbox.(launcher.BotKnowledgeHomePublisher)
+	workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
+	var failures []error
+	for _, state := range []bool{true, false} {
+		for i := range records {
+			if (records[i].State == store.BotKnowledgeExtractionExtracting) != state {
+				continue
+			}
+			if err := c.Err(); err != nil {
+				return err, "", false
+			}
+			if err := w.processKnowledgeRecord(c, repo, journal, workspace, b, &records[i]); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	if len(records) != 0 {
+		after = records[len(records)-1].ID.String()
+	}
+	return errors.Join(failures...), after, len(records) == 200
 }
 
 func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, ss store.SessionStore, b store.Bot) error {
@@ -277,10 +310,39 @@ func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, s
 	// already-Pending sources still get their one bounded extraction attempt.
 	workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
 	var failures []error
-	// Enumerate canonical result activity identities, not model hints or run lengths.
-	// The live report reader filters unrelated outbox rows before hydration. Keep
-	// the full sequence scan on every poll: older Pending sources and expired
-	// Extracting attempts still require journal recovery after a restart.
+	if pending, ok := repo.(store.BotKnowledgeExtractionPendingStore); ok {
+		if !supported {
+			return store.ErrBotUnsupported
+		}
+		query := store.BotKnowledgeExtractionPendingQuery{Now: w.now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 200}}
+		for {
+			records, e := pending.ListPendingBotKnowledgeExtractions(c, b.ID, query)
+			if e != nil {
+				return e
+			} // Never hide optimized-store errors with report replay.
+			// Resolve uncertain attempts before any fresh model reservation consumes
+			// the source run's shared budget or publication authority.
+			for i := range records {
+				if records[i].State == store.BotKnowledgeExtractionExtracting {
+					if e := w.processKnowledgeRecord(c, repo, journal, workspace, b, &records[i]); e != nil {
+						failures = append(failures, e)
+					}
+				}
+			}
+			for i := range records {
+				if records[i].State != store.BotKnowledgeExtractionExtracting {
+					if e := w.processKnowledgeRecord(c, repo, journal, workspace, b, &records[i]); e != nil {
+						failures = append(failures, fmt.Errorf("knowledge %s %s: %w", records[i].ID, records[i].State, e))
+					}
+				}
+				query.Page.After = records[i].ID.String()
+			}
+			if len(records) < query.Page.Limit {
+				return errors.Join(failures...)
+			}
+		}
+	}
+	// Only legacy adapters lacking the optional capability replay report identities.
 	list := repo.ListActivity
 	if reader, ok := repo.(interface {
 		ListBotPublicationActivity(context.Context, store.BotID, int64, int) ([]store.BotActivity, error)
@@ -328,89 +390,7 @@ func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, s
 				failures = append(failures, e)
 				continue
 			}
-			if record.State == store.BotKnowledgeExtractionExtracting {
-				// Expiry recovery records Held, never Pending; no model replay.
-				_, e := journal.ClaimBotKnowledgeExtraction(c, record.Input.Source, w.config.WorkerID, time.Minute)
-				if e != nil && !errors.Is(e, store.ErrBotConflict) {
-					failures = append(failures, e)
-				}
-				continue
-			}
-			if record.State == store.BotKnowledgeExtractionPending {
-				if w.config.KnowledgeSafety == nil {
-					return store.ErrBotUnsupported
-				}
-				principal, _ := execution.PrincipalFromContext(c)
-				version, e := repo.GetVersion(c, b.ID, run.Version)
-				if e != nil {
-					return e
-				}
-				budget, e := bot.RestoreRunAccounting(version.Budget, time.Now(), run.Usage)
-				if e != nil {
-					return e
-				}
-				scope, e := w.loadScope(c, bot.RunRequest{Bot: b, Run: *run, Version: *version, Principal: principal})
-				if e != nil {
-					return e
-				}
-				selected, e := scope.Models.Resolve(c, run.SessionID)
-				if e != nil {
-					return e
-				}
-				var usageLease store.BotKnowledgeExtractionLease
-				persist := func(ctx context.Context) error {
-					u := budget.Usage()
-					u.InputTokens -= run.Usage.InputTokens
-					u.OutputTokens -= run.Usage.OutputTokens
-					u.ToolCalls -= run.Usage.ToolCalls
-					u.RuntimeNanos -= run.Usage.RuntimeNanos
-					if u.CostMicros != nil && run.Usage.CostMicros != nil {
-						n := *u.CostMicros - *run.Usage.CostMicros
-						u.CostMicros = &n
-					} else {
-						u.CostMicros = nil
-					}
-					return entstore.RecordBotKnowledgeUsage(ctx, repo, record.Input.Source, usageLease, u)
-				}
-				if w.config.KnowledgeRedactor != nil {
-					r, e := w.config.KnowledgeRedactor(c, principal, b.Scope)
-					if e != nil {
-						return e
-					}
-					c = credentials.WithRedactor(c, r)
-				}
-				// Exactly one meter owns the auxiliary reservation; do not wrap this
-				// model in BudgetLLM and charge the same call twice.
-				extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
-					if w.config.ModelOptions.Price == nil {
-						return nil
-					}
-					cost, e := w.config.ModelOptions.Price(in, out)
-					if e != nil {
-						return nil
-					}
-					return cost
-				}})
-				if e != nil {
-					return e
-				}
-				record, e = extractor.Extract(c, record.Input)
-				if e != nil {
-					failures = append(failures, e)
-					continue
-				}
-			}
-			if record.State != store.BotKnowledgeExtractionPrepared && record.State != store.BotKnowledgeExtractionFilesReady {
-				continue
-			}
-			lease, e := journal.ClaimBotKnowledgeExtraction(c, record.Input.Source, w.config.WorkerID, time.Minute)
-			if e != nil {
-				if !errors.Is(e, store.ErrBotConflict) {
-					failures = append(failures, e)
-				}
-				continue
-			}
-			if e := workspace.PublishCommitted(c, lease, *record); e != nil {
+			if e := w.processKnowledgeRecord(c, repo, journal, workspace, b, record); e != nil {
 				failures = append(failures, e)
 			}
 		}
@@ -420,6 +400,116 @@ func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, s
 	}
 	_ = ss
 	return errors.Join(failures...)
+}
+
+func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStore, journal store.BotKnowledgeExtractionStore, workspace *launcher.BotKnowledgeWorkspace, b store.Bot, record *store.BotKnowledgeExtraction) (err error) {
+	stage := entstore.BotStageLearningPublication
+	switch record.State {
+	case store.BotKnowledgeExtractionPending:
+		stage = entstore.BotStageLearningExtraction
+	case store.BotKnowledgeExtractionExtracting:
+		stage = entstore.BotStageLearningRecovery
+	}
+	end := entstore.ObserveBotExecutionStage(c, stage)
+	defer func() { end(err) }()
+	source := record.Input.Source
+	if source.Validate() != nil || source.BotID != b.ID {
+		return store.ErrBotConflict
+	}
+	run, e := repo.GetRun(c, b.ID, source.RunID)
+	if e != nil {
+		return e
+	}
+	if !run.Status.Terminal() {
+		return store.ErrBotConflict
+	}
+	if source.RunID != run.ID || source.Version != run.Version || record.Input.Outcome.Status != string(run.Status) || record.Input.Outcome.Answer != run.Report.Summary || source.OutcomeDigest != store.BotKnowledgeDigest(record.Input.Outcome) {
+		return store.ErrBotConflict
+	}
+	if record.State == store.BotKnowledgeExtractionExtracting {
+		// Expiry recovery records Held, never Pending; no model replay.
+		_, e := journal.ClaimBotKnowledgeExtraction(c, record.Input.Source, w.config.WorkerID, time.Minute)
+		if errors.Is(e, store.ErrBotConflict) {
+			return nil
+		}
+		return e
+	}
+	if record.State == store.BotKnowledgeExtractionPending {
+		if w.config.KnowledgeSafety == nil {
+			return store.ErrBotUnsupported
+		}
+		principal, _ := execution.PrincipalFromContext(c)
+		version, e := repo.GetVersion(c, b.ID, run.Version)
+		if e != nil {
+			return e
+		}
+		budget, e := bot.RestoreRunAccounting(version.Budget, time.Now(), run.Usage)
+		if e != nil {
+			return e
+		}
+		scope, e := w.loadScope(c, bot.RunRequest{Bot: b, Run: *run, Version: *version, Principal: principal})
+		if e != nil {
+			return e
+		}
+		selected, e := scope.Models.Resolve(c, run.SessionID)
+		if e != nil {
+			return e
+		}
+		var usageLease store.BotKnowledgeExtractionLease
+		persist := func(ctx context.Context) error {
+			u := budget.Usage()
+			u.InputTokens -= run.Usage.InputTokens
+			u.OutputTokens -= run.Usage.OutputTokens
+			u.ToolCalls -= run.Usage.ToolCalls
+			u.RuntimeNanos -= run.Usage.RuntimeNanos
+			if u.CostMicros != nil && run.Usage.CostMicros != nil {
+				n := *u.CostMicros - *run.Usage.CostMicros
+				u.CostMicros = &n
+			} else {
+				u.CostMicros = nil
+			}
+			return entstore.RecordBotKnowledgeUsage(ctx, repo, record.Input.Source, usageLease, u)
+		}
+		if w.config.KnowledgeRedactor != nil {
+			r, e := w.config.KnowledgeRedactor(c, principal, b.Scope)
+			if e != nil {
+				return e
+			}
+			c = credentials.WithRedactor(c, r)
+		}
+		// Exactly one meter owns the auxiliary reservation; do not wrap this
+		// model in BudgetLLM and charge the same call twice.
+		extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
+			if w.config.ModelOptions.Price == nil {
+				return nil
+			}
+			cost, e := w.config.ModelOptions.Price(in, out)
+			if e != nil {
+				return nil
+			}
+			return cost
+		}})
+		if e != nil {
+			return e
+		}
+		end := entstore.ObserveBotExecutionStage(c, entstore.BotStageLearningExtraction)
+		record, e = extractor.Extract(c, record.Input)
+		end(e)
+		if e != nil {
+			return e
+		}
+	}
+	if record.State != store.BotKnowledgeExtractionPrepared && record.State != store.BotKnowledgeExtractionFilesReady {
+		return nil
+	}
+	lease, e := journal.ClaimBotKnowledgeExtraction(c, record.Input.Source, w.config.WorkerID, time.Minute)
+	if errors.Is(e, store.ErrBotConflict) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	return workspace.PublishCommitted(c, lease, *record)
 }
 
 // The production composition installs its scoped redactor and inert-file policy

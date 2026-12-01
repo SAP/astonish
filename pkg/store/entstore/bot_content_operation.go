@@ -41,6 +41,16 @@ func (s BotExecutionStage) String() string {
 		return "content-read"
 	case BotStageContentWrite:
 		return "content-write"
+	case BotStageLearningQueue:
+		return "learning-queue"
+	case BotStageLearningDiscovery:
+		return "learning-discovery"
+	case BotStageLearningExtraction:
+		return "learning-extraction"
+	case BotStageLearningRecovery:
+		return "learning-recovery"
+	case BotStageLearningPublication:
+		return "learning-publication"
 	default:
 		return "unknown"
 	}
@@ -62,6 +72,11 @@ const (
 	BotStageFactory
 	BotStageContentRead
 	BotStageContentWrite
+	BotStageLearningQueue
+	BotStageLearningDiscovery
+	BotStageLearningExtraction
+	BotStageLearningRecovery
+	BotStageLearningPublication
 )
 
 type BotExecutionResult uint8

@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +11,98 @@ import (
 
 	"github.com/google/uuid"
 )
+
+func knowledgeSelectedTestInput() BotKnowledgeExtractionInput {
+	i := knowledgeTestInput()
+	i.Selection = &BotKnowledgeInputSelection{Policy: BotKnowledgeSelectionCurrentRunRecentHomeV1, Version: 1,
+		CurrentRun: BotKnowledgeTranscriptSelection{SessionID: "run", Through: 4, First: 1, Last: 4, Count: 4, Complete: true},
+		RecentHome: BotKnowledgeTranscriptSelection{SessionID: "home", Through: 100, First: 99, Last: 100, Count: 2, Complete: true, OmittedBefore: true},
+		PriorFiles: BotKnowledgePriorFileSelection{Complete: true, FullContentPaths: []string{i.PriorFiles[0].Path}, ExcerptPaths: []string{}}}
+	return i
+}
+
+func TestBotKnowledgeSelectionLegacyDigestStable(t *testing.T) {
+	i := knowledgeTestInput()
+	// Marshal the pre-selection shape explicitly, fixing the legacy contract.
+	legacy := struct {
+		SchemaVersion int                          `json:"schema_version"`
+		Source        BotKnowledgeExtractionSource `json:"source"`
+		Complete      bool                         `json:"complete"`
+		OwnerMessage  string                       `json:"owner_message"`
+		Conversation  string                       `json:"conversation"`
+		Outcome       BotKnowledgeOutcome          `json:"outcome"`
+		PriorFiles    []BotKnowledgeFileSummary    `json:"prior_files"`
+	}{i.SchemaVersion, i.Source, i.Complete, i.OwnerMessage, i.Conversation, i.Outcome, i.PriorFiles}
+	if BotKnowledgeDigest(legacy) != BotKnowledgeDigest(i) {
+		t.Fatal("legacy digest changed")
+	}
+	raw, _ := json.Marshal(legacy)
+	var decoded BotKnowledgeExtractionInput
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.Selection != nil || decoded.Validate() != nil || BotKnowledgeDigest(decoded) != BotKnowledgeDigest(i) {
+		t.Fatal("legacy read changed", err)
+	}
+}
+
+func TestBotKnowledgeSelectionValidation(t *testing.T) {
+	i := knowledgeSelectedTestInput()
+	if err := i.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*BotKnowledgeInputSelection){
+		func(s *BotKnowledgeInputSelection) { s.Policy = "unknown" },
+		func(s *BotKnowledgeInputSelection) { s.Version = 2 },
+		func(s *BotKnowledgeInputSelection) { s.CurrentRun.Complete = false },
+		func(s *BotKnowledgeInputSelection) { s.CurrentRun.OmittedBefore = true },
+		func(s *BotKnowledgeInputSelection) { s.CurrentRun.After = 1 },
+		func(s *BotKnowledgeInputSelection) { s.RecentHome.Through = 98 },
+		func(s *BotKnowledgeInputSelection) { s.RecentHome.Count = -1 },
+		func(s *BotKnowledgeInputSelection) { s.RecentHome.Count = 0 },
+		func(s *BotKnowledgeInputSelection) { s.RecentHome.SessionID = "" },
+		func(s *BotKnowledgeInputSelection) { s.PriorFiles.Complete = false },
+		func(s *BotKnowledgeInputSelection) {
+			s.PriorFiles.ExcerptPaths = append(s.PriorFiles.ExcerptPaths, s.PriorFiles.FullContentPaths[0])
+		},
+		func(s *BotKnowledgeInputSelection) {
+			s.PriorFiles.FullContentPaths = append(s.PriorFiles.FullContentPaths, s.PriorFiles.FullContentPaths[0])
+		},
+		func(s *BotKnowledgeInputSelection) { s.PriorFiles.FullContentPaths = nil },
+		func(s *BotKnowledgeInputSelection) { s.PriorFiles.ExcerptPaths = []string{"unknown.md"} },
+	} {
+		c := i.Clone()
+		mutate(c.Selection)
+		if c.Validate() == nil {
+			t.Fatal("invalid selection accepted", c.Selection)
+		}
+	}
+}
+
+func TestBotKnowledgeSelectionClone(t *testing.T) {
+	i := knowledgeSelectedTestInput()
+	digest := BotKnowledgeDigest(i)
+	c := i.Clone()
+	if !reflect.DeepEqual(i, c) || BotKnowledgeDigest(c) != digest {
+		t.Fatal("clone changed shape/digest")
+	}
+	c.Selection.CurrentRun.Count = 0
+	c.Selection.PriorFiles.FullContentPaths[0] = "changed"
+	c.Selection.PriorFiles.ExcerptPaths = append(c.Selection.PriorFiles.ExcerptPaths, "changed")
+	if BotKnowledgeDigest(i) != digest {
+		t.Fatal("clone alias")
+	}
+	for _, empty := range []bool{false, true} {
+		c := knowledgeTestInput()
+		if empty {
+			c.Outcome.Tools = []BotKnowledgeToolEvidence{}
+			c.PriorFiles = []BotKnowledgeFileSummary{}
+		} else {
+			c.Outcome.Tools = nil
+			c.PriorFiles = nil
+		}
+		if BotKnowledgeDigest(c) != BotKnowledgeDigest(c.Clone()) {
+			t.Fatal("nil/empty shape changed")
+		}
+	}
+}
 
 func TestBotKnowledgeExtractionTransitions(t *testing.T) {
 	states := []BotKnowledgeExtractionState{BotKnowledgeExtractionPending, BotKnowledgeExtractionExtracting, BotKnowledgeExtractionPrepared, BotKnowledgeExtractionFilesReady, BotKnowledgeExtractionCommitted, BotKnowledgeExtractionNoChange, BotKnowledgeExtractionHeld, BotKnowledgeExtractionAborted, "unknown"}
@@ -35,6 +128,22 @@ func knowledgeTestInput() BotKnowledgeExtractionInput {
 	o := BotKnowledgeOutcome{Status: "failed", Failure: "search failed", Tools: []BotKnowledgeToolEvidence{{ID: "x", Name: "search", Failure: "timeout"}}}
 	return BotKnowledgeExtractionInput{SchemaVersion: 1, Complete: true, OwnerMessage: "EUR", Source: BotKnowledgeExtractionSource{BotID: uuid.New(), RunID: uuid.New(), Version: 1, Sequence: 1, OutcomeDigest: BotKnowledgeDigest(o)}, Outcome: o, PriorFiles: []BotKnowledgeFileSummary{{Path: "preferences/currency.md", Digest: BotKnowledgeDigest("EUR"), Summary: "EUR"}}}
 }
+func TestBotKnowledgeSelectionSharedHomeRange(t *testing.T) {
+	s := BotKnowledgeInputSelection{Policy: BotKnowledgeSelectionCurrentRunRecentHomeV1, Version: 1, CurrentRun: BotKnowledgeTranscriptSelection{SessionID: "home", After: 98, Through: 100, First: 99, Last: 100, Count: 2, Complete: true}, RecentHome: BotKnowledgeTranscriptSelection{SessionID: "home", Through: 98, Complete: true, OmittedBefore: true}, PriorFiles: BotKnowledgePriorFileSelection{Complete: true}}
+	if err := s.Validate(nil); err != nil {
+		t.Fatal("admitted Home range rejected", err)
+	}
+	s.RecentHome.Through = 99
+	if s.Validate(nil) == nil {
+		t.Fatal("overlapping history accepted")
+	}
+	s.RecentHome.Through = 98
+	s.CurrentRun.SessionID = "run"
+	if s.Validate(nil) == nil {
+		t.Fatal("unproven run prefix omission accepted")
+	}
+}
+
 func TestBotKnowledgeExtractionInputBoundsAndClone(t *testing.T) {
 	i := knowledgeTestInput()
 	if i.Validate() != nil {

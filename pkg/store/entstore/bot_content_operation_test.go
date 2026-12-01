@@ -14,7 +14,13 @@ func TestBotContentOperationObserverIsPayloadFree(t *testing.T) {
 	bound := CopyImmutableReadWindow(context.Background(), ctx)
 	ObserveBotExecutionStage(bound, BotStageBookkeeping)(store.ErrBotInvalid)
 	ObserveBotExecutionStage(bound, BotStageProvider)(nil)
-	if len(events) != 2 || events[0].Result != BotStageFailed || events[1].Result != BotStageSucceeded || events[0].Duration < 0 {
+	for _, stage := range []BotExecutionStage{BotStageLearningQueue, BotStageLearningDiscovery, BotStageLearningExtraction, BotStageLearningRecovery, BotStageLearningPublication} {
+		if stage.String() == "unknown" || stage <= BotStageContentWrite {
+			t.Fatal("learning stages must append existing values")
+		}
+		ObserveBotExecutionStage(bound, stage)(nil)
+	}
+	if len(events) != 7 || events[0].Result != BotStageFailed || events[1].Result != BotStageSucceeded || events[0].Duration < 0 {
 		t.Fatalf("timings=%+v", events)
 	}
 }

@@ -1,0 +1,128 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+	"google.golang.org/adk/model"
+	"google.golang.org/adk/session"
+	"google.golang.org/genai"
+)
+
+type knowledgeSelectionReader struct {
+	store.SessionStore
+	current, home *store.TranscriptPage
+	requests      []store.TranscriptPageRequest
+}
+
+func (r *knowledgeSelectionReader) ReadTranscriptPage(_ context.Context, _, _, _ string, q store.TranscriptPageRequest) (*store.TranscriptPage, error) {
+	r.requests = append(r.requests, q)
+	if q.Direction == store.TranscriptAscending {
+		return r.current, nil
+	}
+	return r.home, nil
+}
+func knowledgeSelectionEvent(cursor int64, id, inv, branch string, parts ...*genai.Part) store.BotTranscriptEvent {
+	return store.BotTranscriptEvent{Cursor: cursor, Event: &session.Event{ID: id, InvocationID: inv, Branch: branch, LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: parts}}}}
+}
+func TestKnowledgeInputLargeHistorySmallTurn(t *testing.T) {
+	b := store.Bot{OwnerID: uuid.New(), HomeSessionID: uuid.New()}
+	run := store.BotRun{SessionID: uuid.New()}
+	r := &knowledgeSelectionReader{current: &store.TranscriptPage{Through: 1, Events: []store.BotTranscriptEvent{knowledgeSelectionEvent(1, "now", "turn", "", genai.NewPartFromText("short correction"))}}, home: &store.TranscriptPage{Through: 10000, HasMore: true}}
+	i := selectedKnowledgeInput(t.Context(), r, b, run, "Use compact bullets", nil, nil)
+	if !i.Complete || !i.Selection.RecentHome.OmittedBefore || r.requests[0].Limit != 128 || r.requests[1].Limit != 24 || r.requests[1].MaxBytes != 32*1024 {
+		t.Fatalf("selection %+v requests %+v", i, r.requests)
+	}
+}
+func TestKnowledgeInputHomeSharingAdmissionBoundary(t *testing.T) {
+	b := store.Bot{OwnerID: uuid.New(), HomeSessionID: uuid.New()}
+	run := store.BotRun{SessionID: b.HomeSessionID, HistoryCursor: 99, UserEventID: "owner"}
+	r := &knowledgeSelectionReader{current: &store.TranscriptPage{Through: 100, Events: []store.BotTranscriptEvent{knowledgeSelectionEvent(99, "owner", "", "", genai.NewPartFromText("correction"))}}, home: &store.TranscriptPage{Through: 98, HasMore: true}}
+	i := selectedKnowledgeInput(t.Context(), r, b, run, "correction", nil, nil)
+	if !i.Complete || r.requests[0].After != 98 || r.requests[1].Through == nil || *r.requests[1].Through != 98 {
+		t.Fatalf("unbound %+v %+v", i, r.requests)
+	}
+	r.current.Events[0].Event.ID = "other"
+	if selectedKnowledgeInput(t.Context(), r, b, run, "correction", nil, nil).Complete {
+		t.Fatal("unproven owner boundary accepted")
+	}
+	// First owner event freezes historical context at zero, not an unbounded
+	// nil Through request that would include the current turn again.
+	run.HistoryCursor = 1
+	r.current = &store.TranscriptPage{Through: 1, Events: []store.BotTranscriptEvent{knowledgeSelectionEvent(1, "owner", "", "", genai.NewPartFromText("correction"))}}
+	r.home = &store.TranscriptPage{}
+	if i := selectedKnowledgeInput(t.Context(), r, b, run, "correction", nil, nil); !i.Complete || r.requests[len(r.requests)-1].Through == nil || *r.requests[len(r.requests)-1].Through != 0 {
+		t.Fatal("empty historical prefix was not frozen at zero")
+	}
+}
+func TestKnowledgeInputMissingBoundedCapabilityHeld(t *testing.T) {
+	if selectedKnowledgeInput(t.Context(), struct{ store.SessionStore }{}, store.Bot{}, store.BotRun{}, "short", nil, nil).Complete {
+		t.Fatal("legacy fallback")
+	}
+}
+func TestKnowledgeInputHugeCurrentToolHeld(t *testing.T) {
+	rows := []store.BotTranscriptEvent{knowledgeSelectionEvent(1, "call", "a", "", &genai.Part{FunctionCall: &genai.FunctionCall{ID: "x", Name: "read", Args: map[string]any{}}}), knowledgeSelectionEvent(2, "result", "a", "", &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "x", Name: "read", Response: map[string]any{"text": strings.Repeat("x", knowledgeCurrentBytes+1)}}})}
+	_, _, complete := projectKnowledgeCurrent(rows)
+	if complete {
+		t.Fatal("oversized mandatory tool accepted")
+	}
+}
+func TestKnowledgeInputUnsupportedEssentialHeld(t *testing.T) {
+	rows := []store.BotTranscriptEvent{knowledgeSelectionEvent(1, "binary", "current", "", genai.NewPartFromBytes([]byte("binary"), "image/png"))}
+	if _, _, complete := projectKnowledgeCurrent(rows); complete {
+		t.Fatal("unsupported essential part accepted")
+	}
+}
+
+func TestKnowledgeInputStablePairing(t *testing.T) {
+	rows := []store.BotTranscriptEvent{}
+	for n, inv := range []string{"one", "two"} {
+		rows = append(rows, knowledgeSelectionEvent(int64(n*2+1), "call", inv, "", &genai.Part{FunctionCall: &genai.FunctionCall{ID: "same", Name: "read", Args: map[string]any{"payload": "unique"}}}), knowledgeSelectionEvent(int64(n*2+2), "result", inv, "", &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "same", Name: "read", Response: map[string]any{"ok": inv}}}))
+	}
+	projection, tools, complete := projectKnowledgeCurrent(rows)
+	raw, _ := json.Marshal(projection)
+	if !complete || len(tools) != 2 || tools[0].ID == tools[1].ID || strings.Contains(string(raw), "payload") {
+		t.Fatalf("pairing %+v complete %v", tools, complete)
+	}
+	rows[1].Event.InvocationID = "wrong"
+	if _, _, ok := projectKnowledgeCurrent(rows); ok {
+		t.Fatal("orphan accepted")
+	}
+	rows[1].Event.InvocationID = "one"
+	rows = append(rows, rows[0])
+	if _, _, ok := projectKnowledgeCurrent(rows); ok {
+		t.Fatal("duplicate accepted")
+	}
+}
+func TestKnowledgeInputPriorIndexBounded(t *testing.T) {
+	files := []store.BotKnowledgeFileSummary{}
+	for n := range 64 {
+		body := strings.Repeat("界", 20000)
+		files = append(files, store.BotKnowledgeFileSummary{Path: fmt.Sprintf("knowledge/%02d.md", n), Summary: body, Digest: store.BotKnowledgeDigest(body)})
+	}
+	out, s := selectKnowledgePriorFiles(files, true)
+	total := 0
+	if len(out) != 64 || !s.Complete || len(s.ExcerptPaths) != 64 {
+		t.Fatalf("index %+v", s)
+	}
+	for n, f := range out {
+		total += len(f.Summary)
+		if !utf8.ValidString(f.Summary) || len(f.Summary) > 256 || f.Digest != files[n].Digest {
+			t.Fatal("excerpt changed CAS/UTF8")
+		}
+	}
+	if total > 32*1024+64*256 {
+		t.Fatal("prior budget")
+	}
+	files = append(files, files[0])
+	_, s = selectKnowledgePriorFiles(files, true)
+	if s.Complete {
+		t.Fatal("partial index claimed complete")
+	}
+}

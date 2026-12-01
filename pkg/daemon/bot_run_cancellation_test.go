@@ -60,6 +60,20 @@ func (s *cancellationReceiptStore) ConfirmCleanup(ctx context.Context, q store.B
 	s.confirmed = true
 	return nil
 }
+func (s *cancellationReceiptStore) ConfirmBotRunTeardown(ctx context.Context, q store.BotRunTeardownConfirmation) error {
+	verify, ok := store.BotRunTeardownVerifierFromContext(ctx)
+	if !ok {
+		return store.ErrBotForbidden
+	}
+	if q.BotID != s.run.BotID || q.RunID != s.run.ID || q.SessionID != s.run.SessionID || q.RunFence != s.run.Lease.Fence {
+		return store.ErrBotConflict
+	}
+	if err := verify(ctx, q); err != nil {
+		return err
+	}
+	s.confirmed = true
+	return nil
+}
 func TestBotWorkerCancellationRequiresPhysicalReceipt(t *testing.T) {
 	id, rid := uuid.New(), uuid.New()
 	repo := &cancellationReceiptStore{bot: store.Bot{ID: id, Status: store.BotActive, Revision: 2}, run: store.BotRun{BotID: id, ID: rid, Status: store.RunInterrupted, SessionID: uuid.New(), Lease: store.BotLease{Fence: 3, WorkerID: "fixture"}}}
@@ -86,7 +100,7 @@ func TestBotWorkerCancellationRequiresPhysicalReceipt(t *testing.T) {
 	repo.confirmed = false
 	repo.confirmErr = store.ErrBotConflict
 	physical.session = ""
-	if err = worker.confirmCancelledRun(ctx, repo, id, rid); err != nil || repo.confirmed || physical.session != repo.run.SessionID.String() {
+	if err = worker.confirmCancelledRun(ctx, repo, id, rid); err != nil || !repo.confirmed || physical.session != repo.run.SessionID.String() {
 		t.Fatalf("historical confirmed teardown blocked admission: %v", err)
 	}
 	repo.confirmErr = nil

@@ -108,6 +108,25 @@ Mandate admission, operator policy and cumulative accounting are rechecked at th
 
 Ordinary read-only answers use the agent-led flow. They do not require a separate reviewer, narration tool or file publication merely to produce a final answer. Pinned compatibility protocols may impose additional assessment rules, but those do not grant authority or replace current-run provenance.
 
+## Bounded background work
+
+The worker uses optional `BotRunCandidateStore` queries for dispatch, polling, maintenance and predecessor checks; `ListRuns` remains the complete public history API. Personal and team Ent adapters apply exact Bot identity, status/lease predicates, UUID cursor and page limit (at most 200) in SQL **before** runtime body hydration:
+
+| Candidate kind | Selected work |
+|---|---|
+| Dispatch | Queued |
+| Poll | Queued, WaitingApproval, expired/missing-lease Running and unconfirmed Interrupted |
+| Maintenance | Expired/missing-lease Running and unconfirmed Interrupted |
+| Predecessors | All Running (including a live foreign worker) and unconfirmed Interrupted |
+
+Interrupted rows are settled only when private control metadata `teardown_confirmed_fence` matches the exact positive run fence. Missing markers and nonpositive fences remain candidates. A runtime-only physical verifier or an exact cleanup receipt establishes confirmation; the marker does not change public run history, grant replay authority or rewrite an unrelated Bot root fence. Status indexes narrow queries, but historical Interrupted rows still need the SQL JSON comparison: bounded hydration is **not** a constant-work SQL guarantee for arbitrary retained history. Selected malformed bodies still fail validation; excluded terminal bodies are not decoded. Adapters without the optional capability retain the legacy history path; optimized-store errors do not trigger that fallback.
+
+Knowledge discovery similarly enumerates durable extraction journals rather than replaying report history from zero. Pending and Extracting journals are actionable when their lease is absent/expired; Prepared and FilesReady also admit recovery by their current worker. Committed, NoChange, Held and Aborted are settled and excluded. Discovery is UUID-paged, not a recent-report window, so old Pending work remains discoverable. Expired Extracting work is resolved as uncertain before fresh generation; it is not replayed. Prepared/FilesReady recovery resumes persisted publication work without regenerating the model decision. Legacy adapters lacking the optional pending interface retain report-identity discovery.
+
+A started worker isolates learning in one joined auxiliary slot. Its FIFO mailbox holds at most 256 scope/route/Bot identity hints, coalesces duplicates and records one follow-up for an active Bot. Overflow drops only hints, never journals; maintenance refills from durable state and resumes at the first missed Bot. Learning cannot occupy the serial maintenance loop. Explicit `Poll` is the compatibility exception: it waits for and uses the same single learning slot synchronously. Stop/Drain cancel and join auxiliary learning, reject new activation and discard only in-memory backlog. Graceful Drain preserves admitted Poll execution until its settled progress handoff and declines subsequent learning without failing that Poll; Stop (including drain-deadline fallback) cancels Poll callers. Every hint reconstructs current owner/scope authority before journal access.
+
+Payload-free stage timings distinguish learning queue wait, discovery, extraction, recovery and publication. Mailbox counters track enqueue/coalescing/overflow/start/completion/failure/cancellation. These are processing diagnostics, not external-effect receipts or a fixed wall-clock speed guarantee; they contain no prompts, credentials or source payloads.
+
 ## Scheduling and triggers
 
 Bot recurrence uses the existing scoped scheduler and durable `bot_trigger` rows. There is no second timer database.
@@ -147,7 +166,11 @@ Tasks organize durable work and its retained workspace. Design assets, working f
 
 Skills and learned knowledge describe methods or facts. They are not executable approval, policy replacement or authority escalation. Selection/commit validates ownership and source references; runtime reads use the exact selected revision rather than arbitrary retained paths.
 
-Knowledge extraction and memory review operate on scoped committed evidence with safety/redaction hooks. Internal worker evidence can support validation without becoming public Home speech. Independent intake/template storage remains independently owned even when a Bot references it.
+Knowledge extraction selects complete mandatory current-run evidence plus bounded optional recent Home and prior-file context. Its versioned selection receipt records session/cursor ranges, counts, completeness, historical omission and full-content versus excerpted file paths. Current evidence is limited to 128 events/128 KiB; recent Home uses up to 24 events/32 KiB. Prior-file selection retains at most 64 paths, digest/size metadata, a 32 KiB full-summary budget and up to 256-byte UTF-8 excerpts for files that do not fit. Excerpts do not establish exact prior content for replacement; publication retains its existing source/digest and overwrite checks. The final encoded extraction input remains subject to the store's input-size limit.
+
+`Complete` describes the selected mandatory source, not exhaustive lifetime Home history. A Home-backed turn begins at its exact admitted owner-event cursor; separate run sessions start at their own beginning. Tool calls/results are paired by invocation, branch and call identity and included once. Missing, ambiguous, unsupported, credential-bearing or oversized mandatory evidence remains Held rather than silently truncated into a learnable source. Omitting older Home history alone does not make the current source incomplete. Readers without bounded transcript support fail closed for learning rather than loading lifetime history. See [bounded Bot learning transcript reads](sessions.md#bounded-bot-learning-transcript-reads).
+
+Selection bounds learning context, not all storage I/O: the prior-file snapshot still runs under the existing workspace/backend file-count and byte bounds before selection, and safety checks include omitted prior-file content. Selection metadata participates in source/digest validation, with legacy digest compatibility only when selection is absent. Older binaries do not understand the additive selection receipt/private controls; rollback to such binaries after writing these records is unsupported, not a reason to discard metadata or weaken validation. Independent intake/template storage remains independently owned even when a Bot references it.
 
 ## Publication and delivery
 

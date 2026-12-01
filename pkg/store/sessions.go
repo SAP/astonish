@@ -105,6 +105,49 @@ type SessionIDEnumerator interface {
 	AllSessionIDsStrict(ctx context.Context) (map[string]bool, error)
 }
 
+// TranscriptDirection chooses rows; returned Events are always chronological.
+type TranscriptDirection string
+
+const (
+	TranscriptAscending  TranscriptDirection = "ascending"
+	TranscriptDescending TranscriptDirection = "descending"
+)
+
+// Through nil freezes the current maximum row cursor, including an empty (zero)
+// transcript. Reuse the returned Through on subsequent pages. After is exclusive.
+// In descending mode, continue with Through=Next-1 and the original After.
+type TranscriptPageRequest struct {
+	After     int64
+	Through   *int64
+	Direction TranscriptDirection
+	Limit     int
+	MaxBytes  int
+}
+
+type TranscriptPage struct {
+	Events           []BotTranscriptEvent
+	Through          int64
+	Next             int64
+	HasMore          bool
+	ByteLimitReached bool
+}
+
+func (q TranscriptPageRequest) Validate() error {
+	if q.After < 0 || q.Through != nil && *q.Through < q.After || q.Limit < 1 || q.Limit > 200 || q.MaxBytes < 1 || q.MaxBytes > BotKnowledgeExtractionMaxInputBytes || q.Direction != TranscriptAscending && q.Direction != TranscriptDescending {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+// BoundedTranscriptReader is optional; legacy SessionStore remains unchanged.
+// All three identity fields are exact constraints, not optional lookup hints.
+// Selection (including the limit+1 sentinel) precedes event hydration. A corrupt
+// selected event errors; no silently skipped evidence. Byte exhaustion sets both
+// ByteLimitReached and HasMore, and never advances Next past the omitted row.
+type BoundedTranscriptReader interface {
+	ReadTranscriptPage(context.Context, string, string, string, TranscriptPageRequest) (*TranscriptPage, error)
+}
+
 // SessionStore manages chat sessions and their events.
 //
 // It embeds the ADK session.Service interface for compatibility with the

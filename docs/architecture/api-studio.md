@@ -78,9 +78,7 @@ fetch file bodies. Redaction is a preview transformation, not a file rewrite.
 
 Authorized team members can browse the team Bot's working Home, including
 unpublished drafts; there is no report-publication/review gate on working-file
-routes. Private content/authority keys remain inaccessible. Whether unpublished
-Home visibility is acceptable team policy remains an explicit owner-signoff
-follow-up in the [release checklist](bot-release-checklist.md).
+routes. Private content/authority keys remain inaccessible.
 
 Downloads return raw exact retained bytes, **without preview credential
 redaction**, and stream rather than buffer the former 16 MiB artifact allowance. They
@@ -110,8 +108,8 @@ not a durable sharing link and does not survive server restart. Immediate logout
 revocation is not guaranteed; that policy remains OPEN for owner signoff.
 
 Canonical delivery metadata is documented in
-[Home publication](bot-home-assessment-publication.md#canonical-file-publication)
-and [live events](bot-live-events.md#canonical-file-delivery-events). This contract
+[Home publication](bots.md#publication-and-delivery)
+and [live events](bots.md#clients-and-canonical-events). This contract
 description is not certification of built-browser/native-PTY, physical backend or
 backup/restore acceptance; those tiers require their own recorded evidence.
 

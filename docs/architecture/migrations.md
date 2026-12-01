@@ -91,7 +91,7 @@ No Ent regeneration or table drop is required for this cutover. The logical
 including the Task publication's named nested candidate, into the verified retained
 Home in one fenced transaction. It validates copied bytes and preserves logical
 digests. Templates and pre-Bot intakes remain independently scoped. Selection does
-not delete staging; see [retained content selection](bot-retained-content-selection.md).
+not delete staging; see [retained content selection](bots.md#retained-home-and-storage).
 
 Inline development records are explicitly unsupported. There is no migration,
 backfill, dual read, SQL body fallback or automatic deletion; schema reconciliation
@@ -115,7 +115,7 @@ in personal/team Ent scopes. DDL is deliberately independent of the logical
 content compatible with the disk codec. No open, read or schema reconciliation
 converts scheduler instructions or memory into skills. Explicit procedure import
 from a readable pinned version is separate from database migration; see
-[Skill inspection](bot-skill-inspection.md).
+[Skill inspection](bots.md#tasks-skills-and-knowledge).
 
 Skill worker mutations hold the Bot root lease fence, revalidate live membership,
 and use work/head CAS plus content-bound idempotency. Orientation adds exactly one
@@ -166,7 +166,7 @@ archives containing excluded tables, and rejects unrelated schema differences.
 Existing legacy Chat/job preservation and future-marker/failed-reconciliation
 tests remain required. PostgreSQL and Task
 backup/restore/file recovery are not certified by these SQLite tests. See
-[Bot Task workspace contracts](bot-task-workspace.md) for states, quotas and the
+[Bot Task workspace contracts](bots.md#tasks-skills-and-knowledge) for states, quotas and the
 strict compatibility-only acceptance driver.
 
 ## Title-start/run-state compatibility

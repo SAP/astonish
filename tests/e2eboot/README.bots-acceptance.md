@@ -111,8 +111,7 @@ retaining scope/approval/budget fences, compiled no-overlay-Python storage, exac
 private revision-stage crash cleanup with historical publication IDs preserved,
 and joined terminal/delegate bookkeeping. SQL reconciliation performance remains
 **report-only**; read-count assertions and the controlled **15-second** limit remain
-binding. See [current evidence](../../docs/architecture/bot-runtime-evidence.md#current-consolidation-evidence--2026-11-23)
-for exact staging and physical/nonphysical boundaries.
+binding.
 
 Live Kubernetes/PVC and PostgreSQL remain explicitly **DEFERRED, NOT PASS** in the
 user-requested local profile. Mocked helper/adapter tests remain mandatory but are
@@ -148,9 +147,7 @@ Docker, performance, browser/PTY, authority, mailbox persistence and all other
 unresolved requirements remain binding; 0 means remaining mandatory evidence is
 PASS, **not** full Kubernetes/PostgreSQL acceptance. `all` does not bypass existing
 full-phase missing-evidence blockers. Reports support `--report PATH`; excluded
-gates/scenarios have no successful/fresh physical evidence. See
-`docs/architecture/bot-runtime-evidence.md` for the scope contract. Historical
-strict failure receipts below are unchanged.
+gates/scenarios have no successful/fresh physical evidence.
 
 ## Chat consolidation baseline (not green)
 
@@ -257,8 +254,7 @@ Search owner resume retains seven worker leaves (`personal`, `team`,
 contracts and delivery also require this replacement and the seven retained search
 leaves. Missing or skipped replacements fail independently of passing HTTP tests.
 Repository decision/shared-target contracts do not claim durable worker restoration
-or deployed-daemon acceptance. See `docs/architecture/bot-runtime-evidence.md` for
-the redistributed boundaries; tenant pool closure documentation remains independent.
+or deployed-daemon acceptance.
 
 `evidence_policy`, `phase_acceptance`, and named `remaining_requirements` make the
 non-completion explicit. Runtime still requires three-mode full capability parity,
@@ -833,7 +829,7 @@ mandatory compatibility coverage. Missing or skipped names fail closed.
 
 These are controlled HTTP/model, browser and terminal acceptance, not proof of a
 real deployed provider/sandbox. Wiring tests do not run the selected Go suites.
-See [current contracts](../../docs/architecture/bot-chat-first.md). Historical
+See [current architecture](../../docs/architecture/bots.md#clients-and-canonical-events). Historical
 local results do not establish this slice. The scoped local smoke now has 9/9
 same-candidate receipts after safe checkpoint resumes; it is not a fresh uninterrupted
 single invocation. All ten larger deployed scenarios remain unaccepted/missing.
@@ -996,8 +992,6 @@ sandbox acceptance. No web rebuild or live-state mutation is part of those check
 Exact fresh-candidate live memory follow-up and the complete nine-stage journey
 remain outstanding; all ten deployed release scenarios remain unaccepted.
 
-See the [stage-by-stage gaps](../../docs/architecture/bot-release-checklist.md#chat-first-smoke-compliance-gaps)
-and [current evidence boundary](../../docs/architecture/bots.md#latest-chat-first-reconciliation--2026-11-06).
 No phase completion, final acceptance, or deployed direct Kubernetes is claimed.
 
 ## Explicit prerequisites
@@ -1073,7 +1067,7 @@ missing. Even if every infrastructure and component gate passes, the driver
 reports `spec-coverage: FAIL` and
 `GATE FAILED: full lifecycle acceptance not implemented/evidenced`.
 Component acceptance is not full lifecycle acceptance, and this is not an
-implicit user waiver. See `docs/architecture/bot-release-checklist.md`.
+implicit user waiver.
 
 The existing `node tests/scenarios/report.mjs` is useful for catalog review, but
 its `--strict` checks drift rather than rejecting missing scenarios. It exposes

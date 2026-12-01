@@ -4,8 +4,6 @@
 # Partial deployed tests: tests/e2e/bots/live_lifecycle_test.go::TestBotsLiveLifecycle
 # and tests/e2e/bots/bots_test.go::TestBotsLiveKubernetesRetainedHome.
 # These names and the controlled fixtures below are NOT passing scenario refs.
-# See docs/architecture/bot-release-checklist.md for §§5–16 and operator gates.
-# Historical tracker: Phases 1–6 passed; Phase 7 running. No phase closed here.
 # Current bounded proof: .tmp/employee-writer-live.md and
 # .tmp/employee-writer-final-status.json / employee-writer-final-receipts.json:
 # 17/17 owned employee checks, not a full BOTS-001–010 scenario invocation.

@@ -28,7 +28,7 @@ errors and decision acknowledgements are neutral product alerts/status outside
 assistant rendering. Empty remains empty; Working does not impersonate a model.
 Verified artifacts are projected independently of speech and retain preview and
 download access. Ordinary Chat/Code rendering and the report gate are unchanged.
-See `bot-client-employee-feedback.md` for client-local status and recovery controls.
+See `bots.md#clients-and-canonical-events` for client-local status and recovery controls.
 
 ## Bot employee live/restore contract
 
@@ -181,7 +181,7 @@ These views apply to local-daemon and platform Studio with the existing theme to
 ### Durable Bot progress
 
 Studio consumes the optional schema-1 `BotRunState.progress` contract documented
-in [Bot live events](bot-live-events.md). The shared `botProgress` validator and
+in [Bot live events](bots.md#clients-and-canonical-events). The shared `botProgress` validator and
 `botRunState` reducer scope updates to Bot/Home/run/session and order each run by
 its own `state_sequence`; checkpoint revisions and cumulative active duration do
 not regress. Scheduled states enter Home only with validated public progress.

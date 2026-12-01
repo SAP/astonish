@@ -22,7 +22,7 @@ decorates its ready transport through `RunWithTransport` with the first-party
 `_bot_public_fetch` adapter. Failed HTTP reads can supply exact server-only source-read
 receipts after execution, not name-based safety exemptions or JSON-created authority.
 Node readiness/network provisioning, cancellation, policy and accounting are not
-bypassed. See [canonical construction](bot-production-adapters.md#canonical-construction-and-repair-boundary).
+bypassed. See [canonical construction](bots.md#capability-boundaries).
 
 Metadata enumeration requires `BotMetadataOnlyToolset.BotMetadataOnly()`.
 Sanitizing/filtering/shared runtime wrappers forward the underlying attestation;
@@ -32,7 +32,7 @@ core-only child selection, discovery and filtering.
 
 Bot runs now have working scoped `memory_save/search/get/delete`, `announce_plan`, `update_plan`, `announce_completion` and `read_task_result` adapters. Memory reads prefilter to the Bot's sessions; mutations require the current run lease and protect prior-run evidence. Plans persist in session state and project `PLAN.md` through the bound sandbox tool; verify commands pass through guarded `shell_command`, not a daemon-host verifier. Delegated results are request-local. The production classifier recognizes constrained memory save/delete and read effects for memory retrieval, plan bookkeeping, result retrieval, `filter_json` and `git_diff_add_line_numbers`; other tools remain unknown unless a trusted classifier proves their constraints. Discoverability is neither implementation nor permission, and plan authorization never authorizes its verification command's effects.
 
-Trusted result evidence uses a per-attempt server-side ledger, not model prose or remote result JSON. ChatRunner consumes observations by actual function-call ID, validates captured report artifact bytes/path/digest and home ownership, and preserves unverified effects explicitly. Scoped Bot notifications require live destination authority immediately before transport: only the owner's enabled, verified private Telegram link is currently supported; Slack rooms fail closed because member/workspace linkage does not prove room authority. See [runtime evidence and notification limits](bots.md#trusted-runtime-evidence) and [exact unsupported tools and fixture limits](bot-production-adapters.md). Ordinary Chat's catalogue is unchanged. The named two-run runtime acceptance and latest main-thread six-package suite passed; final full Phase 3 verification, real sandbox/provider coverage and full Bot Studio/terminal acceptance remain pending.
+Trusted result evidence uses a per-attempt server-side ledger, not model prose or remote result JSON. ChatRunner consumes observations by actual function-call ID, validates captured report artifact bytes/path/digest and home ownership, and preserves unverified effects explicitly. Scoped Bot notifications require live destination authority immediately before transport: only the owner's enabled, verified private Telegram link is currently supported; Slack rooms fail closed because member/workspace linkage does not prove room authority. See [runtime evidence and notification limits](bots.md#publication-and-delivery) and [exact unsupported tools and fixture limits](bots.md#capability-boundaries). Ordinary Chat's catalogue is unchanged. The named two-run runtime acceptance and latest main-thread six-package suite passed; final full Phase 3 verification, real sandbox/provider coverage and full Bot Studio/terminal acceptance remain pending.
 
 ## Key Design Decisions
 

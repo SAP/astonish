@@ -4,7 +4,7 @@ This document defines mandate/operation contracts and current operator defaults.
 The contracts alone do not authorize execution: production issuance and durable
 verification supply the grants described below. Existing interactive turn
 authorization remains process-local and expires normally.
-See also [interactive checkpoints](architecture/bot-interactive-checkpoints.md).
+See also [assignments and continuation](architecture/bots.md#assignments-and-continuation).
 
 ## Authority boundary
 

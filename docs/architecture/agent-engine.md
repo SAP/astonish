@@ -11,7 +11,7 @@ Both agents are built on top of **Google's Agent Development Kit (ADK)**, specif
 
 ## Bot runtime composition
 
-`launcher.NewBotChatAgentFactory` reuses ChatAgent/ChatRunner with fresh owner-scoped services, a pinned model and a guarded catalogue; it bypasses ordinary host/global initialization. `botFactoryBinding` rechecks current Bot/version/lease/isolation and preserves narrowed child policy without inheriting viewer credentials or model overrides. Delegates, flow LLMs and parent/child compaction use the same bound budgeted model; consequential grants are not inherited by children. Durable approval resume dispatches the saved exact action once, then runs a report-only turn, rather than replaying the original task. Runtime events persist atomically under the lease before publication. These contracts do not imply all Chat tools or Studio/terminal surfaces are ready: see [runtime status](bots.md) and [exact adapter limits](bot-production-adapters.md).
+`launcher.NewBotChatAgentFactory` reuses ChatAgent/ChatRunner with fresh owner-scoped services, a pinned model and a guarded catalogue; it bypasses ordinary host/global initialization. `botFactoryBinding` rechecks current Bot/version/lease/isolation and preserves narrowed child policy without inheriting viewer credentials or model overrides. Delegates, flow LLMs and parent/child compaction use the same bound budgeted model; consequential grants are not inherited by children. Durable approval resume dispatches the saved exact action once, then runs a report-only turn, rather than replaying the original task. Runtime events persist atomically under the lease before publication. These contracts do not imply all Chat tools or Studio/terminal surfaces are ready: see [runtime status](bots.md) and [exact adapter limits](bots.md#capability-boundaries).
 
 ## Shared execution and durable authority
 
@@ -31,7 +31,7 @@ visibility, delivery bookkeeping, memory catalogue/provenance/indexes and rich W
 assessment/repair records have separate roles; they are not interchangeable sources
 of execution authority. Shared-memory consolidation and the derived/rebuildable
 `MEMORY.md` representation require an explicit follow-up decision, not a backend
-redesign or migration in this repair. See [authority versus product records](bots.md#durable-authority-versus-product-records).
+redesign or migration in this repair. See [authority versus product records](bots.md#durable-authority-and-lifecycle).
 
 ## Key Design Decisions
 

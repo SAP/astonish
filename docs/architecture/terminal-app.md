@@ -18,7 +18,7 @@ messages use the tool-free conversation endpoint without activation. Draft testi
 requires the separate reviewed CLI action. Native Goals, Schedule, status and
 Decisions overlays share authoritative Bot snapshots; the header refreshes lifecycle
 and pending counts with cancellation and stale-selection guards. `/bots detach`
-closes only the viewer. See [Bot terminal/client](bot-terminal-client.md) for consent,
+closes only the viewer. See [Bot terminal/client](bots.md#clients-and-canonical-events) for consent,
 ordered runtime-envelope replay, commands and real subprocess/PTY acceptance.
 Local Code has no Bot execution capability.
 

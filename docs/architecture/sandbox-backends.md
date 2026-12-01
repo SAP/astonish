@@ -11,7 +11,7 @@ installation or host fallback occurs. Physical Docker acceptance lives in
 physical support requires its dedicated live acceptance, not merely interface
 conformance. OpenShell exposes neither workspace interface.
 Existing Home lifecycle and deletion contracts remain unchanged.
-See [Task workspace](bot-task-workspace.md) for limits and publication recovery.
+See [Task workspace](bots.md#tasks-skills-and-knowledge) for limits and publication recovery.
 
 ## Additive retained-file capability (file-first foundation)
 
@@ -107,7 +107,7 @@ does not prove those paths, UI delivery or disk-authoritative Bot persistence.
 OverlayFS/layer composition, Home allocation, remounts and session cleanup remain
 unchanged. Docker and Kubernetes physical acceptance must be reported separately;
 missing configured infrastructure blocks that tier, not a simulated pass.
-See [Home retention](bot-home-retention.md) for lifecycle boundaries.
+See [Home retention](bots.md#retained-home-and-storage) for lifecycle boundaries.
 
 > **Status (Incus removed).** Local sessions on macOS and Linux use Docker
 > OverlayFS (`pkg/sandbox/docker/`). `sandbox.backend: incus` is a legacy
@@ -163,7 +163,7 @@ A single-host Docker OverlayFS model cannot satisfy cloud requirements: session 
 
 This document specifies a **pluggable sandbox backend architecture** with **Docker OverlayFS** for local/personal mode and a **Kubernetes** backend for cloud-native platform deployments.
 
-Direct Kubernetes retained Bot homes are an opt-in, scope-hashed PVC subpath separate from upper layers; see [Kubernetes retained Bot home foundation](kubernetes-bot-homes.md) for mounting, recovery, retention, and verification boundaries.
+Direct Kubernetes retained Bot homes are an opt-in, scope-hashed PVC subpath separate from upper layers; see [Kubernetes retained Bot home foundation](bots.md#retained-home-and-storage) for mounting, recovery, retention, and verification boundaries.
 
 The goal is capability parity: every operation that works on Docker OverlayFS works on K8s. The deployment choice is an operator decision, not a feature compromise.
 

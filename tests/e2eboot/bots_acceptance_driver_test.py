@@ -1258,20 +1258,6 @@ class AcceptanceDriverTests(unittest.TestCase):
                         issues = driver.consolidation_exact_errors(evidence, package, required)
                         self.assertEqual(bool(issues), omitted is not None or failure == 'package-missing')
 
-    def test_owner_plan_consent_architecture_accounting_is_finite(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        section = text.split('<!-- owner-consent-phase4-start -->')[1].split('<!-- owner-consent-phase4-end -->')[0]
-        rows = [line for line in section.splitlines() if line.startswith('| `')]
-        ids = set(driver.CONSOLIDATION_REMAINING['runtime']) | set(driver.CONSOLIDATION_REMAINING['controller'])
-        self.assertEqual({row.split('`')[1] for row in rows}, ids)
-        self.assertEqual(len(rows), 8)
-        for row in rows:
-            for tier in driver.CONSOLIDATION_REQUIREMENT_TIERS[row.split('`')[1]]:
-                self.assertIn('`' + tier + '`', row)
-        for marker in ('TestBotOwnerPlanConsentHTTP', 'TestBotPlanningOwnerHTTPControls', 'TestBotPlanningDurableOwnerMode',
-                       '15.288s', '26.261s', 'LOCAL', 'schema/Ent', 'twelve', '403', '400', '409'):
-            self.assertIn(marker, section)
-        self.assertNotIn('missing admitted HTTP plan consent', section)
 
     @staticmethod
     def service_capture_inventory():
@@ -1384,23 +1370,10 @@ class AcceptanceDriverTests(unittest.TestCase):
     def test_service_capture_closure_stays_finite_and_full_service_not_suppressed(self):
         ids = set(driver.CONSOLIDATION_REMAINING['runtime']) | set(driver.CONSOLIDATION_REMAINING['controller'])
         self.assertEqual(len(ids), 8)
-        for filename in ('docs/architecture/bot-runtime-evidence.md',):
-            text = (driver.ROOT / filename).read_text()
-            for key in ids:
-                self.assertIn('`' + key + '`', text)
-            for marker in ('nonzero commands', 'UNVERIFIED, NOT PASS', 'historical evidence',
-                           'never recapture or rewrite history'):
-                self.assertIn(marker, ' '.join(text.split()))
-            self.assertIn('TestPersonalSettingsBotEmailRoundTripScopeAndClear',
-                          driver.CONSOLIDATION_CONTROLLER['controller-personal-mailbox'][1])
+        self.assertIn('TestPersonalSettingsBotEmailRoundTripScopeAndClear',
+                      driver.CONSOLIDATION_CONTROLLER['controller-personal-mailbox'][1])
 
-    def test_admitted_browser_prepared_http_documentation_keeps_consent_and_storage_blockers(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        for marker in ('Controlled models establish wiring', 'safety, not autonomous paid-model quality',
-                       'missing prerequisites', 'skips', 'source drift', 'UNVERIFIED, NOT PASS'):
-            self.assertIn(marker, ' '.join(text.split()))
-        # Source inventory and exact evidence rejection are tested separately;
-        # dated receipt counts and superseded closure tables are not contracts.
+    def test_admitted_browser_prepared_http_manifest_keeps_required_tests(self):
         for name in ('TestBotConfiguredBrowserAdmissionHTTP', 'TestBotPreparedPlanAdmissionHTTP'):
             self.assertIn(name, driver.CONSOLIDATION_CONTROLLER['controller-daemon'][1])
 
@@ -1463,11 +1436,7 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('package did not finish with pass: ' + pkg,
                       driver.consolidation_exact_errors(evidence, './pkg/daemon', required))
 
-    def test_process_admission_documentation_finite_closure_and_boundaries(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        for marker in ('owned disposable test fixtures', 'not completed evidence',
-                       'UNVERIFIED, NOT PASS', 'never recapture or rewrite history'):
-            self.assertIn(marker, ' '.join(text.split()))
+    def test_process_admission_finite_inventory_and_boundaries(self):
         self.assertIn('not continuous scheduled lifecycle', driver.CONSOLIDATION_BOUNDARIES['controller-daemon'])
         self.assertEqual(len(self.process_admission_inventory()), 29)
 
@@ -1505,14 +1474,6 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('three-mode-capability-parity', driver.CONSOLIDATION_REMAINING['runtime'])
         self.assertIn('controller-authority-matrix', driver.CONSOLIDATION_REMAINING['controller'])
         self.assertIn('not physical', driver.CONSOLIDATION_BOUNDARIES['runtime-template-wiring'])
-        for filename in ('bot-basic-chat-tools.md', 'bots.md'):
-            text = (driver.ROOT / 'docs/architecture' / filename).read_text()
-            for marker in ('SharedResources', 'productionBotChatResources', 'borrow',
-                           'fail closed', 'runtime-template-wiring', 'controller-daemon',
-                           'physical tenant isolation', 'blocked'):
-                self.assertIn(marker, text)
-            for name in expected:
-                self.assertIn(name, text)
 
     def test_production_template_missing_skipped_or_wrong_package_parent_or_leaf_fails(self):
         expected = self.production_template_inventory()
@@ -1645,20 +1606,6 @@ class AcceptanceDriverTests(unittest.TestCase):
                         if omitted:
                             self.assertIn(omitted, str(gate['errors']))
 
-    def test_phase4_fixed_closure_table_matches_current_eight_ids_and_tiers(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        table = text.split('<!-- owner-consent-phase4-start -->')[1].split('<!-- owner-consent-phase4-end -->')[0]
-        ids = {key for phase in ('runtime', 'controller') for key in driver.CONSOLIDATION_REMAINING[phase]}
-        rows = [line for line in table.splitlines() if line.startswith('| `')]
-        self.assertEqual(len(rows), 8)
-        self.assertEqual({line.split('`')[1] for line in rows}, ids)
-        for row in rows:
-            key = row.split('`')[1]
-            for tier in driver.CONSOLIDATION_REQUIREMENT_TIERS[key]:
-                self.assertIn('`' + tier + '`', row)
-            self.assertIn('BLOCKED', row)
-        self.assertIn('Genuine infrastructure dependencies', text)
-        self.assertIn('changed Bot version', text)
 
     def test_protocol_production_manifest_requires_exact_seven_source_rows(self):
         tier, name = 'controller-daemon', 'TestBotConfiguredProtocolAdmissionHTTP'
@@ -1740,14 +1687,6 @@ class AcceptanceDriverTests(unittest.TestCase):
         for key in ('three-mode-capability-parity', 'runtime-authority-matrix', 'runtime-production-wiring'):
             self.assertIn(key, driver.CONSOLIDATION_REMAINING['runtime'])
         self.assertIn('controller-authority-matrix', driver.CONSOLIDATION_REMAINING['controller'])
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        for marker in ('TestBotConfiguredProtocolAdmissionHTTP', 'scheduled-exact-boundary', 'pending-only',
-                       'scheduled-mcp-exact-boundary', 'scheduled-mcp-stale-config',
-                       'search owner restoration', 'full runtime/controller acceptance remains **BLOCKED**',
-                       'No live probe was invoked', 'All twelve are absent'):
-            self.assertIn(marker, text)
-        for key in driver.RETAINED_HOME_K8S_ENV:
-            self.assertIn(key, text)
 
     def test_continuous_production_manifest_requires_exact_five_admitted_rows(self):
         tier = 'controller-daemon'
@@ -1957,12 +1896,7 @@ class AcceptanceDriverTests(unittest.TestCase):
                     self.assertEqual(bool(driver.consolidation_exact_errors(evidence, package, required)),
                                      omitted is not None or failure == 'package-missing')
 
-    def test_kubernetes_scenario_documentation_retains_finite_blocked_closure(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        for marker in ('Kubernetes adapter/helper fixtures are **mocked, NONPHYSICAL**',
-                       '**user-requested DEFERRED, NOT PASS**',
-                       'explicit local-deferred profile', 'rollout remain unverified/unapproved'):
-            self.assertIn(marker, ' '.join(text.split()))
+    def test_kubernetes_scenario_manifest_retains_required_inventory(self):
         names = driver.CONSOLIDATION_CONTROLLER['controller-kubernetes-home'][1]
         for name in self.kubernetes_scenario_inventory():
             self.assertIn(name, names)
@@ -2258,17 +2192,13 @@ class AcceptanceDriverTests(unittest.TestCase):
                         self.assertEqual(gate['status'], 'FAIL')
                         self.assertIn(omitted, str(gate['errors']))
 
-    def test_join_receipt_documentation_preserves_provenance_and_effect_boundaries(self):
-        text = (driver.ROOT / 'docs/architecture/bot-basic-chat-tools.md').read_text()
-        for marker in ('manager-private', 'not serialized', 'not verified child text',
-                       'no broader grants', '33', 'runtime-delegate-receipts'):
-            self.assertIn(marker, text)
-        for name in self.delegate_receipt_inventory():
-            self.assertIn(name, text)
-        # Lifecycle inventory is validated against current executable sources,
-        # not the superseded Draft-activation discussion in this delegate doc.
-        lifecycle = (driver.ROOT / 'docs/architecture/bot-draft-activation.md').read_text()
-        self.assertIn('does not enable disabled schedules', lifecycle)
+    def test_canonical_continuation_keeps_authority_and_effect_boundaries(self):
+        text = (driver.ROOT / 'docs/architecture/bots.md').read_text()
+        for contract in ('BotTurnAuthorizationRegistry', 'no authority-restore API',
+                         'Delegated execution retains narrowed scope',
+                         'Recovery must not blindly replay an uncertain send or mutation'):
+            self.assertIn(contract, text)
+
 
     @staticmethod
     def budget_preflight_inventory():
@@ -2650,16 +2580,6 @@ class AcceptanceDriverTests(unittest.TestCase):
                         self.assertEqual(gate['status'], 'FAIL')
                         self.assertIn(omitted, str(gate['errors']))
 
-    def test_runtime_evidence_refresh_preserves_fixture_and_phase_boundaries(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        refresh = text.split('## Phase 4 authority and schedule verification', 1)[0]
-        for marker in ('Phase 4 remains open', 'TestBotPreparedBoundaryUnsettledRecoveryPreservesUncertainOutcome',
-                       'TestBotChatFailurePreservesWrappedUncertainOutcome', 'bot_configuration_policy_transaction_test.go',
-                       'bot_configuration_policy_http_test.go', 'bot_configuration_resume_test.go',
-                       'TestChatRuntimeConfiguredProcessAndFileExecution', 'TestChatRuntimeBrowserArtifactModeParity',
-                       'simulated browser', 'not a real browser', '5ecc94ce', '20 / 6',
-                       'dedicated', 'continuous-integration', 'not full-phase passes'):
-            self.assertIn(marker.lower(), refresh.lower())
 
     @staticmethod
     def configuration_authority_inventory():
@@ -2785,15 +2705,7 @@ class AcceptanceDriverTests(unittest.TestCase):
                             self.assertEqual(gate['status'], 'FAIL')
                             self.assertIn(omitted, str(gate['errors']))
 
-    def test_prepared_documentation_preserves_proven_boundary_and_blockers(self):
-        for path in ('docs/architecture/bot-basic-chat-tools.md', 'docs/architecture/bots.md'):
-            text = (driver.ROOT / path).read_text()
-            for marker in ('TestBotPreparedPlanAnnouncementResume', 'TestBotPreparedPlanVerifierFailureResume',
-                           'trusted content-backed prepared record', 'ordinary exact-action resume',
-                           'not HTTP routes, scheduler or physical backend acceptance'):
-                self.assertIn(marker.lower(), text.lower().replace('\n', ' '))
-            self.assertNotIn('Autonomous plan execution is **not** established', text)
-            self.assertNotIn('components and standalone verifier/pregrant tests do not establish', text)
+    def test_prepared_driver_preserves_boundary_and_remaining_requirements(self):
         self.assertIn('before saved-leaf effects', driver.CONSOLIDATION_BOUNDARIES['runtime-prepared-review'])
         self.assertEqual(set(driver.CONSOLIDATION_REMAINING['runtime']), {
             'three-mode-capability-parity', 'runtime-authority-matrix', 'runtime-lazy-session-lifecycle',
@@ -2886,17 +2798,13 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertEqual(driver.CONSOLIDATION_SUBTESTS[names[0]], ['backend', 'node-adapter'])
         self.assertIn('not physical', driver.CONSOLIDATION_BOUNDARIES['runtime-child-alias-leases'])
 
-    def test_delegate_lease_documentation_keeps_evidence_boundaries(self):
-        text = (driver.ROOT / 'docs/architecture/bot-basic-chat-tools.md').read_text()
-        for marker in ('TestChatRuntimeActualDelegateReadFreshAuthority',
-                       'TestChatRuntimePersistedLeaseTransitions',
-                       'TestChatRuntimeDelegateAliasCleanupConcurrent',
-                       'TestChatRuntimeDelegateCleanupJoinsBeforeAliasRemoval',
-                       'TestChildAliasLeasePreservesBorrowedClients',
-                       'TestChildAliasLeaseLeavesReplacementUntouched',
-                       'ToolNodePool.Remove', 'legacy pools', 'fresh exact autonomous grant',
-                       'All runtime/controller remaining requirements stay blocked'):
-            self.assertIn(marker, text)
+    def test_canonical_resources_keep_borrowed_ownership(self):
+        text = (driver.ROOT / 'docs/architecture/bots.md').read_text()
+        for contract in ('productionBotChatResources', 'worker borrows the shared sandbox backend',
+                         'Stopping an attempt must not destroy retained Home data',
+                         'Worker shutdown cancels and joins its work'):
+            self.assertIn(contract, text)
+
 
     def test_delegate_lease_and_alias_missing_or_skipped_evidence_fails(self):
         cases = [
@@ -3396,15 +3304,6 @@ class AcceptanceDriverTests(unittest.TestCase):
                         self.assertEqual(gate['status'], 'FAIL')
                         self.assertIn(omitted, str(gate['errors']))
 
-    def test_allmode_evidence_doc_distinguishes_receipt_inventory_and_blockers(self):
-        text = (driver.ROOT / 'docs/architecture/bot-runtime-evidence.md').read_text()
-        for marker in ('Physical Docker timing and Studio/native PTY restoration are distinct',
-                       'UNVERIFIED, NOT PASS', 'historical and do not certify',
-                       'not completed evidence', 'No rollout or existing Bot replay occurred'):
-            self.assertIn(marker, ' '.join(text.split()))
-        for phase in ('runtime', 'controller'):
-            for obligation in driver.CONSOLIDATION_REMAINING[phase]:
-                self.assertIn('`' + obligation + '`', text)
 
     def test_allmode_regression_inventory_requires_real_source_parents(self):
         expected = {
@@ -4126,10 +4025,10 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertIn('ASTONISH_SANDBOX_IMAGE', result.stdout)
 
     def test_title_confirmation_docs_keep_evidence_boundaries(self):
-        for path in ('tests/e2eboot/README.bots-acceptance.md', 'docs/architecture/bot-release-checklist.md'):
+        for path in ('tests/e2eboot/README.bots-acceptance.md',):
             text = (driver.ROOT / path).read_text()
             for required in ('--stage title-confirmation', 'ASTONISH_BOT_BROWSER_PATH',
-                             'ASTONISH_SANDBOX_IMAGE', 'pending' if 'checklist' in path else 'unverified'):
+                             'ASTONISH_SANDBOX_IMAGE', 'unverified'):
                 self.assertIn(required, text)
 
     def test_title_confirmation_routes_without_release_fallback(self):
@@ -4211,7 +4110,7 @@ class AcceptanceDriverTests(unittest.TestCase):
         evidence.feed(json.dumps({"Action": "pass", "Package": "wrong/package"}))
         self.assertTrue(evidence.errors())
 
-    def test_corrected_chat_model_gates_and_docs(self):
+    def test_corrected_chat_model_gates(self):
         self.assertTrue({"TestBotTitleChatBrowserAcceptance",
                          "TestBotAmbiguousTitleQuestionBrowserAcceptance",
                          "TestBotThinkingRestoreBrowserAcceptance"} <= set(driver.BROWSER))
@@ -4221,14 +4120,6 @@ class AcceptanceDriverTests(unittest.TestCase):
         self.assertEqual(driver.RELEASE_SCENARIOS, {f"BOTS-{n:03d}" for n in range(1, 11)})
         self.assertEqual(driver.clean_env({"ASTONISH_PG_ACTIVATION_DISPOSABLE": "1"}),
                          {"ASTONISH_PG_ACTIVATION_DISPOSABLE": "1"})
-        for name in ("bots", "bot-chat-first", "bot-home-setup"):
-            text = (driver.ROOT / "docs/architecture" / (name + ".md")).read_text()
-            self.assertIn("Active", text, name)
-        lifecycle = (driver.ROOT / "docs/architecture/bot-draft-activation.md").read_text()
-        self.assertIn("unreleased", lifecycle.lower())
-        for marker in ("Active, Paused, Stopped, Deleted", "separately authorized exact schedule operation",
-                       "does not enable disabled schedules", "No Draft upgrade/data conversion"):
-            self.assertIn(marker, lifecycle)
 
     # Scope deliberately excludes provider docs, README and the public website.
     NEUTRAL_DOCS = (
@@ -4239,7 +4130,6 @@ class AcceptanceDriverTests(unittest.TestCase):
         "docs/architecture/fleet-tool-efficiency.md",
         "docs/architecture/fleet-generic-orchestration.md",
         "docs/architecture/terminal-app.md",
-        "docs/architecture/bot-chat-first.md",
     )
 
     def test_research_docs_are_product_neutral(self):
@@ -4556,7 +4446,7 @@ class DeferredInfrastructureTests(unittest.TestCase):
             self.assertTrue(call.call_args.args[0].defer_kubernetes_postgresql)
 
     def test_scope_documentation_matches_cli_and_preserves_nonphysical_obligations(self):
-        for filename in ('docs/architecture/bot-runtime-evidence.md', 'tests/e2eboot/README.bots-acceptance.md'):
+        for filename in ('tests/e2eboot/README.bots-acceptance.md',):
             text = (driver.ROOT / filename).read_text()
             for marker in ('--defer-kubernetes-postgresql', 'local-deferred-kubernetes-postgresql',
                            'NOT PASS', 'Docker-only', 'mailbox', 'default', 'user-requested'):

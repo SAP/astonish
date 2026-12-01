@@ -218,9 +218,7 @@ The required isolated real-provider configuration remains absent. Full release
 acceptance is **blocked** on that prerequisite and the adapter provenance,
 source-grounding, terminal parity and broader journey work below. Supplying
 configuration alone does not close implementation gaps. No normal `:9393` daemon
-restart, deployment or rollout is claimed. See the
-[release checklist](../../docs/architecture/bot-release-checklist.md) for the
-strict current-invocation gate and historical evidence boundaries.
+restart, deployment or rollout is claimed.
 
 ## Exact remaining full-acceptance work
 

@@ -61,7 +61,7 @@ def save(p,obj):
 def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
 def git(*args): return subprocess.check_output(['git',*args],cwd=ROOT,stderr=subprocess.DEVNULL)
 # Explicit report-only allowlist; no blanket exclusion of Markdown or docs/code.
-REPORT_PATHS={'activity-endpoint-profile.md','bot-database-session-evaluation.md','docs/architecture/bot-release-checklist.md'}
+REPORT_PATHS={'activity-endpoint-profile.md','bot-database-session-evaluation.md'}
 def source():
     # Fingerprint dirty/untracked code and report documents independently.
     code=hashlib.sha256(); reports=hashlib.sha256()

@@ -5,7 +5,7 @@ This document describes the architecture for making the Astonish CLI a thin clie
 ## Bot control plane
 
 `astonish bots` and `astonish chat --bot` are authenticated, remote-only clients of
-`/api/studio/bots`. See [Bot terminal/client](bot-terminal-client.md) for commands,
+`/api/studio/bots`. See [Bot terminal/client](bots.md#clients-and-canonical-events) for commands,
 reviewed durable decisions, cursor replay, mode boundaries, and subprocess/PTY
 acceptance. No local runtime or daemon scheduler is started by either command.
 Explicit `test-once` and `conversation` commands use reviewed version/scope-bound

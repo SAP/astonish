@@ -159,7 +159,7 @@ func (db *DockerBackend) validateExistingPrivate(ctx context.Context, b *sandbox
 func (db *DockerBackend) borrowExistingHomeFiles(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any) (context.Context, string, func(bool) error, error) {
 	// Maintenance reclamation mutates private storage but must never initialize
 	// a workspace volume that does not already exist.
-	gc := q["op"] == "gc_content"
+	gc := q["op"] == "gc_content" || q["op"] == "gc_content_begin"
 	private := q["private"] == true || q["op"] == "put" || q["op"] == "snapshot" || gc
 	mutate := q["op"] == "write" || q["op"] == "put" || q["op"] == "snapshot" || gc
 	return db.borrowExistingHomeAttachment(ctx, b, private, mutate, gc)
@@ -367,7 +367,7 @@ func (db *DockerBackend) startHomeFiles(ctx context.Context, b *sandbox.BotHomeB
 		if !ok || (op != "list" || path != ".") && sandbox.ValidateBotHomeArtifactPath(path) != nil {
 			return nil, store.ErrBotInvalid
 		}
-	case "put", "gc_content":
+	case "put", "gc_content", "gc_content_begin":
 	default:
 		return nil, store.ErrBotInvalid
 	}
@@ -682,11 +682,23 @@ func (db *DockerBackend) CollectBotHomeContentOrphans(ctx context.Context, b *sa
 		}
 		return &sandbox.BotHomeContentGCReport{}, nil
 	}
-	p, err := db.startHomeFiles(ctx, b, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano), "referenced": keys})
+	batches, err := sandbox.BotHomeContentGCReferenceBatches(keys)
+	if err != nil {
+		return nil, err
+	}
+	p, err := db.startHomeFiles(ctx, b, map[string]any{"op": "gc_content_begin", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, p.Close()) }()
+	for i, batch := range batches {
+		if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_batch", "version": 1, "batches": len(batches), "batch": i, "private": true, "referenced": batch}); err != nil {
+			return nil, err
+		}
+	}
+	if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_complete", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)}); err != nil {
+		return nil, err
+	}
 	var ready struct{ Commit bool }
 	if err = p.response(&ready); err != nil {
 		return nil, err

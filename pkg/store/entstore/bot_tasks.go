@@ -105,17 +105,7 @@ func (r *botRepository) GetTaskRevision(c context.Context, b store.BotID, ref st
 	if e != nil {
 		return nil, e
 	}
-	rows, e := d.readTaskPublications(c, b)
-	if e != nil {
-		return nil, e
-	}
-	for _, v := range rows {
-		p := v.Publication
-		if p.TaskID == ref.TaskID && p.Candidate.Ref == ref && p.State == store.BotTaskPublicationCommitted {
-			return p.Candidate.Clone(), nil
-		}
-	}
-	return nil, store.ErrBotNotFound
+	return d.readCommittedTaskRevision(c, b, ref)
 }
 func (r *botRepository) taskMutation(c context.Context, tx botDB, m store.BotTaskMutation) (*botStoredRecord, error) {
 	rec, e := r.skillMutation(c, tx, store.BotSkillMutation{BotID: m.BotID, Lease: m.Lease, ActorID: m.ActorID, IdempotencyKey: m.IdempotencyKey}, m.Lease.RunID != uuid.Nil)
@@ -140,40 +130,37 @@ func (r *botRepository) PrepareTaskPublication(c context.Context, q store.BotTas
 			return e
 		}
 		d := tx.(botTaskDB)
-		rows, e := d.readTaskPublications(c, q.Task.BotID)
+		v, e := d.findTaskPublicationByKey(c, q.Task.BotID, q.Mutation.IdempotencyKey)
 		if e != nil {
 			return e
 		}
-		for _, v := range rows {
-			if v.Mutation.IdempotencyKey == q.Mutation.IdempotencyKey {
-				candidate := *q.Candidate.Clone()
-				candidate.Ref.Revision = v.Publication.Candidate.Ref.Revision
-				candidate.Ref.Digest = candidate.ContentDigest()
-				if !reflect.DeepEqual(v.Publication.Candidate, candidate) ||
-					!reflect.DeepEqual(v.Publication.ExpectedHead, q.ExpectedHead) ||
-					v.Task.ID != q.Task.ID || v.Task.Title != q.Task.Title || v.Task.Status != q.Task.Status ||
-					v.Mutation.ExpectedRevision != q.Mutation.ExpectedRevision ||
-					v.Mutation.AuthorityConstraintRef != q.Mutation.AuthorityConstraintRef ||
-					v.Mutation.ActorID != q.Mutation.ActorID ||
-					v.Mutation.Lease.BotID != q.Mutation.Lease.BotID || v.Mutation.Lease.RunID != q.Mutation.Lease.RunID ||
-					v.Mutation.Lease.WorkerID != q.Mutation.Lease.WorkerID || v.Mutation.Lease.Fence != q.Mutation.Lease.Fence {
-					return store.ErrBotConflict
-				}
-				p := v.Publication
-				out = &p
-				return nil
+		if v != nil {
+			candidate := *q.Candidate.Clone()
+			candidate.Ref.Revision = v.Publication.Candidate.Ref.Revision
+			candidate.Ref.Digest = candidate.ContentDigest()
+			if !reflect.DeepEqual(v.Publication.Candidate, candidate) ||
+				!reflect.DeepEqual(v.Publication.ExpectedHead, q.ExpectedHead) ||
+				v.Task.ID != q.Task.ID || v.Task.Title != q.Task.Title || v.Task.Status != q.Task.Status ||
+				v.Mutation.ExpectedRevision != q.Mutation.ExpectedRevision ||
+				v.Mutation.AuthorityConstraintRef != q.Mutation.AuthorityConstraintRef ||
+				v.Mutation.ActorID != q.Mutation.ActorID ||
+				v.Mutation.Lease.BotID != q.Mutation.Lease.BotID || v.Mutation.Lease.RunID != q.Mutation.Lease.RunID ||
+				v.Mutation.Lease.WorkerID != q.Mutation.Lease.WorkerID || v.Mutation.Lease.Fence != q.Mutation.Lease.Fence {
+				return store.ErrBotConflict
 			}
+			p := v.Publication
+			out = &p
+			return nil
 		}
 		if !reflect.DeepEqual(q.Candidate.Parent, q.ExpectedHead) {
 			return store.ErrBotConflict
 		}
-		// Allocate from ALL immutable candidates, not just the committed head.
-		// Keep the supplied digest validation above before server normalization.
-		nextCandidate := int64(1)
-		for _, v := range rows {
-			if v.Publication.TaskID == q.Task.ID && v.Publication.Candidate.Ref.Revision >= nextCandidate {
-				nextCandidate = v.Publication.Candidate.Ref.Revision + 1
-			}
+		// Allocate from all immutable candidates for this task, not only the
+		// committed head. The database returns the maximum without hydrating
+		// unrelated publication envelopes.
+		nextCandidate, e := d.nextTaskCandidateRevision(c, q.Task.BotID, q.Task.ID)
+		if e != nil {
+			return e
 		}
 		q.Candidate = *q.Candidate.Clone()
 		q.Candidate.Ref.Revision = nextCandidate

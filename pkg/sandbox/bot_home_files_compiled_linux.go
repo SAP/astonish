@@ -54,6 +54,10 @@ func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) 
 		return p.write()
 	case "gc_content":
 		return p.gcContent()
+	case "gc_content_begin":
+		return p.gcContentInventory()
+	case "gc_content_batch", "gc_content_complete":
+		return errors.New("invalid standalone gc content frame")
 	default:
 		return errors.New("invalid file operation")
 	}
@@ -138,6 +142,9 @@ type homeFileRequest struct {
 	CreateOnly bool    `json:"create_only"`
 	Expected   string  `json:"expected"`
 	Readback   bool    `json:"readback"`
+	Version    int     `json:"version,omitempty"`
+	Batches    int     `json:"batches,omitempty"`
+	Batch      int     `json:"batch,omitempty"`
 	// Cutoff and Referenced are maintenance-only: they parameterize gc_content,
 	// which reclaims old unreachable immutable content objects. Both are
 	// supplied by trusted storage code, never by a model tool.
@@ -787,6 +794,54 @@ func (p *compiledHomeFiles) gcBarrier() error {
 	return nil
 }
 
+// gcContentInventory reads a versioned complete reference closure before the
+// helper emits its only commit barrier. Frames are bounded by the input reader,
+// ordered, and duplicate-free so an interrupted or malformed inventory cannot
+// trigger any scan or deletion.
+func (p *compiledHomeFiles) gcContentInventory() error {
+	begin := p.q
+	if !begin.Private || begin.Version != 1 || begin.Batches < 0 || begin.Cutoff == "" || len(begin.Referenced) != 0 {
+		return errors.New("invalid gc content inventory begin")
+	}
+	refs := make([]string, 0)
+	seen := make(map[string]struct{})
+	for i := 0; i < begin.Batches; i++ {
+		line, err := p.in.ReadSlice('\n')
+		if err != nil || len(line) > 65536 {
+			return errors.New("invalid gc content inventory batch")
+		}
+		var batch homeFileRequest
+		if err := json.Unmarshal(line, &batch); err != nil || batch.Op != "gc_content_batch" || batch.Version != 1 || batch.Batch != i || batch.Batches != begin.Batches || batch.Private != begin.Private || batch.Cutoff != "" || len(batch.Referenced) == 0 {
+			return errors.New("invalid gc content inventory batch")
+		}
+		for _, key := range batch.Referenced {
+			name, ok := strings.CutPrefix(key, BotHomeContentPrefix)
+			if !ok {
+				return errHomeForbidden
+			}
+			if _, valid := ValidateBotHomeContentObjectName(name); !valid {
+				return errHomeForbidden
+			}
+			if _, duplicate := seen[key]; duplicate {
+				return errors.New("duplicate gc content reference")
+			}
+			seen[key] = struct{}{}
+			refs = append(refs, key)
+		}
+	}
+	line, err := p.in.ReadSlice('\n')
+	if err != nil || len(line) > 65536 {
+		return errors.New("incomplete gc content inventory")
+	}
+	var complete homeFileRequest
+	if err := json.Unmarshal(line, &complete); err != nil || complete.Op != "gc_content_complete" || complete.Version != 1 || complete.Batches != begin.Batches || complete.Private != begin.Private || complete.Cutoff != begin.Cutoff || complete.Batch != 0 || len(complete.Referenced) != 0 {
+		return errors.New("incomplete gc content inventory")
+	}
+	begin.Op = "gc_content"
+	begin.Referenced = refs
+	return p.gcContentWithReferences(begin)
+}
+
 // gcContent reclaims old, unreachable immutable objects in the private
 // content-v1 namespace of an already authorized retained Home. It is reachable
 // only through trusted storage maintenance, never a model tool, and it is not a
@@ -796,6 +851,16 @@ func (p *compiledHomeFiles) gcBarrier() error {
 // commit barrier separates validation from deletion so an enclosing SQL
 // transaction can still abort the sweep.
 func (p *compiledHomeFiles) gcContent() error {
+	if p.q.Op == "gc_content" {
+		return p.gcContentWithReferences(p.q)
+	}
+	return errors.New("invalid gc content request")
+}
+
+// gcContentWithReferences owns the destructive portion after the complete
+// reference inventory has been validated by gcContentInventory.
+func (p *compiledHomeFiles) gcContentWithReferences(q homeFileRequest) error {
+	p.q = q
 	if !p.q.Private || p.private == nil || p.q.Cutoff == "" {
 		return errHomeForbidden
 	}

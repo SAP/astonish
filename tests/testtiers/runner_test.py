@@ -117,6 +117,7 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/daemon', 'TestBotSharedResourcesResetHTTP', 'pkg/daemon/bot_shared_resources_test.go'),
     ('./pkg/daemon', 'TestBotExecutorIdentityHTTP', 'pkg/daemon/bot_worker_candidates_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgeEvidenceConflictHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/daemon', 'TestBotKnowledgeRefreshedCredentialHeldHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgeRecallReopenedChatWithoutMemorySave', 'pkg/daemon/bot_knowledge_pending_test.go'),
     ('./pkg/daemon', 'TestBotCostDeliveryDurabilityHTTP', 'pkg/daemon/bot_worker_meter_resume_test.go'),
     ('./pkg/daemon', 'TestBotWorkerMaintainTerminalExecutorAfterRestart', 'pkg/daemon/bot_worker_candidates_test.go'),

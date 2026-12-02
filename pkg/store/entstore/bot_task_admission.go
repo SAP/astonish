@@ -2,6 +2,8 @@ package entstore
 
 import (
 	"context"
+	"errors"
+
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
@@ -26,18 +28,15 @@ func pinTaskHead(ctx context.Context, tx botDB, botID uuid.UUID, taskID *uuid.UU
 	if task.BotID != botID || task.Status == store.BotTaskArchived || task.Head == nil {
 		return nil, store.ErrBotConflict
 	}
-	publications, err := db.readTaskPublications(ctx, botID)
+	revision, err := db.readCommittedTaskRevision(ctx, botID, *task.Head)
 	if err != nil {
+		if errors.Is(err, store.ErrBotNotFound) {
+			return nil, store.ErrBotConflict
+		}
 		return nil, err
 	}
-	for _, p := range publications {
-		if p.Publication.State == store.BotTaskPublicationCommitted && p.Publication.Candidate.Ref == *task.Head {
-			revision := p.Publication.Candidate.Clone()
-			if err := revision.Validate(task.Status); err != nil {
-				return nil, err
-			}
-			return revision, nil
-		}
+	if err := revision.Validate(task.Status); err != nil {
+		return nil, err
 	}
-	return nil, store.ErrBotConflict
+	return revision, nil
 }

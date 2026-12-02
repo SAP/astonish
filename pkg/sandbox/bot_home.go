@@ -211,6 +211,36 @@ func BotHomeContentGCReferenceKeys(referenced map[string]struct{}) ([]string, er
 	return keys, nil
 }
 
+// BotHomeContentGCReferenceBatches frames a complete sorted closure below the
+// helper's 64 KiB input limit. The begin and complete frames carry no names;
+// every name is sent exactly once in an ordered batch frame.
+func BotHomeContentGCReferenceBatches(keys []string) ([][]string, error) {
+	const maxFrame = 60 << 10
+	batches := make([][]string, 0, 1)
+	for _, key := range keys {
+		if _, err := BotHomeContentGCReferenceKeys(map[string]struct{}{key: {}}); err != nil {
+			return nil, err
+		}
+		if len(batches) == 0 {
+			batches = append(batches, nil)
+		}
+		candidate := append(append([]string(nil), batches[len(batches)-1]...), key)
+		raw, err := json.Marshal(struct {
+			Op         string   `json:"op"`
+			Referenced []string `json:"referenced"`
+		}{"gc_content_batch", candidate})
+		if err != nil || len(raw)+1 > maxFrame {
+			if len(batches[len(batches)-1]) == 0 {
+				return nil, errors.New("sandbox: oversized content reference")
+			}
+			batches = append(batches, []string{key})
+			continue
+		}
+		batches[len(batches)-1] = candidate
+	}
+	return batches, nil
+}
+
 // ValidateBotHomeArtifactPath rejects aliases as well as traversal, so metadata
 // has one canonical, platform-independent relative path.
 func ValidateBotHomeArtifactPath(p string) error {

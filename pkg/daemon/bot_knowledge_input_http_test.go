@@ -676,6 +676,8 @@ func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
 			r1 := commit("Update preferences/format.md")
 			r2 := commit("Also review preferences/format.md")
 
+			const freshSecret = "rotated-secret-material-alpha&beta-\"\\\\line\n0123456789"
+			const resumedSecret = "rotated-secret-material-beta&gamma-\"\\\\line\n9876543210"
 			d := store.BotKnowledgeExtractionDecision{
 				SchemaVersion: 1,
 				Kind:          store.BotKnowledgeDecisionChanges,
@@ -683,7 +685,7 @@ func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
 				Proposals: []store.BotKnowledgeProposal{{
 					Kind:    store.BotKnowledgeProposalPreference,
 					Path:    "preferences/format.md",
-					Content: "# Format\nMarker: rotated-secret-material-alpha-0123456789\n",
+					Content: "# Format\nMarker: " + freshSecret + "\n",
 				}},
 			}
 			decision, _ := json.Marshal(d)
@@ -694,7 +696,7 @@ func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
 			llm.calls = 0
 
 			// 1. Register a credential secret matching the committed prior file before PrepareInput runs on r1.
-			redactor.AddSecret("rotated-alpha", "rotated-secret-material-alpha-0123456789")
+			redactor.AddSecret("rotated-alpha", freshSecret)
 			if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r1); err != nil {
 				t.Fatalf("r1 process error: %v", err)
 			}
@@ -707,8 +709,8 @@ func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
 			prepared2 := r2.Input.Clone()
 			prepared2.PriorFiles, prepared2.Selection.PriorFiles = selectKnowledgePriorFilesForSource([]store.BotKnowledgeFileSummary{{
 				Path:    "preferences/format.md",
-				Digest:  store.BotKnowledgeDigest("rotated-secret-material-beta-9876543210"),
-				Summary: "rotated-secret-material-beta-9876543210",
+				Digest:  store.BotKnowledgeDigest(resumedSecret),
+				Summary: resumedSecret,
 			}}, true, prepared2.OwnerMessage)
 			lease2, err := journal.ClaimBotKnowledgeExtraction(auth, r2.Input.Source, w.config.WorkerID, 25*time.Millisecond)
 			if err != nil {
@@ -719,7 +721,7 @@ func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(35 * time.Millisecond)
-			redactor.AddSecret("rotated-beta", "rotated-secret-material-beta-9876543210")
+			redactor.AddSecret("rotated-beta", resumedSecret)
 			if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r2); err != nil {
 				t.Fatalf("r2 process error: %v", err)
 			}

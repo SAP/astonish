@@ -496,12 +496,7 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 			if err != nil {
 				return original, err
 			}
-			rawOrig, err := json.Marshal(original)
-			if err != nil {
-				return original, err
-			}
-			texts := make([]string, 0, 1+2*len(projection.Files))
-			texts = append(texts, string(rawOrig))
+			texts := knowledgeSourceStrings(original)
 			files := make([]store.BotKnowledgeFileSummary, 0, len(projection.Files))
 			for _, f := range projection.Files {
 				texts = append(texts, f.Path, f.Content)
@@ -520,11 +515,7 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 			}
 			return i, nil
 		}, ValidateSource: func(ctx context.Context, in store.BotKnowledgeExtractionInput) error {
-			raw, err := json.Marshal(in)
-			if err != nil {
-				return err
-			}
-			return validateKnowledgeSourceRedaction(ctx, requireRedactor, string(raw))
+			return validateKnowledgeSourceRedaction(ctx, requireRedactor, knowledgeSourceStrings(in)...)
 		}, Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
 			if price == nil {
 				return nil
@@ -560,6 +551,18 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		return nil
 	} // repository durably Held; never regenerate
 	return e
+}
+
+func knowledgeSourceStrings(in store.BotKnowledgeExtractionInput) []string {
+	out := make([]string, 0, 5+5*len(in.Outcome.Tools)+2*len(in.PriorFiles))
+	out = append(out, in.OwnerMessage, in.Conversation, in.Outcome.Answer, in.Outcome.Failure, in.Outcome.Review)
+	for _, tool := range in.Outcome.Tools {
+		out = append(out, tool.ID, tool.Name, tool.Arguments, tool.Result, tool.Failure)
+	}
+	for _, file := range in.PriorFiles {
+		out = append(out, file.Path, file.Summary)
+	}
+	return out
 }
 
 func validateKnowledgeSourceRedaction(ctx context.Context, requireRedactor bool, texts ...string) error {

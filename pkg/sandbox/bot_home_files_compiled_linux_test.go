@@ -682,6 +682,58 @@ func TestCompiledHomeFilesContentGC(t *testing.T) {
 			t.Fatalf("missing namespace: %+v %v", report, err)
 		}
 	})
+	t.Run("frames-large-complete-inventory", func(t *testing.T) {
+		f := newFixture(t, true)
+		references := make(map[string]struct{}, 1400)
+		for i := int64(1); i <= 1400; i++ {
+			name := objectName("memory", i, i)
+			write(t, f, name, "retained", true)
+			references[BotHomeContentPrefix+name] = struct{}{}
+		}
+		orphan := objectName("document", 2000, 1)
+		write(t, f, orphan, "orphan", true)
+		keys, err := BotHomeContentGCReferenceKeys(references)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batches, err := BotHomeContentGCReferenceBatches(keys)
+		if err != nil || len(batches) < 2 {
+			t.Fatalf("batches=%d err=%v", len(batches), err)
+		}
+		var input strings.Builder
+		encode := func(frame map[string]any) {
+			raw, err := json.Marshal(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(raw)+1 > 65536 {
+				t.Fatalf("oversized frame: %d", len(raw)+1)
+			}
+			input.Write(raw)
+			input.WriteByte('\n')
+		}
+		encode(map[string]any{"op": "gc_content_begin", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff})
+		for i, batch := range batches {
+			encode(map[string]any{"op": "gc_content_batch", "version": 1, "batches": len(batches), "batch": i, "private": true, "referenced": batch})
+		}
+		encode(map[string]any{"op": "gc_content_complete", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff})
+		input.WriteString("commit\n")
+		var out bytes.Buffer
+		if err := RunBotHomeFiles(f.home, f.private, strings.NewReader(input.String()), &out); err != nil {
+			t.Fatalf("framed gc: %v (%s)", err, out.String())
+		}
+		if strings.Count(out.String(), `"commit":true`) != 1 {
+			t.Fatalf("commit barriers: %s", out.String())
+		}
+		for key := range references {
+			if !exists(f, strings.TrimPrefix(key, BotHomeContentPrefix)) {
+				t.Fatalf("root removed: %s", key)
+			}
+		}
+		if exists(f, orphan) {
+			t.Fatal("old unreachable document survived")
+		}
+	})
 	t.Run("rejects-invalid-requests", func(t *testing.T) {
 		f := newFixture(t, true)
 		for _, q := range []map[string]any{

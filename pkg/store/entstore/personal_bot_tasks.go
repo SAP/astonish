@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -218,8 +217,6 @@ func (d personalBotDB) findTaskPublicationByKey(c context.Context, b uuid.UUID, 
 	if key == "" {
 		return nil, store.ErrBotInvalid
 	}
-	encodedKey, _ := json.Marshal(key)
-	needle := `"idempotency_key":` + string(encodedKey)
 	after := uuid.Nil
 	for {
 		rows, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.IDGT(after)).Order(ent.Asc(bottaskrevision.FieldID)).Limit(500).All(c)
@@ -228,8 +225,11 @@ func (d personalBotDB) findTaskPublicationByKey(c context.Context, b uuid.UUID, 
 		}
 		for _, row := range rows {
 			after = row.ID
-			raw, _ := row.Data["bot_record_v2"].(string)
-			if raw != "" && !strings.Contains(raw, needle) {
+			var record botTaskPublicationRecord
+			if e := decodeBotRecord(row.Data, &record); e != nil {
+				return nil, e
+			}
+			if record.Mutation.IdempotencyKey != key {
 				continue
 			}
 			v, e := d.readTaskPublication(c, b, row.ID)

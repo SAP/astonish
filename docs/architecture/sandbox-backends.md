@@ -128,8 +128,13 @@ exact server-generated `<kind>-<revision>-<32 lowercase hex>` shape before
 removing anything. A concurrent writer's `.stage-*` file is counted as
 in-flight and never collected; only old unreferenced `document` and `memory`
 snapshots are removed, after the host crosses the same one-shot commit barrier
-used by writes. A missing `content-v1` directory is an empty report, not an
-error, and Docker treats a missing workspace volume the same way rather than
+used by writes. For large closures, the trusted host sends a versioned
+`gc_content_begin` frame, ordered bounded `gc_content_batch` frames, then a
+matching `gc_content_complete` frame to one helper process. The helper rejects
+duplicate, malformed, short, EOF-truncated or incomplete inventories before it
+scans, reaches the barrier or deletes anything; every valid reference is
+preserved. A missing `content-v1` directory is an empty report, not an error,
+and Docker treats a missing workspace volume the same way rather than
 provisioning it. `TestCompiledHomeFilesContentGC` executes classification,
 denied commit, foreign layout, symlink and missing-namespace cases in Linux
 processes. See [Home retention](bots.md#retained-home-and-storage).

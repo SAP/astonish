@@ -146,6 +146,12 @@ func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64, h
 	if err := validateBotExecutorControls(rec.Control); err != nil {
 		return err
 	}
+	// A zero control version has no executor reservation. It cannot certify an
+	// explicit physical teardown, but it is not an executor predecessor once the
+	// generic cleanup path has fenced and released that logical attempt.
+	if rec.Control.ExecutorControlVersion == 0 {
+		return nil
+	}
 	for f, e := range rec.Control.Executors {
 		if rec.Control.ID == rid && f == fence {
 			continue
@@ -166,6 +172,18 @@ func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64, h
 	}
 	return nil
 }
+func legacyCleanupTeardownConfirmed(root *botStoredRecord, id store.BotID, runID store.RunID, fence int64) bool {
+	if root == nil || root.Metadata == nil {
+		return false
+	}
+	raw, ok := root.Metadata[botCleanupReceiptKey(store.BotCleanupRunTeardown)].(map[string]any)
+	if !ok {
+		return false
+	}
+	var receipt store.BotCleanupRequest
+	return botDecode(raw, &receipt) == nil && receipt.Kind == store.BotCleanupRunTeardown && receipt.BotID == id && receipt.RunID == runID && receipt.RunFence == fence && receipt.Fence == fence+1
+}
+
 func (d personalBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid store.RunID, fence int64, homes ...store.BotHomeBinding) error {
 	root, err := d.GetBot(ctx, id)
 	if err != nil {
@@ -184,10 +202,15 @@ func (d personalBotDB) executorPredecessors(ctx context.Context, id store.BotID,
 	for _, row := range rows {
 		rec, _, err := decodeExecutorRecord(row.Data)
 		if err != nil {
-			return err
+			if _, legacy := row.Data["bot_document"]; !legacy || !legacyCleanupTeardownConfirmed(root, id, row.ID, row.Fence) {
+				return err
+			}
+			continue
 		}
 		if err := executorPredecessorRecord(rec, rid, fence, homes...); err != nil {
-			return err
+			if rec.Control.ExecutorControlVersion != 0 || !legacyCleanupTeardownConfirmed(root, id, rec.Control.ID, rec.Control.Lease.Fence) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -207,10 +230,15 @@ func (d teamBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid
 	for _, row := range rows {
 		rec, _, err := decodeExecutorRecord(row.Data)
 		if err != nil {
-			return err
+			if _, legacy := row.Data["bot_document"]; !legacy || !legacyCleanupTeardownConfirmed(root, id, row.ID, row.Fence) {
+				return err
+			}
+			continue
 		}
 		if err := executorPredecessorRecord(rec, rid, fence, homes...); err != nil {
-			return err
+			if rec.Control.ExecutorControlVersion != 0 || !legacyCleanupTeardownConfirmed(root, id, rec.Control.ID, rec.Control.Lease.Fence) {
+				return err
+			}
 		}
 	}
 	return nil

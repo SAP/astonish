@@ -290,6 +290,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 	var sid, marker string
 	var status store.RunStatus
 	var fence int64
+	var legacy bool
 	var err error
 	switch d := cleanupBaseDB(db).(type) {
 	case personalBotDB:
@@ -298,6 +299,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 			return nil, personalBotError(e)
 		}
 		sid, status, fence = row.SessionID, store.RunStatus(row.Status), row.Fence
+		_, legacy = row.Data["bot_document"]
 		marker, err = cleanupRunMarker(row.Data)
 	case teamBotDB:
 		row, e := d.client.BotRun.Query().Where(tr.BotIDEQ(id), tr.IDEQ(rid)).Only(ctx)
@@ -305,6 +307,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 			return nil, teamBotError(e)
 		}
 		sid, status, fence = row.SessionID, store.RunStatus(row.Status), row.Fence
+		_, legacy = row.Data["bot_document"]
 		marker, err = cleanupRunMarker(row.Data)
 	default:
 		return nil, store.ErrBotUnsupported
@@ -317,7 +320,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 		return nil, store.ErrBotInvalid
 	}
 	result := &botStoredRun{Run: store.BotRun{ID: rid, BotID: id, SessionID: session, Status: status, Lease: store.BotLease{BotID: id, RunID: rid, Fence: fence}}, CommitHash: marker}
-	if executor, ok := cleanupBaseDB(db).(botExecutorDB); ok {
+	if executor, ok := cleanupBaseDB(db).(botExecutorDB); ok && !legacy {
 		rec, _, err := executor.readExecutorRecord(ctx, id, rid)
 		if err != nil {
 			return nil, err

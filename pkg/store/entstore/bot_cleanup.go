@@ -182,7 +182,7 @@ func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupReq
 	if run.Run.Lease.Fence != q.RunFence {
 		return store.ErrBotConflict
 	}
-	if run.Run.Status != store.RunInterrupted {
+	if run.Run.Status != store.RunInterrupted || run.ExecutorControlVersion == 0 {
 		return nil
 	}
 	// Optional wrappers used by stores without this capability retain old behavior.
@@ -194,7 +194,7 @@ func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupReq
 }
 
 func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) error {
-	if _, production := db.(botExecutorDB); !production || run.ExecutorControlVersion == 0 {
+	if _, production := db.(botExecutorDB); !production {
 		return nil
 	}
 	if run.ExecutorControlVersion != 1 {
@@ -213,6 +213,13 @@ func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) er
 		return store.ErrBotConflict
 	}
 	return nil
+}
+
+func checkCleanupExecutorReceipt(db botDB, run *botStoredRun, fence int64) error {
+	if run.ExecutorControlVersion == 0 {
+		return nil
+	}
+	return requireExecutorTeardownReceipt(db, run, fence)
 }
 
 func botCleanupReceiptKey(kind store.BotCleanupKind) string {
@@ -275,7 +282,7 @@ func (r *botRepository) checkCleanup(ctx context.Context, db botDB, rec botStore
 		if err != nil {
 			return false, err
 		}
-		if err = requireExecutorTeardownReceipt(db, run, q.RunFence); err != nil {
+		if err = checkCleanupExecutorReceipt(db, run, q.RunFence); err != nil {
 			return false, err
 		}
 	}

@@ -126,6 +126,8 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 			return nil
 		} else if _, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend); supported {
 			return store.ErrBotUnsupported // legacy compute has no immutable deletion authority
+		} else if _, durable := repo.(store.BotRunExecutorStore); durable {
+			return store.ErrBotConflict // an executor-capable store cannot accept alias-only proof
 		}
 	}
 	if handoff {

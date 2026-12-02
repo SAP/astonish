@@ -257,6 +257,8 @@ type approvalHome struct{ home store.BotHomeBinding }
 func (h approvalHome) Ensure(context.Context, bot.HomeRequest) (store.BotHomeBinding, error) {
 	return h.home, nil
 }
+func (h approvalHome) SupportsBotRunExecutorBinding() bool { return true }
+
 func (h approvalHome) BindRun(ctx context.Context, b bot.HomeRunBinding) error {
 	if b.Home != h.home {
 		return store.ErrBotConflict

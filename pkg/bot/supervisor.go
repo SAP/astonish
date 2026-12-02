@@ -253,6 +253,10 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 	var renewalErr error
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	renewInterval := s.config.RenewInterval
+	if renewInterval <= 0 {
+		renewInterval = s.config.LeaseDuration / 3
+	}
 	go func() {
 		defer close(done)
 		defer func() {
@@ -263,14 +267,16 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 			renewalErr = errors.Join(renewalErr, runCtx.Err())
 			l := latest
 			mu.Unlock()
-			cleanup, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			cancelErr := s.config.Runtime.Cancel(cleanup, l)
-			release()
-			mu.Lock()
-			renewalErr = errors.Join(renewalErr, cancelErr)
-			mu.Unlock()
+			if s.config.Runtime != nil {
+				cleanup, release := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				cancelErr := s.config.Runtime.Cancel(cleanup, l)
+				release()
+				mu.Lock()
+				renewalErr = errors.Join(renewalErr, cancelErr)
+				mu.Unlock()
+			}
 		}()
-		ticker := time.NewTicker(s.config.RenewInterval)
+		ticker := time.NewTicker(renewInterval)
 		defer ticker.Stop()
 		for {
 			select {

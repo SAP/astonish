@@ -44,6 +44,10 @@ func (h executorSupervisorHome) Ensure(context.Context, HomeRequest) (store.BotH
 	return h.home, nil
 }
 
+func (h executorSupervisorHome) SupportsBotRunExecutorBinding() bool {
+	return true
+}
+
 func TestBotExecutorSupervisorClaimsBeforeReservation(t *testing.T) {
 	owner, id, rid := uuid.New(), uuid.New(), uuid.New()
 	p := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true}

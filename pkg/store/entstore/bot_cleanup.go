@@ -194,7 +194,7 @@ func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupReq
 }
 
 func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) error {
-	if _, production := db.(botExecutorDB); !production {
+	if _, production := db.(botExecutorDB); !production || run.ExecutorControlVersion == 0 {
 		return nil
 	}
 	if run.ExecutorControlVersion != 1 {

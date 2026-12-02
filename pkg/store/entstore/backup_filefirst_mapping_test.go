@@ -20,6 +20,115 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBackupFileFirstMappingAdmissionScrubAndRerestore(t *testing.T) {
+	r, owner, worker, lease, home := executorFixture(t, store.BotScopeTeam)
+	if _, err := r.ReserveBotRunExecutor(worker, lease, home); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := r.db.(botExecutorDB).readExecutorRecord(owner, lease.BotID, lease.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := home
+	target.StorageKey = "first-destination"
+	target.Revision++
+	a := botRestoredHomeAdmission{Version: 1, Source: home, Target: target}
+	if err := holdRestoredBotExecutors(&rec.Control); err != nil {
+		t.Fatal(err)
+	}
+	rec.Control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{lease.Fence: a}
+	encoded, err := encodeRuntimeRecord(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]any{"id": lease.RunID.String(), "bot_id": lease.BotID.String(), "fence": lease.Fence, "data": encoded}
+	next := target
+	next.StorageKey = "second-destination"
+	next.Revision++
+	state := &fileFirstRestoreState{mapping: newFileFirstMapping(), admissions: map[store.BotID]botRestoredHomeAdmission{lease.BotID: {Version: 1, Source: target, Target: next}}}
+	if err := quiesceFileFirstRestoreRow("bot_runs", row, state); err != nil {
+		t.Fatal(err)
+	}
+	data, err := restoredBotDocument(row["data"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := decodeExecutorRecord(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission := restored.Control.RestoredExecutorAdmissions[lease.Fence]
+	if admission.Source != home || admission.Target != next || restored.Control.Executors[lease.Fence].Reservation.Home != home {
+		t.Fatal("re-restore rewrote source or reused destination")
+	}
+	if err := holdRestoredExecutorRow(row); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = restoredBotDocument(row["data"])
+	restored, _, err = decodeExecutorRecord(data)
+	if err != nil || len(restored.Control.RestoredExecutorAdmissions) != 0 {
+		t.Fatal("legacy hold kept imported admissions", err)
+	}
+	for _, legacy := range []bool{false, true} {
+		root := map[string]any{"fence": int64(1), "revision": int64(1), "status": string(store.BotPaused), "data": map[string]any{botRestoredHomeAdmissionKey: a, "preserved": "yes"}}
+		if legacy {
+			err = quiesceRestoredBotRow("bots", root)
+		} else {
+			err = mapFileFirstRow("bots", root, state)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata, _ := restoredBotDocument(root["data"])
+		if _, ok := metadata[botRestoredHomeAdmissionKey]; ok {
+			t.Fatal("import retained forged root admission")
+		}
+		if metadata["preserved"] != "yes" {
+			t.Fatal("scrub dropped unrelated metadata")
+		}
+	}
+	for _, imported := range []any{a, nil, "malformed", botRestoredHomeAdmission{Version: 99, Source: home, Target: target}} {
+		for _, trusted := range []bool{false, true} {
+			root := map[string]any{"id": lease.BotID.String(), "fence": int64(1), "revision": int64(1), "data": map[string]any{botRestoredHomeAdmissionKey: imported}}
+			fresh := botRestoredHomeAdmission{Version: 1, Source: target, Target: next}
+			destination := &fileFirstRestoreState{
+				mapping:    newFileFirstMapping(),
+				homes:      map[store.BotID]fileFirstBot{lease.BotID: {Bot: store.Bot{ID: lease.BotID, Home: next}, Selection: botContentHomeSelection{Home: next}}},
+				admissions: map[store.BotID]botRestoredHomeAdmission{},
+			}
+			if trusted {
+				destination.admissions[lease.BotID] = fresh
+			}
+			if err := mapFileFirstRow("bots", root, destination); err != nil {
+				t.Fatal(err)
+			}
+			if err := quiesceFileFirstRestoreRow("bots", root, destination); err != nil {
+				t.Fatal(err)
+			}
+			metadata, err := backupDocument(root, "data")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateFileFirstRootMetadata(metadata); err != nil {
+				t.Fatal("re-restored metadata cannot be re-exported", err)
+			}
+			value, ok := metadata[botRestoredHomeAdmissionKey]
+			if ok != trusted {
+				t.Fatal("imported root admission conferred authority")
+			}
+			if trusted {
+				var got botRestoredHomeAdmission
+				if err := botBackupDecodeValue(value, &got); err != nil || got != fresh {
+					t.Fatal("re-restore retained source archive authority instead of current destination", err)
+				}
+				if !trustedRestoredHomeAdmission(&botStoredRecord{Bot: store.Bot{Home: next}, Metadata: metadata}) {
+					t.Fatal("fresh destination evidence is not trusted")
+				}
+			}
+		}
+	}
+}
+
 func TestBackupFileFirstMappingIdentityPreservesSQLBytes(t *testing.T) {
 	_, _, db, _ := fileFirstExportFixture(t, "personal")
 	var definition string

@@ -41,9 +41,17 @@ func (d teamBotDB) readPendingKnowledge(c context.Context, id uuid.UUID, query s
 	q := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.Or(
 		kb.And(kb.StateIn(kb.StatePending, kb.StateExtracting), expired),
 		kb.And(kb.StateIn(kb.StatePrepared, kb.StateFilesReady), kb.Or(expired, kb.WorkerIDEQ(query.WorkerID))),
-	)).Order(teament.Asc(kb.FieldID)).Limit(limit)
+	)).Order(teament.Asc(kb.FieldSourceSequence), teament.Asc(kb.FieldID)).Limit(limit)
 	if after != uuid.Nil {
-		q.Where(kb.IDGT(after))
+		seq := query.AfterSequence
+		if seq == 0 {
+			cursor, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.IDEQ(after)).Only(c)
+			if err != nil {
+				return nil, teamBotError(err)
+			}
+			seq = cursor.SourceSequence
+		}
+		q.Where(kb.Or(kb.SourceSequenceGT(seq), kb.And(kb.SourceSequenceEQ(seq), kb.IDGT(after))))
 	}
 	rows, e := q.All(c)
 	if e != nil {
@@ -58,6 +66,13 @@ func (d teamBotDB) readPendingKnowledge(c context.Context, id uuid.UUID, query s
 		out = append(out, v.Record.Clone())
 	}
 	return out, nil
+}
+
+func (s *teamBotStore) PrepareBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, v int64, i store.BotKnowledgeExtractionInput) (*store.BotKnowledgeExtraction, error) {
+	return s.repository().PrepareBotKnowledgeExtraction(c, l, v, i)
+}
+func (d teamBotDB) earlierKnowledgeUnsettled(c context.Context, r store.BotKnowledgeExtraction) (bool, error) {
+	return d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(r.Input.Source.BotID), kb.StateIn(kb.StatePending, kb.StateExtracting, kb.StatePrepared, kb.StateFilesReady), kb.Or(kb.SourceSequenceLT(r.Input.Source.Sequence), kb.And(kb.SourceSequenceEQ(r.Input.Source.Sequence), kb.IDLT(r.ID)))).Exist(c)
 }
 
 var _ botKnowledgeDB = teamBotDB{}
@@ -149,6 +164,13 @@ func (d teamBotDB) validateKnowledgeHeads(c context.Context, r store.BotKnowledg
 		}
 		if e != nil {
 			return teamBotError(e)
+		}
+		provenance, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(r.Input.Source.BotID), kb.IDEQ(head.ExtractionID)).Only(c)
+		if err != nil {
+			return teamBotError(err)
+		}
+		if provenance.SourceSequence > r.Input.Source.Sequence {
+			return store.ErrBotKnowledgeStaleCAS
 		}
 		if p.ExpectedDigest == "" || head.Digest != p.ExpectedDigest {
 			return store.ErrBotKnowledgeStaleCAS

@@ -381,6 +381,27 @@ Build preserves the main command `go test -v -coverprofile=coverage.out ./...`. 
 
 This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred; main full execution is post-merge, not a replacement pre-merge gate. No under-five-minute runtime is promised before measurement. Controlled models are not real-provider acceptance; neither tier proves tagged PostgreSQL/K8s/E2E, browser opt-in or PTY acceptance. Existing `integration`, `e2e` and `pty` tags, targets and gating stay separate and unchanged.
 
+### Immutable Bot campaign and physical prerequisites
+
+`ORIGINAL_CONTROLLED_BASELINE` pins 105 exact package/root/source triples;
+`CONTROLLED_EXTENSIONS` preserves six existing additions and explicitly adds six
+composed cleanup/correction/paging/refill/memory-GC roots, for 117 total. Fixtures
+must not learn expected membership from the manifest. Registration adds exact
+source/rationale without weakening identity, excluded-execution, root/descendant
+run/pass or package-completion validators. Narrow guard/codec contracts stay fast.
+
+The composed roots use local SQLite and controlled models; they do not certify
+Docker or live Kubernetes/PostgreSQL. Physical Docker journeys (two lazy model-only
+turns, fresh-Home restore, restart cleanup, post-teardown automatic learning/recall
+and cold Task workspace) remain separately selected opt-ins. They require an
+explicit existing local `ASTONISH_SANDBOX_IMAGE` and absolute existing
+`ASTONISH_BOT_HOME_TEST_LAYERS`, immutable-object teardown and owned-helper absence.
+Missing explicit physical prerequisites block certification, never count as a
+passed/skipped physical acceptance. No pulls/provisioning/paid-provider calls are
+part of this local contract. Fake Kubernetes clients and frontend regression
+checks are source contracts, not live deployment proof. See
+[Bot acceptance boundaries](../TESTING.md#bot-lifecycle-and-learning-acceptance-boundaries).
+
 ### Preparation and cache contract
 
 Coverage-enabled discovery uses `go test -json -list '^Test' -covermode=atomic` without a discovery profile, making compilation compatible with later atomic coverage execution. Non-coverage listing remains supported. Listing initializes test binaries but runs no test bodies; exact names are discovered every invocation, not persisted in a custom inventory. `--count 1` forwards `-count=1`, disabling test-result caching while preserving Go build-cache reuse.

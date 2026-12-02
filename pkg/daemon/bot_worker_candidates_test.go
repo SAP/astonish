@@ -75,14 +75,18 @@ func TestBotWorkerCandidateOptimizedErrorsNeverReplayHistory(t *testing.T) {
 // This composed loopback HTTP/SQLite harness exercises the real cancellation
 // handler and the worker's trusted physical verifier, not a mock cancellation API.
 func TestBotWorkerCandidateTeardownHTTP(t *testing.T) {
-	testBotExecutorIdentityHTTP(t, false)
+	testBotExecutorIdentityHTTP(t, false, false)
 }
 
 func TestBotExecutorIdentityHTTP(t *testing.T) {
-	testBotExecutorIdentityHTTP(t, true)
+	testBotExecutorIdentityHTTP(t, true, false)
 }
 
-func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity bool) {
+func TestBotWorkerMaintainTerminalExecutorAfterRestart(t *testing.T) {
+	testBotExecutorIdentityHTTP(t, true, true)
+}
+
+func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity, maintenance bool) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	_, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
@@ -127,6 +131,9 @@ func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity bool) {
 		scenarios := []string{"bound"}
 		if executorIdentity {
 			scenarios = []string{"bound", "ambiguous", "legacy", "completed", "failed", "reserved", "rollback", "restore"}
+		}
+		if maintenance {
+			scenarios = []string{"completed", "failed"}
 		}
 		for _, scenario := range scenarios {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
@@ -243,7 +250,28 @@ func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity bool) {
 						t.Fatal("terminal live executor certified")
 					}
 					physicalExecutor.live = false
-					if err = worker.confirmCancelledRun(auth, repo, b.ID, run.ID); err != nil {
+					if maintenance {
+						worker = &BotWorker{config: BotWorkerConfig{WorkerID: "restarted-terminal", Backend: db, Sandbox: physicalExecutor, PollInterval: 10 * time.Millisecond}}
+						// Exercise started maintenance, never explicit Poll/maintainBot.
+						worker.Start(ctx)
+						deadline := time.Now().Add(5 * time.Second)
+						for {
+							control, e := repo.(store.BotRunExecutorStore).GetBotRunExecutor(auth, b.ID, run.ID, lease.Fence)
+							if e != nil {
+								worker.Stop()
+								t.Fatal(e)
+							}
+							if control.State == store.BotExecutorQuiesced {
+								break
+							}
+							if time.Now().After(deadline) {
+								worker.Stop()
+								t.Fatal("started restart maintenance did not settle terminal executor")
+							}
+							time.Sleep(10 * time.Millisecond)
+						}
+						worker.Stop()
+					} else if err = worker.confirmCancelledRun(auth, repo, b.ID, run.ID); err != nil {
 						t.Fatal("terminal cleanup", err)
 					}
 					nextLease, err := repo.ClaimRun(nextCtx, store.BotClaimRequest{BotID: b.ID, RunID: next.ID, WorkerID: "candidate-http", ExpiresAt: time.Now().Add(time.Minute)})

@@ -619,26 +619,32 @@ func (p *backendPool) ReleaseBotRunExecutor(identity store.BotExecutorIdentity) 
 	if !ok {
 		return store.ErrBotUnsupported
 	}
-	p.mu.Lock()
-	var clients []*backendNodeClient
-	for id, c := range p.clients {
-		if c.executor != nil && c.executor.reservation == identity.Reservation {
-			clients = append(clients, c)
-			delete(p.clients, id)
-		}
-	}
-	sid := identity.Reservation.CanonicalSessionID
-	if e := p.executors[sid]; e != nil && e.reservation == identity.Reservation {
-		delete(p.executors, sid)
-		delete(p.homes, sid)
-	}
-	p.mu.Unlock()
-	for _, c := range clients {
-		c.discard()
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, c := range clients {
+	if err := p.discardBotRunExecutor(ctx, identity.Reservation); err != nil {
+		return err
+	}
+	return b.RevokeBotRunExecutor(ctx, identity)
+}
+
+func (p *backendPool) DiscardBotRunExecutor(r store.BotExecutorReservation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return p.discardBotRunExecutor(ctx, r)
+}
+
+// Keep entries until cancellation is joined so an unsuccessful join is retryable.
+func (p *backendPool) discardBotRunExecutor(ctx context.Context, r store.BotExecutorReservation) error {
+	p.mu.Lock()
+	seen := make(map[*backendNodeClient]bool)
+	for _, c := range p.clients {
+		if c.executor != nil && c.executor.reservation == r {
+			seen[c] = true
+		}
+	}
+	p.mu.Unlock()
+	for c := range seen {
+		c.discard()
 		c.mu.Lock()
 		a := c.attempt
 		c.mu.Unlock()
@@ -650,7 +656,19 @@ func (p *backendPool) ReleaseBotRunExecutor(identity store.BotExecutorIdentity) 
 			}
 		}
 	}
-	return b.RevokeBotRunExecutor(ctx, identity)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, c := range p.clients {
+		if seen[c] {
+			delete(p.clients, id)
+		}
+	}
+	sid := r.CanonicalSessionID
+	if e := p.executors[sid]; e != nil && e.reservation == r {
+		delete(p.executors, sid)
+		delete(p.homes, sid)
+	}
+	return nil
 }
 
 // NewBackendPool constructs a ToolNodePool backed by the given Backend.

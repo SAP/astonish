@@ -21,12 +21,13 @@ import (
 type botBackupCodec string
 
 const (
-	botBackupLeaf     botBackupCodec = "bytes"
-	botBackupRun      botBackupCodec = "run-v2"
-	botBackupActivity botBackupCodec = "activity-v2"
-	botBackupSession  botBackupCodec = "session-v2"
-	botBackupMemory   botBackupCodec = "memory-v1"
-	botBackupApproval botBackupCodec = "approval-v2"
+	botBackupKnowledge botBackupCodec = "knowledge-v1"
+	botBackupLeaf      botBackupCodec = "bytes"
+	botBackupRun       botBackupCodec = "run-v2"
+	botBackupActivity  botBackupCodec = "activity-v2"
+	botBackupSession   botBackupCodec = "session-v2"
+	botBackupMemory    botBackupCodec = "memory-v1"
+	botBackupApproval  botBackupCodec = "approval-v2"
 )
 const botBackupMaxObjects = 100000
 const botBackupMaxTypedBytes int64 = 64 << 20
@@ -88,7 +89,7 @@ func validateBotBackupObject(o botBackupObject) error {
 		if r.Kind != store.BotContentEvidence && r.Kind != store.BotContentArtifact {
 			return store.ErrBotInvalid
 		}
-	case botBackupSession:
+	case botBackupSession, botBackupKnowledge:
 		if r.Kind != store.BotContentEvidence {
 			return store.ErrBotInvalid
 		}
@@ -161,6 +162,8 @@ func (i *botBackupInventory) rootsFromHome(botID store.BotID, rows []botHomeConf
 		}
 		codec := botBackupLeaf
 		switch row.kind {
+		case botHomeKnowledge:
+			codec = botBackupKnowledge
 		case botHomeApproval:
 			codec = botBackupApproval
 		case botHomeRun:
@@ -312,6 +315,19 @@ func botBackupDecode(r io.Reader, out any) error {
 func (i *botBackupInventory) children(o botBackupObject, r io.Reader) error {
 	var artifacts []store.BotArtifact
 	switch o.Codec {
+	case botBackupKnowledge:
+		var body botKnowledgeContent
+		if err := botBackupDecode(r, &body); err != nil {
+			return err
+		}
+		record := store.BotKnowledgeExtraction{Input: body.Input, PreparedInput: body.PreparedInput, State: store.BotKnowledgeExtractionHeld, HoldReason: body.HoldReason}
+		if body.PreparedInput != nil {
+			record.PreparedInputDigest = store.BotKnowledgeDigest(*body.PreparedInput)
+		}
+		if body.Input.Source.BotID != o.Ref.Scope.BotID || !validKnowledgeRetainedInput(record) || record.ValidatePreparedInput() != nil || body.Decision != nil && body.Decision.Validate() != nil {
+			return store.ErrBotInvalid
+		}
+		return nil
 	case botBackupLeaf:
 		return nil
 	case botBackupRun:
@@ -373,8 +389,8 @@ func (i *botBackupInventory) children(o botBackupObject, r io.Reader) error {
 		if err := botBackupDecode(r, &body); err != nil {
 			return err
 		}
-		if body.Format != 1 || body.BotID != o.Ref.Scope.BotID {
-			return store.ErrBotInvalid
+		if err := validateBotDiskMemoryCatalogue(&body, o.Ref.Scope.BotID); err != nil {
+			return err
 		}
 	default:
 		return store.ErrBotUnsupported

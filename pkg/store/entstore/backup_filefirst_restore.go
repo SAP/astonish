@@ -43,6 +43,7 @@ type fileFirstRestoreState struct {
 	mapping      *fileFirstMapping
 	files        map[string][]byte
 	homes        map[store.BotID]fileFirstBot
+	admissions   map[store.BotID]botRestoredHomeAdmission
 	interruptSQL bool
 }
 
@@ -119,7 +120,7 @@ func (s *Store) restoreFileFirstBackup(ctx context.Context, source string, opts 
 	// Reserve the whole staging root. A prior interrupted import is never adopted.
 	contentDir := filepath.Join(s.dataDir, "bot-content")
 	// Identity mappings still scrub imported authority and track logical digests.
-	state := &fileFirstRestoreState{files: map[string][]byte{}, homes: map[store.BotID]fileFirstBot{}, mapping: newFileFirstMapping()}
+	state := &fileFirstRestoreState{admissions: map[store.BotID]botRestoredHomeAdmission{}, files: map[string][]byte{}, homes: map[store.BotID]fileFirstBot{}, mapping: newFileFirstMapping()}
 	descriptors := map[backup.Scope]fileFirstScopeArchive{}
 	spooled := map[string]string{}
 	reader, err := backup.OpenReader(snapshot, backup.ReaderOptions{Passphrase: opts.Passphrase})
@@ -296,10 +297,12 @@ func (s *Store) restoreFileFirstBackup(ctx context.Context, source string, opts 
 			}
 			// Historical publications retain logical Home identity. A new physical
 			// generation and incremented revision fence the old compute binding.
+			sourceHome := b.Bot.Home
 			b.Bot.Home.Revision++
 			b.Bot.Home.StorageKey = target.Ref
 			b.Selection = botContentHomeSelection{Home: b.Bot.Home, Binding: *target}
 			state.homes[b.Bot.ID] = b
+			state.admissions[b.Bot.ID] = botRestoredHomeAdmission{Version: 1, Source: sourceHome, Target: b.Bot.Home}
 		}
 		err = mapFileFirstContent(ctx, spooled[d.ContentPath], contentDir, dir, state, backend, originalScope, opts)
 		if err != nil {
@@ -398,6 +401,10 @@ func quiesceFileFirstRestoreRow(table string, row map[string]any, state *fileFir
 			return err
 		}
 		metadata[botContentHomeSelectionKey] = b.Selection
+		delete(metadata, botRestoredHomeAdmissionKey)
+		if a, ok := state.admissions[b.Bot.ID]; ok && a.valid() && a.Target == b.Bot.Home {
+			metadata[botRestoredHomeAdmissionKey] = a
+		}
 		metadata["restore_reconciliation_required"] = true
 		row["data"] = metadata
 		rawHome, err := json.Marshal(b.Bot.Home)
@@ -408,6 +415,31 @@ func quiesceFileFirstRestoreRow(table string, row map[string]any, state *fileFir
 	case "bot_runs":
 		if err := holdRestoredExecutorRow(row); err != nil {
 			return err
+		}
+		if a, ok := state.admissions[backupUUID(row, "bot_id")]; ok {
+			data, err := restoredBotDocument(row["data"])
+			if err != nil {
+				return err
+			}
+			rec, _, err := decodeExecutorRecord(data)
+			if err != nil {
+				return err
+			}
+			rec.Control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{}
+			for fence, e := range rec.Control.Executors {
+				// Keep the original source across repeated restores, but admit only to
+				// the newly physically verified target; never import old admissions.
+				admission := a
+				admission.Source = e.Reservation.Home
+				if !admission.valid() {
+					return store.ErrBotConflict
+				}
+				rec.Control.RestoredExecutorAdmissions[fence] = admission
+			}
+			row["data"], err = encodeRuntimeRecord(rec)
+			if err != nil {
+				return err
+			}
 		}
 		// Only terminal runs pass archive verification. Typed content and its
 		// SQL envelope have already had admission/lease authority scrubbed.

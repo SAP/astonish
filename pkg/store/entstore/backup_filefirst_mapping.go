@@ -298,6 +298,13 @@ func mapFileFirstArtifacts(artifacts []store.BotArtifact, refs map[store.BotCont
 }
 func mapFileFirstBody(o botBackupObject, raw []byte, refs map[store.BotContentRef]store.BotContentRef) ([]byte, error) {
 	switch o.Codec {
+	case botBackupKnowledge:
+		var body botKnowledgeContent
+		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
+			return nil, err
+		}
+		// No content refs are embedded in issuer/prepared text; preserve exact bytes.
+		return raw, nil
 	case botBackupRun:
 		var body botRunContent
 		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
@@ -393,6 +400,7 @@ func mapFileFirstRow(table string, row map[string]any, state *fileFirstRestoreSt
 		if err != nil {
 			return err
 		}
+		delete(data, botRestoredHomeAdmissionKey)
 		if v, ok := data[botMemoryHeadKey]; ok {
 			var ref store.BotContentRef
 			if err = botBackupDecodeValue(v, &ref); err != nil {

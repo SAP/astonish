@@ -264,24 +264,46 @@ func TestBotMemoryReattributedDuringStaging(t *testing.T) {
 			}
 			rows, _ := svc.List(ctx, "", 10, 0)
 			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseStaging := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseStaging)
 			blockBotMemoryStaging(t, bots, entered, release)
 			done := make(chan error, 1)
-			go func() { done <- svc.Update(ctx, rows[0].ID, "stolen", "") }()
+			// Select an unchanged snapshot so the competing reattribution can
+			// still use its original CAS once the staging transaction settles.
+			go func() { done <- svc.Update(ctx, rows[0].ID, "original", "") }()
 			select {
 			case <-entered:
 			case <-time.After(5 * time.Second):
 				t.Fatal("disk staging not reached")
 			}
 			disk, _ := bots.(store.BotMemoryStoreProvider).BotMemoryStore(a.ID)
-			err := changeBotDiskMemory(ctx, disk.(*botDiskMemoryStore).repo.db, a.ID, rows[0], func(e *botDiskMemoryEntry) error {
-				e.Row.SessionID = b.HomeSessionID.String()
-				return nil
-			})
-			close(release)
-			if err != nil {
+			reattributed := make(chan error, 1)
+			started := make(chan struct{})
+			go func() {
+				close(started)
+				reattributed <- changeBotDiskMemory(ctx, disk.(*botDiskMemoryStore).repo.db, a.ID, rows[0], func(e *botDiskMemoryEntry) error {
+					e.Row.SessionID = b.HomeSessionID.String()
+					return nil
+				})
+			}()
+			<-started
+			select {
+			case err := <-reattributed:
+				t.Fatalf("reattribution crossed unsettled staging selection: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			releaseStaging()
+			if err := <-done; err != nil {
+				t.Fatalf("staging selection: %v", err)
+			}
+			if err := <-reattributed; err != nil {
 				t.Fatal(err)
 			}
-			if err := <-done; !errors.Is(err, store.ErrBotConflict) && !errors.Is(err, store.ErrBotForbidden) {
+			// Reattribution cannot interleave with staging anymore, but a write
+			// carrying the earlier authorized snapshot must still fail closed.
+			err := bots.(store.BotMemoryMutationStore).MutateBotMemory(ctx, disk, a.ID, store.BotMemoryMutation{Kind: store.BotMemoryUpdate, Previous: rows[0], Entry: store.MemoryEntry{Content: "stolen"}})
+			if !errors.Is(err, store.ErrBotConflict) && !errors.Is(err, store.ErrBotForbidden) {
 				t.Errorf("reattributed mutation: %v", err)
 			}
 			// A delete carrying the service's earlier authorized snapshot must

@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/launcher"
+	"github.com/SAP/astonish/pkg/provider"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"io"
 	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -254,6 +259,265 @@ func TestAllModeDockerModelScript(t *testing.T) {
 	if m.calls != 8 || m.exactReads != 3 || m.childID != "actual-reader" {
 		t.Fatalf("incomplete script: %+v", m)
 	}
+}
+
+func TestPhysicalDockerFixtureContract(t *testing.T) {
+	layers := t.TempDir()
+	shell := filepath.Join(layers, sandbox.BaseTemplateID, "rootfs", "bin", "sh")
+	if err := os.MkdirAll(filepath.Dir(shell), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shell, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, optIn, image, layers, inspected string
+		inspectErr                            error
+		wantErr, wantInspect                  bool
+	}{
+		{name: "no opt-in", image: "local", layers: layers, wantErr: true},
+		{name: "invalid opt-in", optIn: "true", image: "local", layers: layers, wantErr: true},
+		{name: "missing image", optIn: "1", layers: layers, wantErr: true},
+		{name: "blank image", optIn: "1", image: "  ", layers: layers, wantErr: true},
+		{name: "missing layers", optIn: "1", image: "local", wantErr: true},
+		{name: "relative layers", optIn: "1", image: "local", layers: "layers", wantErr: true},
+		{name: "nonexistent layers", optIn: "1", image: "local", layers: filepath.Join(layers, "missing"), wantErr: true},
+		{name: "image absent locally", optIn: "1", image: "local", layers: layers, inspectErr: fmt.Errorf("not found"), wantErr: true, wantInspect: true},
+		{name: "mutable inspect result", optIn: "1", image: "local", layers: layers, inspected: "local:latest", wantErr: true, wantInspect: true},
+		{name: "empty inspect result", optIn: "1", image: "local", layers: layers, wantErr: true, wantInspect: true},
+		{name: "invalid digest", optIn: "1", image: "local", layers: layers, inspected: "sha256:" + strings.Repeat("z", 64), wantErr: true, wantInspect: true},
+		{name: "explicit existing fixture", optIn: "1", image: "local", layers: layers, inspected: id + "\n", wantInspect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			got, err := validatePhysicalDockerFixture(tc.optIn, tc.image, tc.layers, func(image string) (string, error) {
+				calls++
+				if image != tc.image {
+					t.Fatal("image selection changed")
+				}
+				return tc.inspected, tc.inspectErr
+			})
+			if (err != nil) != tc.wantErr || (!tc.wantErr && got != id) || (calls == 1) != tc.wantInspect {
+				t.Fatalf("id=%q err=%v inspections=%d", got, err, calls)
+			}
+		})
+	}
+}
+
+func TestBotLazyModelOnlySequentialDockerAcceptance(t *testing.T) {
+	f := newExecutorDockerAcceptance(t)
+	for i := 0; i < 2; i++ {
+		r := f.runModelOnly(fmt.Sprintf("ordinary-%d", i))
+		c, err := f.repo.(store.BotRunExecutorStore).GetBotRunExecutor(f.ctx, f.bot.ID, r.ID, r.Lease.Fence)
+		if err != nil || c.State != store.BotExecutorWithdrawn || c.Identity != nil {
+			t.Fatalf("model-only settlement: %+v %v", c, err)
+		}
+		// An immutable pool binding rejects a different reservation if stale
+		// metadata survived. The second real shared-Chat turn proves disposal.
+		out, err := exec.CommandContext(f.ctx, "docker", "ps", "-a", "--filter", "label=astonish.session_id="+f.bot.HomeSessionID.String(), "--format", "{{.ID}}").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("model-only turn created compute: %s %v", out, err)
+		}
+	}
+}
+
+type executorDockerAcceptance struct {
+	t                *testing.T
+	ctx              context.Context
+	root, org, owner string
+	db               *entstore.Store
+	backend          sandbox.Backend
+	pool             sandbox.ToolNodePool
+	worker           *BotWorker
+	repo             store.BotStore
+	bot              *store.Bot
+}
+
+// validatePhysicalDockerFixture is deliberately independent of Docker so its
+// fail-closed prerequisite contract can be tested without physical infrastructure.
+// inspect must only inspect an existing local image, never pull or build it.
+func validatePhysicalDockerFixture(optIn, image, layers string, inspect func(string) (string, error)) (string, error) {
+	if optIn != "1" {
+		return "", fmt.Errorf("physical acceptance requires ASTONISH_TEST_DOCKER=1; missing prerequisites are not skipped acceptance")
+	}
+	if strings.TrimSpace(image) == "" || !filepath.IsAbs(layers) {
+		return "", fmt.Errorf("explicit existing local image and absolute existing layers required")
+	}
+	if info, err := os.Stat(filepath.Join(layers, sandbox.BaseTemplateID, "rootfs", "bin", "sh")); err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("existing base layer shell required: %v", err)
+	}
+	id, err := inspect(image)
+	if err != nil {
+		return "", fmt.Errorf("existing local image required (no pulls): %w", err)
+	}
+	id = strings.TrimSpace(id)
+	if !strings.HasPrefix(id, "sha256:") || len(id) != len("sha256:")+64 {
+		return "", fmt.Errorf("image inspection did not return an immutable image ID")
+	}
+	for _, c := range strings.TrimPrefix(id, "sha256:") {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return "", fmt.Errorf("image inspection returned an invalid immutable image ID")
+		}
+	}
+	return id, nil
+}
+
+func physicalDockerFixtureImage(t *testing.T, ctx context.Context) (string, string) {
+	t.Helper()
+	layers := os.Getenv("ASTONISH_BOT_HOME_TEST_LAYERS")
+	image, err := validatePhysicalDockerFixture(os.Getenv("ASTONISH_TEST_DOCKER"), os.Getenv("ASTONISH_SANDBOX_IMAGE"), layers, func(image string) (string, error) {
+		out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", out, err)
+		}
+		return string(out), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return image, layers
+}
+
+func assertPhysicalHomeDetached(t *testing.T, ctx context.Context, home string) {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, "docker", "ps", "-a", "--filter", "volume="+home, "--format", "{{.ID}}").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("retained Home attachment/helper leaked: %s %v", out, err)
+	}
+	if out, err := exec.CommandContext(ctx, "docker", "volume", "inspect", home).CombinedOutput(); err != nil {
+		t.Fatalf("retained Home deleted: %s %v", out, err)
+	}
+}
+
+// Every prerequisite is explicit. This fixture never pulls/builds images or
+// resolves a paid provider; only the model is scripted, Chat and pool are real.
+func newExecutorDockerAcceptance(t *testing.T) *executorDockerAcceptance {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	t.Cleanup(cancel)
+	image, layers := physicalDockerFixtureImage(t, ctx)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", wd)
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	local, err := sandbox.NewLocalSessionStore(filepath.Join(root, "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := sandbox.NewBackend(sandbox.BackendFactoryConfig{Kind: sandbox.BackendKindDocker, Sessions: sandbox.NewSessionRegistryFromStore(local), Docker: sandbox.DockerRuntimeConfig{SandboxImage: image, LayersDir: layers, UppersDir: filepath.Join(root, "uppers"), OverlayMode: "fuse"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, owner := setupChannelResolverFixture(t, "executor-"+uuid.NewString(), "team", "telegram", uuid.NewString())
+	db := platform.(*entstore.Store)
+	// Resolve the unique test organization without depending on ambient config.
+	orgs, err := db.Organizations().List(ctx)
+	if err != nil || len(orgs) != 1 {
+		t.Fatalf("fixture orgs: %v %v", orgs, err)
+	}
+	org := orgs[0].Slug
+	t.Cleanup(func() {
+		c, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		out, e := exec.CommandContext(c, "docker", "network", "inspect", "astonish-org-"+org).CombinedOutput()
+		if e != nil {
+			return
+		}
+		var rows []struct {
+			ID         string `json:"Id"`
+			Labels     map[string]string
+			Containers map[string]json.RawMessage
+		}
+		if json.Unmarshal(out, &rows) != nil || len(rows) != 1 || rows[0].Labels["astonish.org"] != org || len(rows[0].Containers) != 0 {
+			t.Error("refusing nonowned/attached acceptance network cleanup")
+			return
+		}
+		if out, e := exec.CommandContext(c, "docker", "network", "rm", rows[0].ID).CombinedOutput(); e != nil {
+			t.Errorf("owned network cleanup: %s %v", out, e)
+		}
+	})
+	pool := sandbox.NewBackendPool(b, sandbox.ResourceLimits{})
+	registry := execution.NewBotTurnAuthorizationRegistry(32)
+	t.Cleanup(registry.Close)
+	w, release, err := newProductionBotWorker(db, &config.AppConfig{}, &launcher.ChatCatalogResources{Backend: b, Pool: pool}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	w.config.ModelOptions = provider.BudgetLLMOptions{SupportsOutputLimit: true, MaxOutputTokens: 4096}
+	w.config.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+		return &allModeModelOnlyScript{inner: mediateDaemonModel(&workerTestModel{})}, nil
+	}
+	auth, _, err := w.authenticateOwner(ctx, BotSchedulerScope{org, "team", owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ods, err := db.ForOrg(org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := ods.ForUser(owner).Bots()
+	v := store.DefaultBotVersion()
+	v.Charter = "Answer the owner without tools."
+	bot, err := repo.Create(auth, store.BotCreateRequest{Name: "Executor acceptance", OwnerID: uuid.MustParse(owner), Version: v, IdempotencyKey: "executor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err = w.provisionHome(auth, repo, bot.ID, bot.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ods.ForUser(owner).SetSessionPin(auth, bot.HomeSessionID.String(), "controlled", "model"); err != nil {
+		t.Fatal(err)
+	}
+	f := &executorDockerAcceptance{t: t, ctx: auth, root: root, org: org, owner: owner, db: db, backend: b, pool: pool, worker: w, repo: repo, bot: bot}
+	t.Cleanup(func() {
+		w.Stop()
+		pool.Cleanup()
+		h := &sandbox.BotHomeBinding{Backend: sandbox.BackendKindDocker, Ref: bot.Home.StorageKey, Scope: sandbox.BotHomeScope{OrgID: org, TeamID: "team", UserID: owner, BotID: bot.ID.String()}}
+		c, stop := context.WithTimeout(context.Background(), 60*time.Second)
+		defer stop()
+		if e := b.(sandbox.BotHomeSessionCleanupBackend).ReconcileBotHomeSessions(c, h, func(context.Context) error { return nil }); e != nil {
+			t.Error(e)
+		}
+		if e := b.(sandbox.BotHomeDeleteBackend).DeleteBotHome(c, h); e != nil {
+			t.Error(e)
+		}
+	})
+	return f
+}
+
+func (f *executorDockerAcceptance) runModelOnly(key string) *store.BotRun {
+	f.t.Helper()
+	r, err := f.repo.RequestRun(f.ctx, store.BotRunRequest{BotID: f.bot.ID, Version: f.bot.Version, Trigger: store.TriggerManual, Instructions: "Answer without using tools", IdempotencyKey: key})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.worker.Poll(f.ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	r, err = f.repo.GetRun(f.ctx, f.bot.ID, r.ID)
+	if err != nil || !r.Status.Terminal() || r.Status == store.RunFailed {
+		f.t.Fatalf("shared Chat did not answer: %+v %v", r, err)
+	}
+	return r
+}
+
+type allModeModelOnlyScript struct{ inner model.LLM }
+
+func (m *allModeModelOnlyScript) Name() string { return m.inner.Name() }
+func (m *allModeModelOnlyScript) GenerateContent(ctx context.Context, r *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
+	if r != nil && r.Config != nil && r.Config.ResponseMIMEType == "application/json" && r.Config.SystemInstruction != nil && len(r.Config.SystemInstruction.Parts) > 0 && !strings.Contains(r.Config.SystemInstruction.Parts[0].Text, `"status"`) {
+		return func(yield func(*model.LLMResponse, error) bool) {
+			yield(&model.LLMResponse{Content: genai.NewContentFromText(`{"schema_version":1,"kind":"no_change","reason":"no durable preference","proposals":[]}`, "model"), TurnComplete: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 10, CandidatesTokenCount: 10, TotalTokenCount: 20}}, nil)
+		}
+	}
+	return m.inner.GenerateContent(ctx, r, stream)
 }
 
 func runAllModeDocker(f *allModeDockerFixture) {

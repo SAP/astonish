@@ -18,6 +18,133 @@ from unittest import mock
 import runner
 
 
+# Pinned from the original 105-root campaign (8fabe0ac), not from the live
+# manifest. A renamed root or moved source must not silently replace coverage.
+ORIGINAL_CONTROLLED_BASELINE = frozenset(
+    (package, test, f'{package[2:]}/{source}_test.go')
+    for package, sources in {
+        './pkg/api': {
+            'bot_blocked_publication_http': ('TestBotBlockedExplanationPublicationHTTP',),
+            'bot_employee_presentation_http': ('TestEmployeePresentationHTTPAcceptance',),
+            'bot_employee_skill_publication_http': ('TestBotReviewedSkillFailurePublicationHTTPReopen',),
+            'bot_employee_title_http': ('TestEmployeePrivateChatHTTPAcceptance',),
+            'bot_event_stream': ('TestBotEventsHTTPAcceptance',),
+            'bot_generation_health_http': ('TestBotGenerationHealthHTTPQuick', 'TestBotGenerationHealthHTTPStops'),
+            'bot_home_delivery_composed': ('TestBotHomeDeliveryComposedHTTPAcceptance',),
+            'bot_mandate_restart_acceptance': ('TestBotAgentContinuityHTTPAcceptance',),
+            'bot_mandate_runtime_acceptance': ('TestBotMandateRuntimeHTTPAcceptance',),
+            'bot_notifications_acceptance': ('TestBotNotifications', 'TestBotAgentDeliveryHTTPAcceptance'),
+            'bot_private_mcp_http': ('TestEmployeePrivateConfiguredMCPHTTP',),
+            'bot_progress_clock_acceptance': ('TestBotProgressSixHourClockAcceptance',),
+            'bot_progress_controls_http': ('TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP', 'TestBotProgressDeleteHTTP', 'TestBotProgressStateSSE'),
+            'bot_progress_employee_http': ('TestBotProgressEmployeeHTTP',),
+            'bot_progress_mandate_profile': ('TestBotProgressMandateTwelveReadProfile',),
+            'bot_progress_recovery_http': ('TestBotProgressRecoveryHTTP',),
+            'bot_progress_synthesis_receipt_http': ('TestBotProgressSynthesisReceiptHTTP',),
+            'bot_runner_title_followup': ('TestBotTitleConfirmedLaterQuestionContinuation',),
+            'bot_runtime_acceptance': ('TestBotEmployeeExplicitFileHTTP', 'TestBotRuntimeHTTPAcceptance', 'TestBotChatFirstConversationHTTPAcceptance'),
+            'bot_scheduled_new_run_process_acceptance': ('TestBotDatabaseScheduledOccurrenceHTTP',),
+            'bot_skill_recovery_acceptance': ('TestBotSkillRecoveryHTTPAcceptance',),
+            'bot_skill_storage_acceptance': ('TestBotSkillStorageHTTPAcceptance',),
+            'bot_synthesis_recovery_http': ('TestBotSynthesisRecoveryHTTP',),
+            'bot_title_answer_authority': ('TestBotTitleAnswerAuthorityHTTPRegression',),
+            'bot_title_mandate_narration_http': ('TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotEmployeeObjectiveInquiryHTTP'),
+            'bot_title_schedule_followup_http': ('TestBotTitleSchedulingFollowupLatestInputHTTP',),
+            'bot_title_state_acceptance': ('TestBotTitleConfirmationStateHTTPAcceptance', 'TestBotRunStateHTTPAcceptance'),
+            'bot_skill_runtime_acceptance': ('TestBotAgentLearningHTTPAcceptance', 'TestBotAgentLearningRejectionHTTPAcceptance', 'TestBotAgentOptionalWorkSchemaHTTPAcceptance', 'TestBotSkillRuntimeHTTPAcceptance'),
+            'bot_skill_eligibility_http': ('TestBotAgentLearningEligibilityHTTPAcceptance',),
+            'bot_content_quality_http': ('TestBotContentQualityHTTPAcceptance',),
+            'bot_work_runtime_acceptance': ('TestBotWorkPublicationHTTPAcceptance', 'TestBotWorkRuntimeHTTPAcceptance'),
+            'bot_interactive_chat_acceptance': ('TestBotAgentProgressHTTPAcceptance', 'TestBotAgentCheckHTTPAcceptance', 'TestBotAgentSourceFallbackHTTPAcceptance', 'TestBotAgentWorkHTTPAcceptance', 'TestBotInteractiveChatHTTPAcceptance', 'TestBotInteractivePersonalHTTPAcceptance', 'TestBotInteractiveMissingRegistryHTTPAcceptance', 'TestBotInteractiveAuthorityHTTPAcceptance', 'TestBotInteractiveQuestionHTTPAcceptance'),
+            'bot_progress_process_acceptance': ('TestBotProgressProcessRestartAcceptance',),
+            'bot_budget_composed': ('TestBotBudgetComposedHTTP',),
+            'bot_checkpoint_failure_composed': ('TestBotCheckpointFailureCommittedHTTP',),
+            'bot_interactive_accounting_ledger': ('TestInteractiveAccountingDurableLedgerAndReplay',),
+        },
+        './pkg/daemon': {
+            'bot_authorized_schedule_http': ('TestBotAuthorizedScheduleHTTPAcceptance', 'TestBotClarifiedScheduleHTTPAcceptance', 'TestEmployeeSynchronousScheduleHTTPAcceptance', 'TestEmployeeScheduleArtifactCrashRecoveryHTTP', 'TestEmployeeOriginalAuthorityExpiryContract', 'TestEmployeeScheduleArtifactChangedJobExpiryHTTP'),
+            'bot_chat_configured_admission_parity': ('TestBotChatConfiguredAdmissionParityHTTP',),
+            'bot_configured_browser_admission': ('TestBotConfiguredBrowserAdmissionHTTP',),
+            'bot_configured_process_admission': ('TestBotConfiguredProcessAdmissionHTTP',),
+            'bot_configured_protocol_admission': ('TestBotConfiguredProtocolAdmissionHTTP',),
+            'bot_configured_search_resume': ('TestBotConfiguredSearchOwnerResumeHTTP',),
+            'bot_configured_service_admission': ('TestBotConfiguredServiceAdmissionHTTP',),
+            'bot_recovered_schedule_cleanup_http': ('TestBotRecoveredScheduleCleanupHTTP',),
+            'bot_uncertain_effect_crash_http': ('TestBotUncertainEffectCrashHTTPNoReplay',),
+            'bot_uncertain_effect_restart_http': ('TestBotUncertainEffectRestartHTTPNoReplay',),
+            'bot_skill_schedule_http': ('TestBotAgentScheduleHTTPAcceptance',),
+            'bot_skill_title_followup_http': ('TestBotSkillTitleFollowupHTTPAcceptance',),
+            'bot_employee_operations_acceptance': ('TestBotEmployeeOperationsHTTPAcceptance',),
+            'bot_execution_intent': ('TestBotIntentHTTPWorkerConversation',),
+            'bot_filefirst_worker_http': ('TestBotFileFirstWorkerHTTP',),
+            'bot_title_search_http': ('TestBotTitleConfiguredSearchHTTP',),
+            'bot_prepared_plan_admission_http': ('TestBotOwnerPlanConsentHTTP', 'TestPrivateWorkerNormalModeHTTP', 'TestBotPreparedPlanAdmissionHTTP', 'TestPrivateWorkerPlanModeHTTP'),
+            'bot_startup_order': ('TestDaemonBotStartupOrder',),
+            'bot_correction_followup': ('TestBotCorrectionFollowupHTTPWorker',),
+            'bot_configured_search_acceptance': ('TestBotConfiguredSearchHTTPAcceptance',),
+            'bot_captured_drill_http': ('TestCapturedScheduledDrillDriftHTTP',),
+            'bot_optional_skill_read_http': ('TestBotOptionalSkillReadNoApprovalHTTP',),
+            'bot_private_fresh_approval_http': ('TestPrivateInteractiveFreshUnknownHTTPExactOnce',),
+            'bot_chat_configured_continuous': ('TestBotChatConfiguredContinuousAdmissionParityHTTP',),
+            'bot_trigger_execution': ('TestBotExternalTriggersHTTPWorkerExecution',),
+            'bot_draft_approval_http': ('TestBotApproveContinueHTTPWorkerExactOnce', 'TestBotIntentHTTPWorkerDraftApprovalExactOnce'),
+            'bot_home_setup': ('TestBotHomeSetupHTTPConfiguredDaemon',),
+            'bot_progress_schedule_http': ('TestBotProgressScheduledAdmissionHTTP',),
+        },
+        './pkg/launcher': {
+            'bot_employee_research_factory': ('TestBotEmployeeGuidedResearchProductionJourney',),
+            'bot_configured_search_sap': ('TestBotConfiguredSearchSAPProductionParity',),
+            'bot_routine_capture_runner': ('TestBotWorkResponsibilityContinuityRunner',),
+            'bot_shared_runtime': ('TestBotSharedRuntimeFailedFetchAlternateCommittedAcceptance',),
+            'bot_capability_fixture': ('TestBotSharedEmailSMTPExactApproval',),
+            'bot_email_tools': ('TestBotEmailSMTPScopedSend',),
+            'bot_email_reply': ('TestBotEmailReplySMTPSnapshot',),
+            'bot_proposal_http': ('TestBotConversationalControlHTTPAcceptance',),
+        },
+        './pkg/store/entstore': {
+            'bot_approval_chat': ('TestBotApprovalSQLiteReopenChatRunner',),
+            'bot_interaction_chat': ('TestBotQuestionSQLiteReopenChatRunner', 'TestBotApproveContinueQuestionHTTP'),
+        },
+    }.items()
+    for source, tests in sources.items()
+    for test in tests
+)
+
+# Register additions explicitly; never grow the campaign by reading the manifest
+# into this set. Later composed roots belong here, not in the pinned baseline.
+CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/daemon', 'TestBotSelectedHomeRecoveryHTTP', 'pkg/daemon/bot_filefirst_worker_http_test.go'),
+    ('./pkg/daemon', 'TestBotSharedResourcesResetHTTP', 'pkg/daemon/bot_shared_resources_test.go'),
+    ('./pkg/daemon', 'TestBotExecutorIdentityHTTP', 'pkg/daemon/bot_worker_candidates_test.go'),
+    ('./pkg/daemon', 'TestBotKnowledgeEvidenceConflictHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/daemon', 'TestBotKnowledgeRecallReopenedChatWithoutMemorySave', 'pkg/daemon/bot_knowledge_pending_test.go'),
+    ('./pkg/daemon', 'TestBotCostDeliveryDurabilityHTTP', 'pkg/daemon/bot_worker_meter_resume_test.go'),
+    ('./pkg/daemon', 'TestBotWorkerMaintainTerminalExecutorAfterRestart', 'pkg/daemon/bot_worker_candidates_test.go'),
+    ('./pkg/daemon', 'TestBotCausalCorrectionHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/daemon', 'TestBotAffectedFileCorrectionHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/daemon', 'TestBotKnowledgePagedRecallReopenedChat', 'pkg/daemon/bot_knowledge_pending_test.go'),
+    ('./pkg/daemon', 'TestBotLearningRefillDeletedCursorStartedWorker', 'pkg/daemon/bot_learning_worker_test.go'),
+    ('./pkg/store/entstore', 'TestBotMemoryRewriteRollbackReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
+})
+
+
+def assert_controlled_manifest(entries):
+    """Validate exact campaign identity before deriving any acceptance count."""
+    check = unittest.TestCase()
+    check.assertEqual(len(ORIGINAL_CONTROLLED_BASELINE), 105)
+    counts = {}
+    for package, _, _ in ORIGINAL_CONTROLLED_BASELINE:
+        counts[package] = counts.get(package, 0) + 1
+    check.assertEqual(counts, {'./pkg/api': 57, './pkg/daemon': 37,
+                              './pkg/launcher': 8, './pkg/store/entstore': 3})
+    check.assertFalse(ORIGINAL_CONTROLLED_BASELINE & CONTROLLED_EXTENSIONS)
+    expected = ORIGINAL_CONTROLLED_BASELINE | CONTROLLED_EXTENSIONS
+    actual = {(e['package'], e['test'], e['source']) for e in entries}
+    check.assertEqual(len(entries), len(actual), 'duplicate controlled entry')
+    check.assertEqual(actual, expected)
+    return len(expected)
+
+
 # These are real ordinary-discovery roots, not placeholder fixture names. None
 # requires external infrastructure; their passing terminal events prove execution.
 FAST_SENTINELS = {
@@ -48,7 +175,7 @@ def assert_fast_report(report, entries, coverage):
     check.assertIs(report['success'], True)
     check.assertIs(report['list_only'], False)
     check.assertEqual(report['errors'], [])
-    check.assertEqual(len(entries), 105)
+    assert_controlled_manifest(entries)
     discovered = report['discovered_packages']
     expected = runner.build_selection(discovered, entries, 'fast', count=report['count'])
     check.assertEqual(report['selected_roots'], expected['selected_roots'])
@@ -164,16 +291,16 @@ def assert_timing_report(report):
 
 
 def assert_controlled_listing(report, entries):
-    """Prove all 105 excluded roots remain selectable after real discovery."""
+    """Prove every registered excluded root remains selectable after discovery."""
     check = unittest.TestCase()
-    check.assertEqual(len(entries), 105)
+    campaign_count = assert_controlled_manifest(entries)
     check.assertEqual(report['tier'], 'controlled')
     check.assertIs(report['success'], True)
     check.assertIs(report['list_only'], True)
     check.assertEqual(report['errors'], [])
     expected = runner.build_selection(report['discovered_packages'], entries, 'controlled')
     check.assertEqual(report['selected_roots'], expected['selected_roots'])
-    check.assertEqual(sum(map(len, report['selected_roots'].values())), 105)
+    check.assertEqual(sum(map(len, report['selected_roots'].values())), campaign_count)
     check.assertEqual(report['observed_tests'], [])
 
 
@@ -245,16 +372,13 @@ class TierSelectorTests(unittest.TestCase):
         self.assertIn('TestControlled', fast['selected_roots']['./pkg/b'])
         self.assertEqual(self.selection('controlled')['selected_roots'], {'./pkg/a': ['TestControlled']})
 
-    def test_initial_105_manifest_and_fast_sentinels(self):
+    def test_pinned_manifest_and_fast_sentinels(self):
         entries = runner.load_manifest()
-        self.assertEqual(len(entries), 105)
-        counts = {}
+        campaign_count = assert_controlled_manifest(entries)
         packages = {}
         for e in entries:
-            counts[e['package']] = counts.get(e['package'], 0) + 1
             packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
             self.assertTrue((runner.ROOT / e['source']).is_file())
-        self.assertEqual(counts, {'./pkg/api': 57, './pkg/daemon': 37, './pkg/launcher': 8, './pkg/store/entstore': 3})
         sentinels = FAST_SENTINELS
         for p, names in sentinels.items():
             packages.setdefault(p, package(p))['tests'].extend(names)
@@ -262,7 +386,27 @@ class TierSelectorTests(unittest.TestCase):
         for p, names in sentinels.items():
             self.assertTrue(set(names) <= set(fast['selected_roots'][p]))
         self.assertNotIn('TestBotConversationalControlHTTPAcceptance', fast['selected_roots']['./pkg/launcher'])
-        self.assertEqual(sum(map(len, runner.build_selection(packages, entries, 'controlled')['selected_roots'].values())), 105)
+        self.assertEqual(sum(map(len, runner.build_selection(packages, entries, 'controlled')['selected_roots'].values())), campaign_count)
+
+    def test_pinned_manifest_rejects_missing_replaced_duplicate_and_unregistered_roots(self):
+        entries = runner.load_manifest()
+        for mutation in ('missing-baseline', 'missing-extension', 'renamed-root',
+                         'moved-source', 'duplicate', 'unregistered'):
+            bad = copy.deepcopy(entries)
+            if mutation == 'missing-baseline':
+                bad.pop(0)
+            elif mutation == 'missing-extension':
+                bad.pop()
+            elif mutation == 'renamed-root':
+                bad[0]['test'] += 'Replacement'
+            elif mutation == 'moved-source':
+                bad[0]['source'] = 'pkg/api/replacement_test.go'
+            elif mutation == 'duplicate':
+                bad.append(copy.deepcopy(bad[0]))
+            else:
+                bad.append(entry())
+            with self.subTest(mutation=mutation), self.assertRaises(AssertionError):
+                assert_controlled_manifest(bad)
 
     def load_data(self, data):
         with tempfile.TemporaryDirectory() as tmp:
@@ -817,7 +961,7 @@ class ReportAcceptanceTests(unittest.TestCase):
         with self.assertRaises(runner.TierError):
             assert_fast_report(self.report, self.entries, self.coverage)
 
-    def test_controlled_listing_requires_all_105_discovered_roots(self):
+    def test_controlled_listing_requires_all_registered_discovered_roots(self):
         report = runner.build_selection(self.packages, self.entries, 'controlled')
         report.update(success=True, list_only=True)
         assert_controlled_listing(report, self.entries)

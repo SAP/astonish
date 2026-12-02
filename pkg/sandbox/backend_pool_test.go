@@ -36,6 +36,68 @@ func (*executorPoolBackend) VerifyBotRunExecutor(context.Context, store.BotExecu
 func (*executorPoolBackend) WaitBotRunExecutorReady(context.Context, store.BotExecutorIdentity) error {
 	return nil
 }
+func TestBotExecutorPoolWithdrawnDiscardExact(t *testing.T) {
+	b := &executorPoolBackend{}
+	p := NewBackendPool(b, ResourceLimits{}).(*backendPool)
+	bid := uuid.New()
+	r := store.BotExecutorReservation{BotID: bid, RunID: uuid.New(), Fence: 1, WorkerID: "worker", Generation: uuid.New(), CanonicalSessionID: "home", Home: store.BotHomeBinding{Backend: "docker", StorageKey: "home"}, HomeScope: store.BotExecutorHomeScope{BotID: bid.String(), UserID: "user"}}
+	commit := func(func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+		t.Fatal("discard submitted physical work")
+		return nil, nil
+	}
+	if err := p.BindBotRunExecutor("home", r, commit); err != nil {
+		t.Fatal(err)
+	}
+	old := p.GetOrCreate("home")
+	p.Alias("child", "home")
+	if err := p.DiscardBotRunExecutor(r); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.clients) != 0 || len(p.executors) != 0 || len(p.homes) != 0 || b.prepares.Load() != 0 {
+		t.Fatal("exact local metadata remains")
+	}
+	if err := old.EnsureReady("home"); err == nil {
+		t.Fatal("discarded client usable")
+	}
+	newer := r
+	newer.Generation = uuid.New()
+	if err := p.BindBotRunExecutor("home", newer, commit); err != nil {
+		t.Fatal(err)
+	}
+	fresh := p.GetOrCreate("home")
+	if err := p.DiscardBotRunExecutor(r); err != nil {
+		t.Fatal(err)
+	}
+	if p.GetOrCreate("home") != fresh || p.executors["home"].reservation != newer {
+		t.Fatal("old discard affected newer owner")
+	}
+}
+
+func TestBotExecutorPoolDiscardJoinRetry(t *testing.T) {
+	p := NewBackendPool(&executorPoolBackend{}, ResourceLimits{}).(*backendPool)
+	r := store.BotExecutorReservation{CanonicalSessionID: "owner", Generation: uuid.New()}
+	e := &botPoolExecutor{reservation: r}
+	done := make(chan struct{})
+	c := &backendNodeClient{executor: e, state: backendUnbound, attempt: &backendPrepareAttempt{done: done, cancel: func() {}}}
+	p.clients["owner"] = c
+	p.executors = map[string]*botPoolExecutor{"owner": e}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.discardBotRunExecutor(ctx, r); err == nil {
+		t.Fatal("join failure hidden")
+	}
+	if p.clients["owner"] != c || p.executors["owner"] != e {
+		t.Fatal("failed join lost retry metadata")
+	}
+	close(done)
+	if err := p.DiscardBotRunExecutor(r); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.clients) != 0 || len(p.executors) != 0 {
+		t.Fatal("joined metadata remains")
+	}
+}
+
 func TestBotExecutorPoolAmbiguousSubmissionNoGenericRetry(t *testing.T) {
 	b := &executorPoolBackend{}
 	p := NewBackendPool(b, ResourceLimits{}).(*backendPool)

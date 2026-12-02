@@ -30,6 +30,14 @@ type botKnowledgeUsageStore struct {
 	lease   *store.BotKnowledgeExtractionLease
 }
 
+func (s botKnowledgeUsageStore) PrepareBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, revision int64, i store.BotKnowledgeExtractionInput) (*store.BotKnowledgeExtraction, error) {
+	p, ok := s.BotKnowledgeExtractionStore.(store.BotKnowledgeExtractionPreparationStore)
+	if !ok {
+		return nil, store.ErrBotUnsupported
+	}
+	return p.PrepareBotKnowledgeExtraction(c, l, revision, i)
+}
+
 func (s botKnowledgeUsageStore) BeginBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, revision int64) (*store.BotKnowledgeExtraction, bool, error) {
 	r, started, err := s.BotKnowledgeExtractionStore.BeginBotKnowledgeExtraction(c, l, revision)
 	if err == nil && started && s.lease != nil {
@@ -297,7 +305,7 @@ func (w *BotWorker) reconcileKnowledgePage(c context.Context, repo store.BotStor
 		}
 	}
 	if len(records) != 0 {
-		after = records[len(records)-1].ID.String()
+		after = store.BotKnowledgePendingCursor(records[len(records)-1])
 	}
 	return errors.Join(failures...), after, len(records) == 200
 }
@@ -335,7 +343,7 @@ func (w *BotWorker) reconcileKnowledge(c context.Context, repo store.BotStore, s
 						failures = append(failures, fmt.Errorf("knowledge %s %s: %w", records[i].ID, records[i].State, e))
 					}
 				}
-				query.Page.After = records[i].ID.String()
+				query.Page.After = store.BotKnowledgePendingCursor(records[i])
 			}
 			if len(records) < query.Page.Limit {
 				return errors.Join(failures...)
@@ -480,7 +488,25 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		// Exactly one meter owns the auxiliary reservation; do not wrap this
 		// model in BudgetLLM and charge the same call twice.
 		price := botModelBudgetOptions(selected.LLM, w.config.ModelOptions).Price
-		extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
+		extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{PrepareInput: func(ctx context.Context, original store.BotKnowledgeExtractionInput) (store.BotKnowledgeExtractionInput, error) {
+			projection, err := workspace.ReadCommitted(ctx, b.ID)
+			if err != nil {
+				return original, err
+			}
+			files := make([]store.BotKnowledgeFileSummary, 0, len(projection.Files))
+			for _, f := range projection.Files {
+				files = append(files, store.BotKnowledgeFileSummary{Path: f.Path, Digest: f.Digest, Summary: f.Content})
+			}
+			i := original.Clone()
+			if i.Selection == nil {
+				return original, nil
+			}
+			i.PriorFiles, i.Selection.PriorFiles = selectKnowledgePriorFilesForSource(files, true, i.OwnerMessage+" "+i.Conversation+" "+i.Outcome.Answer)
+			if err := i.Validate(); err != nil {
+				return original, err
+			}
+			return i, nil
+		}, Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
 			if price == nil {
 				return nil
 			}

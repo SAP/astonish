@@ -13,6 +13,65 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBotKnowledgeRecallPagedEnvelope(t *testing.T) {
+	text := strings.Repeat("€中\"\\\n\x01", 5000)
+	sum := sha256.Sum256([]byte(text))
+	f := BotKnowledgeRecallFile{Path: "knowledge/large.md", Digest: hex.EncodeToString(sum[:]), Content: text, ExtractionID: uuid.New(), Revision: 2}
+	p := BotKnowledgeRecallProjection{Files: []BotKnowledgeRecallFile{f}}
+	var cursor *BotKnowledgeRecallCursor
+	full := ""
+	pages := 0
+	for {
+		page, err := p.GetPage(f.Path, f.Digest, cursor, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(map[string]any{"status": "ok", "advisory": true, "result": page})
+		if len(raw) > 16384 {
+			t.Fatalf("envelope %d", len(raw))
+		}
+		full += page.Content
+		pages++
+		if page.Complete {
+			break
+		}
+		if page.Next == nil {
+			t.Fatal("missing continuation")
+		}
+		cursor = page.Next
+		for name, mutate := range map[string]func(*BotKnowledgeRecallCursor){
+			"version":      func(c *BotKnowledgeRecallCursor) { c.Version++ },
+			"path":         func(c *BotKnowledgeRecallCursor) { c.Path = "knowledge/foreign.md" },
+			"digest":       func(c *BotKnowledgeRecallCursor) { c.Digest = strings.Repeat("b", 64) },
+			"extraction":   func(c *BotKnowledgeRecallCursor) { c.ExtractionID = uuid.NewString() },
+			"source":       func(c *BotKnowledgeRecallCursor) { c.SourceDigest = strings.Repeat("b", 64) },
+			"presentation": func(c *BotKnowledgeRecallCursor) { c.PresentationDigest = strings.Repeat("b", 64) },
+			"offset":       func(c *BotKnowledgeRecallCursor) { c.RuneOffset = -1 },
+		} {
+			bad := *cursor
+			mutate(&bad)
+			if _, err := p.GetPage(f.Path, f.Digest, &bad, nil); err != ErrBotKnowledgeRecallCursor {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if _, err := (BotKnowledgeRecallProjection{}).GetPage(f.Path, f.Digest, cursor, nil); err != ErrBotKnowledgeRecallCursor {
+			t.Fatalf("removed/foreign head: %v", err)
+		}
+		if _, err := p.GetPage(f.Path, f.Digest, cursor, func(s string) string { return s + "changed" }); err != ErrBotKnowledgeRecallCursor {
+			t.Fatalf("changed presentation: %v", err)
+		}
+		changed := p
+		changed.Files = append([]BotKnowledgeRecallFile{}, p.Files...)
+		changed.Files[0].Revision++
+		if _, err := changed.GetPage(f.Path, f.Digest, cursor, nil); err != ErrBotKnowledgeRecallCursor {
+			t.Fatalf("changed head: %v", err)
+		}
+	}
+	if full != text || pages < 2 {
+		t.Fatal("not complete")
+	}
+}
+
 func TestBotKnowledgeRecallBounds(t *testing.T) {
 	source := BotKnowledgeExtractionSource{BotID: uuid.New(), RunID: uuid.New(), OutcomeDigest: strings.Repeat("a", 64), Sequence: 1, Version: 1}
 	file := func(path, content string) BotKnowledgeRecallFile {

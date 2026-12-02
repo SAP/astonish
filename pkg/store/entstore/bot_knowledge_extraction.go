@@ -8,6 +8,7 @@ import (
 	teambotrun "github.com/SAP/astonish/ent/team/botrun"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,6 +205,11 @@ func PublishBotKnowledgeExtraction(c context.Context, s store.BotStore, l store.
 		if v.Record.Revision != revision || (v.Record.State != store.BotKnowledgeExtractionPrepared && v.Record.State != store.BotKnowledgeExtractionFilesReady) {
 			return store.ErrBotConflict
 		}
+		if blocked, e := tx.(botKnowledgeDB).earlierKnowledgeUnsettled(c, v.Record); e != nil {
+			return e
+		} else if blocked {
+			return store.ErrBotConflict
+		}
 		if e := tx.(botKnowledgeDB).validateKnowledgeHeads(c, v.Record); e != nil {
 			if !errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
 				return e
@@ -393,6 +399,17 @@ func (r *botRepository) ListPendingBotKnowledgeExtractions(c context.Context, id
 	if q.Now.IsZero() || strings.TrimSpace(q.WorkerID) == "" {
 		return nil, store.ErrBotInvalid
 	}
+	if strings.HasPrefix(q.Page.After, "knowledge-v1:") {
+		parts := strings.Split(q.Page.After, ":")
+		if len(parts) != 3 {
+			return nil, store.ErrBotInvalid
+		}
+		seq, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || seq < 1 {
+			return nil, store.ErrBotInvalid
+		}
+		q.AfterSequence, q.Page.After = seq, parts[2]
+	}
 	limit, after, e := botPage(q.Page)
 	if e != nil {
 		return nil, e
@@ -408,6 +425,7 @@ func (r *botRepository) ListPendingBotKnowledgeExtractions(c context.Context, id
 }
 
 type botKnowledgeDB interface {
+	earlierKnowledgeUnsettled(context.Context, store.BotKnowledgeExtraction) (bool, error)
 	lockKnowledgeRoot(context.Context, uuid.UUID) error
 	readKnowledge(context.Context, uuid.UUID, uuid.UUID) (*knowledgeEnvelope, error)
 	findKnowledge(context.Context, store.BotKnowledgeExtractionSource) (*knowledgeEnvelope, error)
@@ -452,7 +470,7 @@ func (r *botRepository) knowledgeAuthority(c context.Context, tx botDB, b uuid.U
 	if err != nil {
 		return nil, uuid.Nil, err
 	}
-	if root.Metadata["restore_reconciliation_required"] == true {
+	if root.Metadata["restore_reconciliation_required"] == true && !trustedRestoredHomeAdmission(root) {
 		return nil, uuid.Nil, store.ErrBotConflict
 	}
 	// Draft Bots can execute owner-admitted interactive turns. Learning those
@@ -606,6 +624,13 @@ func (r *botRepository) ClaimBotKnowledgeExtraction(c context.Context, s store.B
 		default:
 			return store.ErrBotConflict
 		}
+		if v.Record.State == store.BotKnowledgeExtractionPending || v.Record.State == store.BotKnowledgeExtractionPrepared || v.Record.State == store.BotKnowledgeExtractionFilesReady {
+			if blocked, e := d.earlierKnowledgeUnsettled(c, v.Record); e != nil {
+				return e
+			} else if blocked {
+				return store.ErrBotConflict
+			}
+		}
 		// Canonicalize before storing typed timestamps and JSON: PostgreSQL
 		// retains microseconds, while exact lease comparisons protect fences.
 		// Uncertain Held may only be claimed to abort, never to regenerate.
@@ -639,6 +664,40 @@ func (r *botRepository) knowledgeLease(c context.Context, tx botDB, l store.BotK
 	}
 	return v, nil
 }
+func (r *botRepository) PrepareBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, revision int64, input store.BotKnowledgeExtractionInput) (out *store.BotKnowledgeExtraction, err error) {
+	err = r.db.Transaction(c, func(tx botDB) error {
+		v, e := r.knowledgeLease(c, tx, l)
+		if e != nil {
+			return e
+		}
+		if v.Record.State != store.BotKnowledgeExtractionPending || v.Record.Revision != revision {
+			return store.ErrBotConflict
+		}
+		if blocked, e := tx.(botKnowledgeDB).earlierKnowledgeUnsettled(c, v.Record); e != nil {
+			return e
+		} else if blocked {
+			return store.ErrBotConflict
+		}
+		if v.Record.PreparedInput != nil {
+			out = &v.Record
+			return nil
+		}
+		i := input.Clone()
+		v.Record.PreparedInput = &i
+		v.Record.PreparedInputDigest = store.BotKnowledgeDigest(i)
+		if e := v.Record.ValidatePreparedInput(); e != nil {
+			return e
+		}
+		v.Record.Revision++
+		if e := tx.(botKnowledgeDB).saveKnowledge(c, *v, revision); e != nil {
+			return e
+		}
+		out = &v.Record
+		return nil
+	})
+	return
+}
+
 func (r *botRepository) BeginBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, revision int64) (out *store.BotKnowledgeExtraction, started bool, err error) {
 	err = r.db.Transaction(c, func(tx botDB) error {
 		v, e := r.knowledgeLease(c, tx, l)
@@ -650,6 +709,11 @@ func (r *botRepository) BeginBotKnowledgeExtraction(c context.Context, l store.B
 			return nil
 		}
 		if v.Record.Revision != revision {
+			return store.ErrBotConflict
+		}
+		if blocked, e := tx.(botKnowledgeDB).earlierKnowledgeUnsettled(c, v.Record); e != nil {
+			return e
+		} else if blocked {
 			return store.ErrBotConflict
 		}
 		v.Record.AttemptID = uuid.New()

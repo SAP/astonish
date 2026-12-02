@@ -11,6 +11,67 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBotKnowledgePreparationCausalLeaseFence(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, c, input, _ := knowledgeStorageFixture(t, scope)
+			first, err := r.EnqueueBotKnowledgeExtraction(c, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := r.db.(botKnowledgeDB)
+			v, err := d.readKnowledge(c, input.Source.BotID, first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.Record.ID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
+			v.Record.Input.Source.Sequence++
+			if err = d.saveKnowledge(c, *v, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = r.ClaimBotKnowledgeExtraction(c, v.Record.Input.Source, "successor", time.Minute); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("crossed Pending: %v", err)
+			}
+			lease, err := r.ClaimBotKnowledgeExtraction(c, input.Source, "predecessor", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared := input.Clone()
+			prepared.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "knowledge/current.md", Digest: skillSHA("current"), Summary: "current"}}
+			wrong := lease
+			wrong.WorkerID = "foreign"
+			if _, err = r.PrepareBotKnowledgeExtraction(c, wrong, first.Revision, prepared); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("foreign preparation: %v", err)
+			}
+			got, err := r.PrepareBotKnowledgeExtraction(c, lease, first.Revision, prepared)
+			if err != nil || got.PreparedInput == nil || got.ValidatePreparedInput() != nil {
+				t.Fatalf("prepare: %+v %v", got, err)
+			}
+			prepared.OwnerMessage += " rewritten"
+			again, err := r.PrepareBotKnowledgeExtraction(c, lease, got.Revision, prepared)
+			if err != nil || again.PreparedInputDigest != got.PreparedInputDigest {
+				t.Fatalf("reprepared: %v", err)
+			}
+			if _, _, err = r.BeginBotKnowledgeExtraction(c, lease, first.Revision); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("old revision: %v", err)
+			}
+			begun, started, err := r.BeginBotKnowledgeExtraction(c, lease, got.Revision)
+			if err != nil || !started {
+				t.Fatalf("begin: %v", err)
+			}
+			if _, err = r.ClaimBotKnowledgeExtraction(c, v.Record.Input.Source, "successor", time.Minute); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("crossed Extracting: %v", err)
+			}
+			if _, err = r.TransitionBotKnowledgeExtraction(c, store.BotKnowledgeExtractionTransition{Lease: lease, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionHeld, Reason: "model_uncertain"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = r.ClaimBotKnowledgeExtraction(c, v.Record.Input.Source, "successor", time.Minute); err != nil {
+				t.Fatalf("Held failed to settle: %v", err)
+			}
+		})
+	}
+}
+
 func TestBotKnowledgePendingPersonalTeamStatesLeaseOwnership(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
@@ -93,8 +154,8 @@ func TestBotKnowledgePendingPaginationBeforeHydration(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Deterministic journal IDs establish cursor order independent of source age.
-			v.Record.ID = uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+			// Reverse UUID order deliberately: causal age, not UUID, controls pages.
+			v.Record.ID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 			v.Record.Input.Source.Sequence++
 			if e = d.saveKnowledge(c, *v, 0); e != nil {
 				t.Fatal(e)

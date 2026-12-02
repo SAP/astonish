@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +42,11 @@ func TestBotSharedSearchCaptureColdExecutorDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := 0
+	// Trusted setup provisions private storage without ever launching workload
+	// compute. The capture operation itself must only attach existing storage.
+	if _, err := backend.PutBotContent(f.ctx, h, store.BotContentArtifact, 7, strings.NewReader("fixture"), 1, func(commit func() error) error { return commit() }); err != nil {
+		t.Fatal(err)
+	}
 	pool := sandbox.NewBackendPool(backend, sandbox.ResourceLimits{})
 	id := f.req.Bot.HomeSessionID.String()
 	reservation := store.BotExecutorReservation{BotID: f.req.Bot.ID, RunID: f.req.Run.ID, Fence: f.req.Run.Lease.Fence, WorkerID: f.req.Run.Lease.WorkerID, Generation: uuid.New(), CanonicalSessionID: id, Home: f.req.Bot.Home, HomeScope: store.BotExecutorHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: p.Subject, BotID: f.req.Bot.ID.String()}}
@@ -60,10 +65,7 @@ func TestBotSharedSearchCaptureColdExecutorDocker(t *testing.T) {
 		}
 	})
 	registry := &coldCaptureRegistry{}
-	workspace := &BotTaskWorkspace{Backend: backend, Bots: f.services.PersonalBots, Tasks: registry, PrepareMutation: func(c context.Context) error {
-		prepared++
-		return sandbox.EnsureToolClientReady(c, pool.GetOrCreate(id), id)
-	}, commitBarrier: func(_ context.Context, _ store.BotTaskMutation, commit func() error) error { return commit() }}
+	workspace := &BotTaskWorkspace{Backend: backend, Bots: f.services.PersonalBots, Tasks: registry, commitBarrier: func(_ context.Context, _ store.BotTaskMutation, commit func() error) error { return commit() }}
 	binding := &botFactoryBinding{owner: store.WithServices(botFactoryOwnerContext(f.ctx, f.req), f.services), req: f.req, verifyIsolation: func(context.Context) error { return nil }, taskSearch: native.(botRunnableTool), taskSearchConfig: cfg}
 	binding.tasks = &botTaskServices{binding: binding, workspace: workspace}
 	ctx := proposalTestContext{botFactoryToolContext: botFactoryToolContext{base: binding.owner}, sid: f.req.Run.SessionID.String()}
@@ -73,9 +75,14 @@ func TestBotSharedSearchCaptureColdExecutorDocker(t *testing.T) {
 	if err := binding.captureSharedTaskSearch(ctx, native.(botRunnableTool), args, result, nil); err != nil {
 		t.Fatal(err)
 	}
-	if prepared != 1 {
-		t.Fatalf("mutation preparations=%d", prepared)
+	assertAbsent := func() {
+		t.Helper()
+		state, err := backend.SessionState(f.ctx, id)
+		if err != nil || state != sandbox.SessionStateGone {
+			t.Fatalf("canonical workload absence not proven: %s %v", state, err)
+		}
 	}
+	assertAbsent()
 	receipt, err := backend.ResolveBotHomeWorkspaceReceipt(f.ctx, h, registry.receipt)
 	if err != nil || receipt == nil || len(receipt.Entries) != 2 {
 		t.Fatalf("retained capture receipt: %+v %v", receipt, err)

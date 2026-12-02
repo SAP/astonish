@@ -233,6 +233,7 @@ func quiesceRestoredBotRow(table string, row map[string]any) error {
 		if err != nil {
 			return err
 		}
+		delete(data, botRestoredHomeAdmissionKey)
 		data["restore_reconciliation_required"] = true
 		row["data"] = data
 	case "bot_runs":

@@ -31,6 +31,25 @@ func (r *knowledgeSelectionReader) ReadTranscriptPage(_ context.Context, _, _, _
 func knowledgeSelectionEvent(cursor int64, id, inv, branch string, parts ...*genai.Part) store.BotTranscriptEvent {
 	return store.BotTranscriptEvent{Cursor: cursor, Event: &session.Event{ID: id, InvocationID: inv, Branch: branch, LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: parts}}}}
 }
+func TestBotKnowledgeAffectedFileRanking(t *testing.T) {
+	files := make([]store.BotKnowledgeFileSummary, 64)
+	for n := range files {
+		files[n] = store.BotKnowledgeFileSummary{Path: fmt.Sprintf("knowledge/%02d.md", n), Digest: strings.Repeat("a", 64), Summary: strings.Repeat("x", 1000)}
+	}
+	files[63].Path, files[63].Summary = "knowledge/zz-target.md", strings.Repeat("target content\n", 3000)
+	selected, partition := selectKnowledgePriorFilesForSource(files, true, "Correct knowledge/zz-target.md")
+	if selected[0].Path != files[63].Path || selected[0].Summary != files[63].Summary || !partition.Complete || partition.FullContentPaths[0] != files[63].Path {
+		t.Fatal("explicit affected file did not receive whole content")
+	}
+	raw := 0
+	for _, f := range selected {
+		raw += len(f.Summary)
+	}
+	if raw > knowledgePriorBytes || len(selected) != 64 {
+		t.Fatalf("budget/index: bytes=%d files=%d", raw, len(selected))
+	}
+}
+
 func TestKnowledgeInputLargeHistorySmallTurn(t *testing.T) {
 	b := store.Bot{OwnerID: uuid.New(), HomeSessionID: uuid.New()}
 	run := store.BotRun{SessionID: uuid.New()}

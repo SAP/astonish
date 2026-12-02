@@ -481,9 +481,10 @@ func (w *BotWorker) Poll(ctx context.Context) error {
 	return w.scan(ctx, botScanSynchronous)
 }
 
-func (w *BotWorker) scan(ctx context.Context, mode botScanMode) error {
+func (w *BotWorker) scan(ctx context.Context, mode botScanMode) (result error) {
 	if mode == botScanMaintenance {
-		w.beginLearningRefill()
+		token := w.beginLearningRefill()
+		defer func() { w.finishLearningRefill(token, result == nil && ctx.Err() == nil) }()
 	}
 	ctx = context.WithValue(ctx, botScanModeKey{}, mode)
 	var cleanupErr error
@@ -1221,7 +1222,7 @@ func (w *BotWorker) executeHint(ctx context.Context, h botDispatchHint) error {
 					}
 					old.Status = store.RunInterrupted
 				}
-				if old.Status == store.RunInterrupted {
+				if old.Status == store.RunInterrupted || old.Status.Terminal() || (old.Lease.ExpiresAt.IsZero() && (old.Status == store.RunQueued || old.Status == store.RunWaitingApproval) && (len(old.Checkpoint) > 0 || old.Progress != nil)) {
 					if err := w.confirmCancelledRun(owner, repo, b.ID, old.ID); err != nil {
 						return err
 					}
@@ -1251,7 +1252,7 @@ func (w *BotWorker) maintainBot(ctx context.Context, repo store.BotStore, ss sto
 			return err
 		}
 		for _, r := range runs {
-			if r.Status == store.RunInterrupted {
+			if r.Status == store.RunInterrupted || r.Status.Terminal() || (r.Lease.ExpiresAt.IsZero() && (r.Status == store.RunQueued || r.Status == store.RunWaitingApproval) && (len(r.Checkpoint) > 0 || r.Progress != nil)) {
 				if err := w.confirmCancelledRun(ctx, repo, b.ID, r.ID); err != nil && !errors.Is(err, store.ErrBotConflict) && !errors.Is(err, store.ErrBotUnsupported) {
 					failures = append(failures, err)
 				}

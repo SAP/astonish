@@ -47,13 +47,9 @@ func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBindin
 	case "resolve", "read", "list", "snapshot", "knowledge-snapshot", "knowledge-verify":
 		readOnly = true
 	}
-	var id string
-	var e error
-	if readOnly {
-		id, e = db.botFileAccessSession(ctx, b)
-	} else {
-		id, e = db.botFileSession(ctx, b)
-	}
+	// Only positive absence admits a retained attachment, for reads and writes.
+	// Shell/script execution remains on its separately fenced workload path.
+	id, e := db.botFileAccessSession(ctx, b)
 	if e != nil {
 		return e
 	}
@@ -72,7 +68,7 @@ func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBindin
 			// Workspace snapshot is a read, unlike the files protocol's snapshot.
 			// Explicit attachment flags avoid allocating or writing private storage.
 			var release func(bool) error
-			ctx, target, release, e = db.borrowExistingHomeFiles(ctx, b, map[string]any{"private": true})
+			ctx, target, release, e = db.borrowExistingHomeAttachment(ctx, b, true, !readOnly, true)
 			if e == nil {
 				defer func() { err = errors.Join(err, release(err == nil && ctx.Err() == nil)) }()
 			}

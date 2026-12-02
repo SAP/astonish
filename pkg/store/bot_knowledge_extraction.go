@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -145,8 +146,13 @@ func (s BotKnowledgeInputSelection) Validate(prior []BotKnowledgeFileSummary) er
 		return ErrBotInvalid
 	}
 	index := make(map[string]bool, len(prior))
+	rawBytes := 0
 	for _, f := range prior {
 		index[f.Path] = true
+		rawBytes += len(f.Summary)
+	}
+	if len(prior) > 64 || rawBytes > 64*1024 {
+		return ErrBotInvalid
 	}
 	seen := map[string]bool{}
 	for _, paths := range [][]string{s.PriorFiles.FullContentPaths, s.PriorFiles.ExcerptPaths} {
@@ -351,18 +357,24 @@ func (l BotKnowledgeExtractionLease) Validate(now time.Time) error {
 }
 
 type BotKnowledgeExtraction struct {
-	ID             uuid.UUID                       `json:"id"`
-	Input          BotKnowledgeExtractionInput     `json:"input"`
-	State          BotKnowledgeExtractionState     `json:"state"`
-	Revision       int64                           `json:"revision"`
-	AttemptID      uuid.UUID                       `json:"attempt_id"`
-	Decision       *BotKnowledgeExtractionDecision `json:"decision,omitempty"`
-	DecisionDigest string                          `json:"decision_digest,omitempty"`
-	HoldReason     string                          `json:"hold_reason,omitempty"`
+	ID                  uuid.UUID                       `json:"id"`
+	Input               BotKnowledgeExtractionInput     `json:"input"`
+	PreparedInput       *BotKnowledgeExtractionInput    `json:"prepared_input,omitempty"`
+	PreparedInputDigest string                          `json:"prepared_input_digest,omitempty"`
+	State               BotKnowledgeExtractionState     `json:"state"`
+	Revision            int64                           `json:"revision"`
+	AttemptID           uuid.UUID                       `json:"attempt_id"`
+	Decision            *BotKnowledgeExtractionDecision `json:"decision,omitempty"`
+	DecisionDigest      string                          `json:"decision_digest,omitempty"`
+	HoldReason          string                          `json:"hold_reason,omitempty"`
 }
 
 func (r BotKnowledgeExtraction) Clone() BotKnowledgeExtraction {
 	r.Input = r.Input.Clone()
+	if r.PreparedInput != nil {
+		i := r.PreparedInput.Clone()
+		r.PreparedInput = &i
+	}
 	if r.Decision != nil {
 		d := r.Decision.Clone()
 		r.Decision = &d
@@ -472,11 +484,17 @@ func (q BotKnowledgeExtractionTransition) Validate(current BotKnowledgeExtractio
 }
 
 // BotKnowledgeExtractionPendingQuery selects actionable durable journals. Page is
-// ordered by journal ID, not report sequence; Now is captured once per scan.
+// ordered by immutable source sequence then journal ID; Now is captured once per scan.
 type BotKnowledgeExtractionPendingQuery struct {
-	Now      time.Time
-	WorkerID string
-	Page     BotPage
+	AfterSequence int64
+	Now           time.Time
+	WorkerID      string
+	Page          BotPage
+}
+
+// BotKnowledgePendingCursor is a versioned causal cursor independent of row retention.
+func BotKnowledgePendingCursor(r BotKnowledgeExtraction) string {
+	return fmt.Sprintf("knowledge-v1:%d:%s", r.Input.Source.Sequence, r.ID)
 }
 
 // BotKnowledgeExtractionPendingStore is optional for backward-compatible adapters.
@@ -590,6 +608,119 @@ func (p BotKnowledgeRecallProjection) Get(path, digest string) (BotKnowledgeReca
 		}
 	}
 	return BotKnowledgeRecallFile{}, ErrBotNotFound
+}
+
+// BotKnowledgeRecallCursor binds a continuation to one authorized committed presentation.
+// RuneOffset counts Unicode code points, never bytes within a UTF-8 sequence.
+type BotKnowledgeRecallCursor struct {
+	Version            int    `json:"version"`
+	Path               string `json:"path"`
+	Digest             string `json:"digest"`
+	ExtractionID       string `json:"extraction_id"`
+	Revision           int64  `json:"revision"`
+	SourceDigest       string `json:"source_digest"`
+	PresentationDigest string `json:"presentation_digest"`
+	RuneOffset         int    `json:"rune_offset"`
+}
+type BotKnowledgeRecallPage struct {
+	BotKnowledgeRecallFile
+	PresentationDigest string                    `json:"presentation_digest"`
+	Complete           bool                      `json:"complete"`
+	Next               *BotKnowledgeRecallCursor `json:"next,omitempty"`
+}
+
+var ErrBotKnowledgeRecallCursor = errors.New("bot knowledge recall invalid or changed cursor")
+
+// GetPage transforms the ENTIRE verified object before selecting a page. The
+// transform must redact and escape before paging, so secrets cannot straddle pages.
+// Size is measured on the final tool envelope, including JSON escaping and cursor.
+func (p BotKnowledgeRecallProjection) GetPage(path, digest string, cursor *BotKnowledgeRecallCursor, present func(string) string) (BotKnowledgeRecallPage, error) {
+	for _, f := range p.Files {
+		if f.Path != path || f.Digest != digest {
+			continue
+		}
+		text := f.Content
+		if present != nil {
+			text = present(text)
+		}
+		sum := sha256.Sum256([]byte(text))
+		pd := hex.EncodeToString(sum[:])
+		source := BotKnowledgeDigest(f.Source)
+		start := 0
+		runes := []rune(text)
+		if cursor != nil {
+			if cursor.Version != 1 || cursor.Path != path || cursor.Digest != digest || cursor.ExtractionID != f.ExtractionID.String() || cursor.Revision != f.Revision || cursor.SourceDigest != source || cursor.PresentationDigest != pd || cursor.RuneOffset < 0 || cursor.RuneOffset >= len(runes) {
+				return BotKnowledgeRecallPage{}, ErrBotKnowledgeRecallCursor
+			}
+			start = cursor.RuneOffset
+		}
+		candidate := func(end int) BotKnowledgeRecallPage {
+			page := BotKnowledgeRecallPage{BotKnowledgeRecallFile: f, PresentationDigest: pd, Complete: end == len(runes)}
+			page.Content = string(runes[start:end])
+			if !page.Complete {
+				page.Next = &BotKnowledgeRecallCursor{Version: 1, Path: path, Digest: digest, ExtractionID: f.ExtractionID.String(), Revision: f.Revision, SourceDigest: source, PresentationDigest: pd, RuneOffset: end}
+			}
+			return page
+		}
+		fits := func(page BotKnowledgeRecallPage) bool {
+			raw, err := json.Marshal(map[string]any{"status": "ok", "advisory": true, "result": page})
+			return err == nil && len(raw) <= BotKnowledgeRecallMaxGetBytes
+		}
+		if page := candidate(len(runes)); fits(page) {
+			return page, nil
+		}
+		low, high := start, len(runes)-1
+		for low < high {
+			mid := (low + high + 1) / 2
+			if fits(candidate(mid)) {
+				low = mid
+			} else {
+				high = mid - 1
+			}
+		}
+		if low == start {
+			return BotKnowledgeRecallPage{}, ErrBotKnowledgeRecallTooLarge
+		}
+		return candidate(low), nil
+	}
+	if cursor != nil {
+		return BotKnowledgeRecallPage{}, ErrBotKnowledgeRecallCursor
+	}
+	return BotKnowledgeRecallPage{}, ErrBotNotFound
+}
+
+// ValidatePreparedInput permits only refreshed prior-file context. Issuer evidence
+// and transcript provenance remain byte-for-byte bound to the original input.
+func (r BotKnowledgeExtraction) ValidatePreparedInput() error {
+	if r.PreparedInput == nil {
+		if r.PreparedInputDigest != "" {
+			return ErrBotInvalid
+		}
+		return nil
+	}
+	p := r.PreparedInput.Clone()
+	if p.Validate() != nil || BotKnowledgeDigest(p) != r.PreparedInputDigest {
+		return ErrBotInvalid
+	}
+	o := r.Input.Clone()
+	p.PriorFiles, o.PriorFiles = nil, nil
+	if (p.Selection == nil) != (o.Selection == nil) {
+		return ErrBotInvalid
+	}
+	if p.Selection != nil {
+		p.Selection.PriorFiles = BotKnowledgePriorFileSelection{}
+		o.Selection.PriorFiles = BotKnowledgePriorFileSelection{}
+	}
+	if BotKnowledgeDigest(p) != BotKnowledgeDigest(o) {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+// BotKnowledgeExtractionPreparationStore is optional; preparation is a one-time
+// lease/revision-fenced snapshot before a paid attempt can be reserved.
+type BotKnowledgeExtractionPreparationStore interface {
+	PrepareBotKnowledgeExtraction(context.Context, BotKnowledgeExtractionLease, int64, BotKnowledgeExtractionInput) (*BotKnowledgeExtraction, error)
 }
 
 // Source run success is NOT extraction completion. Expired Extracting is Held,

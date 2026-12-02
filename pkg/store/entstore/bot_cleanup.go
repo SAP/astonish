@@ -202,7 +202,7 @@ func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) er
 	}
 	matched := false
 	for f, e := range run.Executors {
-		if e.State != store.BotExecutorQuiesced || e.Identity == nil {
+		if (e.State == store.BotExecutorWithdrawn && e.Identity != nil) || (e.State != store.BotExecutorWithdrawn && (e.State != store.BotExecutorQuiesced || e.Identity == nil)) {
 			return store.ErrBotConflict
 		}
 		if f == fence {
@@ -281,7 +281,7 @@ func (r *botRepository) checkCleanup(ctx context.Context, db botDB, rec botStore
 	}
 	if q.Kind == store.BotCleanupHome {
 		if executor, ok := db.(botExecutorDB); ok {
-			if err := executor.executorPredecessors(ctx, q.BotID, uuid.Nil, 0); err != nil {
+			if err := executor.executorPredecessors(ctx, q.BotID, uuid.Nil, 0, rec.Bot.Home); err != nil {
 				return false, err
 			}
 		}

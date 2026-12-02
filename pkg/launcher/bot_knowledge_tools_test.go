@@ -2,8 +2,11 @@ package launcher
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/SAP/astonish/pkg/credentials"
 	"iter"
 	"strings"
 	"testing"
@@ -23,6 +26,71 @@ import (
 	"google.golang.org/adk/tool/toolconfirmation"
 	"google.golang.org/genai"
 )
+
+func TestBotKnowledgeToolsPagedRedaction(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	ctx := knowledgeCtx(f)
+	secret := "secret-that-crosses-a-page-boundary"
+	text := strings.Repeat("€\"\\\n{untrusted}", 1700) + secret + strings.Repeat("中\x01", 2000)
+	file := store.BotKnowledgeRecallFile{Path: "knowledge/large.md", Digest: strings.Repeat("a", 64), Revision: 1, Content: text}
+	redactor := credentials.NewRedactor()
+	redactor.AddSecret("test", secret)
+	ctx.base = credentials.WithRedactor(ctx.base, redactor)
+	allowed := true
+	tools, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		return store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file}}, nil
+	}, func(context.Context) error {
+		if !allowed {
+			return store.ErrBotForbidden
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"path": file.Path, "digest": file.Digest, "paged": true}
+	full := ""
+	pages := 0
+	pd := ""
+	for {
+		result, err := tools[1].(botRunnableTool).Run(ctx, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(result)
+		if len(raw) > 16384 || strings.Contains(string(raw), secret) {
+			t.Fatalf("unsafe page %d", len(raw))
+		}
+		var envelope struct {
+			Result store.BotKnowledgeRecallPage `json:"result"`
+		}
+		if err = json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		page := envelope.Result
+		full += page.Content
+		pages++
+		pd = page.PresentationDigest
+		if page.Complete {
+			break
+		}
+		next, _ := json.Marshal(page.Next)
+		var cursor map[string]any
+		_ = json.Unmarshal(next, &cursor)
+		args["cursor"] = cursor
+		allowed = false
+		if _, err := tools[1].(botRunnableTool).Run(ctx, args); !errors.Is(err, store.ErrBotForbidden) {
+			t.Fatalf("revoked cursor: %v", err)
+		}
+		allowed = true
+	}
+	presented, _ := redactor.Placeholderize(text)
+	presented = agent.EscapeCurlyPlaceholders(presented)
+	sum := sha256.Sum256([]byte(full))
+	if full != presented || pd != hex.EncodeToString(sum[:]) || pages < 2 {
+		t.Fatal("incomplete presentation")
+	}
+}
 
 func TestBotKnowledgeToolsCommittedRecallBoundaries(t *testing.T) {
 	f := newBotFactoryFixture(t)

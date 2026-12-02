@@ -18,11 +18,17 @@ import (
 )
 
 func validateBotExecutorControls(c botRunControl) error {
-	if c.ExecutorControlVersion == 0 && len(c.Executors) == 0 {
+	if c.ExecutorControlVersion == 0 && len(c.Executors) == 0 && len(c.RestoredExecutorAdmissions) == 0 {
 		return nil
 	}
 	if c.ExecutorControlVersion != 1 {
 		return store.ErrBotUnsupported
+	}
+	for fence, a := range c.RestoredExecutorAdmissions {
+		e, ok := c.Executors[fence]
+		if !ok || e.State != store.BotExecutorRestoredHeld || !a.valid() || a.Source != e.Reservation.Home {
+			return store.ErrBotInvalid
+		}
 	}
 	for fence, e := range c.Executors {
 		r := e.Reservation
@@ -30,7 +36,7 @@ func validateBotExecutorControls(c botRunControl) error {
 			return store.ErrBotInvalid
 		}
 		switch e.State {
-		case store.BotExecutorReserved, store.BotExecutorSubmitted:
+		case store.BotExecutorReserved, store.BotExecutorSubmitted, store.BotExecutorWithdrawn:
 			if e.Identity != nil {
 				return store.ErrBotInvalid
 			}
@@ -53,7 +59,7 @@ type botExecutorDB interface {
 	readExecutorRecord(context.Context, store.BotID, store.RunID) (botRunRecord, map[string]any, error)
 	saveExecutorRecord(context.Context, store.BotID, store.RunID, map[string]any, botRunRecord) error
 	lockExecutorRoot(context.Context, botStoredRecord) error
-	executorPredecessors(context.Context, store.BotID, store.RunID, int64) error
+	executorPredecessors(context.Context, store.BotID, store.RunID, int64, ...store.BotHomeBinding) error
 }
 
 func (d personalBotDB) readExecutorRecord(ctx context.Context, id store.BotID, rid store.RunID) (botRunRecord, map[string]any, error) {
@@ -136,7 +142,7 @@ func (d teamBotDB) lockExecutorRoot(ctx context.Context, rec botStoredRecord) er
 	}
 	return nil
 }
-func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64) error {
+func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64, homes ...store.BotHomeBinding) error {
 	if err := validateBotExecutorControls(rec.Control); err != nil {
 		return err
 	}
@@ -144,7 +150,13 @@ func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64) e
 		if rec.Control.ID == rid && f == fence {
 			continue
 		}
-		if e.State != store.BotExecutorQuiesced {
+		if e.State == store.BotExecutorRestoredHeld && len(homes) == 1 {
+			a, ok := rec.Control.RestoredExecutorAdmissions[f]
+			if ok && a.valid() && a.Source == e.Reservation.Home && a.Target == homes[0] {
+				continue
+			}
+		}
+		if e.State != store.BotExecutorQuiesced && e.State != store.BotExecutorWithdrawn {
 			return store.ErrBotConflict
 		}
 	}
@@ -154,7 +166,14 @@ func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64) e
 	}
 	return nil
 }
-func (d personalBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid store.RunID, fence int64) error {
+func (d personalBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid store.RunID, fence int64, homes ...store.BotHomeBinding) error {
+	root, err := d.GetBot(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !trustedRestoredHomeAdmission(root) {
+		homes = nil
+	}
 	rows, err := d.client.BotRun.Query().Where(personalrun.BotIDEQ(id), func(s *sql.Selector) {
 		// Select only actionable SQL controls, never hydrate historic bodies.
 		botRunCandidatePredicate(s, store.BotRunCandidatePredecessors, time.Time{})
@@ -167,13 +186,20 @@ func (d personalBotDB) executorPredecessors(ctx context.Context, id store.BotID,
 		if err != nil {
 			return err
 		}
-		if err := executorPredecessorRecord(rec, rid, fence); err != nil {
+		if err := executorPredecessorRecord(rec, rid, fence, homes...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-func (d teamBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid store.RunID, fence int64) error {
+func (d teamBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid store.RunID, fence int64, homes ...store.BotHomeBinding) error {
+	root, err := d.GetBot(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !trustedRestoredHomeAdmission(root) {
+		homes = nil
+	}
 	rows, err := d.client.BotRun.Query().Where(teamrun.BotIDEQ(id), func(s *sql.Selector) { botRunCandidatePredicate(s, store.BotRunCandidatePredecessors, time.Time{}) }).All(ctx)
 	if err != nil {
 		return err
@@ -183,7 +209,7 @@ func (d teamBotDB) executorPredecessors(ctx context.Context, id store.BotID, rid
 		if err != nil {
 			return err
 		}
-		if err := executorPredecessorRecord(rec, rid, fence); err != nil {
+		if err := executorPredecessorRecord(rec, rid, fence, homes...); err != nil {
 			return err
 		}
 	}
@@ -222,7 +248,7 @@ func (r *botRepository) ReserveBotRunExecutor(ctx context.Context, lease store.B
 		if selection.Home != home || selection.Binding.Validate() != nil {
 			return store.ErrBotConflict
 		}
-		if err = db.executorPredecessors(ctx, lease.BotID, lease.RunID, lease.Fence); err != nil {
+		if err = db.executorPredecessors(ctx, lease.BotID, lease.RunID, lease.Fence, home); err != nil {
 			return err
 		}
 		run, old, err := db.readExecutorRecord(ctx, lease.BotID, lease.RunID)
@@ -394,9 +420,14 @@ func (r *botRepository) BeginBotRunExecutorRevocation(ctx context.Context, id st
 			return store.ErrBotNotFound
 		}
 		switch e.State {
-		case store.BotExecutorReserved, store.BotExecutorSubmitted, store.BotExecutorBound:
+		case store.BotExecutorReserved:
+			if e.Identity != nil {
+				return store.ErrBotConflict
+			}
+			e.State = store.BotExecutorWithdrawn
+		case store.BotExecutorSubmitted, store.BotExecutorBound:
 			e.State = store.BotExecutorRevoking
-		case store.BotExecutorRevoking, store.BotExecutorQuiesced:
+		case store.BotExecutorRevoking, store.BotExecutorQuiesced, store.BotExecutorWithdrawn:
 		case store.BotExecutorRestoredHeld:
 			return store.ErrBotConflict
 		default:
@@ -520,6 +551,7 @@ func holdRestoredBotExecutors(c *botRunControl) error {
 		return err
 	}
 	c.TeardownConfirmedFence = 0
+	c.RestoredExecutorAdmissions = nil
 	for fence, e := range c.Executors {
 		e.State = store.BotExecutorRestoredHeld
 		c.Executors[fence] = e

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"io"
@@ -120,6 +121,10 @@ type recallAnswerModel struct {
 	retrievalDigest    string
 	retrievalCalls     int
 	retrievalResponse  string
+	paged              bool
+	pages              int
+	reconstructed      string
+	seen               map[string]bool
 }
 
 func (*recallAnswerModel) Name() string { return "controlled" }
@@ -137,6 +142,52 @@ func (m *recallAnswerModel) GenerateContent(c context.Context, q *model.LLMReque
 			if p.FunctionCall != nil && p.FunctionCall.Name == "memory_save" {
 				m.memorySaves++
 			}
+		}
+	}
+	if m.paged {
+		args := map[string]any{"path": "preferences/currency.md", "digest": m.retrievalDigest, "paged": true}
+		more := m.calls == 1
+		if m.seen == nil {
+			m.seen = map[string]bool{}
+		}
+		for _, content := range q.Contents {
+			for _, part := range content.Parts {
+				if part.FunctionResponse == nil || part.FunctionResponse.Name != "bot_knowledge_get" {
+					continue
+				}
+				raw, _ := json.Marshal(part.FunctionResponse.Response)
+				if m.seen[string(raw)] {
+					continue
+				}
+				m.seen[string(raw)] = true
+				if len(raw) > store.BotKnowledgeRecallMaxGetBytes {
+					return func(y func(*model.LLMResponse, error) bool) { y(nil, errors.New("oversized page")) }
+				}
+				var envelope struct {
+					Result store.BotKnowledgeRecallPage `json:"result"`
+				}
+				if err := json.Unmarshal(raw, &envelope); err != nil {
+					continue
+				}
+				m.pages++
+				m.reconstructed += envelope.Result.Content
+				more = !envelope.Result.Complete
+				if more {
+					encoded, _ := json.Marshal(envelope.Result.Next)
+					var next map[string]any
+					_ = json.Unmarshal(encoded, &next)
+					args["cursor"] = next
+				}
+			}
+		}
+		if more {
+			return func(y func(*model.LLMResponse, error) bool) {
+				y(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("page-%d", m.calls), Name: "bot_knowledge_get", Args: args}}}}, TurnComplete: true}, nil)
+			}
+		}
+		m.retrievalCalls = m.pages
+		return func(y func(*model.LLMResponse, error) bool) {
+			y(&model.LLMResponse{Content: genai.NewContentFromText("Your preferred currency is EUR.", "model"), TurnComplete: true}, nil)
 		}
 	}
 	if m.calls == 1 {
@@ -180,6 +231,10 @@ func (recallAnswerClassifier) DescribeAction(_ context.Context, name string, arg
 }
 
 func TestBotKnowledgeRecallReopenedChatWithoutMemorySave(t *testing.T) {
+	testBotKnowledgeReopenedChat(t, false)
+}
+func TestBotKnowledgePagedRecallReopenedChat(t *testing.T) { testBotKnowledgeReopenedChat(t, true) }
+func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			c := t.Context()
@@ -219,7 +274,7 @@ func TestBotKnowledgeRecallReopenedChatWithoutMemorySave(t *testing.T) {
 			if err = db.InstallBotContentHomeBackend(home); err != nil {
 				t.Fatal(err)
 			}
-			answer := &recallAnswerModel{}
+			answer := &recallAnswerModel{paged: paged}
 			pool := &titleSkillPool{}
 			makeWorker := func() *BotWorker {
 				w, e := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: home, Pool: pool, WorkerID: "recall-worker", ContextWindow: 32768, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
@@ -288,6 +343,9 @@ func TestBotKnowledgeRecallReopenedChatWithoutMemorySave(t *testing.T) {
 				t.Fatalf("begin %v", err)
 			}
 			decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "Owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/currency.md", Content: "# Currency\nPrefer EUR, not USD."}}}
+			if paged {
+				decision.Proposals[0].Content += strings.Repeat("\nUnicode € 中 {quoted} \"\\\t", 1200)
+			}
 			prepared, err := journal.TransitionBotKnowledgeExtraction(auth, store.BotKnowledgeExtractionTransition{Lease: l, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionPrepared, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)})
 			if err != nil {
 				t.Fatal(err)
@@ -361,7 +419,14 @@ func TestBotKnowledgeRecallReopenedChatWithoutMemorySave(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v retrievals=%d response=%s", err, answer.retrievalCalls, answer.retrievalResponse)
 			}
-			if (result.Status != store.RunSucceeded && result.Status != store.RunPartial) || result.Usage.ToolCalls != 1 || answer.retrievalCalls == 0 || !strings.Contains(result.Report.Summary, "EUR") || !strings.Contains(answer.context, "Prefer EUR, not USD") || answer.calls == 0 || answer.memorySaves != 0 {
+			expectedTools := 1
+			if paged {
+				expectedTools = answer.pages
+				if answer.pages < 2 || answer.reconstructed != agent.EscapeCurlyPlaceholders(decision.Proposals[0].Content) {
+					t.Fatalf("incomplete paged recall: pages=%d reconstructed=%d", answer.pages, len(answer.reconstructed))
+				}
+			}
+			if (result.Status != store.RunSucceeded && result.Status != store.RunPartial) || result.Usage.ToolCalls != int64(expectedTools) || answer.retrievalCalls == 0 || !strings.Contains(result.Report.Summary, "EUR") || (!paged && !strings.Contains(answer.context, "Prefer EUR, not USD")) || answer.calls == 0 || answer.memorySaves != 0 {
 				t.Fatalf("result=%+v calls=%d memory_save=%d context=%s", result, answer.calls, answer.memorySaves, answer.context)
 			}
 		})
@@ -451,7 +516,7 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 			}
 			journal := repo.(store.BotKnowledgeExtractionStore)
 			sources := []store.BotKnowledgeExtractionSource{}
-			for _, kind := range []string{"pending", "prepared", "uncertain"} {
+			for _, kind := range []string{"uncertain", "prepared", "pending"} {
 				run, e := repo.RequestRun(auth, store.BotRunRequest{BotID: b.ID, Version: b.Version, Trigger: store.TriggerManual, Instructions: "Use headings", IdempotencyKey: kind})
 				if e != nil {
 					t.Fatal(e)
@@ -492,6 +557,12 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 					begun, started, e := journal.BeginBotKnowledgeExtraction(auth, l, record.Revision)
 					if e != nil || !started {
 						t.Fatal("begin", e)
+					}
+					if kind == "uncertain" {
+						time.Sleep(150 * time.Millisecond)
+						if _, err := journal.ClaimBotKnowledgeExtraction(auth, record.Input.Source, "recovery-worker", time.Minute); !errors.Is(err, store.ErrBotConflict) {
+							t.Fatalf("uncertainty settlement: %v", err)
+						}
 					}
 					if kind == "prepared" {
 						decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "Owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/headings.md", Content: "# Preference\nUse headings."}}}
@@ -577,7 +648,7 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 			history()
 			live := &pendingNoActivityStore{BotStore: repo, BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore), BotKnowledgeExtractionPendingStore: repo.(store.BotKnowledgeExtractionPendingStore)}
 			candidates, e := repo.(store.BotKnowledgeExtractionPendingStore).ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID})
-			if e != nil || len(candidates) != 3 {
+			if e != nil || len(candidates) != 2 {
 				t.Fatalf("reopened actionable journals: %+v %v", candidates, e)
 			}
 			activityStages := 0
@@ -587,12 +658,12 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 			if e = w.reconcileKnowledge(auth, repo, ss, *b); e != nil {
 				t.Fatal(e)
 			}
-			for i, state := range []store.BotKnowledgeExtractionState{store.BotKnowledgeExtractionNoChange, store.BotKnowledgeExtractionCommitted, store.BotKnowledgeExtractionHeld} {
+			for i, state := range []store.BotKnowledgeExtractionState{store.BotKnowledgeExtractionHeld, store.BotKnowledgeExtractionCommitted, store.BotKnowledgeExtractionNoChange} {
 				record, e := live.ReadBotKnowledgeExtraction(auth, sources[i])
 				if e != nil || record.State != state {
 					t.Fatalf("record %d expected %s: %+v %v", i, state, record, e)
 				}
-				if i == 2 && record.HoldReason != "model_uncertain" {
+				if i == 0 && record.HoldReason != "model_uncertain" {
 					t.Fatal("uncertain replay")
 				}
 			}

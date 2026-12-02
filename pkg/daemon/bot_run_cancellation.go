@@ -74,36 +74,50 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 		control, lookupErr := executors.GetBotRunExecutor(c, id, rid, run.Lease.Fence)
 		if lookupErr == nil {
 			physical, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend)
-			if !supported || control == nil || control.State == store.BotExecutorRestoredHeld {
+			if control == nil || control.State == store.BotExecutorRestoredHeld {
 				return store.ErrBotUnsupported
 			}
 			control, err = executors.BeginBotRunExecutorRevocation(internal, id, rid, run.Lease.Fence)
 			if err != nil {
 				return err
 			}
-			if control.Identity == nil {
-				return store.ErrBotUnsupported // submission uncertainty cannot synthesize physical proof
-			}
-			identity := *control.Identity
-			if pool, ok := w.config.Pool.(sandbox.BotRunExecutorPool); ok {
-				err = pool.ReleaseBotRunExecutor(identity)
+			if control.State == store.BotExecutorWithdrawn {
+				if discard, ok := w.config.Pool.(sandbox.BotRunExecutorDiscarder); ok {
+					if err = discard.DiscardBotRunExecutor(control.Reservation); err != nil {
+						return err
+					}
+				}
+				if run.Status.Terminal() || handoff {
+					return nil
+				}
+				// Durable withdrawal excludes all physical submission. This proves
+				// only the exact logical teardown, not physical object absence.
+				verifyPhysical = func(context.Context) error { return nil }
 			} else {
-				err = physical.RevokeBotRunExecutor(c, identity)
+				if !supported || control.Identity == nil {
+					return store.ErrBotUnsupported // submission uncertainty cannot synthesize physical proof
+				}
+				identity := *control.Identity
+				if pool, ok := w.config.Pool.(sandbox.BotRunExecutorPool); ok {
+					err = pool.ReleaseBotRunExecutor(identity)
+				} else {
+					err = physical.RevokeBotRunExecutor(c, identity)
+				}
+				if err != nil {
+					return err
+				}
+				internal = store.WithBotExecutorQuiescenceVerifier(internal, physical.VerifyBotRunExecutor)
+				if err = executors.ConfirmBotRunExecutorQuiesced(internal, identity); err != nil {
+					return err
+				}
+				if run.Status.Terminal() || handoff {
+					// FinishRun durably cleared the active lease and advanced the root
+					// fence. Quiescing controls releases admission without rewriting
+					// the historical outcome or granting alias-based authority.
+					return nil
+				}
+				verifyPhysical = func(c context.Context) error { return physical.VerifyBotRunExecutor(c, identity) }
 			}
-			if err != nil {
-				return err
-			}
-			internal = store.WithBotExecutorQuiescenceVerifier(internal, physical.VerifyBotRunExecutor)
-			if err = executors.ConfirmBotRunExecutorQuiesced(internal, identity); err != nil {
-				return err
-			}
-			if run.Status.Terminal() || handoff {
-				// FinishRun durably cleared the active lease and advanced the root
-				// fence. Quiescing controls releases admission without rewriting
-				// the historical outcome or granting alias-based authority.
-				return nil
-			}
-			verifyPhysical = func(c context.Context) error { return physical.VerifyBotRunExecutor(c, identity) }
 		} else if !errors.Is(lookupErr, store.ErrBotNotFound) {
 			return lookupErr
 		} else if handoff && b.Home.ID == (store.BotID{}) && run.Status == store.RunWaitingApproval && len(run.Checkpoint) > 0 && run.TitleConfirmation != nil && run.TitleConfirmation.State == store.BotTitleConfirmationWaiting && run.TitleConfirmation.BotID == id && run.TitleConfirmation.RunID == rid {

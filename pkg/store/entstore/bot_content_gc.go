@@ -18,7 +18,7 @@ import (
 )
 
 // BotStagingGCReport describes an explicit, conservative collection. Only old,
-// unreferenced document objects are eligible; other kinds remain unclassified.
+// unreferenced document and memory objects are eligible; other kinds remain unclassified.
 // No paths or private reference material leave the scoped repository.
 type BotStagingGCReport struct {
 	Referenced      int
@@ -31,8 +31,9 @@ type BotStagingGCReport struct {
 // CollectBotStagingOrphans is an explicit internal maintenance entry point. It
 // must never be invoked by GET/list/read, or treated as successful GC on error.
 // SQL and publication fences protect the complete typed reference inventory.
-// This is deliberately limited to documents: arbitrary old artifact/checkpoint
-// objects may still contain references or be selected by another workflow.
+// This is deliberately limited to documents and full memory snapshots:
+// arbitrary old artifact/checkpoint objects may still contain references or be
+// selected by another workflow.
 // It deliberately does not reuse deleted-Bot purge authorization for a live Bot.
 func CollectBotStagingOrphans(ctx context.Context, bots store.BotStore, id store.BotID, grace time.Duration) (*BotStagingGCReport, error) {
 	switch s := bots.(type) {
@@ -191,9 +192,9 @@ func stagingGCClosure(ctx context.Context, content store.BotContentStaging, scop
 
 // inspectStagingGC validates the entire bounded namespace before deleting any
 // candidate. Caller holds both the root SQL write fence and publication flock.
-// Temporary writes are retained regardless of age. Only document/version bytes
-// are collected: their writers always select freshly generated refs under the
-// root SQL fence, and no typed content edge points from another object to them.
+// Temporary writes are retained regardless of age. Only document/version and
+// memory snapshot bytes are collected: all selectors stage under the root SQL
+// fence, and the complete typed closure above preserves every historical root.
 // Other kinds remain retained even when absent from the live reference closure.
 func (d *botDiskContent) inspectStagingGC(ctx context.Context, refs map[string]struct{}, cutoff time.Time) (*BotStagingGCReport, error) {
 	if err := d.check(ctx); err != nil {
@@ -274,7 +275,7 @@ func (d *botDiskContent) inspectStagingGC(ctx context.Context, refs map[string]s
 				report.Referenced++
 			} else if !opened.ModTime().Before(cutoff) {
 				report.Young++
-			} else if store.BotContentKind(strings.SplitN(name, "-", 2)[0]) == store.BotContentDocument {
+			} else if kind := store.BotContentKind(strings.SplitN(name, "-", 2)[0]); kind == store.BotContentDocument || kind == store.BotContentMemory {
 				candidates = append(candidates, candidate{name: name, info: opened})
 			} else {
 				report.OldUnclassified++

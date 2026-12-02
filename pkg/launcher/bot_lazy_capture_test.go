@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -25,7 +24,7 @@ func TestBotSharedSearchCapturePreparesColdWorkspaceMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := &coldCaptureWorkspace{taskWorkspaceFake: &taskWorkspaceFake{}}
-	workspace := &BotTaskWorkspace{Backend: backend, Bots: f.services.PersonalBots, Tasks: taskWorkspaceRegistry{}, PrepareMutation: func(context.Context) error { backend.ready = true; return nil }, commitBarrier: func(_ context.Context, _ store.BotTaskMutation, commit func() error) error { return commit() }}
+	workspace := &BotTaskWorkspace{Backend: backend, Bots: f.services.PersonalBots, Tasks: taskWorkspaceRegistry{}, commitBarrier: func(_ context.Context, _ store.BotTaskMutation, commit func() error) error { return commit() }}
 	binding := &botFactoryBinding{owner: store.WithServices(botFactoryOwnerContext(f.ctx, f.req), f.services), req: f.req, verifyIsolation: func(context.Context) error { return nil }, taskSearch: native.(botRunnableTool), taskSearchConfig: cfg}
 	binding.tasks = &botTaskServices{binding: binding, workspace: workspace}
 	ctx := proposalTestContext{botFactoryToolContext: botFactoryToolContext{base: binding.owner}, sid: f.req.Run.SessionID.String()}
@@ -45,8 +44,8 @@ type coldCaptureWorkspace struct {
 }
 
 func (b *coldCaptureWorkspace) PublishBotHomeWorkspace(c context.Context, h *sandbox.BotHomeBinding, q sandbox.BotHomeWorkspacePublishRequest) (*sandbox.BotHomeWorkspaceReceipt, error) {
-	if !b.ready {
-		return nil, errors.New("sandbox/docker: Bot file session has no authorized launch recipe; create the session with its configured tool template first")
+	if b.ready {
+		return nil, store.ErrBotConflict // retained capture must not launch compute
 	}
 	return b.taskWorkspaceFake.PublishBotHomeWorkspace(c, h, q)
 }

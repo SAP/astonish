@@ -25,7 +25,26 @@ type botRunRecord struct {
 	Control       botRunControl `json:"control"`
 }
 
+type botRestoredHomeAdmission struct {
+	Version int
+	Source  store.BotHomeBinding
+	Target  store.BotHomeBinding
+}
+
+const botRestoredHomeAdmissionKey = "bot_restored_home_admission"
+
+func (a botRestoredHomeAdmission) valid() bool {
+	return a.Version == 1 && a.Source.ID != uuid.Nil && a.Source.BotID != uuid.Nil && a.Source.StorageKey != "" && a.Source.Revision > 0 && a.Target.ID == a.Source.ID && a.Target.BotID == a.Source.BotID && a.Target.Scope == a.Source.Scope && a.Target.Backend == a.Source.Backend && a.Target.StorageKey != "" && a.Source.StorageKey != a.Target.StorageKey && a.Target.Revision > a.Source.Revision
+}
+
+func trustedRestoredHomeAdmission(root *botStoredRecord) bool {
+	var a botRestoredHomeAdmission
+	raw, ok := root.Metadata[botRestoredHomeAdmissionKey]
+	return ok && botBackupDecodeValue(raw, &a) == nil && a.valid() && a.Target == root.Bot.Home
+}
+
 type botRunControl struct {
+	RestoredExecutorAdmissions map[int64]botRestoredHomeAdmission `json:"restored_executor_admissions,omitempty"`
 	ExecutorControlVersion     int                                `json:"executor_control_version,omitempty"`
 	Executors                  map[int64]store.BotExecutorControl `json:"executors,omitempty"`
 	TeardownConfirmedFence     int64                              `json:"teardown_confirmed_fence,omitempty"`
@@ -189,7 +208,7 @@ func (b botPreparedPlanBytes) plan() store.BotPreparedPlan {
 }
 func runContentControl(v botStoredRun) botRunControl {
 	r := v.Run
-	c := botRunControl{ExecutorControlVersion: v.ExecutorControlVersion, Executors: v.Executors, TeardownConfirmedFence: v.TeardownConfirmedFence, ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
+	c := botRunControl{RestoredExecutorAdmissions: v.RestoredExecutorAdmissions, ExecutorControlVersion: v.ExecutorControlVersion, Executors: v.Executors, TeardownConfirmedFence: v.TeardownConfirmedFence, ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
 		StateSequence: r.StateSequence, StateCommittedAt: r.StateCommittedAt, SkillID: r.SkillID, Task: r.Task,
 		MandateRef: r.MandateRef, CallerCeiling: r.CallerCeiling, RuntimeAccountingRecorded: r.RuntimeAccountingRecorded,
 		ExecutionMode: r.ExecutionMode, ContinuationReason: r.ContinuationReason, Presentation: r.Presentation,
@@ -252,6 +271,7 @@ func runContentDigest(v any) (string, error) {
 // applyRunControl reconstructs the public run from SQL coordination and only
 // copies the explicitly content-bearing fields from the authenticated object.
 func applyRunControl(v *botStoredRun, c botRunControl) {
+	v.RestoredExecutorAdmissions = c.RestoredExecutorAdmissions
 	v.ExecutorControlVersion, v.Executors = c.ExecutorControlVersion, c.Executors
 	v.TeardownConfirmedFence = c.TeardownConfirmedFence
 	body := v.Run

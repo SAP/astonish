@@ -159,17 +159,23 @@ func (db *DockerBackend) validateExistingPrivate(ctx context.Context, b *sandbox
 func (db *DockerBackend) borrowExistingHomeFiles(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any) (context.Context, string, func(bool) error, error) {
 	private := q["private"] == true || q["op"] == "put" || q["op"] == "snapshot"
 	mutate := q["op"] == "write" || q["op"] == "put" || q["op"] == "snapshot"
+	return db.borrowExistingHomeAttachment(ctx, b, private, mutate, false)
+}
+
+// borrowExistingHomeAttachment separates protocol mutation classification from
+// storage admission. Workspace operations must never initialize missing storage.
+func (db *DockerBackend) borrowExistingHomeAttachment(ctx context.Context, b *sandbox.BotHomeBinding, private, mutate, existingOnly bool) (context.Context, string, func(bool) error, error) {
 	key := struct {
-		DB              *DockerBackend
-		Binding         sandbox.BotHomeBinding
-		Private, Mutate bool
-	}{db, *b, private, mutate}
+		DB                            *DockerBackend
+		Binding                       sandbox.BotHomeBinding
+		Private, Mutate, ExistingOnly bool
+	}{db, *b, private, mutate, existingOnly}
 	create := func(c context.Context) (resource sandbox.BotHomeFileResource, err error) {
 		if db.cfg.SandboxImage == "" {
 			return nil, errors.New("compiled files runtime image required")
 		}
 		if private {
-			if mutate {
+			if mutate && !existingOnly {
 				_, err = db.ensureWorkspaceVolume(c, b)
 			} else {
 				err = db.validateExistingPrivate(c, b)

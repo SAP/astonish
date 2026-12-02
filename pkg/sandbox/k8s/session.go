@@ -482,6 +482,33 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 	return b.createSessionPod(ctx, spec, nil)
 }
 
+type botRunExecutorLaunchKey struct{}
+
+// createBotRunExecutorSession bypasses ordinary recovery: after compatibility
+// admission, only the fresh environment, limits, labels and chain may launch.
+func (b *K8sBackend) createBotRunExecutorSession(ctx context.Context, spec sandbox.SessionSpec) (result *sandbox.Session, resultErr error) {
+	home, err := b.sessionBotHome(ctx, spec.SessionID, spec.BotHome, false)
+	if err != nil {
+		return nil, err
+	}
+	spec.BotHome = home
+	token, err := b.reserveBotHome(ctx, home, podNameForSession(spec.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		resultErr = b.finishSessionHomeReservation(ctx, home, token, resultErr)
+		if resultErr != nil {
+			result = nil
+		}
+	}()
+	rec, err := b.sessions.GetSession(spec.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	return b.createSessionPod(context.WithValue(ctx, botRunExecutorLaunchKey{}, true), spec, rec)
+}
+
 // sessionPodPreflightError is proof that manifest construction rejected this
 // invocation before any pod Create call. Do not wrap API or post-create errors
 // with this type, even when the API reports cancellation or pod NotFound.
@@ -516,6 +543,21 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 	pod, err := b.buildPodManifest(spec)
 	if err != nil {
 		return nil, &sessionPodPreflightError{err: err}
+	}
+
+	if admitted, _ := ctx.Value(botRunExecutorLaunchKey{}).(bool); admitted {
+		// Keep ordinary recovery unchanged. Admitted Bot launch environment is
+		// fresh, but cannot override the compiled mount/handoff control variables.
+		reserved := make(map[string]bool)
+		for _, env := range pod.Spec.Containers[0].Env {
+			reserved[env.Name] = true
+		}
+		for key, value := range spec.Env {
+			if reserved[key] {
+				return nil, &sessionPodPreflightError{err: fmt.Errorf("reserved Bot executor environment key %q", key)}
+			}
+			pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: key, Value: value})
+		}
 	}
 
 	created, err := b.client.CoreV1().Pods(b.cfg.Namespace).Create(ctx, pod, metav1.CreateOptions{})

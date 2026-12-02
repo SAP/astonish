@@ -93,6 +93,101 @@ func TestBackupFileFirstIndependentTemplate(t *testing.T) {
 	}
 }
 
+func TestBackupFileFirstRestoredHomeAdmission(t *testing.T) {
+	for _, kind := range []string{"personal", "team"} {
+		for _, mode := range []string{"valid", "malformed", "unknown-field", "unknown-version", "source-id", "source-bot", "source-scope", "source-backend", "source-storage", "source-revision", "target-home"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				s, _, db, backend := fileFirstExportFixture(t, kind)
+				var rawHome string
+				if err := db.QueryRow(`SELECT home_binding FROM bots`).Scan(&rawHome); err != nil {
+					t.Fatal(err)
+				}
+				var home store.BotHomeBinding
+				if err := json.Unmarshal([]byte(rawHome), &home); err != nil {
+					t.Fatal(err)
+				}
+				// Simulate a current restored Home without changing its independently
+				// registered SQL binding/selection or any content reference.
+				source := home
+				source.StorageKey = "prior-source-home"
+				source.Revision = home.Revision - 1
+				if source.Revision < 1 {
+					home.Revision = 2
+					source.Revision = 1
+					var rawData string
+					if err := db.QueryRow(`SELECT data FROM bots`).Scan(&rawData); err != nil {
+						t.Fatal(err)
+					}
+					metadata, err := restoredBotDocument(rawData)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var selection botContentHomeSelection
+					if err := botBackupDecodeValue(metadata[botContentHomeSelectionKey], &selection); err != nil {
+						t.Fatal(err)
+					}
+					selection.Home = home
+					metadata[botContentHomeSelectionKey] = selection
+					data, _ := json.Marshal(metadata)
+					binding, _ := json.Marshal(home)
+					if _, err := db.Exec(`UPDATE bots SET data=?,home_binding=?`, string(data), string(binding)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a := botRestoredHomeAdmission{Version: 1, Source: source, Target: home}
+				switch mode {
+				case "unknown-version":
+					a.Version++
+				case "source-id":
+					a.Source.ID = uuid.New()
+				case "source-bot":
+					a.Source.BotID = uuid.New()
+				case "source-scope":
+					a.Source.Scope = store.BotScope("foreign")
+				case "source-backend":
+					a.Source.Backend = "foreign"
+				case "source-storage":
+					a.Source.StorageKey = a.Target.StorageKey
+				case "source-revision":
+					a.Source.Revision = a.Target.Revision
+				case "target-home":
+					a.Target.StorageKey = "other-destination"
+				}
+				var value any = a
+				if mode == "malformed" {
+					value = map[string]any{"Version": "one", "Source": source, "Target": home}
+				} else if mode == "unknown-field" {
+					value = map[string]any{"Version": 1, "Source": source, "Target": home, "cleanup_authorized": true}
+				}
+				metadata := map[string]any{botRestoredHomeAdmissionKey: value}
+				err := validateFileFirstRootMetadata(metadata)
+				if mode == "valid" || mode == "target-home" {
+					if err != nil {
+						t.Fatal("valid typed evidence rejected before Home binding", err)
+					}
+				} else if err == nil {
+					t.Fatal("unsafe typed evidence accepted")
+				}
+				raw, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE bots SET data=json_set(data,'$.bot_restored_home_admission',json(?))`, string(raw)); err != nil {
+					t.Fatal(err)
+				}
+				err = s.ExportPlatformBackup(t.Context(), filepath.Join(t.TempDir(), "backup.archive"), PlatformBackupExportOptions{FileBackend: func(context.Context) (BotBackupBackend, error) { return backend, nil }})
+				if mode == "valid" {
+					if err != nil {
+						t.Fatal("restored Home could not be re-exported", err)
+					}
+				} else if err == nil {
+					t.Fatal("unsafe restored Home exported")
+				}
+			})
+		}
+	}
+}
+
 func TestBackupFileFirstRootMetadata(t *testing.T) {
 	for _, data := range []map[string]any{
 		{"charter": "inline"}, {"operation_cleanup:unknown": "pending"},

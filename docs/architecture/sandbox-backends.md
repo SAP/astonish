@@ -22,8 +22,13 @@ Revoking is durable before joining preparation/execution and deleting the exact
 object. Quiesced requires exact-object verification: absence of an unused logical
 run alias cannot certify that a canonical Home writer stopped, and delayed old
 cleanup cannot destroy a successor using the same name. Ambiguous submissions and
-verifier outages do not permit generic retry. Imported executor controls remain
-RestoredHeld and confer no source-deployment deletion or teardown authority.
+verifier outages do not permit generic retry. Never-submitted Reserved generations
+settle as Withdrawn without identity; legacy Revoking without identity remains
+uncertain. Imported controls remain RestoredHeld source audit history. Trusted
+fresh destination-Home admission excludes them only for that exact target, never
+grants source deletion/teardown authority. Incompatible admitted template/layer
+chains reject while preserving retained overlays; no automatic rebase or silent
+old-recipe reuse is supported.
 
 Private executor controls and compiled helper exchanges are versioned. Unknown
 versions/capabilities fail closed; compatible rewrites preserve controls, and
@@ -54,8 +59,14 @@ an operation-owned inert storage attachment before dispatch. A cold lazy
 executor needs no launch recipe for these retained reads: both volume mounts
 are read-only, `.workspace-lock` opens read-only with shared flock, and no
 private volume is allocated. Inspection/ownership errors and exec failures are
-terminal, not retry signals. Mutations and scripts still require prepared
-trusted session compute. Configured-search provider guards can therefore verify
+terminal, not retry signals. Authorized compiled mutations (including Knowledge
+publication after teardown) may borrow an operation-owned inert attachment only
+after positive compute absence, using the required writable retained mounts and
+existing commit fences. Shell/scripts still require separately prepared trusted
+compute; storage helpers never bootstrap workloads and their owner cancels, joins
+and removes them. Direct Kubernetes similarly permits retained file/knowledge
+attachment after positively absent bound pods, without adopting another UID.
+Configured-search provider guards can therefore verify
 retained Task receipts before the first node tool launches the executor.
 See [Task workspace](bots.md#tasks-skills-and-knowledge) for limits and publication recovery.
 

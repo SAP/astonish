@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -55,14 +57,32 @@ func (b *knowledgeHTTPBackend) PutBotContent(c context.Context, h *sandbox.BotHo
 }
 
 func (b *knowledgeHTTPBackend) SnapshotBotKnowledge(_ context.Context, _ *sandbox.BotHomeBinding) ([]store.BotKnowledgeFileSummary, error) {
-	data, err := os.ReadFile(filepath.Join(b.root, "preferences", "format.md"))
-	if os.IsNotExist(err) {
-		return []store.BotKnowledgeFileSummary{}, nil
-	}
+	root, err := os.OpenRoot(b.root)
 	if err != nil {
 		return nil, err
 	}
-	return []store.BotKnowledgeFileSummary{{Path: "preferences/format.md", Summary: string(data), Digest: (sandbox.BotHomeWorkspaceFile{Data: data}).Digest()}}, nil
+	defer func() { _ = root.Close() }()
+	var files []store.BotKnowledgeFileSummary
+	err = filepath.WalkDir(b.root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(b.root, path)
+		if err != nil {
+			return err
+		}
+		data, err := root.ReadFile(rel)
+		if err != nil {
+			return err
+		}
+		files = append(files, store.BotKnowledgeFileSummary{Path: filepath.ToSlash(rel), Summary: string(data), Digest: (sandbox.BotHomeWorkspaceFile{Data: data}).Digest()})
+		return nil
+	})
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, err
 }
 func (b *knowledgeHTTPBackend) PublishBotKnowledge(c context.Context, h *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction, check func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
 	b.publicationCalls++
@@ -74,7 +94,7 @@ func (b *knowledgeHTTPBackend) PublishBotKnowledge(c context.Context, h *sandbox
 	}
 	out := []store.BotKnowledgeFileReadback{}
 	for _, p := range r.Decision.Proposals {
-		if p.Path != "preferences/format.md" {
+		if !strings.HasPrefix(p.Path, "preferences/") {
 			return nil, store.ErrBotForbidden
 		}
 		old, err := b.SnapshotBotKnowledge(c, h)
@@ -82,8 +102,10 @@ func (b *knowledgeHTTPBackend) PublishBotKnowledge(c context.Context, h *sandbox
 			return nil, err
 		}
 		digest := ""
-		if len(old) > 0 {
-			digest = old[0].Digest
+		for _, f := range old {
+			if f.Path == p.Path {
+				digest = f.Digest
+			}
 		}
 		if digest != p.ExpectedDigest {
 			return nil, store.ErrBotConflict
@@ -106,11 +128,14 @@ func (b *knowledgeHTTPBackend) VerifyBotKnowledge(c context.Context, h *sandbox.
 	if err != nil {
 		return err
 	}
-	if len(files) != len(out) {
-		return store.ErrBotConflict
-	}
-	for n := range files {
-		if files[n].Path != out[n].Path || files[n].Digest != out[n].Digest {
+	for _, want := range out {
+		found := false
+		for _, file := range files {
+			if file.Path == want.Path && file.Digest == want.Digest {
+				found = true
+			}
+		}
+		if !found {
 			return store.ErrBotConflict
 		}
 	}
@@ -123,6 +148,12 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T)      { knowledgeInputHTTP(t, 
 func TestBotKnowledgeEvidenceConflictHTTP(t *testing.T) { knowledgeInputHTTP(t, true) }
 
 func knowledgeInputHTTP(t *testing.T, conflict bool) {
+	knowledgeCorrectionHTTP(t, conflict, false, false)
+}
+func TestBotCausalCorrectionHTTP(t *testing.T)       { knowledgeCorrectionHTTP(t, false, true, false) }
+func TestBotAffectedFileCorrectionHTTP(t *testing.T) { knowledgeCorrectionHTTP(t, false, true, true) }
+
+func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			db, owner := setupChannelResolverFixture(t, "knowledge-http", "team", "telegram", "linked")
@@ -301,6 +332,92 @@ func knowledgeInputHTTP(t *testing.T, conflict bool) {
 			d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/format.md", Content: "# Format\nUse compact bullets.\n"}}}
 			decision, _ := json.Marshal(d)
 			llm.response = &model.LLMResponse{Content: genai.NewContentFromText(string(decision), "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 50}}
+			if causal {
+				target := "preferences/format.md"
+				if affected {
+					target = "preferences/zz-format.md"
+					d.Proposals[0].Path = target
+				}
+				second = commit("Correct "+target+" to numbered bullets", false)
+				workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
+				if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, second); !errors.Is(err, store.ErrBotConflict) || llm.calls != 0 {
+					t.Fatalf("successor crossed predecessor: %v calls=%d", err, llm.calls)
+				}
+				pending := repo.(store.BotKnowledgeExtractionPendingStore)
+				page, e := pending.ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 1}})
+				if e != nil || len(page) != 1 || page[0].ID != r.ID {
+					t.Fatalf("causal first page: %+v %v", page, e)
+				}
+				page, e = pending.ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 1, After: store.BotKnowledgePendingCursor(*r)}})
+				if e != nil || len(page) != 1 || page[0].ID != second.ID {
+					t.Fatalf("causal second page: %+v %v", page, e)
+				}
+				// A whole file above the old 32KiB threshold must reach the correction.
+				d.Proposals[0].Content += strings.Repeat("inert context\n", 3000)
+				fileCount := 1
+				if affected {
+					// Competing complete files exhaust the alphabetic allocation before zz-format.
+					for n := 0; n < 20; n++ {
+						d.Proposals = append(d.Proposals, store.BotKnowledgeProposal{Kind: store.BotKnowledgeProposalPreference, Path: fmt.Sprintf("preferences/%02d.md", n), Content: strings.Repeat("x", 900)})
+					}
+					fileCount = len(d.Proposals)
+				}
+				decision, _ = json.Marshal(d)
+				llm.response.Content = genai.NewContentFromText(string(decision), "model")
+				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r); e != nil {
+					t.Fatal(e)
+				}
+				newDecision := d.Clone()
+				newDecision.Proposals = newDecision.Proposals[:1]
+				newDecision.Proposals[0].ExpectedDigest = (sandbox.BotHomeWorkspaceFile{Data: []byte(d.Proposals[0].Content)}).Digest()
+				newDecision.Proposals[0].Content = "# Format\nUse numbered bullets.\n"
+				decision, _ = json.Marshal(newDecision)
+				llm.response.Content = genai.NewContentFromText(string(decision), "model")
+				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, second); e != nil {
+					t.Fatal(e)
+				}
+				saved, e := journal.ReadBotKnowledgeExtraction(auth, second.Input.Source)
+				if e != nil || saved.State != store.BotKnowledgeExtractionCommitted || llm.calls != 2 || saved.PreparedInput == nil || len(saved.PreparedInput.PriorFiles) != fileCount || saved.PreparedInput.PriorFiles[0].Summary != d.Proposals[0].Content || saved.PreparedInput.PriorFiles[0].Digest != newDecision.Proposals[0].ExpectedDigest || saved.ValidatePreparedInput() != nil {
+					t.Fatalf("correction snapshot: %+v %v calls=%d", saved, e, llm.calls)
+				}
+				if llm.request == nil || len(llm.request.Contents) != 1 || len(llm.request.Contents[0].Parts) != 1 {
+					t.Fatal("missing sole prepared model request")
+				}
+				var submitted store.BotKnowledgeExtractionInput
+				if err := json.Unmarshal([]byte(llm.request.Contents[0].Parts[0].Text), &submitted); err != nil || store.BotKnowledgeDigest(submitted) != saved.PreparedInputDigest {
+					t.Fatalf("model did not receive persisted prepared snapshot: %v", err)
+				}
+				if affected {
+					full := false
+					for _, p := range submitted.Selection.PriorFiles.FullContentPaths {
+						if p == target {
+							full = true
+						}
+					}
+					if !full {
+						t.Fatal("affected file was only an excerpt")
+					}
+				}
+				if len(saved.Input.PriorFiles) != 0 {
+					t.Fatal("issuer input rewritten")
+				}
+				w.Stop()
+				reopened := &BotWorker{config: w.config}
+				if e := reopened.reconcileKnowledge(auth, repo, ss, *b); e != nil {
+					t.Fatal(e)
+				}
+				projection, e := workspace.ReadCommitted(auth, b.ID)
+				found := false
+				for _, f := range projection.Files {
+					if f.Path == target && f.Content == newDecision.Proposals[0].Content {
+						found = true
+					}
+				}
+				if e != nil || len(projection.Files) != fileCount || !found || llm.calls != 2 {
+					t.Fatalf("durable correction %+v %v", projection, e)
+				}
+				return
+			}
 			if conflict {
 				workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
 				backend.publicationError = fmt.Errorf("temporary publication unavailable")
@@ -315,11 +432,11 @@ func knowledgeInputHTTP(t *testing.T, conflict bool) {
 				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, transient); err != nil {
 					t.Fatal(err)
 				}
-				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, second); err != nil {
+				if err = w.processKnowledgeRecord(auth, repo, journal, workspace, *b, second); err != nil && !errors.Is(err, store.ErrBotConflict) {
 					t.Fatal(err)
 				}
 				held, e := journal.ReadBotKnowledgeExtraction(auth, second.Input.Source)
-				if e != nil || held.State != store.BotKnowledgeExtractionHeld || held.HoldReason != store.BotKnowledgeHoldStaleCAS || llm.calls != 2 {
+				if e != nil || held.State != store.BotKnowledgeExtractionHeld || held.HoldReason != "invalid_evidence" || llm.calls != 2 {
 					t.Fatalf("stale: %+v %v calls=%d", held, e, llm.calls)
 				}
 				calls := backend.publicationCalls

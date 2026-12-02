@@ -33,6 +33,9 @@ type botLearningMailbox struct {
 	// Overflow drops only hints. Resume refill at the first missed Bot on the
 	// next traversal, rather than repeatedly favoring the first 256 Bots.
 	resume                                                              *botLearningKey
+	refillSerial                                                        uint64
+	refillCaptured                                                      *botLearningKey
+	refillFound                                                         bool
 	skipping                                                            bool
 	enqueued, coalesced, overflow, started, completed, failed, canceled atomic.Uint64
 }
@@ -60,6 +63,7 @@ func (w *BotWorker) enqueueLearning(h botLearningHint, refill bool) {
 			return
 		}
 		q.skipping = false
+		q.refillFound = true
 		q.resume = nil
 	}
 	if q.active != nil && q.active.key == h.key {
@@ -85,11 +89,36 @@ func (w *BotWorker) enqueueLearning(h botLearningHint, refill bool) {
 	q.enqueued.Add(1)
 	w.wakeLearningLocked()
 }
-func (w *BotWorker) beginLearningRefill() {
+func (w *BotWorker) beginLearningRefill() uint64 {
 	w.lifecycleMu.Lock()
 	defer w.lifecycleMu.Unlock()
 	w.initLearningLocked()
-	w.learning.skipping = w.learning.resume != nil
+	q := &w.learning
+	q.refillSerial++
+	q.refillCaptured = nil
+	if q.resume != nil {
+		key := *q.resume
+		q.refillCaptured = &key
+	}
+	q.refillFound = false
+	q.skipping = q.resume != nil
+	return q.refillSerial
+}
+
+// Only an exhausted traversal proves the captured key absent. A found key may
+// create a newer overflow cursor; finishing must never erase that successor.
+func (w *BotWorker) finishLearningRefill(token uint64, completed bool) {
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	q := &w.learning
+	if token != q.refillSerial {
+		return
+	}
+	if completed && !q.refillFound && q.refillCaptured != nil && q.resume != nil && *q.resume == *q.refillCaptured {
+		q.resume = nil
+	}
+	q.skipping = false
+	q.refillCaptured = nil
 }
 
 // Both explicit Poll and the background loop use this single auxiliary slot.

@@ -118,6 +118,15 @@ func (i *fileFirstSQLInventory) finish() error {
 		if home.ID == uuid.Nil || home.BotID != id || home.Scope != scope || home.Revision < 1 || b.Revision < 1 || b.Version < 1 || b.HomeSessionID == uuid.Nil || selection.Home != home || binding.Validate() != nil || binding.Backend != sandbox.BackendKindDocker || home.StorageKey != binding.Ref || home.Backend != string(binding.Backend) || binding.Scope.OrgID != i.scope.OrgSlug || binding.Scope.UserID != owner.String() || binding.Scope.BotID != id.String() {
 			return fmt.Errorf("Home inventory binding mismatch: home=%+v binding=%+v bot=%+v: %w", home, binding, b, store.ErrBotInvalid)
 		}
+		if raw, ok := metadata[botRestoredHomeAdmissionKey]; ok {
+			var admission botRestoredHomeAdmission
+			if err := botBackupDecodeValue(raw, &admission); err != nil {
+				return err
+			}
+			if !admission.valid() || admission.Target != home {
+				return fmt.Errorf("restored Home admission mismatch: %w", store.ErrBotInvalid)
+			}
+		}
 		stage := store.BotContentScope{OrgID: i.scope.OrgSlug, TeamID: i.scope.TeamSlug, OwnerID: owner.String(), BotID: id}
 		if scope == store.BotScopePersonal {
 			if i.scope.UserID != owner.String() {
@@ -362,6 +371,17 @@ func validateFileFirstRootMetadata(metadata map[string]any) error {
 			// Historical allocation markers are not live claims. finish separately
 			// requires a settled, exact registered Home and no active attachment.
 			if _, ok := value.(bool); !ok {
+				return store.ErrBotInvalid
+			}
+		case botRestoredHomeAdmissionKey:
+			// Typed historical evidence is not a transferable execution/cleanup
+			// claim. finish independently binds its destination to the current
+			// Home reconstructed from physical SQL rows.
+			var admission botRestoredHomeAdmission
+			if err := botBackupDecodeValue(value, &admission); err != nil {
+				return err
+			}
+			if !admission.valid() {
 				return store.ErrBotInvalid
 			}
 		case botContentHomeSelectionKey, botMemoryHeadKey:

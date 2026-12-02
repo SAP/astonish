@@ -18,6 +18,26 @@ type extractionFakeStore struct {
 	lease               store.BotKnowledgeExtractionLease
 	begins, transitions int
 	failBegin           bool
+	failPrepareAck      bool
+}
+
+func (s *extractionFakeStore) PrepareBotKnowledgeExtraction(_ context.Context, l store.BotKnowledgeExtractionLease, revision int64, input store.BotKnowledgeExtractionInput) (*store.BotKnowledgeExtraction, error) {
+	if l != s.lease || revision != s.record.Revision || s.record.State != store.BotKnowledgeExtractionPending {
+		return nil, store.ErrBotConflict
+	}
+	if s.record.PreparedInput == nil {
+		i := input.Clone()
+		s.record.PreparedInput, s.record.PreparedInputDigest = &i, store.BotKnowledgeDigest(i)
+		if err := s.record.ValidatePreparedInput(); err != nil {
+			return nil, err
+		}
+		s.record.Revision++
+	}
+	if s.failPrepareAck {
+		return nil, errors.New("lost preparation acknowledgement")
+	}
+	r := s.record.Clone()
+	return &r, nil
 }
 
 func (s *extractionFakeStore) EnqueueBotKnowledgeExtraction(_ context.Context, i store.BotKnowledgeExtractionInput) (*store.BotKnowledgeExtraction, error) {
@@ -118,6 +138,45 @@ func extractionRunner(t *testing.T, raw string) (*KnowledgeExtractor, *extractio
 	}
 	return e, s, m
 }
+func TestBotKnowledgePreparationOnceAndAcknowledgementLoss(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		e, s, m := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"already retained","proposals":[]}`)
+		s.failPrepareAck = lost
+		calls := 0
+		e.prepare = func(_ context.Context, input store.BotKnowledgeExtractionInput) (store.BotKnowledgeExtractionInput, error) {
+			calls++
+			input.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "preferences/format.md", Digest: strings.Repeat("a", 64), Summary: "fresh full context"}}
+			return input, nil
+		}
+		i := extractionInput()
+		r, err := e.Extract(t.Context(), i)
+		if err != nil || r.State != store.BotKnowledgeExtractionNoChange || calls != 1 || m.calls != 1 || !strings.Contains(m.request.InputJSON, "fresh full context") || len(r.Input.PriorFiles) != 0 {
+			t.Fatalf("prepared %+v %v prepare=%d model=%d", r, err, calls, m.calls)
+		}
+		if _, err := e.Extract(t.Context(), i); err != nil || calls != 1 || m.calls != 1 {
+			t.Fatalf("replayed %v", err)
+		}
+	}
+}
+
+func TestBotKnowledgePreparationRejectsEvidenceAndOversizeBeforeReservation(t *testing.T) {
+	for _, oversize := range []bool{false, true} {
+		e, s, m := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"already retained","proposals":[]}`)
+		e.prepare = func(_ context.Context, input store.BotKnowledgeExtractionInput) (store.BotKnowledgeExtractionInput, error) {
+			if oversize {
+				input.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "knowledge/large.md", Digest: strings.Repeat("a", 64), Summary: strings.Repeat("x", store.BotKnowledgeExtractionMaxInputBytes)}}
+			} else {
+				input.OwnerMessage = "rewritten issuer"
+			}
+			return input, nil
+		}
+		r, err := e.Extract(t.Context(), extractionInput())
+		if !errors.Is(err, store.ErrBotInvalid) || r == nil || r.State != store.BotKnowledgeExtractionHeld || s.begins != 0 || m.calls != 0 || r.AttemptID != uuid.Nil {
+			t.Fatalf("invalid snapshot %+v %v begins=%d model=%d", r, err, s.begins, m.calls)
+		}
+	}
+}
+
 func TestKnowledgeExtractorEveryTurnNoChangeAndDuplicate(t *testing.T) {
 	e, s, m := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"already retained","proposals":[]}`)
 	i := extractionInput()

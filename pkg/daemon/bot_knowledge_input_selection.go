@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/SAP/astonish/pkg/store"
@@ -15,7 +17,7 @@ const (
 	knowledgeCurrentBytes      = 128 * 1024
 	knowledgeHomeEvents        = 24
 	knowledgeHomeBytes         = 32 * 1024
-	knowledgePriorBytes        = 32 * 1024
+	knowledgePriorBytes        = 64 * 1024
 	knowledgePriorExcerptBytes = 256
 	knowledgePriorFiles        = 64
 )
@@ -96,16 +98,47 @@ func knowledgeTranscriptSelection(id string, after int64, p *store.TranscriptPag
 }
 
 func selectKnowledgePriorFiles(files []store.BotKnowledgeFileSummary, complete bool) ([]store.BotKnowledgeFileSummary, store.BotKnowledgePriorFileSelection) {
+	return selectKnowledgePriorFilesForSource(files, complete, "")
+}
+
+func selectKnowledgePriorFilesForSource(files []store.BotKnowledgeFileSummary, complete bool, source string) ([]store.BotKnowledgeFileSummary, store.BotKnowledgePriorFileSelection) {
 	s := store.BotKnowledgePriorFileSelection{Complete: complete && len(files) <= knowledgePriorFiles, FullContentPaths: []string{}, ExcerptPaths: []string{}}
 	if len(files) > knowledgePriorFiles {
 		return nil, s
 	}
 	out := append([]store.BotKnowledgeFileSummary{}, files...)
-	sort.Slice(out, func(a, b int) bool { return out[a].Path < out[b].Path })
+	score := func(f store.BotKnowledgeFileSummary) int {
+		if strings.Contains(source, f.Path) {
+			return 1 << 20
+		}
+		n := 0
+		text := strings.ToLower(f.Path + " " + f.Summary)
+		seen := map[string]bool{}
+		for _, term := range strings.FieldsFunc(strings.ToLower(source), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+			if len(term) >= 4 && !seen[term] {
+				seen[term] = true
+				if strings.Contains(text, term) {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	sort.Slice(out, func(a, b int) bool {
+		sa, sb := score(out[a]), score(out[b])
+		if sa != sb {
+			return sa > sb
+		}
+		return out[a].Path < out[b].Path
+	})
 	remaining := knowledgePriorBytes
 	for n := range out {
 		f := &out[n]
-		if len(f.Summary) <= remaining {
+		reserve := 0
+		for _, later := range out[n+1:] {
+			reserve += min(len(later.Summary), knowledgePriorExcerptBytes)
+		}
+		if len(f.Summary) <= remaining-reserve {
 			remaining -= len(f.Summary)
 			s.FullContentPaths = append(s.FullContentPaths, f.Path)
 			continue
@@ -115,6 +148,7 @@ func selectKnowledgePriorFiles(files []store.BotKnowledgeFileSummary, complete b
 			limit--
 		}
 		f.Summary = f.Summary[:limit]
+		remaining -= limit
 		s.ExcerptPaths = append(s.ExcerptPaths, f.Path)
 	}
 	return out, s

@@ -67,10 +67,6 @@ func mutateBotDiskMemory(ctx context.Context, r *botRepository, id store.BotID, 
 			return store.ErrBotNotFound
 		}
 	}
-	ref, err := stageBotDiskMemory(ctx, r.db, &next)
-	if err != nil {
-		return err
-	}
 	return r.db.Transaction(ctx, func(db botDB) error {
 		_, sid, err := guardBotMemory(ctx, r, db, id, q)
 		if err != nil {
@@ -104,6 +100,12 @@ func mutateBotDiskMemory(ctx context.Context, r *botRepository, id store.BotID, 
 		}
 		if !reflect.DeepEqual(current, before) {
 			return store.ErrBotConflict
+		}
+		// The root write fence and catalogue CAS precede physical staging, and
+		// remain held until the outer transaction has committed or rolled back.
+		ref, err := stageBotDiskMemory(ctx, db, &next)
+		if err != nil {
+			return err
 		}
 		if err := commitBotDiskMemory(ctx, db, id, ref); err != nil {
 			return err

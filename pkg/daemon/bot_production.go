@@ -216,14 +216,7 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 			VerifyIsolation: guard.check, Cleanup: func() {}}
 		if workspaceBackend, ok := b.(sandbox.BotHomeWorkspaceBackend); ok {
 			if tasks, ok := repo.(store.BotTaskStore); ok {
-				workspace := &launcher.BotTaskWorkspace{Backend: workspaceBackend, Bots: repo, Tasks: tasks, PrepareMutation: func(live context.Context) error {
-					if err := guard.check(live); err != nil {
-						return err
-					}
-					// BindRun already staged the exact configured template and leased
-					// reservation. Join that client, never invent a backend recipe.
-					return sandbox.EnsureToolClientReady(live, pool.GetOrCreate(id), id)
-				}}
+				workspace := &launcher.BotTaskWorkspace{Backend: workspaceBackend, Bots: repo, Tasks: tasks}
 				if err := workspace.Install(); err != nil {
 					return resources, err
 				}

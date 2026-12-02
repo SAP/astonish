@@ -73,6 +73,33 @@ python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
 
 This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence` on main contains full untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
 
+### Bot lifecycle and learning acceptance boundaries
+
+The selector pins the original 105 `(package, root, source)` identities plus six
+existing extensions and six explicit lifecycle/learning/reclamation extensions
+(117 roots total). Never derive the pinned fixture set from the live manifest.
+New roots require exact package/source/rationale registration in both manifest and
+explicit extension fixture; missing/replaced/duplicate/unregistered roots fail
+closed. Raw root and descendant run/pass events, with no skips/failures, establish
+controlled execution; listing or regex matches do not.
+
+The six additions cover restarted terminal cleanup, causal HTTP corrections,
+affected whole-file correction, paged reopened Chat recall, deleted refill cursors
+with a started worker, and memory rewrite/rollback reclamation. These use controlled
+providers and local SQLite, not real Docker, PostgreSQL, Kubernetes or paid models.
+
+Physical opt-in roots remain separate, not controlled-tier substitutes. Select an
+**existing local** `ASTONISH_SANDBOX_IMAGE` and an **absolute existing**
+`ASTONISH_BOT_HOME_TEST_LAYERS`, then enable `ASTONISH_TEST_DOCKER=1` (and
+`ASTONISH_TEST_TASK_WORKSPACE=1` for Task coverage) for the daemon/launcher Docker
+acceptance roots. No image pulls, infrastructure provisioning or paid providers
+are authorized. Require immutable container teardown and owned-helper absence,
+not a skipped test. When these explicit physical prerequisites are absent, Docker
+certification is blocked; controlled tests cannot certify it. Kubernetes fake-client
+contracts are not live-cluster proof. Live Kubernetes/PostgreSQL, power-loss and
+paid-model adherence require separate evidence. Frontend tests/typecheck/build are
+unchanged-surface regression checks, not lifecycle proof.
+
 ### Preparation, scheduling and timing evidence
 
 Coverage requests use atomic-coverage-compatible `go test -json -list '^Test' -covermode=atomic` discovery, without a discovery coverage profile. Plain listing stays non-coverage. Listing compiles and initializes binaries but runs no test bodies; names are freshly discovered, never stored in a custom cache inventory. Subsequent coverage execution reuses compatible Go compilation while `--count 1` forwards `-count=1` to disable test-result caching, not build caching.

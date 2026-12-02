@@ -47,6 +47,76 @@ func workspaceFake(t *testing.T, b *K8sBackend) *fake.Clientset {
 	return client
 }
 
+func TestRetainedWorkspaceAttachment(t *testing.T) {
+	b, h := homeBackend(t)
+	client := workspaceFake(t, b)
+	if err := b.BindBotHomeSession(h, "absent-canonical"); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
+		calls++
+		if !strings.Contains(u.Path, "astn-home-work-") {
+			t.Fatalf("not owned helper: %s", u)
+		}
+		return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
+			var q map[string]any
+			if err := json.NewDecoder(o.Stdin).Decode(&q); err != nil {
+				return err
+			}
+			return json.NewEncoder(o.Stdout).Encode([]byte("retained"))
+		}), nil
+	}
+	data, err := b.ReadBotHomeWorkspace(t.Context(), h, "tasks/task/state/x", 20)
+	if err != nil || string(data) != "retained" || calls != 1 {
+		t.Fatalf("retained read: %q %v calls=%d", data, err, calls)
+	}
+	if len(homeReservations(t, b, h)) != 0 {
+		t.Fatal("helper reservation leaked")
+	}
+	for _, a := range client.Actions() {
+		if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
+			p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
+			if p.Name == podNameForSession("absent-canonical") {
+				t.Fatal("workload recreated")
+			}
+		}
+	}
+}
+
+func TestRetainedWorkspaceAttachmentOutageAndMismatch(t *testing.T) {
+	for _, mode := range []string{"outage", "mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := homeBackend(t)
+			client := workspaceFake(t, b)
+			if err := b.BindBotHomeSession(h, "canonical"); err != nil {
+				t.Fatal(err)
+			}
+			client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if a.(k8stesting.GetAction).GetName() != podNameForSession("canonical") {
+					return false, nil, nil
+				}
+				if mode == "outage" {
+					return true, nil, errors.New("inspection outage")
+				}
+				return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podNameForSession("canonical"), UID: "foreign"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}, nil
+			})
+			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
+				t.Fatal("unsafe target dispatched")
+				return nil, nil
+			}
+			if _, err := b.ReadBotHomeWorkspace(t.Context(), h, "tasks/task/state/x", 20); err == nil {
+				t.Fatal("unsafe attachment accepted")
+			}
+			for _, a := range client.Actions() {
+				if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
+					t.Fatal("inspection failure triggered fallback")
+				}
+			}
+		})
+	}
+}
+
 func TestBotHomeWorkspaceProtocol(t *testing.T) {
 	for _, mode := range []string{"success", "oversized", "exec-error", "cancel", "mount", "uid", "token", "image", "cleanup", "ambiguous", "finalizer", "bad-json"} {
 		t.Run(mode, func(t *testing.T) {
@@ -129,6 +199,9 @@ func TestBotHomeWorkspaceProtocol(t *testing.T) {
 			if mode == "cleanup" || mode == "finalizer" || mode == "ambiguous" || mode == "uid" {
 				if len(rs) != 1 {
 					t.Fatal("lost exclusion")
+				}
+				if err := b.archiveFence(t.Context(), h, "archive-probe", true); err == nil {
+					t.Fatal("uncertain helper lost archive exclusion")
 				}
 			} else if len(rs) != 0 {
 				t.Fatalf("leaked reservation %v", rs)

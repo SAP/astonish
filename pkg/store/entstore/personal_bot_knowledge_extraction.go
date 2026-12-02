@@ -42,9 +42,17 @@ func (d personalBotDB) readPendingKnowledge(c context.Context, id uuid.UUID, que
 	q := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.Or(
 		kb.And(kb.StateIn(kb.StatePending, kb.StateExtracting), expired),
 		kb.And(kb.StateIn(kb.StatePrepared, kb.StateFilesReady), kb.Or(expired, kb.WorkerIDEQ(query.WorkerID))),
-	)).Order(personalent.Asc(kb.FieldID)).Limit(limit)
+	)).Order(personalent.Asc(kb.FieldSourceSequence), personalent.Asc(kb.FieldID)).Limit(limit)
 	if after != uuid.Nil {
-		q.Where(kb.IDGT(after))
+		seq := query.AfterSequence
+		if seq == 0 {
+			cursor, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.IDEQ(after)).Only(c)
+			if err != nil {
+				return nil, personalBotError(err)
+			}
+			seq = cursor.SourceSequence
+		}
+		q.Where(kb.Or(kb.SourceSequenceGT(seq), kb.And(kb.SourceSequenceEQ(seq), kb.IDGT(after))))
 	}
 	rows, e := q.All(c)
 	if e != nil {
@@ -59,6 +67,13 @@ func (d personalBotDB) readPendingKnowledge(c context.Context, id uuid.UUID, que
 		out = append(out, v.Record.Clone())
 	}
 	return out, nil
+}
+
+func (s *personalBotStore) PrepareBotKnowledgeExtraction(c context.Context, l store.BotKnowledgeExtractionLease, v int64, i store.BotKnowledgeExtractionInput) (*store.BotKnowledgeExtraction, error) {
+	return s.repository().PrepareBotKnowledgeExtraction(c, l, v, i)
+}
+func (d personalBotDB) earlierKnowledgeUnsettled(c context.Context, r store.BotKnowledgeExtraction) (bool, error) {
+	return d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(r.Input.Source.BotID), kb.StateIn(kb.StatePending, kb.StateExtracting, kb.StatePrepared, kb.StateFilesReady), kb.Or(kb.SourceSequenceLT(r.Input.Source.Sequence), kb.And(kb.SourceSequenceEQ(r.Input.Source.Sequence), kb.IDLT(r.ID)))).Exist(c)
 }
 
 var _ botKnowledgeDB = personalBotDB{}
@@ -151,6 +166,13 @@ func (d personalBotDB) validateKnowledgeHeads(c context.Context, r store.BotKnow
 		}
 		if e != nil {
 			return personalBotError(e)
+		}
+		provenance, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(r.Input.Source.BotID), kb.IDEQ(head.ExtractionID)).Only(c)
+		if err != nil {
+			return personalBotError(err)
+		}
+		if provenance.SourceSequence > r.Input.Source.Sequence {
+			return store.ErrBotKnowledgeStaleCAS
 		}
 		if p.ExpectedDigest == "" || head.Digest != p.ExpectedDigest {
 			return store.ErrBotKnowledgeStaleCAS

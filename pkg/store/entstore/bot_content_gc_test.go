@@ -2,9 +2,14 @@ package entstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/SAP/astonish/pkg/backup"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,5 +225,208 @@ func TestBotStagingGCRejectsUnknownBeforeDeletion(t *testing.T) {
 	}
 	if _, err := CollectBotStagingOrphans(ctx, nil, draft.ID, 24*time.Hour); !errors.Is(err, store.ErrBotUnsupported) {
 		t.Fatalf("unsupported store: %v", err)
+	}
+}
+
+// A rewrite is a full immutable snapshot, not a historical root.
+func TestBotMemoryRewriteRollbackReclamationAcceptance(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			fixtureRepo, ctx, _, _, _, _ := botRunFixture(t, scope)
+			b, err := fixtureRepo.Create(ctx, store.BotCreateRequest{Name: "Memory GC", OwnerID: uuid.MustParse(fixtureRepo.auth.userID), Version: permanentTestVersion(), IdempotencyKey: uuid.NewString()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bots, generic := concreteBotMemoryStores(fixtureRepo)
+			var repo *botRepository
+			var role atomic.Value
+			role.Store("member")
+			check := func(context.Context, string) (string, error) { return role.Load().(string), nil }
+			switch s := bots.(type) {
+			case *personalBotStore:
+				s.auth.check = check
+				repo = s.repository()
+			case *teamBotStore:
+				s.auth.check = check
+				repo = s.repository()
+			}
+			svc, err := store.NewBotMemoryService(bots, generic, b.ID, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = svc.Add(ctx, store.MemoryEntry{SessionID: b.HomeSessionID.String(), Content: "original"}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := svc.List(ctx, "", 10, 0)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("seed %v %v", rows, err)
+			}
+			previous := rows[0]
+			for _, body := range []string{"rewrite one", "selected current"} {
+				if err = svc.Update(ctx, previous.ID, body, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			diskMemory, err := bots.(store.BotMemoryStoreProvider).BotMemoryStore(b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = bots.(store.BotMemoryMutationStore).MutateBotMemory(ctx, diskMemory, b.ID, store.BotMemoryMutation{Kind: store.BotMemoryUpdate, Previous: previous, Entry: store.MemoryEntry{Content: "stale", SessionID: previous.SessionID}}); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("CAS %v", err)
+			}
+			disk := purgeTestDisk(t, repo, ctx, b.ID)
+			root, err := disk.scopeRoot(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			old := time.Now().Add(-72 * time.Hour)
+			age := func() {
+				t.Helper()
+				dir, e := root.Open(".")
+				if e != nil {
+					t.Fatal(e)
+				}
+				entries, e := dir.ReadDir(-1)
+				_ = dir.Close()
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, entry := range entries {
+					if e = root.Chtimes(entry.Name(), old, old); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			rollback := errors.New("rollback")
+			err = repo.db.Transaction(ctx, func(tx botDB) error {
+				cat, e := readBotDiskMemory(ctx, tx, b.ID)
+				if e != nil {
+					return e
+				}
+				cat.Entries[0].Row.Snippet = "rolled back"
+				if e = writeBotDiskMemory(ctx, tx, cat); e != nil {
+					return e
+				}
+				age()
+				blocked, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				if _, e = CollectBotStagingOrphans(blocked, bots, b.ID, 24*time.Hour); e == nil {
+					t.Fatal("GC crossed outer transaction fence")
+				}
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatal(err)
+			}
+			var gcCodec botContentCodec
+			switch d := repo.db.(type) {
+			case personalBotDB:
+				gcCodec = *d.content
+			case teamBotDB:
+				gcCodec = *d.content
+			}
+			gcBots, _ := concreteBotMemoryStores(repo)
+			switch s := gcBots.(type) {
+			case *personalBotStore:
+				s.content = &gcCodec
+			case *teamBotStore:
+				s.content = &gcCodec
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			blockBotMemoryStaging(t, bots, entered, release)
+			done := make(chan error, 1)
+			go func() { done <- svc.Update(ctx, previous.ID, "revoked staged", "") }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				close(release)
+				t.Fatal("staging not reached")
+			}
+			age()
+			blocked, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			_, err = CollectBotStagingOrphans(blocked, gcBots, b.ID, 24*time.Hour)
+			cancel()
+			if err == nil {
+				close(release)
+				<-done
+				t.Fatal("GC crossed pre-staging writer fence")
+			}
+			role.Store("viewer")
+			close(release)
+			if err = <-done; !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatalf("revocation %v", err)
+			}
+			role.Store("member")
+			age()
+			report, err := CollectBotStagingOrphans(ctx, gcBots, b.ID, 24*time.Hour)
+			if err != nil || report.Removed < 3 {
+				t.Fatalf("memory orphans not reclaimed: %+v %v", report, err)
+			}
+			reopened, err := store.NewBotMemoryService(bots, nil, b.ID, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := reopened.Get(ctx, previous.ID)
+			if err != nil || got.Snippet != "selected current" {
+				t.Fatalf("reopen %+v %v", got, err)
+			}
+			row, err := repo.db.GetBot(ctx, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(row.Metadata[botMemoryHeadKey])
+			var selected store.BotContentRef
+			if err = json.Unmarshal(raw, &selected); err != nil {
+				t.Fatal(err)
+			}
+			roots := []botBackupObject{{Ref: selected, Codec: botBackupMemory}}
+			archive := filepath.Join(t.TempDir(), "memory.tar")
+			err = exportBotFileContent(ctx, archive, botFileBackupExportOptions{Scopes: []store.BotContentScope{disk.scope}, Compression: backup.CompressionNone, Fence: func(_ context.Context, f func() error) error { return f() }, Collect: func(_ context.Context, inv *botBackupInventory) error { return inv.add(roots[0]) }, Open: func(c context.Context, r store.BotContentRef) (*store.BotFileStream, error) {
+				return disk.Open(c, r, store.BotFileRange{})
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = backup.Verify(archive); err != nil {
+				t.Fatal(err)
+			}
+			target, err := newBotDiskContent(t.TempDir(), disk.scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.Close()
+			mapping, err := restoreBotFileContent(ctx, archive, botFileBackupRestoreOptions{SpoolDirectory: t.TempDir(), Scopes: []store.BotContentScope{disk.scope}, ExpectedRoots: roots, Targets: map[store.BotContentScope]*botDiskContent{disk.scope: target}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := target.Open(ctx, mapping[selected], store.BotFileRange{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := io.ReadAll(stream)
+			_ = stream.Close()
+			if err != nil || !strings.Contains(string(restored), "selected current") {
+				t.Fatalf("restore %s %v", restored, err)
+			}
+			// Invalid selected closure must stop the entire sweep before any removal.
+			cat, err := readBotDiskMemory(ctx, repo.db, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cat.Entries = append(cat.Entries, cat.Entries[0])
+			err = repo.db.Transaction(ctx, func(tx botDB) error { return writeBotDiskMemory(ctx, tx, cat) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			age()
+			selectedName, _ := diskContentName(selected)
+			if _, err = CollectBotStagingOrphans(ctx, gcBots, b.ID, 24*time.Hour); err == nil {
+				t.Fatal("accepted malformed catalogue closure")
+			}
+			if _, err = root.Lstat(selectedName); err != nil {
+				t.Fatal("removed bytes before complete closure validation", err)
+			}
+		})
 	}
 }

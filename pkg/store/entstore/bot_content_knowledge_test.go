@@ -35,6 +35,28 @@ func assertKnowledgeContentAbsent(t *testing.T, data map[string]any) {
 	}
 }
 
+func TestBotKnowledgePreparedInputCodec(t *testing.T) {
+	v := knowledgeContentFixture()
+	i := v.Record.Input.Clone()
+	i.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "knowledge/current.md", Digest: skillSHA("current"), Summary: "current"}}
+	v.Record.PreparedInput, v.Record.PreparedInputDigest = &i, store.BotKnowledgeDigest(i)
+	codec := newBotContentCodec(t.TempDir(), store.BotContentScope{OrgID: "org", TeamID: "team", OwnerID: uuid.NewString()})
+	data, err := codec.encodeKnowledge(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertKnowledgeContentAbsent(t, data)
+	got, err := codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, data)
+	if err != nil || !reflect.DeepEqual(v, *got) {
+		t.Fatalf("prepared roundtrip: %v", err)
+	}
+	got.Record.PreparedInput.OwnerMessage += " rewritten"
+	got.Record.PreparedInputDigest = store.BotKnowledgeDigest(*got.Record.PreparedInput)
+	if _, err := codec.encodeKnowledge(t.Context(), *got); !errors.Is(err, store.ErrBotInvalid) {
+		t.Fatalf("rewritten issuer evidence accepted: %v", err)
+	}
+}
+
 func TestBotContentKnowledgeCodec(t *testing.T) {
 	dir := t.TempDir()
 	scope := store.BotContentScope{OrgID: "org", TeamID: "team", OwnerID: uuid.NewString()}

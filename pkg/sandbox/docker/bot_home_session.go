@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,16 +44,33 @@ func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotE
 		}
 		spec, present := sandbox.BotExecutorSessionSpec(ctx)
 		if !present {
-			spec = sandbox.SessionSpec{SessionID: r.CanonicalSessionID}
+			return nil, fmt.Errorf("sandbox/docker: admitted Bot executor launch recipe required")
 		}
 		spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
+		if spec.TemplateID == "" {
+			spec.TemplateID = sandbox.BaseTemplateID
+		}
+		if spec.Image == "" {
+			spec.Image = db.cfg.SandboxImage
+		}
+		chain, err := db.resolveLayerChain(spec.LayerChain, spec.TemplateID)
+		if err != nil {
+			return nil, err
+		}
+		spec.LayerChain = strings.Split(chain, ",")
 		meta, err := db.readSessionMetadata(r.CanonicalSessionID)
 		if err != nil {
 			return nil, err
 		}
+		if meta == nil {
+			if _, e := os.Stat(filepath.Join(db.upperPath(r.CanonicalSessionID), layerChainFile)); e == nil {
+				return nil, fmt.Errorf("sandbox/docker: incompatible unknown retained Bot executor recipe; overlay unchanged")
+			} else if !os.IsNotExist(e) {
+				return nil, e
+			}
+		}
 		if meta != nil {
-			spec, err = db.recoverySpec(meta, spec, true)
-			if err != nil {
+			if err = db.validateBotExecutorRecipe(meta, spec); err != nil {
 				return nil, err
 			}
 		}
@@ -67,7 +85,7 @@ func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotE
 		// Refresh the persisted launch recipe so createSessionLocked preserves the
 		// new server generation, not the predecessor's identity labels.
 		if meta != nil {
-			meta.Labels = spec.Labels
+			meta = newDockerSessionMetadata(spec)
 			if err := db.writeSessionMetadata(meta); err != nil {
 				return nil, err
 			}
@@ -85,6 +103,29 @@ func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotE
 		}
 		return &store.BotExecutorIdentity{Reservation: r, Backend: string(sandbox.BackendKindDocker), DeploymentLocator: db.executorDeployment(), ResourceName: containerName(r.CanonicalSessionID), ResourceID: id}, nil
 	})
+}
+
+// validateBotExecutorRecipe rejects rebasing a retained upper onto a new lower.
+// Ordinary recovery deliberately keeps its previous recipe; new run generations
+// must instead use the admitted recipe and fresh environment/limits/labels.
+func (db *DockerBackend) validateBotExecutorRecipe(m *dockerSessionMetadata, s sandbox.SessionSpec) error {
+	if m == nil || s.BotHome == nil {
+		return fmt.Errorf("sandbox/docker: incompatible admitted Bot executor recipe")
+	}
+	if s.TemplateID == "" {
+		s.TemplateID = sandbox.BaseTemplateID
+	}
+	if s.Image == "" {
+		s.Image = db.cfg.SandboxImage
+	}
+	chain, err := db.resolveLayerChain(s.LayerChain, s.TemplateID)
+	if err != nil {
+		return err
+	}
+	if m.CleanupPending || m.SessionID != s.SessionID || !m.BotHome.Equal(s.BotHome) || m.UserID != s.BotHome.Scope.UserID || m.OrgSlug != s.BotHome.Scope.OrgID || m.TeamSlug != s.BotHome.Scope.TeamID || m.Type != sandbox.SessionTypeChat || m.TemplateID != s.TemplateID || m.Image != s.Image || strings.Join(m.LayerChain, ",") != chain {
+		return fmt.Errorf("sandbox/docker: incompatible admitted Bot executor template; retained overlay unchanged")
+	}
+	return nil
 }
 
 func (db *DockerBackend) WaitBotRunExecutorReady(ctx context.Context, identity store.BotExecutorIdentity) error {

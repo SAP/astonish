@@ -15,6 +15,51 @@ import (
 	"time"
 )
 
+func TestBotRestoredGenerationAdmissionRetainsSourceHistory(t *testing.T) {
+	r, owner, worker, lease, home := executorFixture(t, store.BotScopeTeam)
+	reservation, err := r.ReserveBotRunExecutor(worker, lease, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := r.db.(botExecutorDB)
+	rec, _, err := db.readExecutorRecord(owner, lease.BotID, lease.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = holdRestoredBotExecutors(&rec.Control); err != nil {
+		t.Fatal(err)
+	}
+	target := home
+	target.Revision++
+	target.StorageKey = "fresh-destination"
+	// A physically independent file-first restore must admit destination work;
+	// imported source controls must remain held rather than certified quiescent.
+	if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1, target); err == nil {
+		t.Fatal("legacy restore admitted")
+	}
+	rec.Control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{lease.Fence: {Version: 1, Source: home, Target: target}}
+	if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1, target); err != nil {
+		t.Fatal("verified destination held by source history", err)
+	}
+	held := rec.Control.Executors[lease.Fence]
+	if held.State != store.BotExecutorRestoredHeld || held.Reservation != *reservation {
+		t.Fatal("source evidence changed")
+	}
+	for _, forged := range []store.BotHomeBinding{home, func() store.BotHomeBinding { h := target; h.Revision++; return h }(), func() store.BotHomeBinding { h := target; h.StorageKey = "foreign"; return h }()} {
+		if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1, forged); err == nil {
+			t.Fatal("foreign target admitted")
+		}
+	}
+	if err = holdRestoredBotExecutors(&rec.Control); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Control.RestoredExecutorAdmissions) != 0 {
+		t.Fatal("re-restore inherited admission")
+	}
+	if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1, target); err == nil {
+		t.Fatal("re-restore reused old target admission")
+	}
+}
 func installExecutorReceiptFixture(t *testing.T, r *botRepository, ctx context.Context, lease store.BotLease, home store.BotHomeBinding) {
 	t.Helper()
 	db := r.db.(botExecutorDB)
@@ -28,6 +73,90 @@ func installExecutorReceiptFixture(t *testing.T, r *botRepository, ctx context.C
 	rec.Control.Executors = map[int64]store.BotExecutorControl{lease.Fence: {Reservation: reservation, Identity: &identity, State: store.BotExecutorQuiesced}}
 	if err = db.saveExecutorRecord(ctx, lease.BotID, lease.RunID, old, rec); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBotExecutorReservedWithdrawal(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, lease, home := executorFixture(t, scope)
+			reservation, err := r.ReserveBotRunExecutor(worker, lease, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate a committed model-only outcome and its advanced root fence.
+			db := r.db.(botExecutorDB)
+			rec, old, err := db.readExecutorRecord(owner, lease.BotID, lease.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.Control.Status = store.RunSucceeded
+			if err = db.saveExecutorRecord(owner, lease.BotID, lease.RunID, old, rec); err != nil {
+				t.Fatal(err)
+			}
+			switch d := r.db.(type) {
+			case personalBotDB:
+				err = d.client.Bot.UpdateOneID(lease.BotID).AddFence(1).Exec(owner)
+			case teamBotDB:
+				err = d.client.Bot.UpdateOneID(lease.BotID).AddFence(1).Exec(owner)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			internal := cleanupRuntimeContext(t, nil)
+			for i := 0; i < 2; i++ {
+				control, err := r.BeginBotRunExecutorRevocation(internal, lease.BotID, lease.RunID, lease.Fence)
+				if err != nil || control.State != store.BotExecutorState("withdrawn") || control.Identity != nil {
+					t.Fatalf("never-submitted reservation not withdrawn: %+v %v", control, err)
+				}
+			}
+			calls := 0
+			_, err = r.WithBotRunExecutorCommit(worker, *reservation, func() (*store.BotExecutorIdentity, error) { calls++; return nil, nil })
+			if err == nil || calls != 0 {
+				t.Fatal("withdrawn reservation submitted")
+			}
+			if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatal("reserved predecessor admitted", err)
+			}
+			rec, _, err = db.readExecutorRecord(owner, lease.BotID, lease.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = executorPredecessorRecord(rec, uuid.New(), lease.Fence+1); err != nil {
+				t.Fatal("withdrawn predecessor blocked", err)
+			}
+			if err = requireExecutorTeardownReceipt(r.db, &botStoredRun{ExecutorControlVersion: 1, Executors: rec.Control.Executors}, lease.Fence); err != nil {
+				t.Fatal("withdrawn logical receipt", err)
+			}
+		})
+	}
+}
+
+func TestBotExecutorIdentitylessRevokingRemainsUncertain(t *testing.T) {
+	r, owner, worker, lease, home := executorFixture(t, store.BotScopeTeam)
+	if _, err := r.ReserveBotRunExecutor(worker, lease, home); err != nil {
+		t.Fatal(err)
+	}
+	db := r.db.(botExecutorDB)
+	rec, old, err := db.readExecutorRecord(owner, lease.BotID, lease.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := rec.Control.Executors[lease.Fence]
+	e.State = store.BotExecutorRevoking
+	rec.Control.Executors[lease.Fence] = e
+	if err = db.saveExecutorRecord(owner, lease.BotID, lease.RunID, old, rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.CancelRun(owner, lease.BotID, lease.RunID); err != nil {
+		t.Fatal(err)
+	}
+	control, err := r.BeginBotRunExecutorRevocation(cleanupRuntimeContext(t, nil), lease.BotID, lease.RunID, lease.Fence)
+	if err != nil || control.State != store.BotExecutorRevoking || control.Identity != nil {
+		t.Fatalf("uncertainty rewritten: %+v %v", control, err)
+	}
+	if err := executorPredecessorRecord(rec, uuid.New(), lease.Fence+1); !errors.Is(err, store.ErrBotConflict) {
+		t.Fatal("uncertain predecessor admitted", err)
 	}
 }
 

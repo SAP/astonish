@@ -15,27 +15,29 @@ import (
 // envelope. Source and decision digests bind the exact hydrated evidence; leases,
 // actor authority, budget baselines and CAS revisions never come from disk text.
 type botKnowledgeRecord struct {
-	Format         int                                `json:"format"`
-	ID             uuid.UUID                          `json:"id"`
-	Source         store.BotKnowledgeExtractionSource `json:"source"`
-	InputDigest    string                             `json:"input_digest"`
-	State          store.BotKnowledgeExtractionState  `json:"state"`
-	Revision       int64                              `json:"revision"`
-	AttemptID      uuid.UUID                          `json:"attempt_id"`
-	DecisionDigest string                             `json:"decision_digest,omitempty"`
-	UsageBase      *store.BotUsage                    `json:"usage_base,omitempty"`
-	Lease          store.BotKnowledgeExtractionLease  `json:"lease"`
-	ActorID        uuid.UUID                          `json:"actor_id"`
-	RootFence      int64                              `json:"root_fence"`
-	Content        store.BotContentRef                `json:"content"`
+	Format              int                                `json:"format"`
+	ID                  uuid.UUID                          `json:"id"`
+	Source              store.BotKnowledgeExtractionSource `json:"source"`
+	PreparedInputDigest string                             `json:"prepared_input_digest,omitempty"`
+	InputDigest         string                             `json:"input_digest"`
+	State               store.BotKnowledgeExtractionState  `json:"state"`
+	Revision            int64                              `json:"revision"`
+	AttemptID           uuid.UUID                          `json:"attempt_id"`
+	DecisionDigest      string                             `json:"decision_digest,omitempty"`
+	UsageBase           *store.BotUsage                    `json:"usage_base,omitempty"`
+	Lease               store.BotKnowledgeExtractionLease  `json:"lease"`
+	ActorID             uuid.UUID                          `json:"actor_id"`
+	RootFence           int64                              `json:"root_fence"`
+	Content             store.BotContentRef                `json:"content"`
 }
 
 // botKnowledgeContent is disk-only. It includes all conversation, outcome/tool
 // evidence, prior-file summaries, proposal bundles and free-form hold prose.
 type botKnowledgeContent struct {
-	Input      store.BotKnowledgeExtractionInput     `json:"input"`
-	Decision   *store.BotKnowledgeExtractionDecision `json:"decision,omitempty"`
-	HoldReason string                                `json:"hold_reason,omitempty"`
+	PreparedInput *store.BotKnowledgeExtractionInput    `json:"prepared_input,omitempty"`
+	Input         store.BotKnowledgeExtractionInput     `json:"input"`
+	Decision      *store.BotKnowledgeExtractionDecision `json:"decision,omitempty"`
+	HoldReason    string                                `json:"hold_reason,omitempty"`
 }
 
 func (c *botContentCodec) encodeKnowledge(ctx context.Context, v knowledgeEnvelope) (map[string]any, error) {
@@ -43,10 +45,10 @@ func (c *botContentCodec) encodeKnowledge(ctx context.Context, v knowledgeEnvelo
 		return nil, store.ErrBotUnsupported
 	}
 	r := v.Record
-	if r.ID == uuid.Nil || r.Revision < 1 || !validKnowledgeRetainedInput(r) || !validKnowledgeDecisionDigest(r) {
+	if r.ID == uuid.Nil || r.Revision < 1 || !validKnowledgeRetainedInput(r) || r.ValidatePreparedInput() != nil || !validKnowledgeDecisionDigest(r) {
 		return nil, store.ErrBotInvalid
 	}
-	body := botKnowledgeContent{Input: r.Input, Decision: r.Decision, HoldReason: r.HoldReason}
+	body := botKnowledgeContent{PreparedInput: r.PreparedInput, Input: r.Input, Decision: r.Decision, HoldReason: r.HoldReason}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -62,7 +64,7 @@ func (c *botContentCodec) encodeKnowledge(ctx context.Context, v knowledgeEnvelo
 	if ref == nil || ref.Validate() != nil || ref.Scope.BotID != r.Input.Source.BotID || ref.Kind != store.BotContentEvidence || ref.Revision != r.Revision {
 		return nil, store.ErrBotConflict
 	}
-	record := botKnowledgeRecord{Format: botDiskRecordFormat, ID: r.ID, Source: r.Input.Source, InputDigest: store.BotKnowledgeDigest(r.Input), State: r.State, Revision: r.Revision, AttemptID: r.AttemptID, DecisionDigest: r.DecisionDigest, UsageBase: v.UsageBase, Lease: v.Lease, ActorID: v.ActorID, RootFence: v.RootFence, Content: *ref}
+	record := botKnowledgeRecord{Format: botDiskRecordFormat, ID: r.ID, Source: r.Input.Source, InputDigest: store.BotKnowledgeDigest(r.Input), PreparedInputDigest: r.PreparedInputDigest, State: r.State, Revision: r.Revision, AttemptID: r.AttemptID, DecisionDigest: r.DecisionDigest, UsageBase: v.UsageBase, Lease: v.Lease, ActorID: v.ActorID, RootFence: v.RootFence, Content: *ref}
 	encoded, err := json.Marshal(record)
 	if err != nil {
 		return nil, err
@@ -108,8 +110,8 @@ func (c *botContentCodec) decodeKnowledge(ctx context.Context, botID, id uuid.UU
 	if err = errors.Join(err, stream.Close()); err != nil {
 		return nil, err
 	}
-	r := store.BotKnowledgeExtraction{ID: record.ID, Input: body.Input, State: record.State, Revision: record.Revision, AttemptID: record.AttemptID, Decision: body.Decision, DecisionDigest: record.DecisionDigest, HoldReason: body.HoldReason}
-	if body.Input.Source != record.Source || store.BotKnowledgeDigest(body.Input) != record.InputDigest || !validKnowledgeRetainedInput(r) || !validKnowledgeDecisionDigest(r) {
+	r := store.BotKnowledgeExtraction{ID: record.ID, Input: body.Input, PreparedInput: body.PreparedInput, PreparedInputDigest: record.PreparedInputDigest, State: record.State, Revision: record.Revision, AttemptID: record.AttemptID, Decision: body.Decision, DecisionDigest: record.DecisionDigest, HoldReason: body.HoldReason}
+	if body.Input.Source != record.Source || store.BotKnowledgeDigest(body.Input) != record.InputDigest || !validKnowledgeRetainedInput(r) || r.ValidatePreparedInput() != nil || !validKnowledgeDecisionDigest(r) {
 		return nil, store.ErrBotInvalid
 	}
 	return &knowledgeEnvelope{Record: r, UsageBase: record.UsageBase, Lease: record.Lease, ActorID: record.ActorID, RootFence: record.RootFence}, nil

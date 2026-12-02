@@ -39,7 +39,114 @@ import (
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 )
+
+func TestBotRunExecutorAdmittedTemplate(t *testing.T) {
+	for _, mode := range []string{"compatible", "template", "chain", "unknown-chain", "owner", "home", "pod-name", "reserved-env", "missing-admission"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := homeBackend(t)
+			b.restConfig = &rest.Config{Host: "https://fake.invalid"}
+			botID := uuid.New()
+			h.Scope.BotID = botID.String()
+			h, err := b.EnsureBotHome(t.Context(), h.Scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := store.BotExecutorReservation{BotID: botID, RunID: uuid.New(), Generation: uuid.New(), Fence: 1, WorkerID: "worker", CanonicalSessionID: "canonical", Home: store.BotHomeBinding{Backend: string(h.Backend), StorageKey: h.Ref}, HomeScope: store.BotExecutorHomeScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, UserID: h.Scope.UserID, BotID: h.Scope.BotID}}
+			spec := sandbox.SessionSpec{SessionID: r.CanonicalSessionID, BotHome: h, UserID: h.Scope.UserID, TemplateID: "base", LayerChain: []string{"base", "team"}, Env: map[string]string{"FRESH": "authorized"}, Limits: sandbox.ResourceLimits{CPUs: 2, MemoryMiB: 1024}, Labels: map[string]string{"fresh": "yes"}}
+			if _, err := b.CreateSession(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.client.CoreV1().Pods(b.cfg.Namespace).Delete(t.Context(), podNameForSession(spec.SessionID), metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := b.sessions.GetSession(spec.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "template":
+				spec.TemplateID = "new"
+			case "chain":
+				spec.LayerChain = []string{"team", "base"}
+			case "unknown-chain":
+				rec.UpperLayerID = ""
+			case "owner":
+				rec.CreatedBy = "foreign"
+			case "home":
+				rec.SessionID = spec.SessionID
+				spec.BotHome = h.Clone()
+				spec.BotHome.Ref = "foreign"
+			case "reserved-env":
+				spec.Env["ASTONISH_LAYER_CHAIN"] = "foreign"
+			case "pod-name":
+				rec.PodName = "foreign"
+			}
+			if err := b.sessions.PutSession(rec); err != nil {
+				t.Fatal(err)
+			}
+			client := b.client.(*fake.Clientset)
+			client.ClearActions()
+			client.PrependReactor("create", "pods", func(a clientgotesting.Action) (bool, runtime.Object, error) {
+				p := a.(clientgotesting.CreateAction).GetObject().(*corev1.Pod)
+				p.UID = types.UID("fresh-uid")
+				return false, nil, nil
+			})
+			ctx := sandbox.WithBotExecutorSessionSpec(t.Context(), spec)
+			if mode == "missing-admission" {
+				ctx = t.Context()
+			}
+			// Home mismatch is represented by the predecessor's metadata, not a
+			// caller-supplied binding (the reservation supplies launch authority).
+			if mode == "home" {
+				cm, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Get(t.Context(), botHomeSessionName(spec.SessionID), metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cm.Data["binding"] = strings.Replace(cm.Data["binding"], h.Ref, "foreign", 1)
+				if _, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			identity, err := b.PrepareBotRunExecutor(ctx, r, func(submit func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+				return submit()
+			})
+			if mode != "compatible" {
+				if err == nil || identity != nil {
+					t.Fatalf("incompatible recipe accepted: %+v %v", identity, err)
+				}
+				for _, a := range client.Actions() {
+					if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
+						t.Fatal("rejected recipe created compute")
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), identity.ResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Annotations[annotationLayerChain] != "base,team" || p.Labels["fresh"] != "yes" || p.Labels["astonish.io/bot-executor-generation"] != r.Generation.String() {
+				t.Fatal("admitted recipe overwritten")
+			}
+			found := false
+			for _, env := range p.Spec.Containers[0].Env {
+				if env.Name == "FRESH" && env.Value == "authorized" {
+					found = true
+				}
+			}
+			if !found || p.Spec.Containers[0].Resources.Limits.Cpu().MilliValue() != 2000 || p.Spec.Containers[0].Resources.Limits.Memory().Value() != 1024*1024*1024 {
+				t.Fatalf("fresh environment or limits lost: env=%+v resources=%+v", p.Spec.Containers[0].Env, p.Spec.Containers[0].Resources)
+			}
+		})
+	}
+}
 
 // newBackendWithFakeClient returns a K8sBackend wired to a fresh in-
 // memory API server and the standard test registry.

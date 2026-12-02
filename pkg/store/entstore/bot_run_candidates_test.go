@@ -23,6 +23,126 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBotRunCandidatesTrustedRestoreDestination(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, lease, home := executorFixture(t, scope)
+			_, err := r.ReserveBotRunExecutor(worker, lease, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := r.db.(botExecutorDB)
+			rec, old, err := db.readExecutorRecord(owner, lease.BotID, lease.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = holdRestoredBotExecutors(&rec.Control); err != nil {
+				t.Fatal(err)
+			}
+			target := home
+			target.StorageKey = "fresh-target"
+			target.Revision++
+			a := botRestoredHomeAdmission{Version: 1, Source: home, Target: target}
+			rec.Control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{lease.Fence: a}
+			saved, err := r.db.ReadRun(owner, lease.BotID, lease.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.Run.Status = store.RunSucceeded
+			rec.Control.Status = store.RunSucceeded
+			saved.RestoredExecutorAdmissions = rec.Control.RestoredExecutorAdmissions
+			saved.Executors = rec.Control.Executors
+			encoded, err := (&botContentCodec{RuntimeScope: func(context.Context, store.BotID) (store.BotContentScope, error) { return rec.Scope, nil }}).encodeRun(owner, *saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = db.saveExecutorRecord(owner, lease.BotID, lease.RunID, old, rec); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(target)
+			var homeMap map[string]any
+			json.Unmarshal(raw, &homeMap)
+			metadata := map[string]any{botRestoredHomeAdmissionKey: a, "restore_reconciliation_required": true}
+			switch d := r.db.(type) {
+			case personalBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetStatus("succeeded").SetData(encoded).Exec(owner)
+				if err == nil {
+					err = d.client.Bot.UpdateOneID(lease.BotID).SetHomeBinding(homeMap).SetData(metadata).Exec(owner)
+				}
+			case teamBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetStatus("succeeded").SetData(encoded).Exec(owner)
+				if err == nil {
+					err = d.client.Bot.UpdateOneID(lease.BotID).SetHomeBinding(homeMap).SetData(metadata).Exec(owner)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []store.BotRunCandidateKind{store.BotRunCandidateMaintenance, store.BotRunCandidatePredecessors} {
+				if got := candidates(t, r, owner, lease.BotID, kind, time.Now()); len(got) != 0 {
+					t.Fatalf("trusted destination selected source cleanup: %s %+v", kind, got)
+				}
+			}
+			if err = db.executorPredecessors(owner, lease.BotID, uuid.New(), lease.Fence+1, target); err != nil {
+				t.Fatal("trusted destination blocked", err)
+			}
+			// An admitted source must not hide a second uncertain live executor.
+			liveFence := lease.Fence + 1
+			live := saved.Executors[lease.Fence]
+			live.State = store.BotExecutorSubmitted
+			live.Reservation.Fence = liveFence
+			live.Reservation.Home = target
+			live.Reservation.Generation = uuid.New()
+			saved.Executors[liveFence] = live
+			mixed, err := (&botContentCodec{RuntimeScope: func(context.Context, store.BotID) (store.BotContentScope, error) { return rec.Scope, nil }}).encodeRun(owner, *saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch d := r.db.(type) {
+			case personalBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetData(mixed).Exec(owner)
+			case teamBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetData(mixed).Exec(owner)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := candidates(t, r, owner, lease.BotID, store.BotRunCandidateMaintenance, time.Now()); len(got) != 1 {
+				t.Fatal("admitted source hid uncertain live executor", got)
+			}
+			delete(saved.Executors, liveFence)
+			switch d := r.db.(type) {
+			case personalBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetData(encoded).Exec(owner)
+			case teamBotDB:
+				err = d.client.BotRun.UpdateOneID(lease.RunID).SetData(encoded).Exec(owner)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Changing current Home invalidates both SQL candidate exemption and root admission.
+			target.Revision++
+			raw, _ = json.Marshal(target)
+			json.Unmarshal(raw, &homeMap)
+			switch d := r.db.(type) {
+			case personalBotDB:
+				err = d.client.Bot.UpdateOneID(lease.BotID).SetHomeBinding(homeMap).Exec(owner)
+			case teamBotDB:
+				err = d.client.Bot.UpdateOneID(lease.BotID).SetHomeBinding(homeMap).Exec(owner)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := candidates(t, r, owner, lease.BotID, store.BotRunCandidateMaintenance, time.Now()); len(got) != 1 {
+				t.Fatal("stale admission excluded uncertainty", got)
+			}
+			if err = db.executorPredecessors(owner, lease.BotID, uuid.New(), lease.Fence+1, target); err == nil {
+				t.Fatal("stale root admission trusted")
+			}
+		})
+	}
+}
+
 func candidateFixtureRun(t *testing.T, repo *botRepository, ctx context.Context, base *store.BotRun, status store.RunStatus, expiry time.Time, confirmed bool) uuid.UUID {
 	t.Helper()
 	id := uuid.New()

@@ -66,6 +66,7 @@ const (
 	BotExecutorBound        BotExecutorState = "bound"
 	BotExecutorRevoking     BotExecutorState = "revoking"
 	BotExecutorQuiesced     BotExecutorState = "quiesced"
+	BotExecutorWithdrawn    BotExecutorState = "withdrawn"
 	BotExecutorRestoredHeld BotExecutorState = "restored_held"
 )
 

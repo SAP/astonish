@@ -9,6 +9,60 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBotExecutorRestoredAdmissionCodecAndFenceAudit(t *testing.T) {
+	r, owner, worker, lease, home := executorFixture(t, store.BotScopePersonal)
+	if _, err := r.ReserveBotRunExecutor(worker, lease, home); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.db.ReadRun(owner, lease.BotID, lease.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := runContentControl(*v)
+	if err := holdRestoredBotExecutors(&control); err != nil {
+		t.Fatal(err)
+	}
+	target := home
+	target.StorageKey = "codec-destination"
+	target.Revision++
+	a := botRestoredHomeAdmission{Version: 1, Source: home, Target: target}
+	control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{lease.Fence: a}
+	applyRunControl(v, control)
+	codec := &botContentCodec{RuntimeScope: func(context.Context, store.BotID) (store.BotContentScope, error) {
+		return store.BotContentScope{OwnerID: "codec", BotID: lease.BotID}, nil
+	}}
+	data, err := codec.encodeRun(owner, *v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := codec.decodeRun(owner, lease.BotID, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.RestoredExecutorAdmissions[lease.Fence] != a {
+		t.Fatal("codec lost private fence admission")
+	}
+	for _, mutate := range []func(*botRestoredHomeAdmission){
+		func(a *botRestoredHomeAdmission) { a.Source.StorageKey = "forged" },
+		func(a *botRestoredHomeAdmission) { a.Target.ID = uuid.New() },
+		func(a *botRestoredHomeAdmission) { a.Target.Revision = a.Source.Revision },
+	} {
+		bad := a
+		mutate(&bad)
+		control.RestoredExecutorAdmissions[lease.Fence] = bad
+		if validateBotExecutorControls(control) == nil {
+			t.Fatal("invalid source/target admission accepted")
+		}
+	}
+	control.RestoredExecutorAdmissions = map[int64]botRestoredHomeAdmission{lease.Fence + 1: a}
+	if validateBotExecutorControls(control) == nil {
+		t.Fatal("admission for absent fence accepted")
+	}
+	if validateBotExecutorControls(botRunControl{RestoredExecutorAdmissions: map[int64]botRestoredHomeAdmission{lease.Fence: a}}) == nil {
+		t.Fatal("orphan legacy admission accepted")
+	}
+}
+
 // Observe the committed SQL row outside the identity-recording transaction.
 // This distinguishes durable submission from an uncommitted local state change.
 type executorSubmissionObserverDB struct {

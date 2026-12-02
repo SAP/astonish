@@ -44,6 +44,12 @@ type BotRunExecutorPool interface {
 	ReleaseBotRunExecutor(store.BotExecutorIdentity) error
 }
 
+// BotRunExecutorDiscarder disposes exact local metadata only after durable SQL
+// withdrawal. It never grants physical destruction authority.
+type BotRunExecutorDiscarder interface {
+	DiscardBotRunExecutor(store.BotExecutorReservation) error
+}
+
 type botExecutorSpecKey struct{}
 
 // WithBotExecutorSessionSpec carries an authorized initial launch recipe only.

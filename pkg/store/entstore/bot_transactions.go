@@ -120,6 +120,7 @@ func (o *botStoredOutcome) UnmarshalJSON(raw []byte) error {
 }
 
 type botStoredRun struct {
+	RestoredExecutorAdmissions  map[int64]botRestoredHomeAdmission `json:"-"`
 	ExecutorControlVersion      int                                `json:"-"`
 	Executors                   map[int64]store.BotExecutorControl `json:"-"`
 	TeardownConfirmedFence      int64                              `json:"-"`
@@ -756,7 +757,7 @@ func (r *botRepository) ClaimRun(ctx context.Context, req store.BotClaimRequest)
 			if err := db.lockExecutorRoot(ctx, *rec); err != nil {
 				return err
 			}
-			if err := db.executorPredecessors(ctx, req.BotID, req.RunID, -1); err != nil {
+			if err := db.executorPredecessors(ctx, req.BotID, req.RunID, -1, rec.Bot.Home); err != nil {
 				return err
 			}
 		}
@@ -1747,7 +1748,7 @@ func (r *botRepository) enableBot(ctx context.Context, q store.BotLifecycleReque
 		if actor != q.ActorID {
 			return store.ErrBotForbidden
 		}
-		if rec.Metadata["restore_reconciliation_required"] == true {
+		if rec.Metadata["restore_reconciliation_required"] == true && !trustedRestoredHomeAdmission(rec) {
 			return store.ErrBotUnsupported
 		}
 		if rec.Bot.Revision != q.ExpectedRevision || rec.Bot.Version != v.Version || rec.ActiveRunID != nil {

@@ -17,7 +17,7 @@ func quiesceRestoredKnowledgeRow(row map[string]any) error {
 		return e
 	}
 	s := v.Record.Input.Source
-	if v.Record.Input.Validate() != nil || v.Record.ID.String() != fmt.Sprint(row["id"]) || s.BotID.String() != fmt.Sprint(row["bot_id"]) || s.RunID.String() != fmt.Sprint(row["run_id"]) || s.OutcomeDigest != fmt.Sprint(row["outcome_digest"]) || fmt.Sprint(s.Sequence) != fmt.Sprint(row["source_sequence"]) || fmt.Sprint(s.Version) != fmt.Sprint(row["source_version"]) || fmt.Sprint(v.Record.Revision) != fmt.Sprint(row["revision"]) || string(v.Record.State) != fmt.Sprint(row["state"]) || v.ActorID == uuid.Nil {
+	if v.Record.Input.Validate() != nil || v.Record.ValidatePreparedInput() != nil || v.Record.ID.String() != fmt.Sprint(row["id"]) || s.BotID.String() != fmt.Sprint(row["bot_id"]) || s.RunID.String() != fmt.Sprint(row["run_id"]) || s.OutcomeDigest != fmt.Sprint(row["outcome_digest"]) || fmt.Sprint(s.Sequence) != fmt.Sprint(row["source_sequence"]) || fmt.Sprint(s.Version) != fmt.Sprint(row["source_version"]) || fmt.Sprint(v.Record.Revision) != fmt.Sprint(row["revision"]) || string(v.Record.State) != fmt.Sprint(row["state"]) || v.ActorID == uuid.Nil {
 		return store.ErrBotInvalid
 	}
 	switch v.Record.State {

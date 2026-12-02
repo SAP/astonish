@@ -118,8 +118,21 @@ func TestBotSharedConfiguredSearchColdExecutorDocker(t *testing.T) {
 	if _, _, err := cold.ListBotHomeWorkspace(f.ctx, h, receipt.TaskPath, "", 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := cold.WriteBotHomeWorkspace(f.ctx, h, sandbox.BotHomeWorkspaceFile{Path: receipt.TaskPath + "/state/denied", Data: []byte("denied")}); err == nil || !strings.Contains(err.Error(), "no authorized launch recipe") {
-		t.Fatalf("cold mutation escaped launch authority: %v", err)
+	if err := cold.WriteBotHomeWorkspace(f.ctx, h, sandbox.BotHomeWorkspaceFile{Path: receipt.TaskPath + "/state/cold", Data: []byte("cold")}); err != nil {
+		t.Fatalf("cold retained workspace write failed: %v", err)
+	}
+	if data, err := cold.ReadBotHomeWorkspace(f.ctx, h, receipt.TaskPath+"/state/cold", 1024); err != nil || string(data) != "cold" {
+		t.Fatalf("cold retained workspace readback: %q %v", data, err)
+	}
+	if state, err := cold.SessionState(f.ctx, coldID); state != sandbox.SessionStateGone || (err != nil && !strings.Contains(err.Error(), "is not registered")) {
+		t.Fatalf("cold retained workspace write launched executor: %s %v", state, err)
+	}
+	denied := sandbox.WithBotHomeWorkspaceCommitGuard(f.ctx, func(context.Context) error { return store.ErrBotConflict })
+	if err := cold.WriteBotHomeWorkspace(denied, h, sandbox.BotHomeWorkspaceFile{Path: receipt.TaskPath + "/state/cold", Data: []byte("denied")}); err == nil {
+		t.Fatalf("cold mutation escaped commit guard: %v", err)
+	}
+	if data, err := cold.ReadBotHomeWorkspace(f.ctx, h, receipt.TaskPath+"/state/cold", 1024); err != nil || string(data) != "cold" {
+		t.Fatalf("denied cold mutation altered state: %q %v", data, err)
 	}
 	f.req.Run.Lease.Fence++
 	if _, err := entry.Tool.(botRunnableTool).Run(ctx, map[string]any{"query": "AI news", "max_results": 5}); err == nil || factoryCalls != 1 {

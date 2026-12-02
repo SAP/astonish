@@ -94,22 +94,79 @@ func readBotDiskMemory(ctx context.Context, db botDB, id store.BotID) (*botDiskM
 	if err = errors.Join(err, stream.Close()); err != nil {
 		return nil, err
 	}
-	if cat.Format != 1 || cat.BotID != id {
-		return nil, store.ErrBotConflict
-	}
-	seen := map[string]bool{}
-	for _, e := range cat.Entries {
-		if _, err := uuid.Parse(e.Row.ID); err != nil || seen[e.Row.ID] {
-			return nil, store.ErrBotInvalid
-		}
-		seen[e.Row.ID] = true
-		if e.Row.Attribution != nil && e.Row.Attribution.BotID != id {
-			return nil, store.ErrBotForbidden
-		}
+	if err := validateBotDiskMemoryCatalogue(&cat, id); err != nil {
+		return nil, err
 	}
 	return &cat, nil
 }
+
+// Shared by ordinary reads, backup verification, restore and GC closure.
+func validateBotDiskMemoryCatalogue(cat *botDiskMemoryCatalogue, id store.BotID) error {
+	if id == uuid.Nil || cat == nil || cat.Format != 1 || cat.BotID != id {
+		return store.ErrBotConflict
+	}
+	seen := map[string]bool{}
+	for _, e := range cat.Entries {
+		parsed, err := uuid.Parse(e.Row.ID)
+		if err != nil || parsed == uuid.Nil || parsed.String() != e.Row.ID || seen[e.Row.ID] {
+			return store.ErrBotInvalid
+		}
+		seen[e.Row.ID] = true
+		if e.Row.Attribution != nil && e.Row.Attribution.BotID != id {
+			return store.ErrBotForbidden
+		}
+		attribution, err := store.DecodeMemoryAttribution(e.Metadata)
+		if err != nil {
+			return err
+		}
+		if attribution != nil && attribution.BotID != id {
+			return store.ErrBotForbidden
+		}
+	}
+	return nil
+}
+
+func botMemoryInTransaction(db botDB) bool {
+	switch d := db.(type) {
+	case personalBotDB:
+		return d.afterCommit != nil
+	case teamBotDB:
+		return d.afterCommit != nil
+	}
+	return false
+}
+
+// An actual UPDATE fences GC without advancing user-visible coordination.
+// Never hold an outer publication flock: Put owns its own publication lock.
+func fenceBotDiskMemory(ctx context.Context, db botDB, id store.BotID) error {
+	if !botMemoryInTransaction(db) {
+		return store.ErrBotUnsupported
+	}
+	rec, err := db.GetBot(ctx, id)
+	if err != nil {
+		return err
+	}
+	var n int
+	switch d := db.(type) {
+	case personalBotDB:
+		n, err = d.client.Bot.Update().Where(personalbot.IDEQ(id), personalbot.RevisionEQ(rec.Bot.Revision), personalbot.LastSeqEQ(rec.LastSequence)).SetLastSeq(rec.LastSequence).Save(ctx)
+	case teamBotDB:
+		n, err = d.client.Bot.Update().Where(teambot.IDEQ(id), teambot.RevisionEQ(rec.Bot.Revision), teambot.LastSeqEQ(rec.LastSequence)).SetLastSeq(rec.LastSequence).Save(ctx)
+	default:
+		return store.ErrBotUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return store.ErrBotConflict
+	}
+	return nil
+}
 func writeBotDiskMemory(ctx context.Context, db botDB, cat *botDiskMemoryCatalogue) error {
+	if !botMemoryInTransaction(db) {
+		return db.Transaction(ctx, func(tx botDB) error { return writeBotDiskMemory(ctx, tx, cat) })
+	}
 	ref, err := stageBotDiskMemory(ctx, db, cat)
 	if err != nil {
 		return err
@@ -117,9 +174,11 @@ func writeBotDiskMemory(ctx context.Context, db botDB, cat *botDiskMemoryCatalog
 	return commitBotDiskMemory(ctx, db, cat.BotID, ref)
 }
 
-// Stage immutable bytes before entering the mutation transaction. No SQL head
-// becomes visible until fresh authority and the previous catalogue pass CAS.
+// Stage only while the root SQL write fence is held through outer completion.
 func stageBotDiskMemory(ctx context.Context, db botDB, cat *botDiskMemoryCatalogue) (*store.BotContentRef, error) {
+	if err := fenceBotDiskMemory(ctx, db, cat.BotID); err != nil {
+		return nil, err
+	}
 	rec, err := db.GetBot(ctx, cat.BotID)
 	if err != nil {
 		return nil, err
@@ -202,8 +261,16 @@ func findBotDiskMemory(ctx context.Context, db botDB, key string) (*store.Memory
 	}
 }
 func insertBotDiskMemory(ctx context.Context, db botDB, id, sid, actor uuid.UUID, content, category string, metadata map[string]any, now time.Time) error {
+	if !botMemoryInTransaction(db) {
+		return db.Transaction(ctx, func(tx botDB) error {
+			return insertBotDiskMemory(ctx, tx, id, sid, actor, content, category, metadata, now)
+		})
+	}
 	botID, err := db.CorrectionSessionBot(ctx, sid)
 	if err != nil {
+		return err
+	}
+	if err := fenceBotDiskMemory(ctx, db, botID); err != nil {
 		return err
 	}
 	cat, err := readBotDiskMemory(ctx, db, botID)
@@ -230,6 +297,12 @@ func insertBotDiskMemory(ctx context.Context, db botDB, id, sid, actor uuid.UUID
 	return writeBotDiskMemory(ctx, db, cat)
 }
 func changeBotDiskMemory(ctx context.Context, db botDB, botID uuid.UUID, previous store.MemorySearchResult, change func(*botDiskMemoryEntry) error) error {
+	if !botMemoryInTransaction(db) {
+		return db.Transaction(ctx, func(tx botDB) error { return changeBotDiskMemory(ctx, tx, botID, previous, change) })
+	}
+	if err := fenceBotDiskMemory(ctx, db, botID); err != nil {
+		return err
+	}
 	cat, err := readBotDiskMemory(ctx, db, botID)
 	if err != nil {
 		return err

@@ -74,6 +74,58 @@ func (s *cancellationReceiptStore) ConfirmBotRunTeardown(ctx context.Context, q 
 	s.confirmed = true
 	return nil
 }
+
+type withdrawalReceiptStore struct {
+	*cancellationReceiptStore
+	control store.BotExecutorControl
+}
+
+func (s *withdrawalReceiptStore) ReserveBotRunExecutor(context.Context, store.BotLease, store.BotHomeBinding) (*store.BotExecutorReservation, error) {
+	return nil, store.ErrBotUnsupported
+}
+func (s *withdrawalReceiptStore) WithBotRunExecutorCommit(context.Context, store.BotExecutorReservation, func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+	return nil, store.ErrBotUnsupported
+}
+func (s *withdrawalReceiptStore) GetBotRunExecutor(context.Context, store.BotID, store.RunID, int64) (*store.BotExecutorControl, error) {
+	return &s.control, nil
+}
+func (s *withdrawalReceiptStore) BeginBotRunExecutorRevocation(context.Context, store.BotID, store.RunID, int64) (*store.BotExecutorControl, error) {
+	s.control.State = store.BotExecutorWithdrawn
+	return &s.control, nil
+}
+func (s *withdrawalReceiptStore) ConfirmBotRunExecutorQuiesced(context.Context, store.BotExecutorIdentity) error {
+	return errors.New("withdrawal attempted physical confirmation")
+}
+
+type withdrawalPool struct {
+	sandbox.ToolNodePool
+	discarded store.BotExecutorReservation
+	err       error
+}
+
+func (p *withdrawalPool) DiscardBotRunExecutor(r store.BotExecutorReservation) error {
+	p.discarded = r
+	return p.err
+}
+func TestBotWorkerCancellationWithdrawnNoPhysicalProof(t *testing.T) {
+	id, rid, owner := uuid.New(), uuid.New(), uuid.New()
+	ctx, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := store.BotExecutorReservation{BotID: id, RunID: rid, Fence: 3, Generation: uuid.New()}
+	repo := &withdrawalReceiptStore{cancellationReceiptStore: &cancellationReceiptStore{bot: store.Bot{ID: id, OwnerID: owner, Revision: 2}, run: store.BotRun{BotID: id, ID: rid, SessionID: uuid.New(), Status: store.RunInterrupted, Lease: store.BotLease{Fence: 3}}}, control: store.BotExecutorControl{Reservation: r, State: store.BotExecutorReserved}}
+	pool := &withdrawalPool{err: errors.New("join pending")}
+	worker := &BotWorker{config: BotWorkerConfig{WorkerID: "restart", Pool: pool}}
+	if err = worker.confirmCancelledRun(ctx, repo, id, rid); err == nil || repo.confirmed {
+		t.Fatal("join failure hidden", err)
+	}
+	pool.err = nil
+	if err = worker.confirmCancelledRun(ctx, repo, id, rid); err != nil || !repo.confirmed || pool.discarded != r {
+		t.Fatal("exact withdrawal did not settle without backend", err)
+	}
+}
+
 func TestBotWorkerCancellationRequiresPhysicalReceipt(t *testing.T) {
 	id, rid := uuid.New(), uuid.New()
 	repo := &cancellationReceiptStore{bot: store.Bot{ID: id, Status: store.BotActive, Revision: 2}, run: store.BotRun{BotID: id, ID: rid, Status: store.RunInterrupted, SessionID: uuid.New(), Lease: store.BotLease{Fence: 3, WorkerID: "fixture"}}}

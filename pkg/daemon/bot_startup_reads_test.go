@@ -108,7 +108,7 @@ type startupFailureStore struct {
 	err error
 }
 
-func (s *startupFailureStore) GetRun(ctx context.Context, _, _ uuid.UUID) (*store.BotRun, error) {
+func (s *startupFailureStore) Get(ctx context.Context, _ uuid.UUID) (*store.Bot, error) {
 	s.ctx = ctx
 	if !startupReadsActive(ctx) {
 		return nil, errors.New("missing startup operation")

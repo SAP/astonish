@@ -16,7 +16,13 @@ func (w *BotWorker) indexPublication(ctx context.Context, repo store.BotStore, p
 	}
 	backend, ok := w.config.Sandbox.(sandbox.BotHomeBackend)
 	if !ok {
-		return store.ErrBotUnsupported
+		return nil
+	}
+	if _, ok := w.config.Sandbox.(sandbox.BotHomeFilesBackend); !ok {
+		// Legacy/unit compositions can execute a Bot run without the optional
+		// retained-file capability. They cannot maintain MEMORY.md, but that is
+		// not a failed publication or a reason to turn a settled run into error.
+		return nil
 	}
 	receipts, ok := repo.(store.BotPublicationMemoryStore)
 	if !ok {

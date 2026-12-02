@@ -125,6 +125,11 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/daemon', 'TestBotAffectedFileCorrectionHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgePagedRecallReopenedChat', 'pkg/daemon/bot_knowledge_pending_test.go'),
     ('./pkg/daemon', 'TestBotLearningRefillDeletedCursorStartedWorker', 'pkg/daemon/bot_learning_worker_test.go'),
+    ('./pkg/daemon', 'TestBotLazyModelOnlySequentialDockerAcceptance', 'pkg/daemon/bot_all_mode_docker_acceptance_test.go'),
+    ('./pkg/daemon', 'TestBotTerminalMaintenanceDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
+    ('./pkg/daemon', 'TestBotRestoreQuiescedDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
+    ('./pkg/daemon', 'TestBotPermanentDeleteAttachedDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
+    ('./pkg/daemon', 'TestBotPostTeardownKnowledgeDockerAcceptance', 'pkg/daemon/bot_knowledge_docker_test.go'),
     ('./pkg/store/entstore', 'TestBotMemoryRewriteRollbackReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
     ('./pkg/store/entstore', 'TestBotMemorySelectedHomeReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
 })

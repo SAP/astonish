@@ -221,12 +221,17 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 	var executorCommit sandbox.BotExecutorCommit
 	if input.Run.RequiresPhysicalHome() {
 		if executors, ok := s.config.Store.(store.BotRunExecutorStore); ok {
-			reservation, err = executors.ReserveBotRunExecutor(ctx, lease, home)
-			if err != nil {
-				return zero, err
-			}
-			executorCommit = func(work func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
-				return executors.WithBotRunExecutorCommit(ctx, *reservation, work)
+			// Executor reservation is meaningful only when the Home manager can
+			// bind an exact physical executor. Generic supervisor test homes still
+			// model retained binding, but deliberately have no backend executor.
+			if executorHomes, ok := s.config.Homes.(interface{ SupportsBotRunExecutorBinding() bool }); ok && executorHomes.SupportsBotRunExecutorBinding() {
+				reservation, err = executors.ReserveBotRunExecutor(ctx, lease, home)
+				if err != nil {
+					return zero, err
+				}
+				executorCommit = func(work func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+					return executors.WithBotRunExecutorCommit(ctx, *reservation, work)
+				}
 			}
 		}
 	}

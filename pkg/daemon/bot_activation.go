@@ -64,7 +64,8 @@ func (w *BotWorker) versionReady(ctx context.Context, b store.Bot, v store.BotVe
 			return store.ErrBotUnsupported
 		}
 	}
-	homes := launcher.BotHomeManager{Backend: w.config.Sandbox.(sandbox.BotHomeBackend), Pool: w.config.Pool, Bots: repo}
+	recovery, _ := w.config.Sandbox.(sandbox.BotHomeRecoveryBackend)
+	homes := launcher.BotHomeManager{Backend: w.config.Sandbox.(sandbox.BotHomeBackend), Recovery: recovery, Pool: w.config.Pool, Bots: repo}
 	if _, err := homes.Ensure(ownerCtx, bot.HomeRequest{BotID: b.ID, Scope: b.Scope}); err != nil {
 		return fmt.Errorf("%w: durable home: %v", store.ErrBotUnsupported, err)
 	}

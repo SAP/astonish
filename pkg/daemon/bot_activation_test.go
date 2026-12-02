@@ -18,10 +18,27 @@ import (
 	"google.golang.org/adk/model"
 )
 
-type activationHomeBackend struct{ sandbox.Backend }
+// The persisted-home resolver requires the daemon-installed immutable-content
+// capability even though activation itself only recovers the registered home.
+// Embedding the test seam satisfies that runtime capability without exercising
+// file operations in this readiness-only test.
+type activationHomeBackend struct {
+	sandbox.Backend
+	sandbox.BotHomeFilesBackend
+}
 
 func (activationHomeBackend) EnsureBotHome(_ context.Context, s sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
 	return &sandbox.BotHomeBinding{Scope: s, Backend: "controlled", Ref: "registered-home"}, nil
+}
+
+func (activationHomeBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h == nil || h.Backend != "controlled" || h.Ref != "registered-home" {
+		return store.ErrBotNotFound
+	}
+	return nil
 }
 
 func TestBotActivationConfiguredRuntime(t *testing.T) {
@@ -83,7 +100,11 @@ func TestBotActivationConfiguredRuntime(t *testing.T) {
 				t.Fatal("creation must be Active without worker")
 			}
 			llm := &workerTestModel{}
-			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: activationHomeBackend{}, Pool: workerTestPool{}, WorkerID: "activation-worker", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(_ context.Context, p execution.Principal, s store.BotScope, n, m string) (model.LLM, error) {
+			homeBackend := &activationHomeBackend{BotHomeFilesBackend: newRegressionHomeBackend(t)}
+			if err := db.InstallBotContentHomeBackend(homeBackend); err != nil {
+				t.Fatal(err)
+			}
+			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: homeBackend, Pool: workerTestPool{}, WorkerID: "activation-worker", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(_ context.Context, p execution.Principal, s store.BotScope, n, m string) (model.LLM, error) {
 				if p.Subject != owner.String() || s != scope || n != "controlled" || m != "model" {
 					return nil, store.ErrBotForbidden
 				}

@@ -29,7 +29,7 @@ func TestBotPublicationMemorySettledInterruptions(t *testing.T) {
 			if scope == store.BotScopePersonal {
 				repo = org.ForUser(owner).Bots()
 			}
-			backend := &fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}
+			backend := testRetainedContentBackend(t, db)
 			worker := &BotWorker{config: BotWorkerConfig{Backend: db, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "memory-interrupt"}}
 			auth, _, err := worker.authenticateOwner(t.Context(), BotSchedulerScope{"memory-interrupt", "team", owner})
 			if err != nil {

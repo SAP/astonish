@@ -68,15 +68,11 @@ jobs:
       - name: Run tests
         env:
           ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so
-        # Review builds omit manifest-listed controlled integration journeys, not whole
-        # files/packages. Main retains the full untagged suite. PTY remains separately
-        # gated behind `pty`; run `make test-pty` locally for that coverage.
+        # Fast tier excludes manifest-listed controlled integration and physical
+        # Docker journeys. Those roots run only in their dedicated provisioned
+        # lanes; an ordinary runner must not fail merely because Docker opt-in is absent.
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
-            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
-          else
-            go test -v -coverprofile=coverage.out ./...
-          fi
+          python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1

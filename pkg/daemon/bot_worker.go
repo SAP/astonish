@@ -756,7 +756,8 @@ func (w *BotWorker) execute(ctx context.Context, repo store.BotStore, ss store.S
 		return err
 	}
 	homeTiming(nil)
-	homes := &launcher.BotHomeManager{Backend: w.config.Sandbox.(sandbox.BotHomeBackend), Pool: w.config.Pool, Bots: repo}
+	recovery, _ := w.config.Sandbox.(sandbox.BotHomeRecoveryBackend)
+	homes := &launcher.BotHomeManager{Backend: w.config.Sandbox.(sandbox.BotHomeBackend), Recovery: recovery, Pool: w.config.Pool, Bots: repo}
 	renewInterval := botWorkerRenewInterval
 	if renewInterval >= w.config.LeaseTTL {
 		renewInterval = w.config.LeaseTTL / 3

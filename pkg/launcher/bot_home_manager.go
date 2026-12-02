@@ -22,8 +22,11 @@ import (
 // separate administrative operations, never side effects of executing a run.
 type BotHomeManager struct {
 	Backend sandbox.BotHomeBackend
-	Pool    sandbox.ToolNodePool
-	Bots    store.BotStore
+	// Recovery preserves the concrete existing-only capability when Backend is held
+	// through its narrower provisioning interface.
+	Recovery sandbox.BotHomeRecoveryBackend
+	Pool     sandbox.ToolNodePool
+	Bots     store.BotStore
 	// resolveBinding is an internal composition/test seam; production defaults to
 	// the concrete scoped SQL registry resolver, never request-supplied metadata.
 	resolveBinding func(context.Context, store.BotStore, store.BotID) (store.Bot, sandbox.BotHomeBinding, error)
@@ -275,8 +278,11 @@ func (m *BotHomeManager) resolve(ctx context.Context, id store.BotID) (*store.Bo
 	if err != nil {
 		return nil, nil, err
 	}
-	recovery, ok := m.Backend.(sandbox.BotHomeRecoveryBackend)
-	if !ok {
+	recovery := m.Recovery
+	if recovery == nil {
+		recovery, _ = m.Backend.(sandbox.BotHomeRecoveryBackend)
+	}
+	if recovery == nil {
 		return nil, nil, store.ErrBotUnsupported
 	}
 	if err = recovery.RecoverBotHome(ctx, &h); err != nil {
@@ -302,15 +308,26 @@ func (m *BotHomeManager) binding(ctx context.Context, id store.BotID) (*store.Bo
 	return b, h, nil
 }
 func (m *BotHomeManager) Ensure(ctx context.Context, r bot.HomeRequest) (store.BotHomeBinding, error) {
-	b, _, err := m.binding(ctx, r.BotID)
+	// Readiness verifies only an already registered Home. It must not require a
+	// tool-node pool, bind an executor, or create compute merely to recover storage.
+	p, ok := execution.PrincipalFromContext(ctx)
+	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
+		return store.BotHomeBinding{}, store.ErrBotForbidden
+	}
+	b, _, err := m.resolve(ctx, r.BotID)
 	if err != nil {
 		return store.BotHomeBinding{}, err
 	}
-	if b.Scope != r.Scope {
+	if b.OwnerID.String() != p.Subject || b.Scope != r.Scope {
 		return store.BotHomeBinding{}, store.ErrBotForbidden
 	}
 	return b.Home, nil
 }
+func (m *BotHomeManager) SupportsBotRunExecutorBinding() bool {
+	_, ok := m.Backend.(sandbox.BotRunExecutorBackend)
+	return ok
+}
+
 func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) error {
 	b, binding, err := m.binding(ctx, r.Home.BotID)
 	if err != nil {

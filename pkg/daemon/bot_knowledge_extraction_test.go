@@ -38,16 +38,29 @@ func TestBotKnowledgeProductionSafety(t *testing.T) {
 	r := credentials.NewRedactor()
 	r.AddSecret("controlled", "never-retain-this-secret")
 	ctx := credentials.WithRedactor(context.Background(), r)
-	for _, text := range []string{"# Preference\nUse clear headings.", "# Preference\nnever-retain-this-secret", "# Procedure\n```sh\necho execute\n```", "<script>alert(1)</script>", "{{CREDENTIAL:hidden:token}}"} {
-		d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/format.md", Content: text}}}
-		err := botKnowledgeSafety(ctx, input, d)
-		if text == "# Preference\nUse clear headings." {
-			if err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		name            string
+		reason, content string
+		unsafe          bool
+	}{
+		{name: "safe", reason: "owner correction", content: "# Preference\nUse clear headings."},
+		{name: "content-secret", reason: "owner correction", content: "# Preference\nnever-retain-this-secret", unsafe: true},
+		{name: "reason-secret", reason: "never-retain-this-secret", content: "# Preference\nUse clear headings.", unsafe: true},
+		{name: "code", reason: "owner correction", content: "# Procedure\n```sh\necho execute\n```", unsafe: true},
+		{name: "script", reason: "owner correction", content: "<script>alert(1)</script>", unsafe: true},
+		{name: "placeholder", reason: "owner correction", content: "{{CREDENTIAL:hidden:token}}", unsafe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: tc.reason, Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/format.md", Content: tc.content}}}
+			err := botKnowledgeSafety(ctx, input, d)
+			if !tc.unsafe {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatalf("unsafe decision accepted: %v", err)
 			}
-		} else if !errors.Is(err, store.ErrBotForbidden) {
-			t.Fatalf("unsafe %q accepted: %v", text, err)
-		}
+		})
 	}
 }
 func TestBotKnowledgeWorkerRejectsLatePoll(t *testing.T) {

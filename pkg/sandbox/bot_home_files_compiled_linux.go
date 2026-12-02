@@ -800,7 +800,7 @@ func (p *compiledHomeFiles) gcBarrier() error {
 // trigger any scan or deletion.
 func (p *compiledHomeFiles) gcContentInventory() error {
 	begin := p.q
-	if !begin.Private || begin.Version != 1 || begin.Batches < 0 || begin.Cutoff == "" || len(begin.Referenced) != 0 {
+	if !begin.Private || begin.Version != 1 || begin.Batches < 0 || begin.Batches > 4096 || begin.Cutoff == "" || len(begin.Referenced) != 0 {
 		return errors.New("invalid gc content inventory begin")
 	}
 	refs := make([]string, 0)

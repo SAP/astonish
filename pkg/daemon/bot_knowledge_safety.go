@@ -26,11 +26,7 @@ func botKnowledgeSafety(c context.Context, i store.BotKnowledgeExtractionInput, 
 	if r == nil {
 		return store.ErrBotUnsupported
 	}
-	raw, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	if r.Redact(string(raw)) != string(raw) {
+	if knowledgeDecisionRedactionDetected(r, d) {
 		return store.ErrBotForbidden
 	}
 	for _, p := range d.Proposals {
@@ -42,6 +38,20 @@ func botKnowledgeSafety(c context.Context, i store.BotKnowledgeExtractionInput, 
 		}
 	}
 	return nil
+}
+
+func knowledgeDecisionRedactionDetected(r *credentials.Redactor, d store.BotKnowledgeExtractionDecision) bool {
+	texts := []string{d.Reason}
+	for _, p := range d.Proposals {
+		texts = append(texts, p.Path, p.Content)
+		texts = append(texts, p.EvidenceIDs...)
+	}
+	for _, text := range texts {
+		if r.Redact(text) != text {
+			return true
+		}
+	}
+	return false
 }
 
 // Redaction uses only this owner's permitted credential stores and the effective

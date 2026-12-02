@@ -130,10 +130,11 @@ in-flight and never collected; only old unreferenced `document` and `memory`
 snapshots are removed, after the host crosses the same one-shot commit barrier
 used by writes. For large closures, the trusted host sends a versioned
 `gc_content_begin` frame, ordered bounded `gc_content_batch` frames, then a
-matching `gc_content_complete` frame to one helper process. The helper rejects
-duplicate, malformed, short, EOF-truncated or incomplete inventories before it
-scans, reaches the barrier or deletes anything; every valid reference is
-preserved. A missing `content-v1` directory is an empty report, not an error,
+matching `gc_content_complete` frame to one helper process. Docker and Kubernetes admit
+`gc_content_begin` as the same private writable maintenance operation for warm
+and detached helpers. The helper rejects duplicate, malformed, reordered,
+short, EOF-truncated, oversized or incomplete inventories before it scans,
+reaches the barrier or deletes anything; every valid reference is preserved. A missing `content-v1` directory is an empty report, not an error,
 and Docker treats a missing workspace volume the same way rather than
 provisioning it. `TestCompiledHomeFilesContentGC` executes classification,
 denied commit, foreign layout, symlink and missing-namespace cases in Linux

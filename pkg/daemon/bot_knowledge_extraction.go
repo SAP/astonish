@@ -144,17 +144,21 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.Outcome.Review = ""
 			return input, "safety_unavailable", nil
 		}
-		raw, e := json.Marshal(input)
-		if e != nil {
-			return input, "", e
-		}
-		clean := r.Redact(string(raw))
+		unsafe := credentialSource || knowledgeRedactionDetected(r, input)
 		reason := ""
-		if clean != string(raw) || credentialSource {
+		if unsafe {
+			// Do not retain a redacted serialization as if it were the canonical
+			// source: it would no longer match source provenance/digests. A held
+			// journal carries only its immutable source tuple and no evidence bytes.
+			input.Complete = false
+			input.OwnerMessage = ""
+			input.Conversation = ""
+			input.PriorFiles = nil
+			input.Outcome.Answer = ""
+			input.Outcome.Failure = ""
+			input.Outcome.Review = ""
+			input.Outcome.Tools = nil
 			reason = "credential_source"
-		}
-		if e := json.Unmarshal([]byte(clean), &input); e != nil {
-			return input, "", e
 		}
 		var conversation struct {
 			Current json.RawMessage `json:"current"`
@@ -176,7 +180,11 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 		if !input.Complete && reason == "" {
 			reason = "incomplete_source"
 		}
-		if len(clean) > store.BotKnowledgeExtractionMaxInputBytes-4096 {
+		bounded, e := json.Marshal(input)
+		if e != nil {
+			return input, "", e
+		}
+		if len(bounded) > store.BotKnowledgeExtractionMaxInputBytes-4096 {
 			input.Complete = false
 			input.Conversation = ""
 			input.PriorFiles = nil
@@ -200,7 +208,7 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.Complete = false
 			reason = "invalid_source"
 		}
-		bounded, e := json.Marshal(input)
+		bounded, e = json.Marshal(input)
 		if e != nil {
 			return input, "", e
 		}
@@ -555,14 +563,69 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 
 func knowledgeSourceStrings(in store.BotKnowledgeExtractionInput) []string {
 	out := make([]string, 0, 5+5*len(in.Outcome.Tools)+2*len(in.PriorFiles))
+	// Every field is checked as supplied. Supported JSON evidence also contributes
+	// its decoded scalar strings so JSON escaping cannot hide a credential.
 	out = append(out, in.OwnerMessage, in.Conversation, in.Outcome.Answer, in.Outcome.Failure, in.Outcome.Review)
+	out = append(out, knowledgeJSONStrings(in.Conversation)...)
+	out = append(out, knowledgeJSONStrings(in.Outcome.Review)...)
 	for _, tool := range in.Outcome.Tools {
 		out = append(out, tool.ID, tool.Name, tool.Arguments, tool.Result, tool.Failure)
+		out = append(out, knowledgeJSONStrings(tool.Arguments)...)
+		out = append(out, knowledgeJSONStrings(tool.Result)...)
 	}
 	for _, file := range in.PriorFiles {
 		out = append(out, file.Path, file.Summary)
 	}
 	return out
+}
+
+const (
+	knowledgeJSONScanDepth   = 16
+	knowledgeJSONScanScalars = 4096
+)
+
+// knowledgeJSONStrings scans only the established JSON-bearing evidence fields.
+// Invalid JSON remains represented by its raw field, rather than being accepted
+// as an alternate source encoding.
+func knowledgeJSONStrings(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var value any
+	if json.Unmarshal([]byte(raw), &value) != nil {
+		return nil
+	}
+	out := make([]string, 0)
+	var walk func(any, int)
+	walk = func(v any, depth int) {
+		if depth > knowledgeJSONScanDepth || len(out) >= knowledgeJSONScanScalars {
+			return
+		}
+		switch x := v.(type) {
+		case string:
+			out = append(out, x)
+		case []any:
+			for _, item := range x {
+				walk(item, depth+1)
+			}
+		case map[string]any:
+			for key, item := range x {
+				walk(key, depth+1)
+				walk(item, depth+1)
+			}
+		}
+	}
+	walk(value, 0)
+	return out
+}
+
+func knowledgeRedactionDetected(r *credentials.Redactor, in store.BotKnowledgeExtractionInput) bool {
+	for _, text := range knowledgeSourceStrings(in) {
+		if r.Redact(text) != text {
+			return true
+		}
+	}
+	return false
 }
 
 func validateKnowledgeSourceRedaction(ctx context.Context, requireRedactor bool, texts ...string) error {

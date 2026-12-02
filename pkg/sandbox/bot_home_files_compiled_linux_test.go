@@ -734,6 +734,48 @@ func TestCompiledHomeFilesContentGC(t *testing.T) {
 			t.Fatal("old unreachable document survived")
 		}
 	})
+	t.Run("rejects-malformed-framed-inventory-before-barrier", func(t *testing.T) {
+		for _, mode := range []string{"missing", "reordered", "duplicate", "oversized"} {
+			t.Run(mode, func(t *testing.T) {
+				f := newFixture(t, true)
+				orphan := objectName("memory", 99, 99)
+				write(t, f, orphan, "orphan", true)
+				ref := BotHomeContentPrefix + objectName("memory", 1, 1)
+				begin := map[string]any{"op": "gc_content_begin", "version": 1, "batches": 1, "private": true, "cutoff": cutoff}
+				batch := map[string]any{"op": "gc_content_batch", "version": 1, "batches": 1, "batch": 0, "private": true, "referenced": []string{ref}}
+				complete := map[string]any{"op": "gc_content_complete", "version": 1, "batches": 1, "private": true, "cutoff": cutoff}
+				encode := func(frame any) string {
+					raw, err := json.Marshal(frame)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(raw) + "\n"
+				}
+				input := encode(begin)
+				switch mode {
+				case "missing":
+					input += encode(batch)
+				case "reordered":
+					input += encode(complete) + encode(batch)
+				case "duplicate":
+					batch["referenced"] = []string{ref, ref}
+					input += encode(batch) + encode(complete)
+				case "oversized":
+					input += strings.Repeat("x", 65537) + "\n"
+				}
+				var out bytes.Buffer
+				if err := RunBotHomeFiles(f.home, f.private, strings.NewReader(input), &out); err == nil {
+					t.Fatalf("accepted %s inventory: %s", mode, out.String())
+				}
+				if bytes.Contains(out.Bytes(), []byte(`"commit":true`)) {
+					t.Fatalf("%s reached commit barrier: %s", mode, out.String())
+				}
+				if !exists(f, orphan) {
+					t.Fatalf("%s removed before valid inventory", mode)
+				}
+			})
+		}
+	})
 	t.Run("rejects-invalid-requests", func(t *testing.T) {
 		f := newFixture(t, true)
 		for _, q := range []map[string]any{

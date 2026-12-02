@@ -38,6 +38,62 @@ func (b *K8sBackend) lockExecutor(ctx context.Context, id string) (func(), error
 		return func() { token <- struct{}{} }, nil
 	}
 }
+func (b *K8sBackend) prepareBotExecutorSpec(ctx context.Context, r store.BotExecutorReservation, h *sandbox.BotHomeBinding) (sandbox.SessionSpec, string, error) {
+	name := podNameForSession(r.CanonicalSessionID)
+	_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		return sandbox.SessionSpec{}, "", store.ErrBotConflict
+	}
+	if !apierrors.IsNotFound(err) {
+		return sandbox.SessionSpec{}, "", err
+	}
+	spec, present := sandbox.BotExecutorSessionSpec(ctx)
+	if !present {
+		return sandbox.SessionSpec{}, "", fmt.Errorf("sandbox/k8s: admitted Bot executor launch recipe required")
+	}
+	spec.SessionID, spec.BotHome, spec.Type = r.CanonicalSessionID, h, sandbox.SessionTypeChat
+	spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
+	if spec.TemplateID == "" {
+		spec.TemplateID = sandbox.BaseTemplateID
+	}
+	if len(spec.LayerChain) == 0 {
+		spec.LayerChain = []string{spec.TemplateID}
+	}
+	pod, err := b.buildPodManifest(spec)
+	if err != nil {
+		return sandbox.SessionSpec{}, "", err
+	}
+	reserved := make(map[string]bool, len(pod.Spec.Containers[0].Env))
+	for _, env := range pod.Spec.Containers[0].Env {
+		reserved[env.Name] = true
+	}
+	for key := range spec.Env {
+		if reserved[key] {
+			return sandbox.SessionSpec{}, "", fmt.Errorf("reserved Bot executor environment key %q", key)
+		}
+	}
+	if rec, err := b.sessions.GetSession(r.CanonicalSessionID); err != nil {
+		return sandbox.SessionSpec{}, "", err
+	} else if rec != nil {
+		home, err := b.sessionBotHome(ctx, r.CanonicalSessionID, nil, true)
+		if err != nil {
+			return sandbox.SessionSpec{}, "", err
+		}
+		if !h.Equal(home) || rec.SessionID != spec.SessionID || rec.CreatedBy != spec.UserID || (rec.PodName != "" && rec.PodName != name) || rec.TemplateID != spec.TemplateID || len(layerChainFromSessionRecord(rec)) == 0 || strings.Join(layerChainFromSessionRecord(rec), ",") != strings.Join(spec.LayerChain, ",") {
+			return sandbox.SessionSpec{}, "", fmt.Errorf("sandbox/k8s: incompatible admitted Bot executor template; retained overlay unchanged")
+		}
+	}
+	labels := make(map[string]string, len(spec.Labels)+3)
+	for k, v := range spec.Labels {
+		labels[k] = v
+	}
+	for k, v := range sandbox.BotExecutorLabels(r) {
+		labels[k] = v
+	}
+	spec.Labels = labels
+	return spec, name, nil
+}
+
 func (b *K8sBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
 	h, err := sandbox.BotExecutorHome(r)
 	if err != nil || h.Backend != sandbox.BackendKindK8s || commit == nil {
@@ -51,37 +107,13 @@ func (b *K8sBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecu
 		return nil, err
 	}
 	defer unlock()
+	if _, _, err := b.prepareBotExecutorSpec(ctx, r, h); err != nil {
+		return nil, err
+	}
 	return commit(func() (*store.BotExecutorIdentity, error) {
-		name := podNameForSession(r.CanonicalSessionID)
-		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
-		if err == nil {
-			return nil, store.ErrBotConflict
-		}
-		if !apierrors.IsNotFound(err) {
+		spec, name, err := b.prepareBotExecutorSpec(ctx, r, h)
+		if err != nil {
 			return nil, err
-		}
-		spec, present := sandbox.BotExecutorSessionSpec(ctx)
-		if !present {
-			return nil, fmt.Errorf("sandbox/k8s: admitted Bot executor launch recipe required")
-		}
-		spec.SessionID, spec.BotHome, spec.Type = r.CanonicalSessionID, h, sandbox.SessionTypeChat
-		spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
-		if rec, err := b.sessions.GetSession(r.CanonicalSessionID); err != nil {
-			return nil, err
-		} else if rec != nil {
-			home, err := b.sessionBotHome(ctx, r.CanonicalSessionID, nil, true)
-			if err != nil {
-				return nil, err
-			}
-			if !h.Equal(home) || rec.SessionID != spec.SessionID || rec.CreatedBy != spec.UserID || (rec.PodName != "" && rec.PodName != name) || rec.TemplateID != spec.TemplateID || len(layerChainFromSessionRecord(rec)) == 0 || strings.Join(layerChainFromSessionRecord(rec), ",") != strings.Join(spec.LayerChain, ",") {
-				return nil, fmt.Errorf("sandbox/k8s: incompatible admitted Bot executor template; retained overlay unchanged")
-			}
-		}
-		if spec.Labels == nil {
-			spec.Labels = make(map[string]string)
-		}
-		for k, v := range sandbox.BotExecutorLabels(r) {
-			spec.Labels[k] = v
 		}
 		if _, err := b.createBotRunExecutorSession(ctx, spec); err != nil {
 			return nil, err

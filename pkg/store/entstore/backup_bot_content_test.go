@@ -270,12 +270,12 @@ func TestBotDatabaseArtifactClosure(t *testing.T) {
 			t.Fatalf("restored closure bytes changed: %v %v", readErr, closeErr)
 		}
 	}
-	if _, err = stagingGCClosure(t.Context(), disk, scope, inv); err != nil {
+	if _, _, err = stagingGCClosure(t.Context(), disk, scope, nil, inv); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err = stagingGCClosure(ctx, disk, scope, inv); !errors.Is(err, context.Canceled) {
+	if _, _, err = stagingGCClosure(ctx, disk, scope, nil, inv); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	name, _ := diskContentName(*ref)
@@ -287,7 +287,7 @@ func TestBotDatabaseArtifactClosure(t *testing.T) {
 	if err = root.WriteFile(name, []byte("evil"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = stagingGCClosure(t.Context(), disk, scope, inv); err == nil {
+	if _, _, err = stagingGCClosure(t.Context(), disk, scope, nil, inv); err == nil {
 		t.Fatal("corrupt artifact accepted by GC")
 	}
 	if err = exportBotFileContent(t.Context(), filepath.Join(t.TempDir(), "corrupt.tar"), exportOpts); err == nil {

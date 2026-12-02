@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"sort"
@@ -190,6 +191,12 @@ func stageBotDiskMemory(ctx context.Context, db botDB, cat *botDiskMemoryCatalog
 	raw, err := json.Marshal(cat)
 	if err != nil {
 		return nil, err
+	}
+	// Bound the serialized catalogue by the same typed budget that backup and GC
+	// closure validation enforce, so an oversized snapshot can never be staged
+	// and then selected as the durable memory head.
+	if int64(len(raw)) > botBackupMaxTypedBytes {
+		return nil, fmt.Errorf("memory catalogue exceeds %d bytes: %w", botBackupMaxTypedBytes, store.ErrBotInvalid)
 	}
 	disk, err := c.Open(ctx, cat.BotID)
 	if err != nil {

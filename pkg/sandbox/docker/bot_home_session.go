@@ -23,6 +23,74 @@ func (db *DockerBackend) executorDeployment() string {
 	return db.cfg.ContainerRuntimePath + "|" + os.Getenv("DOCKER_HOST") + "|" + os.Getenv("DOCKER_CONTEXT")
 }
 
+func isReservedEnvKey(key string) bool {
+	switch key {
+	case envSessionID, envLayerChain, envUpperDir, envWorkDir, envLayersDir, envUppersDir, envHandoff, envHandoffArg, "HOME", "ASTONISH_BOT_HOME", "ASTONISH_POD_UID":
+		return true
+	default:
+		return false
+	}
+}
+
+func (db *DockerBackend) prepareBotExecutorSpec(ctx context.Context, r store.BotExecutorReservation, h *sandbox.BotHomeBinding) (sandbox.SessionSpec, *dockerSessionMetadata, error) {
+	// A previous live object is NEVER adopted, even with the same Home.
+	_, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", containerName(r.CanonicalSessionID))
+	if err == nil {
+		return sandbox.SessionSpec{}, nil, store.ErrBotConflict
+	}
+	if !isDockerNotFoundError(err) {
+		return sandbox.SessionSpec{}, nil, err
+	}
+	spec, present := sandbox.BotExecutorSessionSpec(ctx)
+	if !present {
+		return sandbox.SessionSpec{}, nil, fmt.Errorf("sandbox/docker: admitted Bot executor launch recipe required")
+	}
+	spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
+	if spec.TemplateID == "" {
+		spec.TemplateID = sandbox.BaseTemplateID
+	}
+	if spec.Image == "" {
+		spec.Image = db.cfg.SandboxImage
+	}
+	chain, err := db.resolveLayerChain(spec.LayerChain, spec.TemplateID)
+	if err != nil {
+		return sandbox.SessionSpec{}, nil, err
+	}
+	spec.LayerChain = strings.Split(chain, ",")
+	for k := range spec.Env {
+		if isReservedEnvKey(k) {
+			return sandbox.SessionSpec{}, nil, fmt.Errorf("sandbox/docker: reserved Bot executor environment key %q", k)
+		}
+	}
+	meta, err := db.readSessionMetadata(r.CanonicalSessionID)
+	if err != nil {
+		return sandbox.SessionSpec{}, nil, err
+	}
+	if meta == nil {
+		if _, e := os.Stat(filepath.Join(db.upperPath(r.CanonicalSessionID), layerChainFile)); e == nil {
+			return sandbox.SessionSpec{}, nil, fmt.Errorf("sandbox/docker: incompatible unknown retained Bot executor recipe; overlay unchanged")
+		} else if !os.IsNotExist(e) {
+			return sandbox.SessionSpec{}, nil, e
+		}
+	}
+	if meta != nil {
+		if err = db.validateBotExecutorRecipe(meta, spec); err != nil {
+			return sandbox.SessionSpec{}, nil, err
+		}
+	}
+	spec.Type = sandbox.SessionTypeChat
+	spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
+	labels := make(map[string]string, len(spec.Labels)+3)
+	for k, v := range spec.Labels {
+		labels[k] = v
+	}
+	for k, v := range sandbox.BotExecutorLabels(r) {
+		labels[k] = v
+	}
+	spec.Labels = labels
+	return spec, meta, nil
+}
+
 func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecutorReservation, commit sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
 	h, err := sandbox.BotExecutorHome(r)
 	if err != nil || h.Backend != sandbox.BackendKindDocker || commit == nil {
@@ -33,54 +101,13 @@ func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotE
 		return nil, err
 	}
 	defer unlock()
+	if _, _, err := db.prepareBotExecutorSpec(ctx, r, h); err != nil {
+		return nil, err
+	}
 	return commit(func() (*store.BotExecutorIdentity, error) {
-		// A previous live object is NEVER adopted, even with the same Home.
-		_, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", containerName(r.CanonicalSessionID))
-		if err == nil {
-			return nil, store.ErrBotConflict
-		}
-		if !isDockerNotFoundError(err) {
-			return nil, err
-		}
-		spec, present := sandbox.BotExecutorSessionSpec(ctx)
-		if !present {
-			return nil, fmt.Errorf("sandbox/docker: admitted Bot executor launch recipe required")
-		}
-		spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
-		if spec.TemplateID == "" {
-			spec.TemplateID = sandbox.BaseTemplateID
-		}
-		if spec.Image == "" {
-			spec.Image = db.cfg.SandboxImage
-		}
-		chain, err := db.resolveLayerChain(spec.LayerChain, spec.TemplateID)
+		spec, meta, err := db.prepareBotExecutorSpec(ctx, r, h)
 		if err != nil {
 			return nil, err
-		}
-		spec.LayerChain = strings.Split(chain, ",")
-		meta, err := db.readSessionMetadata(r.CanonicalSessionID)
-		if err != nil {
-			return nil, err
-		}
-		if meta == nil {
-			if _, e := os.Stat(filepath.Join(db.upperPath(r.CanonicalSessionID), layerChainFile)); e == nil {
-				return nil, fmt.Errorf("sandbox/docker: incompatible unknown retained Bot executor recipe; overlay unchanged")
-			} else if !os.IsNotExist(e) {
-				return nil, e
-			}
-		}
-		if meta != nil {
-			if err = db.validateBotExecutorRecipe(meta, spec); err != nil {
-				return nil, err
-			}
-		}
-		spec.Type = sandbox.SessionTypeChat
-		spec.OrgSlug, spec.TeamSlug, spec.UserID = h.Scope.OrgID, h.Scope.TeamID, h.Scope.UserID
-		if spec.Labels == nil {
-			spec.Labels = make(map[string]string)
-		}
-		for k, v := range sandbox.BotExecutorLabels(r) {
-			spec.Labels[k] = v
 		}
 		// Refresh the persisted launch recipe so createSessionLocked preserves the
 		// new server generation, not the predecessor's identity labels.
@@ -111,6 +138,11 @@ func (db *DockerBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotE
 func (db *DockerBackend) validateBotExecutorRecipe(m *dockerSessionMetadata, s sandbox.SessionSpec) error {
 	if m == nil || s.BotHome == nil {
 		return fmt.Errorf("sandbox/docker: incompatible admitted Bot executor recipe")
+	}
+	for k := range s.Env {
+		if isReservedEnvKey(k) {
+			return fmt.Errorf("sandbox/docker: incompatible admitted Bot executor reserved environment key %q", k)
+		}
 	}
 	if s.TemplateID == "" {
 		s.TemplateID = sandbox.BaseTemplateID

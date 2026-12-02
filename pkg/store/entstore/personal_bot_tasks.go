@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -192,14 +193,96 @@ func (d personalBotDB) readTaskPublication(c context.Context, b, id uuid.UUID) (
 	return v, nil
 }
 func (d personalBotDB) readTaskPublications(c context.Context, b uuid.UUID) ([]taskPublicationEnvelope, error) {
-	rows, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b)).Order(ent.Asc(bottaskrevision.FieldID)).Limit(1001).All(c)
+	out := []taskPublicationEnvelope{}
+	after := uuid.Nil
+	for {
+		rows, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.IDGT(after)).Order(ent.Asc(bottaskrevision.FieldID)).Limit(500).All(c)
+		if e != nil {
+			return nil, e
+		}
+		for _, row := range rows {
+			v, e := d.readTaskPublication(c, b, row.ID)
+			if e != nil {
+				return nil, e
+			}
+			out = append(out, *v)
+			after = row.ID
+		}
+		if len(rows) < 500 {
+			break
+		}
+	}
+	return out, nil
+}
+func (d personalBotDB) findTaskPublicationByKey(c context.Context, b uuid.UUID, key string) (*taskPublicationEnvelope, error) {
+	if key == "" {
+		return nil, store.ErrBotInvalid
+	}
+	encodedKey, _ := json.Marshal(key)
+	needle := `"idempotency_key":` + string(encodedKey)
+	after := uuid.Nil
+	for {
+		rows, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.IDGT(after)).Order(ent.Asc(bottaskrevision.FieldID)).Limit(500).All(c)
+		if e != nil {
+			return nil, e
+		}
+		for _, row := range rows {
+			after = row.ID
+			raw, _ := row.Data["bot_record_v2"].(string)
+			if raw != "" && !strings.Contains(raw, needle) {
+				continue
+			}
+			v, e := d.readTaskPublication(c, b, row.ID)
+			if e != nil {
+				return nil, e
+			}
+			if v.Mutation.IdempotencyKey == key {
+				return v, nil
+			}
+		}
+		if len(rows) < 500 {
+			break
+		}
+	}
+	return nil, nil
+}
+func (d personalBotDB) nextTaskCandidateRevision(c context.Context, b, taskID uuid.UUID) (int64, error) {
+	row, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.TaskIDEQ(taskID)).Order(ent.Desc(bottaskrevision.FieldRevision)).First(c)
+	if ent.IsNotFound(e) {
+		return 1, nil
+	}
+	if e != nil {
+		return 0, e
+	}
+	if row.Revision < 1 {
+		return 0, store.ErrBotInvalid
+	}
+	return row.Revision + 1, nil
+}
+func (d personalBotDB) readCommittedTaskRevision(c context.Context, b uuid.UUID, ref store.BotTaskRef) (*store.BotTaskRevision, error) {
+	row, e := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.TaskIDEQ(ref.TaskID), bottaskrevision.RevisionEQ(ref.Revision), bottaskrevision.DigestEQ(ref.Digest), bottaskrevision.PublicationStateEQ(bottaskrevision.PublicationState(store.BotTaskPublicationCommitted))).Only(c)
+	if e != nil {
+		return nil, personalBotError(e)
+	}
+	v, e := d.readTaskPublication(c, b, row.ID)
 	if e != nil {
 		return nil, e
 	}
-	if len(rows) > 1000 {
+	if v.Publication.TaskID != ref.TaskID || v.Publication.Candidate.Ref != ref || v.Publication.State != store.BotTaskPublicationCommitted {
 		return nil, store.ErrBotInvalid
 	}
-	out := []taskPublicationEnvelope{}
+	return v.Publication.Candidate.Clone(), nil
+}
+func (d personalBotDB) readPendingTaskPublications(c context.Context, b, after uuid.UUID, limit int) ([]taskPublicationEnvelope, error) {
+	q := d.client.BotTaskRevision.Query().Where(bottaskrevision.BotIDEQ(b), bottaskrevision.IDGT(after), bottaskrevision.PublicationStateIn(bottaskrevision.PublicationState(store.BotTaskPublicationPrepared), bottaskrevision.PublicationState(store.BotTaskPublicationFilesReady))).Order(ent.Asc(bottaskrevision.FieldID))
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	rows, e := q.All(c)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]taskPublicationEnvelope, 0, len(rows))
 	for _, row := range rows {
 		v, e := d.readTaskPublication(c, b, row.ID)
 		if e != nil {

@@ -332,3 +332,52 @@ func TestKnowledgeExtractorSafetyHeld(t *testing.T) {
 		t.Fatal("safety failure not held")
 	}
 }
+
+func TestKnowledgeExtractorSourceSafetyAndCredentialHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{name: "credential_source", err: ErrKnowledgeCredentialSource, reason: "credential_source"},
+		{name: "safety_unavailable", err: ErrKnowledgeSafetyUnavailable, reason: "safety_unavailable"},
+	} {
+		t.Run("prepare_"+tc.name, func(t *testing.T) {
+			e, s, m := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"x"}`)
+			e.prepare = func(_ context.Context, input store.BotKnowledgeExtractionInput) (store.BotKnowledgeExtractionInput, error) {
+				input.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "preferences/secret.md", Digest: strings.Repeat("a", 64), Summary: "secret"}}
+				return input, tc.err
+			}
+			r, err := e.Extract(t.Context(), extractionInput())
+			usage := e.budget.Usage()
+			if err != nil || r == nil || r.State != store.BotKnowledgeExtractionHeld || r.HoldReason != tc.reason || r.PreparedInput != nil || s.record.PreparedInput != nil || s.begins != 0 || m.calls != 0 || usage.InputTokens != 0 || usage.OutputTokens != 0 {
+				t.Fatalf("prepare hold %+v err=%v begins=%d model=%d usage=%+v", r, err, s.begins, m.calls, usage)
+			}
+		})
+		t.Run("persisted_prepared_"+tc.name, func(t *testing.T) {
+			e, s, m := extractionRunner(t, `{"schema_version":1,"kind":"no_change","reason":"x"}`)
+			base := extractionInput()
+			prepared := base.Clone()
+			prepared.PriorFiles = []store.BotKnowledgeFileSummary{{Path: "preferences/format.md", Digest: strings.Repeat("b", 64), Summary: "rotated-secret"}}
+			s.record = store.BotKnowledgeExtraction{
+				ID:                  uuid.New(),
+				Input:               base.Clone(),
+				PreparedInput:       &prepared,
+				PreparedInputDigest: store.BotKnowledgeDigest(prepared),
+				State:               store.BotKnowledgeExtractionPending,
+				Revision:            2,
+			}
+			e.sourceSafety = func(_ context.Context, in store.BotKnowledgeExtractionInput) error {
+				if len(in.PriorFiles) != 1 || in.PriorFiles[0].Summary != "rotated-secret" {
+					t.Fatalf("unexpected source safety input: %+v", in)
+				}
+				return tc.err
+			}
+			r, err := e.Extract(t.Context(), base)
+			usage := e.budget.Usage()
+			if err != nil || r == nil || r.State != store.BotKnowledgeExtractionHeld || r.HoldReason != tc.reason || s.begins != 0 || m.calls != 0 || usage.InputTokens != 0 || usage.OutputTokens != 0 {
+				t.Fatalf("persisted prepared hold %+v err=%v begins=%d model=%d usage=%+v", r, err, s.begins, m.calls, usage)
+			}
+		})
+	}
+}

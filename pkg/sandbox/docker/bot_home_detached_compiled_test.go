@@ -112,3 +112,110 @@ func TestDetachedCompiledHomeFilesDockerLive(t *testing.T) {
 	verifyCompiledDownloadCancellation(t, db, h, false)
 	t.Log("detached compiled reads/writes, no private allocation on reads, nested authorization, four-object attachment reuse, denied commit and absent compute binding verified")
 }
+
+// Physical Docker proof for the optional maintenance capability: a selected
+// retained Home's private content namespace is swept through the same compiled
+// helper protocol as writes, only unreachable objects are removed, a denied
+// barrier removes nothing, and a Home without private storage is never
+// provisioned by reclamation.
+func TestBotHomeContentGCDockerLive(t *testing.T) {
+	if os.Getenv("ASTONISH_TEST_DOCKER") != "1" {
+		t.Skip("explicit Docker acceptance required")
+	}
+	image := os.Getenv("ASTONISH_SANDBOX_IMAGE")
+	if image == "" {
+		t.Fatal("test-owned current binary image required")
+	}
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: "docker", SandboxImage: image}}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	guard := func(f func() error) error { return f() }
+	newHome := func(t *testing.T) *sandbox.BotHomeBinding {
+		t.Helper()
+		h, err := db.EnsureBotHome(ctx, sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			c, stop := context.WithTimeout(context.Background(), 20*time.Second)
+			defer stop()
+			if e := db.DeleteBotHome(c, h); e != nil {
+				t.Error(e)
+			}
+		})
+		return h
+	}
+	readAll := func(t *testing.T, h *sandbox.BotHomeBinding, ref store.BotContentRef) {
+		t.Helper()
+		stream, err := db.OpenBotContent(ctx, h, ref, store.BotFileRange{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := io.ReadAll(stream)
+		if closeErr := stream.Close(); readErr != nil || closeErr != nil {
+			t.Fatalf("%s: %v %v", ref.Key, readErr, closeErr)
+		}
+	}
+
+	t.Run("missing-private-storage-is-empty", func(t *testing.T) {
+		h := newHome(t)
+		commits := 0
+		report, err := db.CollectBotHomeContentOrphans(ctx, h, nil, time.Now().Add(time.Minute), func(f func() error) error {
+			commits++
+			return f()
+		})
+		if err != nil || commits != 1 || report == nil || *report != (sandbox.BotHomeContentGCReport{}) {
+			t.Fatalf("missing private storage: %+v commits=%d %v", report, commits, err)
+		}
+		if _, err = runDocker(ctx, "docker", "volume", "inspect", workspaceVolume(h)); err == nil {
+			t.Fatal("reclamation allocated private storage")
+		}
+	})
+
+	t.Run("collects-only-unreferenced", func(t *testing.T) {
+		h := newHome(t)
+		body := []byte("generation\x00\xff")
+		put := func(revision int64) *store.BotContentRef {
+			t.Helper()
+			ref, err := db.PutBotContent(ctx, h, store.BotContentDocument, int64(len(body)), bytes.NewReader(body), revision, guard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ref
+		}
+		superseded, selected, third := put(1), put(2), put(3)
+		// A future cutoff makes every object old, so only reachability protects it.
+		cutoff := time.Now().Add(time.Minute)
+		referenced := map[string]struct{}{selected.Key: {}}
+		denied := errors.New("revoked")
+		if _, err := db.CollectBotHomeContentOrphans(ctx, h, referenced, cutoff, func(func() error) error { return denied }); !errors.Is(err, denied) {
+			t.Fatalf("denied barrier: %v", err)
+		}
+		for _, ref := range []*store.BotContentRef{superseded, selected, third} {
+			readAll(t, h, *ref)
+		}
+		commits := 0
+		report, err := db.CollectBotHomeContentOrphans(ctx, h, referenced, cutoff, func(f func() error) error {
+			commits++
+			return f()
+		})
+		if err != nil || commits != 1 {
+			t.Fatalf("gc: %+v commits=%d %v", report, commits, err)
+		}
+		if want := (sandbox.BotHomeContentGCReport{Referenced: 1, Removed: 2}); report == nil || *report != want {
+			t.Fatalf("report %+v, want %+v", report, want)
+		}
+		readAll(t, h, *selected)
+		for _, ref := range []*store.BotContentRef{superseded, third} {
+			if _, err = db.OpenBotContent(ctx, h, *ref, store.BotFileRange{}); err == nil {
+				t.Fatalf("unreachable object retained: %s", ref.Key)
+			}
+		}
+		// A foreign layout anywhere in the namespace fails closed before removal.
+		if _, err = db.CollectBotHomeContentOrphans(ctx, h, map[string]struct{}{sandbox.BotHomeContentPrefix + "foreign": {}}, cutoff, guard); err == nil {
+			t.Fatal("foreign reference accepted")
+		}
+		readAll(t, h, *selected)
+		t.Log("physical Docker Home content reclamation: denied barrier inert, unreachable snapshots removed, referenced head retained, foreign reference rejected")
+	})
+}

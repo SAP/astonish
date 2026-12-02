@@ -107,8 +107,11 @@ func selectKnowledgePriorFilesForSource(files []store.BotKnowledgeFileSummary, c
 		return nil, s
 	}
 	out := append([]store.BotKnowledgeFileSummary{}, files...)
+	isExplicitTarget := func(f store.BotKnowledgeFileSummary) bool {
+		return source != "" && strings.Contains(source, f.Path)
+	}
 	score := func(f store.BotKnowledgeFileSummary) int {
-		if strings.Contains(source, f.Path) {
+		if isExplicitTarget(f) {
 			return 1 << 20
 		}
 		n := 0
@@ -134,16 +137,32 @@ func selectKnowledgePriorFilesForSource(files []store.BotKnowledgeFileSummary, c
 	remaining := knowledgePriorBytes
 	for n := range out {
 		f := &out[n]
-		reserve := 0
+		targetReserve := 0
+		allReserve := 0
 		for _, later := range out[n+1:] {
-			reserve += min(len(later.Summary), knowledgePriorExcerptBytes)
+			allReserve += min(len(later.Summary), knowledgePriorExcerptBytes)
+			if isExplicitTarget(later) {
+				targetReserve += min(len(later.Summary), knowledgePriorExcerptBytes)
+			}
+		}
+		reserve := allReserve
+		if isExplicitTarget(*f) {
+			reserve = targetReserve
 		}
 		if len(f.Summary) <= remaining-reserve {
 			remaining -= len(f.Summary)
 			s.FullContentPaths = append(s.FullContentPaths, f.Path)
 			continue
 		}
-		limit := min(len(f.Summary), knowledgePriorExcerptBytes)
+		laterCount := len(out) - n
+		limit := min(len(f.Summary), knowledgePriorExcerptBytes, remaining)
+		if remaining < allReserve+limit && laterCount > 1 {
+			if remaining >= allReserve {
+				limit = min(limit, remaining-allReserve)
+			} else {
+				limit = min(limit, remaining/laterCount)
+			}
+		}
 		for limit > 0 && !utf8.ValidString(f.Summary[:limit]) {
 			limit--
 		}

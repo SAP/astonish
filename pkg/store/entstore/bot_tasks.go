@@ -16,6 +16,10 @@ type botTaskDB interface {
 	writeTask(context.Context, store.BotTask, int64) error
 	readTaskPublication(context.Context, uuid.UUID, uuid.UUID) (*taskPublicationEnvelope, error)
 	readTaskPublications(context.Context, uuid.UUID) ([]taskPublicationEnvelope, error)
+	findTaskPublicationByKey(context.Context, uuid.UUID, string) (*taskPublicationEnvelope, error)
+	nextTaskCandidateRevision(context.Context, uuid.UUID, uuid.UUID) (int64, error)
+	readCommittedTaskRevision(context.Context, uuid.UUID, store.BotTaskRef) (*store.BotTaskRevision, error)
+	readPendingTaskPublications(context.Context, uuid.UUID, uuid.UUID, int) ([]taskPublicationEnvelope, error)
 	insertTaskPublication(context.Context, taskPublicationEnvelope) error
 	setTaskPublication(context.Context, uuid.UUID, uuid.UUID, store.BotTaskPublicationState, store.BotTaskPublicationState, string) error
 }
@@ -331,19 +335,13 @@ func (r *botRepository) ListPendingTaskPublications(c context.Context, b store.B
 	if e != nil {
 		return nil, e
 	}
-	rows, e := d.readTaskPublications(c, b)
+	rows, e := d.readPendingTaskPublications(c, b, a, n)
 	if e != nil {
 		return nil, e
 	}
-	out := []store.BotTaskPublication{}
+	out := make([]store.BotTaskPublication, 0, len(rows))
 	for _, v := range rows {
-		p := v.Publication
-		if p.ID.String() > a.String() && (p.State == store.BotTaskPublicationPrepared || p.State == store.BotTaskPublicationFilesReady) {
-			out = append(out, p)
-			if len(out) == n {
-				break
-			}
-		}
+		out = append(out, v.Publication)
 	}
 	return out, nil
 }
@@ -363,7 +361,7 @@ func (r *botRepository) HoldTaskPublications(c context.Context, b store.BotID, r
 			return e
 		}
 		d := tx.(botTaskDB)
-		rows, e := d.readTaskPublications(c, b)
+		rows, e := d.readPendingTaskPublications(c, b, uuid.Nil, 0)
 		if e != nil {
 			return e
 		}

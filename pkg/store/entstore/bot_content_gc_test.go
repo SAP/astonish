@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
@@ -426,6 +427,139 @@ func TestBotMemoryRewriteRollbackReclamationAcceptance(t *testing.T) {
 			}
 			if _, err = root.Lstat(selectedName); err != nil {
 				t.Fatal("removed bytes before complete closure validation", err)
+			}
+		})
+	}
+}
+
+// A retained Home accumulates one immutable memory snapshot per rewrite, and
+// only the selected head stays reachable. The explicit maintenance sweep must
+// reclaim superseded snapshots inside the selected Home under the same root SQL
+// write fence, publication lock and verified typed closure that protect
+// staged-v1 — while never touching the head, a young object, a concurrent
+// writer's stage, or a kind it is not authorized to collect.
+func TestBotMemorySelectedHomeReclamationAcceptance(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, ctx, b, exact, backend := selectionFixture(t, scope)
+			if err := r.selectHomeConfiguration(ctx, exact, backend); err != nil {
+				t.Fatal(err)
+			}
+			head := func() store.BotContentRef {
+				t.Helper()
+				row, err := r.db.GetBot(ctx, b.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := json.Marshal(row.Metadata[botMemoryHeadKey])
+				var ref store.BotContentRef
+				if err := json.Unmarshal(raw, &ref); err != nil {
+					t.Fatal(err)
+				}
+				return ref
+			}
+			rewrite := func(snippet string) string {
+				t.Helper()
+				err := r.db.Transaction(ctx, func(tx botDB) error {
+					cat, err := readBotDiskMemory(ctx, tx, b.ID)
+					if err != nil {
+						return err
+					}
+					cat.Entries = []botDiskMemoryEntry{{Row: store.MemorySearchResult{ID: uuid.NewString(), Snippet: snippet, SessionID: uuid.NewString(), CreatedAt: time.Now().UTC().Format(time.RFC3339)}}}
+					return writeBotDiskMemory(ctx, tx, cat)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref := head()
+				if !strings.HasPrefix(ref.Key, sandbox.BotHomeContentPrefix) {
+					t.Fatalf("memory rewrite bypassed the selected Home: %q", ref.Key)
+				}
+				return ref.Key
+			}
+			superseded := rewrite("generation one")
+			selected := rewrite("generation two")
+			if superseded == selected {
+				t.Fatal("rewrite reused the immutable object")
+			}
+			old := time.Now().Add(-72 * time.Hour)
+			backend.times = map[string]time.Time{}
+			backend.inFlight = map[string]bool{}
+			young := contentHomeTestKey(store.BotContentMemory, 11)
+			backend.objects[young] = []byte("young unreachable snapshot")
+			stage := contentHomeTestKey(store.BotContentMemory, 12)
+			backend.objects[stage] = []byte("concurrent writer stage")
+			backend.inFlight[stage] = true
+			artifact := contentHomeTestKey(store.BotContentArtifact, 1)
+			backend.objects[artifact] = []byte("retained artifact")
+			backend.times[young] = time.Now()
+			for _, key := range []string{superseded, stage, artifact} {
+				backend.times[key] = old
+			}
+			// The Home sweep runs inside the same root SQL write fence as the
+			// staged sweep, so an uncommitted outer selection blocks it entirely.
+			fenced := errors.New("fenced")
+			fenceErr := r.db.Transaction(ctx, func(botDB) error {
+				blocked, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				if _, e := r.collectStagingOrphans(blocked, b.ID, 24*time.Hour); e == nil {
+					t.Fatal("collected during uncommitted SQL selection")
+				}
+				if _, ok := backend.objects[superseded]; !ok {
+					t.Fatal("removed Home bytes across the SQL fence")
+				}
+				return fenced
+			})
+			if !errors.Is(fenceErr, fenced) {
+				t.Fatal(fenceErr)
+			}
+			backend.gcCalls, backend.gcCommits = 0, 0
+			// An unrecognized layout anywhere in the namespace stops the whole
+			// sweep before a single object is removed.
+			foreign := sandbox.BotHomeContentPrefix + "foreign-layout"
+			backend.objects[foreign] = []byte("unknown")
+			if _, err := r.collectStagingOrphans(ctx, b.ID, 24*time.Hour); err == nil {
+				t.Fatal("accepted foreign Home content layout")
+			}
+			if _, ok := backend.objects[superseded]; !ok {
+				t.Fatal("removed bytes before complete namespace validation")
+			}
+			delete(backend.objects, foreign)
+			report, err := r.collectStagingOrphans(ctx, b.ID, 24*time.Hour)
+			if err != nil {
+				t.Fatalf("selected Home collection: %v", err)
+			}
+			// The failed sweep never reached the barrier; the successful one
+			// crossed it exactly once, between validation and deletion.
+			if backend.gcCalls != 2 || backend.gcCommits != 1 {
+				t.Fatalf("barrier accounting: calls=%d commits=%d", backend.gcCalls, backend.gcCommits)
+			}
+			if report == nil || report.Removed < 1 {
+				t.Fatalf("superseded snapshot not reclaimed: %+v", report)
+			}
+			for key, want := range map[string]bool{superseded: false, selected: true, young: true, stage: true, artifact: true} {
+				if _, present := backend.objects[key]; present != want {
+					t.Fatalf("object presence = %v, want %v (report %+v)", present, want, report)
+				}
+			}
+			storage, err := r.db.(botHomeConfigurationDB).contentCodec().Open(ctx, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := contentHomeRead(t, storage, head()); !strings.Contains(got, "generation two") {
+				t.Fatalf("selected memory lost: %q", got)
+			}
+			if err := storage.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// A second sweep is idempotent: nothing reachable or protected moved.
+			backend.gcCalls, backend.gcCommits = 0, 0
+			again, err := r.collectStagingOrphans(ctx, b.ID, 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.Removed != 0 {
+				t.Fatalf("second sweep removed %d objects: %+v", again.Removed, again)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -241,6 +242,34 @@ func (h *botHomeContent) bindStaged(ctx context.Context, ref store.BotContentRef
 		return nil, store.ErrBotConflict
 	}
 	return next, nil
+}
+
+// collectOrphans reclaims unreachable immutable objects in the selected Home's
+// private content namespace. It is reachable only through the explicit internal
+// maintenance entry point, after the caller has verified the complete typed
+// reference closure while holding the root SQL write fence and the publication
+// lock. A backend without the optional maintenance capability simply reports
+// nothing collected: staged-v1 reclamation is unaffected.
+func (h *botHomeContent) collectOrphans(ctx context.Context, refs map[string]struct{}, cutoff time.Time) (*BotStagingGCReport, error) {
+	gc, ok := h.backend.(sandbox.BotHomeContentGCBackend)
+	if !ok {
+		return &BotStagingGCReport{}, nil
+	}
+	ctx = sandbox.WithBotHomeFileOperationFromContext(ctx, h.operation)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	binding := h.binding
+	home, err := gc.CollectBotHomeContentOrphans(ctx, &binding, refs, cutoff, func(commit func() error) error {
+		return botContentCommitGuard(ctx, h.guard, commit)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if home == nil {
+		return nil, store.ErrBotConflict
+	}
+	return &BotStagingGCReport{Referenced: home.Referenced, Young: home.Young, InFlight: home.InFlight, OldUnclassified: home.OldUnclassified, Removed: home.Removed}, nil
 }
 
 // The selected adapter cannot be rebound to an arbitrary destination or used as

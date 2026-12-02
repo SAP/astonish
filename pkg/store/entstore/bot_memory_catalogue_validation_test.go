@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -62,5 +63,67 @@ func TestBotDiskMemoryCatalogueValidation(t *testing.T) {
 	}
 	if err := validateBotDiskMemoryCatalogue(&botDiskMemoryCatalogue{Format: 1}, uuid.Nil); err == nil {
 		t.Fatal("accepted catalogue with no Bot identity")
+	}
+}
+
+// Staging is bounded by the same typed budget that backup and GC closure
+// validation enforce, so an oversized snapshot can never be written and then
+// selected as the durable memory head.
+func TestBotMemoryCatalogueValidationRejectsOversizedStaging(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			repo, ctx, _, _, _, _ := botRunFixture(t, scope)
+			b, err := repo.Create(ctx, store.BotCreateRequest{Name: "Memory Bound", OwnerID: uuid.MustParse(repo.auth.userID), Version: permanentTestVersion(), IdempotencyKey: uuid.NewString()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk := purgeTestDisk(t, repo, ctx, b.ID)
+			root, err := disk.scopeRoot(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			staged := func() int {
+				t.Helper()
+				dir, e := root.Open(".")
+				if e != nil {
+					if errors.Is(e, os.ErrNotExist) {
+						return 0
+					}
+					t.Fatal(e)
+				}
+				entries, e := dir.ReadDir(-1)
+				_ = dir.Close()
+				if e != nil {
+					t.Fatal(e)
+				}
+				return len(entries)
+			}
+			seed := &botDiskMemoryCatalogue{Format: 1, BotID: b.ID, Entries: []botDiskMemoryEntry{{Row: store.MemorySearchResult{ID: uuid.NewString(), Snippet: "seed", SessionID: uuid.NewString()}}}}
+			if err := repo.db.Transaction(ctx, func(tx botDB) error { return writeBotDiskMemory(ctx, tx, seed) }); err != nil {
+				t.Fatal(err)
+			}
+			before := staged()
+			oversized := &botDiskMemoryCatalogue{Format: 1, BotID: b.ID, Entries: []botDiskMemoryEntry{{Row: store.MemorySearchResult{ID: uuid.NewString(), Snippet: strings.Repeat("a", int(botBackupMaxTypedBytes)+1), SessionID: uuid.NewString()}}}}
+			if err = repo.db.Transaction(ctx, func(tx botDB) error { return writeBotDiskMemory(ctx, tx, oversized) }); !errors.Is(err, store.ErrBotInvalid) {
+				t.Fatalf("oversized catalogue staged: %v", err)
+			}
+			if got := staged(); got != before {
+				t.Fatalf("oversized catalogue wrote %d objects", got-before)
+			}
+			row, err := repo.db.GetBot(ctx, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(row.Metadata[botMemoryHeadKey])
+			var head store.BotContentRef
+			if err = json.Unmarshal(raw, &head); err != nil {
+				t.Fatal(err)
+			}
+			cat, err := readBotDiskMemory(ctx, repo.db, b.ID)
+			if err != nil || head.Kind != store.BotContentMemory || len(cat.Entries) != 1 || cat.Entries[0].Row.Snippet != "seed" {
+				t.Fatalf("memory head moved: %+v %v", cat, err)
+			}
+		})
 	}
 }

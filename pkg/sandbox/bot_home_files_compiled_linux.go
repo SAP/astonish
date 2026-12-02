@@ -52,6 +52,8 @@ func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) 
 		return p.read()
 	case "write", "put", "snapshot":
 		return p.write()
+	case "gc_content":
+		return p.gcContent()
 	default:
 		return errors.New("invalid file operation")
 	}
@@ -136,6 +138,11 @@ type homeFileRequest struct {
 	CreateOnly bool    `json:"create_only"`
 	Expected   string  `json:"expected"`
 	Readback   bool    `json:"readback"`
+	// Cutoff and Referenced are maintenance-only: they parameterize gc_content,
+	// which reclaims old unreachable immutable content objects. Both are
+	// supplied by trusted storage code, never by a model tool.
+	Cutoff     string   `json:"cutoff,omitempty"`
+	Referenced []string `json:"referenced,omitempty"`
 }
 type compiledHomeFiles struct {
 	home, private *os.File
@@ -765,4 +772,170 @@ func (p *compiledHomeFiles) write() error {
 		return homeUnchanged(stored, s)
 	}
 	return nil
+}
+
+// gcBarrier requests exactly one commit decision from the trusted caller. A
+// denied or malformed reply aborts the operation before anything is removed.
+func (p *compiledHomeFiles) gcBarrier() error {
+	if err := p.emit(map[string]bool{"commit": true}); err != nil {
+		return err
+	}
+	reply, err := p.in.ReadSlice('\n')
+	if err != nil || string(reply) != "commit\n" {
+		return errors.New("commit denied")
+	}
+	return nil
+}
+
+// gcContent reclaims old, unreachable immutable objects in the private
+// content-v1 namespace of an already authorized retained Home. It is reachable
+// only through trusted storage maintenance, never a model tool, and it is not a
+// general delete capability: the caller supplies the verified reference closure
+// and the age cutoff, every name in the namespace is validated before anything
+// is removed, and only old document/memory snapshots are ever collected. The
+// commit barrier separates validation from deletion so an enclosing SQL
+// transaction can still abort the sweep.
+func (p *compiledHomeFiles) gcContent() error {
+	if !p.q.Private || p.private == nil || p.q.Cutoff == "" {
+		return errHomeForbidden
+	}
+	cutoff, err := time.Parse(time.RFC3339Nano, p.q.Cutoff)
+	if err != nil {
+		return errors.New("invalid gc cutoff")
+	}
+	refs := make(map[string]struct{}, len(p.q.Referenced))
+	for _, key := range p.q.Referenced {
+		name, ok := strings.CutPrefix(key, BotHomeContentPrefix)
+		if !ok {
+			return errHomeForbidden
+		}
+		if _, valid := ValidateBotHomeContentObjectName(name); !valid {
+			return errHomeForbidden
+		}
+		refs[key] = struct{}{}
+	}
+	// Serialize against every compiled immutable writer: writers hold this same
+	// exclusive workspace lock for the whole of a staged publication.
+	lock, err := homeOpen(p.private, ".workspace-lock", unix.O_RDWR|unix.O_CREAT, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err = homeStat(lock, true); err != nil {
+		return err
+	}
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	report := BotHomeContentGCReport{}
+	d, err := homeDir(p.private, []string{"content-v1"}, false)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, os.ErrNotExist) {
+			if err = p.gcBarrier(); err != nil {
+				return err
+			}
+			return p.emit(report)
+		}
+		return err
+	}
+	defer d.Close()
+	if err = unix.Flock(int(d.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	before, err := homeStat(d, false)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		name string
+		stat unix.Stat_t
+	}
+	var candidates []candidate
+	count := 0
+	for {
+		names, e := d.Readdirnames(128)
+		if e != nil && e != io.EOF {
+			return e
+		}
+		for _, name := range names {
+			count++
+			if count > 100000 {
+				return errors.New("directory quota")
+			}
+			f, err := homeOpen(d, name, unix.O_RDONLY, 0)
+			if err != nil {
+				return err
+			}
+			s, err := homeStat(f, true)
+			if err == nil {
+				var current unix.Stat_t
+				err = unix.Fstatat(int(d.Fd()), name, &current, unix.AT_SYMLINK_NOFOLLOW)
+				if err == nil && !homeIdentity(s, current) {
+					err = errors.New("content changed during gc")
+				}
+			}
+			if err = errors.Join(err, f.Close()); err != nil {
+				return err
+			}
+			if strings.HasPrefix(name, string(homeFileStagePrefix)) && homeInternalStage(name) {
+				// A writer's stage is never garbage, regardless of its age.
+				report.InFlight++
+				continue
+			}
+			kind, valid := ValidateBotHomeContentObjectName(name)
+			if !valid {
+				return errHomeForbidden
+			}
+			if _, referenced := refs[BotHomeContentPrefix+name]; referenced {
+				report.Referenced++
+				continue
+			}
+			modified := time.Unix(s.Mtim.Sec, s.Mtim.Nsec)
+			switch {
+			case !modified.Before(cutoff):
+				report.Young++
+			case kind == "document" || kind == "memory":
+				candidates = append(candidates, candidate{name: name, stat: s})
+			default:
+				report.OldUnclassified++
+			}
+		}
+		if e == io.EOF {
+			break
+		}
+	}
+	if err = p.gcBarrier(); err != nil {
+		return err
+	}
+	// The enclosing transaction committed. Re-verify the directory identity and
+	// each candidate so a racing replacement is never removed.
+	again, err := homeDir(p.private, []string{"content-v1"}, false)
+	if err != nil {
+		return err
+	}
+	verified, err := homeStat(again, false)
+	again.Close()
+	if err != nil {
+		return err
+	}
+	if before.Dev != verified.Dev || before.Ino != verified.Ino {
+		return errors.New("content directory changed")
+	}
+	for _, c := range candidates {
+		var current unix.Stat_t
+		if err = unix.Fstatat(int(d.Fd()), c.name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return err
+		}
+		if !homeIdentity(c.stat, current) || !time.Unix(current.Mtim.Sec, current.Mtim.Nsec).Before(cutoff) {
+			return errors.New("content changed during gc")
+		}
+		if err = unix.Unlinkat(int(d.Fd()), c.name, 0); err != nil {
+			return err
+		}
+		report.Removed++
+	}
+	if err = d.Sync(); err != nil {
+		return err
+	}
+	return p.emit(report)
 }

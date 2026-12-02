@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
@@ -140,28 +141,51 @@ func (r *botRepository) collectStagingOrphans(ctx context.Context, id store.BotI
 		if err := collectBotBackupRoots(ctx, tx, id, inventory); err != nil {
 			return err
 		}
-		refs, err := stagingGCClosure(ctx, content, disk.scope, inventory)
+		home, isHome := content.(*botHomeContent)
+		stagedRefs, homeRefs, err := stagingGCClosure(ctx, content, disk.scope, home, inventory)
 		if err != nil {
 			return err
 		}
-		report, err = disk.inspectStagingGC(ctx, refs, time.Now().Add(-grace))
-		return err
+		cutoff := time.Now().Add(-grace)
+		report, err = disk.inspectStagingGC(ctx, stagedRefs, cutoff)
+		if err != nil || !isHome {
+			return err
+		}
+		// The selected Home's private content namespace is swept under the same
+		// root SQL write fence and publication lock, after the identical typed
+		// closure has been verified byte for byte above.
+		collected, err := home.collectOrphans(ctx, homeRefs, cutoff)
+		if err != nil {
+			return err
+		}
+		report = &BotStagingGCReport{
+			Referenced:      report.Referenced + collected.Referenced,
+			Young:           report.Young + collected.Young,
+			InFlight:        report.InFlight + collected.InFlight,
+			OldUnclassified: report.OldUnclassified + collected.OldUnclassified,
+			Removed:         report.Removed + collected.Removed,
+		}
+		return nil
 	})
 	return report, err
 }
 
 // stagingGCClosure shares backup's explicit DTO edge allowlist. Opaque model
 // JSON is never interpreted as authority. Verify every byte before any deletion.
-func stagingGCClosure(ctx context.Context, content store.BotContentStaging, scope store.BotContentScope, inventory *botBackupInventory) (map[string]struct{}, error) {
-	refs := make(map[string]struct{})
+// Reachable names are returned per physical namespace, because the local
+// staged-v1 directory and the selected Home's private content-v1 namespace are
+// swept by different collectors under different transports.
+func stagingGCClosure(ctx context.Context, content store.BotContentStaging, scope store.BotContentScope, home *botHomeContent, inventory *botBackupInventory) (stagedRefs map[string]struct{}, homeRefs map[string]struct{}, err error) {
+	stagedRefs = make(map[string]struct{})
+	homeRefs = make(map[string]struct{})
 	for n := 0; n < len(inventory.objects); n++ {
 		object := inventory.objects[n]
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		stream, err := content.Open(ctx, object.Ref, store.BotFileRange{})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		hash := sha256.New()
 		// Limit even a faulty storage adapter to the advertised object size.
@@ -171,23 +195,31 @@ func stagingGCClosure(ctx context.Context, content store.BotContentStaging, scop
 		_, readErr := io.Copy(io.Discard, reader)
 		closeErr := stream.Close()
 		if err := errors.Join(decodeErr, readErr, closeErr); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if limited.N != 1 || hex.EncodeToString(hash.Sum(nil)) != object.Ref.SHA256 {
-			return nil, store.ErrBotConflict
+			return nil, nil, store.ErrBotConflict
 		}
-		if strings.HasPrefix(object.Ref.Key, "staged-v1/") {
+		switch {
+		case strings.HasPrefix(object.Ref.Key, "staged-v1/"):
 			if object.Ref.Scope != scope {
-				return nil, store.ErrBotForbidden
+				return nil, nil, store.ErrBotForbidden
 			}
 			name, err := diskContentName(object.Ref)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			refs[name] = struct{}{}
+			stagedRefs[name] = struct{}{}
+		case strings.HasPrefix(object.Ref.Key, sandbox.BotHomeContentPrefix):
+			name, prefixed := strings.CutPrefix(object.Ref.Key, sandbox.BotHomeContentPrefix)
+			_, valid := sandbox.ValidateBotHomeContentObjectName(name)
+			if !prefixed || !valid || home == nil || object.Ref.Scope != home.homeScope {
+				return nil, nil, store.ErrBotForbidden
+			}
+			homeRefs[object.Ref.Key] = struct{}{}
 		}
 	}
-	return refs, nil
+	return stagedRefs, homeRefs, nil
 }
 
 // inspectStagingGC validates the entire bounded namespace before deleting any

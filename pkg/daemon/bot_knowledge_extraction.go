@@ -47,8 +47,10 @@ func (s botKnowledgeUsageStore) BeginBotKnowledgeExtraction(c context.Context, l
 }
 
 func (s botKnowledgeUsageStore) TransitionBotKnowledgeExtraction(c context.Context, q store.BotKnowledgeExtractionTransition) (*store.BotKnowledgeExtraction, error) {
-	if err := s.persist(c); err != nil {
-		return nil, err
+	if q.From == store.BotKnowledgeExtractionExtracting {
+		if err := s.persist(c); err != nil {
+			return nil, err
+		}
 	}
 	return s.BotKnowledgeExtractionStore.TransitionBotKnowledgeExtraction(c, q)
 }
@@ -488,14 +490,25 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		// Exactly one meter owns the auxiliary reservation; do not wrap this
 		// model in BudgetLLM and charge the same call twice.
 		price := botModelBudgetOptions(selected.LLM, w.config.ModelOptions).Price
+		requireRedactor := w.config.KnowledgeRedactor != nil
 		extractor, e := bot.NewKnowledgeExtractor(bot.KnowledgeExtractorConfig{PrepareInput: func(ctx context.Context, original store.BotKnowledgeExtractionInput) (store.BotKnowledgeExtractionInput, error) {
 			projection, err := workspace.ReadCommitted(ctx, b.ID)
 			if err != nil {
 				return original, err
 			}
+			rawOrig, err := json.Marshal(original)
+			if err != nil {
+				return original, err
+			}
+			texts := make([]string, 0, 1+2*len(projection.Files))
+			texts = append(texts, string(rawOrig))
 			files := make([]store.BotKnowledgeFileSummary, 0, len(projection.Files))
 			for _, f := range projection.Files {
+				texts = append(texts, f.Path, f.Content)
 				files = append(files, store.BotKnowledgeFileSummary{Path: f.Path, Digest: f.Digest, Summary: f.Content})
+			}
+			if err := validateKnowledgeSourceRedaction(ctx, requireRedactor, texts...); err != nil {
+				return original, err
 			}
 			i := original.Clone()
 			if i.Selection == nil {
@@ -506,6 +519,12 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 				return original, err
 			}
 			return i, nil
+		}, ValidateSource: func(ctx context.Context, in store.BotKnowledgeExtractionInput) error {
+			raw, err := json.Marshal(in)
+			if err != nil {
+				return err
+			}
+			return validateKnowledgeSourceRedaction(ctx, requireRedactor, string(raw))
 		}, Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
 			if price == nil {
 				return nil
@@ -541,6 +560,22 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		return nil
 	} // repository durably Held; never regenerate
 	return e
+}
+
+func validateKnowledgeSourceRedaction(ctx context.Context, requireRedactor bool, texts ...string) error {
+	r := credentials.RedactorFromContext(ctx)
+	if r == nil {
+		if requireRedactor {
+			return bot.ErrKnowledgeSafetyUnavailable
+		}
+		return nil
+	}
+	for _, t := range texts {
+		if r.Redact(t) != t {
+			return bot.ErrKnowledgeCredentialSource
+		}
+	}
+	return nil
 }
 
 // The production composition installs its scoped redactor and inert-file policy

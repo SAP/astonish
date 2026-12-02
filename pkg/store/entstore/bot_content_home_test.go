@@ -8,8 +8,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -20,6 +23,18 @@ type contentHomeBackend struct {
 	sandbox.BotHomeFilesBackend // No repository or provisioning capability.
 	objects                     map[string][]byte
 	corrupt                     bool
+	// times, inFlight and the counters below parameterize the maintenance
+	// reclamation contract: object age, a concurrent writer's stage, and proof
+	// that the commit barrier was crossed exactly once.
+	times     map[string]time.Time
+	inFlight  map[string]bool
+	gcCalls   int
+	gcCommits int
+}
+
+// contentHomeTestKey builds one exact server-shaped immutable object name.
+func contentHomeTestKey(kind store.BotContentKind, revision int64) string {
+	return sandbox.BotHomeContentPrefix + string(kind) + "-" + strconv.FormatInt(revision, 10) + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 }
 
 func (b *contentHomeBackend) PutBotContent(ctx context.Context, home *sandbox.BotHomeBinding, kind store.BotContentKind, size int64, body io.Reader, revision int64, guard func(func() error) error) (*store.BotContentRef, error) {
@@ -28,7 +43,7 @@ func (b *contentHomeBackend) PutBotContent(ctx context.Context, home *sandbox.Bo
 		return nil, err
 	}
 	hash := sha256.Sum256(data)
-	ref := &store.BotContentRef{Format: store.BotContentFormatVersion, Scope: store.BotContentScope{OrgID: home.Scope.OrgID, TeamID: home.Scope.TeamID, OwnerID: home.Scope.UserID, BotID: uuid.MustParse(home.Scope.BotID)}, Kind: kind, Key: "content-v1/" + uuid.NewString(), SHA256: hex.EncodeToString(hash[:]), SizeBytes: size, Revision: revision}
+	ref := &store.BotContentRef{Format: store.BotContentFormatVersion, Scope: store.BotContentScope{OrgID: home.Scope.OrgID, TeamID: home.Scope.TeamID, OwnerID: home.Scope.UserID, BotID: uuid.MustParse(home.Scope.BotID)}, Kind: kind, Key: contentHomeTestKey(kind, revision), SHA256: hex.EncodeToString(hash[:]), SizeBytes: size, Revision: revision}
 	if err = guard(func() error { b.objects[ref.Key] = data; return nil }); err != nil {
 		return nil, err
 	}
@@ -44,6 +59,67 @@ func (b *contentHomeBackend) OpenBotContent(_ context.Context, _ *sandbox.BotHom
 	}
 	return &store.BotFileStream{ReadCloser: io.NopCloser(bytes.NewReader(data))}, nil
 }
+
+// CollectBotHomeContentOrphans mirrors the compiled runtime's conservative
+// contract: every name in the namespace is validated before anything is
+// removed, a concurrent writer's stage is never garbage, and only old
+// unreachable document/memory snapshots are collected after exactly one commit
+// barrier.
+func (b *contentHomeBackend) CollectBotHomeContentOrphans(_ context.Context, home *sandbox.BotHomeBinding, referenced map[string]struct{}, cutoff time.Time, barrier func(func() error) error) (*sandbox.BotHomeContentGCReport, error) {
+	if home == nil || barrier == nil {
+		return nil, store.ErrBotForbidden
+	}
+	if _, err := sandbox.BotHomeContentGCReferenceKeys(referenced); err != nil {
+		return nil, err
+	}
+	b.gcCalls++
+	report := &sandbox.BotHomeContentGCReport{}
+	var candidates []string
+	for key := range b.objects {
+		name, prefixed := strings.CutPrefix(key, sandbox.BotHomeContentPrefix)
+		if !prefixed {
+			return nil, store.ErrBotForbidden
+		}
+		kind, valid := sandbox.ValidateBotHomeContentObjectName(name)
+		if !valid {
+			return nil, store.ErrBotForbidden
+		}
+		switch {
+		case b.inFlight[key]:
+			report.InFlight++
+		default:
+			if _, live := referenced[key]; live {
+				report.Referenced++
+				continue
+			}
+			switch modified := b.times[key]; {
+			case !modified.Before(cutoff):
+				report.Young++
+			case kind == string(store.BotContentDocument) || kind == string(store.BotContentMemory):
+				candidates = append(candidates, key)
+			default:
+				report.OldUnclassified++
+			}
+		}
+	}
+	sort.Strings(candidates)
+	if err := barrier(func() error {
+		b.gcCommits++
+		if b.gcCommits != 1 {
+			return store.ErrBotConflict
+		}
+		for _, key := range candidates {
+			delete(b.objects, key)
+			report.Removed++
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
+var _ sandbox.BotHomeContentGCBackend = (*contentHomeBackend)(nil)
 func contentHomeFixture(t *testing.T, scope store.BotScope) (*botHomeContent, *contentHomeBackend, store.BotContentRef) {
 	t.Helper()
 	id, owner := uuid.New(), uuid.New()

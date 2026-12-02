@@ -48,6 +48,40 @@ func TestBotKnowledgeAffectedFileRanking(t *testing.T) {
 	if raw > knowledgePriorBytes || len(selected) != 64 {
 		t.Fatalf("budget/index: bytes=%d files=%d", raw, len(selected))
 	}
+
+	// 60,000-byte explicitly named target among 64 files (where the other 63 files are 2,000 bytes each).
+	wantDigests := map[string]string{}
+	for n := range files {
+		body := strings.Repeat("界", 666) + "ab" // 2,000 bytes
+		path := fmt.Sprintf("knowledge/%02d.md", n)
+		digest := store.BotKnowledgeDigest(fmt.Sprintf("%s:%d", path, n))
+		files[n] = store.BotKnowledgeFileSummary{Path: path, Digest: digest, Summary: body}
+		wantDigests[path] = digest
+	}
+	files[63].Path = "knowledge/zz-target.md"
+	files[63].Summary = strings.Repeat("target content!\n", 3750) // 60,000 bytes
+	files[63].Digest = store.BotKnowledgeDigest(files[63].Summary)
+	delete(wantDigests, "knowledge/63.md")
+	wantDigests[files[63].Path] = files[63].Digest
+
+	selected, partition = selectKnowledgePriorFilesForSource(files, true, "Correct knowledge/zz-target.md")
+	if len(selected) != 64 || !partition.Complete || len(partition.FullContentPaths) == 0 || partition.FullContentPaths[0] != files[63].Path || selected[0].Path != files[63].Path || selected[0].Summary != files[63].Summary {
+		t.Fatalf("60KiB explicit target did not receive whole content: len=%d complete=%v full=%v first=%s", len(selected), partition.Complete, partition.FullContentPaths, selected[0].Path)
+	}
+	raw = 0
+	for _, f := range selected {
+		raw += len(f.Summary)
+		if !utf8.ValidString(f.Summary) {
+			t.Fatalf("invalid utf8 summary for %s", f.Path)
+		}
+		if wantDigests[f.Path] != f.Digest {
+			t.Fatalf("digest mismatch for %s: got %s want %s", f.Path, f.Digest, wantDigests[f.Path])
+		}
+		delete(wantDigests, f.Path)
+	}
+	if len(wantDigests) != 0 || raw > knowledgePriorBytes {
+		t.Fatalf("60KiB target budget/index: missing=%d bytes=%d", len(wantDigests), raw)
+	}
 }
 
 func TestKnowledgeInputLargeHistorySmallTurn(t *testing.T) {

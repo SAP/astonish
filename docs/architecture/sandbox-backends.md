@@ -28,7 +28,14 @@ uncertain. Imported controls remain RestoredHeld source audit history. Trusted
 fresh destination-Home admission excludes them only for that exact target, never
 grants source deletion/teardown authority. Incompatible admitted template/layer
 chains reject while preserving retained overlays; no automatic rebase or silent
-old-recipe reuse is supported.
+old-recipe reuse is supported. `PrepareBotRunExecutor` first normalizes an
+omitted template to `@base` and an omitted layer chain to `[TemplateID]`, with
+exactly the semantics manifest construction applies, then validates the
+resulting recipe — depth, reserved environment keys and compatibility with any
+retained session record — **before** entering the durable SQL `Submitted` commit
+callback, and re-validates inside it. A deterministic incompatibility therefore
+fails while the reservation is still `Reserved`, instead of leaving an
+identityless `Submitted`/`Revoking` record that blocks later generations.
 
 Private executor controls and compiled helper exchanges are versioned. Unknown
 versions/capabilities fail closed; compatible rewrites preserve controls, and
@@ -110,6 +117,22 @@ Unrecovered directories and residues still consume physical quota.
 `TestCompiledHomeFilesCrashRecoveryPreservesIndependentWriter` executes SIGKILL,
 recovery, exact residue removal and independent active commit in Linux processes;
 `TestCompiledHomeFilesRecoveryRejectsSpecialStages` covers links/FIFO/directories.
+
+An optional `BotHomeContentGCBackend` adds one maintenance-only operation,
+`gc_content`, for the private `content-v1/` namespace. It is not a general
+delete capability and is never reachable from a model tool: trusted storage
+code supplies the verified reference closure and an age cutoff, and the
+compiled runtime holds the exclusive `.workspace-lock` plus the `content-v1`
+directory flock while it validates **every** name in the namespace against the
+exact server-generated `<kind>-<revision>-<32 lowercase hex>` shape before
+removing anything. A concurrent writer's `.stage-*` file is counted as
+in-flight and never collected; only old unreferenced `document` and `memory`
+snapshots are removed, after the host crosses the same one-shot commit barrier
+used by writes. A missing `content-v1` directory is an empty report, not an
+error, and Docker treats a missing workspace volume the same way rather than
+provisioning it. `TestCompiledHomeFilesContentGC` executes classification,
+denied commit, foreign layout, symlink and missing-namespace cases in Linux
+processes. See [Home retention](bots.md#retained-home-and-storage).
 
 The compiled Linux **workspace** protocol has separate crash reclamation in
 `workspaceReclaimStages` (`pkg/sandbox/bot_home_workspace_compiled_recovery_linux.go`).

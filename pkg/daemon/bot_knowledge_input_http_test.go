@@ -334,9 +334,16 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 			llm.response = &model.LLMResponse{Content: genai.NewContentFromText(string(decision), "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 50}}
 			if causal {
 				target := "preferences/format.md"
+				var seedRecords []*store.BotKnowledgeExtraction
+				lastPredecessor := r
 				if affected {
 					target = "preferences/zz-format.md"
 					d.Proposals[0].Path = target
+					seedRecords = []*store.BotKnowledgeExtraction{
+						commit("Seed preferences 00..31", false),
+						commit("Seed preferences 32..62", false),
+					}
+					lastPredecessor = seedRecords[len(seedRecords)-1]
 				}
 				second = commit("Correct "+target+" to numbered bullets", false)
 				workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
@@ -348,24 +355,48 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 				if e != nil || len(page) != 1 || page[0].ID != r.ID {
 					t.Fatalf("causal first page: %+v %v", page, e)
 				}
-				page, e = pending.ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 1, After: store.BotKnowledgePendingCursor(*r)}})
+				page, e = pending.ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID, Page: store.BotPage{Limit: 1, After: store.BotKnowledgePendingCursor(*lastPredecessor)}})
 				if e != nil || len(page) != 1 || page[0].ID != second.ID {
 					t.Fatalf("causal second page: %+v %v", page, e)
 				}
-				// A whole file above the old 32KiB threshold must reach the correction.
-				d.Proposals[0].Content += strings.Repeat("inert context\n", 3000)
-				fileCount := 1
+				// A whole file above the old 32KiB threshold (and ~60KiB among 64 files) must reach the correction.
+				repeatCount := 3000
 				if affected {
-					// Competing complete files exhaust the alphabetic allocation before zz-format.
-					for n := 0; n < 20; n++ {
-						d.Proposals = append(d.Proposals, store.BotKnowledgeProposal{Kind: store.BotKnowledgeProposalPreference, Path: fmt.Sprintf("preferences/%02d.md", n), Content: strings.Repeat("x", 900)})
-					}
-					fileCount = len(d.Proposals)
+					repeatCount = 4200
 				}
+				d.Proposals[0].Content += strings.Repeat("inert context\n", repeatCount)
+				fileCount := 1
+				expectedCalls := 2
 				decision, _ = json.Marshal(d)
 				llm.response.Content = genai.NewContentFromText(string(decision), "model")
 				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r); e != nil {
 					t.Fatal(e)
+				}
+				if affected {
+					// Competing 63 complete files exhaust the alphabetic/reserve allocation before zz-format unless target-first.
+					for batchIdx, seedRec := range seedRecords {
+						start := batchIdx * 32
+						end := min(start+32, 63)
+						seedDecision := store.BotKnowledgeExtractionDecision{
+							SchemaVersion: 1,
+							Kind:          store.BotKnowledgeDecisionChanges,
+							Reason:        "seed competing files",
+						}
+						for n := start; n < end; n++ {
+							seedDecision.Proposals = append(seedDecision.Proposals, store.BotKnowledgeProposal{
+								Kind:    store.BotKnowledgeProposalPreference,
+								Path:    fmt.Sprintf("preferences/%02d.md", n),
+								Content: strings.Repeat("x", 900),
+							})
+						}
+						rawSeed, _ := json.Marshal(seedDecision)
+						llm.response.Content = genai.NewContentFromText(string(rawSeed), "model")
+						if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, seedRec); e != nil {
+							t.Fatal(e)
+						}
+						fileCount += len(seedDecision.Proposals)
+					}
+					expectedCalls = 4
 				}
 				newDecision := d.Clone()
 				newDecision.Proposals = newDecision.Proposals[:1]
@@ -377,7 +408,7 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 					t.Fatal(e)
 				}
 				saved, e := journal.ReadBotKnowledgeExtraction(auth, second.Input.Source)
-				if e != nil || saved.State != store.BotKnowledgeExtractionCommitted || llm.calls != 2 || saved.PreparedInput == nil || len(saved.PreparedInput.PriorFiles) != fileCount || saved.PreparedInput.PriorFiles[0].Summary != d.Proposals[0].Content || saved.PreparedInput.PriorFiles[0].Digest != newDecision.Proposals[0].ExpectedDigest || saved.ValidatePreparedInput() != nil {
+				if e != nil || saved.State != store.BotKnowledgeExtractionCommitted || llm.calls != expectedCalls || saved.PreparedInput == nil || len(saved.PreparedInput.PriorFiles) != fileCount || saved.PreparedInput.PriorFiles[0].Summary != d.Proposals[0].Content || saved.PreparedInput.PriorFiles[0].Digest != newDecision.Proposals[0].ExpectedDigest || saved.ValidatePreparedInput() != nil {
 					t.Fatalf("correction snapshot: %+v %v calls=%d", saved, e, llm.calls)
 				}
 				if llm.request == nil || len(llm.request.Contents) != 1 || len(llm.request.Contents[0].Parts) != 1 {
@@ -413,7 +444,7 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 						found = true
 					}
 				}
-				if e != nil || len(projection.Files) != fileCount || !found || llm.calls != 2 {
+				if e != nil || len(projection.Files) != fileCount || !found || llm.calls != expectedCalls {
 					t.Fatalf("durable correction %+v %v", projection, e)
 				}
 				return
@@ -515,6 +546,186 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 				if llm.calls != 1 {
 					t.Fatal("Held generated")
 				}
+			}
+		})
+	}
+}
+
+func TestBotKnowledgeRefreshedCredentialHeldHTTP(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			db, owner := setupChannelResolverFixture(t, "knowledge-cred-http", "team", "telegram", "linked")
+			org, err := db.ForOrg("knowledge-cred-http")
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, ss := org.ForTeam("team").Bots(), org.ForTeam("team").Sessions()
+			pin := org.ForTeam("team").SetSessionPin
+			if scope == store.BotScopePersonal {
+				repo, ss = org.ForUser(owner).Bots(), org.ForUser(owner).Sessions()
+				pin = org.ForUser(owner).SetSessionPin
+			}
+			auth, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner, OrgSlug: "knowledge-cred-http", TeamSlug: "team", Authenticated: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth = store.WithTenantContext(auth, &store.TenantContext{OrgSlug: "knowledge-cred-http", TeamSlug: "team", UserID: owner})
+			backend := &knowledgeHTTPBackend{fileFirstHTTPBackend: fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: t.TempDir()}}, root: t.TempDir()}
+			if err = db.(*entstore.Store).InstallBotContentHomeBackend(backend); err != nil {
+				t.Fatal(err)
+			}
+			llm := &knowledgeAdapterModel{}
+			w, err := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "knowledge-cred-http", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+				return llm, nil
+			}, Prepare: func(context.Context, bot.RunRequest, *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
+				return nil, store.ErrBotUnsupported
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Stop()
+			redactor := credentials.NewRedactor()
+			w.config.KnowledgeRedactor = func(context.Context, execution.Principal, store.BotScope) (*credentials.Redactor, error) {
+				return redactor, nil
+			}
+			v := store.DefaultBotVersion()
+			v.Charter = "Retain owner formatting preferences"
+			v.Budget.MaxTokens = nil
+			b, err := repo.Create(auth, store.BotCreateRequest{Name: "CredBounded", OwnerID: uuid.MustParse(owner), Version: v, IdempotencyKey: "create"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = w.provisionHome(auth, repo, b.ID, b.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			workspace := &launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
+			if _, err = workspace.Snapshot(auth, b.ID); err != nil {
+				t.Fatalf("recover selected Home for knowledge: %v", err)
+			}
+			if err = pin(auth, b.HomeSessionID.String(), "controlled", "model"); err != nil {
+				t.Fatal(err)
+			}
+			svc := &store.Services{Bots: repo, Sessions: ss}
+			if scope == store.BotScopePersonal {
+				svc.PersonalBots = repo
+				svc.PersonalSessions = ss
+			}
+			router := mux.NewRouter()
+			router.HandleFunc("/bots/{botID}/messages", api.BotMessageHandler).Methods("POST")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requestCtx, cancelRequest := context.WithCancel(auth)
+				stop := context.AfterFunc(r.Context(), cancelRequest)
+				defer stop()
+				defer cancelRequest()
+				router.ServeHTTP(w, r.WithContext(store.WithServices(requestCtx, svc)))
+			}))
+			defer server.Close()
+			journal := repo.(store.BotKnowledgeExtractionStore)
+			commit := func(message string) *store.BotKnowledgeExtraction {
+				t.Helper()
+				body, _ := json.Marshal(map[string]any{"version": b.Version, "instructions": message, "idempotency_key": uuid.NewString()})
+				response, e := http.Post(server.URL+"/bots/"+b.ID.String()+"/messages?scope="+string(scope), "application/json", bytes.NewReader(body))
+				if e != nil {
+					t.Fatal(e)
+				}
+				raw, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				if response.StatusCode != 202 {
+					t.Fatalf("admit %d %s", response.StatusCode, raw)
+				}
+				var receipt store.BotMessageReceipt
+				if e = json.Unmarshal(raw, &receipt); e != nil {
+					t.Fatal(e)
+				}
+				worker := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: b.ID, RunID: receipt.Run.ID, Version: b.Version, ActorID: owner, OrgSlug: "knowledge-cred-http", TeamSlug: "team"})
+				lease, e := repo.ClaimRun(worker, store.BotClaimRequest{BotID: b.ID, RunID: receipt.Run.ID, WorkerID: w.config.WorkerID, ExpiresAt: time.Now().Add(time.Minute)})
+				if e != nil {
+					t.Fatal(e)
+				}
+				worker = w.knowledgeCommitContext(worker, repo, ss)
+				report := reviewedRecoveryReply(t, repo, worker, lease, "No tools needed")
+				if e = repo.CommitRun(worker, store.BotRunCommit{Lease: lease, Status: store.RunSucceeded, Report: report}); e != nil {
+					t.Fatal(e)
+				}
+				activities, e := repo.ListActivity(auth, b.ID, 0, 200)
+				if e != nil {
+					t.Fatal(e)
+				}
+				for _, a := range activities {
+					if a.RunID == nil || *a.RunID != receipt.Run.ID {
+						continue
+					}
+					var env struct {
+						Source *store.BotKnowledgeExtractionSource `json:"knowledge_source"`
+					}
+					_ = json.Unmarshal(a.Payload, &env)
+					if env.Source != nil {
+						rec, e := journal.ReadBotKnowledgeExtraction(auth, *env.Source)
+						if e != nil {
+							t.Fatal(e)
+						}
+						return rec
+					}
+				}
+				t.Fatal("no source")
+				return nil
+			}
+
+			seed := commit("Retain initial preference")
+			r1 := commit("Update preferences/format.md")
+			r2 := commit("Also review preferences/format.md")
+
+			d := store.BotKnowledgeExtractionDecision{
+				SchemaVersion: 1,
+				Kind:          store.BotKnowledgeDecisionChanges,
+				Reason:        "initial preference",
+				Proposals: []store.BotKnowledgeProposal{{
+					Kind:    store.BotKnowledgeProposalPreference,
+					Path:    "preferences/format.md",
+					Content: "# Format\nMarker: rotated-secret-material-alpha-0123456789\n",
+				}},
+			}
+			decision, _ := json.Marshal(d)
+			llm.response = &model.LLMResponse{Content: genai.NewContentFromText(string(decision), "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 50}}
+			if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, seed); err != nil {
+				t.Fatal(err)
+			}
+			llm.calls = 0
+
+			// 1. Register a credential secret matching the committed prior file before PrepareInput runs on r1.
+			redactor.AddSecret("rotated-alpha", "rotated-secret-material-alpha-0123456789")
+			if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r1); err != nil {
+				t.Fatalf("r1 process error: %v", err)
+			}
+			saved1, err := journal.ReadBotKnowledgeExtraction(auth, r1.Input.Source)
+			if err != nil || saved1.State != store.BotKnowledgeExtractionHeld || saved1.HoldReason != "credential_source" || saved1.PreparedInput != nil || llm.calls != 0 {
+				t.Fatalf("r1 refreshed credential hold failed: %+v err=%v calls=%d", saved1, err, llm.calls)
+			}
+
+			// 2. Persist a safe PreparedInput on r2, then register a credential secret matching it before BeginBotKnowledgeExtraction / model dispatch.
+			prepared2 := r2.Input.Clone()
+			prepared2.PriorFiles, prepared2.Selection.PriorFiles = selectKnowledgePriorFilesForSource([]store.BotKnowledgeFileSummary{{
+				Path:    "preferences/format.md",
+				Digest:  store.BotKnowledgeDigest("rotated-secret-material-beta-9876543210"),
+				Summary: "rotated-secret-material-beta-9876543210",
+			}}, true, prepared2.OwnerMessage)
+			lease2, err := journal.ClaimBotKnowledgeExtraction(auth, r2.Input.Source, w.config.WorkerID, 25*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r2, err = journal.(store.BotKnowledgeExtractionPreparationStore).PrepareBotKnowledgeExtraction(auth, lease2, r2.Revision, prepared2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(35 * time.Millisecond)
+			redactor.AddSecret("rotated-beta", "rotated-secret-material-beta-9876543210")
+			if err := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, r2); err != nil {
+				t.Fatalf("r2 process error: %v", err)
+			}
+			saved2, err := journal.ReadBotKnowledgeExtraction(auth, r2.Input.Source)
+			if err != nil || saved2.State != store.BotKnowledgeExtractionHeld || saved2.HoldReason != "credential_source" || saved2.AttemptID != uuid.Nil || llm.calls != 0 {
+				t.Fatalf("r2 persisted prepared credential hold failed: %+v err=%v calls=%d", saved2, err, llm.calls)
 			}
 		})
 	}

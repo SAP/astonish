@@ -157,9 +157,12 @@ func (db *DockerBackend) validateExistingPrivate(ctx context.Context, b *sandbox
 }
 
 func (db *DockerBackend) borrowExistingHomeFiles(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any) (context.Context, string, func(bool) error, error) {
-	private := q["private"] == true || q["op"] == "put" || q["op"] == "snapshot"
-	mutate := q["op"] == "write" || q["op"] == "put" || q["op"] == "snapshot"
-	return db.borrowExistingHomeAttachment(ctx, b, private, mutate, false)
+	// Maintenance reclamation mutates private storage but must never initialize
+	// a workspace volume that does not already exist.
+	gc := q["op"] == "gc_content"
+	private := q["private"] == true || q["op"] == "put" || q["op"] == "snapshot" || gc
+	mutate := q["op"] == "write" || q["op"] == "put" || q["op"] == "snapshot" || gc
+	return db.borrowExistingHomeAttachment(ctx, b, private, mutate, gc)
 }
 
 // borrowExistingHomeAttachment separates protocol mutation classification from
@@ -364,7 +367,7 @@ func (db *DockerBackend) startHomeFiles(ctx context.Context, b *sandbox.BotHomeB
 		if !ok || (op != "list" || path != ".") && sandbox.ValidateBotHomeArtifactPath(path) != nil {
 			return nil, store.ErrBotInvalid
 		}
-	case "put":
+	case "put", "gc_content":
 	default:
 		return nil, store.ErrBotInvalid
 	}
@@ -644,4 +647,78 @@ func (db *DockerBackend) PublishBotArtifactSnapshot(ctx context.Context, b *sand
 		return nil, e
 	}
 	return contentRef(b, store.BotContentArtifact, 1, entry)
+}
+
+var _ sandbox.BotHomeContentGCBackend = (*DockerBackend)(nil)
+
+// CollectBotHomeContentOrphans reclaims old, unreachable immutable objects in
+// the private content namespace of an already authorized retained Home. It is a
+// storage-maintenance capability, not a general delete: the caller supplies the
+// verified reference closure and cutoff, and the compiled helper validates the
+// whole namespace before removing anything under the barrier. A Home without
+// private storage has nothing to reclaim and never provisions a volume.
+func (db *DockerBackend) CollectBotHomeContentOrphans(ctx context.Context, b *sandbox.BotHomeBinding, referenced map[string]struct{}, cutoff time.Time, barrier func(func() error) error) (result *sandbox.BotHomeContentGCReport, err error) {
+	if barrier == nil {
+		return nil, store.ErrBotForbidden
+	}
+	keys, err := sandbox.BotHomeContentGCReferenceKeys(referenced)
+	if err != nil {
+		return nil, err
+	}
+	if err = validateBotHomeReference(b); err != nil {
+		return nil, err
+	}
+	if err = db.validateBotHome(ctx, b); err != nil {
+		return nil, err
+	}
+	if e := db.validateExistingPrivate(ctx, b); e != nil {
+		if !isDockerNotFoundError(e) && !strings.Contains(strings.ToLower(e.Error()), "no such volume") {
+			return nil, e
+		}
+		// Cross the barrier exactly once so the caller's commit accounting stays
+		// bounded even when there is provably nothing to collect.
+		if err = barrier(func() error { return nil }); err != nil {
+			return nil, err
+		}
+		return &sandbox.BotHomeContentGCReport{}, nil
+	}
+	p, err := db.startHomeFiles(ctx, b, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano), "referenced": keys})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, p.Close()) }()
+	var ready struct{ Commit bool }
+	if err = p.response(&ready); err != nil {
+		return nil, err
+	}
+	if !ready.Commit {
+		return nil, errors.New("missing content gc commit barrier")
+	}
+	var report sandbox.BotHomeContentGCReport
+	called := false
+	var commitErr error
+	err = barrier(func() (e error) {
+		defer func() { commitErr = errors.Join(commitErr, e) }()
+		if called {
+			return store.ErrBotConflict
+		}
+		called = true
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		if _, e := io.WriteString(p.input, "commit\n"); e != nil {
+			return e
+		}
+		if e := p.response(&report); e != nil {
+			return e
+		}
+		return p.finish(false)
+	})
+	if err = errors.Join(err, commitErr); err != nil {
+		return nil, err
+	}
+	if !called {
+		return nil, store.ErrBotForbidden
+	}
+	return &report, nil
 }

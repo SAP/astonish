@@ -167,3 +167,103 @@ func TestBotTaskWorkspaceCommitFence(t *testing.T) {
 		})
 	}
 }
+
+// A long-lived Bot accumulates historical task candidates. Publication
+// preparation must resolve idempotency and allocate the next candidate revision
+// without loading the Bot's entire revision history, so crossing 1,000 retained
+// candidates is not a hard stop and no historical row is discarded.
+func TestBotTaskPublicationBeyondThousandCandidates(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, run, lease, _ := botRunFixture(t, scope)
+			r.taskVerifier = func(context.Context, store.BotTaskPublication, string) error { return nil }
+			seed := taskTestCandidate(run.BotID)
+			seed.Mutation = store.BotTaskMutation{BotID: run.BotID, Lease: lease, IdempotencyKey: "seed-1", AuthorityConstraintRef: "original-owner"}
+			first, err := r.PrepareTaskPublication(worker, seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.AbortTaskPublication(worker, seed.Mutation, first.ID, "discard"); err != nil {
+				t.Fatal(err)
+			}
+			var seeded []uuid.UUID
+			err = r.db.Transaction(worker, func(tx botDB) error {
+				d := tx.(botTaskDB)
+				base, err := d.readTaskPublication(worker, run.BotID, first.ID)
+				if err != nil {
+					return err
+				}
+				for revision := int64(2); revision <= 1005; revision++ {
+					env := *base
+					env.Publication.ID = uuid.New()
+					env.Publication.State = store.BotTaskPublicationAborted
+					env.Publication.Candidate = *base.Publication.Candidate.Clone()
+					env.Publication.Candidate.ID = env.Publication.ID
+					env.Publication.Candidate.Ref.Revision = revision
+					env.Publication.Candidate.Manifest.Assignment = "historical candidate"
+					env.Publication.Candidate.Ref.Digest = env.Publication.Candidate.ContentDigest()
+					env.Mutation.IdempotencyKey = "seed-" + uuid.NewString()
+					if err := d.insertTaskPublication(worker, env); err != nil {
+						return err
+					}
+					seeded = append(seeded, env.Publication.ID)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(seeded) != 1004 {
+				t.Fatalf("seeded %d historical candidates, want 1004", len(seeded))
+			}
+			current, err := r.GetTask(owner, run.BotID, seed.Task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := seed
+			next.Candidate = *seed.Candidate.Clone()
+			next.Candidate.ID = uuid.New()
+			next.Candidate.Manifest.Assignment = "Candidate beyond one thousand historical rows"
+			next.Candidate.Ref.Digest = next.Candidate.ContentDigest()
+			next.Mutation.IdempotencyKey = "candidate-1006"
+			next.Mutation.ExpectedRevision = current.Revision
+			pub, err := r.PrepareTaskPublication(worker, next)
+			if err != nil {
+				t.Fatalf("PrepareTaskPublication beyond 1000 candidates: %v", err)
+			}
+			if pub.Candidate.Ref.Revision != 1006 {
+				t.Fatalf("allocated revision = %d, want 1006", pub.Candidate.Ref.Revision)
+			}
+			replay, err := r.PrepareTaskPublication(worker, next)
+			if err != nil || replay.ID != pub.ID || replay.Candidate.Ref != pub.Candidate.Ref {
+				t.Fatalf("idempotent replay beyond 1000 candidates: %+v %v", replay, err)
+			}
+			pending, err := r.ListPendingTaskPublications(owner, run.BotID, store.BotTaskPage{Limit: 10})
+			if err != nil || len(pending) != 1 || pending[0].ID != pub.ID {
+				t.Fatalf("pending listing beyond 1000 candidates: %+v %v", pending, err)
+			}
+			task, err := r.CommitTaskPublication(worker, store.BotTaskCommitRequest{Mutation: next.Mutation, PublicationID: pub.ID, WorkspaceReceiptRef: "trusted"})
+			if err != nil || task.Head == nil || task.Head.Revision != 1006 {
+				t.Fatalf("commit beyond 1000 candidates: %+v %v", task, err)
+			}
+			got, err := r.GetTaskRevision(owner, run.BotID, *task.Head)
+			if err != nil || got.Ref != *task.Head {
+				t.Fatalf("head resolution beyond 1000 candidates: %+v %v", got, err)
+			}
+			// Historical candidates are retained, not truncated by the sweep.
+			d, err := r.taskRead(owner, run.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []uuid.UUID{first.ID, seeded[0], seeded[len(seeded)-1]} {
+				env, err := d.readTaskPublication(owner, run.BotID, id)
+				if err != nil || env == nil || env.Publication.ID != id {
+					t.Fatalf("historical candidate %s lost: %+v %v", id, env, err)
+				}
+			}
+			if err := r.HoldTaskPublications(owner, run.BotID, "quiesce"); err != nil {
+				t.Fatalf("hold beyond 1000 candidates: %v", err)
+			}
+		})
+	}
+}

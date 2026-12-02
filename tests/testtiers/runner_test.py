@@ -125,6 +125,7 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/daemon', 'TestBotKnowledgePagedRecallReopenedChat', 'pkg/daemon/bot_knowledge_pending_test.go'),
     ('./pkg/daemon', 'TestBotLearningRefillDeletedCursorStartedWorker', 'pkg/daemon/bot_learning_worker_test.go'),
     ('./pkg/store/entstore', 'TestBotMemoryRewriteRollbackReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
+    ('./pkg/store/entstore', 'TestBotMemorySelectedHomeReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
 })
 
 

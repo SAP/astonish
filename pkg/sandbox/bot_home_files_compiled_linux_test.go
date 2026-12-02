@@ -532,6 +532,172 @@ func TestCompiledHomeFilesPrivateRecoveryBeforeQuota(t *testing.T) {
 	}
 }
 
+// gc_content is maintenance-only: it validates the entire private content
+// namespace before removing anything, crosses the commit barrier exactly once,
+// and collects only old unreachable document/memory snapshots.
+func TestCompiledHomeFilesContentGC(t *testing.T) {
+	aged := time.Now().Add(-72 * time.Hour)
+	cutoff := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	objectName := func(kind string, revision, n int64) string {
+		return fmt.Sprintf("%s-%d-%032x", kind, revision, n)
+	}
+	type fixture struct {
+		home, private *os.File
+		content       string
+	}
+	newFixture := func(t *testing.T, withContentDir bool) fixture {
+		t.Helper()
+		root := t.TempDir()
+		homePath := filepath.Join(root, "data")
+		privatePath := filepath.Join(root, "workspace-private")
+		contentPath := filepath.Join(privatePath, "content-v1")
+		dirs := []string{homePath, privatePath}
+		if withContentDir {
+			dirs = append(dirs, contentPath)
+		}
+		for _, dir := range dirs {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		home, err := os.Open(homePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = home.Close() })
+		private, err := os.Open(privatePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = private.Close() })
+		return fixture{home: home, private: private, content: contentPath}
+	}
+	write := func(t *testing.T, f fixture, name, body string, old bool) {
+		t.Helper()
+		target := filepath.Join(f.content, name)
+		if err := os.WriteFile(target, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if old {
+			if err := os.Chtimes(target, aged, aged); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	exists := func(f fixture, name string) bool {
+		_, err := os.Lstat(filepath.Join(f.content, name))
+		return err == nil
+	}
+	run := func(t *testing.T, f fixture, q map[string]any, reply string) (BotHomeContentGCReport, error) {
+		t.Helper()
+		raw, err := json.Marshal(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		runErr := RunBotHomeFiles(f.home, f.private, strings.NewReader(string(raw)+"\n"+reply), &out)
+		decoder := json.NewDecoder(bytes.NewReader(out.Bytes()))
+		var ready struct {
+			Commit bool `json:"commit"`
+		}
+		if err := decoder.Decode(&ready); err != nil {
+			return BotHomeContentGCReport{}, errors.Join(runErr, err)
+		}
+		if !ready.Commit {
+			return BotHomeContentGCReport{}, errors.Join(runErr, errors.New("missing commit barrier"))
+		}
+		var report BotHomeContentGCReport
+		if err := decoder.Decode(&report); err != nil {
+			return report, errors.Join(runErr, err)
+		}
+		return report, runErr
+	}
+
+	t.Run("classifies-and-collects", func(t *testing.T) {
+		f := newFixture(t, true)
+		referenced := objectName("memory", 1, 1)
+		orphan := objectName("memory", 2, 2)
+		young := objectName("document", 3, 3)
+		artifact := objectName("artifact", 4, 4)
+		stage := ".stage-" + fmt.Sprintf("%032x", 5)
+		write(t, f, referenced, "selected head", true)
+		write(t, f, orphan, "superseded snapshot", true)
+		write(t, f, young, "recent snapshot", false)
+		write(t, f, artifact, "retained artifact", true)
+		write(t, f, stage, "concurrent writer stage", true)
+		report, err := run(t, f, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff, "referenced": []string{BotHomeContentPrefix + referenced}}, "commit\n")
+		if err != nil {
+			t.Fatalf("gc: %v", err)
+		}
+		if want := (BotHomeContentGCReport{Referenced: 1, Young: 1, InFlight: 1, OldUnclassified: 1, Removed: 1}); report != want {
+			t.Fatalf("report %+v, want %+v", report, want)
+		}
+		for name, kept := range map[string]bool{referenced: true, orphan: false, young: true, artifact: true, stage: true} {
+			if exists(f, name) != kept {
+				t.Fatalf("presence of %q wrong (report %+v)", name, report)
+			}
+		}
+	})
+	t.Run("commit-denied-removes-nothing", func(t *testing.T) {
+		f := newFixture(t, true)
+		orphan := objectName("memory", 2, 2)
+		write(t, f, orphan, "superseded snapshot", true)
+		if _, err := run(t, f, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff}, ""); err == nil {
+			t.Fatal("denied commit accepted")
+		}
+		if !exists(f, orphan) {
+			t.Fatal("removed bytes without a commit")
+		}
+	})
+	t.Run("foreign-layout-fails-closed", func(t *testing.T) {
+		f := newFixture(t, true)
+		orphan := objectName("memory", 2, 2)
+		write(t, f, orphan, "superseded snapshot", true)
+		write(t, f, "foreign-layout", "unknown", true)
+		if _, err := run(t, f, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff}, "commit\n"); err == nil {
+			t.Fatal("foreign layout accepted")
+		}
+		if !exists(f, orphan) {
+			t.Fatal("removed bytes before complete namespace validation")
+		}
+	})
+	t.Run("symlink-fails-closed", func(t *testing.T) {
+		f := newFixture(t, true)
+		orphan := objectName("memory", 2, 2)
+		write(t, f, orphan, "superseded snapshot", true)
+		if err := os.Symlink(orphan, filepath.Join(f.content, objectName("memory", 3, 3))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(t, f, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff}, "commit\n"); err == nil {
+			t.Fatal("symlink accepted")
+		}
+		if !exists(f, orphan) {
+			t.Fatal("removed bytes behind a symlink")
+		}
+	})
+	t.Run("missing-namespace-is-empty", func(t *testing.T) {
+		f := newFixture(t, false)
+		report, err := run(t, f, map[string]any{"op": "gc_content", "private": true, "cutoff": cutoff}, "commit\n")
+		if err != nil || report != (BotHomeContentGCReport{}) {
+			t.Fatalf("missing namespace: %+v %v", report, err)
+		}
+	})
+	t.Run("rejects-invalid-requests", func(t *testing.T) {
+		f := newFixture(t, true)
+		for _, q := range []map[string]any{
+			{"op": "gc_content", "cutoff": cutoff},
+			{"op": "gc_content", "private": true},
+			{"op": "gc_content", "private": true, "cutoff": "not-a-time"},
+			{"op": "gc_content", "private": true, "cutoff": cutoff, "referenced": []string{"staged-v1/memory-1-00000000000000000000000000000001"}},
+			{"op": "gc_content", "private": true, "cutoff": cutoff, "referenced": []string{BotHomeContentPrefix + "foreign"}},
+		} {
+			if _, err := run(t, f, q, "commit\n"); err == nil {
+				t.Fatalf("accepted %+v", q)
+			}
+		}
+	})
+}
+
 func TestCompiledHomeFilesProtocol(t *testing.T) {
 	home, err := os.Open(t.TempDir())
 	if err != nil {

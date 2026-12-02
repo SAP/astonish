@@ -116,11 +116,13 @@ func TestBotRunExecutorAdmittedTemplateUnknownOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := sandbox.WithBotExecutorSessionSpec(t.Context(), sandbox.SessionSpec{TemplateID: "base", LayerChain: []string{"base"}, Image: "outer"})
+	committed := false
 	id, err := db.PrepareBotRunExecutor(ctx, r, func(submit func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+		committed = true
 		return submit()
 	})
-	if err == nil || id != nil || !strings.Contains(err.Error(), "incompatible unknown") {
-		t.Fatalf("unknown overlay admitted: %+v %v", id, err)
+	if err == nil || id != nil || committed || !strings.Contains(err.Error(), "incompatible unknown") {
+		t.Fatalf("unknown overlay admitted: %+v %v committed=%v", id, err, committed)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || string(raw) != "base" {

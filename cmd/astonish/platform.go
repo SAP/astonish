@@ -91,17 +91,12 @@ func handlePlatformCommand(args []string) error {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// platform init
-// ---------------------------------------------------------------------------
-
 func handlePlatformInit(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		printPlatformInitUsage()
 		return nil
 	}
 
-	// Parse flags.
 	var pgHost, pgUser, pgPassword, pgSSLMode, suffix string
 	pgPort := 0
 
@@ -144,7 +139,6 @@ func handlePlatformInit(args []string) error {
 		}
 	}
 
-	// Env var fallbacks.
 	if pgHost == "" {
 		pgHost = os.Getenv("PGHOST")
 	}
@@ -165,7 +159,6 @@ func handlePlatformInit(args []string) error {
 		pgSSLMode = os.Getenv("PGSSLMODE")
 	}
 
-	// Defaults.
 	if pgHost == "" {
 		return fmt.Errorf("PostgreSQL host is required (--host or PGHOST)")
 	}
@@ -207,7 +200,6 @@ func handlePlatformInit(args []string) error {
 	}
 	fmt.Println("OK")
 
-	// Determine suffix.
 	var dbAlreadyExists bool
 	if suffix != "" {
 		// User-provided suffix: check if database already exists.
@@ -227,7 +219,6 @@ func handlePlatformInit(args []string) error {
 			fmt.Println("new (will create)")
 		}
 	} else {
-		// Auto-generate suffix with collision avoidance.
 		fmt.Print("Generating instance suffix... ")
 		suffix = config.GenerateInstanceSuffix()
 		for attempts := 0; attempts < 5; attempts++ {
@@ -245,7 +236,6 @@ func handlePlatformInit(args []string) error {
 		fmt.Println(suffix)
 	}
 
-	// Build the platform DSN with the actual platform DB name.
 	platformDBName := config.PlatformDBName(suffix)
 	platformDSN := pgutil.BuildDSN(pgHost, pgPort, pgUser, pgPassword, platformDBName, pgSSLMode)
 
@@ -336,10 +326,6 @@ func printPlatformInitUsage() {
 	fmt.Println("  PGHOST=10.0.0.5 PGPASSWORD=secret astonish platform init")
 }
 
-// ---------------------------------------------------------------------------
-// platform status
-// ---------------------------------------------------------------------------
-
 func handlePlatformStatus(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Println("usage: astonish platform status")
@@ -376,14 +362,12 @@ func handlePlatformStatus(args []string) error {
 	fmt.Println("Mode: platform (PostgreSQL)")
 	fmt.Println()
 
-	// Organization count
 	orgCount, err := es.Organizations().Count(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to count orgs: %w", err)
 	}
 	fmt.Printf("  Organizations:  %d\n", orgCount)
 
-	// User count via raw SQL on the platform DB
 	db := es.PlatformDB()
 	var userCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
@@ -391,7 +375,6 @@ func handlePlatformStatus(args []string) error {
 	}
 	fmt.Printf("  Users:          %d\n", userCount)
 
-	// List organizations with their team counts
 	orgs, err := es.Organizations().List(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to list orgs: %w", err)
@@ -414,14 +397,12 @@ func handlePlatformStatus(args []string) error {
 		}
 	}
 
-	// Database connectivity check
 	fmt.Println()
 	fmt.Print("  Database:       ")
 	var pgVersion string
 	if err := db.QueryRowContext(ctx, `SELECT version()`).Scan(&pgVersion); err != nil {
 		fmt.Println("ERROR - " + err.Error())
 	} else {
-		// Truncate to just the main version line
 		if idx := strings.Index(pgVersion, ","); idx > 0 {
 			pgVersion = pgVersion[:idx]
 		}
@@ -430,10 +411,6 @@ func handlePlatformStatus(args []string) error {
 
 	return nil
 }
-
-// ---------------------------------------------------------------------------
-// platform org <subcommand>
-// ---------------------------------------------------------------------------
 
 func handlePlatformOrgCommand(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -453,10 +430,6 @@ func handlePlatformOrgCommand(args []string) error {
 		return fmt.Errorf("unknown platform org subcommand: %s", args[0])
 	}
 }
-
-// ---------------------------------------------------------------------------
-// platform org create
-// ---------------------------------------------------------------------------
 
 func handlePlatformOrgCreate(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
@@ -499,7 +472,6 @@ func handlePlatformOrgCreate(args []string) error {
 		return fmt.Errorf("--slug is required")
 	}
 
-	// Validate slug format
 	for _, r := range slug {
 		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
 			return fmt.Errorf("invalid slug: must be lowercase alphanumeric with hyphens/underscores")
@@ -510,12 +482,10 @@ func handlePlatformOrgCreate(args []string) error {
 		fmt.Printf("Creating organization '%s' (slug: %s)...\n", name, slug)
 		fmt.Println()
 
-		// Check if slug is already taken
 		if existing, _ := backend.Organizations().GetBySlug(ctx, slug); existing != nil {
 			return fmt.Errorf("organization with slug '%s' already exists", slug)
 		}
 
-		// Create the org record
 		org := &store.Organization{
 			ID:        uuid.New().String(),
 			Name:      name,
@@ -566,7 +536,6 @@ func handlePlatformOrgCreate(args []string) error {
 
 		fmt.Printf("  Default team: %s\n", team.Name)
 
-		// If owner email is specified, add them
 		if ownerEmail != "" {
 			user, userErr := backend.Users().GetByEmail(ctx, strings.ToLower(strings.TrimSpace(ownerEmail)))
 			if userErr != nil {
@@ -578,7 +547,6 @@ func handlePlatformOrgCreate(args []string) error {
 					fmt.Printf("  Owner: %s (%s)\n", user.DisplayName, user.Email)
 				}
 
-				// Add to default team and provision personal schema
 				if err := orgDS.Teams().AddMember(ctx, &store.TeamMembership{
 					UserID:   user.ID,
 					TeamID:   team.ID,
@@ -603,10 +571,6 @@ func handlePlatformOrgCreate(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform org list
-// ---------------------------------------------------------------------------
 
 func handlePlatformOrgList(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
@@ -639,10 +603,6 @@ func handlePlatformOrgList(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform org invite
-// ---------------------------------------------------------------------------
 
 func handlePlatformOrgInvite(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
@@ -714,17 +674,14 @@ func handlePlatformOrgInvite(args []string) error {
 	}
 
 	return withPlatformStore("org", func(ctx context.Context, _ config.PostgresConfig, backend store.PlatformBackend) error {
-		// Look up the organization
 		org, err := backend.Organizations().GetBySlug(ctx, orgSlug)
 		if err != nil {
 			return fmt.Errorf("organization '%s' not found: %w", orgSlug, err)
 		}
 
-		// Check if user exists or create
 		user, err := backend.Users().GetByEmail(ctx, email)
 		userIsNew := false
 		if err != nil || user == nil {
-			// User doesn't exist — create
 			userIsNew = true
 
 			if displayName == "" {
@@ -768,24 +725,20 @@ func handlePlatformOrgInvite(args []string) error {
 			fmt.Printf("Existing user: %s (%s)\n", user.Email, user.DisplayName)
 		}
 
-		// Add user to org
 		if err := backend.Organizations().AddMember(ctx, user.ID, org.ID, role); err != nil {
 			return fmt.Errorf("failed to add user to org: %w", err)
 		}
 		fmt.Printf("  Added to org '%s' as %s\n", org.Name, role)
 
-		// Connect to org DB and add to team
 		orgDS, err := backend.ForOrg(orgSlug)
 		if err != nil {
 			return fmt.Errorf("failed to connect to org database: %w", err)
 		}
 
-		// Provision personal schema
 		if err := orgDS.ProvisionPersonalSchema(ctx, user.ID); err != nil {
 			fmt.Printf("  Warning: failed to provision personal schema: %v\n", err)
 		}
 
-		// Look up team
 		team, err := orgDS.Teams().GetTeamBySlug(ctx, teamSlug)
 		if err != nil {
 			if userIsNew {
@@ -814,10 +767,6 @@ func handlePlatformOrgInvite(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform user <subcommand>
-// ---------------------------------------------------------------------------
 
 func handlePlatformUserCommand(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -848,10 +797,6 @@ func handlePlatformUserCommand(args []string) error {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// platform user list
-// ---------------------------------------------------------------------------
-
 func handlePlatformUserList(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Println("usage: astonish platform user list [--org <slug>]")
@@ -873,7 +818,6 @@ func handlePlatformUserList(args []string) error {
 
 	return withPlatformStore("user", func(ctx context.Context, _ config.PostgresConfig, backend store.PlatformBackend) error {
 		if orgSlug != "" {
-			// List users for a specific org.
 			org, orgErr := backend.Organizations().GetBySlug(ctx, orgSlug)
 			if orgErr != nil {
 				return fmt.Errorf("organization '%s' not found: %w", orgSlug, orgErr)
@@ -900,7 +844,6 @@ func handlePlatformUserList(args []string) error {
 			return nil
 		}
 
-		// List all users.
 		users, err := backend.Users().List(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to list users: %w", err)
@@ -927,10 +870,6 @@ func handlePlatformUserList(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform user show
-// ---------------------------------------------------------------------------
 
 func handlePlatformUserShow(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -962,7 +901,6 @@ func handlePlatformUserShow(args []string) error {
 			fmt.Printf("  OIDC Subject: %s\n", user.OIDCSubject)
 		}
 
-		// Show org memberships.
 		orgs, err := backend.Organizations().GetUserOrgs(ctx, user.ID)
 		if err != nil {
 			fmt.Printf("\n  (failed to load org memberships: %v)\n", err)
@@ -982,10 +920,6 @@ func handlePlatformUserShow(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform user delete
-// ---------------------------------------------------------------------------
 
 func handlePlatformUserDelete(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -1012,10 +946,6 @@ func handlePlatformUserDelete(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform user set-password
-// ---------------------------------------------------------------------------
 
 func handlePlatformUserSetPassword(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -1053,10 +983,6 @@ func handlePlatformUserSetPassword(args []string) error {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// platform user disable / enable
-// ---------------------------------------------------------------------------
-
 func handlePlatformUserSetStatus(args []string, status string) error {
 	verb := "disable"
 	if status == "active" {
@@ -1088,10 +1014,6 @@ func handlePlatformUserSetStatus(args []string, status string) error {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// platform user promote
-// ---------------------------------------------------------------------------
-
 func handlePlatformUserPromote(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println("usage: astonish platform user promote <email>")
@@ -1122,10 +1044,6 @@ func handlePlatformUserPromote(args []string) error {
 		return nil
 	})
 }
-
-// ---------------------------------------------------------------------------
-// platform user demote
-// ---------------------------------------------------------------------------
 
 func handlePlatformUserDemote(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
@@ -1167,10 +1085,6 @@ func handlePlatformUserDemote(args []string) error {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 // promptNewPassword interactively prompts for a new password with confirmation.
 func promptNewPassword() (string, error) {
 	for {
@@ -1203,7 +1117,6 @@ func promptNewPassword() (string, error) {
 
 // generateTempPassword creates a temporary password for invited users.
 func generateTempPassword() string {
-	// Use UUID as a temporary password — it's random enough and always >= 8 chars
 	return uuid.New().String()[:16]
 }
 
@@ -1214,11 +1127,6 @@ func truncateStr(s string, maxLen int) string {
 	}
 	return s[:maxLen-3] + "..."
 }
-
-// ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// platform issue-token
-// ---------------------------------------------------------------------------
 
 // handlePlatformIssueToken obtains an access token via browser-based authentication
 // and prints it to stdout. No credentials are persisted locally.
@@ -1265,7 +1173,6 @@ func handlePlatformIssueToken(args []string) error {
 		}
 	}
 
-	// Resolve server URL: explicit flag > remote config > error
 	if serverURL == "" {
 		cfg, _ := client.LoadRemoteConfig()
 		if cfg != nil && cfg.URL != "" {
@@ -1286,7 +1193,6 @@ func handlePlatformIssueToken(args []string) error {
 	}
 	serverURL = strings.TrimRight(serverURL, "/")
 
-	// Auto-detect mode: if SSO providers exist and no explicit email, use SSO.
 	if !useSSO && email == "" {
 		providers, _ := client.ListSSOProviders(serverURL)
 		if len(providers) > 0 {
@@ -1309,7 +1215,6 @@ func handlePlatformIssueToken(args []string) error {
 			}
 		})
 	} else {
-		// Password mode — prompt if not provided
 		if email == "" {
 			fmt.Fprint(os.Stderr, "Email: ")
 			reader := bufio.NewReader(os.Stdin)
@@ -1348,7 +1253,6 @@ func handlePlatformIssueToken(args []string) error {
 		return enc.Encode(out)
 	}
 
-	// Default: print bare token to stdout (pipe-friendly)
 	fmt.Print(result.AccessToken)
 	return nil
 }
@@ -1379,10 +1283,6 @@ func printPlatformIssueTokenUsage() {
 	fmt.Println("  # Use in scripts:")
 	fmt.Println("  export ASTONISH_TEST_TOKEN=$(astonish platform issue-token --server $URL)")
 }
-
-// ---------------------------------------------------------------------------
-// Usage printers
-// ---------------------------------------------------------------------------
 
 // handlePlatformGenSecret generates a cryptographically secure secret suitable
 // for masterKey or jwtSecret. Prints a single 64-character hex string (32 bytes).

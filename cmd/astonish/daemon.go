@@ -62,13 +62,11 @@ func handleDaemonInstall(args []string) error {
 		return err
 	}
 
-	// Find the binary path
 	binaryPath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("failed to find binary path: %w", err)
 	}
 
-	// Load config for defaults
 	appCfg, err := config.LoadAppConfig()
 	if err != nil {
 		slog.Warn("failed to load app config", "error", err)
@@ -86,7 +84,6 @@ func handleDaemonInstall(args []string) error {
 		logDir = appCfg.Daemon.GetLogDir()
 	}
 
-	// Build env vars from provider config
 	envVars := make(map[string]string)
 
 	// Inherit HOME and PATH so the daemon process can find tools and config.
@@ -116,8 +113,7 @@ func handleDaemonInstall(args []string) error {
 	if appCfg == nil || !appCfg.Storage.IsPostgres() {
 		fleetsDir, flErr := config.GetFleetsDir()
 		if flErr == nil {
-			// Ensure bundled fleets are on disk before loading
-			_, bundleErr := fleet.EnsureBundled(fleetsDir)
+		_, bundleErr := fleet.EnsureBundled(fleetsDir)
 			if bundleErr != nil {
 				slog.Warn("failed to ensure bundled fleets", "error", bundleErr)
 			}
@@ -275,7 +271,6 @@ func handleDaemonStatus() error {
 }
 
 func handleDaemonRun(args []string) error {
-	// Daemon run (foreground) with sandbox enabled needs root.
 	if sandbox.NeedsEscalation() {
 		if cfg, err := config.LoadAppConfig(); err == nil && cfg != nil {
 			if sandbox.IsSandboxEnabled(&cfg.Sandbox) {

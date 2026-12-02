@@ -70,8 +70,6 @@ func printFleetUsage() {
 	fmt.Println("Then type /fleet-plan in the chat, or use the Fleet tab.")
 }
 
-// --- API types ---
-
 type fleetPlanListItemAPI struct {
 	Key         string   `json:"key"`
 	Name        string   `json:"name"`
@@ -155,8 +153,6 @@ type fleetTemplateListItemAPI struct {
 	AgentNames []string `json:"agent_names"`
 }
 
-// --- Subcommand handlers ---
-
 func handleFleetList() error {
 	plans, err := fetchFleetPlans()
 	if err != nil {
@@ -228,7 +224,6 @@ func handleFleetShow(keyOrPrefix string) error {
 
 	p := result.Plan
 
-	// Header
 	fmt.Printf("Fleet Plan: %s\n", p.Name)
 	fmt.Printf("Key:        %s\n", p.Key)
 	if p.Description != "" {
@@ -245,7 +240,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		fmt.Printf("Created:    %s\n", created)
 	}
 
-	// Channel
 	fmt.Println()
 	fmt.Println("Channel")
 	fmt.Println("-------")
@@ -259,7 +253,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		}
 	}
 
-	// Communication Flow
 	if p.Communication != nil && len(p.Communication.Flow) > 0 {
 		fmt.Println()
 		fmt.Println("Communication Flow")
@@ -279,7 +272,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		}
 	}
 
-	// Agents
 	if len(p.Agents) > 0 {
 		fmt.Println()
 		fmt.Println("Agents")
@@ -289,7 +281,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		}
 	}
 
-	// Artifacts
 	if len(p.Artifacts) > 0 {
 		fmt.Println()
 		fmt.Println("Artifacts")
@@ -311,7 +302,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		}
 	}
 
-	// Credentials
 	if len(p.Credentials) > 0 {
 		fmt.Println()
 		fmt.Println("Credentials")
@@ -321,7 +311,6 @@ func handleFleetShow(keyOrPrefix string) error {
 		}
 	}
 
-	// Activation status
 	fmt.Println()
 	fmt.Println("Activation")
 	fmt.Println("----------")
@@ -492,7 +481,6 @@ func handleFleetDelete(keyOrPrefix string) error {
 		return err
 	}
 
-	// Confirmation
 	fmt.Printf("Delete fleet plan %q (%s)? This cannot be undone. [y/N] ", plan.Name, plan.Key)
 	var answer string
 	fmt.Scanln(&answer)
@@ -567,8 +555,6 @@ func handleFleetTemplates() error {
 	return nil
 }
 
-// --- Helpers ---
-
 // fetchFleetPlans fetches fleet plans from the daemon API.
 func fetchFleetPlans() ([]fleetPlanListItemAPI, error) {
 	baseURL := getDaemonBaseURL()
@@ -607,14 +593,12 @@ func findFleetPlanByKey(keyOrPrefix string) (*fleetPlanListItemAPI, error) {
 		return nil, err
 	}
 
-	// Exact key match
 	for _, p := range plans {
 		if p.Key == keyOrPrefix {
 			return &p, nil
 		}
 	}
 
-	// Prefix match
 	var matches []fleetPlanListItemAPI
 	for _, p := range plans {
 		if strings.HasPrefix(p.Key, keyOrPrefix) {
@@ -632,7 +616,6 @@ func findFleetPlanByKey(keyOrPrefix string) (*fleetPlanListItemAPI, error) {
 		return nil, fmt.Errorf("ambiguous key prefix %q matches %d plans: %s", keyOrPrefix, len(matches), strings.Join(keys, ", "))
 	}
 
-	// Case-insensitive name match
 	for _, p := range plans {
 		if strings.EqualFold(p.Name, keyOrPrefix) {
 			return &p, nil

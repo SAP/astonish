@@ -24,7 +24,6 @@ func (s *AutoInitSessionService) Create(ctx context.Context, req *session.Create
 	if req.State == nil {
 		req.State = make(map[string]any)
 	}
-	// Pass to the actual implementation
 	return s.Service.Create(ctx, req)
 }
 

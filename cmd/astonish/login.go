@@ -50,7 +50,6 @@ func handleLoginCommand(args []string) error {
 		}
 	}
 
-	// Validate URL
 	if !strings.HasPrefix(serverURL, "http://") && !strings.HasPrefix(serverURL, "https://") {
 		serverURL = "https://" + serverURL
 	}
@@ -66,7 +65,6 @@ func handleLoginCommand(args []string) error {
 		return handleOAuthLogin(serverURL)
 	}
 
-	// Interactive email/password prompt
 	reader := bufio.NewReader(os.Stdin)
 
 	fmt.Print("Email: ")
@@ -75,7 +73,7 @@ func handleLoginCommand(args []string) error {
 
 	fmt.Print("Password: ")
 	passwordBytes, passErr := term.ReadPassword(int(syscall.Stdin))
-	fmt.Println() // newline after hidden input
+	fmt.Println()
 	if passErr != nil {
 		return fmt.Errorf("failed to read password: %w", passErr)
 	}
@@ -85,13 +83,11 @@ func handleLoginCommand(args []string) error {
 		return fmt.Errorf("email and password are required")
 	}
 
-	// Phase 1: Initial login to authenticate and get available orgs/teams
 	result, err := client.LoginWithPassword(serverURL, email, password, flagOrg, flagTeam)
 	if err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
 
-	// Phase 2: Interactive org selection (if multiple orgs and no flag provided)
 	if flagOrg == "" && len(result.AvailableOrgs) > 1 {
 		selectedOrg, err := promptOrgSelection(result.AvailableOrgs, result.OrgSlug)
 		if err != nil {
@@ -99,7 +95,6 @@ func handleLoginCommand(args []string) error {
 		}
 
 		if selectedOrg != result.OrgSlug {
-			// Re-login with the selected org to get a properly scoped token
 			result, err = client.LoginWithPassword(serverURL, email, password, selectedOrg, "")
 			if err != nil {
 				return fmt.Errorf("login failed (org switch): %w", err)
@@ -110,7 +105,6 @@ func handleLoginCommand(args []string) error {
 		}
 	}
 
-	// Phase 3: Interactive team selection (if multiple teams and no flag provided)
 	if flagTeam == "" && len(result.AvailableTeams) > 1 {
 		selectedTeam, err := promptTeamSelection(result.AvailableTeams, result.TeamSlug)
 		if err != nil {
@@ -118,7 +112,6 @@ func handleLoginCommand(args []string) error {
 		}
 
 		if selectedTeam != result.TeamSlug {
-			// Re-login with the selected org+team to get a properly scoped token
 			result, err = client.LoginWithPassword(serverURL, email, password, result.OrgSlug, selectedTeam)
 			if err != nil {
 				return fmt.Errorf("login failed (team switch): %w", err)

@@ -9,7 +9,6 @@ import (
 func openInEditor(path string) error {
 	editor := os.Getenv("EDITOR")
 	if editor == "" {
-		// Try to find a suitable editor
 		editors := []string{"nano", "vim", "vi", "emacs"}
 		for _, e := range editors {
 			if _, err := exec.LookPath(e); err == nil {
@@ -18,7 +17,6 @@ func openInEditor(path string) error {
 			}
 		}
 		if editor == "" {
-			// Fallback for Windows or if nothing found
 			if _, err := exec.LookPath("notepad"); err == nil {
 				editor = "notepad"
 			} else {

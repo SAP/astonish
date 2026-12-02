@@ -26,7 +26,6 @@ func handleDemoCommand(args []string) error {
 		return err
 	}
 
-	// Generate template if requested
 	if *genTemplate {
 		return generateTemplateScript(*outputPath)
 	}
@@ -36,13 +35,11 @@ func handleDemoCommand(args []string) error {
 		return fmt.Errorf("--script is required")
 	}
 
-	// Load the script
 	script, err := demo.LoadScript(*scriptPath)
 	if err != nil {
 		return fmt.Errorf("failed to load script: %w", err)
 	}
 
-	// Override script values with CLI flags if provided
 	if *width != 800 || script.Width == 0 {
 		script.Width = *width
 	}
@@ -50,7 +47,6 @@ func handleDemoCommand(args []string) error {
 		script.Height = *height
 	}
 
-	// Generate HTML
 	options := demo.GenerateOptions{
 		Title:       *title,
 		Width:       script.Width,
@@ -62,13 +58,11 @@ func handleDemoCommand(args []string) error {
 
 	html := demo.Generate(script, options)
 
-	// Determine output path
 	output := *outputPath
 	if output == "" {
 		output = "demo.html"
 	}
 
-	// Handle relative paths
 	if !filepath.IsAbs(output) {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -77,7 +71,6 @@ func handleDemoCommand(args []string) error {
 		output = filepath.Join(cwd, output)
 	}
 
-	// Write the file
 	if err := demo.SaveHTML(html, output); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}

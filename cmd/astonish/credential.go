@@ -124,7 +124,6 @@ func handleCredentialAdd(name string) error {
 		return err
 	}
 
-	// Check if credential already exists
 	if existing := store.Get(name); existing != nil {
 		var confirm bool
 		err := huh.NewForm(
@@ -143,7 +142,6 @@ func handleCredentialAdd(name string) error {
 		}
 	}
 
-	// Select credential type
 	var credType string
 	err = huh.NewForm(
 		huh.NewGroup(
@@ -295,8 +293,6 @@ func handleCredentialTest(name string) error {
 
 	return nil
 }
-
-// --- Interactive form helpers ---
 
 func collectAPIKeyCred() (*credentials.Credential, error) {
 	header := "Authorization"
@@ -672,7 +668,6 @@ func handleCredentialShow(name string) error {
 		return err
 	}
 
-	// Check master key
 	if store.HasMasterKey() {
 		var password string
 		err := huh.NewForm(
@@ -692,7 +687,6 @@ func handleCredentialShow(name string) error {
 		}
 	}
 
-	// Try named credential first
 	cred := store.Get(name)
 	if cred != nil {
 		fmt.Printf("Credential: %s\n", name)
@@ -757,7 +751,6 @@ func handleCredentialShow(name string) error {
 		return nil
 	}
 
-	// Try flat secret
 	value := store.GetSecret(name)
 	if value != "" {
 		printSecretField("", value)

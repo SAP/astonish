@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// TestParseTapAddArgs tests the argument parsing for tap add command
 func TestParseTapAddArgs(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -78,7 +77,6 @@ func TestParseTapAddArgs(t *testing.T) {
 	}
 }
 
-// TestParseFlowRef tests the flow reference parsing
 func TestParseFlowRef(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -119,11 +117,10 @@ func TestParseFlowRef(t *testing.T) {
 	}
 }
 
-// TestHandleImportCommand tests the flow import command
 func TestHandleImportCommand(t *testing.T) {
 	// Create a temporary directory for test flows
 	tempDir := t.TempDir()
-	
+
 	// Create a valid test YAML file
 	validYAML := `name: test_flow
 description: A test flow
@@ -197,7 +194,6 @@ agent: config
 	}
 }
 
-// TestHandleRemoveCommand tests the flow remove command
 func TestHandleRemoveCommand(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -249,9 +245,7 @@ func TestHandleRemoveCommand(t *testing.T) {
 	}
 }
 
-// TestImportCommandArgsParser tests parsing of --as flag
 func TestImportCommandArgsParser(t *testing.T) {
-	// Test the logic for extracting --as flag value
 	tests := []struct {
 		name         string
 		args         []string
@@ -298,4 +292,3 @@ func TestImportCommandArgsParser(t *testing.T) {
 		})
 	}
 }
-

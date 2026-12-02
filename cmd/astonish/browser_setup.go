@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	"charm.land/lipgloss/v2"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/charmbracelet/huh"
 )
 
 // handleBrowserSetup runs the interactive browser engine configuration flow.
@@ -30,11 +30,9 @@ func handleBrowserSetup() error {
 		}
 	}
 
-	// Build description with current status
 	currentEngine := detectCurrentEngine(cfg)
 	desc := browserStatusDescription(currentEngine, cfg)
 
-	// Step 1: Select browser engine
 	var engine string
 	engineOptions := []huh.Option[string]{
 		huh.NewOption("Default (Chromium, auto-downloaded by Astonish)", "default"),
@@ -127,7 +125,6 @@ func configureBrowserDefault(cfg *config.AppConfig) error {
 // the sandbox builder to use the CloakBrowser engine instead of default
 // Chromium.
 func configureBrowserCloak(cfg *config.AppConfig) error {
-	// 1. Fingerprint platform selection
 	var platform string
 	clearScreen()
 	err := huh.NewForm(
@@ -147,7 +144,6 @@ func configureBrowserCloak(cfg *config.AppConfig) error {
 		return err
 	}
 
-	// 2. Fingerprint seed
 	var seedChoice string
 	clearScreen()
 	err = huh.NewForm(
@@ -232,7 +228,6 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 		return configureBrowserDefault(cfg)
 	}
 
-	// Expand ~ if present
 	if strings.HasPrefix(chromePath, "~/") {
 		home, _ := os.UserHomeDir()
 		if home != "" {
@@ -240,7 +235,6 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Verify the binary exists and runs
 	if !fileExists(chromePath) {
 		printBrowserError(fmt.Sprintf("File not found: %s", chromePath))
 		return fmt.Errorf("chrome binary not found: %s", chromePath)
@@ -256,7 +250,6 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 	fmt.Println()
 
 	cfg.Browser.ChromePath = chromePath
-	// Clear CloakBrowser-specific fields since this is a custom binary
 	cfg.Browser.FingerprintSeed = ""
 	cfg.Browser.FingerprintPlatform = ""
 
@@ -272,7 +265,6 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 // user's machine (or anywhere on the network). The user launches Chrome with
 // --remote-debugging-port and Astonish auto-discovers the CDP WebSocket URL.
 func configureBrowserRemote(cfg *config.AppConfig) error {
-	// Ask for host
 	var host string
 	clearScreen()
 	err := huh.NewForm(
@@ -293,7 +285,6 @@ func configureBrowserRemote(cfg *config.AppConfig) error {
 	}
 	host = strings.TrimSpace(host)
 
-	// Ask for port
 	var portStr string
 	clearScreen()
 	err = huh.NewForm(
@@ -317,7 +308,6 @@ func configureBrowserRemote(cfg *config.AppConfig) error {
 	clearScreen()
 	runSpinner(fmt.Sprintf("Connecting to %s...", endpoint))
 
-	// Probe the endpoint and auto-discover the WebSocket URL
 	wsURL, browserVersion, err := discoverCDPEndpoint(endpoint)
 	if err != nil {
 		fmt.Println()
@@ -335,9 +325,7 @@ func configureBrowserRemote(cfg *config.AppConfig) error {
 
 	printBrowserCheck(true, "Connected", browserVersion)
 
-	// Save config
 	cfg.Browser.RemoteCDPURL = wsURL
-	// Clear local browser fields since we're using a remote browser
 	cfg.Browser.ChromePath = ""
 	cfg.Browser.FingerprintSeed = ""
 	cfg.Browser.FingerprintPlatform = ""
@@ -392,7 +380,6 @@ func discoverCDPEndpoint(endpoint string) (wsURL string, version string, err err
 	wsURL = result.WebSocketDebuggerURL
 	wsURL = strings.Replace(wsURL, "localhost:", endpoint+":", 1)
 	wsURL = strings.Replace(wsURL, "127.0.0.1:", endpoint+":", 1)
-	// Handle case where port is already in the endpoint
 	if !strings.Contains(wsURL, endpoint) {
 		// Replace just the host portion, keeping the path
 		parts := strings.SplitN(wsURL, "/devtools/", 2)

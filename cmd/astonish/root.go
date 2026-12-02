@@ -1,3 +1,4 @@
+// Package astonish implements the CLI dispatch layer for the astonish binary.
 package astonish
 
 import (
@@ -214,17 +215,14 @@ func checkForUpdates() {
 
 	var lastCheck updateCheckData
 
-	// Read last check time
 	if data, err := os.ReadFile(updateFile); err == nil {
 		json.Unmarshal(data, &lastCheck)
 	}
 
-	// Only check every 4 hours
 	if time.Since(lastCheck.LastCheck) < 4*time.Hour {
 		return
 	}
 
-	// Perform update check
 	resp, err := http.Get("https://api.github.com/repos/SAP/astonish/releases/latest")
 	if err != nil {
 		return
@@ -243,14 +241,12 @@ func checkForUpdates() {
 		return
 	}
 
-	// Update last check time
 	os.MkdirAll(astonishDir, 0755)
 	lastCheck.LastCheck = time.Now()
 	if data, err := json.Marshal(lastCheck); err == nil {
 		os.WriteFile(updateFile, data, 0644)
 	}
 
-	// Compare versions (remove 'v' prefix and trim whitespace)
 	current := strings.TrimSpace(version.GetVersion())
 	if len(current) > 0 && current[0] == 'v' {
 		current = current[1:]
@@ -263,12 +259,10 @@ func checkForUpdates() {
 	}
 	latest = strings.TrimSpace(latest)
 
-	// Skip if running development version
 	if current == "" || current == "dev" {
 		return
 	}
 
-	// Use semantic version comparison
 	if isNewerVersion(latest, current) {
 		fmt.Fprintln(os.Stderr)
 		fmt.Fprintf(os.Stderr, "\033[93mA new version of Astonish is available: %s\033[0m\n", result.TagName)

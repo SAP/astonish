@@ -94,7 +94,6 @@ func handleSandboxK8sSmoke(args []string) error {
 		)
 	}
 
-	// Phase F — apply optional CLI overrides on top of the config.
 	if *overlayMode != "" {
 		appCfg.Sandbox.Kubernetes.OverlayMode = *overlayMode
 	}
@@ -150,8 +149,6 @@ func handleSandboxK8sSmoke(args []string) error {
 
 	fmt.Printf("sandbox k8s-smoke: session id = %s\n", sessionID)
 	fmt.Printf("sandbox k8s-smoke: template   = %s\n", *templateID)
-	// Echo the chosen Phase F strategy so the operator can see at a
-	// glance which path the smoke is probing.
 	kc := appCfg.Sandbox.Kubernetes
 	hostUsers := "<unset>"
 	if kc.HostUsers != nil {
@@ -164,7 +161,6 @@ func handleSandboxK8sSmoke(args []string) error {
 	fmt.Printf("sandbox k8s-smoke: overlay    = mode=%s privileged=%v host_users=%s fuse_device=%q runtime_class=%q\n",
 		mode, kc.PrivilegedPods, hostUsers, kc.FuseDeviceResource, kc.RuntimeClassName)
 
-	// --- Step 1: CreateSession ----------------------------------------
 	step := func(label string, fn func() error) error {
 		fmt.Printf("  [%s] ...", label)
 		start := time.Now()
@@ -182,7 +178,6 @@ func handleSandboxK8sSmoke(args []string) error {
 		_, err := backend.CreateSession(ctx, spec)
 		return err
 	}); err != nil {
-		// CreateSession failed → nothing to clean up.
 		return fmt.Errorf("sandbox k8s-smoke: %w", err)
 	}
 
@@ -209,7 +204,6 @@ func handleSandboxK8sSmoke(args []string) error {
 	}
 	defer cleanupSession()
 
-	// --- Step 2: Exec -------------------------------------------------
 	var execOut *sandbox.ExecResult
 	if err := step("Exec echo", func() error {
 		var xerr error
@@ -230,7 +224,6 @@ func handleSandboxK8sSmoke(args []string) error {
 		return fmt.Errorf("sandbox k8s-smoke: %w", err)
 	}
 
-	// --- Step 3: PushFile / PullFile roundtrip ------------------------
 	const probePath = "/tmp/astonish-smoke-probe.txt"
 	probeBody := []byte("smoke-" + sessionID)
 
@@ -258,7 +251,6 @@ func handleSandboxK8sSmoke(args []string) error {
 		return fmt.Errorf("sandbox k8s-smoke: %w", err)
 	}
 
-	// --- Step 4: SessionState sanity check ----------------------------
 	if err := step("SessionState", func() error {
 		st, err := backend.SessionState(ctx, sessionID)
 		if err != nil {

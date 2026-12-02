@@ -19,7 +19,6 @@ func TestParseChatFlags_ResumeAndDebug(t *testing.T) {
 }
 
 func TestParseChatFlags_ClearModelRequiresResume_AtCommand(t *testing.T) {
-	// handleChatCommand validates this; parse alone allows the combo.
 	flags, err := parseChatFlags([]string{"--clear-model"})
 	if err != nil {
 		t.Fatalf("parse error: %v", err)

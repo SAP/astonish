@@ -31,7 +31,6 @@ func handleStatusCommand(_ []string) error {
 		fmt.Printf("User:   %s\n", cfg.UserEmail)
 	}
 
-	// Check connectivity
 	c, err := client.New()
 	if err != nil {
 		fmt.Printf("\nStatus: disconnected (%s)\n", err)

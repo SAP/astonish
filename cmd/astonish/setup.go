@@ -42,10 +42,6 @@ import (
 )
 
 func handleSetupCommand() error {
-	// Docker OverlayFS sessions do not need host overlay mounts, so the
-	// wizard no longer re-execs via sudo.
-
-	// Load config
 	cfg, err := config.LoadAppConfig()
 	if err != nil {
 		fmt.Printf("Error loading config: %v\n", err)
@@ -56,9 +52,6 @@ func handleSetupCommand() error {
 		}
 	}
 
-	// --- DEPLOYMENT MODE STEP ---
-	// Ask the user to choose between SQLite (default) and PostgreSQL backends.
-	// Only show this if the backend isn't already configured.
 	if cfg.Storage.Backend == "" {
 		if err := handleDeploymentModeSetup(cfg); err != nil {
 			if isUserAborted(err) {
@@ -76,8 +69,6 @@ func handleSetupCommand() error {
 		}
 	}
 
-	// Make provider setup optional (like web search tools).
-	// First check if providers already exist in the platform DB (sqlite or postgres).
 	hasExisting, _ := platformHasProviders(cfg)
 	if !hasExisting {
 		hasExisting = len(cfg.Providers) > 0
@@ -85,7 +76,6 @@ func handleSetupCommand() error {
 
 	configureProvider := false
 	if hasExisting {
-		// Already configured in platform DB or config — offer reconfigure.
 		var reconfigure bool
 		clearScreen()
 		err = huh.NewForm(
@@ -107,7 +97,6 @@ func handleSetupCommand() error {
 			printSuccess("Keeping existing provider configuration.")
 		}
 	} else {
-		// Nothing configured yet — offer to set one up now or skip.
 		var setupProvider bool
 		clearScreen()
 		err = huh.NewForm(
@@ -131,7 +120,6 @@ func handleSetupCommand() error {
 	}
 
 	if configureProvider {
-		// Build list of existing providers with their types
 		var existingOptions []huh.Option[string]
 		existingProviderTypes := make(map[string]string)
 
@@ -146,16 +134,13 @@ func handleSetupCommand() error {
 			existingProviderTypes[name] = providerType
 		}
 
-		// Sort existing options by name
 		sort.Slice(existingOptions, func(i, j int) bool {
 			return existingOptions[i].Value < existingOptions[j].Value
 		})
 
-		// Add "Add new provider" option at the end
 		const addNewValue = "__add_new__"
 		existingOptions = append(existingOptions, huh.NewOption("+ Add new provider", addNewValue))
 
-		// --- STEP 1: Select existing or add new ---
 		var selectedInstance string
 		clearScreen()
 		err = huh.NewForm(
@@ -176,18 +161,13 @@ func handleSetupCommand() error {
 
 		if selectedInstance == addNewValue {
 			isNewProvider = true
-			// --- STEP 2: Provider Type (for new provider) ---
 			selectedProviderID = selectProviderType()
-			// Initialize provider config for new provider
 			cfg.Providers[addNewValue] = make(config.ProviderConfig)
 		} else {
-			// Editing existing provider
 			selectedProviderID = existingProviderTypes[selectedInstance]
 			if selectedProviderID == "" {
-				// Fallback: try to infer from instance name
 				selectedProviderID = selectedInstance
 			}
-			// Initialize provider config if nil
 			if cfg.Providers[selectedInstance] == nil {
 				cfg.Providers[selectedInstance] = make(config.ProviderConfig)
 			}
@@ -195,7 +175,6 @@ func handleSetupCommand() error {
 
 		pCfg := cfg.Providers[selectedInstance]
 
-		// --- STEP 3: Configuration Form ---
 		switch selectedProviderID {
 		case "anthropic":
 			runAPIKeyForm("Anthropic API Key", "api_key", pCfg)
@@ -290,7 +269,6 @@ func handleSetupCommand() error {
 			// Use the well-known public Grok CLI OAuth client_id (not a secret)
 			clientID := xai_oauth.DefaultClientID
 			pCfg["client_id"] = clientID
-			// Run device-code flow
 			fmt.Println("\nInitiating xAI OAuth device authorization...")
 			dcResp, err := xai_oauth.RequestDeviceCode(context.Background(), clientID)
 			if err != nil {
@@ -303,7 +281,6 @@ func handleSetupCommand() error {
 			if err != nil {
 				return fmt.Errorf("OAuth authorization failed: %w", err)
 			}
-			// Store tokens in config
 			pCfg["access_token"] = tokenResp.AccessToken
 			pCfg["refresh_token"] = tokenResp.RefreshToken
 			expiresAt := time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
@@ -380,7 +357,6 @@ func handleSetupCommand() error {
 			}
 		case "sap_ai_core":
 			runSAPAICoreForm(pCfg)
-			// Special handling for SAP AI Core model selection
 			if err := fetchAndSelectSAPModel(pCfg, cfg); err != nil {
 				if isUserAborted(err) {
 					fmt.Println("Setup aborted by user; no changes were saved.")
@@ -388,16 +364,12 @@ func handleSetupCommand() error {
 				}
 				fmt.Printf("Warning: Failed to fetch/select SAP models: %v\n", err)
 			} else {
-				// Skip generic model selection if we did it specifically for SAP
 				goto SaveConfig
 			}
 		default:
-			// Unknown provider type - ask for instance name to continue
 			selectedProviderID = selectProviderType()
 		}
 
-		// --- STEP 4: Default Model Selection (Generic) ---
-		// Only ask if not already handled (like in SAP AI Core)
 		{
 			var defaultModel string = cfg.General.DefaultModel
 			clearScreen()
@@ -415,7 +387,6 @@ func handleSetupCommand() error {
 		}
 
 	SaveConfig:
-		// For new providers, ask for instance name at the end
 		if isNewProvider {
 			var instanceName string
 			clearScreen()
@@ -435,7 +406,6 @@ func handleSetupCommand() error {
 				return fmt.Errorf("instance name is required")
 			}
 
-			// Migrate config from temp key to final name
 			if instanceName != selectedInstance {
 				cfg.Providers[instanceName] = pCfg
 				cfg.Providers[instanceName]["type"] = selectedProviderID
@@ -445,13 +415,11 @@ func handleSetupCommand() error {
 				cfg.Providers[instanceName]["type"] = selectedProviderID
 			}
 		} else if cfg.Providers[selectedInstance] != nil {
-			// Ensure type is set for existing providers
 			if cfg.Providers[selectedInstance]["type"] == "" {
 				cfg.Providers[selectedInstance]["type"] = selectedProviderID
 			}
 		}
 
-		// Set as default provider
 		cfg.General.DefaultProvider = selectedInstance
 
 		// In platform mode, save provider config to the platform database.
@@ -465,13 +433,11 @@ func handleSetupCommand() error {
 			}
 		}
 
-		// Save secrets to encrypted credential store (instead of plaintext config.yaml)
 		if err := saveProviderSecretsToStore(selectedInstance, selectedProviderID, pCfg); err != nil {
 			fmt.Printf("Warning: Failed to save secrets to credential store: %v\n", err)
 			fmt.Println("Secrets will be saved in config.yaml as fallback.")
 		}
 
-		// Save config (secrets have been scrubbed from pCfg by saveProviderSecretsToStore)
 		if err := config.SaveAppConfig(cfg); err != nil {
 			return fmt.Errorf("error saving config: %w", err)
 		}
@@ -483,21 +449,18 @@ func handleSetupCommand() error {
 		printSuccess(fmt.Sprintf("%s (%s) configured successfully!", selectedInstance, displayName))
 	}
 
-	// --- Web Tool Setup ---
 	if err := handleWebToolSetup(); err != nil {
 		if !isUserAborted(err) {
 			fmt.Printf("Warning: Web tool setup failed: %v\n", err)
 		}
 	}
 
-	// --- Browser Setup ---
 	if err := handleBrowserSetup(); err != nil {
 		if !isUserAborted(err) {
 			fmt.Printf("Warning: Browser setup failed: %v\n", err)
 		}
 	}
 
-	// --- Sandbox Setup ---
 	if err := handleSandboxSetup(); err != nil {
 		if !isUserAborted(err) {
 			fmt.Printf("Warning: Sandbox setup failed: %v\n", err)
@@ -542,8 +505,6 @@ func selectProviderType() string {
 
 	return selectedProviderID
 }
-
-// Helper functions for forms
 
 func runAPIKeyForm(title string, key string, pCfg config.ProviderConfig) {
 	clearScreen()
@@ -740,13 +701,11 @@ func saveProviderToPlatformDB(cfg *config.AppConfig, instanceName string, pCfg c
 		return fmt.Errorf("unsupported storage backend for platform provider save: %s", cfg.Storage.Backend)
 	}
 
-	// Load existing settings (preserve any already-configured providers).
 	settings, err := settingsStore.Get(ctx)
 	if err != nil {
 		return fmt.Errorf("load platform settings: %w", err)
 	}
 
-	// Merge the new provider into existing settings.
 	if settings.Providers == nil {
 		settings.Providers = make(map[string]map[string]string)
 	}
@@ -783,7 +742,6 @@ func saveProviderSecretsToStore(instanceName, providerType string, pCfg config.P
 		return fmt.Errorf("open credential store: %w", err)
 	}
 
-	// Determine which keys are secret for this provider type
 	secretKeys := []string{"api_key"} // default
 	switch providerType {
 	case "sap_ai_core":
@@ -814,7 +772,6 @@ func saveProviderSecretsToStore(instanceName, providerType string, pCfg config.P
 		return fmt.Errorf("save secrets: %w", err)
 	}
 
-	// Scrub secrets from pCfg so they don't end up in config.yaml
 	for _, key := range secretKeys {
 		delete(pCfg, key)
 	}
@@ -894,7 +851,6 @@ func fetchAndSelectGoogleModel(pCfg config.ProviderConfig, appCfg *config.AppCon
 		return fmt.Errorf("no models found")
 	}
 
-	// Create options for huh.Select
 	var options []huh.Option[string]
 	for _, m := range models {
 		options = append(options, huh.NewOption(m, m))
@@ -931,7 +887,6 @@ func fetchAndSelectOpenRouterModel(pCfg config.ProviderConfig, appCfg *config.Ap
 		return fmt.Errorf("no models found")
 	}
 
-	// Create Options dynamically
 	var modelOptions []huh.Option[string]
 	for _, m := range models {
 		label := fmt.Sprintf("[%s] %s", m.Group, m.DisplayName)
@@ -1191,7 +1146,6 @@ func fetchAndSelectAnthropicModel(pCfg config.ProviderConfig, appCfg *config.App
 		return fmt.Errorf("no models found")
 	}
 
-	// Create options for huh.Select
 	var options []huh.Option[string]
 	for _, m := range models {
 		options = append(options, huh.NewOption(m, m))
@@ -1452,7 +1406,6 @@ func fetchAndSelectOpenAICompatModel(pCfg config.ProviderConfig, appCfg *config.
 
 // handleWebToolSetup prompts the user to configure a standard web tool MCP server.
 func handleWebToolSetup() error {
-	// Check if any web tool is already configured
 	appCfg, err := config.LoadAppConfig()
 	if err == nil && appCfg.General.WebSearchTool != "" {
 		var reconfigure bool
@@ -1470,7 +1423,6 @@ func handleWebToolSetup() error {
 		}
 	}
 
-	// Ask if user wants to set up web tools
 	var setupWeb bool
 	clearScreen()
 	err = huh.NewForm(
@@ -1490,7 +1442,6 @@ func handleWebToolSetup() error {
 		return nil
 	}
 
-	// Show available standard servers
 	servers := config.GetStandardServers()
 	var serverOptions []huh.Option[string]
 	for _, srv := range servers {
@@ -1524,7 +1475,6 @@ func handleWebToolSetup() error {
 		return fmt.Errorf("unknown server: %s", selectedServer)
 	}
 
-	// Collect env var values
 	envValues := make(map[string]string)
 	for _, ev := range srv.EnvVars {
 		var val string
@@ -1548,11 +1498,9 @@ func handleWebToolSetup() error {
 		envValues[ev.Name] = val
 	}
 
-	// Install the server
 	clearScreen()
 	runSpinner(fmt.Sprintf("Configuring %s...", srv.DisplayName))
 
-	// Save API key to credential store
 	storeKeyInConfig := true // fallback to config if store fails
 	configDir, err := config.GetConfigDir()
 	if err != nil {
@@ -1628,7 +1576,6 @@ func handleSandboxSetup() error {
 				continue
 			}
 
-			// User chose to skip — show security warning
 			var acceptRisk bool
 			clearScreen()
 			err = huh.NewForm(
@@ -1674,10 +1621,6 @@ func handleSandboxSetup() error {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Deployment Mode Setup
-// ---------------------------------------------------------------------------
-
 // handleDeploymentModeSetup asks the user to choose between SQLite (default)
 // and PostgreSQL platform backends.
 func handleDeploymentModeSetup(cfg *config.AppConfig) error {
@@ -1704,7 +1647,6 @@ func handleDeploymentModeSetup(cfg *config.AppConfig) error {
 	case "sqlite":
 		return handleSQLitePlatformSetup(cfg)
 	default:
-		// Platform mode: collect PostgreSQL connection details.
 		return handlePlatformModeSetup(cfg)
 	}
 }
@@ -1774,12 +1716,10 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 		return err
 	}
 
-	// Validate
 	if pgPassword == "" {
 		return fmt.Errorf("PostgreSQL password is required")
 	}
 
-	// Parse port
 	port := 5432
 	if pgPort != "" {
 		if _, scanErr := fmt.Sscanf(pgPort, "%d", &port); scanErr != nil {
@@ -1787,7 +1727,6 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Generate a unique instance suffix for this deployment.
 	suffix := config.GenerateInstanceSuffix()
 
 	// Build a temporary DSN and open a single *sql.DB connection for the
@@ -1820,7 +1759,6 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 		suffix = config.GenerateInstanceSuffix()
 	}
 
-	// Build DSN with the actual platform DB name.
 	platformDBName := config.PlatformDBName(suffix)
 	platformDSN := pgutil.BuildDSN(pgHost, port, pgUser, pgPassword, platformDBName, pgSSLMode)
 
@@ -1839,7 +1777,6 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 		fmt.Printf("  ✗ Failed: %v\n", err)
 		fmt.Println()
 
-		// Offer to retry or abort.
 		var retry bool
 		retryErr := huh.NewForm(
 			huh.NewGroup(
@@ -1856,7 +1793,6 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 		if retry {
 			return handlePlatformModeSetup(cfg)
 		}
-		// User chose to skip — stay in personal mode.
 		return nil
 	}
 
@@ -1864,7 +1800,6 @@ func handlePlatformModeSetup(cfg *config.AppConfig) error {
 	adminDB.Close()
 	fmt.Println()
 
-	// Generate JWT secret and save to config.
 	jwtSecret := config.GenerateJWTSecret()
 
 	cfg.Storage.Backend = "postgres"
@@ -1964,7 +1899,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		return fmt.Errorf("create data directory: %w", err)
 	}
 
-	// Bootstrap the platform schema via entstore.
 	ctx := context.Background()
 	entCfg := entstore.Config{
 		DSN:     "file:" + filepath.Join(dataDir, "platform.db"),
@@ -1977,7 +1911,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		return err
 	}
 
-	// Open the store and seed initial admin user, org, team, and personal databases.
 	_, es, err := entstore.NewPlatformServices(ctx, entCfg)
 	if err != nil {
 		fmt.Println()
@@ -1989,7 +1922,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 
 	now := time.Now()
 
-	// Step 1: Create admin user (or retrieve existing one by email).
 	var userID string
 	existingUser, err := es.Users().GetByEmail(ctx, adminEmail)
 	if err != nil {
@@ -2017,7 +1949,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Step 2: Create organization (or retrieve existing one by slug).
 	var orgID string
 	existingOrg, err := es.Organizations().GetBySlug(ctx, orgSlug)
 	if err != nil {
@@ -2039,17 +1970,14 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Step 3: Create membership.
 	if err := es.Organizations().AddMember(ctx, userID, orgID, "owner"); err != nil {
 		return fmt.Errorf("add org membership: %w", err)
 	}
 
-	// Step 4: Provision org data directory and database.
 	if err := es.ProvisionOrg(ctx, orgID, orgSlug); err != nil {
 		return fmt.Errorf("provision org: %w", err)
 	}
 
-	// Step 5: Open org store and create team if needed.
 	orgStore, err := es.ForOrg(orgSlug)
 	if err != nil {
 		return fmt.Errorf("open org store: %w", err)
@@ -2074,12 +2002,10 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Step 6: Provision team database.
 	if err := orgStore.ProvisionTeam(ctx, teamSlug); err != nil {
 		return fmt.Errorf("provision team: %w", err)
 	}
 
-	// Step 7: Provision personal database.
 	if err := orgStore.ProvisionPersonalSchema(ctx, userID); err != nil {
 		return fmt.Errorf("provision personal schema: %w", err)
 	}
@@ -2088,7 +2014,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 	fmt.Println("  ✓ Organization and team created")
 	fmt.Println("  ✓ Admin user created")
 
-	// Generate a master key for secret encryption and write to .store_key
 	masterKey, err := generateMasterKey()
 	if err != nil {
 		fmt.Printf("  ⚠ Warning: could not generate master key: %v (secrets will be stored unencrypted)\n", err)
@@ -2104,7 +2029,6 @@ func handleSQLitePlatformSetup(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Generate JWT secret and save to config.
 	jwtSecret := config.GenerateJWTSecret()
 
 	cfg.Storage.Backend = "sqlite"

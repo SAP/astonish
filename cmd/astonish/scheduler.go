@@ -121,7 +121,6 @@ func handleSchedulerList() error {
 		nextRun := "-"
 		if j.NextRun != nil {
 			nextRun = *j.NextRun
-			// Shorten ISO format for display
 			if len(nextRun) > 16 {
 				nextRun = nextRun[:16]
 			}
@@ -302,14 +301,12 @@ func findJobByIDOrName(idOrName string) (*schedulerJobAPI, error) {
 		return nil, err
 	}
 
-	// Exact ID match
 	for _, j := range jobs {
 		if j.ID == idOrName {
 			return &j, nil
 		}
 	}
 
-	// Partial ID match
 	var partials []schedulerJobAPI
 	for _, j := range jobs {
 		if strings.HasPrefix(j.ID, idOrName) {
@@ -323,7 +320,6 @@ func findJobByIDOrName(idOrName string) (*schedulerJobAPI, error) {
 		return nil, fmt.Errorf("ambiguous ID prefix %q matches %d jobs", idOrName, len(partials))
 	}
 
-	// Name match (case-insensitive)
 	for _, j := range jobs {
 		if strings.EqualFold(j.Name, idOrName) {
 			return &j, nil

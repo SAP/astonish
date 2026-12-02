@@ -19,14 +19,12 @@ func init() {
 // Version is set at build time via -ldflags (for backward compat with CI)
 var Version = "dev"
 
-// Version information
 const (
 	Name   = "Astonish AI Companion"
 	Author = "Rafael Schardosin Silva"
 	GitHub = "https://github.com/SAP/astonish"
 )
 
-// ASCII Logo with colors using lipgloss
 var asciiLogo = `
     ___         __              _      __
    /   |  _____/ /_____  ____  (_)____/ /_
@@ -36,7 +34,6 @@ var asciiLogo = `
 `
 
 func printVersion() {
-	// Styles
 	logoStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("205")). // Pink/Magenta
 		Bold(true)
@@ -52,11 +49,9 @@ func printVersion() {
 		Foreground(lipgloss.Color("39")). // Blue
 		Underline(true)
 
-	// Print logo
 	fmt.Println(logoStyle.Render(asciiLogo))
 	fmt.Println()
 
-	// Print version info
 	fmt.Println(labelStyle.Render(Name))
 	fmt.Printf("%s %s\n", labelStyle.Render("Version:"), valueStyle.Render(version.GetVersion()))
 	fmt.Printf("%s %s\n", labelStyle.Render("Author:"), valueStyle.Render(Author))

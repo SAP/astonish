@@ -8,16 +8,16 @@ import (
 	"sync"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// terminalUpgrader upgrades HTTP connections to WebSocket for the terminal.
 var terminalUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
 	CheckOrigin: func(r *http.Request) bool {
-		return true // Same-origin enforced by auth middleware
+		return true
 	},
 }
 
@@ -32,30 +32,21 @@ type terminalResizeMsg struct {
 // It opens a PTY session inside a running team template editor session and
 // bridges the WebSocket to the session's stdin/stdout.
 //
-// The implementation is backend-agnostic: it delegates to sandbox.Backend's
-// ExecInteractive method, which handles both Incus containers and K8s pods.
-//
-// The session ID is derived server-side from the team slug — never from
-// user-supplied query parameters — to prevent accessing arbitrary sessions.
-//
 // Protocol:
 //   - Binary messages from client → session stdin (keystrokes)
 //   - Binary messages from server → session stdout (terminal output)
 //   - Text messages from client: JSON control messages (e.g., {"type":"resize","cols":120,"rows":40})
 func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
-	// Require team admin
 	if !RequireTeamAdmin(w, r) {
 		return
 	}
 
-	// Derive session ID from team slug
 	tc := store.TenantContextFrom(r.Context())
 	if tc == nil || tc.TeamSlug == "" {
 		respondError(w, http.StatusBadRequest, "Team context required")
 		return
 	}
 
-	// Build backend
 	backend, cleanup, err := sandboxBackendForTeamTemplate(r)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "Sandbox unavailable: "+err.Error())
@@ -65,7 +56,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		defer cleanup()
 	}
 
-	// Verify the editor session exists and is running
 	sessionID := teamTemplateSessionID(tc.TeamSlug)
 	state, _ := backend.SessionState(r.Context(), sessionID)
 	if state == sandbox.SessionStateGone {
@@ -77,7 +67,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Upgrade to WebSocket
 	ws, err := terminalUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error("terminal WebSocket upgrade failed", "component", "sandbox-terminal", "error", err)
@@ -85,15 +74,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 
-	// Start interactive shell via the Backend interface.
-	//
-	// K8s: kubectl exec lands in the pod's base namespace (bare Debian),
-	//   not PID 1's chroot (/sandbox/rootfs where runtimes are installed).
-	//   The astonish-shell wrapper does `exec chroot /sandbox/rootfs "$@"`
-	//   to enter the composed overlay.
-	//
-	// Incus: the overlay IS the container's root filesystem — no chroot
-	//   needed. Commands execute directly in the correct namespace.
 	var shellCmd []string
 	if backend.Kind() == sandbox.BackendKindK8s {
 		shellCmd = []string{"/usr/local/bin/astonish-shell"}
@@ -115,7 +95,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 
 	var wg sync.WaitGroup
 
-	// Goroutine: session stdout → WebSocket (binary frames)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -132,7 +111,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 				if err != io.EOF {
 					slog.Debug("terminal stdout read error", "component", "sandbox-terminal", "error", err)
 				}
-				// Send close frame to client
 				ws.WriteMessage(websocket.CloseMessage,
 					websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Shell exited"))
 				return
@@ -140,7 +118,6 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Main loop: WebSocket → session stdin + control messages
 	for {
 		msgType, msg, err := ws.ReadMessage()
 		if err != nil {
@@ -152,14 +129,12 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 
 		switch msgType {
 		case websocket.BinaryMessage:
-			// Raw input → session stdin
 			if _, err := stream.Write(msg); err != nil {
 				slog.Debug("terminal stdin write error", "component", "sandbox-terminal", "error", err)
 				goto done
 			}
 
 		case websocket.TextMessage:
-			// Control message (resize)
 			var ctrl terminalResizeMsg
 			if err := json.Unmarshal(msg, &ctrl); err != nil {
 				slog.Debug("terminal invalid control msg", "component", "sandbox-terminal", "raw", string(msg))
@@ -174,9 +149,7 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 done:
-	// Close the stream to signal the process to exit
 	stream.Close()
 
-	// Wait for stdout goroutine to finish
 	wg.Wait()
 }

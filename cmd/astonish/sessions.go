@@ -50,7 +50,6 @@ func handleSessionsCommand(args []string) error {
 		return handleSessionsRepair(args[1], args[2:])
 	}
 
-	// Remote mode: delegate to API
 	if client.IsRemoteMode() {
 		return handleSessionsRemote(args)
 	}
@@ -110,7 +109,6 @@ func handleSessionsList() error {
 		return nil
 	}
 
-	// Sort by UpdatedAt descending, excluding sub-sessions
 	metas := make([]persistentsession.SessionMeta, 0, len(data.Sessions))
 	for _, m := range data.Sessions {
 		if m.ParentID != "" {
@@ -130,7 +128,6 @@ func handleSessionsList() error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tTITLE\tMESSAGES\tUPDATED\tAGE")
 
-	// Compute shortest unique prefix for each session ID
 	allIDs := make([]string, len(metas))
 	for i, m := range metas {
 		allIDs[i] = m.ID
@@ -158,7 +155,6 @@ func handleSessionsList() error {
 }
 
 func handleSessionsShow(sessionID string, flags []string) error {
-	// Parse flags
 	opts := TraceOpts{}
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
@@ -209,7 +205,6 @@ func handleSessionsShow(sessionID string, flags []string) error {
 		return fmt.Errorf("failed to resolve sessions dir: %w", err)
 	}
 
-	// Try to find session by prefix match
 	index := persistentsession.NewSessionIndex(sessDir + "/index.json")
 	fullID, err := resolveSessionID(index, sessionID)
 	if err != nil {
@@ -221,7 +216,6 @@ func handleSessionsShow(sessionID string, flags []string) error {
 		return fmt.Errorf("session not found: %w", err)
 	}
 
-	// Load the transcript
 	transcriptPath := fmt.Sprintf("%s/%s/%s/%s.jsonl", sessDir, meta.AppName, meta.UserID, meta.ID)
 	transcript := persistentsession.NewTranscript(transcriptPath)
 
@@ -243,14 +237,12 @@ func handleSessionsShow(sessionID string, flags []string) error {
 	if opts.JSONOutput {
 		entries, toolCalls, toolErrors := collectTraceEntries(events, "", opts)
 
-		// Include sub-session traces when --recursive is set
 		if opts.Recursive {
 			childEntries, childTC, childTE := collectChildSessionEntries(sessDir, fullID, index, opts)
 			entries = append(entries, childEntries...)
 			toolCalls += childTC
 			toolErrors += childTE
 
-			// Sort all entries chronologically so parent and child events interleave
 			sort.Slice(entries, func(i, j int) bool {
 				return entries[i].Timestamp < entries[j].Timestamp
 			})
@@ -276,7 +268,6 @@ func handleSessionsShow(sessionID string, flags []string) error {
 		return nil
 	}
 
-	// Print metadata header
 	fmt.Printf("Session: %s\n", meta.ID)
 	fmt.Printf("App:     %s\n", meta.AppName)
 	fmt.Printf("User:    %s\n", meta.UserID)
@@ -287,7 +278,6 @@ func handleSessionsShow(sessionID string, flags []string) error {
 	}
 	fmt.Printf("Events:  %d\n", len(events))
 
-	// Show sub-session count if any
 	children, _ := index.ListChildren(fullID)
 	if len(children) > 0 {
 		fmt.Printf("Sub-sessions: %d\n", len(children))
@@ -298,10 +288,8 @@ func handleSessionsShow(sessionID string, flags []string) error {
 		return nil
 	}
 
-	// Render the trace
 	renderSessionTrace(events, opts)
 
-	// Render child sessions inline if --recursive
 	if opts.Recursive && len(children) > 0 {
 		renderChildSessions(sessDir, fullID, index, opts)
 	}
@@ -331,19 +319,16 @@ func handleSessionsDelete(sessionID string) error {
 		return err
 	}
 
-	// Get metadata for transcript path
 	meta, err := index.Get(fullID)
 	if err != nil {
 		return fmt.Errorf("session not found: %w", err)
 	}
 
-	// Cascade: remove child sub-session transcripts (and their sidecars).
 	children, _ := index.ListChildren(fullID)
 	for _, child := range children {
 		removeSessionFiles(sessDir, child.AppName, child.UserID, child.ID)
 	}
 
-	// Remove the parent's transcript and sidecar files.
 	removeSessionFiles(sessDir, meta.AppName, meta.UserID, meta.ID)
 
 	// Remove from index (cascades children automatically)
@@ -351,7 +336,6 @@ func handleSessionsDelete(sessionID string) error {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
-	// Best-effort: destroy sandbox container if one exists for this session
 	sandbox.TryDestroySession(appCfg, fullID, nil)
 	for _, child := range children {
 		sandbox.TryDestroySession(appCfg, child.ID, nil)
@@ -407,7 +391,6 @@ func handleSessionsRepair(sessionID string, flags []string) error {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
 
-	// Walk the whole chain: ancestors of the given id, then descendants.
 	store, err := persistentsession.NewFileStore(sessDir)
 	if err != nil {
 		return fmt.Errorf("failed to open session store: %w", err)
@@ -521,7 +504,6 @@ func handleSessionsClear() error {
 		return nil
 	}
 
-	// Confirmation prompt
 	fmt.Printf("This will delete all %d session(s). Are you sure? [y/N] ", count)
 	reader := bufio.NewReader(os.Stdin)
 	answer, _ := reader.ReadString('\n')
@@ -531,16 +513,13 @@ func handleSessionsClear() error {
 		return nil
 	}
 
-	// Delete all transcript files
 	deleted := 0
 	for id, meta := range data.Sessions {
 		removeSessionFiles(sessDir, meta.AppName, meta.UserID, meta.ID)
-		// Best-effort: destroy sandbox container if one exists
 		sandbox.TryDestroySession(appCfg, id, nil)
 		deleted++
 	}
 
-	// Clear the index
 	data.Sessions = make(map[string]persistentsession.SessionMeta)
 	if err := index.Save(data); err != nil {
 		return fmt.Errorf("failed to save cleared index: %w", err)
@@ -557,12 +536,10 @@ func resolveSessionID(index *persistentsession.SessionIndex, partial string) (st
 		return "", fmt.Errorf("failed to load index: %w", err)
 	}
 
-	// Exact match first
 	if _, ok := data.Sessions[partial]; ok {
 		return partial, nil
 	}
 
-	// Prefix match
 	var matches []string
 	for id := range data.Sessions {
 		if strings.HasPrefix(id, partial) {
@@ -692,7 +669,6 @@ func handleSessionsListRemote(c *client.Client) error {
 }
 
 func handleSessionsShowRemote(c *client.Client, id string, flags []string) error {
-	// Parse flags (same as local mode)
 	opts := TraceOpts{}
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
@@ -776,7 +752,6 @@ func handleSessionsShowRemote(c *client.Client, id string, flags []string) error
 
 // renderRemoteSessionDetail pretty-prints a session detail response as a readable conversation.
 func renderRemoteSessionDetail(detail map[string]any, verbose bool) {
-	// Print metadata header
 	id, _ := detail["id"].(string)
 	title, _ := detail["title"].(string)
 	createdAt, _ := detail["createdAt"].(string)
@@ -793,7 +768,6 @@ func renderRemoteSessionDetail(detail map[string]any, verbose bool) {
 		fmt.Printf("Updated: %s\n", updatedAt)
 	}
 
-	// Usage summary
 	if usage, ok := detail["totalUsage"].(map[string]any); ok {
 		input, _ := usage["inputTokens"].(float64)
 		output, _ := usage["outputTokens"].(float64)
@@ -802,7 +776,6 @@ func renderRemoteSessionDetail(detail map[string]any, verbose bool) {
 		}
 	}
 
-	// Messages
 	messages, _ := detail["messages"].([]any)
 	if len(messages) == 0 {
 		fmt.Println("\nNo messages recorded.")
@@ -918,7 +891,6 @@ func renderRemoteSessionDetail(detail map[string]any, verbose bool) {
 // This is used for -r (recursive) and -n (last N) where we need the trace
 // endpoint data but want conversation-style output.
 func renderRemoteTracePretty(trace map[string]any, opts TraceOpts) {
-	// Print header
 	sessionID, _ := trace["session_id"].(string)
 	fmt.Printf("Session: %s\n", sessionID)
 	fmt.Println()
@@ -950,12 +922,10 @@ func renderRemoteTracePretty(trace map[string]any, opts TraceOpts) {
 		toolName, _ := ev["tool_name"].(string)
 		durationMs, _ := ev["duration_ms"].(float64)
 
-		// Show sub-session header when session label changes
 		if session != "" && session != lastSession {
 			fmt.Printf("\n  === Sub-agent: %s ===\n\n", session)
 			lastSession = session
 		} else if session == "" && lastSession != "" {
-			// Returning from sub-session to main
 			fmt.Println()
 			lastSession = ""
 		}
@@ -1053,7 +1023,6 @@ func renderRemoteTracePretty(trace map[string]any, opts TraceOpts) {
 		}
 	}
 
-	// Summary
 	if summary, ok := trace["summary"].(map[string]any); ok {
 		totalEvents, _ := summary["total_events"].(float64)
 		toolCalls, _ := summary["tool_calls"].(float64)
@@ -1072,7 +1041,6 @@ func renderRemoteTracePretty(trace map[string]any, opts TraceOpts) {
 
 // renderRemoteTrace renders trace entries in compact tools-only format.
 func renderRemoteTrace(trace map[string]any, opts TraceOpts) {
-	// Print header
 	sessionID, _ := trace["session_id"].(string)
 	app, _ := trace["app"].(string)
 	user, _ := trace["user"].(string)
@@ -1115,7 +1083,6 @@ func renderRemoteTrace(trace map[string]any, opts TraceOpts) {
 		errStr, _ := ev["error"].(string)
 		durationMs, _ := ev["duration_ms"].(float64)
 
-		// Show sub-session header when session label changes
 		if session != "" && session != lastSession {
 			fmt.Printf("\n  === Sub-agent: %s ===\n", session)
 			lastSession = session
@@ -1126,7 +1093,6 @@ func renderRemoteTrace(trace map[string]any, opts TraceOpts) {
 			indent = "  "
 		}
 
-		// Format timestamp to HH:MM:SS
 		ts := timestamp
 		if t, parseErr := time.Parse(time.RFC3339Nano, timestamp); parseErr == nil {
 			ts = t.Format("15:04:05")
@@ -1176,7 +1142,6 @@ func renderRemoteTrace(trace map[string]any, opts TraceOpts) {
 				}
 			}
 
-			// Check success field
 			success := true
 			if s, ok := ev["success"].(*bool); ok && s != nil {
 				success = *s
@@ -1215,7 +1180,6 @@ func renderRemoteTrace(trace map[string]any, opts TraceOpts) {
 		}
 	}
 
-	// Summary
 	if summary, ok := trace["summary"].(map[string]any); ok {
 		fmt.Println()
 		totalEvents, _ := summary["total_events"].(float64)

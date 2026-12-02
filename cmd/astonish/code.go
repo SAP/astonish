@@ -46,7 +46,6 @@ func parseCodeFlags(args []string) (codeFlags, error) {
 		Resume:      *resumeSession,
 	}
 
-	// A -m value may be either "provider:model" or a bare model name.
 	if *modelPin != "" {
 		if provider, model, err := parseModelPin(*modelPin); err == nil {
 			f.Provider = provider

@@ -96,12 +96,10 @@ func handleNodeCommand(args []string) error {
 	const maxScanSize = 10 * 1024 * 1024 // 10MB
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScanSize)
 
-	// Signal readiness
 	if err := encoder.Encode(NodeReadyMessage{Ready: true}); err != nil {
 		return fmt.Errorf("failed to send ready message: %w", err)
 	}
 
-	// Main loop: read requests, dispatch, respond
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -134,7 +132,6 @@ func handleNodeCommand(args []string) error {
 			toolCtx = store.WithCredentialStore(ctx, cs)
 		}
 
-		// Dispatch tool execution
 		result, err := tools.ExecuteTool(toolCtx, req.Tool, req.Args, caller)
 
 		resp := NodeResponse{ID: req.ID}

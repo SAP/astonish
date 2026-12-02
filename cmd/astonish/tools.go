@@ -122,7 +122,6 @@ func handleToolsServersCommand(args []string) error {
 		})
 	}
 
-	// Sort by name
 	sort.Slice(servers, func(i, j int) bool {
 		return servers[i].Name < servers[j].Name
 	})
@@ -136,7 +135,6 @@ func handleToolsServersCommand(args []string) error {
 		return nil
 	}
 
-	// Styled output
 	headerStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("63")).
 		Bold(true).
@@ -160,7 +158,6 @@ func handleToolsServersCommand(args []string) error {
 		return nil
 	}
 
-	// Find max name length for alignment
 	maxLen := 0
 	for _, srv := range servers {
 		if len(srv.Name) > maxLen {
@@ -252,7 +249,6 @@ func handleToolsListCommand(args []string) error {
 		return fmt.Errorf("failed to parse flags: %w", err)
 	}
 
-	// Define tool info structure
 	type ToolInfo struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
@@ -261,13 +257,11 @@ func handleToolsListCommand(args []string) error {
 
 	ctx := context.Background()
 
-	// Get internal tools
 	internalTools, err := tools.GetInternalTools()
 	if err != nil {
 		return fmt.Errorf("failed to get internal tools: %w", err)
 	}
 
-	// Get MCP servers and their tools
 	mcpManager, err := mcp.NewManager()
 	type MCPServerInfo struct {
 		Name  string
@@ -277,20 +271,16 @@ func handleToolsListCommand(args []string) error {
 
 	if err == nil {
 		if err := mcpManager.InitializeToolsets(ctx); err == nil {
-			// Get named toolsets with their server names
 			namedToolsets := mcpManager.GetNamedToolsets()
 
-			// Create minimal context for fetching tools
 			minimalCtx := &minimalReadonlyContext{Context: ctx}
 
-			// Iterate toolsets with their proper names
 			for _, namedToolset := range namedToolsets {
 				serverInfo := MCPServerInfo{
 					Name:  namedToolset.Name,
 					Tools: []ToolInfo{},
 				}
 
-				// Fetch tools from this toolset
 				mcpTools, err := namedToolset.Toolset.Tools(minimalCtx)
 				if err == nil {
 					for _, tool := range mcpTools {
@@ -301,25 +291,21 @@ func handleToolsListCommand(args []string) error {
 						})
 					}
 				}
-				// Sort tools within server
 				sort.Slice(serverInfo.Tools, func(i, j int) bool {
 					return serverInfo.Tools[i].Name < serverInfo.Tools[j].Name
 				})
 
 				mcpServers = append(mcpServers, serverInfo)
 			}
-			// Sort servers by name
 			sort.Slice(mcpServers, func(i, j int) bool {
 				return mcpServers[i].Name < mcpServers[j].Name
 			})
 		}
 	}
 
-	// Combine all tools for JSON output or max length calculation
 	allTools := make([]ToolInfo, 0)
 	var maxLen int
 
-	// Add internal tools
 	for _, tool := range internalTools {
 		t := ToolInfo{
 			Name:        tool.Name(),
@@ -332,7 +318,6 @@ func handleToolsListCommand(args []string) error {
 		}
 	}
 
-	// Add MCP tools
 	for _, server := range mcpServers {
 		allTools = append(allTools, server.Tools...)
 		for _, tool := range server.Tools {
@@ -343,14 +328,12 @@ func handleToolsListCommand(args []string) error {
 	}
 
 	if *jsonOutput {
-		// JSON output
 		data, err := json.MarshalIndent(allTools, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal tools to JSON: %w", err)
 		}
 		fmt.Println(string(data))
 	} else {
-		// Styles
 		headerStyle := lipgloss.NewStyle().
 			Foreground(lipgloss.Color("63")). // Purple
 			Bold(true).
@@ -370,11 +353,9 @@ func handleToolsListCommand(args []string) error {
 
 		fmt.Println(headerStyle.Render("AVAILABLE TOOLS"))
 
-		// Internal Tools
 		if len(internalTools) > 0 {
 			fmt.Println(sectionStyle.Render("Internal Tools"))
 
-			// Sort internal tools
 			sortedInternal := make([]tool.Tool, len(internalTools))
 			copy(sortedInternal, internalTools)
 			sort.Slice(sortedInternal, func(i, j int) bool {
@@ -391,7 +372,6 @@ func handleToolsListCommand(args []string) error {
 			}
 		}
 
-		// MCP Servers
 		if len(mcpServers) > 0 {
 			for _, server := range mcpServers {
 				fmt.Println(sectionStyle.Render(fmt.Sprintf("MCP Server: %s", server.Name)))
@@ -411,7 +391,6 @@ func handleToolsListCommand(args []string) error {
 			}
 		}
 
-		// Summary footer
 		totalMCPTools := 0
 		for _, server := range mcpServers {
 			totalMCPTools += len(server.Tools)
@@ -452,7 +431,6 @@ func handleToolsEditCommand() error {
 }
 
 func handleToolsStoreCommand(args []string) error {
-	// If no args or "install", run interactive installer
 	if len(args) == 0 || args[0] == "install" {
 		return handleToolsStoreInstall()
 	}
@@ -471,7 +449,6 @@ func handleToolsStoreCommand(args []string) error {
 }
 
 func handleToolsStoreList() error {
-	// Load servers from taps
 	store, err := flowstore.NewStore()
 	if err != nil {
 		return fmt.Errorf("failed to load flow store: %w", err)
@@ -481,10 +458,8 @@ func handleToolsStoreList() error {
 	}
 	tappedMCPs := store.ListAllMCPs()
 
-	// Convert to mcpstore inputs
 	var inputs []mcpstore.TappedMCPInput
 	for _, mcp := range tappedMCPs {
-		// Skip MCPs that have neither command nor URL (not installable)
 		if mcp.Command == "" && mcp.URL == "" {
 			continue
 		}
@@ -508,17 +483,14 @@ func handleToolsStoreList() error {
 
 	servers := mcpstore.ListServers(inputs)
 
-	// Styles
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	descStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	sourceStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	starsStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 
-	// Group servers by source
 	sourceGroups := make(map[string][]mcpstore.Server)
 	for _, srv := range servers {
-		// Skip servers without config or without command/URL (not installable)
 		if srv.Config == nil || (srv.Config.Command == "" && srv.Config.URL == "") {
 			continue
 		}
@@ -557,7 +529,6 @@ func handleToolsStoreList() error {
 }
 
 func handleToolsStoreInstall() error {
-	// Load servers from taps
 	store, err := flowstore.NewStore()
 	if err != nil {
 		return fmt.Errorf("failed to load flow store: %w", err)
@@ -567,10 +538,8 @@ func handleToolsStoreInstall() error {
 	}
 	tappedMCPs := store.ListAllMCPs()
 
-	// Convert to mcpstore inputs
 	var inputs []mcpstore.TappedMCPInput
 	for _, mcp := range tappedMCPs {
-		// Skip MCPs that have neither command nor URL (not installable)
 		if mcp.Command == "" && mcp.URL == "" {
 			continue
 		}
@@ -602,12 +571,10 @@ func handleToolsStoreInstall() error {
 	// Create options for selection
 	options := make([]huh.Option[string], 0, len(servers))
 	for _, srv := range servers {
-		// Skip servers without config or without command/URL (not installable)
 		if srv.Config == nil || (srv.Config.Command == "" && srv.Config.URL == "") {
 			continue
 		}
 
-		// Format: Name (★ stars) - description (truncated)
 		desc := srv.Description
 		if len(desc) > 60 {
 			desc = desc[:57] + "..."
@@ -622,7 +589,6 @@ func handleToolsStoreInstall() error {
 			}
 		}
 
-		// Add source indicator for tapped MCPs
 		sourceIndicator := ""
 		if srv.Source != "" && srv.Source != "official" {
 			sourceIndicator = fmt.Sprintf(" [%s]", srv.Source)
@@ -637,7 +603,6 @@ func handleToolsStoreInstall() error {
 		return nil
 	}
 
-	// Server selection
 	var selectedMcpId string
 	err = huh.NewForm(
 		huh.NewGroup(
@@ -653,7 +618,6 @@ func handleToolsStoreInstall() error {
 		return fmt.Errorf("selection cancelled: %w", err)
 	}
 
-	// Find the selected server
 	var selectedServer *mcpstore.Server
 	for i := range servers {
 		if servers[i].McpId == selectedMcpId {
@@ -665,15 +629,12 @@ func handleToolsStoreInstall() error {
 		return fmt.Errorf("failed to find selected server")
 	}
 
-	// Verify server has config
 	if selectedServer.Config == nil {
 		return fmt.Errorf("server '%s' has no configuration available", selectedServer.Name)
 	}
 
-	// Prepare env variables
 	envVars := make(map[string]string)
 	if selectedServer.Config != nil && len(selectedServer.Config.Env) > 0 {
-		// Collect env var keys and create string pointers for each
 		type envVarPair struct {
 			Key   string
 			Value string
@@ -683,7 +644,6 @@ func handleToolsStoreInstall() error {
 			envPairs = append(envPairs, envVarPair{Key: key, Value: defaultVal})
 		}
 
-		// Create input form for each env variable
 		var fields []huh.Field
 		for i := range envPairs {
 			fields = append(fields, huh.NewInput().
@@ -702,23 +662,19 @@ func handleToolsStoreInstall() error {
 				return fmt.Errorf("configuration cancelled: %w", err)
 			}
 
-			// Copy values back to map
 			for _, pair := range envPairs {
 				envVars[pair.Key] = pair.Value
 			}
 		}
 	}
 
-	// Load existing MCP config
 	mcpConfig, err := config.LoadMCPConfig()
 	if err != nil {
-		// Create new config if it doesn't exist
 		mcpConfig = &config.MCPConfig{
 			MCPServers: make(map[string]config.MCPServerConfig),
 		}
 	}
 
-	// Build server config
 	serverConfig := config.MCPServerConfig{
 		Command: selectedServer.Config.Command,
 		Args:    selectedServer.Config.Args,
@@ -727,16 +683,13 @@ func handleToolsStoreInstall() error {
 		serverConfig.Env = envVars
 	}
 
-	// Use server name as key (sanitized)
 	serverKey := selectedServer.Name
 	mcpConfig.MCPServers[serverKey] = serverConfig
 
-	// Save config
 	if err := config.SaveMCPConfig(mcpConfig); err != nil {
 		return fmt.Errorf("failed to save MCP config: %w", err)
 	}
 
-	// Success message
 	successStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("42")). // Green
 		Bold(true)
@@ -802,7 +755,6 @@ func handleToolsRefreshCommand(args []string) error {
 			continue
 		}
 
-		// Build cache entries with schemas
 		entries := make([]cache.ToolEntry, 0, len(mcpTools))
 		for _, t := range mcpTools {
 			entries = append(entries, cache.ToolEntry{

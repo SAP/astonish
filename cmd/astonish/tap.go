@@ -8,7 +8,6 @@ import (
 	"github.com/SAP/astonish/pkg/flowstore"
 )
 
-// handleTapCommand handles the unified tap commands
 func handleTapCommand(args []string) error {
 	if len(args) == 0 {
 		printTapUsage()
@@ -77,7 +76,6 @@ func handleTapAddCommand(args []string) error {
 		return fmt.Errorf("failed to add tap: %w", err)
 	}
 
-	// Style for success
 	successStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	fmt.Println(successStyle.Render(fmt.Sprintf("✓ Added tap '%s' successfully", name)))
 	fmt.Println("")
@@ -102,7 +100,6 @@ func handleTapListCommand() error {
 		return nil
 	}
 
-	// Styles
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	urlStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))

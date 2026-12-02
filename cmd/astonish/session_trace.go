@@ -52,7 +52,6 @@ func renderSessionTrace(events []*adksession.Event, opts TraceOpts) {
 
 	indent := opts.Indent
 
-	// Track FunctionCall timestamps for duration computation
 	callTimestamps := make(map[string]time.Time) // keyed by FunctionCall.ID
 
 	var (
@@ -75,9 +74,7 @@ func renderSessionTrace(events []*adksession.Event, opts TraceOpts) {
 			continue
 		}
 
-		// Turn separator based on InvocationID
 		if ev.InvocationID != "" && ev.InvocationID != lastTurn {
-			// Flush any accumulated model text from the previous turn
 			if modelTextBuf.Len() > 0 {
 				fmt.Printf("%s[model] %s\n\n", indent, persistentsession.TruncateStr(modelTextBuf.String(), textMax))
 				modelTextBuf.Reset()
@@ -95,29 +92,24 @@ func renderSessionTrace(events []*adksession.Event, opts TraceOpts) {
 				continue
 			}
 
-			// User or model text
 			if part.Text != "" && !opts.ToolsOnly {
 				if part.Thought {
-					// Flush model text before thinking block
 					if modelTextBuf.Len() > 0 {
 						fmt.Printf("%s[model] %s\n\n", indent, persistentsession.TruncateStr(modelTextBuf.String(), textMax))
 						modelTextBuf.Reset()
 					}
 					fmt.Printf("%s[thinking] %s\n\n", indent, persistentsession.TruncateStr(part.Text, textMax))
 				} else if ev.Author == "user" || ev.Content.Role == "user" {
-					// Flush model text before user message
 					if modelTextBuf.Len() > 0 {
 						fmt.Printf("%s[model] %s\n\n", indent, persistentsession.TruncateStr(modelTextBuf.String(), textMax))
 						modelTextBuf.Reset()
 					}
 					fmt.Printf("%s[user] %s\n\n", indent, persistentsession.TruncateStr(part.Text, textMax))
 				} else {
-					// Accumulate consecutive model text into one block
 					modelTextBuf.WriteString(part.Text)
 				}
 			}
 
-			// FunctionCall — flush model text first
 			if part.FunctionCall != nil {
 				if modelTextBuf.Len() > 0 {
 					fmt.Printf("%s[model] %s\n\n", indent, persistentsession.TruncateStr(modelTextBuf.String(), textMax))
@@ -138,24 +130,20 @@ func renderSessionTrace(events []*adksession.Event, opts TraceOpts) {
 				}
 			}
 
-			// FunctionResponse
 			if part.FunctionResponse != nil {
 				fr := part.FunctionResponse
 
-				// Compute duration from matching call
 				var durationMs int64
 				if callTS, ok := callTimestamps[fr.ID]; ok && !ev.Timestamp.IsZero() && !callTS.IsZero() {
 					durationMs = ev.Timestamp.Sub(callTS).Milliseconds()
 				}
 
-				// Detect error
 				errStr := persistentsession.ExtractError(fr.Response)
 				isError := errStr != ""
 				if isError {
 					toolErrors++
 				}
 
-				// Format result
 				if opts.ToolsOnly {
 					if isError {
 						fmt.Printf("%s         -> ERROR: %s  (%s)\n", indent, persistentsession.TruncateStr(errStr, argsMax), persistentsession.FormatDuration(durationMs))
@@ -175,12 +163,10 @@ func renderSessionTrace(events []*adksession.Event, opts TraceOpts) {
 		}
 	}
 
-	// Flush any remaining model text
 	if modelTextBuf.Len() > 0 {
 		fmt.Printf("%s[model] %s\n\n", indent, persistentsession.TruncateStr(modelTextBuf.String(), textMax))
 	}
 
-	// Summary
 	fmt.Println()
 	parts := []string{fmt.Sprintf("%d events", len(events))}
 	if toolCalls > 0 {
@@ -211,7 +197,6 @@ func renderChildSessions(sessDir string, parentID string, index *persistentsessi
 		return
 	}
 
-	// Sort children by creation time for chronological order
 	sort.Slice(children, func(i, j int) bool {
 		return children[i].CreatedAt.Before(children[j].CreatedAt)
 	})
@@ -252,7 +237,6 @@ func renderChildSessions(sessDir string, parentID string, index *persistentsessi
 		childOpts.Indent = childIndent
 		renderSessionTrace(events, childOpts)
 
-		// Recurse into grandchildren
 		renderChildSessions(sessDir, child.ID, index, childOpts)
 	}
 }

@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/daemon"
 	emailPkg "github.com/SAP/astonish/pkg/email"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/charmbracelet/huh"
-	"charm.land/lipgloss/v2"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	slackPkg "github.com/slack-go/slack"
@@ -75,7 +75,6 @@ func handleTelegramSetup() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	// Check if already configured
 	if cfg.Channels.Telegram.IsTelegramEnabled() {
 		fmt.Println()
 		fmt.Printf("  Telegram is already configured (bot token: ...%s)\n",
@@ -104,7 +103,6 @@ func handleTelegramSetup() error {
 		}
 	}
 
-	// Step 1: Introduction and readiness check
 	fmt.Println()
 	channelsPrintHeader("Telegram Bot Setup")
 	fmt.Println()
@@ -143,7 +141,6 @@ func handleTelegramSetup() error {
 		return nil
 	}
 
-	// Step 2: Token input + validation
 	var botToken string
 	var botUsername string
 
@@ -183,10 +180,9 @@ func handleTelegramSetup() error {
 		break
 	}
 
-	// Determine if we're in platform mode
-	isPlatform := cfg.Storage.Backend == "postgres" && cfg.Storage.Postgres.PlatformDSN != ""
-
 	var allowFrom []string
+
+	isPlatform := cfg.Storage.Backend == "postgres" && cfg.Storage.Postgres.PlatformDSN != ""
 
 	if isPlatform {
 		// Platform mode: access control is managed via user channel linking.
@@ -240,15 +236,12 @@ func handleTelegramSetup() error {
 		}
 	}
 
-	// Step 4: Save configuration
 	enabled := true
 	cfg.Channels.Enabled = &enabled
 	cfg.Channels.Telegram.Enabled = &enabled
 	cfg.Channels.Telegram.AllowFrom = allowFrom
 
-	// Save bot token to the appropriate store based on mode
 	if isPlatform {
-		// Platform mode: store in platform_secrets table (DB)
 		entCfg := entstore.Config{DSN: cfg.Storage.Postgres.GetPlatformDSN(), InstanceSuffix: cfg.Storage.Postgres.InstanceSuffix}
 		_, es, entErr := entstore.NewPlatformServices(context.Background(), entCfg)
 		if entErr != nil {
@@ -260,7 +253,6 @@ func handleTelegramSetup() error {
 		}
 		fmt.Println("  Bot token stored in platform database.")
 	} else {
-		// Personal mode: store in file-based encrypted credential store
 		cfg.Channels.Telegram.BotToken = botToken // fallback: stays in config if store fails
 		configDir, configDirErr := config.GetConfigDir()
 		if configDirErr != nil {
@@ -275,14 +267,12 @@ func handleTelegramSetup() error {
 		}
 	}
 
-	// Always scrub token from config.yaml (never store plaintext)
 	cfg.Channels.Telegram.BotToken = ""
 
 	if err := config.SaveAppConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
-	// Success message
 	summary := fmt.Sprintf("Telegram bot @%s configured successfully!", botUsername)
 	channelsPrintSuccess(summary)
 
@@ -298,7 +288,6 @@ func handleTelegramSetup() error {
 	}
 	fmt.Println()
 
-	// Activate the new config in the running daemon (if any).
 	notifyDaemonChannelsChanged(cfg)
 	fmt.Println()
 
@@ -313,7 +302,6 @@ func detectTelegramUsers(botToken string) ([]string, error) {
 		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
-	// Drain all pending updates so we only see new messages.
 	// Use direct API calls (not channel) to reliably find the latest offset.
 	drainOffset := 0
 	drainConfig := tgbotapi.NewUpdate(0)
@@ -327,7 +315,6 @@ func detectTelegramUsers(botToken string) ([]string, error) {
 		drainConfig.Offset = drainOffset
 	}
 
-	// Start long polling from the clean offset — only new messages arrive.
 	updateConfig := tgbotapi.NewUpdate(drainOffset)
 	updateConfig.Timeout = 30
 	updates := bot.GetUpdatesChan(updateConfig)
@@ -343,12 +330,10 @@ func detectTelegramUsers(botToken string) ([]string, error) {
 	fmt.Println("  Waiting for messages... (press Ctrl+C when done)")
 	fmt.Println()
 
-	// Set up interrupt handler
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt)
 	defer signal.Stop(sigCh)
 
-	// Poll with a timeout — wait up to 5 minutes total
 	timeout := time.After(5 * time.Minute)
 
 	for {
@@ -435,7 +420,6 @@ func handleEmailSetup() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	// Check if already configured
 	if cfg.Channels.Email.IsEmailEnabled() {
 		fmt.Println()
 		fmt.Printf("  Email is already configured (%s)\n", cfg.Channels.Email.Address)
@@ -463,7 +447,6 @@ func handleEmailSetup() error {
 	var imapServer, smtpServer, address, username, password string
 	var allowFromStr string
 
-	// IMAP/SMTP details form
 	err = huh.NewForm(
 		huh.NewGroup(
 			huh.NewInput().
@@ -527,7 +510,6 @@ func handleEmailSetup() error {
 		username = address
 	}
 
-	// Parse allowFrom
 	var allowFrom []string
 	for _, a := range strings.Split(allowFromStr, ",") {
 		a = strings.TrimSpace(a)
@@ -539,7 +521,6 @@ func handleEmailSetup() error {
 	fmt.Println()
 	channelsRunSpinner("Testing IMAP connection...")
 
-	// Test IMAP connection
 	emailCfg := &emailTestConfig{
 		IMAPServer: imapServer,
 		Address:    address,
@@ -552,7 +533,6 @@ func handleEmailSetup() error {
 	}
 	channelsRunSpinner("IMAP connection successful")
 
-	// Save configuration
 	enabled := true
 	channelsEnabled := true
 	cfg.Channels.Enabled = &channelsEnabled
@@ -566,7 +546,6 @@ func handleEmailSetup() error {
 		AllowFrom:  allowFrom,
 	}
 
-	// Store password in encrypted credential store
 	configDir, err := config.GetConfigDir()
 	if err == nil {
 		store, storeErr := credentials.Open(configDir)
@@ -585,7 +564,6 @@ func handleEmailSetup() error {
 		cfg.Channels.Email.Password = password
 	}
 
-	// Scrub migrated secrets before saving
 	credentials.ScrubAppConfig(cfg)
 
 	if err := config.SaveAppConfig(cfg); err != nil {
@@ -611,7 +589,6 @@ func handleSlackSetup() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	// Check if already configured
 	if cfg.Channels.Slack.IsSlackEnabled() {
 		fmt.Println()
 		fmt.Println("  Slack is already configured and enabled.")
@@ -666,7 +643,6 @@ func handleSlackSetup() error {
 	fmt.Println("     note your Slack App ID and create an App Configuration Token.")
 	fmt.Println()
 
-	// Mode selection
 	mode := "socket"
 	modeErr := huh.NewForm(
 		huh.NewGroup(
@@ -684,7 +660,6 @@ func handleSlackSetup() error {
 		return modeErr
 	}
 
-	// Bot Token (required for both modes)
 	var botToken string
 	tokenErr := huh.NewForm(
 		huh.NewGroup(
@@ -707,7 +682,6 @@ func handleSlackSetup() error {
 		fmt.Println("  \033[33mWarning: Token doesn't start with 'xoxb-'. This might not be a Bot User OAuth Token.\033[0m")
 	}
 
-	// Validate bot token
 	channelsRunSpinner("Validating bot token...")
 	slackClient := slackPkg.New(botToken)
 	authResp, authErr := slackClient.AuthTest()
@@ -717,7 +691,6 @@ func handleSlackSetup() error {
 	fmt.Printf("  \033[32m✓ Connected!\033[0m  Bot: %s  |  Workspace: %s\n", authResp.User, authResp.Team)
 	fmt.Println()
 
-	// Mode-specific secrets
 	var appToken string
 	var signingSecret string
 
@@ -827,7 +800,6 @@ func handleSlackSetup() error {
 		}
 	}
 
-	// Determine if we're in platform mode
 	isPlatform := cfg.Storage.Backend == "postgres" && cfg.Storage.Postgres.PlatformDSN != ""
 
 	if isPlatform {
@@ -837,14 +809,12 @@ func handleSlackSetup() error {
 		fmt.Println("  Users link their Slack via Settings → Connected Channels.")
 		fmt.Println()
 	} else {
-		// Personal mode: optionally allow specific Slack user IDs
 		fmt.Println()
 		fmt.Println("  \033[36mPersonal mode:\033[0m The bot will respond to all DMs by default.")
 		fmt.Println("  You can restrict access to specific Slack user IDs later in config.")
 		fmt.Println()
 	}
 
-	// Save configuration
 	enabled := true
 	cfg.Channels.Enabled = &enabled
 	cfg.Channels.Slack.Enabled = &enabled
@@ -852,9 +822,7 @@ func handleSlackSetup() error {
 	cfg.Channels.Slack.AppID = slackAppID
 	cfg.Channels.Slack.CommandURL = commandURL
 
-	// Save secrets to the appropriate store based on mode
 	if isPlatform {
-		// Platform mode: store in platform_secrets table (DB)
 		entCfg := entstore.Config{DSN: cfg.Storage.Postgres.GetPlatformDSN(), InstanceSuffix: cfg.Storage.Postgres.InstanceSuffix}
 		_, es, entErr := entstore.NewPlatformServices(context.Background(), entCfg)
 		if entErr != nil {
@@ -881,7 +849,6 @@ func handleSlackSetup() error {
 		}
 		fmt.Println("  Secrets stored in platform database.")
 	} else {
-		// Personal mode: store in file-based encrypted credential store
 		configDir, configDirErr := config.GetConfigDir()
 		if configDirErr != nil {
 			slog.Warn("failed to get config directory", "error", configDirErr)
@@ -911,7 +878,6 @@ func handleSlackSetup() error {
 					}
 				}
 			} else {
-				// Credential store unavailable — save in config as fallback
 				cfg.Channels.Slack.BotToken = botToken
 				if mode == "socket" {
 					cfg.Channels.Slack.AppToken = appToken
@@ -924,7 +890,6 @@ func handleSlackSetup() error {
 		}
 	}
 
-	// Always scrub tokens from config.yaml
 	cfg.Channels.Slack.BotToken = ""
 	cfg.Channels.Slack.AppToken = ""
 	cfg.Channels.Slack.SigningSecret = ""
@@ -934,7 +899,6 @@ func handleSlackSetup() error {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
-	// Success message
 	summary := fmt.Sprintf("Slack bot '%s' configured successfully! (workspace: %s, mode: %s)", authResp.User, authResp.Team, mode)
 	channelsPrintSuccess(summary)
 
@@ -987,8 +951,6 @@ type emailClientConfig struct {
 
 // testEmailConnection creates a temporary email client and tests the connection.
 func testEmailConnection(cfg *emailClientConfig) error {
-	// We import the email package in the setup function since it's only
-	// used during setup, not at module load time.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -1068,7 +1030,6 @@ func notifyDaemonChannelsChanged(appCfg *config.AppConfig) {
 	port := appCfg.Daemon.GetPort()
 	reloadURL := fmt.Sprintf("http://localhost:%d/api/channels/reload", port)
 
-	// Strategy 1: API reload (fast, works for foreground and service mode)
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Post(reloadURL, "application/json", nil)
 	if err == nil {
@@ -1078,7 +1039,6 @@ func notifyDaemonChannelsChanged(appCfg *config.AppConfig) {
 			fmt.Println()
 			return
 		}
-		// Read error body for diagnostics
 		body, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
 			body = []byte(fmt.Sprintf("<unreadable: %v>", readErr))
@@ -1093,7 +1053,6 @@ func notifyDaemonChannelsChanged(appCfg *config.AppConfig) {
 		}
 	}
 
-	// Strategy 2: Service restart (for daemon start / installed services)
 	svc, svcErr := daemon.NewService()
 	if svcErr == nil {
 		if running, _ := svc.IsRunning(); running {
@@ -1106,14 +1065,12 @@ func notifyDaemonChannelsChanged(appCfg *config.AppConfig) {
 		}
 	}
 
-	// Strategy 3: Manual instructions
 	fmt.Println("  Start the daemon to activate:")
 	fmt.Println("    astonish daemon start")
 	fmt.Println()
 }
 
 func handleChannelsStatus() error {
-	// Load config to get daemon port
 	appCfg, err := config.LoadAppConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -1124,7 +1081,6 @@ func handleChannelsStatus() error {
 
 	resp, err := http.Get(url)
 	if err != nil {
-		// Daemon is not running — channels require the daemon
 		fmt.Println()
 		fmt.Println("  Daemon is not running. Channels require the daemon to operate.")
 		fmt.Println()

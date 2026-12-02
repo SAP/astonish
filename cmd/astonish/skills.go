@@ -159,7 +159,6 @@ func handleSkillsCreate(name string) error {
 }
 
 func handleSkillsInstall(input string) error {
-	// Optional early validation on client side (nice error messages)
 	if _, err := skills.ParseClawHubInput(input); err != nil {
 		return fmt.Errorf("invalid input: %w", err)
 	}

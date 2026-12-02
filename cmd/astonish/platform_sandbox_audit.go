@@ -72,7 +72,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// Load app config for PG connection and sandbox settings.
 	appCfg, err := config.LoadAppConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
@@ -81,7 +80,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		return fmt.Errorf("sandbox-audit requires storage.backend: postgres")
 	}
 
-	// Determine sandbox namespace.
 	if namespace == "" {
 		if appCfg.Sandbox.Kubernetes.Namespace != "" {
 			namespace = appCfg.Sandbox.Kubernetes.Namespace
@@ -90,7 +88,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// Build K8s client.
 	cs, _, err := k8sbackend.NewClientFromOptions(k8sbackend.LoadConfigOptions{
 		KubeconfigPath: kubeconfig,
 	})
@@ -104,14 +101,12 @@ func handlePlatformSandboxAudit(args []string) error {
 	fmt.Println("=== Sandbox Storage Audit ===")
 	fmt.Println()
 
-	// --- Phase 1: Run audit pod to list directories on both PVCs ---
 	fmt.Printf("Spawning audit pod in namespace %q...\n", namespace)
 	layersDirs, uppersDirs, err := runAuditPod(ctx, cs, namespace, appCfg)
 	if err != nil {
 		return fmt.Errorf("audit pod failed: %w", err)
 	}
 
-	// --- Phase 2: Query PG for tracked layers and sessions ---
 	pgCfg := appCfg.Storage.Postgres
 	_, es, err := entstore.NewPlatformServices(ctx, entstore.Config{
 		DSN:            pgCfg.PlatformDSN,
@@ -128,7 +123,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		return fmt.Errorf("failed to list layers from PG: %w", err)
 	}
 
-	// Build sets.
 	pgLayerIDs := make(map[string]bool)
 	var unreferencedLayers []pgLayerInfo
 	for _, l := range allLayers {
@@ -142,14 +136,11 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// Get all known session IDs from all team databases.
 	knownSessionIDs, err := getAllSessionIDs(ctx, es)
 	if err != nil {
 		return fmt.Errorf("failed to list sessions from PG: %w", err)
 	}
 
-	// --- Phase 3: Compute diffs ---
-	// Layers PVC: directories on disk that aren't in PG.
 	var orphanLayerDirs []string
 	var stagingDirs []string
 	for _, d := range layersDirs {
@@ -165,7 +156,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// PG rows without on-disk directory.
 	diskLayerSet := make(map[string]bool)
 	for _, d := range layersDirs {
 		diskLayerSet[d] = true
@@ -177,7 +167,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// Uppers PVC: directories on disk that aren't tracked in any session.
 	var orphanUpperDirs []string
 	for _, d := range uppersDirs {
 		if d == "" {
@@ -188,7 +177,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		}
 	}
 
-	// --- Phase 4: Print report ---
 	fmt.Println()
 	fmt.Println("Layers PVC (/mnt/astonish-layers):")
 	fmt.Printf("  Total directories on disk:   %d\n", len(layersDirs))
@@ -252,7 +240,6 @@ func handlePlatformSandboxAudit(args []string) error {
 		return nil
 	}
 
-	// --- Phase 5: Reclaim ---
 	if reclaim {
 		toDelete := append(orphanLayerDirs, stagingDirs...)
 		if len(toDelete) > 0 {
@@ -264,7 +251,6 @@ func handlePlatformSandboxAudit(args []string) error {
 			}
 		}
 
-		// Reclaim unreferenced layers (ref_count=0).
 		if len(unreferencedLayers) > 0 {
 			unreferencedDirs := make([]string, 0, len(unreferencedLayers))
 			for _, l := range unreferencedLayers {
@@ -387,14 +373,12 @@ printf '{"layers":%s,"uppers":%s}\n' \
 		},
 	}
 
-	// Cleanup pod on exit.
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = cs.CoreV1().Pods(namespace).Delete(cleanupCtx, podName, metav1.DeleteOptions{})
 	}()
 
-	// Delete stale pod if one exists from a previous run.
 	_ = cs.CoreV1().Pods(namespace).Delete(ctx, podName, metav1.DeleteOptions{})
 	time.Sleep(500 * time.Millisecond)
 
@@ -402,12 +386,10 @@ printf '{"layers":%s,"uppers":%s}\n' \
 		return nil, nil, fmt.Errorf("create audit pod: %w", err)
 	}
 
-	// Wait for completion.
 	if err := waitForPodComplete(ctx, cs, namespace, podName, 120*time.Second); err != nil {
 		return nil, nil, err
 	}
 
-	// Read logs.
 	logReq := cs.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{})
 	logStream, err := logReq.Stream(ctx)
 	if err != nil {
@@ -435,7 +417,6 @@ printf '{"layers":%s,"uppers":%s}\n' \
 		return nil, nil, fmt.Errorf("parse audit pod output: %w (raw: %q)", err, buf.String())
 	}
 
-	// Filter empty strings from the listing.
 	result.Layers = filterEmpty(result.Layers)
 	result.Uppers = filterEmpty(result.Uppers)
 
@@ -464,7 +445,6 @@ func reclaimDirsFromPVC(ctx context.Context, cs kubernetes.Interface, namespace 
 		return fmt.Errorf("unknown PVC type: %s", pvcType)
 	}
 
-	// Build rm commands. Batch into one script for efficiency.
 	var sb strings.Builder
 	sb.WriteString("#!/bin/sh\nset -e\n")
 	for _, d := range dirs {

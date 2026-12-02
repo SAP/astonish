@@ -35,7 +35,6 @@ func handleSandboxCommand(args []string) error {
 		return handleSandboxK8sSmoke(args[1:])
 	}
 
-	// Docker OverlayFS sessions do not need host overlay mounts.
 	switch args[0] {
 	case "status":
 		return handleSandboxStatus()
@@ -58,7 +57,6 @@ func handleSandboxCommand(args []string) error {
 		if len(args) < 2 {
 			return fmt.Errorf("usage: astonish sandbox expose <container> <port> [<port>...]\n       astonish sandbox expose <container> --list")
 		}
-		// Check for --list flag
 		for _, a := range args[2:] {
 			if a == "--list" || a == "-l" {
 				return handleSandboxExposeList(args[1])
@@ -214,8 +212,6 @@ func printSandboxTemplateUsage() {
 	fmt.Println("  info <name>         Show detailed template info")
 }
 
-// --- Status ---
-
 func handleSandboxStatus() error {
 	det := sboxdocker.DetectDocker("")
 	fmt.Println("Platform:         Docker + OverlayFS")
@@ -267,8 +263,6 @@ func handleSandboxStatus() error {
 	return nil
 }
 
-// --- Init ---
-
 func handleSandboxInit() error {
 	det := sboxdocker.DetectDocker("")
 	if !det.Available {
@@ -288,8 +282,6 @@ func handleSandboxInit() error {
 	fmt.Println("Sandbox initialized. Session containers will use Docker OverlayFS.")
 	return nil
 }
-
-// --- List ---
 
 func openDockerCLI() (*sboxdocker.DockerBackend, error) {
 	det := sboxdocker.DetectDocker("")
@@ -346,8 +338,6 @@ func handleSandboxList() error {
 	return nil
 }
 
-// --- Create ---
-
 func handleSandboxCreate(templateName, label string) error {
 	b, err := openDockerCLI()
 	if err != nil {
@@ -397,15 +387,12 @@ func dockerShell(containerName string) error {
 	return nil
 }
 
-// --- Expose / Unexpose / URL ---
-
 func handleSandboxExpose(containerID string, portArgs []string) error {
 	registry, err := sandbox.NewSessionRegistry()
 	if err != nil {
 		return err
 	}
 
-	// Resolve container name
 	containerName := resolveContainerNameCLI(registry, containerID)
 	if containerName == "" {
 		return fmt.Errorf("container %q not found\nUse 'astonish sandbox list' to see active containers", containerID)
@@ -542,8 +529,6 @@ func resolveContainerNameCLI(registry *sandbox.SessionRegistry, input string) st
 	return ""
 }
 
-// --- Refresh ---
-
 func handleSandboxRefresh() error {
 	b, err := openDockerCLI()
 	if err != nil {
@@ -558,8 +543,6 @@ func handleSandboxRefresh() error {
 	fmt.Printf("Base overlay layer ready at %s/%s/rootfs\n", b.LayersDir(), sandbox.BaseTemplateID)
 	return nil
 }
-
-// --- Destroy ---
 
 func handleSandboxDestroy(identifier string) error {
 	b, err := openDockerCLI()
@@ -577,8 +560,6 @@ func handleSandboxDestroy(identifier string) error {
 	fmt.Printf("Destroyed container %s (session %s)\n", sess.BackendRef, sess.SessionID)
 	return nil
 }
-
-// --- Shell (session) ---
 
 func handleSandboxShell(sessionID string) error {
 	b, err := openDockerCLI()
@@ -602,8 +583,6 @@ func handleSandboxShell(sessionID string) error {
 	return dockerShell(sess.BackendRef)
 }
 
-// --- Prune ---
-
 func handleSandboxPrune() error {
 	appCfg, cfgErr := config.LoadAppConfig()
 	if cfgErr != nil {
@@ -615,8 +594,6 @@ func handleSandboxPrune() error {
 		return err
 	}
 
-	// Load existing session IDs from the session store so we don't destroy
-	// containers that still belong to active sessions.
 	existingSessionIDs := make(map[string]bool)
 	if sessDir, dirErr := config.GetSessionsDir(&appCfg.Sessions); dirErr == nil {
 		if store, fsErr := persistentsession.NewFileStore(sessDir); fsErr == nil {
@@ -649,8 +626,6 @@ func handleSandboxPrune() error {
 
 	return nil
 }
-
-// --- Reset (@base → fresh install) ---
 
 func handleSandboxReset() error {
 	b, err := openDockerCLI()
@@ -687,8 +662,6 @@ func handleSandboxReset() error {
 	fmt.Println("Done. New sessions will start from the re-seeded @base layer.")
 	return nil
 }
-
-// --- Save (session → template) ---
 
 func handleSandboxSave(identifier, templateName, description string) error {
 	b, err := openDockerCLI()
@@ -728,8 +701,6 @@ func handleSandboxSave(identifier, templateName, description string) error {
 	fmt.Printf("Captured layer %s (%d bytes) as %q.\n", art.LayerID, art.SizeBytes, templateName)
 	return nil
 }
-
-// --- Template List ---
 
 func handleTemplateList() error {
 	b, err := openDockerCLI()
@@ -808,8 +779,6 @@ func overlayLayerExists(b *sboxdocker.DockerBackend, name string) bool {
 	return err == nil && len(entries) > 0
 }
 
-// --- Template Create ---
-
 func handleTemplateCreate(name, description string) error {
 	if isBaseTemplateName(name) {
 		return fmt.Errorf("cannot create a template named %q (reserved)", name)
@@ -854,8 +823,6 @@ func handleTemplateCreate(name, description string) error {
 	return nil
 }
 
-// --- Template Shell ---
-
 func handleTemplateShell(name string) error {
 	b, err := openDockerCLI()
 	if err != nil {
@@ -898,8 +865,6 @@ func handleTemplateShell(name string) error {
 	return dockerShell(sess.BackendRef)
 }
 
-// --- Template Snapshot ---
-
 func handleTemplateSnapshot(name string) error {
 	if isBaseTemplateName(name) {
 		return fmt.Errorf("cannot snapshot %q; use 'astonish sandbox save <session> base' to replace @base", name)
@@ -936,8 +901,6 @@ func handleTemplateSnapshot(name string) error {
 	fmt.Printf("Captured layer %s (%d bytes) as %q.\n", art.LayerID, art.SizeBytes, name)
 	return nil
 }
-
-// --- Template Promote ---
 
 func handleTemplatePromote(name string) error {
 	if isBaseTemplateName(name) {
@@ -985,8 +948,6 @@ func handleTemplatePromote(name string) error {
 	return nil
 }
 
-// --- Template Delete ---
-
 func handleTemplateDelete(name string) error {
 	if isBaseTemplateName(name) {
 		return fmt.Errorf("cannot delete %q; use 'astonish sandbox reset' to re-seed it", name)
@@ -1008,8 +969,6 @@ func handleTemplateDelete(name string) error {
 	fmt.Printf("Deleted template %q.\n", name)
 	return nil
 }
-
-// --- Template Info ---
 
 func handleTemplateInfo(name string) error {
 	b, err := openDockerCLI()
@@ -1057,8 +1016,6 @@ func handleTemplateInfo(name string) error {
 	}
 	return nil
 }
-
-// --- Copy files from container ---
 
 // handleSandboxCp copies files from a session container to the local machine.
 // The source argument uses scp-style syntax: <identifier>:<container-path>

@@ -29,7 +29,6 @@ func handleFlowsCommand(args []string) error {
 		return nil
 	}
 
-	// Remote mode: delegate list and run to API
 	if client.IsRemoteMode() {
 		return handleFlowsRemote(args)
 	}
@@ -74,10 +73,8 @@ func printFlowsUsage() {
 }
 
 func handleRunCommand(args []string) error {
-	// Load config first
 	appCfg, err := config.LoadAppConfig()
 	if err != nil {
-		// Just warn, don't fail, maybe first run
 		fmt.Printf("Warning: Failed to load config: %v\n", err)
 		appCfg = &config.AppConfig{}
 	}
@@ -93,8 +90,6 @@ func handleRunCommand(args []string) error {
 	var params stringArray
 	runCmd.Var(&params, "p", "Parameter to pass to the agent in key=value format (can be used multiple times)")
 
-	// Pre-process args to allow positional agent name to be anywhere
-	// We extract the first non-flag argument as the agent name
 	var agentName string
 	var flagArgs []string
 
@@ -108,7 +103,6 @@ func handleRunCommand(args []string) error {
 
 		if strings.HasPrefix(arg, "-") {
 			flagArgs = append(flagArgs, arg)
-			// Check if it's a flag that takes an argument and doesn't use =
 			if !strings.Contains(arg, "=") {
 				name := strings.TrimLeft(arg, "-")
 				if name == "provider" || name == "model" || name == "port" || name == "p" || name == "param" {
@@ -119,7 +113,6 @@ func handleRunCommand(args []string) error {
 			if agentName == "" {
 				agentName = arg
 			} else {
-				// Extra positional args, keep them (flag.Parse will likely stop or error)
 				flagArgs = append(flagArgs, arg)
 			}
 		}
@@ -129,7 +122,6 @@ func handleRunCommand(args []string) error {
 		return fmt.Errorf("failed to parse flags: %w", err)
 	}
 
-	// Parse parameters
 	parameters := make(map[string]string)
 	for _, p := range params {
 		parts := strings.SplitN(p, "=", 2)
@@ -140,15 +132,10 @@ func handleRunCommand(args []string) error {
 		}
 	}
 
-	// If provider is still empty, default to gemini
 	if *providerName == "" {
 		*providerName = "gemini"
 	}
 
-	// Set up provider credentials from the encrypted credential store.
-	// After migration, secrets are scrubbed from config.yaml and stored
-	// only in the credential store. InjectProviderSecretsToConfig re-hydrates
-	// the in-memory config map so GetProvider() can read them.
 	configDir, configDirErr := config.GetConfigDir()
 	if configDirErr == nil {
 		if cs, csErr := credentials.Open(configDir); csErr == nil {
@@ -163,8 +150,6 @@ func handleRunCommand(args []string) error {
 		config.SetupAllProviderEnv(appCfg)
 	}
 
-	// Load MCP config and set environment variables from all servers
-	// This allows internal tools to access configuration defined for MCP servers (e.g. GITHUB_HOST)
 	if mcpCfg, err := config.LoadMCPConfig(); err == nil {
 		for _, server := range mcpCfg.MCPServers {
 			for k, v := range server.Env {
@@ -176,7 +161,6 @@ func handleRunCommand(args []string) error {
 	}
 
 	if agentName == "" {
-		// Fallback to NArg check if somehow it ended up there
 		if runCmd.NArg() > 0 {
 			agentName = runCmd.Arg(0)
 		} else {
@@ -186,14 +170,10 @@ func handleRunCommand(args []string) error {
 		}
 	}
 
-	// Try to find the agent file
-	// 1. Check if it's a full path or in current dir
 	agentPath := agentName
 	if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-		// 2. Check with .yaml extension
 		agentPath = fmt.Sprintf("%s.yaml", agentName)
 		if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-			// 3. Check in standard system agents directory (legacy)
 			agentsDir, err := config.GetAgentsDir()
 			if err == nil {
 				sysAgentPath := filepath.Join(agentsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -203,7 +183,6 @@ func handleRunCommand(args []string) error {
 				}
 			}
 
-			// 4. Check in new flows directory
 			flowsDir, err := flowstore.GetFlowsDir()
 			if err == nil {
 				flowPath := filepath.Join(flowsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -213,21 +192,15 @@ func handleRunCommand(args []string) error {
 				}
 			}
 
-			// 5. Check in store cache (for installed flows)
 			store, err := flowstore.NewStore()
 			if err == nil {
-				// Parse the flow reference first
 				tapName, flowName := parseFlowRef(agentName)
 
-				// Check installed flows for this specific tap
 				if path, ok := store.GetInstalledFlowPath(tapName, flowName); ok {
 					agentPath = path
 					goto Found
 				}
 
-				// Try to fetch from store
-				// - Bare names (no /) only check official store
-				// - Prefixed names (tap/flow) check specific tap
 				fmt.Printf("Flow not found locally, checking %s store...\n", tapName)
 				if err := store.InstallFlow(tapName, flowName); err == nil {
 					if path, ok := store.GetInstalledFlowPath(tapName, flowName); ok {
@@ -238,7 +211,6 @@ func handleRunCommand(args []string) error {
 				}
 			}
 
-			// 7. Check in local dev path (fallback)
 			agentPath = fmt.Sprintf("agents/%s.yaml", agentName)
 			if _, err := os.Stat(agentPath); os.IsNotExist(err) {
 				return fmt.Errorf("flow not found: %s\nTip: Run 'astonish flows store list' to see available flows", agentName)
@@ -255,11 +227,9 @@ Found:
 
 	ctx := context.Background()
 
-	// Create the base session service and wrap it to fix state initialization bug
 	baseService := session.InMemoryService()
 	safeService := NewAutoInitService(baseService)
 
-	// Choose launcher based on --browser flag
 	if *useBrowser {
 		// Use simple web launcher with chat-only UI
 		return launcher.RunSimpleWeb(ctx, &launcher.SimpleWebConfig{
@@ -272,7 +242,6 @@ Found:
 		})
 	}
 
-	// Use our custom console launcher
 	return launcher.RunConsole(ctx, &launcher.ConsoleConfig{
 		AgentConfig:    cfg,
 		AppConfig:      appCfg,
@@ -285,7 +254,6 @@ Found:
 	})
 }
 
-// stringArray implements flag.Value interface for multiple string flags
 type stringArray []string
 
 func (i *stringArray) String() string {
@@ -336,20 +304,16 @@ func handleListCommand() error {
 		}
 	}
 
-	// 1. Scan System Directory
 	if sysDir, err := config.GetAgentsDir(); err == nil {
 		scanDir(sysDir)
 	}
 
-	// 2. Scan Local Directory
 	scanDir("agents")
 
-	// 3. Scan User Flows Directory
 	if flowsDir, err := flowstore.GetFlowsDir(); err == nil {
 		scanDir(flowsDir)
 	}
 
-	// 4. Scan Store (installed flows)
 	if store, err := flowstore.NewStore(); err == nil {
 		for _, tap := range store.GetAllTaps() {
 			storeDir := store.GetStoreDir()
@@ -388,7 +352,6 @@ func handleListCommand() error {
 		}
 	}
 
-	// Styles
 	sectionStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("63")).
 		Bold(true)
@@ -408,7 +371,6 @@ func handleListCommand() error {
 		Foreground(lipgloss.Color("42")).
 		Bold(true)
 
-	// Print sections
 	printSection := func(title string, agents []AgentInfo, style lipgloss.Style) {
 		if len(agents) == 0 {
 			return
@@ -429,7 +391,6 @@ func handleListCommand() error {
 		}
 	}
 
-	// Check if anything exists
 	totalCount := len(localAgents) + len(officialAgents)
 	for _, t := range tapAgents {
 		totalCount += len(t)
@@ -443,13 +404,9 @@ func handleListCommand() error {
 
 	fmt.Println(lipgloss.NewStyle().Bold(true).Render("AVAILABLE FLOWS"))
 
-	// Print Local first
 	printSection("📁 LOCAL", localAgents, sectionStyle)
-
-	// Print Official Store
 	printSection("🏪 OFFICIAL STORE", officialAgents, storeStyle)
 
-	// Print Custom Taps
 	var tapNames []string
 	for tapName := range tapAgents {
 		tapNames = append(tapNames, tapName)
@@ -471,13 +428,10 @@ func handleShowCommand(args []string) error {
 
 	agentName := args[0]
 	// Reuse the logic to find the agent file (duplicated from handleRunCommand for now, could be refactored)
-	// 1. Check if it's a full path or in current dir
 	agentPath := agentName
 	if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-		// 2. Check with .yaml extension
 		agentPath = fmt.Sprintf("%s.yaml", agentName)
 		if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-			// 3. Check in standard system agents directory
 			agentsDir, err := config.GetAgentsDir()
 			if err == nil {
 				sysAgentPath := filepath.Join(agentsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -487,7 +441,6 @@ func handleShowCommand(args []string) error {
 				}
 			}
 
-			// 4. Check in flows directory
 			flowsDir, err := flowstore.GetFlowsDir()
 			if err == nil {
 				flowPath := filepath.Join(flowsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -497,7 +450,6 @@ func handleShowCommand(args []string) error {
 				}
 			}
 
-			// 5. Check in local dev path (fallback)
 			agentPath = fmt.Sprintf("agents/%s.yaml", agentName)
 			if _, err := os.Stat(agentPath); os.IsNotExist(err) {
 				return fmt.Errorf("agent file not found: %s", agentName)
@@ -526,10 +478,8 @@ func handleEditCommand(args []string) error {
 	// Find the agent file path (reusing same logic as run/flow)
 	agentPath := agentName
 	if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-		// Check with .yaml extension
 		agentPath = fmt.Sprintf("%s.yaml", agentName)
 		if _, err := os.Stat(agentPath); os.IsNotExist(err) {
-			// Check in standard system agents directory
 			agentsDir, err := config.GetAgentsDir()
 			if err == nil {
 				sysAgentPath := filepath.Join(agentsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -539,7 +489,6 @@ func handleEditCommand(args []string) error {
 				}
 			}
 
-			// Check in flows directory
 			flowsDir, err := flowstore.GetFlowsDir()
 			if err == nil {
 				flowPath := filepath.Join(flowsDir, fmt.Sprintf("%s.yaml", agentName))
@@ -549,7 +498,6 @@ func handleEditCommand(args []string) error {
 				}
 			}
 
-			// Check in local dev path (fallback)
 			agentPath = fmt.Sprintf("agents/%s.yaml", agentName)
 			if _, err := os.Stat(agentPath); os.IsNotExist(err) {
 				return fmt.Errorf("agent file not found: %s", agentName)
@@ -571,36 +519,29 @@ func handleImportCommand(args []string) error {
 
 	sourcePath := args[0]
 
-	// Check if source file exists
 	if _, err := os.Stat(sourcePath); os.IsNotExist(err) {
 		return fmt.Errorf("file not found: %s", sourcePath)
 	}
 
-	// Validate it's a YAML file
 	if !strings.HasSuffix(strings.ToLower(sourcePath), ".yaml") && !strings.HasSuffix(strings.ToLower(sourcePath), ".yml") {
 		return fmt.Errorf("file must be a YAML file (.yaml or .yml)")
 	}
 
-	// Validate it's a valid flow config
 	if _, err := config.LoadAgent(sourcePath); err != nil {
 		return fmt.Errorf("invalid flow file: %w", err)
 	}
 
-	// Get the flows directory
 	flowsDir, err := flowstore.GetFlowsDir()
 	if err != nil {
 		return fmt.Errorf("failed to get flows directory: %w", err)
 	}
 
-	// Create flows directory if it doesn't exist
 	if err := os.MkdirAll(flowsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create flows directory: %w", err)
 	}
 
-	// Determine destination name
 	destName := filepath.Base(sourcePath)
 
-	// Check for --as flag
 	for i := 1; i < len(args); i++ {
 		if args[i] == "--as" && i+1 < len(args) {
 			destName = args[i+1]
@@ -613,18 +554,15 @@ func handleImportCommand(args []string) error {
 
 	destPath := filepath.Join(flowsDir, destName)
 
-	// Check if destination already exists
 	if _, err := os.Stat(destPath); err == nil {
 		return fmt.Errorf("flow already exists: %s\nUse a different name with --as <name>", destName)
 	}
 
-	// Read source file
 	data, err := os.ReadFile(sourcePath)
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
 	}
 
-	// Write to destination
 	if err := os.WriteFile(destPath, data, 0644); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
@@ -643,15 +581,12 @@ func handleRemoveCommand(args []string) error {
 
 	flowName := args[0]
 
-	// Remove .yaml extension if provided
 	flowName = strings.TrimSuffix(flowName, ".yaml")
 	flowName = strings.TrimSuffix(flowName, ".yml")
 
-	// Search for the flow in various locations
 	var flowPath string
 	var flowSource string
 
-	// 1. Check in flows directory (primary location for imported flows)
 	if flowsDir, err := flowstore.GetFlowsDir(); err == nil {
 		path := filepath.Join(flowsDir, flowName+".yaml")
 		if _, err := os.Stat(path); err == nil {
@@ -660,7 +595,6 @@ func handleRemoveCommand(args []string) error {
 		}
 	}
 
-	// 2. Check in agents directory (legacy)
 	if flowPath == "" {
 		if agentsDir, err := config.GetAgentsDir(); err == nil {
 			path := filepath.Join(agentsDir, flowName+".yaml")
@@ -671,7 +605,6 @@ func handleRemoveCommand(args []string) error {
 		}
 	}
 
-	// 3. Check if it's an installed store flow
 	if flowPath == "" {
 		if store, err := flowstore.NewStore(); err == nil {
 			tapName, name := parseFlowRef(flowName)
@@ -686,7 +619,6 @@ func handleRemoveCommand(args []string) error {
 		return fmt.Errorf("flow not found: %s", flowName)
 	}
 
-	// Confirm deletion
 	fmt.Printf("Remove flow '%s' from %s? [y/N]: ", flowName, flowSource)
 	var response string
 	fmt.Scanln(&response)
@@ -695,13 +627,10 @@ func handleRemoveCommand(args []string) error {
 		return nil
 	}
 
-	// Delete the file
 	if err := os.Remove(flowPath); err != nil {
 		return fmt.Errorf("failed to remove flow: %w", err)
 	}
 
-	// Remove the corresponding knowledge doc so the vector store
-	// watcher picks up the deletion and cleans up indexed chunks.
 	if memDir, err := config.GetMemoryDir(nil); err == nil {
 		docPath := filepath.Join(memDir, "flows", flowName+".md")
 		os.Remove(docPath) // best-effort — may not exist
@@ -710,8 +639,6 @@ func handleRemoveCommand(args []string) error {
 	fmt.Printf("✓ Removed flow: %s\n", flowName)
 	return nil
 }
-
-// Store command handlers
 
 func handleStoreCommand(args []string) error {
 	if len(args) < 1 || args[0] == "--help" || args[0] == "-h" {
@@ -754,7 +681,6 @@ func printStoreUsage() {
 }
 
 func handleStoreListCommand(args []string) error {
-	// Parse --tag / -t flags
 	var tagFilters []string
 	for i := 0; i < len(args); i++ {
 		if (args[i] == "--tag" || args[i] == "-t") && i+1 < len(args) {
@@ -768,7 +694,6 @@ func handleStoreListCommand(args []string) error {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
 
-	// Update manifests
 	fmt.Println("Fetching flow store manifests...")
 	if err := store.UpdateAllManifests(); err != nil {
 		fmt.Printf("Warning: %v\n", err)
@@ -781,7 +706,6 @@ func handleStoreListCommand(args []string) error {
 		return nil
 	}
 
-	// Filter by tags if specified (OR logic)
 	if len(tagFilters) > 0 {
 		var filtered []flowstore.Flow
 		for _, f := range flows {
@@ -820,7 +744,6 @@ func handleStoreListCommand(args []string) error {
 	tagStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("39"))
 
-	// Print official first, then others
 	printTapFlows := func(tapName string, flows []flowstore.Flow, isOfficial bool) {
 		var label string
 		if isOfficial {
@@ -836,13 +759,11 @@ func handleStoreListCommand(args []string) error {
 				status = installedStyle.Render(" [installed]")
 			}
 
-			// Show full name for community, bare name for official
 			displayName := f.Name
 			if !isOfficial {
 				displayName = fmt.Sprintf("%s/%s", tapName, f.Name)
 			}
 
-			// Show tags if any
 			tagDisplay := ""
 			if len(f.Tags) > 0 {
 				tagDisplay = tagStyle.Render(" [" + strings.Join(f.Tags, ", ") + "]")
@@ -854,12 +775,10 @@ func handleStoreListCommand(args []string) error {
 		fmt.Println()
 	}
 
-	// Official first
 	if official, ok := byTap[flowstore.OfficialStoreName]; ok {
 		printTapFlows(flowstore.OfficialStoreName, official, true)
 	}
 
-	// Then custom taps
 	for tapName, tapFlows := range byTap {
 		if tapName != flowstore.OfficialStoreName {
 			printTapFlows(tapName, tapFlows, false)
@@ -895,7 +814,6 @@ func handleStoreInstallCommand(args []string) error {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
 
-	// Parse tap/flow
 	tapName, flowName := parseFlowRef(args[0])
 
 	fmt.Printf("Installing %s/%s...\n", tapName, flowName)
@@ -924,7 +842,6 @@ func handleStoreUninstallCommand(args []string) error {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
 
-	// Parse tap/flow
 	tapName, flowName := parseFlowRef(args[0])
 
 	if err := store.UninstallFlow(tapName, flowName); err != nil {
@@ -961,7 +878,6 @@ func handleStoreSearchCommand(args []string) error {
 		return fmt.Errorf("failed to initialize store: %w", err)
 	}
 
-	// Update manifests
 	if err := store.UpdateAllManifests(); err != nil {
 		fmt.Printf("Warning: %v\n", err)
 	}
@@ -1051,8 +967,6 @@ func parseTapAddArgs(args []string) (urlArg, alias string) {
 	return urlArg, alias
 }
 
-// --- Remote mode flow handlers ---
-
 func handleFlowsRemote(args []string) error {
 	switch args[0] {
 	case "list":
@@ -1085,7 +999,6 @@ func handleFlowsListRemote() error {
 		return nil
 	}
 
-	// Group flows by scope
 	var personalFlows []client.FlowMeta
 	var teamFlows []client.FlowMeta
 
@@ -1101,7 +1014,6 @@ func handleFlowsListRemote() error {
 		}
 	}
 
-	// Styles (same as local handleListCommand)
 	sectionStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("63")).
 		Bold(true)
@@ -1178,7 +1090,6 @@ func handleFlowsRunRemote(args []string) error {
 	// Track current node for param injection
 	var currentNode string
 
-	// Spinner management (line-oriented flow runner)
 	var spinnerProgram *tea.Program
 	var spinnerDone chan struct{}
 	lineHasContent := false
@@ -1221,7 +1132,7 @@ func handleFlowsRunRemote(args []string) error {
 	startSpinner(fmt.Sprintf("Starting flow: %s...", flowName))
 
 	// Multi-turn loop
-	message := "" // First turn starts with empty message
+	message := ""
 	for {
 		req := &client.FlowChatRequest{
 			AgentID:     flowName,
@@ -1238,13 +1149,12 @@ func handleFlowsRunRemote(args []string) error {
 			return fmt.Errorf("flow execution: %w", err)
 		}
 
-		// Process SSE events for this turn
 		needsInput := false
 		needsApproval := false
 		flowDone := false
 		agentPrefixPrinted := false
 		inToolBox := false
-		var inputPromptText strings.Builder // Capture text before input_request for prompt
+		var inputPromptText strings.Builder
 
 		for {
 			event, err := stream.Next()
@@ -1279,7 +1189,6 @@ func handleFlowsRunRemote(args []string) error {
 				if jsonErr := parseJSON(event.Data, &payload); jsonErr == nil {
 					text := payload.Text
 
-					// Detect tool box boundaries (ANSI-rendered from cliMode)
 					if strings.Contains(text, "╭") {
 						inToolBox = true
 					}
@@ -1314,7 +1223,6 @@ func handleFlowsRunRemote(args []string) error {
 				}
 				if jsonErr := parseJSON(event.Data, &payload); jsonErr == nil {
 					needsInput = true
-					// If we have options, check if this is actually a tool approval
 					// (approval_options vs input_options both come as input_request)
 					if len(payload.Options) > 0 {
 						// Check if options look like approval (Yes/No pattern)
@@ -1355,57 +1263,52 @@ func handleFlowsRunRemote(args []string) error {
 					}
 				}
 
-		case "done":
-			// Turn complete
+			case "done":
 
-		case "debug":
-			if debugMode {
-				var payload struct {
-					Type   string `json:"type"`
-					Tool   string `json:"tool"`
-					Args   string `json:"args"`
-					Result string `json:"result"`
-					// init fields
-					Provider string `json:"provider"`
-					Model    string `json:"model"`
-					Agent    string `json:"agent"`
-					Tools    int    `json:"tools"`
-				}
-				if jsonErr := parseJSON(event.Data, &payload); jsonErr == nil {
-					stopSpinner(false, false)
-					switch payload.Type {
-					case "init":
-						fmt.Fprintf(os.Stderr, "%s[debug] init: provider=%s model=%s agent=%s tools=%d%s\n",
-							launcher.ColorGray, payload.Provider, payload.Model, payload.Agent, payload.Tools, launcher.ColorReset)
-					case "tool_call":
-						fmt.Fprintf(os.Stderr, "%s[debug] tool_call: %s %s%s\n",
-							launcher.ColorGray, payload.Tool, payload.Args, launcher.ColorReset)
-					case "tool_response":
-						fmt.Fprintf(os.Stderr, "%s[debug] tool_response: %s %s%s\n",
-							launcher.ColorGray, payload.Tool, payload.Result, launcher.ColorReset)
-					default:
-						fmt.Fprintf(os.Stderr, "%s[debug] %s%s\n",
-							launcher.ColorGray, event.Data, launcher.ColorReset)
+			case "debug":
+				if debugMode {
+					var payload struct {
+						Type     string `json:"type"`
+						Tool     string `json:"tool"`
+						Args     string `json:"args"`
+						Result   string `json:"result"`
+						Provider string `json:"provider"`
+						Model    string `json:"model"`
+						Agent    string `json:"agent"`
+						Tools    int    `json:"tools"`
 					}
-					lineHasContent = false
+					if jsonErr := parseJSON(event.Data, &payload); jsonErr == nil {
+						stopSpinner(false, false)
+						switch payload.Type {
+						case "init":
+							fmt.Fprintf(os.Stderr, "%s[debug] init: provider=%s model=%s agent=%s tools=%d%s\n",
+								launcher.ColorGray, payload.Provider, payload.Model, payload.Agent, payload.Tools, launcher.ColorReset)
+						case "tool_call":
+							fmt.Fprintf(os.Stderr, "%s[debug] tool_call: %s %s%s\n",
+								launcher.ColorGray, payload.Tool, payload.Args, launcher.ColorReset)
+						case "tool_response":
+							fmt.Fprintf(os.Stderr, "%s[debug] tool_response: %s %s%s\n",
+								launcher.ColorGray, payload.Tool, payload.Result, launcher.ColorReset)
+						default:
+							fmt.Fprintf(os.Stderr, "%s[debug] %s%s\n",
+								launcher.ColorGray, event.Data, launcher.ColorReset)
+						}
+						lineHasContent = false
+					}
 				}
 			}
 		}
-		}
 		stream.Close()
 
-		// Ensure newline after content
 		if lineHasContent {
 			fmt.Println()
 			lineHasContent = false
 		}
 
-		// Flow reached END
 		if flowDone {
 			return nil
 		}
 
-		// Handle input request
 		if needsInput {
 			// Check if we have a pre-provided param for this node
 			if val, ok := params[currentNode]; ok {
@@ -1436,7 +1339,6 @@ func handleFlowsRunRemote(args []string) error {
 			continue
 		}
 
-		// Handle approval request
 		if needsApproval {
 			if autoApprove {
 				fmt.Println(ui.RenderStatusBadge("Auto Approved", true))
@@ -1457,7 +1359,6 @@ func handleFlowsRunRemote(args []string) error {
 			continue
 		}
 
-		// No input/approval needed and flow didn't end — we're done
 		return nil
 	}
 }

@@ -166,8 +166,6 @@ func (b *browserToolExecutor) Execute(_ context.Context, name string, args map[s
 		return nil, fmt.Errorf("marshal browser tool args: %w", err)
 	}
 
-	// Each browser tool uses a different args struct. We dispatch to the factory closure
-	// and unmarshal the JSON args into the appropriate struct type.
 	switch name {
 	case "browser_navigate":
 		var a tools.BrowserNavigateArgs
@@ -504,7 +502,6 @@ func handleDrillRunCommand(args []string) error {
 	reportDir := runCmd.String("report-dir", "", "Directory to save report (default: ~/.config/astonish/reports)")
 	analyze := runCmd.Bool("analyze", false, "Enable AI triage analysis on failures (uses default LLM provider)")
 
-	// Extract positional argument (suite or test name) before flags
 	var targetName string
 	var flagArgs []string
 	for _, arg := range args {
@@ -537,8 +534,6 @@ func handleDrillRunCommand(args []string) error {
 			return fmt.Errorf("failed to determine reports directory: %w", err)
 		}
 	}
-
-	// --- Discover suite and tests FIRST (before building executor) ---
 
 	var suite *adrill.LoadedSuite
 	var tests []adrill.LoadedTest
@@ -575,8 +570,6 @@ func handleDrillRunCommand(args []string) error {
 		tests = []adrill.LoadedTest{*test}
 	}
 
-	// --- Build executor (sandbox-aware if suite has a template) ---
-
 	suiteTemplate := ""
 	if suite.Config.SuiteConfig != nil {
 		suiteTemplate = suite.Config.SuiteConfig.Template
@@ -602,8 +595,6 @@ func handleDrillRunCommand(args []string) error {
 		}
 	}
 
-	// Browser executor: sandboxed runs use in-container Chromium (same path as chat).
-	// Local (non-sandbox) runs may use host Chrome.
 	var browserExec *browserToolExecutor
 	var browserMgr *browser.Manager
 	if useSandbox && rt != nil {
@@ -635,8 +626,6 @@ func handleDrillRunCommand(args []string) error {
 		}
 	}
 
-	// --- Discover container IP and set vars ---
-
 	vars := map[string]string{"CONTAINER_IP": "localhost"}
 	if useSandbox && rt != nil {
 		if ip := drillContainerIP(rt); ip != "" {
@@ -647,7 +636,6 @@ func handleDrillRunCommand(args []string) error {
 		}
 	}
 
-	// Create artifact manager
 	am, amErr := adrill.NewArtifactManager(rdir, targetName)
 	if amErr != nil {
 		fmt.Printf("Warning: could not create artifact manager: %v\n", amErr)
@@ -655,8 +643,6 @@ func handleDrillRunCommand(args []string) error {
 
 	runner := adrill.NewSuiteRunner(executor, am, *verbose)
 	runner.SetVars(vars)
-
-	// --- Set up AI triage if --analyze is enabled ---
 
 	if *analyze {
 		if err := setupTriageAgent(runner, executor, am, *verbose); err != nil {
@@ -667,10 +653,7 @@ func handleDrillRunCommand(args []string) error {
 		}
 	}
 
-	// --- Run ---
-
 	if len(tests) == 1 && sErr != nil {
-		// Individual test
 		fmt.Printf("Running test: %s (suite: %s)\n", tests[0].Name, suite.Name)
 	} else {
 		modeStr := ""
@@ -896,7 +879,6 @@ func handleDrillListCommand(args []string) error {
 		return nil
 	}
 
-	// Sort suites by name
 	sort.Slice(suites, func(i, j int) bool {
 		return suites[i].Name < suites[j].Name
 	})
@@ -993,7 +975,6 @@ func handleDrillReportCommand(args []string) error {
 		}
 	}
 
-	// If a specific suite/test was given, look for its report directly
 	if targetName != "" {
 		reportPath := filepath.Join(rdir, "suite_report.json")
 		report, err := adrill.LoadReport(reportPath)
@@ -1004,7 +985,6 @@ func handleDrillReportCommand(args []string) error {
 		return nil
 	}
 
-	// Otherwise, scan the reports directory for all reports
 	entries, err := os.ReadDir(rdir)
 	if err != nil {
 		return fmt.Errorf("no reports found in %s: %w", rdir, err)
@@ -1038,7 +1018,6 @@ func handleDrillRemoveCommand(args []string) error {
 	forceFlag := removeCmd.Bool("force", false, "Skip confirmation prompt")
 	keepTests := removeCmd.Bool("keep-tests", false, "When removing a suite, keep its test files")
 
-	// Extract positional argument before flags
 	var targetName string
 	var flagArgs []string
 	for _, arg := range args {
@@ -1064,19 +1043,16 @@ func handleDrillRemoveCommand(args []string) error {
 		return fmt.Errorf("no suite or test name provided")
 	}
 
-	// Strip .yaml extension if provided
 	targetName = strings.TrimSuffix(targetName, ".yaml")
 	targetName = strings.TrimSuffix(targetName, ".yml")
 
 	dirs := adrill.DefaultDrillDirs()
 
-	// Try as suite first
 	suite, err := adrill.FindSuite(dirs, targetName)
 	if err == nil {
 		return handleRemoveSuite(dirs, suite, !*keepTests, *forceFlag)
 	}
 
-	// Try as individual test
 	test, parentSuite, err := adrill.FindTestAndSuite(dirs, targetName)
 	if err == nil {
 		return handleRemoveTest(dirs, test, parentSuite, *forceFlag)
@@ -1086,13 +1062,11 @@ func handleDrillRemoveCommand(args []string) error {
 }
 
 func handleRemoveSuite(dirs []string, suite *adrill.LoadedSuite, deleteTests bool, force bool) error {
-	// Find all associated tests
 	tests, findErr := adrill.FindTestsForSuite(dirs, suite.Name)
 	if findErr != nil {
 		slog.Warn("failed to find tests for suite", "suite", suite.Name, "error", findErr)
 	}
 
-	// Show what will be deleted
 	fmt.Printf("Suite: %s (%s)\n", suite.Name, suite.File)
 	if len(tests) > 0 && deleteTests {
 		fmt.Printf("Tests (%d):\n", len(tests))
@@ -1107,7 +1081,6 @@ func handleRemoveSuite(dirs []string, suite *adrill.LoadedSuite, deleteTests boo
 		fmt.Printf("Warning: %d test file(s) reference this suite and will become orphaned.\n", len(tests))
 	}
 
-	// Check for report artifacts
 	var reportDir string
 	hasReports := false
 	if reportsBase, err := config.GetReportsDir(); err == nil {
@@ -1118,7 +1091,6 @@ func handleRemoveSuite(dirs []string, suite *adrill.LoadedSuite, deleteTests boo
 		}
 	}
 
-	// Confirm
 	if !force {
 		totalFiles := 1 // suite file
 		if deleteTests {
@@ -1133,7 +1105,6 @@ func handleRemoveSuite(dirs []string, suite *adrill.LoadedSuite, deleteTests boo
 		}
 	}
 
-	// Perform deletion
 	deleted, err := adrill.DeleteSuite(dirs, suite.Name, deleteTests)
 	if err != nil {
 		// Show partial results
@@ -1147,14 +1118,12 @@ func handleRemoveSuite(dirs []string, suite *adrill.LoadedSuite, deleteTests boo
 		fmt.Printf("  Deleted: %s\n", path)
 	}
 
-	// Clean up report artifacts
 	if hasReports {
 		if err := os.RemoveAll(reportDir); err == nil {
 			fmt.Printf("  Deleted: %s\n", reportDir)
 		}
 	}
 
-	// Clean up knowledge docs (best-effort)
 	if memDir, err := config.GetMemoryDir(nil); err == nil {
 		docPath := filepath.Join(memDir, "flows", suite.Name+".md")
 		os.Remove(docPath)
@@ -1194,13 +1163,11 @@ func handleRemoveTest(dirs []string, test *adrill.LoadedTest, suite *adrill.Load
 
 	fmt.Printf("  Deleted: %s\n", deletedPath)
 
-	// Clean up knowledge doc (best-effort)
 	if memDir, err := config.GetMemoryDir(nil); err == nil {
 		docPath := filepath.Join(memDir, "flows", test.Name+".md")
 		os.Remove(docPath)
 	}
 
-	// Check for report artifacts
 	if reportsBase, err := config.GetReportsDir(); err == nil {
 		reportDir := filepath.Join(reportsBase, test.Name)
 		if info, err := os.Stat(reportDir); err == nil && info.IsDir() {
@@ -1210,7 +1177,6 @@ func handleRemoveTest(dirs []string, test *adrill.LoadedTest, suite *adrill.Load
 		}
 	}
 
-	// Warn about remaining tests in suite
 	remaining, findErr := adrill.FindTestsForSuite(dirs, suite.Name)
 	if findErr != nil {
 		slog.Warn("failed to find remaining tests for suite", "suite", suite.Name, "error", findErr)

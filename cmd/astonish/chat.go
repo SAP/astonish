@@ -56,13 +56,10 @@ func handleChatCommand(args []string) error {
 		return nil
 	}
 
-	// Sub-command: `astonish chat model <provider>:<model>`
 	if len(args) > 0 && args[0] == "model" {
 		return handleChatModelCommand(args[1:])
 	}
 
-	// Chat always uses the authenticated platform client (Studio SSE).
-	// Local/in-process chat has been removed.
 	if !client.IsRemoteMode() {
 		return fmt.Errorf("not logged in to a platform\nRun: astonish login <url>\n\nChat requires an authenticated Astonish platform (local install or cloud)")
 	}
@@ -75,7 +72,6 @@ func handleChatCommand(args []string) error {
 		return fmt.Errorf("--clear-model requires --resume")
 	}
 
-	// Optional pin mutations before opening the TUI (need an existing session).
 	if flags.Resume != "" && (flags.ClearModel || flags.Provider != "" || flags.Model != "") {
 		c, err := client.New()
 		if err != nil {

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"testing"
@@ -63,6 +64,43 @@ func TestBotKnowledgeProductionSafety(t *testing.T) {
 		})
 	}
 }
+func TestKnowledgeJSONStringsFailClosedAtLimits(t *testing.T) {
+	secret := "alpha&beta-secret"
+	atDepth := func(depth int, leaf any) any {
+		value := leaf
+		for i := 0; i < depth; i++ {
+			value = map[string]any{"next": value}
+		}
+		return value
+	}
+	for _, tc := range []struct {
+		name     string
+		value    any
+		complete bool
+	}{
+		{name: "scalar-boundary", value: make([]string, knowledgeJSONScanScalars), complete: true},
+		{name: "scalar-limit", value: append(make([]string, knowledgeJSONScanScalars), secret)},
+		{name: "depth-boundary", value: atDepth(knowledgeJSONScanDepth, "safe"), complete: true},
+		{name: "depth-limit", value: atDepth(knowledgeJSONScanDepth+1, secret)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values, complete := knowledgeJSONStrings(string(raw))
+			if complete != tc.complete {
+				t.Fatalf("complete=%t, want %t", complete, tc.complete)
+			}
+			for _, value := range values {
+				if value == secret {
+					t.Fatal("test secret unexpectedly inspected")
+				}
+			}
+		})
+	}
+}
+
 func TestBotKnowledgeWorkerRejectsLatePoll(t *testing.T) {
 	w := &BotWorker{}
 	w.Stop()

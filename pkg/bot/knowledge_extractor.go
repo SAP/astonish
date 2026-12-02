@@ -19,8 +19,9 @@ const KnowledgeExtractionTimeout = 60 * time.Second
 const knowledgeExtractionMaxOutputTokens int64 = 16384
 
 var (
-	ErrKnowledgeCredentialSource  = errors.New("bot: credential in knowledge source")
-	ErrKnowledgeSafetyUnavailable = errors.New("bot: knowledge safety unavailable")
+	ErrKnowledgeCredentialSource    = errors.New("bot: credential in knowledge source")
+	ErrKnowledgeSourceUninspectable = errors.New("bot: knowledge source inspection incomplete")
+	ErrKnowledgeSafetyUnavailable   = errors.New("bot: knowledge safety unavailable")
 )
 
 // This dedicated adapter has no tool, agent, delegate, task, provider-selection or
@@ -78,6 +79,8 @@ func holdReasonForPrepareError(err error) (string, error, bool) {
 	switch {
 	case errors.Is(err, ErrKnowledgeCredentialSource):
 		return "credential_source", nil, true
+	case errors.Is(err, ErrKnowledgeSourceUninspectable):
+		return "source_uninspectable", nil, true
 	case errors.Is(err, ErrKnowledgeSafetyUnavailable):
 		return "safety_unavailable", nil, true
 	case errors.Is(err, store.ErrBotInvalid):

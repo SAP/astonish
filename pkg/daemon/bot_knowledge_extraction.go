@@ -144,9 +144,19 @@ func (w *BotWorker) knowledgeCommitContext(c context.Context, repo store.BotStor
 			input.Outcome.Review = ""
 			return input, "safety_unavailable", nil
 		}
-		unsafe := credentialSource || knowledgeRedactionDetected(r, input)
+		unsafe, inspectable := knowledgeRedactionDetected(r, input)
 		reason := ""
-		if unsafe {
+		if !inspectable {
+			input.Complete = false
+			input.OwnerMessage = ""
+			input.Conversation = ""
+			input.PriorFiles = nil
+			input.Outcome.Answer = ""
+			input.Outcome.Failure = ""
+			input.Outcome.Review = ""
+			input.Outcome.Tools = nil
+			reason = "source_uninspectable"
+		} else if credentialSource || unsafe {
 			// Do not retain a redacted serialization as if it were the canonical
 			// source: it would no longer match source provenance/digests. A held
 			// journal carries only its immutable source tuple and no evidence bytes.
@@ -504,7 +514,10 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 			if err != nil {
 				return original, err
 			}
-			texts := knowledgeSourceStrings(original)
+			texts, inspectable := knowledgeSourceStrings(original)
+			if !inspectable {
+				return original, bot.ErrKnowledgeSourceUninspectable
+			}
 			files := make([]store.BotKnowledgeFileSummary, 0, len(projection.Files))
 			for _, f := range projection.Files {
 				texts = append(texts, f.Path, f.Content)
@@ -523,7 +536,11 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 			}
 			return i, nil
 		}, ValidateSource: func(ctx context.Context, in store.BotKnowledgeExtractionInput) error {
-			return validateKnowledgeSourceRedaction(ctx, requireRedactor, knowledgeSourceStrings(in)...)
+			texts, inspectable := knowledgeSourceStrings(in)
+			if !inspectable {
+				return bot.ErrKnowledgeSourceUninspectable
+			}
+			return validateKnowledgeSourceRedaction(ctx, requireRedactor, texts...)
 		}, Store: botKnowledgeUsageStore{BotKnowledgeExtractionStore: journal, persist: persist, lease: &usageLease}, Model: botKnowledgeModel{llm: selected.LLM, before: persist}, Budget: budget, WorkerID: w.config.WorkerID, ValidateSafety: w.config.KnowledgeSafety, EstimateCost: func(in, out int64) *int64 {
 			if price == nil {
 				return nil
@@ -561,22 +578,29 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 	return e
 }
 
-func knowledgeSourceStrings(in store.BotKnowledgeExtractionInput) []string {
+func knowledgeSourceStrings(in store.BotKnowledgeExtractionInput) ([]string, bool) {
 	out := make([]string, 0, 5+5*len(in.Outcome.Tools)+2*len(in.PriorFiles))
+	inspectable := true
 	// Every field is checked as supplied. Supported JSON evidence also contributes
 	// its decoded scalar strings so JSON escaping cannot hide a credential.
 	out = append(out, in.OwnerMessage, in.Conversation, in.Outcome.Answer, in.Outcome.Failure, in.Outcome.Review)
-	out = append(out, knowledgeJSONStrings(in.Conversation)...)
-	out = append(out, knowledgeJSONStrings(in.Outcome.Review)...)
+	for _, raw := range []string{in.Conversation, in.Outcome.Review} {
+		values, complete := knowledgeJSONStrings(raw)
+		out = append(out, values...)
+		inspectable = inspectable && complete
+	}
 	for _, tool := range in.Outcome.Tools {
 		out = append(out, tool.ID, tool.Name, tool.Arguments, tool.Result, tool.Failure)
-		out = append(out, knowledgeJSONStrings(tool.Arguments)...)
-		out = append(out, knowledgeJSONStrings(tool.Result)...)
+		for _, raw := range []string{tool.Arguments, tool.Result} {
+			values, complete := knowledgeJSONStrings(raw)
+			out = append(out, values...)
+			inspectable = inspectable && complete
+		}
 	}
 	for _, file := range in.PriorFiles {
 		out = append(out, file.Path, file.Summary)
 	}
-	return out
+	return out, inspectable
 }
 
 const (
@@ -587,18 +611,23 @@ const (
 // knowledgeJSONStrings scans only the established JSON-bearing evidence fields.
 // Invalid JSON remains represented by its raw field, rather than being accepted
 // as an alternate source encoding.
-func knowledgeJSONStrings(raw string) []string {
+func knowledgeJSONStrings(raw string) ([]string, bool) {
 	if raw == "" {
-		return nil
+		return nil, true
 	}
 	var value any
 	if json.Unmarshal([]byte(raw), &value) != nil {
-		return nil
+		return nil, true
 	}
 	out := make([]string, 0)
+	complete := true
 	var walk func(any, int)
 	walk = func(v any, depth int) {
+		if !complete {
+			return
+		}
 		if depth > knowledgeJSONScanDepth || len(out) >= knowledgeJSONScanScalars {
+			complete = false
 			return
 		}
 		switch x := v.(type) {
@@ -616,16 +645,17 @@ func knowledgeJSONStrings(raw string) []string {
 		}
 	}
 	walk(value, 0)
-	return out
+	return out, complete
 }
 
-func knowledgeRedactionDetected(r *credentials.Redactor, in store.BotKnowledgeExtractionInput) bool {
-	for _, text := range knowledgeSourceStrings(in) {
+func knowledgeRedactionDetected(r *credentials.Redactor, in store.BotKnowledgeExtractionInput) (bool, bool) {
+	texts, inspectable := knowledgeSourceStrings(in)
+	for _, text := range texts {
 		if r.Redact(text) != text {
-			return true
+			return true, inspectable
 		}
 	}
-	return false
+	return false, inspectable
 }
 
 func validateKnowledgeSourceRedaction(ctx context.Context, requireRedactor bool, texts ...string) error {

@@ -72,7 +72,11 @@ jobs:
         # Docker journeys. Those roots run only in their dedicated provisioned
         # lanes; an ordinary runner must not fail merely because Docker opt-in is absent.
         run: |
-          python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
+          if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
+            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
+          else
+            go test -v -coverprofile=coverage.out ./...
+          fi
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1

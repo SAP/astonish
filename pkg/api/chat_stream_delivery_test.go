@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -396,35 +397,81 @@ func TestChatStreamDeliveryHistoryCursor(t *testing.T) {
 	}
 }
 
+// deliveryHeartbeatWriter records writes and flushes without involving real I/O,
+// so streamRunnerEvents and its production ticker stay inside the synctest bubble.
+// Header is initialized before streaming and is not mutated concurrently.
+type deliveryHeartbeatWriter struct {
+	header  http.Header
+	mu      sync.Mutex
+	body    strings.Builder
+	flushes int
+}
+
+func (w *deliveryHeartbeatWriter) Header() http.Header { return w.header }
+func (w *deliveryHeartbeatWriter) WriteHeader(int)     {}
+func (w *deliveryHeartbeatWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.Write(p)
+}
+func (w *deliveryHeartbeatWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.flushes++
+}
+func (w *deliveryHeartbeatWriter) snapshot() (string, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.String(), w.flushes
+}
+
 func TestChatStreamDeliveryHeartbeat(t *testing.T) {
-	runner := newChatRunner("heartbeat", "user", "app", false)
-	defer runner.Stop()
-	exited := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(exited)
-		w.Header().Set("Content-Type", "text/event-stream")
-		streamRunnerEvents(w, w.(http.Flusher), r.Context(), runner)
-	}))
-	defer server.Close()
-	client := server.Client()
-	client.Timeout = 20 * time.Second
-	started := time.Now()
-	resp, err := client.Get(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	r := bufio.NewReader(resp.Body)
-	line, err := r.ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, ":") {
-		t.Fatalf("want heartbeat comment, got %q: %v", line, err)
-	}
-	if elapsed := time.Since(started); elapsed < 14*time.Second || elapsed > 19*time.Second {
-		t.Fatalf("heartbeat took %v, want ~15s", elapsed)
-	}
-	if runner.IsDone() {
-		t.Fatal("heartbeat requires a live runner")
-	}
-	resp.Body.Close()
-	deliveryWait(t, exited)
+	synctest.Test(t, func(t *testing.T) {
+		runner := newChatRunner("heartbeat", "user", "app", false)
+		defer runner.Stop()
+		ctx, cancel := context.WithCancel(context.Background())
+		w := &deliveryHeartbeatWriter{header: make(http.Header)}
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			streamRunnerEvents(w, w, ctx, runner)
+		}()
+		defer func() {
+			cancel()
+			deliveryWait(t, exited)
+		}()
+		// Wait until the reader has subscribed and installed its real ticker.
+		synctest.Wait()
+		time.Sleep(14 * time.Second)
+		synctest.Wait()
+		if body, flushes := w.snapshot(); body != "" || flushes != 0 {
+			t.Fatalf("heartbeat before 15s: body=%q flushes=%d", body, flushes)
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if body, flushes := w.snapshot(); body != ": heartbeat\n\n" || flushes != 1 {
+			t.Fatalf("heartbeat at 15s: body=%q flushes=%d; want exact comment and one flush", body, flushes)
+		}
+		if runner.IsDone() || runner.Context().Err() != nil {
+			t.Fatal("heartbeat requires a live runner")
+		}
+		cancel()
+		deliveryWait(t, exited)
+		if runner.Context().Err() != nil || runner.IsDone() {
+			t.Fatal("reader cancellation stopped background runner")
+		}
+		runner.subMu.RLock()
+		remaining := len(runner.subscribers)
+		runner.subMu.RUnlock()
+		if remaining != 0 {
+			t.Fatalf("reader cancellation leaked %d subscribers", remaining)
+		}
+		runner.emitEvent("text", map[string]any{"seq": 1})
+		runner.emitEvent("done", map[string]any{"done": true})
+		runner.closeSubscribers()
+		if history := runner.GetHistory(); len(history) != 2 || history[0].Type != "text" || history[1].Type != "done" {
+			t.Fatalf("background runner stopped producing events: %+v", history)
+		}
+	})
 }

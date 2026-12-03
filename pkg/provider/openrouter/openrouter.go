@@ -123,6 +123,18 @@ func GetMaxCompletionTokens(ctx context.Context, apiKey, modelID string) int {
 	return 0
 }
 
+// CachedModelMetadata returns an exact detached snapshot without fetching or
+// applying routing/name fallbacks. An expired cache is not pricing evidence.
+func CachedModelMetadata(modelID string) (ModelMetadata, bool) {
+	modelCacheMu.RLock()
+	defer modelCacheMu.RUnlock()
+	if modelCache == nil || time.Since(modelCacheTime) >= modelCacheTTL {
+		return ModelMetadata{}, false
+	}
+	m, ok := modelCache[modelID]
+	return m, ok && m.ID == modelID
+}
+
 // GetModelMetadata returns the full metadata for a specific model.
 func GetModelMetadata(ctx context.Context, apiKey, modelID string) (ModelMetadata, bool) {
 	cache, err := FetchModelsMetadata(ctx, apiKey)

@@ -51,7 +51,13 @@ type TokenStore struct {
 
 // NewTokenStore creates a token store using the shared .store_key for encryption.
 func NewTokenStore() (*TokenStore, error) {
-	dir, err := config.GetConfigDir()
+	return NewTokenStoreFrom("")
+}
+
+// NewTokenStoreFrom creates a token store resolved from an explicit base
+// directory. base == "" preserves NewTokenStore's behavior.
+func NewTokenStoreFrom(base string) (*TokenStore, error) {
+	dir, err := config.ConfigDirFromBase(base)
 	if err != nil {
 		return nil, err
 	}

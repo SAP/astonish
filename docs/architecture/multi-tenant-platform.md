@@ -35,6 +35,14 @@ Personal mode is 100% backward compatible. Platform mode activates when `storage
 
 ---
 
+## Bot repository scope (current Ent implementation)
+
+Both `TeamDataStore` and `PersonalDataStore` expose `Bots()`. TenantMiddleware puts them into distinct request-scoped `Services.Bots` and `Services.PersonalBots` fields, without mutating the base service bundle. Personal Bot routing also works when no team is selected; a missing private store never falls back to team storage. `BotStoreFromContext` requires an explicit scope and returns nil for unavailable or unknown scopes.
+
+Each repository operation requires an authenticated execution Principal matching the routed organization and, for shared Bots, the routed team. The router-installed membership callback reads the current user status, organization status and organization membership; team operations additionally resolve current team membership and role. Cached repository handles do not cache authorization. Personal repositories also bind the actor to the routed owner, including when the actor has administrative roles. Team members can read shared Bots, while configuration/destructive operations require the accountable owner or team owner/admin. Platform-admin claims alone do not grant Bot access.
+
+These are repository and middleware guarantees, tested with temporary SQLite and a real HTTP middleware harness using controlled authenticated contexts. Production Bot endpoints, Bot session authorization, unattended service-principal execution and PostgreSQL acceptance remain separate pending work; this wiring does not activate Bots.
+
 ## Database Architecture
 
 ### Layout
@@ -136,6 +144,16 @@ Request arrives with JWT
 Team and personal stores are opened lazily and auto-migrated on open. Credential access also performs a one-shot schema repair when the selected tenant schema is present but the `credentials` table is missing. The repair runs through the already-selected Ent client/search path, so it preserves schema-level tenant isolation while recovering from partial provisioning or stale cached store state without requiring a daemon restart.
 
 Runtime PostgreSQL pools use pgx `exec` query execution. Astonish can reconcile schemas while other pods still have active connections during rolling deployments, and platform deployments may use transaction-pooling proxies. Executing each query in one protocol exchange without a prepared-statement cache avoids both stale result-type plans and proxy-local prepared-statement state. Database errors still propagate to callers rather than being retried or suppressed.
+
+### Tenant Pool Ownership and Shutdown
+
+`pkg/store/entstore/entstore.go` owns the platform pool, cached organization stores, and cached sandbox-session pools. Each `orgDataStore` in `tenant_router.go` owns its organization pool and its cached team and personal pools. This ownership applies to both PostgreSQL and SQLite.
+
+`Store.Close` delegates tenant cleanup to each cached organization's `Close` method, which holds the organization mutex while closing child pools and clearing the team/personal caches. The top-level close then removes organization cache entries, closes cached sandbox-session pools, and closes the platform Ent client (and its underlying SQL pool). Callers do not need to enumerate tenant pools separately. Repeated or simultaneous `Store.Close` calls are serialized; a successful return follows cleanup of the pools owned at shutdown.
+
+Before shutdown, callers must stop workers and requests and wait for all tenant opens (`ForOrg`, `ForTeam`, `ForUser`, and sandbox-session opens) to finish. Close serialization and the organization mutex do **not** make opening stores concurrently with shutdown safe: lazy opens can publish new pools after cache cleanup. Treat routed handles as invalid after their owner is closed; ordinary reopening requires a new `Store`, not reuse of old organization/team/personal handles. Offline SQLite reset-target restore has an explicit platform reopen path after its own quiesced cleanup.
+
+`TestStoreCloseClosesTenantPools` in `pkg/store/entstore/close_lifecycle_test.go` checks real SQLite platform/org/team/personal pools, verifies failed pings and zero open connections after simultaneous and repeated closes, and checks that the organization cache is empty. It deliberately quiesces opens first; it does not establish concurrent-open/shutdown safety.
 
 ### PostgreSQL Roles & Permissions
 
@@ -1280,6 +1298,14 @@ The user is prompted (in Studio UI or CLI) to either migrate or start fresh. Mig
 **Phase 8B Status: COMPLETE** — All 10 tasks done. CLI + UI wizards both support deployment mode selection with automated DB bootstrap.
 
 ---
+
+### First-user registration publication
+
+Builtin `POST /api/auth/register` uses the optional `store.FirstUserBootstrap` capability for the first account. The Ent backend serializes contenders with a platform-database transaction (SQLite writer lock before reading the directory; PostgreSQL transaction advisory lock) and rechecks initialization under that lock. It prepares the organization, General-team and personal schemas, then commits General/admin membership before atomically publishing the user/superadmin, organization and owner membership in the platform directory. Workers enumerate that directory and therefore cannot discover a half-provisioned first tenant.
+
+Preparation failures return HTTP 500 without publishing a login user or initialized setup state; unpublished schema files may remain and are reusable on retry. A competing bootstrap winner returns HTTP 409 (or registration-policy HTTP 403 when observed before bootstrap). Backends without the capability fail closed. This is a publication barrier across databases, not distributed schema rollback or repair of already partially initialized installations. Non-first-user registration and membership authorization are unchanged.
+
+SQLite regression coverage: `pkg/daemon/registration_bootstrap_http_test.go` exercises public HTTP registration with worker polling, corrupt-team-database failure/retry, login, General membership, team Bot creation and personal start-from-title admission; `registration_concurrent_http_test.go` races independent HTTP servers and connection pools. PostgreSQL bootstrap execution requires separate integration verification.
 
 ## Known Deferred Work
 

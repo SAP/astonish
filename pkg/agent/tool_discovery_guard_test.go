@@ -22,17 +22,16 @@ func TestToolDiscoveryGuardStopsRepeatedIdenticalCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	var contents []*genai.Content
-	// Production checks history before the next model dispatch: two completed
-	// identical calls stop dispatch, while the first call still allows recovery.
-	for i := 1; i <= 2; i++ {
+	// The second attempt receives feedback; persistent repetition stops dispatch.
+	for i := 1; i <= maxIdenticalDiscoveryCalls; i++ {
 		contents = append(contents, &genai.Content{Role: "model", Parts: []*genai.Part{{
 			FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("call-%d", i), Name: "search_tools", Args: map[string]any{"query": "cinematic documentary"}},
 		}}})
 		err := guard.validateHistory(contents)
-		if i < 2 && err != nil {
+		if i < maxIdenticalDiscoveryCalls && err != nil {
 			t.Fatalf("first discovery unexpectedly blocked: %v", err)
 		}
-		if i == 2 && !errors.Is(err, errToolDiscoveryLoop) {
+		if i == maxIdenticalDiscoveryCalls && !errors.Is(err, errToolDiscoveryLoop) {
 			t.Fatalf("second discovery error = %v, want errToolDiscoveryLoop", err)
 		}
 	}
@@ -179,8 +178,8 @@ func TestChatAgentRunStopsRepeatedDiscoveryLoop(t *testing.T) {
 	if !errors.Is(runErr, errToolDiscoveryLoop) && (runErr == nil || !strings.Contains(runErr.Error(), errToolDiscoveryLoop.Error())) {
 		t.Fatalf("run error = %v, want tool discovery loop error", runErr)
 	}
-	if got := executions.Load(); got != maxIdenticalDiscoveryCalls {
-		t.Fatalf("tool executions = %d, want %d before hard stop", got, maxIdenticalDiscoveryCalls)
+	if got := executions.Load(); got != 1 {
+		t.Fatalf("tool executions = %d, want one before duplicate suppression", got)
 	}
 	if got := len(llm.requests); got != maxIdenticalDiscoveryCalls {
 		t.Fatalf("provider calls = %d, want %d; the next dispatch must be blocked", got, maxIdenticalDiscoveryCalls)

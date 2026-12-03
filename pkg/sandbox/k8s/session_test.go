@@ -39,7 +39,201 @@ import (
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 )
+
+func TestBotRunExecutorAdmittedTemplate(t *testing.T) {
+	for _, mode := range []string{"compatible", "default-base-chain", "explicit-template-nil-chain", "template", "chain", "unknown-chain", "owner", "home", "pod-name", "reserved-env", "missing-admission"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := homeBackend(t)
+			b.restConfig = &rest.Config{Host: "https://fake.invalid"}
+			botID := uuid.New()
+			h.Scope.BotID = botID.String()
+			h, err := b.EnsureBotHome(t.Context(), h.Scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := store.BotExecutorReservation{BotID: botID, RunID: uuid.New(), Generation: uuid.New(), Fence: 1, WorkerID: "worker", CanonicalSessionID: "canonical", Home: store.BotHomeBinding{Backend: string(h.Backend), StorageKey: h.Ref}, HomeScope: store.BotExecutorHomeScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, UserID: h.Scope.UserID, BotID: h.Scope.BotID}}
+			spec := sandbox.SessionSpec{SessionID: r.CanonicalSessionID, BotHome: h, UserID: h.Scope.UserID, TemplateID: "base", LayerChain: []string{"base", "team"}, Env: map[string]string{"FRESH": "authorized"}, Limits: sandbox.ResourceLimits{CPUs: 2, MemoryMiB: 1024}, Labels: map[string]string{"fresh": "yes"}}
+			wantChain := "base,team"
+			switch mode {
+			case "default-base-chain":
+				spec.TemplateID = ""
+				spec.LayerChain = nil
+				wantChain = sandbox.BaseTemplateID
+			case "explicit-template-nil-chain":
+				spec.TemplateID = "team"
+				spec.LayerChain = nil
+				wantChain = "team"
+			}
+			if _, err := b.CreateSession(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.client.CoreV1().Pods(b.cfg.Namespace).Delete(t.Context(), podNameForSession(spec.SessionID), metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := b.sessions.GetSession(spec.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "template":
+				spec.TemplateID = "new"
+			case "chain":
+				spec.LayerChain = []string{"team", "base"}
+			case "unknown-chain":
+				rec.UpperLayerID = ""
+			case "owner":
+				rec.CreatedBy = "foreign"
+			case "home":
+				rec.SessionID = spec.SessionID
+				spec.BotHome = h.Clone()
+				spec.BotHome.Ref = "foreign"
+			case "reserved-env":
+				spec.Env["ASTONISH_LAYER_CHAIN"] = "foreign"
+			case "pod-name":
+				rec.PodName = "foreign"
+			}
+			if err := b.sessions.PutSession(rec); err != nil {
+				t.Fatal(err)
+			}
+			client := b.client.(*fake.Clientset)
+			client.ClearActions()
+			client.PrependReactor("create", "pods", func(a clientgotesting.Action) (bool, runtime.Object, error) {
+				p := a.(clientgotesting.CreateAction).GetObject().(*corev1.Pod)
+				p.UID = types.UID("fresh-uid")
+				return false, nil, nil
+			})
+			ctx := sandbox.WithBotExecutorSessionSpec(t.Context(), spec)
+			if mode == "missing-admission" {
+				ctx = t.Context()
+			}
+			// Home mismatch is represented by the predecessor's metadata, not a
+			// caller-supplied binding (the reservation supplies launch authority).
+			if mode == "home" {
+				cm, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Get(t.Context(), botHomeSessionName(spec.SessionID), metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cm.Data["binding"] = strings.Replace(cm.Data["binding"], h.Ref, "foreign", 1)
+				if _, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			committed := false
+			identity, err := b.PrepareBotRunExecutor(ctx, r, func(submit func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+				committed = true
+				return submit()
+			})
+			allowed := mode == "compatible" || mode == "default-base-chain" || mode == "explicit-template-nil-chain"
+			if !allowed {
+				// A deterministic incompatibility must fail before the durable
+				// SQL Submitted commit callback runs, so no identityless
+				// Submitted/Revoking barrier is left behind.
+				if err == nil || identity != nil || committed {
+					t.Fatalf("incompatible recipe accepted or entered SQL commit: %+v %v committed=%v", identity, err, committed)
+				}
+				for _, a := range client.Actions() {
+					if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
+						t.Fatal("rejected recipe created compute")
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !committed {
+				t.Fatal("admitted recipe never entered the SQL commit callback")
+			}
+			p, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), identity.ResourceName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Annotations[annotationLayerChain] != wantChain || p.Labels["fresh"] != "yes" || p.Labels["astonish.io/bot-executor-generation"] != r.Generation.String() {
+				t.Fatalf("admitted recipe overwritten: chain=%q want=%q", p.Annotations[annotationLayerChain], wantChain)
+			}
+			found := false
+			for _, env := range p.Spec.Containers[0].Env {
+				if env.Name == "FRESH" && env.Value == "authorized" {
+					found = true
+				}
+			}
+			if !found || p.Spec.Containers[0].Resources.Limits.Cpu().MilliValue() != 2000 || p.Spec.Containers[0].Resources.Limits.Memory().Value() != 1024*1024*1024 {
+				t.Fatalf("fresh environment or limits lost: env=%+v resources=%+v", p.Spec.Containers[0].Env, p.Spec.Containers[0].Resources)
+			}
+		})
+	}
+}
+
+// Two sequential tool-backed generations using exactly the defaults the lazy
+// pool's GetOrCreateWithTemplate produces — a template name and a nil layer
+// chain — must both be admitted, with exact teardown between them. This is the
+// regression where a normal second run was rejected against the predecessor's
+// normalized recipe and left an identityless Submitted record behind.
+func TestBotRunExecutorSequentialLazyPoolDefaults(t *testing.T) {
+	for _, template := range []string{"", "team"} {
+		name := template
+		if name == "" {
+			name = "empty-base-default"
+		}
+		t.Run(name, func(t *testing.T) {
+			b, h := homeBackend(t)
+			b.restConfig = &rest.Config{Host: "https://fake.invalid"}
+			botID := uuid.New()
+			h.Scope.BotID = botID.String()
+			h, err := b.EnsureBotHome(t.Context(), h.Scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := b.client.(*fake.Clientset)
+			created := 0
+			client.PrependReactor("create", "pods", func(a clientgotesting.Action) (bool, runtime.Object, error) {
+				p := a.(clientgotesting.CreateAction).GetObject().(*corev1.Pod)
+				created++
+				p.UID = types.UID(fmt.Sprintf("uid-%d", created))
+				return false, nil, nil
+			})
+			wantChain := sandbox.BaseTemplateID
+			if template != "" {
+				wantChain = template
+			}
+			for fence := int64(1); fence <= 2; fence++ {
+				r := store.BotExecutorReservation{BotID: botID, RunID: uuid.New(), Generation: uuid.New(), Fence: fence, WorkerID: "worker", CanonicalSessionID: "canonical", Home: store.BotHomeBinding{Backend: string(h.Backend), StorageKey: h.Ref}, HomeScope: store.BotExecutorHomeScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, UserID: h.Scope.UserID, BotID: h.Scope.BotID}}
+				spec := sandbox.SessionSpec{TemplateID: template, Env: map[string]string{"FRESH": "authorized"}, Limits: sandbox.ResourceLimits{CPUs: 1, MemoryMiB: 512}}
+				committed := false
+				identity, err := b.PrepareBotRunExecutor(sandbox.WithBotExecutorSessionSpec(t.Context(), spec), r, func(submit func() (*store.BotExecutorIdentity, error)) (*store.BotExecutorIdentity, error) {
+					committed = true
+					return submit()
+				})
+				if err != nil || identity == nil || !committed {
+					t.Fatalf("generation %d prepare: %+v %v committed=%v", fence, identity, err, committed)
+				}
+				if identity.ResourceID != fmt.Sprintf("uid-%d", fence) {
+					t.Fatalf("generation %d identity: %+v", fence, identity)
+				}
+				pod, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), identity.ResourceName, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := pod.Annotations[annotationLayerChain]; got != wantChain {
+					t.Fatalf("generation %d chain = %q, want %q", fence, got, wantChain)
+				}
+				if err := b.RevokeBotRunExecutor(t.Context(), *identity); err != nil {
+					t.Fatalf("generation %d revoke: %v", fence, err)
+				}
+				if _, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), identity.ResourceName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("generation %d compute retained after revoke: %v", fence, err)
+				}
+			}
+			if created != 2 {
+				t.Fatalf("created %d pods, want exactly two sequential generations", created)
+			}
+		})
+	}
+}
 
 // newBackendWithFakeClient returns a K8sBackend wired to a fresh in-
 // memory API server and the standard test registry.

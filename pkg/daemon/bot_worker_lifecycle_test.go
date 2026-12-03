@@ -128,11 +128,16 @@ func TestBotWorkerPauseRecoveryAfterDatabaseReopen(t *testing.T) {
 
 // Isolate polling of the crashed writer; admission of the queued conversation
 // below uses the real scoped store and fencing transaction.
+type recoveryRunStore interface {
+	RecoverRun(context.Context, store.BotLease) error
+}
+
 type interruptedRecoveryPollStore struct {
 	store.BotStore
 	store.BotPublicationStore
 	store.BotPublicationMemoryStore
 	store.BotKnowledgeExtractionStore
+	recoveryRunStore
 }
 
 func (s interruptedRecoveryPollStore) ListRuns(ctx context.Context, id store.BotID, page store.BotPage) ([]store.BotRun, error) {
@@ -259,10 +264,16 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 					repo = data.ForUser(owner.String()).Bots()
 				}
 				physical := &cancellationReceiptBackend{err: errors.New("physical writer still exists")}
-				w.config.Sandbox = &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}
+				w.config.Sandbox = &regressionCancellationBackend{Backend: homeBackend, receipt: physical}
 				conversationCtx := execution.WithBotRunIdentity(auth, execution.BotRunIdentity{BotID: b.ID, RunID: conversation.ID, Version: b.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug})
 				claim := store.BotClaimRequest{BotID: b.ID, RunID: conversation.ID, WorkerID: "replacement", ExpiresAt: clock.Now().Add(time.Minute)}
-				pollRepo := interruptedRecoveryPollStore{BotStore: repo, BotPublicationStore: repo.(store.BotPublicationStore), BotPublicationMemoryStore: repo.(store.BotPublicationMemoryStore), BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore)}
+				pollRepo := interruptedRecoveryPollStore{
+					BotStore:                    repo,
+					BotPublicationStore:         repo.(store.BotPublicationStore),
+					BotPublicationMemoryStore:   repo.(store.BotPublicationMemoryStore),
+					BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore),
+					recoveryRunStore:            repo.(recoveryRunStore),
+				}
 				if err = w.pollStore(auth, pollRepo, nil); err == nil {
 					t.Fatal("missing physical evidence not reported")
 				}

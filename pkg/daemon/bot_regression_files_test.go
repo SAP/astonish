@@ -24,7 +24,7 @@ func newRegressionHomeBackend(t *testing.T) *regressionHomeBackend {
 }
 
 type regressionCancellationBackend struct {
-	*regressionHomeBackend
+	sandbox.Backend
 	receipt *cancellationReceiptBackend
 }
 

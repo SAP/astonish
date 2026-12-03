@@ -15,6 +15,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/scheduler"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -23,8 +24,17 @@ import (
 )
 
 type recoveredScheduleExecutorBackend struct {
-	*regressionCancellationBackend
+	sandbox.Backend
+	receipt *cancellationReceiptBackend
 	session string
+}
+
+func (b *recoveredScheduleExecutorBackend) PrepareBotRunExecutor(context.Context, store.BotExecutorReservation, sandbox.BotExecutorCommit) (*store.BotExecutorIdentity, error) {
+	return nil, store.ErrBotUnsupported
+}
+
+func (b *recoveredScheduleExecutorBackend) RevokeBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
+	return b.VerifyBotRunExecutor(ctx, i)
 }
 
 func (b *recoveredScheduleExecutorBackend) VerifyBotRunExecutor(ctx context.Context, i store.BotExecutorIdentity) error {
@@ -70,7 +80,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 				}
 				backend.(store.BotActivationInstaller).SetBotActivationReadiness(func(context.Context, store.Bot, store.BotVersion) error { return nil })
 				b, err = worker.provisionHome(auth, repo, b.ID, b.Revision)
-				worker.config.Sandbox = &recoveredScheduleExecutorBackend{regressionCancellationBackend: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}}
+				worker.config.Sandbox = &recoveredScheduleExecutorBackend{Backend: homeBackend, receipt: physical}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -182,7 +192,7 @@ func TestBotRecoveredScheduleCleanupHTTP(t *testing.T) {
 					physical.err = nil
 					// A newly composed worker discovers the interrupted record; it does not
 					// execute or adopt the old run, and replays the durable receipt on retry.
-					worker = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement-2", Sandbox: &recoveredScheduleExecutorBackend{regressionCancellationBackend: &regressionCancellationBackend{regressionHomeBackend: homeBackend, receipt: physical}, session: run.SessionID.String()}}, runtime: admissionOnlyRuntime{}}
+					worker = &BotWorker{config: BotWorkerConfig{Now: clock.Now, Backend: backend, WorkerID: "replacement-2", Sandbox: &recoveredScheduleExecutorBackend{Backend: homeBackend, receipt: physical, session: run.SessionID.String()}}, runtime: admissionOnlyRuntime{}}
 					if err := worker.pollStore(auth, repo, nil); err != nil {
 						t.Fatal(err)
 					}

@@ -58,17 +58,20 @@ func (workerTestPool) ReleaseBotRunExecutor(i store.BotExecutorIdentity) error {
 func (workerTestPool) SetBotHome(string, *sandbox.BotHomeBinding) error { return nil }
 
 type workerTestModel struct {
-	calls int
-	owner string
+	calls        int
+	meteredCalls int
+	owner        string
 }
 
 func (*workerTestModel) Name() string { return "controlled" }
 func (m *workerTestModel) GenerateContent(ctx context.Context, r *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	if response, ok := workerWorkAssessment(r, nil); ok {
+		m.meteredCalls++
 		return response
 	}
 	return func(yield func(*model.LLMResponse, error) bool) {
 		m.calls++
+		m.meteredCalls++
 		m.owner = store.UserIDFromContext(ctx)
 		yield(&model.LLMResponse{Content: genai.NewContentFromText("durable controlled result", "model"), TurnComplete: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 7, CandidatesTokenCount: 3, TotalTokenCount: 10}}, nil)
 	}
@@ -78,6 +81,8 @@ type workerEventRepo struct {
 	store.BotStore
 	store.BotFileCommitStore
 	store.BotMemoryStoreProvider
+	store.BotWorkStore
+	store.BotProgressStore
 	store.BotTranscriptStore
 	b           store.Bot
 	r           store.BotRun
@@ -126,11 +131,11 @@ func (s workerEventSessions) ReadBotTranscript(ctx context.Context, id uuid.UUID
 	return s.SessionStore.(store.BotTranscriptReader).ReadBotTranscript(ctx, id, after, limit)
 }
 
-func (s workerEventSessions) AppendFleetEvent(c context.Context, id string, e *session.Event) error {
+func (s workerEventSessions) AppendBotRunEvent(_ context.Context, _ store.BotLease, _ uuid.UUID, e *session.Event) error {
 	if s.fail != nil {
 		return s.fail
 	}
-	return s.SessionStore.AppendFleetEvent(c, id, e)
+	return s.SessionStore.AppendFleetEvent(context.Background(), s.meta.ID, e)
 }
 
 func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
@@ -168,7 +173,6 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 	}
 	llm := &workerTestModel{}
 	cleaned := 0
-	var eventRepo *workerEventRepo
 	homeBackend := testRetainedContentBackend(t, backend)
 	pool := &titleSkillPool{}
 	w, err := NewBotWorker(BotWorkerConfig{Backend: backend, Sandbox: homeBackend, Pool: pool, WorkerID: "controlled-worker", ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(c context.Context, p execution.Principal, scope store.BotScope, providerName, modelName string) (model.LLM, error) {
@@ -176,12 +180,15 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 			t.Fatalf("wrong pin/owner: %+v %s/%s", p, providerName, modelName)
 		}
 		return llm, nil
-	}, Prepare: func(_ context.Context, _ bot.RunRequest, scope *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
-		scope.Services.Bots = eventRepo
+	}, Prepare: func(_ context.Context, q bot.RunRequest, scope *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		scope.Services.BotFilesFactory = func(c context.Context, svc *store.Services, scope store.BotScope) (store.BotFiles, error) {
 			return productionBotFiles(c, homeBackend, svc, scope)
 		}
-		return &launcher.BotChatSafeResources{ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: "/workspace", PolicyRuntime: agent.BotPolicyRuntime{Guard: workerTestGuard{}, Classifier: botUnknownClassifier{}}, VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned++ }}, nil
+		core, err := launcher.BotCatalogueTools(pool, q.Run.SessionID.String())
+		if err != nil {
+			return nil, err
+		}
+		return &launcher.BotChatSafeResources{Tools: core, FileReceipts: &launcher.BotFileReceipts{}, ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: "/workspace", PolicyRuntime: agent.BotPolicyRuntime{Guard: workerTestGuard{}, Classifier: botUnknownClassifier{}}, VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned++ }}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -208,36 +215,40 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	homeID, sessionID := storedBot.HomeSessionID, uuid.New()
-	for _, id := range []uuid.UUID{sessionID} {
-		if _, err := ss.Create(auth, &session.CreateRequest{AppName: "astonish", UserID: owner.String(), SessionID: id.String()}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	homeID := storedBot.HomeSessionID
 	if err := ods.ForTeam(team.Slug).SetSessionPin(auth, homeID.String(), "home-provider", "home-model"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ods.ForTeam(team.Slug).SetSessionPin(auth, sessionID.String(), "wrong-provider", "wrong-model"); err != nil {
+	botID := storedBot.ID
+	queued, err := storedRepo.RequestRun(auth, store.BotRunRequest{BotID: botID, Version: storedBot.Version, Trigger: store.TriggerManual, Instructions: "Report the controlled observation.", IdempotencyKey: "wired-runtime"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	botID, runID := storedBot.ID, uuid.New()
-	identity := execution.BotRunIdentity{BotID: botID, RunID: runID, Version: 1, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug}
+	runID := queued.ID
+	sessionID := queued.SessionID
+	identity := execution.BotRunIdentity{BotID: botID, RunID: runID, Version: storedBot.Version, ActorID: owner.String(), OrgSlug: org.Slug, TeamSlug: team.Slug}
 	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomySupervised})
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := store.DefaultBotVersion()
+	version := storedVersion
 	version.BotID = botID
 	budget, err := bot.NewRunBudget(version.Budget, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := bot.RunRequest{Bot: store.Bot{Home: storedBot.Home, ID: botID, OwnerID: owner, Scope: store.BotScopeTeam, HomeSessionID: homeID, Status: store.BotActive, Version: 1}, Version: version, Run: store.BotRun{ID: runID, BotID: botID, Version: 1, SessionID: sessionID, Status: store.RunRunning, Lease: store.BotLease{BotID: botID, RunID: runID, Fence: 1, WorkerID: "controlled-worker", ExpiresAt: time.Now().Add(time.Minute)}}, Principal: principal, Policy: policy, Budget: budget, Instructions: "Report the controlled observation."}
-	repo := &workerEventRepo{BotStore: storedRepo, BotFileCommitStore: storedRepo.(store.BotFileCommitStore), BotMemoryStoreProvider: storedRepo.(store.BotMemoryStoreProvider), BotTranscriptStore: storedRepo.(store.BotTranscriptStore), b: req.Bot, r: req.Run}
-	eventRepo = repo
-	projected := workerEventSessions{SessionStore: ss, meta: store.SessionMeta{ID: sessionID.String(), UserID: owner.String(), BotID: botID.String(), BotRunID: runID.String()}}
+	run := *queued
+	req := bot.RunRequest{Bot: *storedBot, Version: version, Run: run, Principal: principal, Policy: policy, Budget: budget, Instructions: "Report the controlled observation."}
+	claimed, err := storedRepo.ClaimRun(execution.WithBotRunIdentity(auth, identity), store.BotClaimRequest{BotID: botID, RunID: runID, WorkerID: "controlled-worker", ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Run.Lease = claimed
+	req.Run.Status = store.RunRunning
+	repo := &workerEventRepo{BotStore: storedRepo, BotFileCommitStore: storedRepo.(store.BotFileCommitStore), BotMemoryStoreProvider: storedRepo.(store.BotMemoryStoreProvider), BotWorkStore: storedRepo.(store.BotWorkStore), BotProgressStore: storedRepo.(store.BotProgressStore), BotTranscriptStore: storedRepo.(store.BotTranscriptStore), b: req.Bot, r: req.Run}
+	projected := workerEventSessions{SessionStore: ss, meta: store.SessionMeta{ID: sessionID.String(), UserID: owner.String(), BotID: botID.String(), BotRunID: runID.String(), Purpose: store.SessionPurposeBotRun, Retention: store.SessionRetentionBot}}
 	repo.appendEvent = func(c context.Context, id string, e *session.Event) error {
-		return projected.AppendFleetEvent(c, id, e)
+		return projected.AppendBotRunEvent(c, req.Run.Lease, uuid.MustParse(id), e)
 	}
 	published := 0
 	sink := NewBotDurableEventSink(repo, projected, func(c context.Context, e bot.RuntimeEvent) error {
@@ -263,13 +274,17 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 	})
 	result, err := w.runtime.Start(auth, req, sink)
 	if err != nil {
+		var runError *bot.RunError
+		if errors.As(err, &runError) {
+			t.Fatalf("runtime cause=%+v", runError.Cause)
+		}
 		t.Fatal(err)
 	}
 	if result.Status != store.RunSucceeded || result.Report.Summary != "durable controlled result" || published == 0 || cleaned != 1 || llm.owner != owner.String() {
 		t.Fatalf("result=%+v published=%d cleanup=%d", result, published, cleaned)
 	}
-	if result.Usage.InputTokens != int64(llm.calls*7) || result.Usage.OutputTokens != int64(llm.calls*3) || result.Usage.CostMicros != nil {
-		t.Fatalf("shared metering=%+v calls=%d", result.Usage, llm.calls)
+	if result.Usage.InputTokens != int64(llm.meteredCalls*7) || result.Usage.OutputTokens != int64(llm.meteredCalls*3) || result.Usage.CostMicros != nil {
+		t.Fatalf("shared metering=%+v calls=%d metered=%d", result.Usage, llm.calls, llm.meteredCalls)
 	}
 	beforeReplay := llm.calls
 	assertWorkerHistoryHTTP(t, auth, repo, projected)

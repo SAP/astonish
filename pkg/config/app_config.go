@@ -11,14 +11,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SAP/astonish/pkg/execution"
 	"gopkg.in/yaml.v3"
 )
 
 type ProviderTokenRefreshFunc func(instanceName, accessToken, refreshToken string, expiresAt time.Time) error
 
 type AppConfig struct {
-	ProviderTokenRefresh ProviderTokenRefreshFunc `yaml:"-" json:"-"`
+	BotRuntimePolicy     *execution.BotRuntimePolicy `yaml:"bot_runtime_policy,omitempty" json:"bot_runtime_policy,omitempty"`
+	BotRoutinePolicy     BotRoutinePolicyConfig      `yaml:"bot_routine_policy,omitempty" json:"bot_routine_policy,omitempty"`
+	BotMandates          *BotMandateConfig           `yaml:"bot_mandates,omitempty" json:"bot_mandates,omitempty"`
+	ProviderTokenRefresh ProviderTokenRefreshFunc    `yaml:"-" json:"-"`
 
+	Features            FeatureFlagsConfig         `yaml:"feature_flags,omitempty" json:"feature_flags,omitempty"`
 	General             GeneralConfig              `yaml:"general"`
 	WebServers          map[string]WebServerConfig `yaml:"web_servers,omitempty" json:"web_servers,omitempty"`
 	PerplexityWebSearch PerplexityWebSearchConfig  `yaml:"perplexity_web_search,omitempty" json:"perplexity_web_search,omitempty"`
@@ -38,6 +43,47 @@ type AppConfig struct {
 	Sandbox             SandboxConfig              `yaml:"sandbox,omitempty"`
 	Security            SecurityConfig             `yaml:"security,omitempty"`
 	ModelRouting        ModelRoutingConfig         `yaml:"model_routing,omitempty" json:"model_routing,omitempty"`
+}
+
+// BotMandateConfig is a finite operator ceiling, not an execution grant.
+// A nil AppConfig.BotMandates selects defaults; admission limits must be positive.
+type BotMandateConfig execution.BotMandateLimits
+
+func DefaultBotMandateConfig() BotMandateConfig {
+	return BotMandateConfig{MinScheduleIntervalSeconds: 60, MaxSchedules: 8, MaxDailyRuns: 1440, MaxConcurrentRuns: 1}
+}
+func (c BotMandateConfig) Validate() error { return execution.BotMandateLimits(c).Validate() }
+func (c BotMandateConfig) ValidateWithin(operator BotMandateConfig) error {
+	return execution.BotMandateLimits(c).ValidateWithin(execution.BotMandateLimits(operator))
+}
+func (c *AppConfig) EffectiveBotMandateConfig() (BotMandateConfig, error) {
+	v := DefaultBotMandateConfig()
+	if c != nil && c.BotMandates != nil {
+		v = *c.BotMandates
+	}
+	return v, v.Validate()
+}
+
+// EffectiveBotRuntimePolicy is a ceiling for newly authorized work, never a
+// migration of saved versions or grants. Historical execution metadata is not
+// a runtime ceiling.
+func (c *AppConfig) EffectiveBotRuntimePolicy() (*execution.BotRuntimePolicy, error) {
+	if _, err := c.EffectiveBotMandateConfig(); err != nil {
+		return nil, err
+	}
+	if c != nil && c.BotRuntimePolicy != nil {
+		p := c.BotRuntimePolicy.Clone()
+		if err := p.Validate(); err != nil {
+			return nil, err
+		}
+		return p, nil
+	}
+	if c != nil && c.BotMandates != nil {
+		// Saved operator ceilings retain legacy duration semantics unless the
+		// operator explicitly selects a compatible runtime policy above.
+		return nil, nil
+	}
+	return execution.NewBotProgressRuntimePolicy(), nil
 }
 
 const AutoModelSentinel = "auto"
@@ -229,6 +275,13 @@ type SandboxOpenShellConfig struct {
 	// rules with additional paths. Useful for granting access to custom device
 	// nodes or operator-specific mount points without modifying code.
 	FilesystemPolicy FilesystemPolicyConfig `yaml:"filesystem_policy,omitempty" json:"filesystem_policy,omitempty"`
+
+	// BotHomeMountsEnabled opts into retained PVC sub_path mounts for Bot homes.
+	// Enable only when the gateway supports scoped writable PVC mounts. Ordinary
+	// session workspaces remain unchanged. BotHomeClaimName must name an
+	// independent claim in the gateway's sandbox namespace.
+	BotHomeMountsEnabled bool   `yaml:"bot_home_mounts_enabled,omitempty" json:"bot_home_mounts_enabled,omitempty"`
+	BotHomeClaimName     string `yaml:"bot_home_claim_name,omitempty" json:"bot_home_claim_name,omitempty"`
 
 	// CertBundles mounts operator-provided CA trust material into every
 	// OpenShell sandbox. Source "pvc" uses OpenShell driver_config PVC mounts;
@@ -433,6 +486,8 @@ type SandboxKubernetesConfig struct {
 	// "astonish-layers" / "astonish-uppers".
 	LayersPVCName string `yaml:"layers_pvc_name,omitempty" json:"layers_pvc_name,omitempty"`
 	UppersPVCName string `yaml:"uppers_pvc_name,omitempty" json:"uppers_pvc_name,omitempty"`
+	// HomesPVCName enables retained Bot homes; empty disables the feature.
+	HomesPVCName string `yaml:"homes_pvc_name,omitempty" json:"homes_pvc_name,omitempty"`
 
 	// GC controls the deferred K8s storage reconciler for layers, orphan
 	// upper directories, and stale evicted session uppers.
@@ -1758,6 +1813,18 @@ func GetProviderType(instanceName string, instance ProviderConfig) string {
 // directory via SUDO_USER so that config, sessions, and other data files
 // are consistent regardless of whether the command was escalated.
 func GetConfigDir() (string, error) {
+	return ConfigDirFromBase("")
+}
+
+// ConfigDirFromBase resolves the Astonish configuration directory from an
+// explicit base directory. When base == "" it reproduces GetConfigDir's exact
+// historical behavior (SUDO_USER → XDG_CONFIG_HOME → os.UserConfigDir). When
+// base != "" it returns base/astonish, allowing callers (notably tests) to
+// isolate config without mutating process-global environment variables.
+func ConfigDirFromBase(base string) (string, error) {
+	if base != "" {
+		return filepath.Join(base, "astonish"), nil
+	}
 	// Check for SUDO_USER first: when escalated via sudo, $HOME is /root
 	// but we want the invoking user's config directory.
 	if os.Getuid() == 0 {
@@ -1779,7 +1846,13 @@ func GetConfigDir() (string, error) {
 }
 
 func GetConfigPath() (string, error) {
-	dir, err := GetConfigDir()
+	return ConfigPathFromBase("")
+}
+
+// ConfigPathFromBase returns the config.yaml path resolved from an explicit base
+// directory. base == "" preserves GetConfigPath's behavior.
+func ConfigPathFromBase(base string) (string, error) {
+	dir, err := ConfigDirFromBase(base)
 	if err != nil {
 		return "", err
 	}
@@ -1838,10 +1911,17 @@ func GetReportsDir() (string, error) {
 // If the config specifies a custom base_dir, that is used; otherwise
 // it defaults to ~/.config/astonish/sessions/.
 func GetSessionsDir(cfg *SessionConfig) (string, error) {
+	return SessionsDirFromBase("", cfg)
+}
+
+// SessionsDirFromBase resolves the session storage directory from an explicit
+// base directory. A custom cfg.BaseDir still wins; otherwise it defaults to
+// <base>/astonish/sessions. base == "" preserves GetSessionsDir's behavior.
+func SessionsDirFromBase(base string, cfg *SessionConfig) (string, error) {
 	if cfg != nil && cfg.BaseDir != "" {
 		return cfg.BaseDir, nil
 	}
-	configDir, err := GetConfigDir()
+	configDir, err := ConfigDirFromBase(base)
 	if err != nil {
 		return "", err
 	}
@@ -1860,7 +1940,13 @@ func GetWorkspacesDir() (string, error) {
 }
 
 func LoadAppConfig() (*AppConfig, error) {
-	path, err := GetConfigPath()
+	return LoadAppConfigFromBase("")
+}
+
+// LoadAppConfigFromBase loads the app config resolved from an explicit base
+// directory. base == "" preserves LoadAppConfig's behavior.
+func LoadAppConfigFromBase(base string) (*AppConfig, error) {
+	path, err := ConfigPathFromBase(base)
 	if err != nil {
 		return nil, err
 	}
@@ -1891,7 +1977,13 @@ func LoadAppConfig() (*AppConfig, error) {
 }
 
 func SaveAppConfig(cfg *AppConfig) error {
-	path, err := GetConfigPath()
+	return SaveAppConfigTo("", cfg)
+}
+
+// SaveAppConfigTo persists the app config under an explicit base directory.
+// base == "" preserves SaveAppConfig's behavior (resolve via GetConfigPath).
+func SaveAppConfigTo(base string, cfg *AppConfig) error {
+	path, err := ConfigPathFromBase(base)
 	if err != nil {
 		return err
 	}

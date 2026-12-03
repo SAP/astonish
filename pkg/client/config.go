@@ -26,7 +26,13 @@ const remoteConfigFile = "remote.yaml"
 
 // configPath returns the full path to remote.yaml.
 func configPath() (string, error) {
-	dir, err := config.GetConfigDir()
+	return configPathFromBase("")
+}
+
+// configPathFromBase returns the remote.yaml path resolved from an explicit base
+// directory. base == "" preserves configPath's behavior.
+func configPathFromBase(base string) (string, error) {
+	dir, err := config.ConfigDirFromBase(base)
 	if err != nil {
 		return "", err
 	}
@@ -58,7 +64,13 @@ func LoadRemoteConfig() (*RemoteConfig, error) {
 
 // SaveRemoteConfig writes the remote configuration to disk.
 func SaveRemoteConfig(cfg *RemoteConfig) error {
-	path, err := configPath()
+	return SaveRemoteConfigTo("", cfg)
+}
+
+// SaveRemoteConfigTo writes the remote configuration under an explicit base
+// directory. base == "" preserves SaveRemoteConfig's behavior.
+func SaveRemoteConfigTo(base string, cfg *RemoteConfig) error {
+	path, err := configPathFromBase(base)
 	if err != nil {
 		return err
 	}

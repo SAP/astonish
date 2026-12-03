@@ -9,6 +9,30 @@ The agent execution engine is the core of Astonish -- it processes user messages
 
 Both agents are built on top of **Google's Agent Development Kit (ADK)**, specifically wrapping ADK's `llmagent` for LLM interaction and `runner` for session-aware execution.
 
+## Bot runtime composition
+
+`launcher.NewBotChatAgentFactory` reuses ChatAgent/ChatRunner with fresh owner-scoped services, a pinned model and a guarded catalogue; it bypasses ordinary host/global initialization. `botFactoryBinding` rechecks current Bot/version/lease/isolation and preserves narrowed child policy without inheriting viewer credentials or model overrides. Delegates, flow LLMs and parent/child compaction use the same bound budgeted model; consequential grants are not inherited by children. Durable approval resume dispatches the saved exact action once, then runs a report-only turn, rather than replaying the original task. Runtime events persist atomically under the lease before publication. These contracts do not imply all Chat tools or Studio/terminal surfaces are ready: see [runtime status](bots.md) and [exact adapter limits](bots.md#capability-boundaries).
+
+## Shared execution and durable authority
+
+Production Bot construction is `NewBotChatAgentFactory` → `newBotScopedChatRuntime`
+→ `NewScopedChatRuntime`; shared Chat owns ordinary tool/catalog/delegate/flow/drill
+construction, while Bot injects owner/run policy, budget and scoped product hooks.
+Metadata-only toolset wrappers forward the underlying `BotMetadataOnly()` contract,
+so cached declaration enumeration does not start MCP or resolve credentials; actual
+execution retains the wrapped instance and current permission checks. The exact
+shared fetch NodeTool alone receives first-party failed-read transport decoration.
+Native policy/cancellation/budget errors are never a generic recovery exemption.
+
+The durable authority core is identity/configuration, immutable admission and
+occurrence/run identity, lease/fence, cumulative accounting, exact grants/effect
+receipts, immutable publication and essential continuation. Copied transcript
+visibility, delivery bookkeeping, memory catalogue/provenance/indexes and rich Work
+assessment/repair records have separate roles; they are not interchangeable sources
+of execution authority. Shared-memory consolidation and the derived/rebuildable
+`MEMORY.md` representation require an explicit follow-up decision, not a backend
+redesign or migration in this repair. See [authority versus product records](bots.md#durable-authority-and-lifecycle).
+
 ## Key Design Decisions
 
 ### Why Wrap ADK Instead of Using It Directly
@@ -24,11 +48,19 @@ ADK provides a solid foundation (session management, tool dispatch, streaming) b
 
 ADK's callback system (BeforeToolCallbacks, AfterToolCallbacks, BeforeModelCallbacks) provides the extension points, but the coordination between them is Astonish-specific.
 
+### Bounded discovery feedback
+
+`ChatAgent.Run` creates an invocation-local guard for `search_tools`, `describe_tools`, and `skill_lookup`. A repeated identical call is suppressed before execution and returns `blocked_duplicate_discovery` with guidance to use the previous result and proceed to a concrete authorized tool or answer. A second attempt therefore does not kill the turn before the model can recover. Third identical attempts terminate before the next provider dispatch; the total ceiling remains twelve discovery attempts per turn (the twelfth is not executed). Reservations are mutex-protected, including multiple calls in one model response. The history gate remains a fallback for calls that do not pass tool callbacks; prior turns are baselined out.
+
+Direct and `execute_tool` calls share successful effective identities, including normalized bridge arguments. Failed direct discovery may still recover through the deferred transport, while both attempts count toward the total ceiling. The guard stores only fingerprints and success flags, never skill contents, credential values, or dynamic catalog results, and never replays output across invocations. It precedes Bot's specialized dispatch paths but only suppresses calls: permitted calls still traverse unchanged Code/Chat/Bot authorization, scope, substitution, execution and redaction. No SSE event or Studio/TUI rendering contract changes.
+
+`TestChatAgentRunDuplicatePRReviewRecovers` reproduces two identical successful `skill_lookup pr-review` calls followed by a productive read and final reply using the actual ADK runner with a scripted model, including Code, bridge and batched-call variants. Guard tests cover persistent repetition, overall budget, prior-turn baselines and failed direct-to-deferred recovery. This is local deterministic runtime evidence, not proof that a paid-provider live session or deployed daemon has been recovered.
+
 ### Why a Three-Tier System Prompt
 
 The system prompt uses a deliberate tiered architecture to balance token efficiency with comprehensive guidance:
 
-- **Tier 1 (Session Snapshot)**: Identity, behavior rules, environment information, capability summaries, and other static inputs. In the cache-stable path, the exact built prompt is persisted in session state and reused after resume. Studio and Code both include a short always-on **Live Evidence** block here (`LiveEvidenceSection`): claim-done needs this turn's tool output; running surfaces need a live observation or a drill; CloakBrowser is not `chromium` on PATH. This is not a substitute for Tier 2 how-tos — it exists because vector retrieval does not fire on a `which chromium` probe. Keep it short; do not copy Grok Build's full work-policy essay into Studio.
+- **Tier 1 (Session Snapshot)**: Identity, behavior rules, environment information, capability summaries, and other static inputs. In the cache-stable path, the exact built prompt is persisted in session state and reused after resume. Studio and Code both include a short always-on **Live Evidence** block here (`LiveEvidenceSection`): claim-done needs this turn's tool output; running surfaces need a live observation or a drill; CloakBrowser is not `chromium` on PATH. This is not a substitute for Tier 2 how-tos — it exists because vector retrieval does not fire on a `which chromium` probe. Keep it short; detailed work-policy guidance belongs in specialized execution workflows, not the Studio core prompt.
 - **Tier 2 (Indexed Guidance)**: Detailed how-to documentation for each capability (browser, credentials, scheduling, etc.). Stored as `memory/guidance/*.md` files indexed in the vector store and retrieved only when relevant.
 - **Tier 3 (Per-Turn Context)**: Catalog matches, channel/scheduler hints, session instructions, skill indexes, and mode guidance are a marked user-role event persisted byte-for-byte and hidden from transcript, memory, reflection, and distillation views. Live-surface follow-up injectors (`inspect-live-surface`) land here when the user text matches. Native non-Code automatic memory (guidance and general retrieval) is instead a request-local suffix; Code retains its combined persisted context.
 
@@ -38,14 +70,14 @@ Every provider and session uses this cache-stable path. There is no legacy dynam
 
 The platform base prompt separates **selection policy** (whether to answer, investigate, act, ask, delegate or create a report) from **execution contracts** (how a selected tool or artifact must be used). Ordinary conversation and supplied-text transformations do not require ritual tool calls. Clear authorized work should be carried out; low-risk choices need no menu, while consequential ambiguity needs a focused question. The assistant should speak naturally in the user's language, give useful depth, and avoid unnecessary preambles, generic praise and automatic follow-up offers. Capability discovery is not proof of access or successful execution, and authorization does not extend to unspecified disclosures or actions.
 
-This local iteration draws on the user-supplied `~/Downloads/system_prompt.md` reference, described by the user as Muse's prompt. Its provenance and any prompt-only explanation of Muse's behavior are not independently verified. The comparison motivating the change is:
+This local iteration draws on a user-supplied behavioral reference. Its provenance and any prompt-only explanation of runtime behavior are not independently verified. The design rationale is:
 
-| Reference region | Astonish adaptation |
+| Principle | Astonish requirement |
 | --- | --- |
-| Lines 25–61: respect, due diligence and proportionate follow-through | Execute clear authorized work, scale investigation to consequence, keep requirements until delivered or blocked |
-| Lines 198–228: context-sensitive writing | Direct answers, natural warmth, substantive depth, sparse progress messages |
-| Retrieved context and authority distinction | Use specific remembered details as correctable evidence, not permission to override the task or safeguards |
-| Deferred specialized tools (user's accompanying description) | No loading changes: retain Astonish's fixed `search_tools` → `describe_tools` → `execute_tool` bridge |
+| Proportionate follow-through | Execute clear authorized work, scale investigation to consequence, keep requirements until delivered or blocked |
+| Context-sensitive writing | Direct answers, natural warmth, substantive depth, sparse progress messages |
+| Context is not authority | Use remembered details as correctable evidence, not permission to override safeguards |
+| Deferred specialized tools | Retain the fixed `search_tools` → `describe_tools` → `execute_tool` bridge |
 
 Only `SystemPromptBuilder.Build` platform policy changes; Code's override, shared capability helpers, compact Live Evidence block, tool schemas/loading, authorization, credential substitution and external MCP protocol remain intact. Slide intake and generative-UI requirements remain verbatim specialized workflows. Report selection is narrower: requested reports/reviews/documents and substantial reusable deliverables still require both `write_file` and a matching `astonish-report` fence; casual summaries do not. Read-only modes return analysis without claiming a saved artifact. SSE, Studio and terminal rendering are unchanged.
 
@@ -67,7 +99,7 @@ Compaction is only a compatibility concern: `BeforeModelCallbackWithReservedToke
 
 ### Local validation and manual acceptance
 
-This iteration is local only: no deployment, promotion, cluster provisioning or E2E test changes. The live baseline was deferred at the user's direction after the selected Kubernetes context lacked the dedicated E2E namespaces. No live-model before/after comparison was performed; passing structural tests does not establish improved judgment, tone or Muse parity.
+This iteration is local only: no deployment, promotion, cluster provisioning or E2E test changes. The live baseline was deferred at the user's direction after the selected Kubernetes context lacked the dedicated E2E namespaces. No live-model before/after comparison was performed; passing structural tests does not establish improved judgment or tone.
 
 Local verification commands:
 

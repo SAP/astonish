@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,8 +243,24 @@ func TestResolveChannelUser_InjectsGatewayConfigForEmail(t *testing.T) {
 	}
 }
 
+// Ent/Atlas schema creation mutates generated migration metadata shared by all
+// stores in this test binary. Serialize fixture provisioning, not HTTP/worker
+// execution, and eagerly open tenant stores before releasing the lock.
+var daemonFixtureProvisionMu sync.Mutex
+
+func lockDaemonFixtureProvisioning(t *testing.T) func() {
+	t.Helper()
+	daemonFixtureProvisionMu.Lock()
+	var once sync.Once
+	unlock := func() { once.Do(daemonFixtureProvisionMu.Unlock) }
+	t.Cleanup(unlock) // Also release the lock when provisioning calls t.Fatal.
+	return unlock
+}
+
 func setupChannelResolverFixture(t *testing.T, orgSlug, teamSlug, channelType, externalID string) (store.PlatformBackend, string) {
 	t.Helper()
+	unlock := lockDaemonFixtureProvisioning(t)
+	defer unlock()
 
 	tmp := t.TempDir()
 	_, esStore, err := entstore.NewPlatformServices(context.Background(), entstore.Config{
@@ -326,6 +343,13 @@ func setupChannelResolverFixture(t *testing.T, orgSlug, teamSlug, channelType, e
 	}
 	if err := esStore.UserChannels().Link(ctx, link); err != nil {
 		t.Fatalf("Link user channel: %v", err)
+	}
+
+	if orgStore.ForTeam(teamSlug) == nil {
+		t.Fatal("ForTeam: unavailable")
+	}
+	if orgStore.ForUser(userID) == nil {
+		t.Fatal("ForUser: unavailable")
 	}
 
 	return esStore, userID

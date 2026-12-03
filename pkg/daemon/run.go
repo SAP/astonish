@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,6 +30,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	emailpkg "github.com/SAP/astonish/pkg/email"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/mailer"
@@ -239,6 +241,10 @@ func Run(cfg RunConfig) error {
 		}
 	}
 	defer entStore.Close()
+	svc.BotMandatePolicy = newProductionBotMandatePolicy(entStore, appCfg)
+	svc.BotTurnRegistry = execution.NewBotTurnAuthorizationRegistry(256)
+	defer svc.BotTurnRegistry.Close()
+	// BotInteractiveReady is enabled only by complete API/launcher composition.
 	backend = entStore
 	logStartupPhase("platform-store", "complete", storeStarted)
 	// Persist/learn per-model token limits from provider 400 responses (SAP Vertex).
@@ -917,6 +923,14 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
+	// Execution has one daemon lifetime, independent of model pre-warm success.
+	executionOwner, executionErr := launcher.NewSharedChatExecutionResources(store.WithServices(ctx, svc), appCfg)
+	if executionErr != nil {
+		return fmt.Errorf("initialize shared execution: %w", executionErr)
+	}
+	defer executionOwner.Close()
+	sharedExecution := executionOwner.Borrow()
+
 	// reloadChannels re-reads config, stops existing channels, and starts new
 	// ones. Called by the POST /api/channels/reload endpoint so that CLI
 	// commands like "astonish channels setup telegram" can activate changes
@@ -958,6 +972,7 @@ func Run(cfg RunConfig) error {
 		if anyChannelEnabled(reloadChCfg) && factoryResult == nil {
 			logger.Printf("Initializing ChatAgent for newly enabled channels...")
 			fr, factoryErr := launcher.NewWiredChatAgent(ctx, &launcher.ChatFactoryConfig{
+				ExecutionResources:      sharedExecution,
 				AppConfig:               freshCfg,
 				ProviderName:            freshCfg.General.DefaultProvider,
 				ModelName:               freshCfg.General.DefaultModel,
@@ -1071,6 +1086,10 @@ func Run(cfg RunConfig) error {
 		}()
 	}
 
+	// Bot execution is composed after the actual Studio pre-warm below, not
+	// from the optional channel factory (which may never be constructed).
+	var botWorker *BotWorker
+
 	// --- Initialize scheduler if enabled ---
 	// Skipped in API mode — only default and worker modes run the scheduler.
 	var mtSched *MultiTenantScheduler
@@ -1152,7 +1171,7 @@ func Run(cfg RunConfig) error {
 				TLS:  appCfg.Sandbox.OpenShell.OpenShellGatewayTLS(),
 			})
 		}
-		mtSched.Start(ctx)
+		// Start only after Studio/Bot composition installs callbacks below.
 
 		// Register executor for API RunNow handler
 		api.SetExecutor(schedExec)
@@ -1647,6 +1666,7 @@ func Run(cfg RunConfig) error {
 	// Create and start the Studio server
 	studioServerStarted := time.Now()
 	var studioOpts []launcher.StudioOption
+	studioOpts = append(studioOpts, launcher.WithStudioExecutionResources(sharedExecution))
 	studioOpts = append(studioOpts, launcher.WithServices(svc))
 	if platformAuth != nil && backend != nil {
 		studioOpts = append(studioOpts, launcher.WithPlatformAuth(platformAuth, entStore))
@@ -1707,21 +1727,71 @@ func Run(cfg RunConfig) error {
 	api.SetPreWarmContextFunc(buildPreWarmCtx)
 	api.SetLLMPool(llmPool)
 
-	// Complete Studio initialization before advertising HTTP readiness. Semantic
-	// retrieval is required when configured, so initialization failures must stop
-	// startup rather than surface later on the first request.
+	// Required semantic retrieval was initialized above. A chat provider failure
+	// must not prevent HTTP/Settings from serving so credentials can be repaired.
+	// PreWarm remains retryable; never publish Bot execution from a failed bundle.
 	studioPreWarmDone := make(chan struct{})
 	warmCtx := buildPreWarmCtx()
-	if err := api.GetChatManager().PreWarm(warmCtx); err != nil {
-		return fmt.Errorf("pre-warm Studio chat agent: %w", err)
+	studioWarmErr := api.GetChatManager().PreWarm(warmCtx)
+	if studioWarmErr != nil {
+		logger.Printf("Warning: Studio chat unavailable; HTTP settings remain available: %v", studioWarmErr)
+	} else {
+		logger.Printf("Studio chat agent pre-warmed successfully")
 	}
-	logger.Printf("Studio chat agent pre-warmed successfully")
 	close(studioPreWarmDone)
+
+	// Borrow the real Studio bootstrap in every mode, independently of channels.
+	shared := sharedExecution
+	if daemonMode != config.DaemonModeAPI {
+		var botCleanup func()
+		botWorker, botCleanup, err = newProductionBotWorker(backend, appCfg, shared, svc.BotTurnRegistry)
+		if err != nil {
+			logger.Printf("Bots: execution unavailable: %v", err)
+		} else {
+			defer botCleanup()
+			svc.BotRunStateNotify = botWorker.NotifyRunState
+			svc.BotHomeSetup = botWorker.provisionHome
+			svc.BotFilesFactory = botWorker.filesForRequest
+			setBotInteractiveReady(svc, botWorker)
+			if mtSched != nil {
+				mtSched.SetBotSchedulerCallbacks(botWorker.SchedulerCallbacks())
+			}
+			botWorker.Start(ctx)
+			defer botWorker.Stop()
+			logger.Printf("Bots: durable worker started on shared Chat runtime")
+		}
+	}
+	// Offline readers borrow Studio's backend too; no second pool/catalog/engine.
+	// Only an absent sandbox bundle needs the storage-only configuration adapter.
+	if svc.BotFilesFactory == nil {
+		var filesBackend sandbox.Backend
+		if shared != nil {
+			filesBackend = shared.Backend
+		} else {
+			var filesCleanup func()
+			var filesErr error
+			filesBackend, filesCleanup, filesErr = sandbox.BackendFromAppConfig(appCfg)
+			if filesErr != nil {
+				logger.Printf("Bots: retained files unavailable: %v", filesErr)
+			}
+			if filesCleanup != nil {
+				defer filesCleanup()
+			}
+		}
+		if filesBackend != nil {
+			svc.BotFilesFactory = func(c context.Context, services *store.Services, scope store.BotScope) (store.BotFiles, error) {
+				return productionBotFiles(c, filesBackend, services, scope)
+			}
+		}
+	}
+	if mtSched != nil {
+		mtSched.Start(ctx)
+	}
 
 	// API pods do not initialize external channel adapters, but inbound A2A is an
 	// endpoint-owned service and must remain available there. Reuse the pre-warmed
 	// Studio runtime without starting Slack, Telegram, or email consumers.
-	if servesA2A(daemonMode) {
+	if servesA2A(daemonMode) && studioWarmErr == nil {
 		dispatcher, dispatchErr := api.GetChatManager().NewEndpointDispatcher(warmCtx)
 		if dispatchErr != nil {
 			return fmt.Errorf("initialize A2A dispatcher: %w", dispatchErr)
@@ -1808,7 +1878,8 @@ func Run(cfg RunConfig) error {
 		fmt.Printf("Log: %s\n", logger.filePath)
 	}
 
-	// Wait for signal or server error
+	// Wait for signal or server error; both paths must join borrowers.
+	var serveErr error
 	select {
 	case sig := <-sigCh:
 		logger.Printf("Received signal %v, shutting down...", sig)
@@ -1816,7 +1887,7 @@ func Run(cfg RunConfig) error {
 	case err := <-errCh:
 		if err != nil {
 			logger.Printf("Server error: %v", err)
-			return err
+			serveErr = err
 		}
 	}
 
@@ -1846,19 +1917,23 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
-	// Stop sandbox containers gracefully (preserve them for reconnection after restart).
-	// Unlike Reset(), this does NOT destroy containers — sessions persist and will
-	// get their containers back via EnsureSessionContainer on the next tool call.
-	logger.Printf("Stopping sandbox containers...")
-	api.GetChatManager().ShutdownContainers()
-
+	// Drain HTTP admissions before reset-local cleanup or shared owner shutdown.
 	if err := studio.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("Shutdown error: %v", err)
-		return fmt.Errorf("shutdown error: %w", err)
+		serveErr = errors.Join(serveErr, fmt.Errorf("shutdown error: %w", err))
 	}
+	if botWorker != nil {
+		botWorker.Stop()
+	}
+	api.SetPreWarmContextFunc(nil)
+	api.GetChatManager().Reset()
+	if factoryResult != nil && factoryResult.Cleanup != nil {
+		factoryResult.Cleanup()
+	}
+	executionOwner.Shutdown()
 
 	logger.Printf("Daemon stopped cleanly")
-	return nil
+	return serveErr
 }
 
 // makeHeadlessRunner creates a RunHeadlessFunc that bridges the scheduler's

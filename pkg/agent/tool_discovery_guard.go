@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/genai"
 )
 
@@ -16,7 +17,7 @@ const (
 	// larger budget can resend an increasingly expensive transcript without
 	// making progress, as every discovery result is added to model context.
 	maxDiscoveryCallsPerTurn   = 12
-	maxIdenticalDiscoveryCalls = 2
+	maxIdenticalDiscoveryCalls = 3 // first attempt, feedback, then terminal escalation
 )
 
 var errToolDiscoveryLoop = errors.New("tool discovery loop detected")
@@ -31,12 +32,61 @@ type toolDiscoveryGuard struct {
 	mu                 sync.Mutex
 	historyInitialized bool
 	historyBaseline    map[string]int
+	attempts           map[string]int
+	successful         map[string]bool
+	totalAttempts      int
+	terminal           error
 }
 
 func newToolDiscoveryGuard() *toolDiscoveryGuard {
 	return &toolDiscoveryGuard{
 		historyBaseline: make(map[string]int),
+		attempts:        make(map[string]int),
+		successful:      make(map[string]bool),
 	}
+}
+
+// beforeCall reserves discovery attempts before execution, including parallel
+// calls in one model response. It stores fingerprints only, never tool output or
+// credentials. Successful skills are not replayed: the model uses prior context.
+func (g *toolDiscoveryGuard) beforeCall(name string, args map[string]any) map[string]any {
+	original := name
+	name, args = effectiveDiscoveryCall(name, args)
+	if _, ok := discoveryToolNames[name]; !ok {
+		return nil
+	}
+	fingerprint := discoveryCallFingerprint(name, args)
+	transport := name
+	if original == executeToolName {
+		transport = executeToolName + ":" + name
+	}
+	attempt := discoveryCallFingerprint(transport, args)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.totalAttempts++
+	g.attempts[attempt]++
+	if g.totalAttempts >= maxDiscoveryCallsPerTurn || g.attempts[attempt] >= maxIdenticalDiscoveryCalls {
+		g.terminal = fmt.Errorf("%w: discovery feedback was disregarded or the per-turn discovery budget was exhausted", errToolDiscoveryLoop)
+	}
+	if g.terminal == nil && g.attempts[attempt] == 1 && !g.successful[fingerprint] {
+		return nil
+	}
+	return map[string]any{
+		"status":         "blocked_duplicate_discovery",
+		"error":          "Discovery already attempted in this turn; do not repeat it. Use the previous result and proceed with a concrete authorized tool or answer. If the previous attempt failed, use a different supported invocation. Further repetition ends this turn.",
+		"already_loaded": g.successful[fingerprint],
+		"recoverable":    g.terminal == nil,
+	}
+}
+
+func (g *toolDiscoveryGuard) recordResult(name string, args, output map[string]any, err error) {
+	name, args = effectiveDiscoveryCall(name, args)
+	if _, ok := discoveryToolNames[name]; !ok || !common.ToolResultSucceeded(output, err) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.successful[discoveryCallFingerprint(name, args)] = true
 }
 
 func (g *toolDiscoveryGuard) validateHistory(contents []*genai.Content) error {
@@ -44,6 +94,9 @@ func (g *toolDiscoveryGuard) validateHistory(contents []*genai.Content) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if g.terminal != nil {
+		return g.terminal
+	}
 	if !g.historyInitialized {
 		for fingerprint, count := range counts {
 			g.historyBaseline[fingerprint] = count
@@ -101,8 +154,10 @@ func effectiveDiscoveryCall(name string, args map[string]any) (string, map[strin
 	if name != executeToolName {
 		return name, args
 	}
-	underlying, _ := args["name"].(string)
-	underlyingArgs, _ := args["arguments"].(map[string]any)
+	underlying, underlyingArgs, err := common.NormalizeExecuteToolArgs(args)
+	if err != nil {
+		return name, args
+	}
 	return underlying, underlyingArgs
 }
 

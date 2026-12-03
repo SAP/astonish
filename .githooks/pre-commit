@@ -117,8 +117,21 @@ if [ "$installed_mm" != "$required_mm" ]; then
 	exit 1
 fi
 
+# Go analyzer compatibility must match the module toolchain. In particular,
+# golangci-lint built with an older Go release cannot decode newer compiler
+# export data when a developer's GOTOOLCHAIN=auto selects a newer local Go.
+MODULE_TOOLCHAIN=$(sed -n 's/^toolchain \(go[0-9][0-9.]*\)$/\1/p' go.mod | head -1)
+if [ -z "$MODULE_TOOLCHAIN" ]; then
+	MODULE_TOOLCHAIN=$(sed -n 's/^go \([0-9][0-9.]*\)$/go\1/p' go.mod | head -1)
+fi
+if [ -z "$MODULE_TOOLCHAIN" ]; then
+	echo "❌ Could not determine the Go toolchain from go.mod."
+	exit 1
+fi
+run_lint() { GOTOOLCHAIN="$MODULE_TOOLCHAIN" golangci-lint "$@"; }
+
 # Fail fast on invalid .golangci.yml (same check CI runs before lint).
-if ! golangci-lint config verify; then
+if ! run_lint config verify; then
 	echo ""
 	echo "❌ golangci-lint config verify failed."
 	echo "   Fix .golangci.yml so it validates against this golangci-lint version."
@@ -135,7 +148,7 @@ if [ -z "$STAGED_GO_OR_LINT" ]; then
 	exit 0
 fi
 
-if golangci-lint run --timeout=5m; then
+if run_lint run --timeout=5m; then
 	echo "✓ Lint passed (golangci-lint v${INSTALLED_VERSION})"
 	exit 0
 fi

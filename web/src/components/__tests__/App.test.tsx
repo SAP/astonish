@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { render, screen, act, waitFor } from '@testing-library/react'
 import App from '../../App'
 
 // Mock all heavyweight child components to isolate App rendering
@@ -16,7 +16,7 @@ vi.mock('../ConfirmDeleteModal', () => ({ default: () => null }))
 vi.mock('../AIChatPanel', () => ({ default: () => null }))
 vi.mock('../SettingsPage', () => ({ default: () => <div data-testid="settings-page">SettingsPage</div> }))
 vi.mock('../SetupWizard', () => ({ default: ({ onComplete }: { onComplete: () => void }) => <div data-testid="setup-wizard">SetupWizard</div> }))
-vi.mock('../StudioChat', () => ({ default: () => <div data-testid="studio-chat">StudioChat</div> }))
+vi.mock('../StudioChat', () => ({ default: ({ botsUiEnabled }: { botsUiEnabled?: boolean }) => <div data-testid="studio-chat" data-bots-enabled={String(botsUiEnabled)}>StudioChat</div> }))
 vi.mock('../FleetView', () => ({ default: () => <div data-testid="fleet-view">FleetView</div> }))
 vi.mock('../DrillView', () => ({ default: () => <div data-testid="drill-view">DrillView</div> }))
 vi.mock('../MCPDependenciesPanel', () => ({ default: () => null }))
@@ -130,6 +130,37 @@ beforeEach(() => {
 })
 
 describe('App', () => {
+  it.each([
+    ['enabled', { bots_ui_enabled: true }, true],
+    ['disabled', { bots_ui_enabled: false }, false],
+    ['absent', {}, false],
+  ] as const)('uses the effective Bots flag when %s', async (_name, settings, enabled) => {
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => String(input).includes('/api/auth/setup-status')
+      ? Promise.resolve({ ok: false } as Response)
+      : String(input).includes('/api/settings/config')
+        ? Promise.resolve({ ok: true, json: async () => settings } as Response)
+        : original(input, init))
+    render(<App />)
+    await waitFor(() => expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-bots-enabled', String(enabled)))
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/settings/config', expect.anything()))
+  })
+
+  it.each(['loading', 'rejected', 'http-error'] as const)('hides Bots while settings are %s', async state => {
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      if (String(input).includes('/api/auth/setup-status')) return Promise.resolve({ ok: false } as Response)
+      if (String(input).includes('/api/settings/config')) {
+        if (state === 'loading') return new Promise<Response>(() => {})
+        if (state === 'rejected') return Promise.reject(new Error('Offline'))
+        return Promise.resolve({ ok: false } as Response)
+      }
+      return original(input, init)
+    })
+    render(<App />)
+    expect(await screen.findByTestId('studio-chat')).toHaveAttribute('data-bots-enabled', 'false')
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/settings/config', expect.anything()))
+  })
   it('renders without crashing', async () => {
     render(<App />)
     // App should render something

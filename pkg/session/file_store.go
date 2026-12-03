@@ -549,6 +549,7 @@ func (s *FileStore) ArchiveAndReplaceEvents(appName, userID, sessionID string, c
 		Title:        "",
 	}
 	if meta, mErr := s.index.Get(sessionID); mErr == nil && meta != nil {
+		archiveMeta.RollbackParentID = meta.RollbackParentID
 		// Keep the human title on the root of the chain when this is the first
 		// archive; subsequent archives inherit nothing special.
 		if prevParent == "" {
@@ -724,7 +725,7 @@ func (s *FileStore) LatestDescendant(sessionID string) string {
 		// Filter to same-scope children only.
 		var scoped []SessionMeta
 		for _, c := range children {
-			if c.AppName == rootApp && c.UserID == rootUser {
+			if c.AppName == rootApp && c.UserID == rootUser && s.compactionChild(c.ParentID, c) {
 				scoped = append(scoped, c)
 			}
 		}
@@ -770,7 +771,7 @@ func (s *FileStore) LatestDescendant(sessionID string) string {
 		}
 		var scoped []SessionMeta
 		for _, c := range children {
-			if c.AppName == rootApp && c.UserID == rootUser {
+			if c.AppName == rootApp && c.UserID == rootUser && s.compactionChild(c.ParentID, c) {
 				scoped = append(scoped, c)
 			}
 		}
@@ -830,6 +831,9 @@ func (s *FileStore) AncestorChain(sessionID string) []string {
 		chain = append(chain, cur)
 		meta, err := s.GetSessionMeta(cur)
 		if err != nil || meta == nil || meta.ParentID == "" {
+			break
+		}
+		if !s.compactionChild(meta.ParentID, *meta) {
 			break
 		}
 		cur = meta.ParentID

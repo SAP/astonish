@@ -27,6 +27,13 @@ Read the parent [`pkg/store/AGENTS.md`](../AGENTS.md) first; this file adds impl
 - Postgres and SQLite both supported. Every Atlas env must stay in sync — the pre-commit hook enforces `atlas migrate hash --env <env>` for `platform_{pg,lite}`, `org_{pg,lite}`, `team_{pg,lite}`, `personal_{pg,lite}` whenever migration files change.
 - Personal mode uses SQLite with the same multi-tenant semantics (see `docs/architecture/sqlite-backend.md`).
 
+## Bot private control, preparation and collection
+- Preserve versioned executor controls, destination-Home admission evidence and prepared-input fields through compatible rewrites/backups. Rollback to readers that drop or cannot validate these fields is unsupported. Withdrawn means never submitted, not legacy nil-identity teardown. RestoredHeld remains source audit; destination admission never authorizes source deletion.
+- Order learning by source sequence/journal identity, not random UUID. Enforce earlier-source settlement and live lease/revision fences for one-time Pending preparation and Begin. Refresh only prior-file context/selection; issuer evidence remains immutable. Never replay Extracting uncertainty, Prepared/FilesReady decisions or Held/settled journals.
+- Optional discovery filters state/lease/causal cursor/limit in SQL before body hydration. Deleted cursor rows must not strand later pending work. Bounded hydration is not a universal constant-work SQL promise.
+- Memory mutation obtains the SQL selection write fence **before staging**, retains it through snapshot CAS/selection and rollback, and preserves the immutable baseline.
+- `CollectBotStagingOrphans` is explicit owner-authorized collection, never GET/startup or deleted-Bot purge. Require no active lease, grace >=24h, complete typed live/backup reference closure and retained SQL root/publication/directory locks through validation, inspection and unlink. Only old unreferenced document/full-memory objects are eligible; unknown kinds and independently owned intake/template data stay untouched. Never infer references/deletion authority by scanning opaque JSON or missing receipts; errors are not successful GC.
+
 ## References
 - `docs/architecture/multi-tenant-platform.md` — six enforcement points, envelope encryption, cascading defaults.
 - `docs/architecture/sqlite-backend.md` — SQLite topology.

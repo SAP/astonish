@@ -1,6 +1,12 @@
 # Testing Architecture
 
-This document defines the three-tier testing structure for Astonish.
+## Corrected Bot Chat model gates — 2026-11-07
+
+`TestIntegrationPostgresBotChatModel` and `TestIntegrationPostgresBotTitleStartState` exercise real PostgreSQL personal/team transactions, not SQLite substitution. The new gate checks title replay across reopen, execution mode/caller-ceiling persistence and public redaction, queued state, custom question continuation after registry revocation, explicit reauthorization and one saved run/fresh fence. It requires `ASTONISH_PG_ACTIVATION_DISPOSABLE=1` plus a dedicated loopback nondefault-port DSN using role `astonish_activation_final`, database `postgres`, TLS disabled and no fallback hosts; absence fails rather than skips. Use disposable PostgreSQL with pgvector and remove its tmpfs container afterward.
+
+Strict driver selectors require title browser, ambiguous-question, thinking restore and title PTY tests alongside legacy compatible journeys. Controlled models and source tests are not real-provider acceptance. Fresh corrected title-first live acceptance remains pending; historical nine-stage control-conversation results cannot be recycled. BOTS-001–010 still requires current non-skipped deployed evidence. No full release certification is implied.
+
+This document defines infrastructure tags and orthogonal execution tiers for Astonish.
 
 `docs/TESTING.md` is the comprehensive reference for the unit / SSE-scenario / backend-integration / prompt-contract layers (vocabulary: "Layer 0–3"). This document is authoritative for the **build-tag taxonomy** (`unit` / `integration` / `e2e`) and for the e2e harness, K8s sandbox infra, and inspector mode. The two are complementary: the layers describe **what kind of bug a test catches**; the build tags describe **what infrastructure a test needs to run**.
 
@@ -351,11 +357,68 @@ platform admin even over loopback; explicit non-platform behavior is retained.
 Provider management responses mask copies; masked team replacements preserve
 only same-team, same-instance fields, never inherited values.
 
+## Untagged execution tiers
+
+`tests/testtiers/runner.py` partitions the ordinary untagged Go selection using the versioned `tests/testtiers/manifest.json` manifest. The initial boundary is 105 exact `(package, top-level test)` roots across `pkg/api`, `pkg/daemon`, `pkg/launcher`, and `pkg/store/entstore`. Controlled classification is behavioral: composed HTTP/SQLite/worker/model acceptance journeys and process-restart workflows, not elapsed duration, every HTTP test, or a repository-wide name-prefix union. Narrow security/codec/guard and isolated-evidence contracts remain fast; daemon `TestBotConfiguredProtocolPolicyBoundaries` and API `TestBotConversationalControlHTTPAcceptance` are explicitly fast.
+
+No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files retain both tiers. Discovery validates exact package/root identities; stale, duplicate and invalid manifest entries fail closed. Selection cannot exclude an entire package by name. Runtime Go JSON evidence checks excluded-root execution and package completion; controlled selection requires each selected root to actually run and pass, not merely match a regex or skip. Adding/renaming a controlled root requires its exact package/test/source/rationale entry and selector self-tests plus relevant fast/controlled execution. Test names in unrelated packages are not interchangeable.
+
+| Execution | Command / Build event | Evidence scope |
+|---|---|---|
+| Fast review | `make test-pr`; PR (main or goadk_migration) and non-main push Build | Selector self-tests, fast untagged Go, unchanged frontend checks |
+| Controlled | `make test-controlled` | Complementary manifest-listed composed journeys |
+| Full untagged | `go test ./...`; `make test` / compatibility `make test-unit`; main push Build | Entire ordinary Go selection; make also runs frontend |
+
+```bash
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+python3 tests/testtiers/runner.py fast --count 1 --coverage /tmp/fast.cover --report /tmp/fast.json
+python3 tests/testtiers/runner.py controlled --list
+python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
+  --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1 --report /tmp/controlled.json
+```
+
+Build preserves the main command `go test -v -coverprofile=coverage.out ./...`. Review uses `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json`. The same coverage-summary tool works for both. Uploaded `go-test-fast-evidence` records only fast-tier coverage/selection/execution, not full acceptance; main `go-test-full-evidence` contains full untagged coverage with no tier report. Failure artifacts may be partial: report success/errors and package/test execution, not artifact existence alone, determine success.
+
+This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred; main full execution is post-merge, not a replacement pre-merge gate. No under-five-minute runtime is promised before measurement. Controlled models are not real-provider acceptance; neither tier proves tagged PostgreSQL/K8s/E2E, browser opt-in or PTY acceptance. Existing `integration`, `e2e` and `pty` tags, targets and gating stay separate and unchanged.
+
+### Immutable Bot campaign and physical prerequisites
+
+`ORIGINAL_CONTROLLED_BASELINE` pins 105 exact package/root/source triples;
+`CONTROLLED_EXTENSIONS` preserves six existing additions and explicitly adds six
+composed cleanup/correction/paging/refill/memory-GC roots, for 117 total. Fixtures
+must not learn expected membership from the manifest. Registration adds exact
+source/rationale without weakening identity, excluded-execution, root/descendant
+run/pass or package-completion validators. Narrow guard/codec contracts stay fast.
+
+The composed roots use local SQLite and controlled models; they do not certify
+Docker or live Kubernetes/PostgreSQL. Physical Docker journeys (two lazy model-only
+turns, fresh-Home restore, restart cleanup, post-teardown automatic learning/recall
+and cold Task workspace) remain separately selected opt-ins. They require an
+explicit existing local `ASTONISH_SANDBOX_IMAGE` and absolute existing
+`ASTONISH_BOT_HOME_TEST_LAYERS`, immutable-object teardown and owned-helper absence.
+Missing explicit physical prerequisites block certification, never count as a
+passed/skipped physical acceptance. No pulls/provisioning/paid-provider calls are
+part of this local contract. Fake Kubernetes clients and frontend regression
+checks are source contracts, not live deployment proof. See
+[Bot acceptance boundaries](../TESTING.md#bot-lifecycle-and-learning-acceptance-boundaries).
+
+### Preparation and cache contract
+
+Coverage-enabled discovery uses `go test -json -list '^Test' -covermode=atomic` without a discovery profile, making compilation compatible with later atomic coverage execution. Non-coverage listing remains supported. Listing initializes test binaries but runs no test bodies; exact names are discovered every invocation, not persisted in a custom inventory. `--count 1` forwards `-count=1`, disabling test-result caching while preserving Go build-cache reuse.
+
+At most two command groups execute concurrently. Fixed submission order starts the broad ordinary group and entstore first, followed by API, launcher and daemon, without changing canonical report ordering or selected roots. No historical-duration tuning or new package/test parallelism is introduced.
+
+Schema version 1 and legacy fields remain intact. Additive report `timings` contains `go_list_seconds`, `test_list_seconds`, `discovery_seconds`, `selection_seconds`, `execution_seconds`, `coverage_merge_seconds`, and `total_seconds`; `wall_seconds` still covers execution plus coverage merging, not discovery. Commands add `submission_rank`, `submitted_offset_seconds`, and `timings`: `start_offset_seconds`, `end_offset_seconds`, `queue_seconds`, `elapsed_seconds`, `first_package_start_offset_seconds`, `preparation_seconds`. Offsets use execution start as origin. Preparation measures launch to first package-start event (not pure compilation); missing observations are null. Failure/cancellation retains partial timing/completion evidence. Overlapping command durations are not additive wall time; logs expose stage timings too.
+
+setup-go caches modules/build artifacts using `go.sum`, while frontend rebuild still precedes Go build. Go's content-addressed build cache tracks embedded asset contents: a changed asset invalidates the dependent build without a global `go clean -cache` or touching embed source. Safe build caching is distinct from result caching, disabled for fast execution by `-count=1`.
+
+`RealGoPreparationTests` opt in via `ASTONISH_TESTTIERS_BEHAVIOR=1 python3 -m unittest discover -s tests/testtiers -p '*_test.py'`. Temporary modules and isolated `GOCACHE` prove no discovery bodies, exact fixture-package compiler reuse for atomic coverage, count1 body reruns and changed embedded asset output. They do not run the repository's Go suite. Local cache/timing evidence is not Linux CI speedup evidence; compare discovery, queue/preparation, execution and total against saved PR/push baselines with environment differences stated, and measure a fresh pushed GitHub Actions run before claiming acceleration. No fixed runtime target is promised.
+
 ## Test Types
 
 | Type | Tag / Mechanism | External Deps | Run When | Command |
 |------|----------------|---------------|----------|---------|
-| **Unit** | No build tag | None | Every commit / PR | `make test-unit` |
+| **Untagged (unit + controlled integration)** | No build tag | Controlled local dependencies; some opt-in gates | Fast on PR/non-main push; full on main/manual | `make test-pr` / `make test-unit` |
 | **Integration** | `//go:build integration` | Postgres, K8s | CI with infra | `make test-integration` |
 | **E2E** | `//go:build e2e` | Postgres, live LLM, K8s | Post-release / nightly | `make test-e2e` |
 

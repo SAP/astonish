@@ -319,6 +319,7 @@ describe('TemplateDetail', () => {
 
     const select = await screen.findByLabelText('Setup profile')
     fireEvent.change(select, { target: { value: 'software-development' } })
+    await waitFor(() => expect(select).toHaveValue('software-development'))
     fireEvent.click(screen.getByText('Save Settings'))
 
     await waitFor(() => {

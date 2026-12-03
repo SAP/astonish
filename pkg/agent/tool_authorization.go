@@ -503,8 +503,6 @@ func (p *SessionAuthPolicy) pathAllowedNoConsume(abs string) bool {
 	return p.pathOnceGrants[abs]
 }
 
-// --- path helpers (delegated to pkg/pathscope, the single source of truth) ---
-
 func normalizeDir(dir string) string   { return pathscope.NormalizeDir(dir) }
 func normalizePath(path string) string { return pathscope.NormalizePath(path) }
 func dirOf(path string) string         { return pathscope.DirOf(path) }

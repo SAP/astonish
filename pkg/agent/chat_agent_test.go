@@ -751,7 +751,6 @@ func TestExtractInputParams_IgnoresInvalidLLMResponse(t *testing.T) {
 	ca := &ChatAgent{
 		FlowDistiller: &FlowDistiller{
 			LLM: func(ctx context.Context, prompt string) (string, error) {
-				// LLM returns some correct and some garbage lines
 				return "get_host=10.0.0.1\n# comment\ngarbage line\nunknown_param=nope\n", nil
 			},
 		},
@@ -791,7 +790,6 @@ nodes:
 }
 
 func TestExtractInputParams_LLMPromptContainsTrace(t *testing.T) {
-	// Verify that the prompt sent to the LLM includes the trace data and output_model fields
 	var capturedPrompt string
 	ca := &ChatAgent{
 		FlowDistiller: &FlowDistiller{
@@ -817,18 +815,15 @@ nodes:
       server_ip: str
 `, trace)
 
-	// The prompt should contain the trace tool name and args
 	if capturedPrompt == "" {
 		t.Fatal("LLM was not called")
 	}
 	if !containsAll(capturedPrompt, "shell_command", "ssh root@10.0.0.1", "get_host", "connect to my server") {
 		t.Errorf("LLM prompt missing expected content:\n%s", capturedPrompt)
 	}
-	// The prompt should include output_model field names as context
 	if !containsAll(capturedPrompt, "server_ip") {
 		t.Errorf("LLM prompt should include output_model fields:\n%s", capturedPrompt)
 	}
-	// The prompt should include conciseness guidance
 	if !containsAll(capturedPrompt, "EXACT LITERAL", "NODE NAME") {
 		t.Errorf("LLM prompt should include conciseness instructions:\n%s", capturedPrompt)
 	}
@@ -874,7 +869,6 @@ nodes:
 	if params[0] != "get_connection_info=root@192.168.1.200" {
 		t.Errorf("expected get_connection_info=root@192.168.1.200, got %s", params[0])
 	}
-	// Prompt should mention the output_model fields as context
 	if !containsAll(capturedPrompt, "ssh_user", "ssh_ip") {
 		t.Errorf("LLM prompt should include output_model field names:\n%s", capturedPrompt)
 	}
@@ -886,7 +880,6 @@ func TestExtractInputParams_FieldNameFallback(t *testing.T) {
 	ca := &ChatAgent{
 		FlowDistiller: &FlowDistiller{
 			LLM: func(ctx context.Context, prompt string) (string, error) {
-				// LLM responds with field names, not node names
 				return "os_auth_url=https://identity.example.com/v3\nos_region_name=eu-west-1\n", nil
 			},
 		},
@@ -974,7 +967,6 @@ nodes:
       app_credential_secret: str
 `, trace)
 
-	// Only get_host should be included — secret nodes are skipped
 	if len(params) != 1 {
 		t.Fatalf("expected 1 param (secrets filtered), got %d: %v", len(params), params)
 	}
@@ -984,7 +976,6 @@ nodes:
 }
 
 func TestFlowYAML_ParsesInputNodes(t *testing.T) {
-	// Verify the YAML parsing correctly identifies input nodes
 	yamlStr := `
 nodes:
   - name: get_ip
@@ -1050,8 +1041,6 @@ func splitFirst(s, sep string) [2]string {
 	return [2]string{s[:idx], s[idx+len(sep):]}
 }
 
-// --- thinkTagFilter streaming tests ---
-
 // feedText is a test helper that calls Feed and returns only the text.
 func feedText(f *thinkTagFilter, chunk string) string {
 	text, _ := f.Feed(chunk)
@@ -1071,7 +1060,6 @@ func TestThinkTagFilter_SingleChunkComplete(t *testing.T) {
 }
 
 func TestThinkTagFilter_StreamedAcrossChunks(t *testing.T) {
-	// Simulates the real streaming scenario: tags split across many small chunks.
 	f := &thinkTagFilter{}
 	chunks := []string{
 		"<thi",
@@ -1216,7 +1204,6 @@ func TestThinkTagFilter_TextBeforeThinkTag(t *testing.T) {
 }
 
 func TestThinkTagFilter_NemotronExample(t *testing.T) {
-	// Simulates the real Nemotron output from the issue.
 	f := &thinkTagFilter{}
 	chunks := []string{
 		"<think>",
@@ -1309,7 +1296,6 @@ func TestFilterEventThinkContent_WhitespaceOnlyAfterStrip(t *testing.T) {
 	// should be dropped entirely — not yielded as an empty message.
 	f := &thinkTagFilter{}
 
-	// Simulate streaming: first chunk opens think block
 	event1 := &session.Event{}
 	event1.LLMResponse.Content = &genai.Content{
 		Role:  "model",
@@ -1320,7 +1306,6 @@ func TestFilterEventThinkContent_WhitespaceOnlyAfterStrip(t *testing.T) {
 		t.Errorf("expected 0 parts during think block, got %d", len(event1.LLMResponse.Content.Parts))
 	}
 
-	// Second chunk closes think block with trailing whitespace
 	event2 := &session.Event{}
 	event2.LLMResponse.Content = &genai.Content{
 		Role:  "model",
@@ -1331,7 +1316,6 @@ func TestFilterEventThinkContent_WhitespaceOnlyAfterStrip(t *testing.T) {
 		t.Errorf("expected 0 parts for whitespace-only remnant, got %d", len(event2.LLMResponse.Content.Parts))
 	}
 
-	// Third chunk is real content — should pass through
 	event3 := &session.Event{}
 	event3.LLMResponse.Content = &genai.Content{
 		Role:  "model",
@@ -1377,7 +1361,6 @@ func TestFilterEventThinkContent_WhitespaceAfterThinkBeforeToolCall(t *testing.T
 	// should be dropped, while the adjacent function call part is preserved.
 	f := &thinkTagFilter{}
 
-	// First event: open a think block
 	event1 := &session.Event{}
 	event1.LLMResponse.Content = &genai.Content{
 		Role:  "model",
@@ -1385,7 +1368,6 @@ func TestFilterEventThinkContent_WhitespaceAfterThinkBeforeToolCall(t *testing.T
 	}
 	filterEventThinkContent(f, event1)
 
-	// Second event: whitespace remnant + tool call
 	event2 := &session.Event{}
 	event2.LLMResponse.Content = &genai.Content{
 		Role: "model",
@@ -1422,8 +1404,6 @@ func TestFilterEventThinkContent_WhitespacePreservedInNormalStreaming(t *testing
 		t.Errorf("got %q, want %q", event.LLMResponse.Content.Parts[0].Text, "\n\n")
 	}
 }
-
-// --- Unknown tool error recovery tests ---
 
 func TestIsUnknownToolError(t *testing.T) {
 	tests := []struct {
@@ -1504,7 +1484,6 @@ func TestBuildUnknownToolResponse_MultipleCalls(t *testing.T) {
 		t.Fatalf("expected 2 parts for 2 calls, got %d", len(ev.LLMResponse.Content.Parts))
 	}
 
-	// Verify each response matches its call
 	for i, part := range ev.LLMResponse.Content.Parts {
 		fr := part.FunctionResponse
 		if fr == nil {
@@ -1525,7 +1504,6 @@ func TestBuildUnknownToolResponse_IncludesToolsetHint(t *testing.T) {
 	}
 	tools := mockTools("shell_command")
 
-	// Create a mock toolset
 	ts := &mockToolset{name: "mcp_server"}
 
 	ev := buildUnknownToolResponse(calls, tools, []tool.Toolset{ts})

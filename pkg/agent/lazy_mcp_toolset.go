@@ -381,7 +381,6 @@ func (l *LazyMCPToolset) startOnHost(ctx context.Context) error {
 		return l.startErr
 	}
 
-	// Resolve all tools from the live server
 	minCtx := &minimalReadonlyContext{Context: ctx}
 	liveToolList, err := namedToolset.Toolset.Tools(minCtx)
 	if err != nil {
@@ -466,7 +465,6 @@ func (l *LazyMCPToolset) startInSandbox(ctx context.Context, sessionID, ownerID 
 	// child processes are scrubbed before logging.
 	transport, stderrBuf := sandbox.NewBackendMCPTransport(l.sandboxBackend, ownerID, serverCfg)
 
-	// Create ADK mcptoolset using our transport
 	toolset, err := mcptoolset.New(mcptoolset.Config{
 		Transport: transport,
 	})
@@ -481,7 +479,6 @@ func (l *LazyMCPToolset) startInSandbox(ctx context.Context, sessionID, ownerID 
 		return l.setSessionError(sessionID, startErr)
 	}
 
-	// Resolve all tools from the live server
 	minCtx := &minimalReadonlyContext{Context: ctx}
 	liveToolList, err := toolset.Tools(minCtx)
 	if err != nil {
@@ -500,7 +497,6 @@ func (l *LazyMCPToolset) startInSandbox(ctx context.Context, sessionID, ownerID 
 		liveTools[t.Name()] = t
 	}
 
-	// Store per-session state
 	if l.perSession == nil {
 		l.perSession = make(map[string]*sessionMCPState)
 	}
@@ -566,13 +562,11 @@ func (l *LazyMCPToolset) Cleanup() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Host mode cleanup
 	if l.manager != nil {
 		l.manager.Cleanup()
 		l.manager = nil
 	}
 
-	// Sandbox mode cleanup: close all per-session transports
 	for sid, state := range l.perSession {
 		if state.transport != nil {
 			if err := state.transport.Close(); err != nil {

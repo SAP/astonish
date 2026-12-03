@@ -54,20 +54,18 @@ func truncateFunctionResponse(part *genai.Part) {
 		return
 	}
 
-	// Serialize to check size
 	data, err := json.Marshal(fr.Response)
 	if err != nil {
 		return
 	}
 
 	if len(data) <= maxToolResponseBytes {
-		return // within limits
+		return
 	}
 
 	originalSize := len(data)
 	toolName := fr.Name
 
-	// Truncate the serialized JSON to the limit, then wrap in a new response
 	truncated := string(data[:maxToolResponseBytes])
 
 	slog.Info("truncating tool response", "component", "tool-truncate", "tool", toolName, "original_bytes", originalSize, "truncated_bytes", maxToolResponseBytes)

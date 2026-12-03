@@ -25,12 +25,10 @@ func TestPlanState_AdvanceOnToolStart(t *testing.T) {
 		{Name: "analyze", Description: "Analyze"},
 	})
 
-	// First non-delegate tool starts step 1
 	if got := ps.AdvanceOnToolStart(); got != "clone-repos" {
 		t.Errorf("AdvanceOnToolStart() = %q, want %q", got, "clone-repos")
 	}
 
-	// While step 1 is running, no advancement
 	if got := ps.AdvanceOnToolStart(); got != "" {
 		t.Errorf("AdvanceOnToolStart() = %q, want empty (step already running)", got)
 	}
@@ -42,7 +40,6 @@ func TestPlanState_ExplicitPlanStep_SingleTask(t *testing.T) {
 		{Name: "write-reports", Description: "Write report files"},
 	})
 
-	// task_start with explicit plan_step
 	stepName := ps.ResolveStepName("research-news", "apple-search")
 	if stepName != "research-news" {
 		t.Fatalf("ResolveStepName() = %q, want %q", stepName, "research-news")
@@ -51,12 +48,10 @@ func TestPlanState_ExplicitPlanStep_SingleTask(t *testing.T) {
 		t.Errorf("StartStep() = %q, want %q", got, "research-news")
 	}
 
-	// Step is now running, second StartStep should return "" (no transition)
 	if got := ps.StartStep("research-news", "nvidia-search"); got != "" {
 		t.Errorf("StartStep() = %q, want empty (already running)", got)
 	}
 
-	// Complete first task — step should NOT complete yet (nvidia-search still pending)
 	if got := ps.CompleteTask("research-news", "apple-search"); got != "" {
 		t.Errorf("CompleteTask() = %q, want empty (nvidia-search still running)", got)
 	}
@@ -79,17 +74,14 @@ func TestPlanState_ExplicitPlanStep_MultipleTasksSameStep(t *testing.T) {
 		{Name: "write-reports", Description: "Create two report files"},
 	})
 
-	// Round 1 — both tasks start under "research-news"
 	step := ps.ResolveStepName("research-news", "apple-search")
 	ps.StartStep(step, "apple-search")
 	ps.StartStep(step, "nvidia-search")
 
-	// apple finishes first
 	if got := ps.CompleteTask("research-news", "apple-search"); got != "" {
 		t.Errorf("step should NOT complete when nvidia is still running, got %q", got)
 	}
 
-	// nvidia finishes — all tasks done; step stays running until verify.
 	if got := ps.CompleteTask("research-news", "nvidia-search"); got != "research-news" {
 		t.Errorf("step name should be returned when all tasks done, got %q", got)
 	}
@@ -100,7 +92,6 @@ func TestPlanState_ExplicitPlanStep_MultipleTasksSameStep(t *testing.T) {
 
 	// Round 2 (retry with web tools) — same plan_step, new task names
 	step2 := ps.ResolveStepName("research-news", "apple-web")
-	// Step is still running (not complete); StartStep should return ""
 	if step2 != "research-news" {
 		t.Fatalf("ResolveStepName still matches, got %q", step2)
 	}
@@ -116,7 +107,6 @@ func TestPlanState_FallbackPrefixMatch(t *testing.T) {
 		{Name: "analyze-openclaw", Description: "Analyze OpenClaw"},
 	})
 
-	// Resolve with empty plan_step → prefix match
 	step := ps.ResolveStepName("", "analyze-astonish-core")
 	if step != "analyze-astonish" {
 		t.Errorf("ResolveStepName fallback = %q, want %q", step, "analyze-astonish")
@@ -171,7 +161,6 @@ func TestPlanState_CompleteAll(t *testing.T) {
 		{Name: "step-3", Description: "Third"},
 	})
 
-	// Start step-1 via tool, start step-2 via explicit binding
 	ps.AdvanceOnToolStart()
 	ps.StartStep("step-2", "some-task")
 
@@ -192,9 +181,6 @@ func TestPlanState_RealWorldScenario_ExplicitBinding(t *testing.T) {
 		{Name: "write-reports", Description: "Create two separate report files with findings"},
 	})
 
-	// Agent calls delegate_tasks with plan_step: "research-news" on both tasks
-
-	// task_start: apple-search (plan_step: "research-news")
 	step := ps.ResolveStepName("research-news", "apple-search")
 	if emitted := ps.StartStep(step, "apple-search"); emitted != "research-news" {
 		t.Errorf("first task should start the step, got %q", emitted)
@@ -307,12 +293,10 @@ func TestPlanState_HasStartedSteps(t *testing.T) {
 		{Name: "b", Description: "step b"},
 	})
 
-	// A freshly announced plan (all pending) has not started.
 	if ps.HasStartedSteps() {
 		t.Fatal("freshly announced plan should report HasStartedSteps=false")
 	}
 
-	// Once any step goes running, execution has started.
 	if got := ps.AdvanceOnToolStart(); got != "a" {
 		t.Fatalf("AdvanceOnToolStart = %q, want a", got)
 	}

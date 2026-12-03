@@ -20,7 +20,6 @@ import (
 )
 
 func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, state session.State, yield func(*session.Event, error) bool) bool {
-	// 1. Resolve arguments
 	resolvedArgs := make(map[string]interface{})
 	for key, val := range node.Args {
 		if strVal, ok := val.(string); ok {
@@ -46,39 +45,28 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		}
 	}
 
-	// 2. Identify Tool
 	if len(node.ToolsSelection) == 0 {
 		yield(nil, fmt.Errorf("tool node '%s' missing tools_selection", node.Name))
 		return false
 	}
 	toolName := node.ToolsSelection[0]
 
-	// 3. Approval Workflow — match llm-node semantics: per-node
-	// tools_auto_approval OR global AutoApprove (headless / run_flow).
 	approved := false
 	if node.ToolsAutoApproval || a.AutoApprove {
 		approved = true
 	} else {
-		// Check if we already have approval for this specific tool execution
-		// Node-scoped approval key
 		approvalKey := fmt.Sprintf("approval:%s:%s", node.Name, toolName)
 		val, _ := state.Get(approvalKey)
 		if isApproved, ok := val.(bool); ok && isApproved {
 			approved = true
-			// Clear approval so we don't loop forever if we come back here?
-			// Actually, for a linear flow, it's fine. For a loop, we might want to clear it.
-			// But clearing it might break if we crash and resume?
-			// Let's clear it after execution.
 		}
 	}
 
 	if !approved {
-		// Set state for approval
 		state.Set("awaiting_approval", true)
 		state.Set("approval_tool", toolName)
 		state.Set("approval_args", resolvedArgs)
 
-		// Emit approval request
 		approvalText := a.formatToolApprovalRequest(toolName, resolvedArgs)
 		approvalEvent := &session.Event{
 			LLMResponse: model.LLMResponse{
@@ -97,13 +85,10 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 				},
 			},
 		}
-		// Yield and return false to pause execution
 		yield(approvalEvent, nil)
 		return false
 	}
 
-	// 4. Execute Tool
-	// Find the tool in a.Tools
 	var selectedTool tool.Tool
 	for _, t := range a.Tools {
 		if t.Name() == toolName {
@@ -112,7 +97,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		}
 	}
 
-	// If not found in internal tools, check Toolsets (MCP)
 	if selectedTool == nil && a.Toolsets != nil {
 		roCtx := &minimalReadonlyContext{Context: ctx}
 		for _, ts := range a.Toolsets {
@@ -135,7 +119,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		return false
 	}
 
-	// 5. Type Conversion based on Schema
 	if declTool, ok := selectedTool.(ToolWithDeclaration); ok {
 		if a.DebugMode {
 			slog.Debug("tool implements ToolWithDeclaration", "tool", toolName)
@@ -161,7 +144,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 										}
 									} else {
 										// Fallback: Try to extract leading number (e.g. "709: Title" -> 709)
-										// This handles cases where the selection includes the title
 										re := regexp.MustCompile(`^(\d+)`)
 										if match := re.FindStringSubmatch(strVal); len(match) > 1 {
 											if num, err := strconv.ParseFloat(match[1], 64); err == nil {
@@ -173,7 +155,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 										}
 									}
 								} else if prop.Type == genai.TypeBoolean {
-									// Try to convert to boolean
 									if b, err := strconv.ParseBool(strVal); err == nil {
 										resolvedArgs[key] = b
 										if a.DebugMode {
@@ -196,7 +177,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 									propType, _ := prop["type"].(string)
 
 									if propType == "number" || propType == "integer" {
-										// Try to convert string to float64
 										if num, err := strconv.ParseFloat(strVal, 64); err == nil {
 											resolvedArgs[key] = num
 										} else {
@@ -209,16 +189,13 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 											}
 										}
 									} else if propType == "boolean" {
-										// Try to convert string to boolean
 										if b, err := strconv.ParseBool(strVal); err == nil {
 											resolvedArgs[key] = b
 										}
 									}
 								}
 							}
-							// Also handle int to float64 if needed
 							if intVal, ok := val.(int); ok {
-								// Check if schema expects number/integer
 								if prop, ok := props[key].(map[string]interface{}); ok {
 									propType, _ := prop["type"].(string)
 									if propType == "number" {
@@ -245,7 +222,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		}
 	}
 
-	// Execute using RunnableTool interface
 	// Create tool context with session ID for sandbox routing
 	stateDelta := make(map[string]any)
 	var sessID string
@@ -301,7 +277,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 	toolResult, err := runnable.Run(toolCtx, resolvedArgs)
 	if err != nil {
 		if node.ContinueOnError {
-			// Capture error as result instead of failing
 			if a.DebugMode {
 				slog.Debug("tool execution failed, continuing", "error", err)
 			}
@@ -310,7 +285,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 				"success": false,
 			}
 		} else {
-			// Use LLM-based error recovery (same as LLM nodes)
 			errCtx := ErrorContext{
 				NodeName:     node.Name,
 				NodeType:     "tool",
@@ -322,13 +296,11 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 				ToolArgs:     resolvedArgs,
 			}
 
-			// Use ErrorRecoveryNode to get intelligent analysis
 			recovery := NewErrorRecoveryNode(a.LLM, a.DebugMode)
 			decision, recoveryErr := recovery.Decide(ctx, errCtx)
 
 			var title, reason, suggestion string
 			if recoveryErr != nil {
-				// LLM analysis failed, use basic error info
 				title = "Tool Execution Failed"
 				reason = fmt.Sprintf("Tool '%s' failed to execute", toolName)
 				suggestion = ""
@@ -338,7 +310,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 				suggestion = decision.Suggestion
 			}
 
-			// Emit failure info with LLM analysis
 			yield(&session.Event{
 				Actions: session.EventActions{
 					StateDelta: map[string]any{
@@ -355,26 +326,19 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 				},
 			}, nil)
 
-			// Store error details in state for error handler nodes
 			state.Set("_last_error", err.Error())
 			state.Set("_error_node", node.Name)
 			state.Set("_has_error", true)
 			state.Set("_error_analysis", reason)
 
-			// Return false to end the node gracefully (flow will transition to next node or END)
 			return false
 		}
 	} else if node.ContinueOnError {
-		// Add success indicator when continue_on_error is enabled
 		if toolResult == nil {
 			toolResult = make(map[string]any)
 		}
 		toolResult["success"] = true
 	}
-
-	// 5. Process Output
-	// toolResult is likely a struct (e.g. ShellCommandResult).
-	// We need to extract fields based on `output_model` and `raw_tool_output`.
 
 	// Redact credential values from tool output before storing in state.
 	// resolve_credential now returns {{CREDENTIAL:...}} placeholders for
@@ -383,7 +347,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		toolResult = a.Redactor.RedactMap(toolResult)
 	}
 
-	// Convert result to map for easy access
 	resultMap := make(map[string]interface{})
 	// Marshal/Unmarshal hack to convert struct to map
 	resultBytes, _ := json.Marshal(toolResult)
@@ -395,28 +358,19 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		}
 	}
 
-	// Handle raw_tool_output
 	for key, mapping := range node.RawToolOutput {
-		// mapping is the field name in the tool result (e.g. "stdout")
-		// key is the state key to set (e.g. "pr_diff")
 		if val, ok := resultMap[mapping]; ok {
 			stateDelta[key] = val
 			state.Set(key, val)
 		}
 	}
 
-	// Handle output_model
 	for key, typeName := range node.OutputModel {
-		// Try to find the content from various common keys
 		var val interface{}
 		found := false
 
-		// Priority list of keys to check
 		keysToCheck := []string{"stdout", "output", "content", "formatted_diff", "result"}
 
-		// 1. Check explicit mapping first (if any) - though output_model doesn't define mapping usually
-
-		// 2. Check common keys
 		for _, k := range keysToCheck {
 			if v, ok := resultMap[k]; ok {
 				val = v
@@ -425,23 +379,19 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 			}
 		}
 
-		// 3. If not found, check if the result itself is a string or simple type (and not a map/struct wrapper)
 		if !found && len(resultMap) == 0 {
-			// This might happen if toolResult was not a struct/map
 			val = toolResult
 			found = true
 		}
 
 		if found {
 			if typeName == "list" {
-				// Check if val is already a slice
 				switch v := val.(type) {
 				case []interface{}:
 					stateDelta[key] = v
 					state.Set(key, v)
 					continue
 				case []string:
-					// Convert to []interface{}
 					var list []interface{}
 					for _, s := range v {
 						list = append(list, s)
@@ -451,14 +401,12 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 					continue
 				}
 
-				// Try to parse as JSON list first
 				valStr := fmt.Sprintf("%v", val)
 				var list []any
 				if err := json.Unmarshal([]byte(valStr), &list); err == nil {
 					stateDelta[key] = list
 					state.Set(key, list)
 				} else {
-					// Fallback: Split by newline
 					lines := strings.Split(strings.TrimSpace(valStr), "\n")
 					var cleanLines []string
 					for _, line := range lines {
@@ -471,7 +419,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 					state.Set(key, cleanLines)
 				}
 			} else if typeName == "any" {
-				// Just set the value as is
 				stateDelta[key] = val
 				state.Set(key, val)
 			} else {
@@ -487,7 +434,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		}
 	}
 
-	// Clear awaiting_approval state
 	state.Set("awaiting_approval", false)
 
 	// IMPORTANT: Clear tool approval AFTER execution to ensure loops require re-approval
@@ -498,7 +444,6 @@ func (a *AstonishAgent) handleToolNode(ctx context.Context, node *config.Node, s
 		state.Set(approvalKey, false)
 	}
 
-	// Yield result event
 	yield(&session.Event{
 		Actions: session.EventActions{
 			StateDelta: stateDelta,

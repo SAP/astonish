@@ -101,7 +101,6 @@ func IsGraphPlanTransitionTool(name string) bool {
 func GraphPlanPhaseTools(phase GraphPlanPhase) map[string]bool {
 	allowed := map[string]bool{}
 
-	// graph phase: only codegraph exploration.
 	add := func(names ...string) {
 		for _, n := range names {
 			allowed[n] = true
@@ -113,14 +112,12 @@ func GraphPlanPhaseTools(phase GraphPlanPhase) map[string]bool {
 		return allowed
 	}
 
-	// read phase (and beyond): unlock reading identified regions.
 	add("read_file", "read_pdf", "filter_json")
 
 	if phase == GraphPlanPhaseRead {
 		return allowed
 	}
 
-	// gap phase (and beyond): unlock complementary read-only tools + delegation.
 	// web_fetch and perplexity_web_search are the two outbound read-only web
 	// tools — they change nothing on the host, so grounding gap questions in
 	// live web sources here does not violate the mode's no-mutation invariant.
@@ -143,7 +140,6 @@ func GraphPlanPhaseTools(phase GraphPlanPhase) map[string]bool {
 		return allowed
 	}
 
-	// plan phase: unlock recording the finalized plan.
 	add("announce_plan", "update_plan")
 	return allowed
 }

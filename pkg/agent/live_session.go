@@ -17,7 +17,6 @@ type sessionEventTracking struct {
 	trackingNodeName    string
 }
 
-// Package-level map for session event tracking (persists across LiveSession instances)
 var (
 	sessionTrackingMu  sync.RWMutex
 	sessionTrackingMap = make(map[string]*sessionEventTracking)
@@ -101,17 +100,14 @@ func (s *LiveSession) Events() session.Events {
 	allEvents := resp.Session.Events()
 	totalLen := allEvents.Len()
 
-	// If event filtering is disabled, return all events (full context mode)
 	if !EnableEventFiltering {
 		return allEvents
 	}
 
-	// If no events, return all events
 	if totalLen == 0 {
 		return allEvents
 	}
 
-	// Get session ID for tracking key
 	sessionID := s.base.ID()
 
 	// Find the current node by scanning backwards for Actions.StateDelta["current_node"]
@@ -155,12 +151,10 @@ func (s *LiveSession) Events() session.Events {
 		}
 	}
 
-	// If still no current node identified, return all events
 	if currentNode == "" {
 		return allEvents
 	}
 
-	// Get or create tracking for this session (using package-level map)
 	sessionTrackingMu.Lock()
 	tracking := sessionTrackingMap[sessionID]
 	if tracking == nil {
@@ -168,23 +162,16 @@ func (s *LiveSession) Events() session.Events {
 		sessionTrackingMap[sessionID] = tracking
 	}
 
-	// Determine the start index for this node's events
-	startIndex := tracking.nodeEventStartIndex // Default to existing start index
+	startIndex := tracking.nodeEventStartIndex
 
-	// If we found a boundary (input node or different node), use that as the start
 	if nodeBoundaryIndex >= 0 {
-		startIndex = nodeBoundaryIndex + 1 // Start after the boundary event
+		startIndex = nodeBoundaryIndex + 1
 	} else if totalLen > tracking.lastSeenEventIndex {
-		// New events have been added since last call
 		if currentNode != tracking.trackingNodeName && tracking.trackingNodeName != "" {
-			// Different node - start fresh from where new events begin
-			startIndex = tracking.lastSeenEventIndex + 2 // +2 to skip the last answer event
+			startIndex = tracking.lastSeenEventIndex + 2
 		}
-		// If same node, keep existing startIndex (already set above)
 	}
-	// If no new events and no input boundary, keep existing startIndex (already set above)
 
-	// Update tracking state
 	tracking.lastSeenEventIndex = totalLen
 	tracking.trackingNodeName = currentNode
 	if startIndex > tracking.nodeEventStartIndex || tracking.nodeEventStartIndex == 0 {
@@ -192,12 +179,10 @@ func (s *LiveSession) Events() session.Events {
 	}
 	sessionTrackingMu.Unlock()
 
-	// Debug output
 	if s.agent != nil && s.agent.DebugMode {
 		slog.Debug("live session events filtered", "total", totalLen, "currentNode", currentNode, "startIndex", startIndex, "lastSeen", tracking.lastSeenEventIndex)
 	}
 
-	// Return filtered events from startIndex onwards
 	return &sliceFilteredEvents{
 		source:     allEvents,
 		startIndex: startIndex,

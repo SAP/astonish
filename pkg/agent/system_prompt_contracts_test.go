@@ -12,8 +12,6 @@ import (
 
 var updateGolden = flag.Bool("update", false, "update golden files")
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
 // maximalBuilder returns a SystemPromptBuilder with every feature enabled,
 // producing the most complete chat-mode prompt possible. This is the configuration
 // used for golden file comparison and maximal contract assertions.
@@ -99,8 +97,6 @@ func normalizePrompt(s string) string {
 	return osLineRe.ReplaceAllString(s, "- OS: PLATFORM/ARCH")
 }
 
-// ─── Golden Snapshot Test ────────────────────────────────────────────────────
-
 func TestSystemPromptBuilder_Golden(t *testing.T) {
 	builder := maximalBuilder()
 	prompt := normalizePrompt(builder.Build())
@@ -157,8 +153,6 @@ func TestSystemPromptBuilder_Golden(t *testing.T) {
 	}
 }
 
-// ─── Structural Contract Tests ───────────────────────────────────────────────
-//
 // These tests verify that specific strings the frontend and backend depend on
 // are present in the system prompt. Each assertion is tagged with a description
 // explaining WHY it matters (which component breaks without it).
@@ -392,8 +386,6 @@ func TestSystemPromptContracts_DynamicSections(t *testing.T) {
 	assertContains(t, prompt, "Always be concise.", "instructions content rendered")
 }
 
-// ─── Multi-Configuration Tests ───────────────────────────────────────────────
-//
 // These tests verify that conditional sections correctly appear or disappear
 // based on builder configuration.
 
@@ -521,8 +513,6 @@ func TestSystemPromptContracts_Conditional_BrowserAvailable(t *testing.T) {
 
 	assertContains(t, prompt, "browser automation", "browser automation capability when BrowserAvailable")
 }
-
-// ─── Size Regression Guards ──────────────────────────────────────────────────
 
 func TestSystemPromptBuilder_MinimalSize(t *testing.T) {
 	prompt := minimalBuilder().Build()

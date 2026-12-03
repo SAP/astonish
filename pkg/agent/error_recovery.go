@@ -50,7 +50,6 @@ func NewErrorRecoveryNode(llm model.LLM, debugMode bool) *ErrorRecoveryNode {
 
 // Decide analyzes an error and decides whether to retry or abort
 func (e *ErrorRecoveryNode) Decide(ctx context.Context, errCtx ErrorContext) (*RecoveryDecision, error) {
-	// Build the analysis prompt
 	systemPrompt := e.buildSystemPrompt()
 	userPrompt := e.buildUserPrompt(errCtx)
 
@@ -60,7 +59,6 @@ func (e *ErrorRecoveryNode) Decide(ctx context.Context, errCtx ErrorContext) (*R
 			"attempt", errCtx.AttemptCount, "maxRetries", errCtx.MaxRetries, "error", errCtx.ErrorMessage)
 	}
 
-	// Create request - combine system prompt and user prompt
 	combinedPrompt := fmt.Sprintf("%s\n\n%s", systemPrompt, userPrompt)
 
 	req := &model.LLMRequest{
@@ -72,7 +70,6 @@ func (e *ErrorRecoveryNode) Decide(ctx context.Context, errCtx ErrorContext) (*R
 		},
 	}
 
-	// Call LLM using GenerateContent (streaming interface)
 	var responseText string
 	for resp, err := range e.LLM.GenerateContent(ctx, req, false) {
 		if err != nil {
@@ -81,7 +78,6 @@ func (e *ErrorRecoveryNode) Decide(ctx context.Context, errCtx ErrorContext) (*R
 			return e.fallbackDecision(errCtx), nil
 		}
 
-		// Extract response text from each chunk
 		if resp.Content != nil && len(resp.Content.Parts) > 0 {
 			responseText += resp.Content.Parts[0].Text
 		}
@@ -91,7 +87,6 @@ func (e *ErrorRecoveryNode) Decide(ctx context.Context, errCtx ErrorContext) (*R
 		slog.Debug("error recovery LLM response", "component", "error-recovery", "response", responseText)
 	}
 
-	// Parse decision
 	decision, err := e.parseDecision(responseText)
 	if err != nil {
 		slog.Debug("error recovery failed to parse decision", "component", "error-recovery", "error", err)
@@ -195,10 +190,8 @@ func (e *ErrorRecoveryNode) buildUserPrompt(errCtx ErrorContext) string {
 
 // parseDecision extracts the decision from the LLM response
 func (e *ErrorRecoveryNode) parseDecision(response string) (*RecoveryDecision, error) {
-	// Clean the response (remove markdown code blocks if present)
 	cleaned := strings.TrimSpace(response)
 
-	// Remove markdown code blocks
 	if strings.HasPrefix(cleaned, "```json") {
 		cleaned = strings.TrimPrefix(cleaned, "```json")
 		cleaned = strings.TrimSuffix(cleaned, "```")
@@ -209,7 +202,6 @@ func (e *ErrorRecoveryNode) parseDecision(response string) (*RecoveryDecision, e
 		cleaned = strings.TrimSpace(cleaned)
 	}
 
-	// Find JSON object
 	startIdx := strings.Index(cleaned, "{")
 	endIdx := strings.LastIndex(cleaned, "}")
 
@@ -229,10 +221,8 @@ func (e *ErrorRecoveryNode) parseDecision(response string) (*RecoveryDecision, e
 
 // fallbackDecision provides a simple heuristic-based decision when LLM analysis fails
 func (e *ErrorRecoveryNode) fallbackDecision(errCtx ErrorContext) *RecoveryDecision {
-	// Simple heuristics for common error patterns
 	errorLower := strings.ToLower(errCtx.ErrorMessage)
 
-	// Check for non-recoverable errors
 	nonRecoverablePatterns := map[string]string{
 		"401":                   "Authentication Required",
 		"403":                   "Access Forbidden",
@@ -260,7 +250,6 @@ func (e *ErrorRecoveryNode) fallbackDecision(errCtx ErrorContext) *RecoveryDecis
 		}
 	}
 
-	// Check for recoverable errors
 	recoverablePatterns := map[string]string{
 		"429":                 "Rate Limit Exceeded",
 		"rate limit":          "Rate Limit Exceeded",

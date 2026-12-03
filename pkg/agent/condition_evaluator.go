@@ -19,7 +19,6 @@ func EvaluateCondition(conditionStr string, state map[string]interface{}) (bool,
 		}
 	}
 
-	// Convert Go map to Starlark dict
 	starlarkDict := convertMapToStarlark(state)
 
 	// Define environment (x = state)
@@ -27,20 +26,17 @@ func EvaluateCondition(conditionStr string, state map[string]interface{}) (bool,
 		"x": starlarkDict,
 	}
 
-	// Evaluate expression
 	thread := &starlark.Thread{Name: "condition-eval"}
 	val, err := starlark.Eval(thread, "<expr>", cleanExpr, env)
 	if err != nil {
 		return false, fmt.Errorf("evaluation error: %v", err)
 	}
 
-	// Return truthiness (convert starlark.Bool to Go bool)
 	return bool(val.Truth()), nil
 }
 
 // EvaluateExpression evaluates a Python-style expression using Starlark and returns the result
 func EvaluateExpression(expr string, state map[string]interface{}) (interface{}, error) {
-	// Convert Go map to Starlark dict
 	starlarkDict := convertMapToStarlark(state)
 
 	// Define environment (x = state, but also expose top-level keys directly for convenience)
@@ -48,12 +44,10 @@ func EvaluateExpression(expr string, state map[string]interface{}) (interface{},
 		"x": starlarkDict,
 	}
 
-	// Also expose top-level keys directly
 	for k, v := range state {
 		env[k] = toStarlarkValue(v)
 	}
 
-	// Evaluate expression
 	thread := &starlark.Thread{Name: "expr-eval"}
 	val, err := starlark.Eval(thread, "<expr>", expr, env)
 	if err != nil {
@@ -114,7 +108,6 @@ func toStarlarkValue(v interface{}) starlark.Value {
 			return starlark.NewList(list)
 		}
 
-		// For unknown types, convert to string
 		return starlark.String(fmt.Sprintf("%v", val))
 	}
 }
@@ -126,7 +119,7 @@ func fromStarlarkValue(v starlark.Value) interface{} {
 		return string(val)
 	case starlark.Int:
 		if i, ok := val.Int64(); ok {
-			return int(i) // Return as int for convenience, or int64?
+			return int(i)
 		}
 		return val.BigInt()
 	case starlark.Float:

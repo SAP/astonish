@@ -86,8 +86,6 @@ func TestAskMode_FolderAuthStillEnforced(t *testing.T) {
 	root := t.TempDir()
 	p := NewSessionAuthPolicy(root)
 
-	// A read-only tool (allowed in Ask mode) accessing a path OUTSIDE the project
-	// root must be flagged by the folder-access gate.
 	outsideArgs := map[string]any{
 		"path": "/etc/hosts",
 	}
@@ -96,7 +94,6 @@ func TestAskMode_FolderAuthStillEnforced(t *testing.T) {
 		t.Fatal("folder-access gate should flag /etc/hosts as out-of-scope in Ask mode")
 	}
 
-	// A read-only tool accessing a path INSIDE the project root must NOT be flagged.
 	insideArgs := map[string]any{
 		"path": root + "/src/main.go",
 	}
@@ -119,13 +116,11 @@ func TestAskMode_FolderAuthStillEnforced(t *testing.T) {
 		t.Fatal("find_files must be in SafeTools (allowed in Ask mode)")
 	}
 
-	// Confirm that the ask-mode gate would NOT block these tools...
 	for _, name := range []string{"read_file", "grep_search", "find_files", "file_tree"} {
 		if askModeToolBlocked(name) {
 			t.Errorf("ask mode should allow %q (it's read-only)", name)
 		}
 	}
-	// ...but the folder-access gate still catches out-of-scope paths for them.
 	for _, pathArg := range []string{"/etc/passwd", "/var/log/system.log", "/opt/secret.txt"} {
 		args := map[string]any{"path": pathArg}
 		if len(p.OutOfScopePaths(args)) == 0 {

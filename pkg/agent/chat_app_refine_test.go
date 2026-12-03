@@ -12,7 +12,6 @@ func TestActiveApp_CRUD(t *testing.T) {
 	}
 	sessionID := "test-session-1"
 
-	// Initially no active app
 	if ca.HasActiveApp(sessionID) {
 		t.Fatal("expected no active app initially")
 	}
@@ -20,7 +19,6 @@ func TestActiveApp_CRUD(t *testing.T) {
 		t.Fatal("expected nil for non-existent app")
 	}
 
-	// Set an active app
 	app := &ActiveApp{
 		AppID:   "uuid-1",
 		Title:   "Sales Dashboard",
@@ -37,14 +35,12 @@ func TestActiveApp_CRUD(t *testing.T) {
 		t.Fatalf("unexpected app: %+v", got)
 	}
 
-	// Record modification
 	ca.RecordAppModification(sessionID, "make header blue")
 	got = ca.GetActiveApp(sessionID)
 	if len(got.Modifications) != 1 || got.Modifications[0] != "make header blue" {
 		t.Fatalf("unexpected modifications: %v", got.Modifications)
 	}
 
-	// Clear
 	ca.ClearActiveApp(sessionID)
 	if ca.HasActiveApp(sessionID) {
 		t.Fatal("expected no active app after clear")
@@ -123,7 +119,6 @@ func TestClassifyAppIntent_LLMError(t *testing.T) {
 		activeApps: make(map[string]*ActiveApp),
 	}
 
-	// When LLM returns an error, should fall back to AppIntentRefine
 	llmFunc := func(_ context.Context, _ string) (string, error) {
 		return "", context.DeadlineExceeded
 	}
@@ -147,22 +142,18 @@ func TestBuildAppRefinementContext(t *testing.T) {
 
 	ctx := BuildAppRefinementContext(app)
 
-	// Should contain the current source code
 	if !strings.Contains(ctx, "function SalesDashboard()") {
 		t.Error("context should contain current source code")
 	}
 
-	// Should contain the title
 	if !strings.Contains(ctx, "Sales Dashboard") {
 		t.Error("context should contain the title")
 	}
 
-	// Should contain version number
 	if !strings.Contains(ctx, "version 2") {
 		t.Error("context should contain version number")
 	}
 
-	// Should contain modification history
 	if !strings.Contains(ctx, "add a chart") {
 		t.Error("context should contain modification history")
 	}
@@ -170,7 +161,6 @@ func TestBuildAppRefinementContext(t *testing.T) {
 		t.Error("context should contain modification history")
 	}
 
-	// Should instruct to output full component in astonish-app fence
 	if !strings.Contains(ctx, "```astonish-app") {
 		t.Error("context should instruct to use astonish-app fence")
 	}
@@ -186,7 +176,6 @@ func TestBuildAppRefinementContext_NoModifications(t *testing.T) {
 
 	ctx := BuildAppRefinementContext(app)
 
-	// Should contain code but no modifications section
 	if !strings.Contains(ctx, "function Counter()") {
 		t.Error("context should contain source code")
 	}

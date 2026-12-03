@@ -95,7 +95,6 @@ func traceContainsMemorySave(trace *ExecutionTrace) bool {
 func buildReflectionContext(trace *ExecutionTrace, events session.Events) string {
 	var sb strings.Builder
 
-	// Section 1: Conversation context from session events
 	if events != nil {
 		userText, modelText := extractCurrentTurnConversation(events)
 		if userText != "" || modelText != "" {
@@ -115,7 +114,6 @@ func buildReflectionContext(trace *ExecutionTrace, events session.Events) string
 		}
 	}
 
-	// Section 2: Tool execution trace
 	totalCalls := countToolCallsRecursive(trace)
 	sb.WriteString("## Tool Execution Trace\n\n")
 	sb.WriteString(fmt.Sprintf("**User Request:** %s\n\n", trace.UserRequest))
@@ -126,7 +124,6 @@ func buildReflectionContext(trace *ExecutionTrace, events session.Events) string
 		writeTraceSteps(&sb, trace.Steps, 0)
 	}
 
-	// Section 3: Final output
 	if trace.FinalOutput != "" {
 		output := trace.FinalOutput
 		if len(output) > 2000 {
@@ -148,7 +145,6 @@ func writeTraceSteps(sb *strings.Builder, steps []TraceStep, depth int) {
 			status = fmt.Sprintf("FAILED: %s", step.Error)
 		}
 
-		// Include args summary (truncated)
 		argsSummary := ""
 		if step.ToolArgs != nil {
 			argsBytes, _ := json.Marshal(step.ToolArgs)
@@ -163,7 +159,6 @@ func writeTraceSteps(sb *strings.Builder, steps []TraceStep, depth int) {
 			sb.WriteString(fmt.Sprintf("%s   Result: %s\n", indent, resultSummary))
 		}
 
-		// Recurse into sub-agent traces
 		for _, child := range step.SubAgentTraces {
 			if child == nil {
 				continue
@@ -184,7 +179,6 @@ func writeTraceSteps(sb *strings.Builder, steps []TraceStep, depth int) {
 
 			writeTraceSteps(sb, childSteps, depth+1)
 
-			// Include sub-agent final output if available
 			if child.FinalOutput != "" {
 				output := child.FinalOutput
 				if len(output) > 500 {

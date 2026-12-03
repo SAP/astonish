@@ -114,7 +114,6 @@ func TestNewSubAgentManager_CustomConfig(t *testing.T) {
 	}
 }
 
-// staticToolset implements tool.Toolset with a fixed tool list (for MCP group tests).
 type staticToolset struct {
 	name  string
 	tools []tool.Tool
@@ -732,8 +731,6 @@ func TestExcludedChildTools(t *testing.T) {
 	}
 }
 
-// --- helpers ---
-
 func contains(s, substr string) bool {
 	return len(s) > 0 && len(substr) > 0 && containsString(s, substr)
 }
@@ -747,7 +744,6 @@ func containsString(s, substr string) bool {
 	return false
 }
 
-// mockTool implements tool.Tool for testing filterTools.
 type mockTool struct {
 	name string
 }
@@ -756,7 +752,6 @@ func (m mockTool) Name() string        { return m.name }
 func (m mockTool) Description() string { return "mock " + m.name }
 func (m mockTool) IsLongRunning() bool { return false }
 
-// mockTools creates a []tool.Tool from a list of names.
 func mockTools(names ...string) []tool.Tool {
 	var result []tool.Tool
 	for _, name := range names {
@@ -764,8 +759,6 @@ func mockTools(names ...string) []tool.Tool {
 	}
 	return result
 }
-
-// --- flattenTraces tests ---
 
 func TestFlattenTraces_Nil(t *testing.T) {
 	result := flattenTraces(nil)

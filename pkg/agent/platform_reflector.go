@@ -123,10 +123,8 @@ func (r *PlatformReflector) Reflect(ctx context.Context, trace *ExecutionTrace, 
 		return
 	}
 
-	// Check if memory_save was already called during the turn
 	memorySaveCalled := traceContainsMemorySave(trace)
 
-	// Only run reflection if memory_save was NOT called (same as file-based)
 	scenarioStatus := scenarioStatusFromTrace(trace)
 	if !memorySaveCalled {
 		r.runReflection(ctx, trace, events, memStore, sessionID, scenarioStatus)
@@ -135,8 +133,6 @@ func (r *PlatformReflector) Reflect(ctx context.Context, trace *ExecutionTrace, 
 			"component", "platform-reflector")
 	}
 
-	// After reflection (or skip), run extraction/consolidation on session memories.
-	// Gate: only extract if there are 2+ memories in this session.
 	r.runExtraction(ctx, memStore, sessionID, scenarioStatus)
 	if scenarioStatus == mem.ScenarioCardStatusVerified {
 		r.markScenarioCardsVerifiedForSession(ctx, memStore, sessionID)
@@ -179,11 +175,8 @@ func (r *PlatformReflector) markScenarioCardsVerifiedForSession(ctx context.Cont
 
 // runReflection performs the LLM call to identify and save missed knowledge.
 func (r *PlatformReflector) runReflection(ctx context.Context, trace *ExecutionTrace, events session.Events, memStore store.MemoryStore, sessionID string, scenarioStatus string) {
-	// Build rich context for the reflection LLM
 	reflectionContext := buildReflectionContext(trace, events)
 
-	// Inject a summary of existing team memories so the LLM knows what's
-	// already saved and can avoid redundant saves.
 	existingSummary := r.buildExistingMemorySummary(ctx, memStore)
 	if existingSummary != "" {
 		reflectionContext = existingSummary + "\n\n" + reflectionContext
@@ -195,7 +188,6 @@ func (r *PlatformReflector) runReflection(ctx context.Context, trace *ExecutionT
 			"contextLen", len(reflectionContext))
 	}
 
-	// Build the LLM request with memory_save tool
 	tempZero := float32(0.0)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
@@ -232,7 +224,6 @@ func (r *PlatformReflector) runReflection(ctx context.Context, trace *ExecutionT
 		},
 	}
 
-	// Make the LLM call
 	reflectCtx, reflectCancel := context.WithTimeout(ctx, 45*time.Second)
 	defer reflectCancel()
 
@@ -250,7 +241,6 @@ func (r *PlatformReflector) runReflection(ctx context.Context, trace *ExecutionT
 		return
 	}
 
-	// Process the response — look for memory_save function calls
 	saveCount := 0
 	for _, part := range lastResp.Content.Parts {
 		if part.FunctionCall != nil && part.FunctionCall.Name == "memory_save" {
@@ -337,7 +327,6 @@ func (r *PlatformReflector) runExtraction(ctx context.Context, memStore store.Me
 			"memoryCount", len(memories))
 	}
 
-	// Build the user prompt with all session memories
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Here are %d memories saved during session %s:\n\n", len(memories), sessionID))
 	for i, m := range memories {
@@ -347,7 +336,6 @@ func (r *PlatformReflector) runExtraction(ctx context.Context, memStore store.Me
 	}
 	sb.WriteString("Please consolidate these memories into well-organized entries grouped by topic.")
 
-	// Call LLM with consolidate_memories tool
 	llmReq := &model.LLMRequest{
 		Contents: []*genai.Content{
 			{
@@ -411,14 +399,12 @@ func (r *PlatformReflector) runExtraction(ctx context.Context, memStore store.Me
 		return
 	}
 
-	// Parse the consolidate_memories function call
 	entries := parseConsolidateResponse(lastResp)
 	if len(entries) == 0 {
 		slog.Debug("platform extraction: LLM returned no entries", "component", "platform-reflector")
 		return
 	}
 
-	// Apply: delete originals and insert consolidated entries
 	r.applyExtraction(ctx, memStore, sessionID, memories, entries, scenarioStatus)
 }
 
@@ -526,7 +512,6 @@ func (r *PlatformReflector) applyExtraction(ctx context.Context, memStore store.
 // memories to inject into the reflection prompt. This helps the reflection LLM
 // avoid re-saving knowledge that's already stored.
 func (r *PlatformReflector) buildExistingMemorySummary(ctx context.Context, memStore store.MemoryStore) string {
-	// Fetch recent/all team memories (limit to a reasonable number)
 	memories, err := memStore.List(ctx, "", 50, 0)
 	if err != nil || len(memories) == 0 {
 		return ""

@@ -17,7 +17,6 @@ import (
 
 // executeReActFallback runs the ReAct planner as a fallback when native tool calling is not supported
 func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.Node, nodeName string, state session.State, yield func(*session.Event, error) bool, internalTools []tool.Tool, instruction string, userPrompt string) (bool, error) {
-	// Emit a message indicating we're using the fallback via spinner update
 	yield(&session.Event{
 		Actions: session.EventActions{
 			StateDelta: map[string]any{
@@ -26,11 +25,9 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		},
 	}, nil)
 
-	// Collect all tools (internal + MCP) for ReAct planner
 	allTools := make([]tool.Tool, 0, len(internalTools))
 	allTools = append(allTools, internalTools...)
 
-	// Add MCP tools
 	if len(a.Toolsets) > 0 {
 		minimalCtx := &minimalReadonlyContext{Context: ctx}
 		for _, ts := range a.Toolsets {
@@ -54,7 +51,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		}
 	}
 
-	// Create approval callback if tools_auto_approval is false
 	var approvalCallback planner.ApprovalCallback
 	if !node.ToolsAutoApproval {
 		approvalCallback = func(toolName string, args map[string]any) (bool, error) {
@@ -109,7 +105,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		}
 	}
 
-	// Use manual ReAct planner with all tools and approval callback
 	var reactPlanner *planner.ReActPlanner
 	if approvalCallback != nil {
 		reactPlanner = planner.NewReActPlannerWithApproval(a.LLM, allTools, approvalCallback, state, a.DebugMode)
@@ -140,7 +135,7 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		cleanInstruction = strings.Join(cleanLines, "\n")
 	}
 
-	result, err := reactPlanner.Run(ctx, userPrompt, cleanInstruction) // Pass cleaned instruction
+	result, err := reactPlanner.Run(ctx, userPrompt, cleanInstruction)
 	if err != nil {
 		// Check if this is an approval required error
 		if strings.HasPrefix(err.Error(), "APPROVAL_REQUIRED:") {
@@ -154,7 +149,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		return false, fmt.Errorf("ReAct planner failed: %w", err)
 	}
 
-	// Format output according to output_model if specified
 	if len(node.OutputModel) > 0 {
 		formattedResult, formatErr := reactPlanner.FormatOutput(ctx, result, node.OutputModel, instruction)
 		if formatErr != nil {
@@ -162,7 +156,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		}
 		result = formattedResult
 
-		// Parse the formatted result and store in state
 		var resultMap map[string]any
 		if err := json.Unmarshal([]byte(result), &resultMap); err == nil {
 			for key, value := range resultMap {
@@ -171,7 +164,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		}
 	}
 
-	// Handle user_message if defined
 	if len(node.UserMessage) > 0 {
 		var textParts []string
 		for _, msgPart := range node.UserMessage {
@@ -184,7 +176,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 		}
 
 		if len(textParts) > 0 {
-			// Emit user_message event
 			userMessageEvent := &session.Event{
 				LLMResponse: model.LLMResponse{
 					Content: &genai.Content{
@@ -201,7 +192,6 @@ func (a *AstonishAgent) executeReActFallback(ctx context.Context, node *config.N
 			yield(userMessageEvent, nil)
 		}
 	} else {
-		// No user_message - yield the full result
 		yield(&session.Event{
 			LLMResponse: model.LLMResponse{
 				Content: &genai.Content{

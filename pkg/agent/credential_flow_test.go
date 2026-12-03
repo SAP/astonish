@@ -10,8 +10,6 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// --- Test: resolveCredentialVarsInRawContext ---
-
 func TestResolveCredentialVarsInRawContext_BasicResolution(t *testing.T) {
 	a := &AstonishAgent{}
 	state := NewMockState()
@@ -46,11 +44,9 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail"`
 
 	result := a.resolveCredentialVarsInRawContext(raw, state)
 
-	// Credential placeholder should be resolved
 	if !strings.Contains(result, `{{CREDENTIAL:openstack:username}}`) {
 		t.Errorf("credential placeholder not resolved, got:\n%s", result)
 	}
-	// Shell syntax should be preserved EXACTLY
 	if !strings.Contains(result, `awk '{print $2}'`) {
 		t.Errorf("awk syntax garbled, got:\n%s", result)
 	}
@@ -74,7 +70,6 @@ func TestResolveCredentialVarsInRawContext_UnresolvableVarLeftAsIs(t *testing.T)
 
 	result := a.resolveCredentialVarsInRawContext(raw, state)
 
-	// Should be left as-is since variable can't be resolved
 	if !strings.Contains(result, `{{CREDENTIAL:{credential_name}:username}}`) {
 		t.Errorf("unresolvable placeholder should be left as-is, got:\n%s", result)
 	}
@@ -90,20 +85,16 @@ func TestResolveCredentialVarsInRawContext_AlreadyResolved(t *testing.T) {
 
 	result := a.resolveCredentialVarsInRawContext(raw, state)
 
-	// Should remain unchanged
 	if result != raw {
 		t.Errorf("already-resolved placeholder should not be modified,\nexpected: %s\ngot: %s", raw, result)
 	}
 }
-
-// --- Test: renderString preserves credential placeholders ---
 
 func TestRenderString_PreservesCredentialPlaceholders(t *testing.T) {
 	a := &AstonishAgent{}
 	state := NewMockState()
 	state.Data["credential_name"] = "openstack"
 
-	// System instruction containing credential placeholders
 	tmpl := `Use {{CREDENTIAL:openstack:username}} and {{CREDENTIAL:openstack:password}} for auth.`
 
 	result := a.renderString(tmpl, state)
@@ -121,16 +112,13 @@ func TestRenderString_ResolvesStateVarsAndPreservesCredentials(t *testing.T) {
 	state := NewMockState()
 	state.Data["credential_name"] = "openstack"
 
-	// Mix of state vars and credential placeholders
 	tmpl := `Auth with '{credential_name}' using {{CREDENTIAL:openstack:password}}.`
 
 	result := a.renderString(tmpl, state)
 
-	// State var should be resolved
 	if !strings.Contains(result, `'openstack'`) {
 		t.Errorf("state var not resolved, got:\n%s", result)
 	}
-	// Credential placeholder should be preserved
 	if !strings.Contains(result, `{{CREDENTIAL:openstack:password}}`) {
 		t.Errorf("credential placeholder garbled after state var resolution, got:\n%s", result)
 	}
@@ -154,8 +142,6 @@ func TestRenderString_MultipleCredentialPlaceholders(t *testing.T) {
 		}
 	}
 }
-
-// --- Test: Full instruction construction pipeline (simulates executeLLMNodeAttempt) ---
 
 func TestFullInstructionPipeline_OpenStackFlow(t *testing.T) {
 	a := &AstonishAgent{}
@@ -211,11 +197,9 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail" | jq '[.servers[] |
 `,
 	}
 
-	// Step 1: Render system instruction (same as node_llm.go:367-368)
 	userPrompt := a.renderString(node.Prompt, state)
 	systemInstruction := a.renderString(node.System, state)
 
-	// Step 2: Append raw_context with credential var resolution (same as node_llm.go:373-383)
 	if node.RawContext != "" {
 		if systemInstruction != "" {
 			systemInstruction += "\n\n"
@@ -226,14 +210,10 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail" | jq '[.servers[] |
 
 	instruction := systemInstruction
 
-	// --- Assertions ---
-
-	// User prompt should have credential_name resolved
 	if !strings.Contains(userPrompt, "'openstack'") {
 		t.Errorf("userPrompt should contain resolved credential_name, got:\n%s", userPrompt)
 	}
 
-	// Instruction should contain resolved credential placeholders
 	if !strings.Contains(instruction, `{{CREDENTIAL:openstack:username}}`) {
 		t.Errorf("instruction missing {{CREDENTIAL:openstack:username}}, got:\n%s", instruction)
 	}
@@ -241,12 +221,10 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail" | jq '[.servers[] |
 		t.Errorf("instruction missing {{CREDENTIAL:openstack:password}}, got:\n%s", instruction)
 	}
 
-	// Instruction should NOT contain unresolved {credential_name}
 	if strings.Contains(instruction, `{credential_name}`) {
 		t.Errorf("instruction should not contain {credential_name}, got:\n%s", instruction)
 	}
 
-	// Shell syntax should be preserved
 	if !strings.Contains(instruction, `${APP_CRED_ID}`) {
 		t.Errorf("shell ${APP_CRED_ID} missing from instruction, got:\n%s", instruction)
 	}
@@ -263,7 +241,6 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail" | jq '[.servers[] |
 		t.Errorf("$NOVA_URL garbled in instruction")
 	}
 
-	// The system instruction header should be present
 	if !strings.Contains(instruction, "You are an infrastructure automation assistant.") {
 		t.Errorf("system instruction header missing, got:\n%s", instruction)
 	}
@@ -276,9 +253,6 @@ curl -s -H "X-Auth-Token: $TOKEN" "$NOVA_URL/servers/detail" | jq '[.servers[] |
 	}
 }
 
-// --- Test: SubstituteShellCommand with mock credential resolver ---
-
-// mockCredentialResolver implements credentials.CredentialResolver for testing.
 type mockCredentialResolver struct {
 	creds map[string]*credentials.Credential
 }
@@ -316,12 +290,10 @@ curl -s -X POST "https://identity-3.qa-de-1.cloud.sap/v3/auth/tokens" -d @/tmp/a
 
 	result := credentials.SubstituteShellCommand(command, resolver)
 
-	// Should contain env var exports with the real values
 	if !strings.Contains(result, "export __ASTONISH_CRED_") {
 		t.Fatalf("expected env var exports, got:\n%s", result)
 	}
 
-	// Should NOT contain the literal credential placeholder anymore
 	if strings.Contains(result, "{{CREDENTIAL:openstack:username}}") {
 		t.Errorf("credential username placeholder should be resolved, got:\n%s", result)
 	}
@@ -338,9 +310,6 @@ curl -s -X POST "https://identity-3.qa-de-1.cloud.sap/v3/auth/tokens" -d @/tmp/a
 	}
 }
 
-// --- Test: BeforeToolCallback credential resolution via context ---
-
-// mockPGCredentialStore implements store.CredentialStore for testing.
 type mockPGCredentialStore struct {
 	creds map[string]*store.Credential
 }
@@ -390,7 +359,6 @@ func TestBeforeToolCallback_CredentialResolutionFromContext(t *testing.T) {
 	// Create context with credential store (same as flow_run_handler.go:222)
 	ctx := store.WithCredentialStore(context.Background(), pgStore)
 
-	// Verify the credential store is retrievable from context
 	cs := store.CredentialStoreFromContext(ctx)
 	if cs == nil {
 		t.Fatal("CredentialStoreFromContext returned nil — context injection failed")
@@ -402,7 +370,6 @@ func TestBeforeToolCallback_CredentialResolutionFromContext(t *testing.T) {
 		t.Fatal("NewStoreAdapter returned nil")
 	}
 
-	// Verify credential can be retrieved
 	cred := resolver.Get("openstack")
 	if cred == nil {
 		t.Fatal("resolver.Get('openstack') returned nil")
@@ -414,7 +381,6 @@ func TestBeforeToolCallback_CredentialResolutionFromContext(t *testing.T) {
 		t.Errorf("expected password 'app-cred-secret-from-pg', got %q", cred.Password)
 	}
 
-	// Now test the full SubstituteShellCommand path
 	command := `APP_CRED_ID="{{CREDENTIAL:openstack:username}}"
 APP_CRED_SECRET="{{CREDENTIAL:openstack:password}}"
 curl -s -X POST "https://identity.example.com/v3/auth/tokens" -d "id=${APP_CRED_ID}&secret=${APP_CRED_SECRET}"`
@@ -429,10 +395,7 @@ curl -s -X POST "https://identity.example.com/v3/auth/tokens" -d "id=${APP_CRED_
 	}
 }
 
-// --- Test: End-to-end simulation of tool node credential resolution ---
-
 func TestToolNodeCredentialResolution(t *testing.T) {
-	// Simulate a tool-type node with credential placeholders in args
 	pgStore := &mockPGCredentialStore{
 		creds: map[string]*store.Credential{
 			"mydb": {
@@ -455,7 +418,6 @@ func TestToolNodeCredentialResolution(t *testing.T) {
 		t.Fatal("resolver should not be nil")
 	}
 
-	// Simulate tool args after renderString (with credential placeholders)
 	resolvedArgs := map[string]any{
 		"command": `mysql -u "{{CREDENTIAL:mydb:username}}" -p"{{CREDENTIAL:mydb:password}}" production`,
 		"timeout": 30,
@@ -467,11 +429,9 @@ func TestToolNodeCredentialResolution(t *testing.T) {
 
 	cmd := resolvedArgs["command"].(string)
 
-	// Should contain env var exports
 	if !strings.Contains(cmd, "export __ASTONISH_CRED_") {
 		t.Fatalf("expected env var exports in command, got:\n%s", cmd)
 	}
-	// Should contain real values
 	if !strings.Contains(cmd, "db-admin") {
 		t.Errorf("username not resolved, got:\n%s", cmd)
 	}

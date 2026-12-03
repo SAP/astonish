@@ -116,8 +116,6 @@ func TestIsTransientMCPError(t *testing.T) {
 func TestLazyMCPToolset_RetryOnTransientError(t *testing.T) {
 	t.Parallel()
 
-	// Create a toolset with a dummy config that will fail to start
-	// (no real server running), simulating the state after a transient failure.
 	toolset := &LazyMCPToolset{
 		serverName: "test-server",
 		serverCfg: config.MCPServerConfig{
@@ -125,24 +123,19 @@ func TestLazyMCPToolset_RetryOnTransientError(t *testing.T) {
 		},
 		entries:   []cache.ToolEntry{{Name: "test_tool", Description: "test"}},
 		debugMode: false,
-		// Simulate a previous transient failure.
 		started:     true,
 		startErr:    fmt.Errorf("failed to get tools from MCP server 'test-server': %w", context.Canceled),
 		retryCount:  0,
 		lastAttempt: time.Now().Add(-5 * time.Second), // Well past backoff.
 	}
 
-	// Call ensureServerStarted — it should attempt a retry (and fail again
-	// because there's no real server, but the retry count should increment).
 	ctx := context.Background()
 	err := toolset.ensureServerStarted(ctx, "")
 
-	// The call should fail (no real server), but the retry should have been attempted.
 	if err == nil {
 		t.Fatal("expected error from ensureServerStarted, got nil")
 	}
 
-	// Verify retry was attempted: retryCount should have incremented.
 	toolset.mu.Lock()
 	rc := toolset.retryCount
 	la := toolset.lastAttempt
@@ -152,7 +145,6 @@ func TestLazyMCPToolset_RetryOnTransientError(t *testing.T) {
 		t.Errorf("expected retryCount=1 after retry attempt, got %d", rc)
 	}
 
-	// lastAttempt should have been updated to a recent time.
 	if time.Since(la) > 5*time.Second {
 		t.Errorf("lastAttempt was not updated during retry (age: %v)", time.Since(la))
 	}
@@ -269,9 +261,6 @@ func TestLazyMCPToolset_BackoffRespected(t *testing.T) {
 func TestLazyMCPToolset_SuccessResetsRetryCount(t *testing.T) {
 	t.Parallel()
 
-	// This test verifies that a successful startup resets the retry count.
-	// We can't easily test a full successful MCP startup without a real server,
-	// but we can verify the field is set correctly after construction.
 	toolset := NewLazyMCPToolset("test-server", nil, config.MCPServerConfig{}, false)
 	if toolset.retryCount != 0 {
 		t.Errorf("expected initial retryCount=0, got %d", toolset.retryCount)

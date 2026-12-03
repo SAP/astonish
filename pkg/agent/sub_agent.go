@@ -519,7 +519,6 @@ func (m *SubAgentManager) PopLastTraces() []*ExecutionTrace {
 // a fresh timeout and a continuation prompt carrying forward partial context.
 // This method blocks until all tasks complete (or timeout).
 func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []TaskResult {
-	// Log the incoming context deadline to debug timeout issues
 	if deadline, ok := ctx.Deadline(); ok {
 		slog.Info("RunTasks: incoming context has deadline",
 			"deadline", deadline,
@@ -573,7 +572,6 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 				})
 			}
 
-			// Acquire semaphore
 			select {
 			case m.sem <- struct{}{}:
 				defer func() { <-m.sem }()
@@ -603,7 +601,6 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 			// making progress (had tool calls or partial output), evaluate
 			// whether to continue or restart with a different approach.
 			if ctx.Err() == nil && isRetryableFailure(result) && hasProgress(result) {
-				// Emit evaluating event so the UI shows the task is being analyzed
 				if m.SubTaskProgress != nil {
 					m.SubTaskProgress(SubTaskProgressEvent{
 						Type:       "evaluating",
@@ -617,7 +614,6 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 					})
 				}
 
-				// Evaluate whether the task was making progress or was stuck
 				checkpoint := childRetryCheckpoint(result, m.Redactor)
 				evalResult := result
 				evalResult.Result = checkpoint
@@ -629,7 +625,6 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 				evalResult.Trace = nil
 				evalAction, evalReason, evalGuidance := evaluateTimeoutResult(ctx, m.LLM, t, evalResult)
 
-				// Emit task_retry event so the UI knows
 				retryChildID := uuid.NewString()
 				if m.SubTaskProgress != nil {
 					m.SubTaskProgress(SubTaskProgressEvent{
@@ -802,7 +797,6 @@ GUIDANCE: <what different approach to try instead>`
 func buildEvaluationSummary(task SubAgentTask, result TaskResult) string {
 	var sb strings.Builder
 
-	// Task info
 	desc := task.Description
 	if len(desc) > 500 {
 		desc = desc[:500] + "... (truncated)"
@@ -811,7 +805,6 @@ func buildEvaluationSummary(task SubAgentTask, result TaskResult) string {
 	sb.WriteString(fmt.Sprintf("Duration: %s\nTool calls made: %d\n", result.Duration.Truncate(time.Second), result.ToolCalls))
 	sb.WriteString(fmt.Sprintf("Termination reason: %s\n", result.Error))
 
-	// Last N trace steps
 	if result.Trace != nil {
 		result.Trace.mu.Lock()
 		steps := result.Trace.Steps
@@ -834,7 +827,6 @@ func buildEvaluationSummary(task SubAgentTask, result TaskResult) string {
 		}
 	}
 
-	// Partial output tail
 	if result.Result != "" {
 		partial := result.Result
 		if len(partial) > 1000 {
@@ -890,7 +882,6 @@ func evaluateTimeoutResult(ctx context.Context, llm model.LLM, task SubAgentTask
 		}
 	}
 
-	// Parse the response
 	action, reason, guidance = parseEvaluationResponse(responseText)
 	return action, reason, guidance
 }
@@ -912,7 +903,6 @@ func parseEvaluationResponse(response string) (action string, reason string, gui
 		}
 	}
 
-	// Validate action
 	if action != "continue" && action != "restart" {
 		// Default to continue if we can't parse
 		if reason == "" {
@@ -1062,7 +1052,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		}
 	}()
 
-	// Depth check
 	if task.ParentDepth >= m.Config.MaxDepth {
 		result = TaskResult{
 			Name:     task.Name,
@@ -1117,7 +1106,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		return result
 	}
 
-	// Build child system prompt: use custom prompt if set, otherwise build default
 	var childPrompt string
 	if task.CustomPrompt && task.Instructions != "" {
 		childPrompt = task.Instructions
@@ -1125,7 +1113,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		childPrompt = m.buildChildPromptWithScope(taskCtx, task, scope)
 	}
 
-	// Create child session linked to parent.
 	// Prefer the per-request session service from context (e.g., pgstore in
 	// platform mode) over the factory-time default (m.SessionService).
 	sessionSvc := m.SessionService
@@ -1473,7 +1460,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		return output, callErr
 	}}
 
-	// Create child LLM agent via ADK.
 	// InstructionProvider bypasses ADK InjectSessionState (see chat_agent_run).
 	childInstr := childPrompt
 	childAgent, err := llmagent.New(llmagent.Config{
@@ -1498,7 +1484,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		return result
 	}
 
-	// Create runner
 	r, err := runner.New(runner.Config{
 		AppName:        m.AppName,
 		Agent:          childAgent,
@@ -1756,7 +1741,6 @@ func (m *SubAgentManager) resolveTools(ctx context.Context, request []string) ([
 		}
 	}
 
-	// Separate group names from individual tool names.
 	// Also accept app-style "mcp:server/tool" refs (map to bare tool + group).
 	var groupNames []string
 	individualNames := make(map[string]bool)

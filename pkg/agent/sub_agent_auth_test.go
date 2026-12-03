@@ -184,15 +184,12 @@ func TestSubAgentAuthGate_ToolGrantedOnce(t *testing.T) {
 	policy := NewSessionAuthPolicy("/tmp/project")
 	toolName := "shell_command"
 
-	// Grant once.
 	policy.GrantToolOnce(toolName)
 
-	// First check: should be authorized.
 	if !policy.ToolAuthorized(toolName) {
 		t.Fatal("expected tool to be authorized after GrantToolOnce")
 	}
 
-	// Second check: grant consumed, should NOT be authorized.
 	if policy.ToolAuthorized(toolName) {
 		t.Fatal("expected tool grant to be consumed after first use")
 	}
@@ -265,7 +262,6 @@ func TestSubAgentAuthGate_ConcurrentRequests(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make([]SubAgentAuthResponse, numAgents)
 
-	// Launch concurrent sub-agents.
 	for i := range numAgents {
 		wg.Add(1)
 		go func(idx int) {
@@ -286,7 +282,6 @@ func TestSubAgentAuthGate_ConcurrentRequests(t *testing.T) {
 		}
 	}()
 
-	// Wait with timeout to detect deadlock.
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -295,7 +290,6 @@ func TestSubAgentAuthGate_ConcurrentRequests(t *testing.T) {
 
 	select {
 	case <-done:
-		// All agents completed.
 	case <-time.After(5 * time.Second):
 		t.Fatal("deadlock: concurrent sub-agent auth requests did not complete")
 	}

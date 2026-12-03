@@ -133,7 +133,6 @@ func (r *FlowRegistry) SyncFromDirectory(flowsDir string) (int, error) {
 		return 0, fmt.Errorf("failed to read flows directory: %w", err)
 	}
 
-	// Build set of existing YAML files on disk
 	onDisk := make(map[string]bool)
 	for _, de := range dirEntries {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".yaml") {
@@ -171,7 +170,6 @@ func (r *FlowRegistry) SyncFromDirectory(flowsDir string) (int, error) {
 	}
 	r.mu.Unlock()
 
-	// Register new YAML files not yet in the registry
 	added := 0
 	for filename := range onDisk {
 		if r.HasFlow(filename) {

@@ -154,11 +154,9 @@ func lastModelResponseTail(events session.Events, maxLen int) string {
 	if len(full) > maxLen {
 		full = full[len(full)-maxLen:]
 	}
-	// Strip markdown formatting noise
 	full = strings.ReplaceAll(full, "**", "")
 	full = strings.ReplaceAll(full, "```", "")
 	full = strings.ReplaceAll(full, "#", "")
-	// Collapse whitespace
 	full = strings.Join(strings.Fields(full), " ")
 	return full
 }
@@ -183,7 +181,6 @@ func isUnknownToolError(err error) bool {
 // includes the error message and a hint listing available tool names so the
 // LLM can self-correct on retry.
 func buildUnknownToolResponse(calls []*genai.FunctionCall, tools []tool.Tool, toolsets []tool.Toolset) *session.Event {
-	// Collect available tool names for the hint
 	var toolNames []string
 	for _, t := range tools {
 		toolNames = append(toolNames, t.Name())
@@ -243,6 +240,7 @@ func deduplicateSearchResults(results []KnowledgeSearchResult) []KnowledgeSearch
 	return deduped
 }
 
+// yieldKnowledgeTrackingEvent emits a content-less session event that records
 // what knowledge was injected (or that none was found) for this turn.
 //
 // Because Content is nil, ADK's ContentsRequestProcessor skips the event when
@@ -255,7 +253,6 @@ func yieldKnowledgeTrackingEvent(
 	relevantKnowledge, executionPlan string,
 	results []KnowledgeSearchResult,
 ) {
-	// Build result summaries for the tracking payload.
 	resultEntries := make([]map[string]any, 0, len(results))
 	for _, r := range results {
 		entry := map[string]any{
@@ -281,7 +278,6 @@ func yieldKnowledgeTrackingEvent(
 		resultEntries = append(resultEntries, entry)
 	}
 
-	// Determine injection type.
 	injectionType := "none"
 	if executionPlan != "" && relevantKnowledge != "" {
 		injectionType = "plan+knowledge"

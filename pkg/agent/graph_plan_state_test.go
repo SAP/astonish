@@ -58,11 +58,9 @@ func TestGetOrCreateGraphPlanState_PerSession(t *testing.T) {
 	if a == nil {
 		t.Fatal("expected non-nil state")
 	}
-	// Same session returns the same object.
 	if again := c.GetOrCreateGraphPlanState("session-a"); again != a {
 		t.Fatal("GetOrCreateGraphPlanState should return the same instance per session")
 	}
-	// Different session is isolated.
 	b := c.GetOrCreateGraphPlanState("session-b")
 	if b == a {
 		t.Fatal("different sessions must not share state")

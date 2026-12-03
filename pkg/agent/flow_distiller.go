@@ -137,26 +137,20 @@ func (d *FlowDistiller) Distill(ctx context.Context, req DistillRequest) (*Disti
 		maxRetries = 3
 	}
 
-	// Build available tools list for validation
 	availableTools := d.buildToolInfoList()
-
-	// Build tool schema map for dry-run validation
 	toolSchemas := d.buildToolSchemaMap(availableTools)
 
 	var lastYAML string
 	var lastErrors []string
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		// Build prompt (include validation errors on retry)
 		prompt := d.buildDistillationPrompt(req, lastYAML, lastErrors)
 
-		// Call LLM
 		response, err := d.LLM(ctx, prompt)
 		if err != nil {
 			return nil, fmt.Errorf("LLM call failed on attempt %d: %w", attempt+1, err)
 		}
 
-		// Extract YAML from response
 		yamlStr := extractYAMLBlock(response)
 		if yamlStr == "" {
 			lastErrors = []string{"No YAML code block found in response. Please wrap the flow in ```yaml ... ``` markers."}
@@ -164,7 +158,6 @@ func (d *FlowDistiller) Distill(ctx context.Context, req DistillRequest) (*Disti
 			continue
 		}
 
-		// Schema validation
 		if d.ValidateYAML != nil {
 			validation := d.ValidateYAML(yamlStr, availableTools)
 			if !validation.Valid {
@@ -174,12 +167,10 @@ func (d *FlowDistiller) Distill(ctx context.Context, req DistillRequest) (*Disti
 			}
 		}
 
-		// Semantic dry-run validation
 		if d.DryRunYAML != nil {
 			dryRun := d.DryRunYAML(yamlStr, toolSchemas)
 			if !dryRun.Valid {
 				lastYAML = yamlStr
-				// Combine errors with context about what dry-run checks
 				var dryRunErrors []string
 				for _, e := range dryRun.Errors {
 					dryRunErrors = append(dryRunErrors, "[dry-run] "+e)
@@ -192,7 +183,6 @@ func (d *FlowDistiller) Distill(ctx context.Context, req DistillRequest) (*Disti
 			}
 		}
 
-		// Extract metadata and explanation from response
 		result := &DistillResult{YAML: yamlStr}
 		d.extractMetadata(response, result)
 		result.Explanation = extractExplanationBlock(response)
@@ -200,9 +190,7 @@ func (d *FlowDistiller) Distill(ctx context.Context, req DistillRequest) (*Disti
 		return result, nil
 	}
 
-	// All retries exhausted
 	if lastYAML != "" {
-		// Return the last attempt with a warning
 		result := &DistillResult{YAML: lastYAML}
 		d.extractMetadata("", result)
 		if result.Description == "" {
@@ -234,7 +222,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 	sb.WriteString("# Task\n\n")
 	sb.WriteString("Convert this successful execution trace into a reusable Astonish YAML flow.\n\n")
 
-	// Include the flow schema
 	if d.GetSchema != nil {
 		sb.WriteString("# Astonish Flow Schema\n\n")
 		sb.WriteString(d.GetSchema())
@@ -248,7 +235,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 		}
 	}
 
-	// Available tools — full list for reference, schemas for traced tools only
 	toolInfos := d.buildToolInfoList()
 	if len(toolInfos) > 0 {
 		sb.WriteString("\n\n# Available Tools\n\nONLY use tools from this list:\n")
@@ -259,7 +245,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 			sb.WriteString(fmt.Sprintf("- %s: %s (source: %s)\n", t.Name, t.Description, t.Source))
 		}
 
-		// Include parameter schemas for tools that were actually used in the trace
 		sb.WriteString("\n## Parameter Schemas (for tools used in this execution)\n\n")
 		sb.WriteString("When generating `tool` type nodes, the `args` keys MUST exactly match the parameter names below.\n")
 		sb.WriteString("When generating `llm` type nodes with `tools: true`, the LLM will receive these schemas at runtime.\n\n")
@@ -268,7 +253,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 				continue
 			}
 			if t.Schema != nil {
-				// Pretty-print the schema
 				var prettySchema json.RawMessage
 				if err := json.Unmarshal(t.Schema, &prettySchema); err == nil {
 					formatted, _ := json.MarshalIndent(prettySchema, "", "  ")
@@ -280,11 +264,9 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 		}
 	}
 
-	// Original user request
 	sb.WriteString("\n\n# Original User Request\n\n")
 	sb.WriteString(req.UserRequest)
 
-	// Execution trace (successful steps only, excluding internal-only tools)
 	steps := req.Trace.SuccessfulSteps()
 	sb.WriteString("\n\n# Execution Trace (successful steps)\n\n")
 	stepNum := 0
@@ -313,7 +295,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 		sb.WriteString("\n")
 	}
 
-	// Faithful Replication Instructions (most important section)
 	sb.WriteString("# CRITICAL: Faithful Replication Rules\n\n")
 	sb.WriteString("The distilled flow MUST faithfully replicate the exact sequence of tool calls from the execution trace above.\n\n")
 	sb.WriteString("**DO:**\n")
@@ -329,7 +310,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 	sb.WriteString("- Add error-handling or retry logic that wasn't in the original\n")
 	sb.WriteString("- \"Improve\" upon the original approach — it worked as-is, replicate it\n\n")
 
-	// Shell command guidance
 	sb.WriteString("# Shell Command Handling\n\n")
 	sb.WriteString("For steps that call `shell_command`:\n")
 	sb.WriteString("- ALWAYS use an `llm` node with `tools: true` and `tools_selection: [shell_command]`\n")
@@ -360,7 +340,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 	sb.WriteString("    - shell_command\n")
 	sb.WriteString("```\n\n")
 
-	// Additional instructions
 	sb.WriteString("# CRITICAL: Flow Structure Requirements\n\n")
 	sb.WriteString("Every generated flow MUST contain BOTH a `nodes:` section AND a `flow:` section.\n")
 	sb.WriteString("The `flow:` section defines edges connecting nodes. Without it, the flow is INVALID.\n\n")
@@ -412,7 +391,6 @@ func (d *FlowDistiller) buildDistillationPrompt(req DistillRequest, previousYAML
 		sb.WriteString("Fix ALL the errors above and generate a corrected YAML flow.\n\n")
 	}
 
-	// Response format
 	sb.WriteString("# Response Format\n\n")
 	sb.WriteString("First, provide metadata on separate lines:\n")
 	sb.WriteString("flow_name: suggested_filename_in_snake_case\n")
@@ -490,7 +468,6 @@ func (d *FlowDistiller) extractMetadata(response string, result *DistillResult) 
 		}
 	}
 
-	// Defaults
 	if result.FlowName == "" {
 		result.FlowName = "distilled_flow"
 	}
@@ -578,7 +555,6 @@ func (d *FlowDistiller) ModifyFlow(ctx context.Context, req DistillModifyRequest
 			}
 		}
 
-		// Semantic dry-run validation
 		if d.DryRunYAML != nil {
 			dryRun := d.DryRunYAML(yamlStr, toolSchemas)
 			if !dryRun.Valid {
@@ -622,13 +598,11 @@ func (d *FlowDistiller) buildModificationPrompt(req DistillModifyRequest, previo
 	sb.WriteString("# Task\n\n")
 	sb.WriteString("Modify this existing Astonish YAML flow based on the user's request.\n\n")
 
-	// Include the flow schema
 	if d.GetSchema != nil {
 		sb.WriteString("# Astonish Flow Schema\n\n")
 		sb.WriteString(d.GetSchema())
 	}
 
-	// Available tools
 	toolInfos := d.buildToolInfoList()
 	if len(toolInfos) > 0 {
 		sb.WriteString("\n\n# Available Tools\n\nONLY use tools from this list:\n")
@@ -640,12 +614,10 @@ func (d *FlowDistiller) buildModificationPrompt(req DistillModifyRequest, previo
 		}
 	}
 
-	// Current YAML
 	sb.WriteString("\n\n# Current Flow YAML\n\n```yaml\n")
 	sb.WriteString(req.CurrentYAML)
 	sb.WriteString("\n```\n\n")
 
-	// Modification history for context
 	if len(req.History) > 0 {
 		sb.WriteString("# Previous Modification Requests\n\n")
 		for i, h := range req.History {
@@ -675,12 +647,10 @@ func (d *FlowDistiller) buildModificationPrompt(req DistillModifyRequest, previo
 		sb.WriteString("Use this information to understand what works and what fails in the current flow.\n\n")
 	}
 
-	// User's change request
 	sb.WriteString("# User's Change Request\n\n")
 	sb.WriteString(req.ChangeRequest)
 	sb.WriteString("\n\n")
 
-	// Instructions
 	sb.WriteString("# Instructions\n\n")
 	sb.WriteString("1. Modify the flow YAML based on the user's request\n")
 	sb.WriteString("2. Preserve the existing flow structure unless the change requires restructuring\n")
@@ -689,7 +659,6 @@ func (d *FlowDistiller) buildModificationPrompt(req DistillModifyRequest, previo
 	sb.WriteString("5. Follow the same rules as flow creation: one input node per parameter, tools: true for tool-calling steps, etc.\n")
 	sb.WriteString("6. NEVER include memory_save or other internal-only tools\n\n")
 
-	// If retrying, include previous errors
 	if previousYAML != "" && len(validationErrors) > 0 {
 		sb.WriteString("# IMPORTANT: Previous Attempt Failed Validation\n\n")
 		sb.WriteString("Your previous YAML had these errors:\n")
@@ -702,7 +671,6 @@ func (d *FlowDistiller) buildModificationPrompt(req DistillModifyRequest, previo
 		sb.WriteString("Fix ALL the errors above and generate a corrected YAML flow.\n\n")
 	}
 
-	// Response format
 	sb.WriteString("# Response Format\n\n")
 	sb.WriteString("First, provide metadata on separate lines:\n")
 	sb.WriteString("flow_name: suggested_filename_in_snake_case\n")

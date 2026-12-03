@@ -40,7 +40,6 @@ func SyncGuidanceToMemory(memoryDir string) error {
 		written[filename] = true
 		absPath := filepath.Join(guidanceDir, filename)
 
-		// Skip if content is unchanged (compare SHA-256)
 		existing, err := os.ReadFile(absPath)
 		if err == nil {
 			existingHash := fmt.Sprintf("%x", sha256.Sum256(existing))
@@ -55,7 +54,6 @@ func SyncGuidanceToMemory(memoryDir string) error {
 		}
 	}
 
-	// Remove orphaned guidance files
 	entries, err := os.ReadDir(guidanceDir)
 	if err != nil {
 		return nil // Directory might not exist yet on first run

@@ -261,7 +261,6 @@ func (ps *PlanState) AdvanceOnToolStart() string {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
-	// Check if any step is already running
 	for _, s := range ps.steps {
 		if s.status == "running" {
 			return "" // a step is already in progress
@@ -299,7 +298,6 @@ func (ps *PlanState) StartStep(stepName, taskName string) string {
 	sn := strings.ToLower(ps.steps[idx].name)
 	tn := strings.ToLower(taskName)
 
-	// Register this task under the step
 	if ps.taskRegistry[sn] == nil {
 		ps.taskRegistry[sn] = make(map[string]bool)
 	}
@@ -335,13 +333,11 @@ func (ps *PlanState) CompleteTask(stepName, taskName string) string {
 	sn := strings.ToLower(ps.steps[idx].name)
 	tn := strings.ToLower(taskName)
 
-	// Record this task as completed
 	if ps.completedTasks[sn] == nil {
 		ps.completedTasks[sn] = make(map[string]bool)
 	}
 	ps.completedTasks[sn][tn] = true
 
-	// Check if ALL registered tasks for this step are done
 	registered := ps.taskRegistry[sn]
 	completed := ps.completedTasks[sn]
 	if len(registered) > 0 && len(completed) >= len(registered) {
@@ -399,12 +395,10 @@ func (ps *PlanState) findStepExactLocked(name string) int {
 // findStepLocked tries exact match first, then prefix match.
 // Must be called with ps.mu held.
 func (ps *PlanState) findStepLocked(name string) int {
-	// Try exact match first
 	idx := ps.findStepExactLocked(name)
 	if idx >= 0 {
 		return idx
 	}
-	// Fall back to prefix match
 	return ps.matchStepByPrefixLocked(name)
 }
 

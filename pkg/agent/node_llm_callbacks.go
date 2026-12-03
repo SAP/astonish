@@ -22,7 +22,6 @@ func (a *AstonishAgent) buildApprovalCallback(node *config.Node, state session.S
 	return func(ctx tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
 		toolName := t.Name()
 
-		// DEBUG: Log tool execution attempt
 		if a.DebugMode {
 			argsJSON, _ := json.MarshalIndent(args, "", "  ")
 			slog.Debug("tool execution attempt", "tool", toolName, "arguments", string(argsJSON))
@@ -58,7 +57,6 @@ func (a *AstonishAgent) buildApprovalCallback(node *config.Node, state session.S
 					lastEvent := events.At(events.Len() - 1)
 					prevEvent := events.At(events.Len() - 2)
 
-					// Check if last event is user "Yes"
 					isUserYes := false
 					if lastEvent.Author == "user" && lastEvent.LLMResponse.Content != nil && len(lastEvent.LLMResponse.Content.Parts) > 0 {
 						text := strings.TrimSpace(lastEvent.LLMResponse.Content.Parts[0].Text)
@@ -68,11 +66,9 @@ func (a *AstonishAgent) buildApprovalCallback(node *config.Node, state session.S
 					}
 
 					if isUserYes {
-						// Check if prev event was an approval request
 						if prevEvent.Actions.StateDelta != nil {
 							if val, ok := prevEvent.Actions.StateDelta["awaiting_approval"]; ok {
 								if b, ok := val.(bool); ok && b {
-									// Check if it was for THIS tool
 									if toolVal, ok := prevEvent.Actions.StateDelta["approval_tool"]; ok {
 										if tName, ok := toolVal.(string); ok && tName == toolName {
 											approved = true
@@ -180,24 +176,14 @@ func (a *AstonishAgent) buildAfterToolCallback(node *config.Node, state session.
 
 		toolName := t.Name()
 
-		// DEBUG: Log successful tool execution
 		if a.DebugMode {
 			resultJSON, _ := json.MarshalIndent(result, "", "  ")
 			slog.Debug("after tool callback", "tool", toolName, "result", string(resultJSON))
 		}
 
-		// Handle raw_tool_output: Store actual result in state, return sanitized message to LLM
-		// This prevents large tool outputs from polluting the LLM's context window
-		// Handle raw_tool_output: Store actual result in state, return sanitized message to LLM
-		// This prevents large tool outputs from polluting the LLM's context window
 		if len(node.RawToolOutput) == 1 {
-			// IMPORTANT: Skip storing if this is an approval message, not actual tool output
-			// When a tool requires approval, the "result" contains pending_approval status
-			// We should NOT store this as the raw_tool_output - wait for actual tool result
 			if status, hasStatus := result["status"]; hasStatus {
 				if statusStr, ok := status.(string); ok && statusStr == "pending_approval" {
-					// This is an approval message, not the actual tool result
-					// Skip storing and let the approval flow handle things
 					if a.DebugMode {
 						slog.Debug("raw_tool_output: skipping storage, result is pending_approval message")
 					}
@@ -205,7 +191,6 @@ func (a *AstonishAgent) buildAfterToolCallback(node *config.Node, state session.
 				}
 			}
 
-			// Get the state key to store the raw output
 			var stateKey string
 			for k := range node.RawToolOutput {
 				stateKey = k
@@ -224,12 +209,10 @@ func (a *AstonishAgent) buildAfterToolCallback(node *config.Node, state session.
 				slog.Debug("raw_tool_output: storing result", "state_key", stateKey, "result_summary", resultSummary)
 			}
 
-			// Store the actual tool result in state (in-memory)
 			if err := state.Set(stateKey, result); err != nil {
 				return result, fmt.Errorf("failed to set raw_tool_output state key %s: %w", stateKey, err)
 			}
 
-			// Create the StateDelta event
 			stateEvent := &session.Event{
 				Actions: session.EventActions{
 					StateDelta: map[string]any{

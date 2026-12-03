@@ -68,8 +68,6 @@ func maximalCodeBuilder() *CodeSystemPromptBuilder {
 	return cb
 }
 
-// ─── Golden Snapshot Test ────────────────────────────────────────────────────
-
 func TestCodeSystemPromptBuilder_Golden(t *testing.T) {
 	builder := maximalCodeBuilder()
 	prompt := normalizePrompt(builder.Build())
@@ -123,8 +121,6 @@ func TestCodeSystemPromptBuilder_Golden(t *testing.T) {
 		}
 	}
 }
-
-// ─── Code-Mode Contract Tests ────────────────────────────────────────────────
 
 func TestCodeSystemPromptContracts_ProjectGuidance(t *testing.T) {
 	cb := maximalCodeBuilder()
@@ -318,8 +314,6 @@ func TestCodeSystemPromptContracts_BuildOverrideWiring(t *testing.T) {
 	assertContains(t, prompt, "PROJ CONTEXT", "BuildOverride wired: project context emitted")
 }
 
-// ─── Size Guard ───────────────────────────────────────────────────────────────
-
 func TestCodeSystemPromptBuilder_MaximalSize(t *testing.T) {
 	prompt := maximalCodeBuilder().Build()
 	// Code-mode prompt includes all base sections plus: project guidance,
@@ -333,8 +327,6 @@ func TestCodeSystemPromptBuilder_MaximalSize(t *testing.T) {
 	}
 	t.Logf("code-mode maximal prompt size: %d bytes", len(prompt))
 }
-
-// ─── Regression: base builder must not emit code sections ────────────────────
 
 func TestCodeSystemPromptContracts_NoCodeSectionsInChatMode(t *testing.T) {
 	// Maximal chat builder must not have any code-mode-only sections
@@ -396,8 +388,6 @@ func TestCodeSystemPromptContracts_NoMemoryToolsInCodeMode(t *testing.T) {
 	assertNotContains(t, prompt, "memory_delete", "memory_delete must NOT appear in code-mode prompt")
 	assertNotContains(t, prompt, "memory usage", "\"memory usage\" capability hint must NOT appear in code-mode prompt")
 }
-
-// ─── Plan Mode Design Quality Self-Check Contract Tests ────────────────────────
 
 func TestGraphPlanModeSystemContext_CompletenessCheck(t *testing.T) {
 	ctx := GraphPlanModeSystemContext

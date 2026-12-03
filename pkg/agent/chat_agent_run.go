@@ -173,7 +173,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			slog.Debug("user message", "component", "chat", "text", userText)
 		}
 
-		// --- Code-mode authorization resume ---
 		// When a previous turn suspended awaiting tool/folder authorization, the
 		// user's decision arrives as this turn's message. Apply it to the
 		// per-session policy, then rewrite the message into a retry (granted) or
@@ -217,7 +216,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		retrievalCtx, cancelRetrieval := context.WithTimeout(ctx, retrievalTimeout)
 		defer cancelRetrieval()
 
-		// --- Phase A: Dynamic Execution ---
 		trace := NewExecutionTrace(cleanUserText)
 
 		// Per-turn dynamic content is retrieved under one shared deadline.
@@ -435,7 +433,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		}
 		finishPromptPersistence(nil)
 
-		// Capture session identity for use in AfterToolCallback closure.
 		sessionAppName := ctx.Session().AppName()
 		sessionUserID := ctx.Session().UserID()
 
@@ -450,7 +447,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		// checked before more tokens can be spent.
 		discoveryGuard := newToolDiscoveryGuard()
 
-		// Create the AfterToolCallback for trace recording
 		afterToolCallback := func(ctx tool.Context, t tool.Tool, input, output map[string]any, err error) (map[string]any, error) {
 			t, input = c.effectiveToolCall(ctx, t, input)
 			// Restore credential + pending-secret placeholders for this
@@ -835,7 +831,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			return nil, nil
 		})
 
-		// ── Code-mode authorization gates ──
 		// Active in code mode (EnforceAuthorization) for both Normal and Ask mode
 		// (planMode/graphPlan handled above). Two independent gates make
 		// `astonish code` safe-by-default despite running tools directly on the host:
@@ -943,7 +938,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			}
 		}
 
-		// ── Auto-progress plan steps (before tool execution) ──
 		// When a plan is active, mark the first pending step as "running"
 		// when any non-delegate tool starts. This handles the initial
 		// tool calls after announce_plan (e.g., shell_command for cloning).
@@ -975,7 +969,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			return nil, nil
 		})
 
-		// Build BeforeModelCallbacks
 		var beforeModelCallbacks []llmagent.BeforeModelCallback
 		if !promptBuilder.CodeMode {
 			beforeModelCallbacks = append(beforeModelCallbacks, func(_ agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
@@ -999,7 +992,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			return nil, nil
 		})
 
-		// Truncate oversized tool responses before they reach the model.
 		beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
 
 		if c.Compactor != nil {
@@ -1090,7 +1082,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 					return
 				}
 				if err != nil {
-					// Check for retryable errors (rate limit, server overload)
 					if llmerror.IsRetryable(err) && attempt < maxRetries-1 {
 						wait := retryBackoff(attempt, err)
 						if c.DebugMode {
@@ -1106,9 +1097,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 						break // break inner for-range, continue outer retry loop
 					}
 
-					// Check for unknown tool error (model hallucinated a tool name).
-					// Instead of aborting the turn, inject a synthetic FunctionResponse
-					// with a corrective error message so the LLM can self-correct.
 					if isUnknownToolError(err) && unknownToolRetries < maxUnknownToolRetries && len(lastFunctionCalls) > 0 {
 						unknownToolRetries++
 						if c.DebugMode {
@@ -1135,7 +1123,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 						break // retry with forced compaction
 					}
 
-					// Non-retryable error, or retries exhausted
 					if c.DebugMode && attempt > 0 {
 						slog.Debug("error after retries", "component", "chat", "attempts", attempt, "error", err)
 					}
@@ -1144,9 +1131,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 					return
 				}
 
-				// Count tool calls, track FunctionCall parts, and capture text output
 				if event.LLMResponse.Content != nil {
-					// Collect FunctionCalls from this event for unknown-tool recovery
 					var eventFunctionCalls []*genai.FunctionCall
 					for _, p := range event.LLMResponse.Content.Parts {
 						if p.FunctionCall != nil {
@@ -1176,12 +1161,9 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 					}
 				}
 
-				// Check for approval pause
 				if event.Actions.StateDelta != nil {
 					if awaitingVal, ok := event.Actions.StateDelta["awaiting_approval"]; ok {
 						if awaiting, ok := awaitingVal.(bool); ok && awaiting {
-							// Yield the approval event and return -- the runner will
-							// call us again with the user's response
 							yield(event, nil)
 							return
 						}
@@ -1207,21 +1189,18 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 					}
 				}
 
-				// Yield event to the caller (console/web)
 				if !yield(event, nil) {
 					return
 				}
-			} // end inner for-range over llmAgent.Run(ctx)
+			}
 			if !drainKnowledgeEvents() {
 				return
 			}
 
-			// If we didn't retry, the run completed successfully — break out
 			if !retried {
 				break
 			}
-			// Otherwise, the retry loop continues with the next attempt
-		} // end outer retry loop
+		}
 
 		// If the LLM made tool calls but never produced user-facing text,
 		// yield a synthetic message so the consumer doesn't see silence.
@@ -1253,7 +1232,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			c.activePlanMu.Unlock()
 		}
 
-		// Finalize the trace
 		trace.Finalize()
 
 		if c.DebugMode {
@@ -1302,10 +1280,8 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			}()
 		}
 
-		// Store the trace keyed by session ID for on-demand /distill
 		c.traceMu.Lock()
 		c.traceHistory[sessionID] = append(c.traceHistory[sessionID], trace)
-		// Prune: keep at most 20 traces per session
 		if len(c.traceHistory[sessionID]) > 20 {
 			c.traceHistory[sessionID] = c.traceHistory[sessionID][len(c.traceHistory[sessionID])-20:]
 		}

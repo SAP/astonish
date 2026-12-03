@@ -20,7 +20,6 @@ func TestChatAgent_SetActivePlanWritesPlanFile(t *testing.T) {
 	})
 	c.SetActivePlan(plan)
 
-	// File is written immediately on announce.
 	data, err := os.ReadFile(planPath)
 	if err != nil {
 		t.Fatalf("PLAN.md not written on announce: %v", err)
@@ -33,7 +32,6 @@ func TestChatAgent_SetActivePlanWritesPlanFile(t *testing.T) {
 		t.Errorf("expected explore pending:\n%s", initial)
 	}
 
-	// A phase transition rewrites the file.
 	if got := plan.AdvanceOnToolStart(); got != "explore" {
 		t.Fatalf("AdvanceOnToolStart = %q, want explore", got)
 	}
@@ -183,13 +181,11 @@ func TestChatAgent_UpdatePlanRewritesPlanFile(t *testing.T) {
 	})
 	c.SetActivePlan(plan)
 
-	// Details are persisted from the start.
 	data, _ := os.ReadFile(planPath)
 	if !strings.Contains(string(data), "read files") || !strings.Contains(string(data), "check deps") {
 		t.Errorf("details not persisted:\n%s", string(data))
 	}
 
-	// Simulate update_plan marking explore complete.
 	name, status := plan.SetStepStatus("explore", "done")
 	if name != "explore" || status != "complete" {
 		t.Fatalf("SetStepStatus = (%q,%q)", name, status)

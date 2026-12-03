@@ -100,7 +100,7 @@ func NewToolIndex(vectorStore ToolVectorStore, embedFunc EmbedFunc) (*ToolIndex,
 		vectorStore:  vectorStore,
 		embedFunc:    embedFunc,
 		toolRegistry: make(map[string]ToolEntry),
-		bm25:         nil, // built during SyncTools
+		bm25:         nil,
 	}, nil
 }
 
@@ -179,7 +179,6 @@ func buildToolCatalog(ctx context.Context, mainTools []tool.Tool, groups []*Tool
 	registry := make(map[string]ToolEntry)
 	var docs []ToolVectorDoc
 
-	// Index main-thread tools
 	for _, t := range mainTools {
 		name := t.Name()
 		entry := ToolEntry{
@@ -295,7 +294,7 @@ func (idx *ToolIndex) syncToolDocuments(ctx context.Context, docs []ToolVectorDo
 			return nil, fmt.Errorf("get indexed tool %q: %w", doc.ID, err)
 		}
 		if existing != nil && existing.Content == doc.Content {
-			continue // already embedded with same content
+			continue
 		}
 		toEmbed = append(toEmbed, doc)
 	}
@@ -323,7 +322,6 @@ func (idx *ToolIndex) syncToolDocuments(ctx context.Context, docs []ToolVectorDo
 	}
 
 	if len(toEmbed) > 0 {
-		// Only embed the new/changed documents (concurrency=4)
 		if err := idx.vectorStore.AddDocuments(ctx, toEmbed, 4); err != nil {
 			return nil, fmt.Errorf("failed to index tools: %w", err)
 		}
@@ -420,7 +418,6 @@ func (idx *ToolIndex) Search(ctx context.Context, query string, topK int, minSco
 		topK = docCount
 	}
 
-	// Embed the query
 	queryEmb, err := idx.embedFunc(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("failed to embed query: %w", err)
@@ -501,7 +498,6 @@ func FormatToolMatchesForPrompt(matches []ToolMatch) string {
 		return ""
 	}
 
-	// Group by group_name
 	type groupInfo struct {
 		tools []ToolMatch
 	}
@@ -550,7 +546,6 @@ func FormatToolMatchesForPrompt(matches []ToolMatch) string {
 
 // truncateDesc truncates a description to maxLen characters, adding "..." if truncated.
 func truncateDesc(s string, maxLen int) string {
-	// Take first line only
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = s[:idx]
 	}
@@ -739,10 +734,6 @@ func MergeToolMatches(base []ToolMatch, extras []ToolMatch) []ToolMatch {
 	return base
 }
 
-// ---------------------------------------------------------------------------
-// BM25 keyword search
-// ---------------------------------------------------------------------------
-
 // tokenize splits text into lowercase alphanumeric tokens.
 // Underscores are treated as word separators (so "use_sandbox_template" becomes
 // ["use", "sandbox", "template"]) to improve keyword matching against tool names.
@@ -774,7 +765,6 @@ func buildBM25Index(docs []ToolVectorDoc) *bm25Index {
 		return nil
 	}
 
-	// Step 1: Compute raw term frequencies per document
 	type docTF struct {
 		terms map[string]int // term → raw count
 	}
@@ -795,14 +785,12 @@ func buildBM25Index(docs []ToolVectorDoc) *bm25Index {
 		docTFs[doc.ID] = tf
 	}
 
-	// Step 2: Compute IDF for each term: log(N / df)
 	// Using log(1 + N/df) to avoid zero IDF for terms appearing in all docs.
 	idf := make(map[string]float64, len(docDF))
 	for term, df := range docDF {
 		idf[term] = math.Log(1.0 + float64(N)/float64(df))
 	}
 
-	// Step 3: Compute sublinear TF-IDF vectors and L2 norms
 	docTermFreqs := make(map[string]map[string]float64, N)
 	docNorms := make(map[string]float64, N)
 	docMeta := make(map[string]bm25DocMeta, N)
@@ -851,7 +839,6 @@ func (b *bm25Index) search(query string, topK int) []bm25Result {
 		return nil
 	}
 
-	// Build query TF-IDF vector
 	queryTF := make(map[string]int)
 	for _, tok := range queryTokens {
 		queryTF[tok]++
@@ -872,7 +859,6 @@ func (b *bm25Index) search(query string, topK int) []bm25Result {
 	}
 	queryNorm := math.Sqrt(queryNormSq)
 
-	// Score each document via dot product / (queryNorm * docNorm)
 	type scored struct {
 		docID string
 		score float64
@@ -929,10 +915,6 @@ type bm25Result struct {
 	isMain    bool
 	score     float64
 }
-
-// ---------------------------------------------------------------------------
-// Hybrid search: vector + BM25 with Reciprocal Rank Fusion
-// ---------------------------------------------------------------------------
 
 // CanUsePreparedEmbedding reports whether an embedding was produced by the
 // exact embedding function configured for this semantic index.
@@ -994,7 +976,6 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 		candidateK = 20
 	}
 
-	// --- Vector search ---
 	var vectorResults []ToolVectorResult
 	docCount := 0
 	semantic := idx.vectorStore != nil && idx.embedFunc != nil
@@ -1028,10 +1009,8 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 		vectorResults = queried
 	}
 
-	// --- BM25 keyword search ---
 	bm25Results := bm25.search(query, candidateK)
 
-	// --- Reciprocal Rank Fusion ---
 	const rrfK = 60.0
 
 	// Track RRF scores by tool_name (not docID, since vector and BM25 may
@@ -1046,7 +1025,6 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 	}
 	fused := make(map[string]*fusedEntry)
 
-	// Add vector results
 	for rank, r := range vectorResults {
 		toolName := r.Metadata["tool_name"]
 		if toolName == "" {
@@ -1065,7 +1043,6 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 		e.vecScore = float64(r.Similarity)
 	}
 
-	// Add BM25 results
 	for rank, r := range bm25Results {
 		e, ok := fused[r.toolName]
 		if !ok {
@@ -1080,7 +1057,6 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 		e.bm25Score = r.score
 	}
 
-	// Collect and sort by RRF score
 	results := make([]fusedEntry, 0, len(fused))
 	for _, e := range fused {
 		results = append(results, *e)
@@ -1099,14 +1075,12 @@ func (idx *ToolIndex) searchHybrid(ctx context.Context, query string, preparedEm
 		results = results[:topK]
 	}
 
-	// Apply minScore threshold and build output
 	var matches []ToolMatch
 	for _, r := range results {
 		if minScore > 0 && r.rrfScore < minScore {
 			continue
 		}
 
-		// Resolve description from registry, fall back to stored content
 		desc := ""
 		if entry, ok := registry[r.toolName]; ok {
 			desc = entry.Description

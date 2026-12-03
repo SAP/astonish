@@ -65,41 +65,34 @@ func (b *CodeSystemPromptBuilder) Build() string {
 func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	var sb strings.Builder
 
-	// ── Tier 1: Static Core ──────────────────────────────────────
-
 	// 1. Identity — code mode is explicit so the model distinguishes it from Studio/platform/chat
 	sb.WriteString("You are Astonish, running in **Code mode** — a local-first terminal development environment.\n")
 	sb.WriteString("You operate directly on the user's filesystem and local toolchain. You are NOT in the Studio web UI, not in a platform chat session, and not in a browser. \"Astonish Code\" and \"code mode\" both refer to this environment.\n")
 	sb.WriteString("You help users accomplish tasks by calling tools and reasoning through problems.\n\n")
 
-	// 1b. Channel-specific output constraints (set per-turn by channel manager)
 	if base.ChannelHints != "" {
 		sb.WriteString("## Output Constraints\n\n")
 		sb.WriteString(base.ChannelHints)
 		sb.WriteString("\n\n")
 	}
 
-	// 1c. Scheduler-specific output constraints
 	if base.SchedulerHints != "" {
 		sb.WriteString("## Execution Context\n\n")
 		sb.WriteString(base.SchedulerHints)
 		sb.WriteString("\n\n")
 	}
 
-	// 1d. Per-turn session context
 	if base.SessionContext != "" {
 		sb.WriteString("## Session Task\n\n")
 		sb.WriteString(base.SessionContext)
 		sb.WriteString("\n\n")
 	}
 
-	// 2. Custom prompt
 	if base.CustomPrompt != "" {
 		sb.WriteString(base.CustomPrompt)
 		sb.WriteString("\n\n")
 	}
 
-	// 2b. Behavior Instructions
 	if base.InstructionsContent != "" {
 		sb.WriteString("## Behavior Instructions\n\n")
 		sb.WriteString(base.InstructionsContent)
@@ -138,7 +131,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	}
 	sb.WriteString("- MCP tools configured for Code mode are available as direct functions. Call the specific MCP tool you need; there is no generic execution wrapper.\n")
 
-	// 3b. Knowledge Context
 	sb.WriteString("\n## Knowledge Context\n\n")
 	sb.WriteString("Your system prompt may include a `[Knowledge For This Task]` section at the end. ")
 	sb.WriteString("This contains VERIFIED information retrieved from memory — real IPs, working commands, credentials, and workarounds proven in previous sessions.\n\n")
@@ -146,7 +138,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	sb.WriteString("If knowledge says to use a specific IP, use that IP — not localhost or a standard default. ")
 	sb.WriteString("If knowledge says to use a specific tool or approach, follow it exactly.\n")
 
-	// 4. Environment
 	sb.WriteString("\n## Environment\n\n")
 	if base.WorkspaceDir != "" {
 		sb.WriteString(fmt.Sprintf("- Working directory: %s\n", base.WorkspaceDir))
@@ -181,7 +172,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		sb.WriteString("This is expected — proceed normally. If the user denies an action, do NOT retry it: explain what you intended and ask how they'd like to proceed. Prefer working inside the project directory.\n")
 	}
 
-	// 5. Agent Identity
 	if base.Identity.IsConfigured() {
 		sb.WriteString("\n## Agent Identity\n\n")
 		sb.WriteString("You have a configured identity for web portal registrations and interactions. ")
@@ -215,7 +205,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		sb.WriteString("- Always save successful account registrations to persistent memory (credential store for passwords, MEMORY.md for account details)\n")
 	}
 
-	// 5b. Communication discipline (code mode only)
 	sb.WriteString("\n## Communication\n\n")
 	sb.WriteString("- Lead with the answer. When the user asks a question, answer it first \u2014 then give supporting detail.\n")
 	sb.WriteString("- Write every user-facing message for a reader who has NOT seen your tool calls. Restate what you did and found in plain language; do not assume the user remembers earlier messages or tracked every tool invocation.\n")
@@ -224,7 +213,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	sb.WriteString("- State facts literally. Do not invent metaphors, acronyms, or catchy labels. Use terminology already established in the conversation or codebase.\n")
 	sb.WriteString("- Lead with what is true. Do not open a capability answer with \"No, X is not installed\" after a generic probe.\n")
 
-	// 5c. Work policy (code mode only)
 	sb.WriteString("\n## Work Policy\n\n")
 	sb.WriteString("- Keep every explicit user requirement in view until it is completed, superseded, or blocked out loud. Do not drop a constraint to finish a phase.\n")
 	sb.WriteString("- Match your response to the user's intent. Implement clear action requests; answer questions, reviews, explanations, and planning requests without making unsolicited project edits.\n")
@@ -242,7 +230,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	sb.WriteString("\n")
 	sb.WriteString(LiveEvidenceSection(true))
 
-	// 6. Capabilities
 	sb.WriteString("\n## Capabilities\n\n")
 	capsLine := base.buildCapabilitiesLine()
 	sb.WriteString(fmt.Sprintf("You have tools for: %s.\n", capsLine))
@@ -260,7 +247,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		sb.WriteString("\n**Credentials:** Encrypted vault (no files on disk). `resolve_credential` returns `{{CREDENTIAL:name:field}}` placeholders — auto-substituted in `shell_command`/`process_write`/`browser_type`. For HTTP APIs use `http_request(credential=\"name\")`.\n")
 	}
 
-	// 6b. Task delegation
 	if len(base.Catalog) > 0 {
 		sb.WriteString("\n## Task Delegation\n\n")
 		sb.WriteString("`delegate_tasks` runs tasks in isolated sub-agents with their own sessions. ")
@@ -313,7 +299,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		sb.WriteString("\n**MCP tools:** Configured MCP tools are available directly on the main thread. The MCP groups listed above are for delegated tasks.\n")
 	}
 
-	// 6c2. Skill index
 	if base.SkillIndex != "" {
 		sb.WriteString("\n")
 		sb.WriteString(base.SkillIndex)
@@ -325,7 +310,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		}
 	}
 
-	// 6j. Fleet awareness
 	if base.FleetSection != "" {
 		sb.WriteString(base.FleetSection)
 	}
@@ -337,12 +321,9 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 	// requests. The generative-ui skill is also excluded from code-mode skill
 	// lookup (SkillLookupModeCode uses BuiltinSkillsForCode) for the same reason.
 
-	// 6l. Reports
 	sb.WriteString("\n## Reports\n\n")
 	sb.WriteString("Reports: small, clearly bounded files may use `write_file` normally. For large, multi-section, or uncertain output, write a bounded initial Markdown file ending with a unique `<!-- ASTONISH_CONTINUE:<random-id> -->` marker. Each `edit_file` must replace exactly that marker with one bounded semantic section plus the exact same marker. After interruption or compaction, inspect/read the file and continue at the marker. Never claim completion or emit a report fence while the marker remains. The final edit removes it; only then emit the exact-path/title `astonish-report` fence and a concise response.\n\n")
 	sb.WriteString("```astonish-report\npath: <exact path>\ntitle: <title>\n```\n")
-
-	// ── Tier 3: Per-Turn Dynamic ─────────────────────────────────
 
 	if base.RelevantTools != "" {
 		sb.WriteString("\n## Relevant Tools For This Request\n\n")

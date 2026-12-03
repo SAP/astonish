@@ -73,13 +73,11 @@ func (f *FilteredToolset) Tools(ctx agent.ReadonlyContext) ([]tool.Tool, error) 
 		return nil, err
 	}
 
-	// Create a map for fast lookup
 	allowedMap := make(map[string]bool)
 	for _, name := range f.allowedTools {
 		allowedMap[name] = true
 	}
 
-	// Filter tools
 	var filteredTools []tool.Tool
 	for _, t := range underlyingTools {
 		if allowedMap[t.Name()] {
@@ -132,9 +130,7 @@ func (p *ProtectedTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 	}
 	approvalKey := fmt.Sprintf("approval:%s:%s", currentNode, toolName)
 
-	// 1. Check if we already have approval OR if global auto-approve is enabled
 	if p.Agent.AutoApprove {
-		// Auto-approve enabled, bypass check
 		// We use a broader interface check here to be safe
 		if rt, ok := p.Tool.(interface {
 			Run(tool.Context, any) (map[string]any, error)
@@ -157,7 +153,6 @@ func (p *ProtectedTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 		return nil, fmt.Errorf("underlying tool does not implement Run")
 	}
 
-	// 2. Format arguments for display
 	var argsMap map[string]any
 	if m, ok := args.(map[string]any); ok {
 		argsMap = m
@@ -166,12 +161,10 @@ func (p *ProtectedTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 		argsMap = map[string]any{"arguments": args}
 	}
 
-	// 3. Set the approval state
 	p.State.Set("awaiting_approval", true)
 	p.State.Set("approval_tool", toolName)
 	p.State.Set("approval_args", argsMap)
 
-	// 4. Emit the UI Event
 	prompt := p.Agent.formatToolApprovalRequest(toolName, argsMap)
 
 	p.YieldFunc(&session.Event{
@@ -189,7 +182,6 @@ func (p *ProtectedTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 		},
 	}, nil)
 
-	// 5. Return error to stop execution and wait for approval
 	// This prevents the LLM from seeing a tool result before approval
 	return nil, ErrWaitingForApproval
 }
@@ -197,7 +189,6 @@ func (p *ProtectedTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 // formatToolApprovalRequest formats a tool approval request
 func (a *AstonishAgent) formatToolApprovalRequest(toolName string, args map[string]interface{}) string {
 	if a.IsWebMode {
-		// Return plain text / markdown for Web UI
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("**Requesting approval to execute tool: `%s`**\n\n", toolName))
 		sb.WriteString("Arguments:\n")
@@ -208,7 +199,6 @@ func (a *AstonishAgent) formatToolApprovalRequest(toolName string, args map[stri
 		sb.WriteString("```\n")
 		return sb.String()
 	}
-	// Return ANSI formatted box for CLI
 	return ui.RenderToolBox(toolName, args)
 }
 

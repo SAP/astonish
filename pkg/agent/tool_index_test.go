@@ -15,8 +15,6 @@ import (
 	"google.golang.org/adk/tool"
 )
 
-// newTestToolIndex creates a ToolIndex backed by an in-memory vector store.
-// This is the standard way to create a ToolIndex in tests.
 func TestLexicalToolIndexSearchesWithoutVectorStore(t *testing.T) {
 	idx := NewLexicalToolIndex()
 	if err := idx.PrimeTools(context.Background(), nil, []*ToolGroup{{Name: "web", Tools: mockTools("web_fetch")}}); err != nil {

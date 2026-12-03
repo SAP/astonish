@@ -103,7 +103,6 @@ func (c *ChatAgent) ClassifyAppIntent(ctx context.Context, msg string, llmFunc f
 		return AppIntentResult{Intent: AppIntentSave, SaveName: name}
 	}
 
-	// Use LLM to classify intent
 	if llmFunc != nil {
 		result := c.classifyAppViaLLM(ctx, trimmed, llmFunc)
 		if result.Intent >= 0 {
@@ -140,7 +139,6 @@ Respond with one of: REFINE, SAVE, SAVE:<custom name>, or UNRELATED`, msg)
 	raw := strings.TrimSpace(response)
 	slog.Debug("app intent classification result", "msg", msg, "raw", raw)
 
-	// Normalize: uppercase, take first line only
 	answer := strings.ToUpper(raw)
 	if idx := strings.IndexAny(answer, "\n"); idx > 0 {
 		answer = answer[:idx]
@@ -149,7 +147,6 @@ Respond with one of: REFINE, SAVE, SAVE:<custom name>, or UNRELATED`, msg)
 
 	// Check for SAVE:<name> pattern
 	if strings.HasPrefix(answer, "SAVE:") {
-		// Extract the custom name from the raw response (preserve original casing)
 		rawFirstLine := raw
 		if idx := strings.IndexAny(rawFirstLine, "\n"); idx > 0 {
 			rawFirstLine = rawFirstLine[:idx]
@@ -164,7 +161,6 @@ Respond with one of: REFINE, SAVE, SAVE:<custom name>, or UNRELATED`, msg)
 		return AppIntentResult{Intent: AppIntentSave, SaveName: customName}
 	}
 
-	// Strip trailing punctuation or extra words from the answer
 	if idx := strings.IndexAny(answer, " \t.,;!"); idx > 0 {
 		answer = answer[:idx]
 	}

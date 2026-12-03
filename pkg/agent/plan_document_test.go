@@ -7,7 +7,6 @@ import (
 )
 
 func TestRenderPlanMarkdown_StatusMarkers(t *testing.T) {
-	// Deterministic timestamp.
 	orig := planClock
 	planClock = func() time.Time { return time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC) }
 	defer func() { planClock = orig }()
@@ -122,7 +121,6 @@ func TestParsePlanMarkdown_DetailsRoundTrip(t *testing.T) {
 	if parsed[2].details != "" {
 		t.Errorf("step 2 details = %q, want empty", parsed[2].details)
 	}
-	// Status still round-trips with details present.
 	if parsed[0].status != "complete" || parsed[1].status != "running" || parsed[2].status != "pending" {
 		t.Errorf("status round-trip broken: %q %q %q", parsed[0].status, parsed[1].status, parsed[2].status)
 	}
@@ -188,7 +186,6 @@ func TestParsePlanMarkdown_FilesAndVerifyRoundTrip(t *testing.T) {
 		t.Fatalf("parsed %d steps, want 2", len(parsed))
 	}
 
-	// Files round-trip with kind + path preserved and ordered.
 	if len(parsed[0].files) != 2 {
 		t.Fatalf("step 0 files = %d, want 2 (%+v)", len(parsed[0].files), parsed[0].files)
 	}
@@ -198,7 +195,6 @@ func TestParsePlanMarkdown_FilesAndVerifyRoundTrip(t *testing.T) {
 	if parsed[0].files[1].Path != "pkg/agent/plan_new.go" || parsed[0].files[1].Kind != "new" {
 		t.Errorf("step 0 file[1] = %+v", parsed[0].files[1])
 	}
-	// Verify round-trips.
 	if parsed[0].verify != "go test ./pkg/agent/..." {
 		t.Errorf("step 0 verify = %q", parsed[0].verify)
 	}
@@ -211,11 +207,9 @@ func TestParsePlanMarkdown_FilesAndVerifyRoundTrip(t *testing.T) {
 	if parsed[0].evidence != "exit 0; ok" {
 		t.Errorf("step 0 evidence = %q", parsed[0].evidence)
 	}
-	// Details still round-trip alongside files/verify.
 	if parsed[0].details != "extend the struct\nwire the tool" {
 		t.Errorf("step 0 details = %q", parsed[0].details)
 	}
-	// A phase with no files/verify stays empty (no spurious entries).
 	if len(parsed[1].files) != 0 || parsed[1].verify != "" {
 		t.Errorf("step 1 should have no files/verify, got files=%+v verify=%q", parsed[1].files, parsed[1].verify)
 	}
@@ -248,13 +242,11 @@ func TestRenderPlanMarkdown_DocumentSections(t *testing.T) {
 			t.Errorf("rendered plan missing %q\n---\n%s", w, md)
 		}
 	}
-	// Context must appear before ## Phases.
 	ctxIdx := strings.Index(md, "## Context")
 	phasesIdx := strings.Index(md, "## Phases")
 	if ctxIdx < 0 || phasesIdx < 0 || ctxIdx > phasesIdx {
 		t.Errorf("Context section must appear before Phases; ctxIdx=%d phasesIdx=%d", ctxIdx, phasesIdx)
 	}
-	// WhatNotToDo, Verification, and Results must appear after all phases.
 	wntIdx := strings.Index(md, "## What Not To Change")
 	vIdx := strings.Index(md, "## Verification")
 	rIdx := strings.Index(md, "## Results")
@@ -459,7 +451,6 @@ func TestRenderPlanFromInfoWithDoc_Summary(t *testing.T) {
 			t.Errorf("rendered plan missing %q\n---\n%s", w, md)
 		}
 	}
-	// Step three has no summary, so "step-three" should NOT be followed by a Summary line.
 	stepThreeIdx := strings.Index(md, "**step-three**")
 	if stepThreeIdx < 0 {
 		t.Fatal("step-three not found in rendered markdown")
@@ -511,10 +502,8 @@ func TestPlanDocument_RoundTrip_Summary(t *testing.T) {
 		Verification: "go test ./...",
 	}
 
-	// Render
 	md := RenderPlanFromInfoWithDoc("Round Trip Goal", doc, steps)
 
-	// Parse back
 	parsedDoc, goal, parsedSteps, err := ParsePlanDocument(md)
 	if err != nil {
 		t.Fatalf("ParsePlanDocument error: %v", err)
@@ -529,7 +518,6 @@ func TestPlanDocument_RoundTrip_Summary(t *testing.T) {
 		t.Fatalf("parsed %d steps, want 3", len(parsedSteps))
 	}
 
-	// Verify summaries round-trip.
 	if parsedSteps[0].Summary != "Lays the groundwork for the feature" {
 		t.Errorf("step 0 Summary = %q, want %q", parsedSteps[0].Summary, "Lays the groundwork for the feature")
 	}
@@ -540,7 +528,6 @@ func TestPlanDocument_RoundTrip_Summary(t *testing.T) {
 		t.Errorf("step 2 Summary = %q, want empty", parsedSteps[2].Summary)
 	}
 
-	// Also verify other fields still round-trip alongside summary.
 	if parsedSteps[0].Verify != "go build ./pkg/core/..." {
 		t.Errorf("step 0 Verify = %q", parsedSteps[0].Verify)
 	}
@@ -583,14 +570,12 @@ Legend: ` + "`[ ]`" + ` pending · ` + "`[~]`" + ` running · ` + "`[x]`" + ` co
 		t.Fatalf("parsed %d steps, want 3", len(steps))
 	}
 
-	// All Summary fields should be empty.
 	for i, s := range steps {
 		if s.Summary != "" {
 			t.Errorf("step %d (%q) Summary = %q, want empty", i, s.Name, s.Summary)
 		}
 	}
 
-	// Verify other fields still parse correctly (backward compat).
 	if steps[0].Status != "complete" {
 		t.Errorf("step 0 status = %q, want complete", steps[0].Status)
 	}
@@ -690,7 +675,6 @@ We will fix it by doing X.
 	if len(steps) != 1 {
 		t.Fatalf("steps = %d, want 1", len(steps))
 	}
-	// The Context should contain both sub-headings and their content.
 	for _, want := range []string{"The Problem", "Something is broken", "The Approach", "We will fix it"} {
 		if !strings.Contains(doc.Context, want) {
 			t.Errorf("doc.Context missing %q; got:\n%s", want, doc.Context)
@@ -858,7 +842,6 @@ func TestPlanDocument_RoundTrip_StructuredContext(t *testing.T) {
 		t.Errorf("parsed Context missing table row\n---\n%s", parsedDoc.Context)
 	}
 
-	// Idempotency: render again from parsed doc/steps, parse, compare context.
 	rendered2 := RenderPlanFromInfoWithDoc(parsedGoal, parsedDoc, parsedSteps)
 	parsedDoc2, _, _, err := ParsePlanDocument(rendered2)
 	if err != nil {

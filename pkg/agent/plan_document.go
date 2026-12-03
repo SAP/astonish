@@ -213,13 +213,11 @@ func renderPlanMarkdownWithDoc(goal string, doc PlanDocumentInfo, steps []planSt
 		sb.WriteString("\n")
 	}
 
-	// Emit optional Status section (plan lifecycle) before Context.
 	if lc := NormalizePlanLifecycle(doc.Lifecycle); lc != "" {
 		sb.WriteString("## Status\n\n")
 		sb.WriteString(lc + "\n\n")
 	}
 
-	// Emit optional Context section before the phases list.
 	if strings.TrimSpace(doc.Context) != "" {
 		sb.WriteString("## Context\n\n")
 		sb.WriteString(strings.TrimRight(downgradeHeadings(doc.Context), "\n"))
@@ -232,7 +230,6 @@ func renderPlanMarkdownWithDoc(goal string, doc PlanDocumentInfo, steps []planSt
 	} else {
 		lastGroup := ""
 		for _, s := range steps {
-			// Emit parallel-group header when the group label changes.
 			if s.parallelGroup != lastGroup {
 				if s.parallelGroup != "" {
 					sb.WriteString(fmt.Sprintf("### ⟳ Parallel group: %s\n\n", s.parallelGroup))
@@ -248,7 +245,6 @@ func renderPlanMarkdownWithDoc(goal string, doc PlanDocumentInfo, steps []planSt
 				line += " — " + s.description
 			}
 			sb.WriteString(line + "\n")
-			// Emit optional summary for the human reviewing the plan.
 			if strings.TrimSpace(s.summary) != "" {
 				sb.WriteString("  Summary: " + strings.TrimSpace(s.summary) + "\n")
 			}
@@ -264,7 +260,6 @@ func renderPlanMarkdownWithDoc(goal string, doc PlanDocumentInfo, steps []planSt
 				}
 				sb.WriteString(fmt.Sprintf("  - File (%s): %s\n", planFileKindLabel(f.Kind), f.Path))
 			}
-			// Emit the optional verification command.
 			if strings.TrimSpace(s.verify) != "" {
 				sb.WriteString("  Verify: " + strings.TrimSpace(s.verify) + "\n")
 			}
@@ -285,7 +280,6 @@ func renderPlanMarkdownWithDoc(goal string, doc PlanDocumentInfo, steps []planSt
 		sb.WriteString("\nLegend: `[ ]` pending · `[~]` running · `[x]` complete · `[!]` failed\n")
 	}
 
-	// Emit optional post-phases narrative sections.
 	if strings.TrimSpace(doc.WhatNotToDo) != "" {
 		sb.WriteString("\n## What Not To Change\n\n")
 		sb.WriteString(strings.TrimRight(downgradeHeadings(doc.WhatNotToDo), "\n"))
@@ -448,7 +442,6 @@ func parsePlanMarkdownFull(md string) (doc PlanDocumentInfo, goal string, steps 
 			continue
 		}
 
-		// Detect ### sub-headers inside Phases (parallel-group markers).
 		if strings.HasPrefix(trimmed, "### ") && currentSection == secPhases {
 			flushDetails()
 			sub := strings.TrimPrefix(trimmed, "### ")
@@ -477,7 +470,6 @@ func parsePlanMarkdownFull(md string) (doc PlanDocumentInfo, goal string, steps 
 			continue
 		}
 
-		// Inside narrative sections: accumulate content lines.
 		if currentSection == secContext || currentSection == secWhatNotToDo || currentSection == secVerification || currentSection == secResults || currentSection == secStatus {
 			sectionLines = append(sectionLines, raw)
 			continue

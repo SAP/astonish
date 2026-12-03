@@ -30,7 +30,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 			}
 			stateDelta[key] = value
 		}
-		// Emit event (no LLMResponse text - state updates are internal)
 		event := &session.Event{
 			Actions: session.EventActions{StateDelta: stateDelta},
 		}
@@ -65,7 +64,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 		return false
 	}
 
-	// Render string values
 	if strVal, ok := valueToUse.(string); ok {
 		valueToUse = a.renderString(strVal, state)
 	}
@@ -81,7 +79,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 		stateDelta[targetVar] = valueToUse
 
 	case "append":
-		// Get existing list
 		existing, err := state.Get(targetVar)
 		var list []any
 		if err == nil && existing != nil {
@@ -93,14 +90,12 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 					list[i] = v
 				}
 			} else {
-				// Initialize new list if type mismatch
 				list = []any{}
 			}
 		} else {
 			list = []any{}
 		}
 
-		// Append
 		if valList, ok := valueToUse.([]any); ok {
 			list = append(list, valList...)
 		} else if valList, ok := valueToUse.([]string); ok {
@@ -118,7 +113,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 		stateDelta[targetVar] = list
 
 	case "increment":
-		// Get increment amount from value field (default to 1)
 		incrementBy := 1
 		if node.Value != nil {
 			switch v := node.Value.(type) {
@@ -134,7 +128,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Get current value (from source_variable or target)
 		var currentVal int
 		sourceVar := node.SourceVariable
 		if sourceVar == "" {
@@ -153,7 +146,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Increment
 		newVal := currentVal + incrementBy
 
 		if err := state.Set(targetVar, newVal); err != nil {
@@ -167,7 +159,6 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 		return false
 	}
 
-	// Emit event with state delta (no LLMResponse text - state updates are internal)
 	event := &session.Event{
 		Actions: session.EventActions{
 			StateDelta: stateDelta,
@@ -179,16 +170,13 @@ func (a *AstonishAgent) handleUpdateStateNode(ctx agent.InvocationContext, node 
 
 // handleToolApproval handles the approval flow when resuming after pause
 func (a *AstonishAgent) handleToolApproval(ctx agent.InvocationContext, state session.State, yield func(*session.Event, error) bool) bool {
-	// Check if user provided approval
 	if ctx.UserContent() == nil || len(ctx.UserContent().Parts) == 0 {
 		return true // No user input, continue
 	}
 
-	// Get the tool name that's awaiting approval
 	toolNameVal, _ := state.Get("approval_tool")
 	toolName, _ := toolNameVal.(string)
 
-	// Extract approval response
 	var responseText string
 	for _, part := range ctx.UserContent().Parts {
 		if part.Text != "" {
@@ -203,7 +191,6 @@ func (a *AstonishAgent) handleToolApproval(ctx agent.InvocationContext, state se
 	approved := responseText == "yes" || responseText == "y" || responseText == "approve"
 
 	if approved {
-		// Get current node for node-scoped approval
 		currentNode := ""
 		if nodeVal, err := state.Get("current_node"); err == nil && nodeVal != nil {
 			if nodeName, ok := nodeVal.(string); ok {
@@ -211,7 +198,6 @@ func (a *AstonishAgent) handleToolApproval(ctx agent.InvocationContext, state se
 			}
 		}
 
-		// Grant approval using the node-scoped key
 		approvalKey := fmt.Sprintf("approval:%s:%s", currentNode, toolName)
 		state.Set(approvalKey, true)
 		state.Set("awaiting_approval", false)
@@ -234,14 +220,12 @@ func (a *AstonishAgent) handleToolApproval(ctx agent.InvocationContext, state se
 			toolName,
 		)
 
-		// Override the user input in the context so the LLM sees the instruction
 		ctx.UserContent().Parts = []*genai.Part{{
 			Text: retryPrompt,
 		}}
 
 		return true // Continue execution with retry prompt
 	} else {
-		// User denied - move to next node
 		state.Set("awaiting_approval", false)
 		state.Set("approval_tool", "")
 		state.Set("approval_args", nil)
@@ -263,7 +247,6 @@ func (a *AstonishAgent) handleToolApproval(ctx agent.InvocationContext, state se
 		}
 		yield(event, nil)
 
-		// Get current node and move to next
 		currentNodeVal, _ := state.Get("current_node")
 		currentNode, _ := currentNodeVal.(string)
 		nextNode, err := a.getNextNode(currentNode, state)
@@ -284,7 +267,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		return false
 	}
 
-	// 1. Get the list to iterate over
 	listKey := strings.Trim(pConfig.ForEach, "{}") // Remove potential braces
 	listVal, err := state.Get(listKey)
 	if err != nil {
@@ -292,7 +274,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		return false
 	}
 
-	// Convert to slice
 	var items []any
 	if l, ok := listVal.([]any); ok {
 		items = l
@@ -323,7 +304,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		return true
 	}
 
-	// 2. Prepare for aggregation
 	if len(node.OutputModel) != 1 {
 		yield(nil, fmt.Errorf("parallel node must have exactly one key in output_model"))
 		return false
@@ -334,29 +314,22 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		break
 	}
 
-	// 3. Execute in Parallel
 	maxConcurrency := 1
 	if pConfig.MaxConcurrency > 0 {
 		maxConcurrency = pConfig.MaxConcurrency
 	}
 
-	// Semaphore to limit concurrency
 	sem := make(chan struct{}, maxConcurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex // Protects results and yield
 
-	// Pre-allocate results to preserve order
 	results := make([]any, len(items))
-	// Track success to know if we should include the result
 	successes := make([]bool, len(items))
 
-	// Initialize progress bar UI
 	prog := ui.NewParallelProgram(len(items), node.Name)
 
-	// Channel to signal UI completion
 	uiDone := make(chan struct{})
 
-	// Run UI in a goroutine
 	go func() {
 		defer close(uiDone)
 		if _, err := prog.Run(); err != nil {
@@ -364,7 +337,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		}
 	}()
 
-	// Wrap yield to be thread-safe and track cancellation
 	yieldCancelled := false
 	safeYield := func(event *session.Event, err error) bool {
 		mu.Lock()
@@ -410,7 +382,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		return true
 	}
 
-	// Track active workers
 	var activeWorkers int32
 
 	for i, item := range items {
@@ -418,21 +389,17 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		go func(idx int, it any) {
 			defer wg.Done()
 
-			// Acquire semaphore
 			sem <- struct{}{}
 
-			// Update active count
 			atomic.AddInt32(&activeWorkers, 1)
 			prog.Send(ui.ActiveCountMsg(atomic.LoadInt32(&activeWorkers)))
 
 			defer func() {
-				// Update active count
 				atomic.AddInt32(&activeWorkers, -1)
 				prog.Send(ui.ActiveCountMsg(atomic.LoadInt32(&activeWorkers)))
 				<-sem
 			}()
 
-			// Check for cancellation or stop flag
 			select {
 			case <-ctx.Done():
 				return
@@ -466,8 +433,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 			// Include node name to avoid collisions between different parallel nodes in the same flow
 			newSessionID := fmt.Sprintf("%s:%s:parallel-%d", ctx.Session().ID(), node.Name, idx)
 
-			// Create a session using the service
-			// We need to pass AppName and UserID if possible
 			createReq := &session.CreateRequest{
 				SessionID: newSessionID,
 			}
@@ -502,12 +467,9 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 				return
 			}
 
-			// Signal UI that item is finished
 			prog.Send(ui.ItemFinishedMsg{})
 
 			if !success {
-				// If execution failed, don't try to get the result
-				// Just return - the error has already been yielded
 				return
 			}
 
@@ -523,21 +485,12 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 
 	wg.Wait()
 
-	// Ensure UI is done (though model handles auto-quit)
-	// We can wait a tiny bit to ensure the final render happens if needed,
-	// but usually wg.Wait() + the model's logic is enough.
 	<-uiDone
 
-	// Check if cancelled during execution (includes errors)
 	if yieldCancelled {
 		return false
 	}
 
-	// 4. Update Parent State with Aggregated Results
-	// Filter results based on success to maintain density if needed,
-	// OR keep them sparse?
-	// The original sequential logic appended only on success.
-	// So we should filter.
 	var finalResults []any
 	for i, s := range successes {
 		if s {
@@ -558,8 +511,6 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 		final = []any{}
 	}
 
-	// Aggregate results based on output_action
-	// If output_action is "append", flatten lists; otherwise keep as-is
 	outputAction := "append" // Default behavior
 	if node.OutputAction != "" {
 		outputAction = node.OutputAction
@@ -626,18 +577,14 @@ func (a *AstonishAgent) handleParallelNode(ctx agent.InvocationContext, node *co
 func (a *AstonishAgent) handleOutputNode(ctx agent.InvocationContext, node *config.Node, state session.State, yield func(*session.Event, error) bool) bool {
 	var parts []string
 	for _, msgPart := range node.UserMessage {
-		// Check if part is a state variable
 		if val, err := state.Get(msgPart); err == nil {
 			parts = append(parts, ui.FormatAsYamlLike(val, 0))
 		} else {
-			// Not a state variable, use as literal
 			parts = append(parts, msgPart)
 		}
 	}
 
 	message := strings.Join(parts, "\n")
-
-	// Emit message event with marker for frontend to preserve whitespace
 
 	evt := &session.Event{
 		LLMResponse: model.LLMResponse{

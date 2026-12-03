@@ -59,7 +59,6 @@ func NewAstonishAgentWithToolsets(cfg *config.AgentConfig, llm model.LLM, tools 
 func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, error] {
 	if a.DebugMode {
 		if a.Toolsets != nil {
-			// Create a minimal context for listing tools
 			roCtx := &minimalReadonlyContext{Context: context.Background()}
 			for _, ts := range a.Toolsets {
 				_, err := ts.Tools(roCtx)
@@ -73,7 +72,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 	state := ctx.Session().State()
 	hasUserInput := ctx.UserContent() != nil && len(ctx.UserContent().Parts) > 0
 
-	// Check if we are resuming from an approval request
 	if hasUserInput {
 		awaiting := false
 		val, err := state.Get("awaiting_approval")
@@ -126,11 +124,9 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 		}
 
 		if awaiting {
-			// Get the tool that was waiting
 			toolName, _ := state.Get("approval_tool")
 			toolNameStr, _ := toolName.(string)
 
-			// Get user response
 			var inputBuilder strings.Builder
 			for _, part := range ctx.UserContent().Parts {
 				if part.Text != "" {
@@ -144,9 +140,7 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			}
 
 			if strings.EqualFold(input, "Yes") {
-				// Approved!
 				if toolNameStr != "" {
-					// Get current node for node-scoped approval
 					currentNode := ""
 					if nodeVal, err := state.Get("current_node"); err == nil && nodeVal != nil {
 						if nodeName, ok := nodeVal.(string); ok {
@@ -180,10 +174,8 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			currentNodeName = "START"
 		}
 
-		// Pending state delta to be attached to the next event
 		pendingStateDelta := make(map[string]any)
 
-		// Wrap yield to inject pendingStateDelta and redact credential values
 		originalYield := yield
 		yield = func(event *session.Event, err error) bool {
 			if event != nil && len(pendingStateDelta) > 0 {
@@ -196,7 +188,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 						event.Actions.StateDelta[k] = v
 					}
 				}
-				// Clear pendingStateDelta so we don't send it again
 				pendingStateDelta = make(map[string]any)
 			}
 			// Redact credential values from LLM text responses before they
@@ -210,18 +201,15 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 		// This mimics Python's behavior of pre-populating keys
 		if currentNodeName == "START" {
 			for _, node := range a.Config.Nodes {
-				// Initialize output_model keys
 				for key := range node.OutputModel {
 					if _, err := state.Get(key); err != nil {
 						val := ""
 						if err := state.Set(key, val); err != nil {
-							// Log error but continue
 							slog.Warn("failed to initialize state key", "key", key, "error", err)
 						}
 						pendingStateDelta[key] = val
 					}
 				}
-				// Initialize raw_tool_output keys
 				for key := range node.RawToolOutput {
 					if _, err := state.Get(key); err != nil {
 						val := ""
@@ -234,7 +222,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			}
 		}
 
-		// Check if we're awaiting tool approval
 		if awaitingApproval, _ := state.Get("awaiting_approval"); awaitingApproval == true {
 			if !a.handleToolApproval(ctx, state, yield) {
 				return
@@ -244,10 +231,8 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			currentNodeName, _ = currentNodeNameVal.(string)
 		}
 
-		// Check if we have user content (meaning this is a resume after user input)
 		hasUserInput := ctx.UserContent() != nil && len(ctx.UserContent().Parts) > 0
 
-		// If we're at START, move to first node
 		if currentNodeName == "START" {
 			nextNode, err := a.getNextNode("START", state)
 			if err != nil {
@@ -255,7 +240,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				return
 			}
 			currentNodeName = nextNode
-			// Main loop will emit the transition
 
 			// Check if first node is an input node - if so, show prompt immediately
 			node, found := a.getNode(currentNodeName)
@@ -288,7 +272,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 								continue
 							}
 						}
-						// Otherwise treat as literal option
 						inputOptions = append(inputOptions, opt)
 					}
 				}
@@ -315,13 +298,11 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				return
 			}
 
-			// Update state
 			if err := state.Set("current_node", currentNodeName); err != nil {
 				slog.Warn("failed to set current_node state", "error", err)
 			}
 		}
 
-		// Handle resume from input
 		if currentNodeName != "START" && currentNodeName != "END" && hasUserInput {
 			node, found := a.getNode(currentNodeName)
 			if found && node.Type == "input" {
@@ -334,7 +315,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				}
 				input := strings.TrimSpace(StripTimestamp(inputBuilder.String()))
 
-				// Build state delta with the input value
 				stateDelta := make(map[string]any)
 				for key := range node.OutputModel {
 					stateDelta[key] = input
@@ -342,7 +322,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 					break
 				}
 
-				// Move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)
@@ -351,20 +330,16 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				stateDelta["current_node"] = nextNode
 				currentNodeName = nextNode
 
-				// Yield event with state delta
 				yield(&session.Event{
 					Actions: session.EventActions{
 						StateDelta: stateDelta,
 					},
 				}, nil)
-				// Main loop will emit the transition for the next node
 			}
 		}
 
-		// Main execution loop
 		for {
 			if currentNodeName == "END" {
-				// Emit transition to END so UI knows we are done
 				if !a.emitNodeTransition("END", state, yield) {
 					return
 				}
@@ -382,18 +357,15 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				return
 			}
 
-			// Emit node transition before processing
 			if !a.emitNodeTransition(currentNodeName, state, yield) {
 				return
 			}
 
-			// Check for Parallel execution
 			if node.Parallel != nil {
 				if !a.handleParallelNode(ctx, node, state, yield) {
 					return
 				}
 
-				// Move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)
@@ -404,10 +376,8 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			}
 
 			if node.Type == "input" {
-				// Render prompt
 				prompt := a.renderString(node.Prompt, state)
 
-				// Resolve options if present
 				var inputOptions []string
 				if len(node.Options) > 0 {
 					for _, opt := range node.Options {
@@ -432,12 +402,10 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 								continue
 							}
 						}
-						// Otherwise treat as literal option
 						inputOptions = append(inputOptions, opt)
 					}
 				}
 
-				// Yield prompt event and update state
 				promptEvent := &session.Event{
 					LLMResponse: model.LLMResponse{
 						Content: &genai.Content{
@@ -462,14 +430,9 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			} else if node.Type == "llm" {
 				success := a.executeLLMNode(ctx, node, currentNodeName, state, yield)
 
-				// Check if node failed and set error flag
 				if !success {
-					// Check if this failure should stop execution
 					hasError, _ := state.Get("_has_error")
 					if hasErrorBool, ok := hasError.(bool); ok && hasErrorBool {
-						// Error occurred and was handled by retry logic
-						// Check if we should stop or continue
-						// For now, transition to END to stop execution
 						if a.DebugMode {
 							slog.Debug("node failed with error, transitioning to END", "node", currentNodeName)
 						}
@@ -480,7 +443,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 					return
 				}
 
-				// Node succeeded - move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)
@@ -492,23 +454,18 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 			} else if node.Type == "tool" {
 				success := a.handleToolNode(ctx, node, state, yield)
 
-				// Check if node failed and set error flag (same pattern as LLM nodes)
 				if !success {
-					// Check if this failure should stop execution
 					hasError, _ := state.Get("_has_error")
 					if hasErrorBool, ok := hasError.(bool); ok && hasErrorBool {
-						// Error occurred and was handled - transition to END
 						if a.DebugMode {
 							slog.Debug("tool node failed with error, transitioning to END", "node", currentNodeName)
 						}
 						currentNodeName = "END"
 						continue
 					}
-					// Node failed but no error flag - this is a pause (e.g., awaiting approval)
 					return
 				}
 
-				// Move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)
@@ -522,7 +479,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 					return
 				}
 
-				// Move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)
@@ -541,7 +497,6 @@ func (a *AstonishAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Even
 				// might be processed before the output content is fully flushed.
 				time.Sleep(50 * time.Millisecond)
 
-				// Move to next node
 				nextNode, err := a.getNextNode(currentNodeName, state)
 				if err != nil {
 					yield(nil, err)

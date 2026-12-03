@@ -110,7 +110,6 @@ func (t *ExecutionTrace) Summary() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	// Distinct tool names
 	toolSet := make(map[string]bool)
 	for _, s := range t.Steps {
 		toolSet[s.ToolName] = true
@@ -121,7 +120,6 @@ func (t *ExecutionTrace) Summary() string {
 	}
 
 	var sb strings.Builder
-	// Truncate user request for readability
 	req := t.UserRequest
 	if len(req) > 100 {
 		req = req[:97] + "..."

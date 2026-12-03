@@ -71,7 +71,6 @@ func (t *sanitizedTool) Declaration() *genai.FunctionDeclaration {
 		decl.ParametersJsonSchema = sanitizeJSONSchema(decl.ParametersJsonSchema, t.debugMode, decl.Name)
 	}
 
-	// Fix Parameters if present (genai.Schema)
 	if decl.Parameters != nil {
 		sanitizeGenaiSchema(decl.Parameters)
 	}
@@ -103,7 +102,6 @@ func (t *sanitizedTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) 
 		req.Config = &genai.GenerateContentConfig{}
 	}
 
-	// Find an existing genai.Tool with FunctionDeclarations
 	var funcTool *genai.Tool
 	for _, gt := range req.Config.Tools {
 		if gt != nil && gt.FunctionDeclarations != nil {
@@ -158,7 +156,6 @@ func sanitizeJSONSchema(schema any, debugMode bool, toolName string) any {
 			}
 		}
 
-		// Recursively fix nested schemas
 		if props, ok := s["properties"].(map[string]any); ok {
 			for key, val := range props {
 				props[key] = sanitizeJSONSchema(val, debugMode, toolName+"."+key)

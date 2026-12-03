@@ -43,7 +43,6 @@ func (m *ADKMockModel) GenerateContent(ctx context.Context, req *model.LLMReques
 			return
 		}
 
-		// Pop the first response
 		content := m.Responses[0]
 		m.Responses = m.Responses[1:]
 
@@ -96,7 +95,6 @@ func TestReActFallbackDirect(t *testing.T) {
 		DebugMode: true,
 	}
 
-	// Session/state
 	state := NewMockState()
 	// Pre-set fallback flag to route directly into ReAct path
 	_ = state.Set("_use_react_fallback", true)
@@ -109,7 +107,6 @@ func TestReActFallbackDirect(t *testing.T) {
 		StateVal: state,
 	}
 
-	// Run and verify spinner and final answer observation; add guards to prevent hangs.
 	seenSpinner := false
 	seenFinal := false
 	steps := 0
@@ -131,19 +128,16 @@ func TestReActFallbackDirect(t *testing.T) {
 		if ev == nil {
 			continue
 		}
-		// Spinner detection
 		if ev.Actions.StateDelta != nil {
 			if _, ok := ev.Actions.StateDelta["_spinner_text"]; ok {
 				seenSpinner = true
 			}
-			// Final Answer detection in StateDelta (key-agnostic)
 			for _, v := range ev.Actions.StateDelta {
 				if s, ok := v.(string); ok && s != "" && strings.Contains(s, "Final Answer: ok") {
 					seenFinal = true
 				}
 			}
 		}
-		// Final Answer detection in streamed content
 		if ev.LLMResponse.Content != nil {
 			for _, part := range ev.LLMResponse.Content.Parts {
 				if part.Text != "" {
@@ -156,7 +150,6 @@ func TestReActFallbackDirect(t *testing.T) {
 				}
 			}
 		}
-		// Also check top-level Content (some events populate Event.Content)
 		if ev.Content != nil {
 			for _, part := range ev.Content.Parts {
 				if part.Text != "" {
@@ -309,7 +302,6 @@ func (m *MockInvocationContext) ToolConfirmation() *toolconfirmation.ToolConfirm
 
 func TestReActFallbackTrigger(t *testing.T) {
 	t.Skip("Skip trigger path due to ADK llmagent nil deref in Flow.callLLM; covered by TestReActFallbackDirect")
-	// Setup
 	calls := 0
 	mockLLM := &MockLLM{
 		GenerateContentFunc: func(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
@@ -370,7 +362,6 @@ func TestReActFallbackTrigger(t *testing.T) {
 		DebugMode: true,
 	}
 
-	// Mock session service
 	state := NewMockState()
 
 	mockSession := &MockSessionService{
@@ -378,13 +369,11 @@ func TestReActFallbackTrigger(t *testing.T) {
 	}
 	agent.SessionService = mockSession
 
-	// Execute
 	ctx := &MockInvocationContext{
 		Context:  context.Background(),
 		StateVal: state,
 	}
 
-	// Run the agent and consume events safely using range over the sequence.
 	fmt.Println("DEBUG: Consuming iterator (range)...")
 	for event, err := range agent.Run(ctx) {
 		fmt.Printf("DEBUG: range received event=%v, err=%v\n", event, err)
@@ -398,8 +387,6 @@ func TestReActFallbackTrigger(t *testing.T) {
 		// Do not fail immediately on interim errors; allow fallback flag to be set
 	}
 
-	// Verify
-	// Check state
 	val, err := state.Get("_use_react_fallback")
 	if err != nil {
 		t.Fatalf("Expected _use_react_fallback to be set")
@@ -481,10 +468,6 @@ func (m *MockAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 	return func(yield func(*session.Event, error) bool) {}
 }
 
-// ============================================================================
-// REGRESSION TESTS - Protect against regressions in display, approvals, etc.
-// ============================================================================
-
 // TestDisplay_WithUserMessage verifies that when user_message is defined,
 // ONLY those variables are displayed to user via _user_message_display marker.
 // Uses ReAct fallback path which processes output_model via FormatOutput.
@@ -535,7 +518,6 @@ func TestDisplay_WithUserMessage(t *testing.T) {
 		StateVal: state,
 	}
 
-	// Track what events we receive
 	seenUserMessageMarker := false
 	rawTextEvents := 0
 
@@ -573,12 +555,10 @@ func TestDisplay_WithUserMessage(t *testing.T) {
 		}
 	}
 
-	// Verify _user_message_display marker was emitted
 	if !seenUserMessageMarker {
 		t.Errorf("expected _user_message_display marker event, but did not see one")
 	}
 
-	// Verify greeting was stored in state
 	greetingVal, err := state.Get("greeting")
 	if err != nil || greetingVal == nil {
 		t.Errorf("expected 'greeting' to be stored in state")
@@ -638,7 +618,6 @@ func TestDisplay_NoUserMessage(t *testing.T) {
 		StateVal: state,
 	}
 
-	// Track events
 	seenUserMessageMarker := false
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -661,12 +640,10 @@ func TestDisplay_NoUserMessage(t *testing.T) {
 		}
 	}
 
-	// Verify NO _user_message_display marker was emitted
 	if seenUserMessageMarker {
 		t.Errorf("expected NO _user_message_display marker for internal node, but saw one")
 	}
 
-	// Verify result was still stored in state (output_model works independently)
 	resultVal, err := state.Get("result")
 	if err != nil || resultVal == nil {
 		t.Errorf("expected 'result' to be stored in state")
@@ -737,7 +714,6 @@ func TestOutputModel_StoresInState(t *testing.T) {
 		_ = ev // Just consume events
 	}
 
-	// Verify both fields stored in state
 	nameVal, _ := state.Get("name")
 	ageVal, _ := state.Get("age")
 
@@ -828,29 +804,21 @@ func TestUserMessageEvent_OnlyHasMarker(t *testing.T) {
 // consumed after execution (each execution requires new approval).
 func TestToolApproval_ConsumedAfterExecution(t *testing.T) {
 	state := NewMockState()
-	// Node-scoped approval key format: approval:<node>:<tool>
 	approvalKey := "approval:test_node:test_tool"
 
-	// Set approval
 	state.Set(approvalKey, true)
 
-	// Simulate tool execution consuming approval
 	approved, _ := state.Get(approvalKey)
 	if approved != true {
 		t.Fatalf("expected approval to be true before execution")
 	}
 
-	// After execution, approval should be consumed (set to false)
 	state.Set(approvalKey, false)
 
-	// Verify approval was consumed
 	approvedAfter, _ := state.Get(approvalKey)
 	if approvedAfter != false {
 		t.Errorf("expected approval to be false after execution, got %v", approvedAfter)
 	}
-
-	// Next execution should require new approval
-	// (This is verified by the state being false)
 }
 
 // TestApprovalState_ClearedAfterExecution verifies that awaiting_approval, approval_tool,
@@ -860,27 +828,21 @@ func TestToolApproval_ConsumedAfterExecution(t *testing.T) {
 func TestApprovalState_ClearedAfterExecution(t *testing.T) {
 	state := NewMockState()
 
-	// Simulate approval request state (as set when a tool needs approval)
 	state.Set("awaiting_approval", true)
 	state.Set("approval_tool", "list_pull_requests")
 	state.Set("approval_args", map[string]any{"owner": "test", "repo": "repo"})
 
-	// Verify initial state
 	awaiting, _ := state.Get("awaiting_approval")
 	if awaiting != true {
 		t.Fatalf("expected awaiting_approval to be true initially")
 	}
 
-	// Simulate what happens when tool is approved:
-	// 1. Set the approval key (node-scoped format: approval:<node>:<tool>)
 	approvalKey := "approval:tool_node:list_pull_requests"
 	state.Set(approvalKey, true)
-	// 2. Clear all approval-related state (this is what the fix does)
 	state.Set("awaiting_approval", false)
 	state.Set("approval_tool", "")
 	state.Set("approval_args", nil)
 
-	// Verify all approval state is cleared
 	awaitingAfter, _ := state.Get("awaiting_approval")
 	if awaitingAfter != false {
 		t.Errorf("expected awaiting_approval to be false after approval, got %v", awaitingAfter)
@@ -895,40 +857,27 @@ func TestApprovalState_ClearedAfterExecution(t *testing.T) {
 	if argsAfter != nil {
 		t.Errorf("expected approval_args to be nil after approval, got %v", argsAfter)
 	}
-
-	// This ensures that subsequent user input (like selecting from an input form)
-	// won't be confused with tool approval responses
 }
-
-// ============================================================================
-// APPROVAL BEHAVIOR GUARANTEE TESTS
-// These tests ensure "One Approval = One Execution" principle
-// ============================================================================
 
 // TestApproval_NodeScopedKeys verifies that approval keys are node-scoped.
 // This prevents approval for one node from being reused by another node using the same tool.
 func TestApproval_NodeScopedKeys(t *testing.T) {
 	state := NewMockState()
 
-	// Two different nodes using the same tool should have different approval keys
 	node1Key := fmt.Sprintf("approval:%s:%s", "check_ytdlp", "shell_command")
 	node2Key := fmt.Sprintf("approval:%s:%s", "check_ffmpeg", "shell_command")
 
-	// Verify keys are different
 	if node1Key == node2Key {
 		t.Fatalf("approval keys should be different for different nodes, got same key: %s", node1Key)
 	}
 
-	// Set approval for node1
 	state.Set(node1Key, true)
 
-	// Verify node2 does NOT have approval (its key is different)
 	node2Approval, _ := state.Get(node2Key)
 	if node2Approval == true {
 		t.Errorf("node2 should NOT have approval when only node1 was approved")
 	}
 
-	// Verify node1 DOES have approval
 	node1Approval, _ := state.Get(node1Key)
 	if node1Approval != true {
 		t.Errorf("node1 should have approval, got %v", node1Approval)
@@ -941,33 +890,24 @@ func TestApproval_ConsumedAfterEachExecution(t *testing.T) {
 	state := NewMockState()
 	approvalKey := "approval:llm_node:shell_command"
 
-	// Simulate first tool call
-	// 1. Check approval - initially false
 	val1, _ := state.Get(approvalKey)
 	if val1 == true {
 		t.Fatalf("approval should be false initially")
 	}
 
-	// 2. User approves
 	state.Set(approvalKey, true)
 
-	// 3. Verify approval is granted
 	val2, _ := state.Get(approvalKey)
 	if val2 != true {
 		t.Fatalf("approval should be true after user approves")
 	}
 
-	// 4. Tool executes and consumes approval
 	state.Set(approvalKey, false)
 
-	// 5. Verify approval is consumed (second call should require new approval)
 	val3, _ := state.Get(approvalKey)
 	if val3 == true {
 		t.Errorf("approval should be consumed (false) after execution, got %v", val3)
 	}
-
-	// 6. Second tool call within same node should require new approval
-	// (This is verified by val3 being false)
 }
 
 // TestApproval_SequentialToolNodes_RequireSeparateApprovals simulates the flow:
@@ -976,35 +916,23 @@ func TestApproval_ConsumedAfterEachExecution(t *testing.T) {
 func TestApproval_SequentialToolNodes_RequireSeparateApprovals(t *testing.T) {
 	state := NewMockState()
 
-	// Node-scoped approval keys
 	node1Key := "approval:check_ytdlp:shell_command"
 	node2Key := "approval:check_ffmpeg:shell_command"
 
-	// Simulate flow execution:
-
-	// Step 1: check_ytdlp node starts, needs approval
 	val, _ := state.Get(node1Key)
 	if val == true {
 		t.Fatalf("check_ytdlp should NOT have approval initially")
 	}
 
-	// Step 2: User approves check_ytdlp
 	state.Set(node1Key, true)
 
-	// Step 3: check_ytdlp executes
-	// (approval should be consumed here, but even if not, node2 has different key)
-
-	// Step 4: Flow transitions to check_ffmpeg
-	// Step 5: check_ffmpeg should NOT have approval (different key)
 	node2Val, _ := state.Get(node2Key)
 	if node2Val == true {
 		t.Errorf("check_ffmpeg should NOT have approval just because check_ytdlp was approved")
 	}
 
-	// Step 6: User must approve check_ffmpeg separately
 	state.Set(node2Key, true)
 
-	// Step 7: Now check_ffmpeg has approval
 	node2ValAfter, _ := state.Get(node2Key)
 	if node2ValAfter != true {
 		t.Errorf("check_ffmpeg should have approval after user approves, got %v", node2ValAfter)
@@ -1017,39 +945,27 @@ func TestApproval_SameToolMultipleCallsInNode(t *testing.T) {
 	state := NewMockState()
 	approvalKey := "approval:run_commands:shell_command"
 
-	// Simulate BeforeToolCallback behavior for 3 tool calls:
-
-	// Call 1: ls
 	call1Approved, _ := state.Get(approvalKey)
 	if call1Approved == true {
 		t.Fatalf("call 1 should NOT have approval initially")
 	}
-	// User approves
 	state.Set(approvalKey, true)
-	// Consume after execution (as BeforeToolCallback does)
 	state.Set(approvalKey, false)
 
-	// Call 2: pwd
 	call2Approved, _ := state.Get(approvalKey)
 	if call2Approved == true {
 		t.Errorf("call 2 should NOT have approval (was consumed), got true")
 	}
-	// User approves
 	state.Set(approvalKey, true)
-	// Consume after execution
 	state.Set(approvalKey, false)
 
-	// Call 3: which ls
 	call3Approved, _ := state.Get(approvalKey)
 	if call3Approved == true {
 		t.Errorf("call 3 should NOT have approval (was consumed), got true")
 	}
-	// User approves
 	state.Set(approvalKey, true)
-	// Consume after execution
 	state.Set(approvalKey, false)
 
-	// Final state should be false (all consumed)
 	finalVal, _ := state.Get(approvalKey)
 	if finalVal == true {
 		t.Errorf("final approval state should be false (consumed), got true")
@@ -1059,34 +975,20 @@ func TestApproval_SameToolMultipleCallsInNode(t *testing.T) {
 // TestApproval_AutoApproval_BypassesCheck verifies that tools_auto_approval
 // bypasses the approval check entirely.
 func TestApproval_AutoApproval_BypassesCheck(t *testing.T) {
-	// When tools_auto_approval is true, the approval check is skipped
-	// This is verified by the code path in handleToolNode and BeforeToolCallback
-	// where they check node.ToolsAutoApproval before checking approval state
-
 	state := NewMockState()
 	approvalKey := "approval:auto_node:shell_command"
 
-	// With auto_approval, the approval key should never be checked
-	// Even if it's false, the tool should execute
 	val, _ := state.Get(approvalKey)
 	if val == true {
 		t.Fatalf("approval key should not be set for auto-approval nodes")
 	}
-
-	// The actual bypass is tested in integration tests,
-	// but this verifies the state remains unaffected
 }
-
-// ============================================================================
-// RAW_TOOL_OUTPUT PERSISTENCE TESTS
-// ============================================================================
 
 // TestRawToolOutput_StoredInState verifies that when a node has raw_tool_output
 // configured, the tool's result is stored in the specified state key.
 func TestRawToolOutput_StoredInState(t *testing.T) {
 	state := NewMockState()
 
-	// Simulate what AfterToolCallback does when raw_tool_output is configured
 	stateKey := "transcript"
 	toolResult := map[string]any{
 		"output": map[string]any{
@@ -1095,18 +997,15 @@ func TestRawToolOutput_StoredInState(t *testing.T) {
 		},
 	}
 
-	// Store the tool result (as AfterToolCallback does)
 	if err := state.Set(stateKey, toolResult); err != nil {
 		t.Fatalf("failed to set state key: %v", err)
 	}
 
-	// Verify the data is stored correctly
 	storedVal, err := state.Get(stateKey)
 	if err != nil {
 		t.Fatalf("expected transcript to be stored in state, got error: %v", err)
 	}
 
-	// Verify it's the actual tool result, not a sanitized message
 	storedMap, ok := storedVal.(map[string]any)
 	if !ok {
 		t.Fatalf("expected stored value to be map[string]any, got %T", storedVal)
@@ -1134,7 +1033,6 @@ func TestRawToolOutput_NotOverwrittenBySanitizedMessage(t *testing.T) {
 	state := NewMockState()
 	stateKey := "transcript"
 
-	// Step 1: Store the actual tool result (as AfterToolCallback does)
 	actualToolResult := map[string]any{
 		"output": map[string]any{
 			"transcript": "This is the actual transcript content that should be preserved.",
@@ -1142,28 +1040,23 @@ func TestRawToolOutput_NotOverwrittenBySanitizedMessage(t *testing.T) {
 	}
 	state.Set(stateKey, actualToolResult)
 
-	// Step 2: The sanitized message that was incorrectly overwriting the state
 	sanitizedMessage := map[string]any{
 		"status":  "success",
 		"message": "Tool 'get_transcript' executed successfully. Its output has been directly stored in the agent's state under the key 'transcript'.",
 	}
 
-	// Step 3: Verify the stored value is the ACTUAL result, not the sanitized message
-	// (The fix ensures we don't overwrite with sanitized message)
 	storedVal, _ := state.Get(stateKey)
 	storedMap, ok := storedVal.(map[string]any)
 	if !ok {
 		t.Fatalf("expected stored value to be map[string]any, got %T", storedVal)
 	}
 
-	// Check that it's NOT the sanitized message
 	if _, hasSanitizedStatus := storedMap["status"]; hasSanitizedStatus {
 		if storedMap["status"] == "success" && storedMap["message"] == sanitizedMessage["message"] {
 			t.Errorf("state was incorrectly overwritten with sanitized message: %v", storedMap)
 		}
 	}
 
-	// Check that it IS the actual tool result
 	if _, hasOutput := storedMap["output"]; !hasOutput {
 		t.Errorf("expected actual tool output with 'output' key, got: %v", storedMap)
 	}
@@ -1172,13 +1065,9 @@ func TestRawToolOutput_NotOverwrittenBySanitizedMessage(t *testing.T) {
 // TestRawToolOutput_EmittedAsStateDelta verifies that raw_tool_output values
 // are emitted as StateDelta events for persistence across session restarts.
 func TestRawToolOutput_EmittedAsStateDelta(t *testing.T) {
-	// This test verifies the new logic that emits raw_tool_output as StateDelta
-	// after an LLM node completes execution.
-
 	state := NewMockState()
 	stateKey := "transcript"
 
-	// Simulate raw_tool_output stored in state
 	transcriptData := map[string]any{
 		"output": map[string]any{
 			"title":      "MCP Tutorial",
@@ -1187,7 +1076,6 @@ func TestRawToolOutput_EmittedAsStateDelta(t *testing.T) {
 	}
 	state.Set(stateKey, transcriptData)
 
-	// Simulate building the StateDelta that should be emitted
 	rawToolOutput := map[string]string{
 		"transcript": "str",
 	}
@@ -1203,7 +1091,6 @@ func TestRawToolOutput_EmittedAsStateDelta(t *testing.T) {
 		}
 	}
 
-	// Verify the delta contains the transcript
 	if len(delta) == 0 {
 		t.Errorf("expected StateDelta to contain raw_tool_output key, got empty delta")
 	}
@@ -1212,7 +1099,6 @@ func TestRawToolOutput_EmittedAsStateDelta(t *testing.T) {
 		t.Errorf("expected StateDelta to contain 'transcript' key, got: %v", delta)
 	}
 
-	// Verify the delta value is the actual data, not a string
 	deltaVal := delta["transcript"]
 	if _, isMap := deltaVal.(map[string]any); !isMap {
 		// Could also be string if that's what was stored
@@ -1226,7 +1112,6 @@ func TestRawToolOutput_EmittedAsStateDelta(t *testing.T) {
 // stored in state survives when the flow pauses for user input and resumes.
 // This simulates the scenario: fetch_transcript -> input -> answer_followup
 func TestRawToolOutput_PersistsAcrossInputNode(t *testing.T) {
-	// Simulate state after fetch_transcript runs
 	state := NewMockState()
 	stateKey := "transcript"
 
@@ -1237,19 +1122,15 @@ func TestRawToolOutput_PersistsAcrossInputNode(t *testing.T) {
 		},
 	}
 
-	// Store the transcript (as AfterToolCallback + StateDelta emission does)
 	state.Set(stateKey, transcriptData)
 
-	// Simulate flow pausing at input node
 	state.Set("waiting_for_input", true)
 	state.Set("current_node", "ask_followup")
 
-	// Simulate user providing input and flow resuming
 	state.Set("waiting_for_input", false)
 	state.Set("followup_question", "What was discussed about MCP?")
 	state.Set("current_node", "answer_followup")
 
-	// Verify transcript is STILL available for the answer_followup node
 	storedVal, err := state.Get(stateKey)
 	if err != nil {
 		t.Fatalf("transcript was lost after input node: %v", err)
@@ -1259,12 +1140,10 @@ func TestRawToolOutput_PersistsAcrossInputNode(t *testing.T) {
 		t.Fatalf("transcript is nil after input node")
 	}
 
-	// Verify it's not an empty string
 	if strVal, isStr := storedVal.(string); isStr && strVal == "" {
 		t.Errorf("transcript became empty string after input node")
 	}
 
-	// Verify it's the actual data
 	storedMap, ok := storedVal.(map[string]any)
 	if !ok {
 		t.Fatalf("expected transcript to be map[string]any, got %T", storedVal)
@@ -1280,10 +1159,8 @@ func TestRawToolOutput_PersistsAcrossInputNode(t *testing.T) {
 func TestRawToolOutput_EmptyValueNotEmittedAsStateDelta(t *testing.T) {
 	state := NewMockState()
 
-	// Initialize with empty string (as done at START of flow)
 	state.Set("transcript", "")
 
-	// Simulate building StateDelta (should skip empty values)
 	rawToolOutput := map[string]string{
 		"transcript": "str",
 	}
@@ -1299,7 +1176,6 @@ func TestRawToolOutput_EmptyValueNotEmittedAsStateDelta(t *testing.T) {
 		}
 	}
 
-	// Delta should be empty because transcript is empty string
 	if len(delta) > 0 {
 		t.Errorf("expected empty StateDelta for empty raw_tool_output, got: %v", delta)
 	}
@@ -1328,14 +1204,12 @@ func TestEmitNodeTransition_IncludesSilentFlag(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Simulate the StateDelta that emitNodeTransition builds
 			node := &config.Node{
 				Name:   "test_node",
 				Type:   "update_state",
 				Silent: tt.nodeSilent,
 			}
 
-			// Build the StateDelta as emitNodeTransition does
 			stateDelta := map[string]any{
 				"current_node":      node.Name,
 				"temp:node_history": []string{node.Name},
@@ -1344,7 +1218,6 @@ func TestEmitNodeTransition_IncludesSilentFlag(t *testing.T) {
 				"silent":            node.Silent,
 			}
 
-			// Verify silent flag is present and has correct value
 			silentVal, ok := stateDelta["silent"].(bool)
 			if !ok {
 				t.Fatalf("expected 'silent' to be a boolean in StateDelta, got %T", stateDelta["silent"])
@@ -1357,18 +1230,12 @@ func TestEmitNodeTransition_IncludesSilentFlag(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// AUTO-APPROVE FEATURE TESTS
-// These tests verify the global AutoApprove flag behavior
-// ============================================================================
-
 // TestAutoApprove_ProtectedToolBypassesApproval verifies that when the agent's
 // AutoApprove flag is true, ProtectedTool.Run bypasses the approval process
 // and directly executes the underlying tool.
 func TestAutoApprove_ProtectedToolBypassesApproval(t *testing.T) {
 	state := NewMockState()
 
-	// Create a mock tool that tracks execution
 	toolExecuted := false
 	mockTool := &MockTool{
 		NameFunc:        func() string { return "test_tool" },
@@ -1379,25 +1246,21 @@ func TestAutoApprove_ProtectedToolBypassesApproval(t *testing.T) {
 		},
 	}
 
-	// Create agent with AutoApprove enabled
 	agent := &AstonishAgent{
 		AutoApprove: true,
 	}
 
-	// Create ProtectedTool wrapping the mock tool
 	protectedTool := &ProtectedTool{
 		Tool:  mockTool,
 		State: state,
 		Agent: agent,
 	}
 
-	// Create mock context
 	mockCtx := &MockInvocationContext{
 		Context:  context.Background(),
 		StateVal: state,
 	}
 
-	// Execute the tool - should bypass approval and execute directly
 	result, err := protectedTool.Run(mockCtx, map[string]any{"arg": "value"})
 
 	if err != nil {
@@ -1412,7 +1275,6 @@ func TestAutoApprove_ProtectedToolBypassesApproval(t *testing.T) {
 		t.Errorf("expected result 'success', got: %v", result["result"])
 	}
 
-	// Verify no approval state was set
 	awaitingApproval, _ := state.Get("awaiting_approval")
 	if awaitingApproval == true {
 		t.Error("expected awaiting_approval to NOT be set when AutoApprove is true")
@@ -1424,7 +1286,6 @@ func TestAutoApprove_ProtectedToolBypassesApproval(t *testing.T) {
 func TestAutoApprove_DisabledRequiresApproval(t *testing.T) {
 	state := NewMockState()
 
-	// Create a mock tool that tracks execution
 	toolExecuted := false
 	mockTool := &MockTool{
 		NameFunc:        func() string { return "test_tool" },
@@ -1435,12 +1296,10 @@ func TestAutoApprove_DisabledRequiresApproval(t *testing.T) {
 		},
 	}
 
-	// Create agent with AutoApprove disabled
 	agent := &AstonishAgent{
 		AutoApprove: false,
 	}
 
-	// Create ProtectedTool wrapping the mock tool with a mock YieldFunc
 	yieldCalled := false
 	protectedTool := &ProtectedTool{
 		Tool:  mockTool,
@@ -1452,16 +1311,13 @@ func TestAutoApprove_DisabledRequiresApproval(t *testing.T) {
 		},
 	}
 
-	// Create mock context
 	mockCtx := &MockInvocationContext{
 		Context:  context.Background(),
 		StateVal: state,
 	}
 
-	// Execute the tool - should request approval (not execute tool directly)
 	result, err := protectedTool.Run(mockCtx, map[string]any{"arg": "value"})
 
-	// When AutoApprove is false, an interrupt error is returned to pause execution
 	if err == nil {
 		t.Fatal("expected an interrupt error when AutoApprove is false")
 	}
@@ -1473,12 +1329,10 @@ func TestAutoApprove_DisabledRequiresApproval(t *testing.T) {
 		t.Error("expected tool NOT to be executed when AutoApprove is false (without prior approval)")
 	}
 
-	// Verify approval was requested (yield was called)
 	if !yieldCalled {
 		t.Error("expected YieldFunc to be called to emit approval request")
 	}
 
-	// Verify approval state was set
 	awaitingApproval, _ := state.Get("awaiting_approval")
 	if awaitingApproval != true {
 		t.Error("expected awaiting_approval to be true when AutoApprove is false")
@@ -1495,12 +1349,10 @@ func TestAutoApprove_DisabledRequiresApproval(t *testing.T) {
 func TestAutoApprove_StructFieldExists(t *testing.T) {
 	agent := &AstonishAgent{}
 
-	// Default should be false
 	if agent.AutoApprove != false {
 		t.Error("expected AutoApprove to default to false")
 	}
 
-	// Should be settable to true
 	agent.AutoApprove = true
 	if agent.AutoApprove != true {
 		t.Error("expected AutoApprove to be settable to true")

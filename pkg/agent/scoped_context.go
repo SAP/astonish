@@ -69,13 +69,11 @@ func (s *ScopedState) Delete(key string) error {
 
 func (s *ScopedState) All() iter.Seq2[string, any] {
 	return func(yield func(string, any) bool) {
-		// Yield local keys
 		for k, v := range s.Local {
 			if !yield(k, v) {
 				return
 			}
 		}
-		// Yield parent keys if not in local
 		for k, v := range s.Parent.All() {
 			if _, ok := s.Local[k]; !ok {
 				if !yield(k, v) {

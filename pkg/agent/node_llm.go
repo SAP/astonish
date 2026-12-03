@@ -59,12 +59,10 @@ func (b *callbackEventBuffer) drain() []*session.Event {
 
 // executeLLMNode executes an LLM node with intelligent retry logic
 func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config.Node, nodeName string, state session.State, yield func(*session.Event, error) bool) bool {
-	// Clear any previous error state at the start
 	state.Set("_has_error", false)
 	state.Set("_last_error", "")
 	state.Set("_error_node", "")
 
-	// Determine max retries
 	maxRetries := 3 // default
 	if node.MaxRetries > 0 {
 		maxRetries = node.MaxRetries
@@ -74,37 +72,29 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 		slog.Warn("starting execute llm node", "component", "retry", "node", nodeName, "max_retries", maxRetries)
 	}
 
-	// Determine retry strategy
 	useIntelligentRetry := true
 	if node.RetryStrategy == "simple" {
 		useIntelligentRetry = false
 	}
 
-	// Error context for intelligent recovery
 	errorHistory := []string{}
-	var lastErr error // Track the last error for use after the loop
+	var lastErr error
 
-	// Retry loop
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if a.DebugMode && attempt > 0 {
 			slog.Warn("retry attempt", "component", "retry", "attempt", attempt+1, "max_retries", maxRetries, "node", nodeName)
 		}
 
-		// Execute the node
 		success, err := a.executeLLMNodeAttempt(ctx, node, nodeName, state, yield)
 		lastErr = err // Track the last error
 
 		if success {
-			// Success! Clear any error state and return
 			state.Set("_error_context", nil)
 			state.Set("_has_error", false)
 			return true
 		}
 
-		// Node failed - decide whether to retry
 		if err == nil {
-			// No error but failed - check if we're pausing for user approval
-			// This is a valid pause state, not a failure!
 			awaitingApproval, _ := state.Get("awaiting_approval")
 			if isAwaiting, ok := awaitingApproval.(bool); ok && isAwaiting {
 				if a.DebugMode {
@@ -119,7 +109,6 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 			return false
 		}
 
-		// Build error context
 		errCtx := ErrorContext{
 			NodeName:       nodeName,
 			NodeType:       node.Type,
@@ -130,14 +119,11 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 			PreviousErrors: errorHistory,
 		}
 
-		// Store error context in state
 		state.Set("_error_context", errCtx)
 		state.Set("_has_error", true)
 
-		// Check if this is the last attempt
 		isLastAttempt := (attempt >= maxRetries-1)
 
-		// Decide whether to retry using intelligent recovery or simple retry
 		var shouldRetry bool
 		var errorTitle string
 		var oneLiner string
@@ -219,7 +205,6 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 					},
 				},
 			}, nil) {
-				// Yield was cancelled, stop immediately
 				return false
 			}
 
@@ -237,7 +222,6 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 		}
 
 		if !shouldRetry {
-			// Error recovery decided to abort - don't retry
 			if a.DebugMode {
 				slog.Warn("error recovery decided to abort", "component", "retry", "explanation", explanation)
 			}
@@ -280,7 +264,6 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 					},
 				},
 			}, nil) {
-				// Yield was cancelled, stop immediately
 				return false
 			}
 
@@ -293,16 +276,13 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 				slog.Warn("abort message yielded, breaking retry loop", "component", "retry")
 			}
 
-			// Break out of retry loop - error recovery decided not to retry
 			break
 		}
 
-		// Continue with retry
 		if a.DebugMode {
 			slog.Warn("proceeding with retry", "component", "retry", "attempt", attempt+2, "max_retries", maxRetries)
 		}
 
-		// Add error to history
 		errorHistory = append(errorHistory, err.Error())
 
 		// Exponential backoff before retry: 2s, 4s, 8s, ...
@@ -316,9 +296,7 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 		}
 		select {
 		case <-time.After(backoff):
-			// Backoff complete, proceed with retry
 		case <-ctx.Done():
-			// Context cancelled during backoff — stop retrying
 			if a.DebugMode {
 				slog.Warn("context cancelled during retry backoff", "component", "retry", "node", nodeName)
 			}
@@ -327,16 +305,11 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 			state.Set("_has_error", true)
 			return false
 		}
-
-		// Continue to next attempt
 	}
 
-	// If we exit the loop, it means we exhausted retries or error recovery decided to abort
-	// Check if there's an error transition in the flow for this node
 	nextNode, transErr := a.getNextNode(nodeName, state)
 
 	if transErr != nil || nextNode == "" {
-		// No error transition configured - stop execution with error
 		if a.DebugMode {
 			slog.Warn("no error transition found, stopping execution", "component", "retry", "node", nodeName)
 		}
@@ -344,8 +317,6 @@ func (a *AstonishAgent) executeLLMNode(ctx agent.InvocationContext, node *config
 		return false
 	}
 
-	// There is a transition (possibly to an error handler node)
-	// Return false to indicate failure, let the main loop handle the transition
 	if a.DebugMode {
 		slog.Warn("error transition found", "component", "retry", "from_node", nodeName, "to_node", nextNode)
 	}
@@ -363,7 +334,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 	defer cancel()
 	ctx = ctx.WithContext(timeoutCtx)
 
-	// Render prompt and system instruction
 	userPrompt := a.renderString(node.Prompt, state)
 	systemInstruction := a.renderString(node.System, state)
 
@@ -382,8 +352,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		systemInstruction += rawCtx
 	}
 
-	// Use system instruction as the main instruction for the agent
-	// This ensures it goes to the System Prompt in the LLM request
 	instruction := systemInstruction
 
 	// If no system instruction, use the user prompt as instruction (fallback behavior)
@@ -411,9 +379,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		slog.Debug("final system instruction", "instruction", instruction)
 	}
 
-	// Manually append the User Message to the session history
-	// This ensures that the LLM sees a User Message even if llmagent doesn't pick it up from context
-	// or if history is empty.
 	userEvent := &session.Event{
 		InvocationID: ctx.InvocationID(),
 		Branch:       ctx.Branch(),
@@ -462,20 +427,15 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		}
 	}
 
-	// 2. Initialize LLM Agent
-	// We need to pass tools if the node uses them
 	var nodeTools []tool.Tool
 	if node.Tools {
-		// Validate that all selected tools exist
 		if len(node.ToolsSelection) > 0 {
 			foundTools := make(map[string]bool)
 
-			// Check internal tools
 			for _, t := range a.Tools {
 				foundTools[t.Name()] = true
 			}
 
-			// Check MCP toolsets
 			if len(a.Toolsets) > 0 {
 				minimalCtx := &minimalReadonlyContext{Context: ctx}
 				for _, ts := range a.Toolsets {
@@ -502,7 +462,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Filter based on ToolsSelection
 		if len(node.ToolsSelection) > 0 {
 
 			for _, t := range a.Tools {
@@ -517,9 +476,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 
 		} else {
-			// If no selection, add all? Or none?
-			// Python adds all if selection is empty?
-			// For now, assume selection is required
 
 			nodeTools = a.Tools
 		}
@@ -527,23 +483,17 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 
 	}
 
-	// Inject tool use instruction if tools are enabled
-	// Inject tool use instruction if tools are enabled
 	if node.Tools {
 		instruction += "\n\nIMPORTANT: You have access to tools that you MUST use to complete this task. Do not describe what you would do or say you are waiting for results. Instead, immediately call the appropriate tool with the required parameters. The tools are available and ready to use right now."
 	}
 
-	// Inject instruction for raw_tool_output
 	if len(node.RawToolOutput) > 0 {
 		instruction += "\n\nIMPORTANT: The tool will return the raw content directly to the state. Your final task for this step is to confirm its retrieval."
 	}
 
-	// Build OutputSchema from output_model if defined
-	// This leverages ADK's native structured output support
 	var outputSchema *genai.Schema
 	var outputKey string
 	if len(node.OutputModel) > 0 {
-		// Add explicit instruction about the required output format
 		instruction += "\n\nIMPORTANT: Your response MUST be a valid JSON object with the following structure:\n"
 		instruction += "{\n"
 		for key, typeName := range node.OutputModel {
@@ -595,16 +545,8 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			Required:   required,
 		}
 
-		// If there is only one output key, we might want to map it directly
-		// But for now, we stick to the map/object structure
 	}
 
-	// Create ADK llmagent for this node
-	// Strategy:
-	// - Internal tools go via Tools field
-	// - MCP toolsets go via Toolsets field
-	// - OutputSchema is used for structured output (replaces manual JSON parsing)
-	// Declare l (agent) early so it can be captured by the callback
 	var l agent.Agent
 
 	var llmAgent agent.Agent
@@ -618,24 +560,18 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 
 	var internalTools []tool.Tool
 	if node.Tools {
-		// Add universal instruction for tool-enabled nodes to prevent repeating completed work
-		// This helps models like GPT that may not correctly interpret conversation history
 		instruction += "\n\nIMPORTANT: When executing tools, check the conversation history first. " +
 			"If a tool has already been called and returned a successful result (not 'pending_approval'), " +
 			"do NOT call that tool again. Proceed only with tools that haven't completed successfully yet."
 
-		// Prepare internal tools (no wrapping needed - callback handles approval)
 		if len(nodeTools) > 0 {
 			internalTools = append(internalTools, nodeTools...)
 		}
 
-		// Prepare MCP toolsets (no wrapping needed - callback handles approval)
 		var mcpToolsets []tool.Toolset
 		if len(a.Toolsets) > 0 {
 			for _, ts := range a.Toolsets {
-				// Skip toolsets that don't contain any of the requested tools (if filtering is enabled)
 				if len(node.ToolsSelection) > 0 {
-					// Check if this toolset has any of the requested tools
 					minimalCtx := &minimalReadonlyContext{Context: ctx}
 					tsTools, err := ts.Tools(minimalCtx)
 					if err != nil {
@@ -668,10 +604,8 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Apply tools_selection filter if specified
 		if len(node.ToolsSelection) > 0 {
 
-			// Filter internal tools
 			var filteredInternalTools []tool.Tool
 			for _, t := range internalTools {
 				toolName := t.Name()
@@ -684,7 +618,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 			internalTools = filteredInternalTools
 
-			// Wrap MCP toolsets with FilteredToolset to filter tools
 			var filteredMCPToolsets []tool.Toolset
 			for _, ts := range mcpToolsets {
 				filteredMCPToolsets = append(filteredMCPToolsets, &FilteredToolset{
@@ -696,7 +629,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 
 		}
 
-		// Create BeforeToolCallback for approval if needed
 		var beforeToolCallbacks []llmagent.BeforeToolCallback
 		var afterToolCallbacks []llmagent.AfterToolCallback
 
@@ -809,8 +741,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			})
 		}
 
-		// Add AfterToolCallback for debugging and raw_tool_output handling.
-		// Wraps buildAfterToolCallback with credential and pending secret placeholder restore.
 		innerAfterTool := a.buildAfterToolCallback(node, state, cbBuf)
 		afterToolCallbacks = []llmagent.AfterToolCallback{
 			func(ctx tool.Context, t tool.Tool, args map[string]any, result map[string]any, err error) (map[string]any, error) {
@@ -840,7 +770,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			AfterToolCallbacks:  afterToolCallbacks,
 		})
 	} else {
-		// No tools enabled
 		llmAgent, err = llmagent.New(llmagent.Config{
 			Name:  nodeName,
 			Model: a.LLM,
@@ -852,9 +781,8 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			OutputKey:    outputKey,
 		})
 	}
-	l = llmAgent // Assign to 'l' after creation
+	l = llmAgent
 
-	// Wrap session in LiveSession to ensure fresh history with node-scoped filtering
 	liveSess := &LiveSession{
 		service: a.SessionService,
 		ctx:     ctx,
@@ -873,14 +801,12 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		agent:             l,
 	}
 
-	// Use scopedCtx for Run
 	ctx = scopedCtx
 
 	if err != nil {
 		return false, fmt.Errorf("failed to create llmagent: %w", err)
 	}
 
-	// Reset the pause flag before starting
 	state.Set("force_pause", false)
 
 	// NOTE: Text suppression is now handled by console.go buffering logic.
@@ -889,11 +815,10 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 
 	// Run the agent - ADK handles everything (native function calling)
 	var fullResponse strings.Builder
-	var debugTextBuffer strings.Builder // Buffer for debug output
+	var debugTextBuffer strings.Builder
 	toolCallCount := 0
 	const maxToolCalls = 20 // Maximum tool calls to prevent infinite loops
 
-	// Check if we should use ReAct fallback
 	useReActFallback := false
 	if fallbackVal, err := state.Get("_use_react_fallback"); err == nil {
 		if b, ok := fallbackVal.(bool); ok && b {
@@ -905,15 +830,12 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		return a.executeReActFallback(ctx, node, nodeName, state, yield, internalTools, instruction, userPrompt)
 	}
 
-	// We'll wrap the iteration in a function to allow retry
 	runAgent := func() iter.Seq2[*session.Event, error] {
 		return l.Run(ctx)
 	}
 
-	// Execute with fallback retry
 	for event, err := range runAgent() {
 		if err != nil {
-			// Check for "Tool calling is not supported" error or OpenRouter 404
 			if strings.Contains(err.Error(), "Tool calling is not supported") ||
 				strings.Contains(err.Error(), "No endpoints found that support tool use") ||
 				strings.Contains(err.Error(), "Function calling is not enabled") ||
@@ -933,9 +855,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			return false, err
 		}
 
-		// [ERROR HANDLING] Track tool errors but let them flow to the LLM
-		// The LLM needs to see the error response to understand the tool failed
-		// We'll stop after the LLM processes the error
 		hasToolError := false
 		var toolErrorMsg string
 		if event.LLMResponse.Content != nil {
@@ -968,7 +887,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Debug logging for event flow
 		if a.DebugMode {
 			if event.LLMResponse.Content != nil {
 				for _, part := range event.LLMResponse.Content.Parts {
@@ -988,7 +906,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Accumulate text response for output_model (Unconditionally at start of loop)
 		if event.LLMResponse.Content != nil {
 			for _, part := range event.LLMResponse.Content.Parts {
 				if part.Text != "" {
@@ -997,7 +914,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Count tool calls to prevent infinite loops
 		if event.LLMResponse.Content != nil {
 			for _, part := range event.LLMResponse.Content.Parts {
 				if part.FunctionCall != nil {
@@ -1008,7 +924,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// Hard limit to prevent infinite loops
 		if toolCallCount > maxToolCalls {
 			if a.DebugMode {
 				slog.Debug("tool call limit exceeded", "max_tool_calls", maxToolCalls, "node", nodeName)
@@ -1016,7 +931,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			return false, fmt.Errorf("tool call limit exceeded (%d) for node '%s'", maxToolCalls, nodeName)
 		}
 
-		// 1. Determine if this event should be displayed to the user
 		shouldYieldEvent := true
 
 		if event.LLMResponse.Content != nil && len(event.LLMResponse.Content.Parts) > 0 {
@@ -1038,7 +952,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// 2. FORWARD the event if it should be displayed
 		if shouldYieldEvent {
 			if !yield(event, nil) {
 				return false, nil
@@ -1055,21 +968,16 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 			}
 		}
 
-		// 2a. If we detected a tool error, stop after yielding the error response
-		// This allows the LLM to see the error before we stop
 		if hasToolError {
 			return false, fmt.Errorf("%s", toolErrorMsg)
 		}
 
-		// 2b. CHECK FOR INTERRUPT SIGNAL
-		// If the tool set this flag, we must stop immediately
 		if shouldPause, _ := state.Get("force_pause"); shouldPause == true {
 			// Clear the flag so it doesn't block the next run
 			state.Set("force_pause", false)
 			return false, nil // Stops the loop, effectively pausing the agent
 		}
 
-		// 4. Handle raw_tool_output state updates
 		if event.LLMResponse.Content != nil {
 			for _, part := range event.LLMResponse.Content.Parts {
 				if part.FunctionResponse != nil {
@@ -1084,7 +992,6 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		}
 	}
 
-	// Print accumulated debug text
 	if a.DebugMode && debugTextBuffer.Len() > 0 {
 		slog.Debug("full llm response", "response", debugTextBuffer.String())
 	}
@@ -1093,10 +1000,7 @@ func (a *AstonishAgent) executeLLMNodeAttempt(ctx agent.InvocationContext, node 
 		slog.Debug("after llmagent run loop", "output_model_length", len(node.OutputModel), "user_message_length", len(node.UserMessage))
 	}
 
-	// Distribute output_model values by parsing the LLM's text response
-	// ADK's OutputSchema doesn't work reliably with tool-enabled nodes
 	if len(node.OutputModel) > 0 {
-		// Get the accumulated text response
 		responseText := strings.TrimSpace(fullResponse.String())
 
 		if a.DebugMode {

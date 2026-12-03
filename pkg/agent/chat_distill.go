@@ -53,14 +53,11 @@ func reconstructTracesFromService(ctx context.Context, svc session.Service, ds D
 			continue
 		}
 
-		// User message starts a new trace
 		if event.Author == "user" {
-			// Finalize previous trace if it exists
 			if current != nil {
 				current.Finalize()
 				traces = append(traces, current)
 			}
-			// Extract user text
 			var userText string
 			for _, p := range event.LLMResponse.Content.Parts {
 				if p.Text != "" {
@@ -75,7 +72,6 @@ func reconstructTracesFromService(ctx context.Context, svc session.Service, ds D
 			continue
 		}
 
-		// Agent events — only process if we have an active trace
 		if current == nil {
 			continue
 		}
@@ -91,7 +87,6 @@ func reconstructTracesFromService(ctx context.Context, svc session.Service, ds D
 				toolArgs := pendingCalls[toolName]
 				delete(pendingCalls, toolName)
 
-				// Determine success from the response map
 				success := true
 				var errMsg string
 				if part.FunctionResponse.Response != nil {
@@ -118,7 +113,6 @@ func reconstructTracesFromService(ctx context.Context, svc session.Service, ds D
 				current.Steps = append(current.Steps, step)
 			}
 
-			// Text after tool calls is the final output
 			if part.Text != "" && !part.Thought && part.FunctionCall == nil && part.FunctionResponse == nil {
 				if len(current.Steps) > 0 {
 					cleaned := thinkTagPattern.ReplaceAllString(part.Text, "")
@@ -128,7 +122,6 @@ func reconstructTracesFromService(ctx context.Context, svc session.Service, ds D
 		}
 	}
 
-	// Finalize the last trace
 	if current != nil {
 		current.Finalize()
 		traces = append(traces, current)
@@ -182,7 +175,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 		}
 	}
 
-	// Filter traces that have tool calls (conversational turns are not distillable)
 	var substantive []*ExecutionTrace
 	for _, t := range sessionTraces {
 		if t.ToolCallCount() > 0 {
@@ -206,7 +198,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 		return desc, nil
 	}
 
-	// Multiple traces — ask the LLM to identify the primary task
 	if c.FlowDistiller == nil {
 		// No LLM available for assessment, fall back to most recent substantive trace
 		last := substantive[len(substantive)-1]
@@ -220,7 +211,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 		return desc, nil
 	}
 
-	// Build assessment prompt
 	var sb strings.Builder
 	sb.WriteString("Analyze these conversation traces and identify the primary TASK worth saving as a reusable workflow.\n\n")
 
@@ -240,7 +230,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 
 	response, err := c.FlowDistiller.LLM(ctx, sb.String())
 	if err != nil {
-		// Fall back to most recent substantive trace
 		last := substantive[len(substantive)-1]
 		desc := fmt.Sprintf("%s (%d tool calls)", last.UserRequest, last.ToolCallCount())
 		c.traceMu.Lock()
@@ -252,7 +241,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 		return desc, nil
 	}
 
-	// Parse response
 	var selectedIndices []int
 	var description string
 	for _, line := range strings.Split(response, "\n") {
@@ -271,7 +259,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 		}
 	}
 
-	// Build the selected traces list
 	var selected []*ExecutionTrace
 	if len(selectedIndices) > 0 {
 		for _, idx := range selectedIndices {
@@ -283,7 +270,6 @@ func (c *ChatAgent) PreviewDistill(ctx context.Context, ds DistillSession) (stri
 	}
 
 	if description == "" {
-		// Build description from selected traces
 		var reqs []string
 		for _, t := range selected {
 			reqs = append(reqs, t.UserRequest)
@@ -342,7 +328,6 @@ func (c *ChatAgent) ConfirmAndDistill(ctx context.Context, ds DistillSession, pr
 
 	print("Distilling execution into a reusable flow...\n")
 
-	// Run distillation
 	result, err := c.FlowDistiller.Distill(ctx, DistillRequest{
 		UserRequest: merged.UserRequest,
 		Trace:       merged,
@@ -390,7 +375,6 @@ func (c *ChatAgent) ConfirmAndDistill(ctx context.Context, ds DistillSession, pr
 
 	// Personal mode — write to local filesystem + FlowRegistry
 
-	// Determine save directory
 	saveDir := c.FlowSaveDir
 	if saveDir == "" {
 		configDir, cfgErr := os.UserConfigDir()
@@ -400,12 +384,10 @@ func (c *ChatAgent) ConfirmAndDistill(ctx context.Context, ds DistillSession, pr
 		saveDir = filepath.Join(configDir, "astonish", "flows")
 	}
 
-	// Create the directory if it doesn't exist
 	if mkErr := os.MkdirAll(saveDir, 0755); mkErr != nil {
 		return fmt.Errorf("failed to create flow directory: %w", mkErr)
 	}
 
-	// Save the YAML file
 	filename := result.FlowName + ".yaml"
 	flowPath := filepath.Join(saveDir, filename)
 
@@ -419,7 +401,6 @@ func (c *ChatAgent) ConfirmAndDistill(ctx context.Context, ds DistillSession, pr
 		return fmt.Errorf("failed to write flow file: %w", writeErr)
 	}
 
-	// Register in the flow registry
 	if c.FlowRegistry != nil {
 		entry := FlowRegistryEntry{
 			FlowFile:    filename,
@@ -511,7 +492,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 		return nil
 	}
 
-	// Parse YAML to find input node names and their prompts
 	var flow flowYAML
 	if err := yaml.Unmarshal([]byte(yamlStr), &flow); err != nil {
 		if c.DebugMode {
@@ -563,7 +543,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 		}
 	}
 
-	// Build a prompt for the LLM to fill in the parameter values
 	var sb strings.Builder
 	sb.WriteString("Given this execution trace, determine the concrete value for each input parameter.\n\n")
 
@@ -603,7 +582,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 	sb.WriteString("Look in the tool arguments (especially shell commands, API calls) and the agent output for concrete values.\n")
 	sb.WriteString("Extract values like URLs, credential names, IDs, region names, hostnames, paths, etc. directly from the trace.\n\n")
 	sb.WriteString("Respond with ONLY the values, one per line, using the NODE NAME as the key:\n")
-	// Provide a concrete example using the actual input names
 	if len(inputs) > 0 {
 		sb.WriteString("Example format:\n")
 		for _, inp := range inputs {
@@ -619,7 +597,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 		slog.Debug("llm param extraction prompt", "component", "chat", "prompt", prompt)
 	}
 
-	// Call LLM
 	response, err := c.FlowDistiller.LLM(context.Background(), prompt)
 	if err != nil {
 		if c.DebugMode {
@@ -656,7 +633,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 			continue
 		}
 
-		// Direct match: key is a node name
 		if validNames[key] {
 			resolved[key] = val
 			continue
@@ -669,7 +645,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 		}
 	}
 
-	// Build result in input order
 	var params []string
 	for _, inp := range inputs {
 		if val, ok := resolved[inp.name]; ok {
@@ -681,8 +656,6 @@ func (c *ChatAgent) extractInputParams(ctx context.Context, yamlStr string, trac
 
 	return params
 }
-
-// --- Interactive Distill Review Methods ---
 
 // DistillToReview runs flow distillation and stores the result as a review draft
 // instead of saving immediately. Returns the DistillReview for the frontend to
@@ -773,7 +746,6 @@ func (c *ChatAgent) ModifyDistillReview(ctx context.Context, sessionID string, c
 		return nil, fmt.Errorf("flow distillation is not configured")
 	}
 
-	// Build modification request with history
 	modReq := DistillModifyRequest{
 		CurrentYAML:   review.YAML,
 		ChangeRequest: changeRequest,
@@ -782,7 +754,6 @@ func (c *ChatAgent) ModifyDistillReview(ctx context.Context, sessionID string, c
 		DryRunError:   review.LastDryRunError,
 	}
 
-	// Include the original trace if available
 	if len(review.Traces) > 0 {
 		modReq.OriginalTrace = c.mergeTraces(review.Traces)
 	}
@@ -792,10 +763,8 @@ func (c *ChatAgent) ModifyDistillReview(ctx context.Context, sessionID string, c
 		if result == nil {
 			return nil, fmt.Errorf("flow modification failed: %w", err)
 		}
-		// Continue with best-effort result
 	}
 
-	// Update the review
 	c.traceMu.Lock()
 	review.YAML = result.YAML
 	review.FlowName = result.FlowName
@@ -848,7 +817,6 @@ func (c *ChatAgent) SaveDistillReview(ctx context.Context, sessionID string) (fi
 
 	// Personal mode — write to local filesystem + FlowRegistry
 
-	// Determine save directory
 	saveDir := c.FlowSaveDir
 	if saveDir == "" {
 		configDir, cfgErr := os.UserConfigDir()
@@ -1008,7 +976,6 @@ func (c *ChatAgent) DryRunDistilledFlow(ctx context.Context, sessionID string) (
 		return nil, fmt.Errorf("no flow YAML to execute")
 	}
 
-	// Extract input parameters from the original trace
 	params := make(map[string]string)
 	if len(review.Traces) > 0 {
 		paramLines := c.extractInputParams(ctx, review.YAML, review.Traces[0])
@@ -1028,7 +995,6 @@ func (c *ChatAgent) DryRunDistilledFlow(ctx context.Context, sessionID string) (
 		)
 	}
 
-	// Execute the flow
 	result, err := c.FlowRunner(ctx, review.YAML, params)
 	if err != nil {
 		return nil, fmt.Errorf("flow execution error: %w", err)
@@ -1060,7 +1026,6 @@ func (c *ChatAgent) EvaluateDryRunResult(ctx context.Context, sessionID string, 
 		return c.staticDryRunSummary(result)
 	}
 
-	// Build context for the LLM evaluation
 	var evalCtx strings.Builder
 	evalCtx.WriteString("You are evaluating the results of a test execution of a flow.\n\n")
 	evalCtx.WriteString("## Flow Description\n")

@@ -26,7 +26,6 @@ func (a *AstonishAgent) getNextNode(current string, state session.State) (string
 			if item.To != "" {
 				return item.To, nil
 			}
-			// Check edges
 			for _, edge := range item.Edges {
 				result := a.evaluateCondition(edge.Condition, state)
 				if result {
@@ -35,7 +34,6 @@ func (a *AstonishAgent) getNextNode(current string, state session.State) (string
 			}
 		}
 	}
-	// If START has no outgoing connection, gracefully go to END
 	if current == "START" {
 		return "END", nil
 	}
@@ -43,15 +41,12 @@ func (a *AstonishAgent) getNextNode(current string, state session.State) (string
 }
 
 func (a *AstonishAgent) evaluateCondition(condition string, state session.State) bool {
-	// Handle simple "true" condition
 	if condition == "true" {
 		return true
 	}
 
-	// Convert session.State to map[string]interface{}
 	stateMap := a.stateToMap(state)
 
-	// Use Starlark evaluator
 	result, err := EvaluateCondition(condition, stateMap)
 	if err != nil {
 		if a.DebugMode {
@@ -63,11 +58,9 @@ func (a *AstonishAgent) evaluateCondition(condition string, state session.State)
 	return result
 }
 
-// stateToMap converts session.State to map[string]interface{}
 func (a *AstonishAgent) stateToMap(state session.State) map[string]interface{} {
 	stateMap := make(map[string]interface{})
 
-	// Use the All() iterator to get all key-value pairs
 	for key, value := range state.All() {
 		stateMap[key] = value
 	}
@@ -91,15 +84,11 @@ func (a *AstonishAgent) renderString(tmpl string, state session.State) string {
 		return fmt.Sprintf("\x00CRED_%d\x00", idx)
 	})
 
-	// Convert state to map once for efficiency if needed, but renderString might be called often
-	// For now, convert inside the loop or pass it?
-	// stateToMap is relatively cheap if state is small.
 	stateMap := a.stateToMap(state)
 
 	result := re.ReplaceAllStringFunc(tmpl, func(match string) string {
 		expr := match[1 : len(match)-1]
 
-		// Try to evaluate the expression using Starlark
 		val, err := EvaluateExpression(expr, stateMap)
 		if err != nil {
 			// If evaluation fails, the placeholder doesn't exist in state
@@ -112,7 +101,6 @@ func (a *AstonishAgent) renderString(tmpl string, state session.State) string {
 		}
 
 		if val == nil {
-			// Value is nil, convert to angle brackets
 			if a.DebugMode {
 				slog.Debug("renderString: converting placeholder to angle brackets (value is nil)", "expr", expr)
 			}
@@ -126,7 +114,6 @@ func (a *AstonishAgent) renderString(tmpl string, state session.State) string {
 		return formatted
 	})
 
-	// Restore protected credential placeholders
 	for i, orig := range credHoles {
 		result = strings.Replace(result, fmt.Sprintf("\x00CRED_%d\x00", i), orig, 1)
 	}
@@ -185,11 +172,9 @@ func (a *AstonishAgent) cleanAndFixJson(input string) string {
 	}
 
 	if startIdx == -1 {
-		// No JSON found, return as-is
 		return trimmed
 	}
 
-	// Find the matching closing bracket with proper string handling
 	endChar := "]"
 	if startChar == "{" {
 		endChar = "}"
@@ -203,7 +188,6 @@ func (a *AstonishAgent) cleanAndFixJson(input string) string {
 	for i := startIdx; i < len(trimmed); i++ {
 		ch := trimmed[i]
 
-		// Handle string escaping
 		if escapeNext {
 			escapeNext = false
 			continue
@@ -217,7 +201,6 @@ func (a *AstonishAgent) cleanAndFixJson(input string) string {
 			continue
 		}
 
-		// Only count brackets outside of strings
 		if !inString {
 			if string(ch) == startChar {
 				depth++
@@ -258,7 +241,6 @@ func getKeysStr(m map[string]string) []string {
 	return keys
 }
 
-// emitNodeTransition emits a node transition event
 func (a *AstonishAgent) emitNodeTransition(nodeName string, state session.State, yield func(*session.Event, error) bool) bool {
 	if nodeName == "END" {
 		event := &session.Event{
@@ -272,13 +254,11 @@ func (a *AstonishAgent) emitNodeTransition(nodeName string, state session.State,
 		return yield(event, nil)
 	}
 
-	// Get node info
 	node, found := a.getNode(nodeName)
 	if !found {
 		return true
 	}
 
-	// Add to node history
 	historyVal, _ := state.Get("temp:node_history")
 	history, ok := historyVal.([]string)
 	if !ok {

@@ -124,10 +124,13 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 			// The title-question runtime never provisions compute. Only its exact
 			// released checkpoint with no Home and no executor control is exempt.
 			return nil
-		} else if _, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend); supported {
-			return store.ErrBotUnsupported // legacy compute has no immutable deletion authority
-		} else if _, durable := repo.(store.BotRunExecutorStore); durable {
-			return store.ErrBotConflict // an executor-capable store cannot accept alias-only proof
+		}
+		// Missing executor control does not prove no compute. Continue only to the
+		// exact generic cleanup receipt path below, which rechecks typed control and
+		// physical proof under the root fence. This is required for version-zero
+		// attempts; a version-one record without its control remains fail-closed.
+		if errors.Is(lookupErr, store.ErrBotNotFound) && run.Status != store.RunInterrupted && !run.Status.Terminal() {
+			return store.ErrBotConflict
 		}
 	}
 	if handoff {

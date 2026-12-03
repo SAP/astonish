@@ -331,6 +331,18 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 			if err != nil || saved.Status != store.RunInterrupted || saved.Lease.Fence != lease.Fence {
 				t.Fatalf("recovered run retried: %+v %v", saved, err)
 			}
+			physical := &cancellationReceiptBackend{}
+			w.config.Sandbox = &regressionCancellationBackend{Backend: homeBackend, receipt: physical}
+			if err := w.Poll(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if physical.session != r.SessionID.String() {
+				t.Fatal("restart did not verify exact interrupted physical session")
+			}
+			saved, err = repo.GetRun(auth, b.ID, r.ID)
+			if err != nil || saved.Status != store.RunInterrupted || saved.Lease.Fence != lease.Fence {
+				t.Fatalf("recovered run changed after teardown confirmation: %+v %v", saved, err)
+			}
 			next, err := repo.RequestRun(auth, store.BotRunRequest{BotID: b.ID, Version: b.Version, Trigger: store.TriggerManual, Instructions: "Explicit reviewed work", IdempotencyKey: "next"})
 			if err != nil {
 				t.Fatal(err)

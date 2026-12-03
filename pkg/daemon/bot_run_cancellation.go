@@ -125,11 +125,13 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 			// released checkpoint with no Home and no executor control is exempt.
 			return nil
 		}
-		// Missing executor control does not prove no compute. Continue only to the
-		// exact generic cleanup receipt path below, which rechecks typed control and
-		// physical proof under the root fence. This is required for version-zero
-		// attempts; a version-one record without its control remains fail-closed.
-		if errors.Is(lookupErr, store.ErrBotNotFound) && run.Status != store.RunInterrupted && !run.Status.Terminal() {
+		if _, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend); supported {
+			return store.ErrBotUnsupported // immutable-capable backend cannot accept alias proof
+		}
+		// Missing executor control does not prove no compute. A non-executor
+		// backend may proceed only to the exact generic cleanup receipt path below,
+		// which rechecks typed control and physical proof under the root fence.
+		if run.Status != store.RunInterrupted && !run.Status.Terminal() {
 			return store.ErrBotConflict
 		}
 	}

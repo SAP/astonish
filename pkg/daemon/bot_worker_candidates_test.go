@@ -494,10 +494,11 @@ func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity, maintenance boo
 				physical.err = nil
 				err = worker.confirmCancelledRun(auth, repo, b.ID, run.ID)
 				if !executorIdentity {
-					// SQL production rows now require immutable controls. Legacy
-					// alias-only verifier success must leave this candidate held.
-					if !errors.Is(err, store.ErrBotConflict) || len(scan()) != 1 {
-						t.Fatal("legacy alias proof released production barrier", err)
+					// Version-zero records have no immutable executor identity, so only
+					// the exact generic cleanup verifier can release their predecessor
+					// barrier. A successful proof must persist the candidate marker.
+					if err != nil || physical.session != run.SessionID.String() || len(scan()) != 0 {
+						t.Fatal("exact version-zero teardown did not release candidate", err)
 					}
 					return
 				}

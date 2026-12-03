@@ -25,6 +25,78 @@ func (b *sessionDeleteBackend) NewSession() {
 	b.newCalled = true
 }
 
+type permissionNewSessionBackend struct{ permissionTestBackend }
+
+func (b *permissionNewSessionBackend) NewSession() {
+	b.snapshot = backend.CodePermissionsSnapshot{}
+}
+
+func TestCodePermissionsAfterNewSession(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		for _, shortcut := range []bool{false, true} {
+			b := &permissionNewSessionBackend{permissionTestBackend{snapshot: backend.CodePermissionsSnapshot{SessionID: "previous", SessionAllFolders: true}}}
+			m := newModel(context.Background(), Config{Backend: b, Width: 100, Height: 30})
+			m.ready = true
+			var next tea.Model
+			if deleted {
+				next, _ = m.applySessionDeleted(sessionDeletedMsg{id: "previous"})
+			} else {
+				next, _ = m.startNewSession()
+			}
+			m = next.(model)
+			var cmd tea.Cmd
+			if shortcut {
+				next, cmd = m.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+			} else {
+				next, cmd = m.handleSlash("/permissions")
+			}
+			m = next.(model)
+			if cmd == nil {
+				t.Fatal("permissions did not open")
+			}
+			next, _ = m.Update(cmd())
+			m = next.(model)
+			if m.tr.SessionID != "" || !m.permissions.known || m.permissions.err != "" || m.permissions.snapshot.SessionAllFolders {
+				t.Fatalf("deleted=%v shortcut=%v: new-session permissions rejected or leaked: transcript=%q permissions=%+v", deleted, shortcut, m.tr.SessionID, m.permissions)
+			}
+			m.cancel()
+		}
+	}
+}
+
+func TestCodePermissionsAfterSessionHistoryRestore(t *testing.T) {
+	for _, sessionID := range []string{"", "resumed"} {
+		for _, key := range []string{"slash", "ctrl+p"} {
+			t.Run(sessionID+"/"+key, func(t *testing.T) {
+				b := &permissionTestBackend{snapshot: backend.CodePermissionsSnapshot{SessionID: "resumed", SessionAllFolders: true}}
+				m := newModel(context.Background(), Config{Backend: b, Width: 100, Height: 30})
+				defer m.cancel()
+				m.tr.SessionID = "previous-session"
+				next, _ := m.Update(historyLoadedMsg{sessionID: sessionID, entries: []backend.HistoryEntry{{Kind: "agent", Text: "Restored answer"}}})
+				m = next.(model)
+				var cmd tea.Cmd
+				if key == "slash" {
+					next, cmd = m.openCodePermissions()
+				} else {
+					next, cmd = m.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+				}
+				m = next.(model)
+				if cmd == nil {
+					t.Fatal("permissions did not load")
+				}
+				next, _ = m.Update(cmd())
+				m = next.(model)
+				if m.tr.SessionID != "resumed" || m.info.SessionID != "resumed" || !m.permissions.known || m.permissions.err != "" {
+					t.Fatalf("restored permissions rejected: transcript=%q header=%q permissions=%+v", m.tr.SessionID, m.info.SessionID, m.permissions)
+				}
+				if !strings.Contains(m.renderCodePermissions(), "Enter revokes All folders for this session") {
+					t.Fatal("restored grant unavailable")
+				}
+			})
+		}
+	}
+}
+
 func TestSessionsPickerDeleteRequiresConfirmation(t *testing.T) {
 	b := &sessionDeleteBackend{}
 	m := newModel(context.Background(), Config{Backend: b, Width: 100, Height: 30})
@@ -94,7 +166,7 @@ func TestRenderSessionsOverlayPaintsEveryRowBlack(t *testing.T) {
 		t.Fatalf("expected overlay with multiple lines, got %d: %q", len(lines), stripANSI(out))
 	}
 	for i, line := range lines {
-		if !strings.HasPrefix(line, ansiTrueBlackBG) {
+		if !strings.HasPrefix(line, m.theme.backgroundSGR()) {
 			t.Fatalf("line %d is not explicitly painted black: %q", i, line)
 		}
 	}
@@ -166,6 +238,53 @@ func TestRenderSessionsOverlayShowsTitleAndTime(t *testing.T) {
 	if datePos0 != datePos1 {
 		t.Errorf("column misalignment: date at rune position %d in row 0 vs %d in row 1:\n  %s\n  %s",
 			datePos0, datePos1, dataLines[0], dataLines[1])
+	}
+}
+
+// Workspace-backed session rows use user-facing wording ("branch"/"workspace")
+// and pad the id/mode column so the title column stays aligned regardless of
+// the mode label's length.
+func TestRenderSessionsOverlayWorkspaceModeLabels(t *testing.T) {
+	m := newModel(context.Background(), Config{Backend: staticBackend{}, Width: 120, Height: 30})
+	m.theme.NoColor = true
+	m.sessions = sessionsState{
+		open: true,
+		items: []backend.SessionSummary{
+			{ID: "branch01-full-id", Title: "On the project branch", WorkspaceMode: backend.WorkspaceCurrent},
+			{ID: "wkspc001-full-id", Title: "In a workspace", WorkspaceMode: backend.WorkspaceIndependent},
+		},
+	}
+	plain := stripANSI(m.renderSessionsOverlay())
+	if !strings.Contains(plain, "branch01 · branch") {
+		t.Errorf("expected 'branch01 · branch' row label in output:\n%s", plain)
+	}
+	if !strings.Contains(plain, "wkspc001 · workspace") {
+		t.Errorf("expected 'wkspc001 · workspace' row label in output:\n%s", plain)
+	}
+	if strings.Contains(plain, "· current") || strings.Contains(plain, "· independent") {
+		t.Errorf("session rows must not show internal mode names:\n%s", plain)
+	}
+	// Title column must start at the same rune offset on both rows even though
+	// "branch" and "workspace" differ in length.
+	modeLines := []string{}
+	for _, l := range strings.Split(plain, "\n") {
+		if strings.Contains(l, "On the project branch") || strings.Contains(l, "In a workspace") {
+			modeLines = append(modeLines, l)
+		}
+	}
+	if len(modeLines) != 2 {
+		t.Fatalf("expected 2 mode-labeled rows, got %d:\n%s", len(modeLines), plain)
+	}
+	titleIdx := func(l string) int {
+		for _, sub := range []string{"On the project branch", "In a workspace"} {
+			if b := strings.Index(l, sub); b >= 0 {
+				return len([]rune(l[:b]))
+			}
+		}
+		return -1
+	}
+	if titleIdx(modeLines[0]) != titleIdx(modeLines[1]) {
+		t.Errorf("title column misaligned across mode labels:\n%q\n%q", modeLines[0], modeLines[1])
 	}
 }
 
@@ -281,7 +400,7 @@ func TestApplyHistorySetsTitleFromBackendInfo(t *testing.T) {
 	b := &modelAwareBackend{
 		staticBackend: staticBackend{info: backend.Info{Provider: "openai", Model: "gpt-4o"}},
 		bySession: map[string]backend.Info{
-			"sess-titled": {Provider: "openai", Model: "gpt-4o", Title: "Fix broken tests"},
+			"sess-titled":  {Provider: "openai", Model: "gpt-4o", Title: "Fix broken tests"},
 			"sess-notitle": {Provider: "anthropic", Model: "claude-sonnet-4"},
 		},
 	}

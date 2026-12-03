@@ -83,6 +83,14 @@ If you change the entrypoint, update the generator in `cmd/astonish-sandbox-entr
 3. Changing image build tagging or Kaniko orchestration? Update `imagebuilder/imagebuilder.go` and `pkg/api/image_build_handlers.go` in the same commit — the handler owns the lock + template write-back.
 4. Changing the entrypoint or wrappers? Rebuild `docker/sandbox-base` and `docker/sandbox-openshell`; run `make test-e2e-openshell` and `make test-e2e` (which exercises the k8s path).
 
+## Bot retained transport and executor boundaries
+- Use optional Bot interfaces without changing generic `Backend`/OpenShell contracts. Shared daemon resources outlive resettable Chat factories.
+- Reserved revocation settles Withdrawn only with durable never-submitted proof. Legacy Revoking/nil identity remains uncertain. Submitted work needs exact immutable teardown; canonical-name absence is not proof.
+- Imported RestoredHeld records are source audit, not deletion authority. Only trusted fresh destination-Home admission can release their barrier for the exact destination.
+- Positive absence of authorized compute permits operation-owned inert retained storage attachments for compiled reads and authorized mutations/Knowledge publication. Read mounts stay read-only; mutations retain required writable mounts and commit fences. No bootstrap/shell/script execution through helpers. Cancel, join and remove owned helpers; inspection/ownership/exec errors must not become absence or replay signals.
+- Reject incompatible admitted template/layer chains without losing retained overlays. Never silently reuse old recipes or automatically rebase.
+- Physical Docker proof requires explicit existing local image and absolute existing layers directory. Missing prerequisites block certification; mock/fake-client tests and skipped opt-ins do not certify Docker/Kubernetes.
+
 ## References
 - `docs/architecture/sandbox-backends.md` — deep dive on all backends.
 - `docs/architecture/openshell-sandbox-backend.md` — OpenShell + Landlock/seccomp specifics.

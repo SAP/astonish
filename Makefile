@@ -28,10 +28,13 @@ help:
 	@echo "  make build-ui        - Build the React UI (web/dist)"
 	@echo "  make build-extension - Build the Chrome MV3 extension (extension/dist)"
 	@echo "  make build-all       - Build UI first, then Go binary"
+	@echo "  make dev-reinstall   - Rebuild, refresh Docker sandbox, reinstall and start daemon"
 	@echo "  make run             - Run the Go application"
 	@echo "  make daemon          - Run Astonish (serves Studio UI)"
 	@echo "  make daemon-dev      - Run with live UI reload"
-	@echo "  make test            - Run all unit tests (Go + frontend)"
+	@echo "  make test            - Run full untagged Go suite + frontend tests"
+	@echo "  make test-pr         - Run fast review Go selection + frontend tests"
+	@echo "  make test-controlled - Run manifest-listed controlled integration journeys"
 	@echo "  make test-unit       - Same as 'make test'"
 	@echo "  make test-integration - Run integration tests (needs ASTONISH_TEST_DSN)"
 	@echo "  make test-e2e        - Run E2E tests (needs live LLM + DB + e2e k8s infra)"
@@ -115,6 +118,17 @@ build-extension:
 build-all: setup-hooks ent-generate build-ui build-extension build
 	@echo "Full build complete!"
 
+# Explicitly serial even with make -j; stop at the first failed stage.
+.PHONY: dev-reinstall
+dev-reinstall:
+	$(MAKE) -j1 build-all
+	$(MAKE) -j1 docker-sandbox-base
+	./$(BINARY_NAME) sandbox refresh
+	./$(BINARY_NAME) daemon stop
+	./$(BINARY_NAME) daemon uninstall
+	./$(BINARY_NAME) daemon install
+	./$(BINARY_NAME) daemon start
+
 # Setup git hooks (runs automatically on first build). Uses core.hooksPath so
 # updates to .githooks/pre-commit apply without re-copying into .git/hooks.
 setup-hooks:
@@ -156,15 +170,34 @@ daemon-dev:
 	@echo "Run 'cd web && npm run dev' in another terminal for live UI reload"
 	go run . daemon run
 
-# Run tests — unit tests (Go + frontend, no external deps)
+# Run the full untagged Go suite (unit + controlled integration) and frontend.
+# test-unit is retained as a compatibility alias, not a unit-only selection.
 test: test-unit
 
 test-unit:
-	@echo "Running Go unit tests..."
+	@echo "Running full untagged Go tests..."
 	go test ./...
 	@echo "Running frontend tests..."
 	cd $(WEB_DIR) && npm test -- --run
-	@echo "All unit tests passed!"
+	@echo "All untagged Go and frontend tests passed!"
+
+# Review selection intentionally omits controlled integration; see docs/TESTING.md.
+.PHONY: test-pr test-controlled
+test-pr:
+	python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+	python3 tests/testtiers/runner.py fast --count 1
+	cd $(WEB_DIR) && npm test -- --run
+
+test-controlled:
+	python3 tests/testtiers/runner.py controlled --count 1
+
+# PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
+# Excluded from CI (gated behind the `pty` build tag); run locally.
+.PHONY: test-pty
+test-pty:
+	@echo "Running PTY/Bot acceptance tests (local only)..."
+	go test -tags=pty -timeout=15m ./cmd/astonish/...
+	@echo "PTY tests passed!"
 
 # Integration tests — need Postgres (ASTONISH_TEST_DSN)
 test-integration:

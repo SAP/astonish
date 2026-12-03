@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,6 +19,7 @@ type sessionsState struct {
 	open          bool
 	loading       bool
 	confirmDelete bool
+	deleting      bool
 	err           string
 	notice        string
 	items         []backend.SessionSummary
@@ -41,6 +44,12 @@ type historyLoadedMsg struct {
 }
 
 func (m model) openSessionsPicker() (tea.Model, tea.Cmd) {
+	if m.botSelected() {
+		m.detachBotWatch()
+		m.botCap().DetachBot()
+		m.tr.Reset()
+		m.info = m.backend.Info()
+	}
 	if m.tr.Streaming && !m.tr.Awaiting {
 		return m, nil
 	}
@@ -83,6 +92,10 @@ func (m model) loadInitialHistoryCmd() tea.Cmd {
 
 func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	// Once dispatched, deletion cannot be canceled or dispatched twice.
+	if m.sessions.deleting {
+		return m, nil
+	}
 	if m.sessions.loading {
 		if key == "esc" || key == "ctrl+c" {
 			m.sessions = sessionsState{}
@@ -94,15 +107,21 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "esc", "q", "n", "ctrl+c":
 			m.sessions.confirmDelete = false
+			m.sessions.err = ""
 			m.sessions.notice = ""
 			return m, nil
 		case "y", "enter":
+			if m.info.Mode == "code" && m.workspaceBusy() {
+				m.sessions.err = "Finish or cancel the current operation first"
+				return m, nil
+			}
 			if len(m.sessions.items) == 0 {
 				m.sessions.confirmDelete = false
 				return m, nil
 			}
 			id := m.sessions.items[m.sessions.cursor].ID
 			m.sessions.loading = true
+			m.sessions.deleting = true
 			m.sessions.confirmDelete = false
 			m.sessions.err = ""
 			m.sessions.notice = "Deleting session…"
@@ -129,10 +148,34 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.sessions = sessionsState{}
 			return m, nil
 		}
-		id := m.sessions.items[m.sessions.cursor].ID
+		item := m.sessions.items[m.sessions.cursor]
+		id := item.ID
+		if m.workspaceCap() != nil {
+			// Determine the target working dir for this session: its own
+			// workspace checkout, or the project's original checkout when the
+			// session has no workspace. If that differs from where this process
+			// currently runs, hand off to a fresh process rooted there so the
+			// agent's file tools operate in the right tree (one session = one
+			// working dir). Resuming in place is only correct when the dirs match.
+			targetDir := item.WorkspacePath
+			if targetDir == "" {
+				targetDir = m.info.ProjectRoot
+			}
+			if targetDir != "" && filepath.Clean(targetDir) != filepath.Clean(m.info.WorkingDir) {
+				next, _ := m.openWorkspacePicker(false)
+				n := next.(model)
+				n.sessions = sessionsState{}
+				n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: targetDir, ProjectRoot: m.info.ProjectRoot, SessionID: id}
+				return n.dispatchWorkspace(workspaceLaunch)
+			}
+		}
 		m.sessions = sessionsState{loading: true, open: true}
 		return m, m.resumeSessionCmd(id)
 	case "d", "backspace", "delete":
+		if m.info.Mode == "code" && m.workspaceBusy() {
+			m.sessions.err = "Finish or cancel the current operation first"
+			return m, nil
+		}
 		if len(m.sessions.items) == 0 {
 			return m, nil
 		}
@@ -149,6 +192,18 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) startNewSession() (tea.Model, tea.Cmd) {
+	if m.workspaceCap() != nil {
+		return m.openWorkspacePicker(false)
+	}
+	return m.startCurrentSession()
+}
+
+func (m model) startCurrentSession() (tea.Model, tea.Cmd) {
+	if m.botSelected() {
+		m.detachBotWatch()
+		m.botCap().DetachBot()
+		m.tr.Reset()
+	}
 	if m.tr.Streaming && !m.tr.Awaiting {
 		return m, nil
 	}
@@ -156,6 +211,7 @@ func (m model) startNewSession() (tea.Model, tea.Cmd) {
 	m.backend.NewSession()
 	m.info = m.backend.Info()
 	m.tr.Reset()
+	m.tr.SessionID = m.info.SessionID
 	m.layout()
 	m.refreshViewport()
 	return m, nil
@@ -163,6 +219,15 @@ func (m model) startNewSession() (tea.Model, tea.Cmd) {
 
 func (m model) applySessionDeleted(msg sessionDeletedMsg) (tea.Model, tea.Cmd) {
 	m.sessions.loading = false
+	m.sessions.deleting = false
+	var handoff *backend.WorkspaceHandoffError
+	if errors.As(msg.err, &handoff) {
+		m.workspaceHandoff = handoff
+		m.quitting = true
+		m.sessions.err = ""
+		m.sessions.notice = ""
+		return m, tea.Quit
+	}
 	if msg.err != nil {
 		m.sessions.err = "Failed to delete session: " + msg.err.Error()
 		m.sessions.notice = ""
@@ -184,12 +249,20 @@ func (m model) applySessionDeleted(msg sessionDeletedMsg) (tea.Model, tea.Cmd) {
 		m.backend.NewSession()
 		m.info = m.backend.Info()
 		m.tr.Reset()
+		m.tr.SessionID = m.info.SessionID
 		m.refreshViewport()
 	}
 	return m, nil
 }
 
 func (m model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
+	var handoff *backend.WorkspaceHandoffError
+	if errors.As(msg.err, &handoff) {
+		m.workspaceHandoff = handoff
+		m.quitting = true
+		m.sessions = sessionsState{}
+		return m, tea.Quit
+	}
 	if msg.err != nil {
 		m.tr.Apply(events.NewError("Failed to load session: " + msg.err.Error()))
 		m.sessions = sessionsState{}
@@ -233,9 +306,12 @@ func (m model) applyHistory(msg historyLoadedMsg) (tea.Model, tea.Cmd) {
 	if m.info.ContextTokens > 0 {
 		m.tr.ContextTokens = m.info.ContextTokens
 	}
-	if msg.sessionID != "" {
+	if m.info.SessionID == "" && msg.sessionID != "" {
 		m.info.SessionID = msg.sessionID
 	}
+	// History replay does not choose a session identity. Bind the restored
+	// transcript to the same session as the header and backend permission reads.
+	m.tr.SessionID = m.info.SessionID
 	m.info.IsResumed = true
 	if msg.notice != "" && len(entries) > 0 {
 		m.tr.Apply(events.NewSystem(msg.notice))
@@ -269,12 +345,20 @@ func (m model) renderSessionsOverlay() string {
 
 	if m.sessions.loading {
 		body.WriteString(th.Muted.Render(first(m.sessions.notice, "Loading…")))
-	} else if m.sessions.err != "" {
+	} else if m.sessions.err != "" && !m.sessions.confirmDelete {
 		body.WriteString(th.Error.Render(m.sessions.err))
 	} else if m.sessions.confirmDelete && len(m.sessions.items) > 0 {
+		if m.sessions.err != "" {
+			body.WriteString(th.Error.Render(m.sessions.err) + "\n")
+		}
 		s := m.sessions.items[m.sessions.cursor]
-		body.WriteString(th.Danger.Render("Delete this session? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
-		body.WriteString(th.Muted.Render("This removes the saved transcript. Press y to delete or Esc to cancel."))
+		if m.info.Mode == "code" && s.WorkspaceID != "" {
+			body.WriteString(th.Danger.Render("Delete this session and its workspace? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
+			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards the workspace's files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
+		} else {
+			body.WriteString(th.Danger.Render("Delete this session? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
+			body.WriteString(th.Muted.Render("This removes the saved transcript. Press y to delete or Esc to cancel."))
+		}
 	} else if len(m.sessions.items) == 0 {
 		body.WriteString(th.Muted.Render("No sessions yet. Press n for a new one."))
 	} else {
@@ -300,6 +384,7 @@ func (m model) renderSessionsOverlay() string {
 			updated string
 		}
 		rows := make([]rowData, 0, end-start)
+		maxID := 0
 		maxTitle := 0
 		maxMsgs := 0
 		for i := start; i < end; i++ {
@@ -307,6 +392,19 @@ func (m model) renderSessionsOverlay() string {
 			id := s.ID
 			if len(id) > 8 {
 				id = id[:8]
+			}
+			if s.WorkspaceMode != "" {
+				// Map the internal mode to user-facing wording: a "current"
+				// session runs on the project branch; "independent" runs in a
+				// dedicated workspace.
+				label := "branch"
+				if s.WorkspaceMode == backend.WorkspaceIndependent {
+					label = "workspace"
+				}
+				id += " · " + label
+			}
+			if s.WorkspaceActive {
+				id += " · busy"
 			}
 			title := s.Title
 			if title == "" {
@@ -316,6 +414,9 @@ func (m model) renderSessionsOverlay() string {
 			updated := s.UpdatedAt
 
 			rows = append(rows, rowData{id: id, title: title, msgs: msgs, updated: updated})
+			if l := len([]rune(id)); l > maxID {
+				maxID = l
+			}
 			if len(title) > maxTitle {
 				maxTitle = len(title)
 			}
@@ -325,7 +426,7 @@ func (m model) renderSessionsOverlay() string {
 		}
 
 		// Cap title width to leave room for other columns.
-		availForTitle := w - 8 - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
+		availForTitle := w - maxID - 2 - maxMsgs - 2 - 16 - 8 // id + gaps + msgs + gap + date + margin
 		if availForTitle < 12 {
 			availForTitle = 12
 		}
@@ -335,6 +436,12 @@ func (m model) renderSessionsOverlay() string {
 
 		for idx, r := range rows {
 			i := start + idx
+			// Pad the id/mode column so the title column aligns regardless of the
+			// mode-label length ("branch" vs "workspace") or the "busy" suffix.
+			idPad := maxID - len([]rune(r.id))
+			if idPad < 0 {
+				idPad = 0
+			}
 			// Truncate title if it exceeds the column width.
 			title := r.title
 			titleRunes := []rune(title)
@@ -355,14 +462,14 @@ func (m model) renderSessionsOverlay() string {
 
 			var line string
 			if r.updated != "" {
-				line = fmt.Sprintf("%s  %s%s  %s%s  %s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s  %s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs,
 					r.updated)
 			} else {
-				line = fmt.Sprintf("%s  %s%s  %s%s",
-					r.id,
+				line = fmt.Sprintf("%s%s  %s%s  %s%s",
+					r.id, strings.Repeat(" ", idPad),
 					title, strings.Repeat(" ", titlePad),
 					strings.Repeat(" ", msgsPad), r.msgs)
 			}

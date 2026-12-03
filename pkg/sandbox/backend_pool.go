@@ -48,6 +48,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/pkg/store"
 	"log/slog"
 	"sync"
 	"time"
@@ -98,6 +99,8 @@ type backendNodeClient struct {
 	image      string
 	limits     ResourceLimits
 	sessionEnv map[string]string
+	botHome    *BotHomeBinding
+	executor   *botPoolExecutor
 
 	mu                    sync.Mutex
 	state                 backendReadinessState
@@ -159,8 +162,16 @@ func (c *backendNodeClient) startPrepareLocked() *backendPrepareAttempt {
 	spec := SessionSpec{
 		SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID,
 		LayerChain: append([]string(nil), c.layerChain...), Image: c.image,
-		Limits: c.limits, Env: env,
+		Limits: c.limits, Env: env, BotHome: c.botHome.Clone(),
 		NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...),
+	}
+	// BotHome is bound only after the caller authorizes the owner and run lease.
+	// Carry that pinned identity into backend isolation metadata as well as the
+	// retained-home mount. Personal mode intentionally has no org/team scope.
+	if spec.BotHome != nil {
+		spec.OrgSlug = spec.BotHome.Scope.OrgID
+		spec.TeamSlug = spec.BotHome.Scope.TeamID
+		spec.UserID = spec.BotHome.Scope.UserID
 	}
 	go c.provision(ctx, c.backend, spec, a)
 	return a
@@ -227,6 +238,31 @@ func (c *backendNodeClient) GetBackend() Backend { return c.backend }
 func (c *backendNodeClient) provision(ctx context.Context, backend Backend, spec SessionSpec, a *backendPrepareAttempt) {
 	defer a.cancel()
 	err := func() error {
+		if c.executor != nil {
+			e := c.executor
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.identity == nil {
+				if e.submitted {
+					return fmt.Errorf("sandbox: executor submission unresolved")
+				}
+				e.submitted = true
+				identity, err := backend.(BotRunExecutorBackend).PrepareBotRunExecutor(WithBotExecutorSessionSpec(ctx, spec), e.reservation, e.commit)
+				if err != nil {
+					return err
+				}
+				if identity == nil || identity.Reservation != e.reservation {
+					return fmt.Errorf("sandbox: executor identity mismatch")
+				}
+				copied := *identity
+				e.identity = &copied
+			}
+			ready, ok := backend.(BotRunExecutorReadinessBackend)
+			if !ok {
+				return fmt.Errorf("sandbox: immutable executor readiness unsupported")
+			}
+			return ready.WaitBotRunExecutorReady(ctx, *e.identity)
+		}
 		// A new owner is not registered yet on authorization-enforcing backends.
 		// Initial creation is intentional, not recovery inferred from an error.
 		if a.initial {
@@ -366,6 +402,7 @@ func (c *backendNodeClient) close() {
 	}
 	c.markClosedLocked()
 	sessionID, a := c.sessionID, c.attempt
+	executor := c.executor
 	c.mu.Unlock()
 	// Cancellation prevents normal backends from creating after teardown. If a
 	// backend ignores cancellation, defer destruction until it actually exits.
@@ -375,6 +412,14 @@ func (c *backendNodeClient) close() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if executor != nil {
+			executor.mu.Lock()
+			defer executor.mu.Unlock()
+			if executor.identity != nil {
+				_ = c.backend.(BotRunExecutorBackend).RevokeBotRunExecutor(ctx, *executor.identity)
+			}
+			return // Never tear down a Bot owner by its reusable canonical name.
+		}
 		if err := c.backend.DestroySession(ctx, sessionID); err != nil {
 			slog.Warn("backend destroy session failed", "component", "sandbox", "session", shortSession(sessionID), "error", err)
 		}
@@ -508,9 +553,122 @@ type backendPool struct {
 	limits   ResourceLimits
 	registry *SessionRegistry
 
-	mu      sync.Mutex
-	clients map[string]*backendNodeClient // keyed by sessionID
-	closed  bool
+	mu        sync.Mutex
+	clients   map[string]*backendNodeClient // keyed by sessionID
+	homes     map[string]*BotHomeBinding    // staged without pinning template selection
+	executors map[string]*botPoolExecutor
+	closed    bool
+}
+
+type botPoolExecutor struct {
+	mu          sync.Mutex
+	reservation store.BotExecutorReservation
+	commit      BotExecutorCommit
+	submitted   bool
+	identity    *store.BotExecutorIdentity
+}
+
+func (p *backendPool) BindBotRunExecutor(sessionID string, r store.BotExecutorReservation, commit BotExecutorCommit) error {
+	h, err := BotExecutorHome(r)
+	if err != nil {
+		return err
+	}
+	if sessionID != r.CanonicalSessionID || commit == nil {
+		return fmt.Errorf("sandbox: invalid executor binding")
+	}
+	if _, ok := p.backend.(BotRunExecutorBackend); !ok {
+		return store.ErrBotUnsupported
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return fmt.Errorf("sandbox: pool closed")
+	}
+	if p.executors == nil {
+		p.executors = make(map[string]*botPoolExecutor)
+	}
+	if old := p.executors[sessionID]; old != nil {
+		if old.reservation == r {
+			return nil
+		}
+		return fmt.Errorf("sandbox: executor binding immutable")
+	}
+	if old := p.homes[sessionID]; old != nil && !old.Equal(h) {
+		return fmt.Errorf("sandbox: executor Home conflict")
+	}
+	e := &botPoolExecutor{reservation: r, commit: commit}
+	if c := p.clients[sessionID]; c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.state != backendUnbound || c.sessionID != sessionID || (c.botHome != nil && !c.botHome.Equal(h)) {
+			return fmt.Errorf("sandbox: executor must bind before preparation")
+		}
+		c.executor, c.botHome = e, h
+	}
+	if p.homes == nil {
+		p.homes = make(map[string]*BotHomeBinding)
+	}
+	p.homes[sessionID], p.executors[sessionID] = h, e
+	return nil
+}
+
+// Release drops only aliases carrying this exact reservation. SQL revocation
+// must already be committed; it never removes a newer canonical owner's client.
+func (p *backendPool) ReleaseBotRunExecutor(identity store.BotExecutorIdentity) error {
+	b, ok := p.backend.(BotRunExecutorBackend)
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.discardBotRunExecutor(ctx, identity.Reservation); err != nil {
+		return err
+	}
+	return b.RevokeBotRunExecutor(ctx, identity)
+}
+
+func (p *backendPool) DiscardBotRunExecutor(r store.BotExecutorReservation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return p.discardBotRunExecutor(ctx, r)
+}
+
+// Keep entries until cancellation is joined so an unsuccessful join is retryable.
+func (p *backendPool) discardBotRunExecutor(ctx context.Context, r store.BotExecutorReservation) error {
+	p.mu.Lock()
+	seen := make(map[*backendNodeClient]bool)
+	for _, c := range p.clients {
+		if c.executor != nil && c.executor.reservation == r {
+			seen[c] = true
+		}
+	}
+	p.mu.Unlock()
+	for c := range seen {
+		c.discard()
+		c.mu.Lock()
+		a := c.attempt
+		c.mu.Unlock()
+		if a != nil {
+			select {
+			case <-a.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, c := range p.clients {
+		if seen[c] {
+			delete(p.clients, id)
+		}
+	}
+	sid := r.CanonicalSessionID
+	if e := p.executors[sid]; e != nil && e.reservation == r {
+		delete(p.executors, sid)
+		delete(p.homes, sid)
+	}
+	return nil
 }
 
 // NewBackendPool constructs a ToolNodePool backed by the given Backend.
@@ -533,6 +691,46 @@ func NewBackendPool(b Backend, limits ResourceLimits, registries ...*SessionRegi
 		registry: registry,
 		clients:  make(map[string]*backendNodeClient),
 	}
+}
+
+// SetBotHome must run before BindSession/EnsureReady. Rebinding the same value
+// is idempotent; changing a prepared owner is rejected, including via aliases.
+func (p *backendPool) SetBotHome(sessionID string, binding *BotHomeBinding) error {
+	if binding == nil {
+		return nil
+	}
+	if err := binding.Validate(); err != nil {
+		return err
+	}
+	if _, ok := p.backend.(BotHomeBackend); !ok || p.backend.Kind() != binding.Backend {
+		return ErrBotHomeUnsupported
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || sessionID == "" {
+		return fmt.Errorf("sandbox: bot home requires an open pool and session ID")
+	}
+	c := p.clients[sessionID]
+	if c == nil {
+		if p.homes == nil {
+			p.homes = make(map[string]*BotHomeBinding)
+		}
+		if old := p.homes[sessionID]; old != nil && !old.Equal(binding) {
+			return fmt.Errorf("sandbox: bot home binding is immutable")
+		}
+		p.homes[sessionID] = binding.Clone()
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.botHome.Equal(binding) {
+		return nil
+	}
+	if c.state != backendUnbound || c.botHome != nil {
+		return fmt.Errorf("sandbox: bot home binding is immutable after binding or preparation")
+	}
+	c.botHome = binding.Clone()
+	return nil
 }
 
 func (p *backendPool) GetOrCreate(sessionID string) ToolNodeClient {
@@ -587,6 +785,9 @@ func (p *backendPool) getOrCreate(sessionID, template string, chain []string, im
 	}
 	c := newBackendNodeClient(p.backend, template, chain, image, p.limits, nil)
 	c.sessionID = sessionID // pin before any aliased child can bind
+	c.botHome = p.homes[sessionID].Clone()
+	c.executor = p.executors[sessionID]
+	delete(p.homes, sessionID)
 	p.clients[sessionID] = c
 	return c
 }
@@ -599,6 +800,7 @@ func (p *backendPool) Remove(sessionID string) {
 		return
 	}
 	p.mu.Lock()
+	delete(p.homes, sessionID)
 	c, ok := p.clients[sessionID]
 	if !ok {
 		p.mu.Unlock()
@@ -625,6 +827,7 @@ func (p *backendPool) Cleanup() {
 	p.closed = true
 	clients := p.clients
 	p.clients = nil
+	p.homes = nil
 	p.mu.Unlock()
 
 	// Destroy in parallel — session destroy can be slow (k8s pod delete +

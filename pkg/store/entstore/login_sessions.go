@@ -2,6 +2,7 @@ package entstore
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,10 +22,16 @@ func (s *Store) LoginSessions() store.LoginSessionStore {
 }
 
 func (ls *loginSessionStore) Create(ctx context.Context, session *store.LoginSession) error {
-	uid, _ := uuid.Parse(session.UserID)
-	oid, _ := uuid.Parse(session.OrgID)
+	uid, err := uuid.Parse(session.UserID)
+	if err != nil {
+		return fmt.Errorf("invalid session user ID: %w", err)
+	}
+	oid, err := uuid.Parse(session.OrgID)
+	if err != nil {
+		return fmt.Errorf("invalid session org ID: %w", err)
+	}
 
-	_, err := ls.client.LoginSession.Create().
+	_, err = ls.client.LoginSession.Create().
 		SetID(session.TokenHash).
 		SetUserID(uid).
 		SetOrgID(oid).
@@ -52,8 +59,46 @@ func (ls *loginSessionStore) Validate(ctx context.Context, tokenHash string) (*s
 	return entLoginSessionToStore(ent), nil
 }
 
+func (ls *loginSessionStore) Rotate(ctx context.Context, old, replacement *store.LoginSession) error {
+	if old == nil || replacement == nil || old.TokenHash == replacement.TokenHash ||
+		old.UserID != replacement.UserID || old.OrgID != replacement.OrgID ||
+		!replacement.ExpiresAt.After(time.Now()) {
+		return store.ErrLoginSessionRevoked
+	}
+	uid, err := uuid.Parse(old.UserID)
+	if err != nil {
+		return store.ErrLoginSessionRevoked
+	}
+	oid, err := uuid.Parse(old.OrgID)
+	if err != nil {
+		return store.ErrLoginSessionRevoked
+	}
+	tx, err := ls.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A conditional DELETE is the single-use arbitration point on both dialects.
+	// It also rechecks identity and expiry after the handler's earlier lookup.
+	n, err := tx.LoginSession.Delete().Where(
+		loginsession.IDEQ(old.TokenHash), loginsession.UserIDEQ(uid),
+		loginsession.OrgIDEQ(oid), loginsession.ExpiresAtGT(time.Now()),
+	).Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return store.ErrLoginSessionRevoked
+	}
+	if err := (&loginSessionStore{client: tx.Client()}).Create(ctx, replacement); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (ls *loginSessionStore) Delete(ctx context.Context, tokenHash string) error {
-	return ls.client.LoginSession.DeleteOneID(tokenHash).Exec(ctx)
+	_, err := ls.client.LoginSession.Delete().Where(loginsession.IDEQ(tokenHash)).Exec(ctx)
+	return err
 }
 
 func (ls *loginSessionStore) DeleteExpired(ctx context.Context) error {

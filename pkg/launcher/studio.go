@@ -37,6 +37,7 @@ func studioChatComponentsFromFactoryResult(result *ChatFactoryResult, sandboxEna
 		return nil
 	}
 	return &api.StudioChatComponents{
+		RuntimeFactory:    result.RuntimeFactory,
 		ChatAgent:         result.ChatAgent,
 		LLM:               result.LLM,
 		SwappableLLM:      result.SwappableLLM,
@@ -57,14 +58,16 @@ func studioChatComponentsFromFactoryResult(result *ChatFactoryResult, sandboxEna
 
 // StudioServer wraps the HTTP server with lifecycle management.
 type StudioServer struct {
-	server       *http.Server
-	listener     net.Listener
-	port         int
-	platformAuth *api.PlatformAuth               // non-nil in platform mode
-	backend      studioBackend                   // non-nil in platform mode
-	tenantMW     func(http.Handler) http.Handler // tenant resolution middleware
-	services     *store.Services
-	oauthServer  *oauthserver.Server
+	server             *http.Server
+	listener           net.Listener
+	port               int
+	platformAuth       *api.PlatformAuth               // non-nil in platform mode
+	backend            studioBackend                   // non-nil in platform mode
+	tenantMW           func(http.Handler) http.Handler // tenant resolution middleware
+	services           *store.Services
+	oauthServer        *oauthserver.Server
+	chatInitialized    func(*ChatFactoryResult)
+	executionResources *ChatCatalogResources
 }
 
 // StudioOption configures optional StudioServer behavior.
@@ -111,6 +114,23 @@ func WithOAuthServer(server *oauthserver.Server) StudioOption {
 	return func(s *StudioServer) { s.oauthServer = server }
 }
 
+// WithStudioChatInitialized observes successful Studio bootstrap construction.
+// The callback runs synchronously before PreWarm returns. It borrows the result;
+// Studio remains its lifecycle owner. It must not re-enter the Chat manager.
+func WithStudioChatInitialized(callback func(*ChatFactoryResult)) StudioOption {
+	return func(s *StudioServer) { s.chatInitialized = callback }
+}
+
+// WithStudioExecutionResources supplies immutable borrowed daemon infrastructure.
+func WithStudioExecutionResources(resources *ChatCatalogResources) StudioOption {
+	return func(s *StudioServer) {
+		if resources != nil {
+			r := *resources
+			s.executionResources = &r
+		}
+	}
+}
+
 // NewStudioServer creates a configured Studio server without starting it.
 func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 	s := &StudioServer{port: port}
@@ -137,6 +157,7 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 			slog.Info("studio pre-warm deferring LLM binding: no deployable default", "component", "studio-chat")
 		}
 		factoryCfg := &ChatFactoryConfig{
+			ExecutionResources:   s.executionResources,
 			AppConfig:            appCfg,
 			ProviderName:         providerName,
 			ModelName:            modelName,
@@ -179,6 +200,9 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 			})
 		}
 
+		if s.chatInitialized != nil {
+			s.chatInitialized(result)
+		}
 		return studioChatComponentsFromFactoryResult(result, sandbox.IsSandboxEnabled(&appCfg.Sandbox)), nil
 	})
 

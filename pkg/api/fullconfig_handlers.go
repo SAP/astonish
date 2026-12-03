@@ -598,6 +598,7 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Sandbox != nil {
+		before := cfg.Sandbox
 		enabled := req.Sandbox.Enabled
 		cfg.Sandbox.Enabled = &enabled
 		if req.Sandbox.Memory != "" {
@@ -610,6 +611,10 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 			cfg.Sandbox.Limits.Processes = req.Sandbox.Processes
 		}
 
+		if sandbox.IsSandboxEnabled(&before) != sandbox.IsSandboxEnabled(&cfg.Sandbox) || before.Limits != cfg.Sandbox.Limits {
+			respondError(w, http.StatusConflict, "Sandbox infrastructure changes require a daemon restart; configuration was not saved")
+			return
+		}
 		if err := sandbox.ValidateSandboxConfig(&cfg.Sandbox); err != nil {
 			respondError(w, http.StatusBadRequest, "Invalid sandbox config: "+err.Error())
 			return

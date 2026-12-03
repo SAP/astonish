@@ -146,12 +146,9 @@ func executorPredecessorRecord(rec botRunRecord, rid store.RunID, fence int64, h
 	if err := validateBotExecutorControls(rec.Control); err != nil {
 		return err
 	}
-	// A zero control version has no executor reservation. It cannot certify an
-	// explicit physical teardown, but it is not an executor predecessor once the
-	// generic cleanup path has fenced and released that logical attempt.
-	if rec.Control.ExecutorControlVersion == 0 {
-		return nil
-	}
+	// A version-zero record has no immutable executor identity. It is therefore
+	// a predecessor until its exact generic teardown receipt is durably recorded
+	// on the root; missing executor metadata is never proof of no compute.
 	for f, e := range rec.Control.Executors {
 		if rec.Control.ID == rid && f == fence {
 			continue

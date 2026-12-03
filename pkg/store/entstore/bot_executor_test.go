@@ -461,6 +461,46 @@ func TestBotRestoreExecutorHeldRetainsSource(t *testing.T) {
 		t.Fatal("restore invoked source quiescence verifier", e, calls)
 	}
 }
+func TestBotExecutorVersionZeroRecoveryRequiresGenericCleanupReceipt(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			repo, owner, _, run, lease, now := botRunFixture(t, scope)
+			*now = now.Add(2 * time.Minute)
+			if err := repo.RecoverRun(owner, lease); err != nil {
+				t.Fatal(err)
+			}
+			queued, err := repo.RequestRun(owner, store.BotRunRequest{BotID: run.BotID, Version: run.Version, Trigger: store.TriggerManual, Instructions: "Continue only after teardown", IdempotencyKey: "version-zero-successor"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := repo.GetRun(owner, run.BotID, queued.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			principal, ok := execution.PrincipalFromContext(owner)
+			if !ok {
+				t.Fatal("missing owner principal")
+			}
+			successor := execution.WithBotRunIdentity(owner, execution.BotRunIdentity{BotID: run.BotID, RunID: queued.ID, Version: saved.Version, ActorID: principal.Subject, OrgSlug: principal.OrgSlug, TeamSlug: principal.TeamSlug})
+			claim := store.BotClaimRequest{BotID: run.BotID, RunID: queued.ID, WorkerID: "successor", ExpiresAt: now.Add(time.Minute)}
+			if _, err := repo.ClaimRun(successor, claim); !errors.Is(err, store.ErrBotConflict) {
+				t.Fatalf("successor claimed before version-zero teardown proof: %v", err)
+			}
+			root, err := repo.db.GetBot(owner, run.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleanup := store.BotCleanupRequest{Kind: store.BotCleanupRunTeardown, BotID: run.BotID, RunID: run.ID, RunFence: lease.Fence, Fence: root.Fence, ExpectedRevision: root.Bot.Revision, Home: root.Bot.Home}
+			if err := repo.ConfirmCleanup(cleanupRuntimeContext(t, func(context.Context, store.BotCleanupRequest) error { return nil }), cleanup); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.ClaimRun(successor, claim); err != nil {
+				t.Fatalf("successor remained blocked after exact version-zero cleanup receipt: %v", err)
+			}
+		})
+	}
+}
+
 func TestBotExecutorLegacyInterruptedCannotCertifyAlias(t *testing.T) {
 	r, owner, _, run, l, now := botRunFixture(t, store.BotScopeTeam)
 	*now = now.Add(2 * time.Minute)

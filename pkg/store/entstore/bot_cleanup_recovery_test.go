@@ -63,8 +63,8 @@ func TestBotRecoveredCleanupFencesRaces(t *testing.T) {
 				if _, ok := after.Metadata[botCleanupReceiptKey(q.Kind)]; ok {
 					t.Fatal("failed receipt persisted")
 				}
-				if scenario == "new-worker" && (newID == uuid.Nil || after.ActiveRunID == nil || *after.ActiveRunID != newID) {
-					t.Fatal("cleanup cleared new writer")
+				if scenario == "new-worker" && (newID == uuid.Nil || after.ActiveRunID != nil) {
+					t.Fatal("cleanup adopted a successor before the predecessor teardown receipt")
 				}
 				if scenario == "pause" && after.Bot.Status != store.BotPaused {
 					t.Fatal("cleanup unpaused Bot")
@@ -163,8 +163,12 @@ func TestBotRecoveredCleanupReceipt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if before.TeardownConfirmedFence != 0 || after.TeardownConfirmedFence != lease.Fence {
+				t.Fatalf("cleanup did not persist exact version-zero teardown marker: before=%d after=%d", before.TeardownConfirmedFence, after.TeardownConfirmedFence)
+			}
+			after.TeardownConfirmedFence = before.TeardownConfirmedFence
 			if !reflect.DeepEqual(before, after) {
-				t.Fatal("cleanup rewrote interrupted run")
+				t.Fatal("cleanup rewrote interrupted run beyond its teardown marker")
 			}
 			if _, err := r.RenewLease(worker, lease, now.Add(time.Minute)); err == nil {
 				t.Fatal("old worker revived")

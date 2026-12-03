@@ -319,7 +319,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 	if err != nil {
 		return nil, store.ErrBotInvalid
 	}
-	result := &botStoredRun{Run: store.BotRun{ID: rid, BotID: id, SessionID: session, Status: status, Lease: store.BotLease{BotID: id, RunID: rid, Fence: fence}}, CommitHash: marker}
+	result := &botStoredRun{Run: store.BotRun{ID: rid, BotID: id, SessionID: session, Status: status, Lease: store.BotLease{BotID: id, RunID: rid, Fence: fence}}, CommitHash: marker, LegacyCleanupRecord: legacy}
 	if executor, ok := cleanupBaseDB(db).(botExecutorDB); ok && !legacy {
 		rec, _, err := executor.readExecutorRecord(ctx, id, rid)
 		if err != nil {

@@ -182,10 +182,10 @@ func markCleanupRunTeardown(ctx context.Context, db botDB, q store.BotCleanupReq
 	if run.Run.Lease.Fence != q.RunFence {
 		return store.ErrBotConflict
 	}
-	if run.Run.Status != store.RunInterrupted {
+	if run.Run.Status != store.RunInterrupted || run.LegacyCleanupRecord {
 		return nil
 	}
-	// Version-zero attempts have no immutable executor identity, but a trusted
+	// Version-zero typed attempts have no immutable executor identity, but a trusted
 	// generic cleanup receipt is still an exact physical teardown proof.
 	writer, ok := db.(botRunTeardownDB)
 	if !ok {

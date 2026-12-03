@@ -163,7 +163,7 @@ func TestBotRecoveredCleanupReceipt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if before.TeardownConfirmedFence != 0 || after.TeardownConfirmedFence != lease.Fence {
+			if before.LegacyCleanupRecord || before.TeardownConfirmedFence != 0 || after.TeardownConfirmedFence != lease.Fence {
 				t.Fatalf("cleanup did not persist exact version-zero teardown marker: before=%d after=%d", before.TeardownConfirmedFence, after.TeardownConfirmedFence)
 			}
 			after.TeardownConfirmedFence = before.TeardownConfirmedFence

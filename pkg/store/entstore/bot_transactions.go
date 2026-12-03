@@ -124,6 +124,7 @@ type botStoredRun struct {
 	ExecutorControlVersion      int                                `json:"-"`
 	Executors                   map[int64]store.BotExecutorControl `json:"-"`
 	TeardownConfirmedFence      int64                              `json:"-"`
+	LegacyCleanupRecord         bool                               `json:"-"`
 	EmployeeOutcomes            map[int64]botStoredOutcome         `json:"employee_outcomes,omitempty"`
 	EmployeeScheduleCoordinator bool                               `json:"employee_schedule_coordinator,omitempty"`
 	EmployeePresentation        *store.BotEmployeePresentation     `json:"-"`

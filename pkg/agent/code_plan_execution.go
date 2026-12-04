@@ -113,6 +113,76 @@ func (r *PlanRuntime) CodeReviewPending() bool {
 	return r.CodeExecutionEnabled() && codeReviewPending(r.Snapshot())
 }
 
+// ContinueCodeReviewForSnapshot acknowledges only the verified checkpoint the
+// trusted caller reviewed. Model interpretation must not select a newer checkpoint.
+func (r *PlanRuntime) ContinueCodeReviewForSnapshot(expected PlanSnapshot) error {
+	if r == nil {
+		return planRuntimeError(PlanRuntimeNoPlan, "no active plan")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.plan == nil {
+		return planRuntimeError(PlanRuntimeNoPlan, "no active plan")
+	}
+	p := r.plan
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	current := snapshotPlanLocked(p)
+	if !r.options.CodeExecution || current.Document.CodeExecutionMode != CodePlanReviewEachPhase {
+		return planRuntimeError(PlanRuntimeInvalid, "review acknowledgement requires local Code review_each_phase execution")
+	}
+	if err := runtimeEditable(current); err != nil {
+		return err
+	}
+	if current.Document.Lifecycle != PlanLifecycleApproved {
+		return planRuntimeError(PlanRuntimeUnapproved, "the plan is not approved for execution")
+	}
+	if expected.PlanID == "" || expected.Revision <= 0 || expected.Document.CodeReviewPending == "" {
+		return planRuntimeError(PlanRuntimeInvalid, "review acknowledgement requires a captured checkpoint")
+	}
+	owner := expected.Document.CodeReviewPending
+	idx := p.findStepExactLocked(owner)
+	if idx < 0 {
+		return planRuntimeError(PlanRuntimeStale, "review checkpoint owner changed")
+	}
+	if r.inFlight[owner] || p.verifying[owner] {
+		return planRuntimeError(PlanRuntimeBusy, "review checkpoint verification is running")
+	}
+	key := strings.ToLower(owner)
+	for task := range p.taskRegistry[key] {
+		if !p.completedTasks[key][task] {
+			return planRuntimeError(PlanRuntimeBusy, "review checkpoint delegate is running")
+		}
+	}
+	// Compare the entire snapshot, not only its sequence. For a replay the only
+	// permitted differences are the checkpoint clear and its one durable event.
+	acknowledged := expected.Clone()
+	acknowledged.Document.CodeReviewPending = ""
+	acknowledged.Sequence++
+	syncPlanSnapshotMetadata(&acknowledged)
+	exact := preparedDigest(current) == preparedDigest(expected)
+	replay := preparedDigest(current) == preparedDigest(acknowledged)
+	if !exact && !replay {
+		return planRuntimeError(PlanRuntimeStale, "review checkpoint snapshot changed")
+	}
+	if current.Steps[idx].Status != "complete" || !passingPlanEvidence(current.Steps[idx].Evidence) {
+		return planRuntimeError(PlanRuntimeInvalid, "review checkpoint requires a completed phase with passing verification evidence")
+	}
+	// Review cadence is serial: a checkpoint cannot belong to an earlier phase
+	// once a later phase completed. Clearing the owner in the replay candidate
+	// must not allow a forged older owner to become indistinguishable.
+	for _, later := range current.Steps[idx+1:] {
+		if later.Status == "complete" {
+			return planRuntimeError(PlanRuntimeStale, "review checkpoint owner is superseded")
+		}
+	}
+	if replay {
+		return nil
+	}
+	current.Document.CodeReviewPending = ""
+	return r.commitLocked(current)
+}
+
 // ContinueCodeReview clears only the trusted checkpoint, never evidence or mode.
 func (r *PlanRuntime) ContinueCodeReview() error {
 	r.mu.Lock()

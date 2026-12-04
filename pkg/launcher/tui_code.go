@@ -1664,7 +1664,7 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		if !planMode && !graphPlan && !askMode && (strings.TrimSpace(systemContext) == "" || isLocalPlanSystemContext(systemContext)) {
 			systemContext = localPlanSystemContext(planSnapshot, planPath, true)
 		}
-	} else if err := prepareCodePlanExecution(planRuntime, message, opts); err != nil {
+	} else if err := prepareCodePlanExecution(planRuntime, opts); err != nil {
 		close(out)
 		return nil, err
 	}
@@ -2415,6 +2415,43 @@ func (b *localAgentBackend) driveTurn(
 			if err := runtime.SetApproved(); err != nil {
 				emit("error", map[string]any{"error": err.Error()})
 				return false
+			}
+		}
+		// Assessment is separate from execution and runs only in the owned async turn.
+		if !po.PlanMode && !po.GraphPlanMode && !po.AskMode && po.Bot == nil && !po.ApprovedPlanExecutionExplicit && runtime.CodeReviewPending() {
+			captured := runtime.Snapshot()
+			var recent []*genai.Content
+			resp, assessmentErr := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: sessionID})
+			if assessmentErr == nil && resp != nil && resp.Session != nil {
+				for e := range resp.Session.Events().All() {
+					if e != nil && !agent.IsTurnContextEvent(e) {
+						recent = append(recent, e.Content)
+					}
+				}
+			} else if assessmentErr == nil {
+				assessmentErr = fmt.Errorf("review history unavailable")
+			}
+			if assessmentErr == nil {
+				llm := agent.LLMFromContext(ctx)
+				if llm == nil {
+					llm = chatAgent.LLM
+				}
+				intent, usage, assessErr := assessCodePhaseReview(ctx, llm, captured, userMsg, recent)
+				assessmentErr = assessErr
+				b.emitUsage(&session.Event{LLMResponse: adkmodel.LLMResponse{UsageMetadata: usage}}, emit)
+				if assessmentErr == nil && intent == codePhaseReviewAdvance {
+					assessmentErr = runtime.ContinueCodeReviewForSnapshot(captured)
+					if assessmentErr == nil {
+						s := runtime.Snapshot()
+						emit("plan", map[string]any{"snapshot": s, "text": agent.RenderPlanFromInfoWithDoc(s.Goal, s.Document, s.Steps)})
+					}
+				}
+			}
+			if ctx.Err() != nil {
+				return false
+			}
+			if assessmentErr != nil {
+				emit("system", map[string]any{"text": "Phase review remains pending. I could not confirm approval; you can ask questions, request changes, or tell me whether to begin the next phase."})
 			}
 		}
 		// A trusted approval may have just committed a different definition,

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,7 +129,7 @@ func TestCodePlanNarrowRevisionPTYAcceptance(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
 			f := newSidebarPTYFixture(t)
-			requests := codeNarrowPTYCaptureRequests(t, f.home)
+			requests := codeNarrowPTYCaptureRequests(t, f)
 			term := f.start()
 			codeNarrowPTYAnnounce(t, f, term)
 			if mode == agent.CodePlanReviewEachPhase {
@@ -142,6 +143,7 @@ func TestCodePlanNarrowRevisionPTYAcceptance(t *testing.T) {
 			if mode == agent.CodePlanReviewEachPhase {
 				term.wait("Paused for review", "Enter send")
 				term.send("Change only the final verifier, without starting the next phase.\r")
+				codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: `{"intent":"retain"}`})
 			}
 			before := f.durable()
 			verify := codeNarrowPTYVerify(f, "three", "revised-final")
@@ -156,13 +158,17 @@ func TestCodePlanNarrowRevisionPTYAcceptance(t *testing.T) {
 			term = f.start() // Explicit --resume through the existing fixture.
 			term.wait("Enter send")
 			codeNarrowPTYAssertPreserved(t, f, term, before, mode, verify)
-			term.send("continue\r") // Also clears the durable review checkpoint.
+			term.send("Alright, it seems all good, no visible regression, let's start phase 2\r")
+			if mode == agent.CodePlanReviewEachPhase {
+				codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: `{"intent":"advance"}`})
+			}
 			for _, name := range []string{"two", "three"} {
 				f.update(name, "running")
 				f.update(name, "complete")
 				if name == "two" && mode == agent.CodePlanReviewEachPhase {
 					term.wait("Paused for review", "Enter send")
-					term.send("continue\r")
+					term.send("alright, let's continue, all good so far\r")
+					codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: `{"intent":"advance"}`})
 				}
 			}
 			waitPlanPTYRegion(t, term, 92, 120, "3/3", "Awaiting completion record")
@@ -285,8 +291,19 @@ func codeNarrowPTYAssertPreserved(t *testing.T, f *sidebarPTYFixture, term *hand
 
 // Capture actual generated requests without changing the shared scripted provider.
 // A loopback reverse proxy forwards their unmodified bytes to that fixture.
-func codeNarrowPTYCaptureRequests(t *testing.T, home string) <-chan string {
+func codeNarrowPTYCaptureRequests(t *testing.T, f *sidebarPTYFixture) <-chan string {
 	t.Helper()
+	home := f.home
+	var assessments atomic.Int32
+	t.Cleanup(func() {
+		want := int32(0)
+		if f.durable().Document.CodeExecutionMode == agent.CodePlanReviewEachPhase {
+			want = 3
+		}
+		if assessments.Load() != want {
+			t.Errorf("narrow review assessments=%d want %d", assessments.Load(), want)
+		}
+	})
 	cfg, err := config.LoadAppConfigFromBase(home)
 	if err != nil {
 		t.Fatal(err)
@@ -307,10 +324,42 @@ func codeNarrowPTYCaptureRequests(t *testing.T, home string) <-chan string {
 			_ = r.Body.Close()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			var req struct {
-				Messages json.RawMessage `json:"messages"`
+				Messages json.RawMessage   `json:"messages"`
+				Stream   bool              `json:"stream"`
+				Tools    []json.RawMessage `json:"tools"`
 			}
 			if err := json.Unmarshal(body, &req); err != nil {
 				t.Error(err)
+			}
+			if current, review := codePTYReviewRequest(t, req.Messages, req.Stream, len(req.Tools)); review {
+				n := assessments.Add(1)
+				expected := []string{"Change only the final verifier, without starting the next phase.", "Alright, it seems all good, no visible regression, let's start phase 2", "alright, let's continue, all good so far"}
+				if n > int32(len(expected)) || current != expected[n-1] {
+					t.Errorf("unexpected narrow assessment %d reply %q", n, current)
+				}
+				// Expose this separate tool-free request through the existing barrier.
+				reply := make(chan sidebarPTYModelTurn)
+				select {
+				case f.turns <- reply:
+				case <-r.Context().Done():
+					return
+				}
+				var turn sidebarPTYModelTurn
+				select {
+				case turn = <-reply:
+				case <-r.Context().Done():
+					return
+				}
+				want := `{"intent":"advance"}`
+				if n == 1 {
+					want = `{"intent":"retain"}`
+				}
+				if turn.name != "" || turn.text != want {
+					t.Errorf("unexpected assessment fixture %+v want %s", turn, want)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "review", "model": "pty-model", "choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": turn.text}, "finish_reason": "stop"}}})
+				return
 			}
 			// Decode JSON escapes so assertions inspect the generated prompt text.
 			var messages []map[string]any

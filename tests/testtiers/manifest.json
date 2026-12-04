@@ -1,4 +1,5 @@
 {"schema_version":1,"controlled":[
+{"package":"./pkg/launcher","test":"TestCodePlanReviewIntentRunTurnAcceptance","source":"pkg/launcher/code_plan_execution_test.go","rationale":"Composed model, real RunTurn runner, file-session persistence, shell verification and checkpoint restart journey."},
 {"package":"./pkg/api","test":"TestBotBlockedExplanationPublicationHTTP","source":"pkg/api/bot_blocked_publication_http_test.go","rationale":"Composed HTTP admission, worker, SQLite and publication journey."},
 {"package":"./pkg/api","test":"TestEmployeePresentationHTTPAcceptance","source":"pkg/api/bot_employee_presentation_http_test.go","rationale":"Composed HTTP employee presentation and durable artifact journey."},
 {"package":"./pkg/api","test":"TestBotReviewedSkillFailurePublicationHTTPReopen","source":"pkg/api/bot_employee_skill_publication_http_test.go","rationale":"Reviewed failure publication and SQLite reopen journey."},

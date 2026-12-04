@@ -109,10 +109,10 @@ func (l *codePlanLoop) checkpoint() string {
 			if step.Status != "complete" {
 				return ""
 			}
-			return fmt.Sprintf("Phase %s verified. %s\nEvidence: %s\nPaused for review. Say continue to begin the next phase.", name, step.Outcome, step.Evidence)
+			return fmt.Sprintf("Phase %s verified. %s\nEvidence: %s\nPaused for review. Tell me whether to begin the next phase, or ask a question or request changes.", name, step.Outcome, step.Evidence)
 		}
 	}
-	return "Verified phase paused for review. Say continue to proceed."
+	return "Paused for review. Tell me whether to begin the next phase, or ask a question or request changes."
 }
 
 func (l *codePlanLoop) resume(ctx context.Context) (bool, error) {

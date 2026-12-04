@@ -57,6 +57,16 @@ func (w *BotKnowledgeWorkspace) PublishCommitted(c context.Context, l store.BotK
 	if err != nil {
 		return err
 	}
+	if rotation, ok := w.Backend.(sandbox.BotKnowledgeRotationHome); ok {
+		if err := rotation.CheckBotKnowledgeRotation(c, h); err != nil {
+			return err
+		}
+		c = entstore.WithBotKnowledgeRotationSnapshot(c, func(ctx context.Context) ([]store.BotKnowledgeFileSummary, error) {
+			return w.Backend.SnapshotBotKnowledge(ctx, h)
+		})
+	} else if r.PublicationPlan != nil || r.PublicationPlanDigest != "" {
+		return store.ErrBotUnsupported
+	}
 	return entstore.PublishBotKnowledgeExtraction(c, w.Bots, l, r.Revision,
 		func(ctx context.Context, current store.BotKnowledgeExtraction, check func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
 			// The repository owns the root transaction for this entire callback.

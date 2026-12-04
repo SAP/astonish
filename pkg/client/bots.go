@@ -21,6 +21,34 @@ type Bots struct {
 	Scope  store.BotScope
 }
 
+func (b Bots) ListBotKnowledgeRetention(ctx context.Context, id string, q store.BotKnowledgeRetentionQuery) (*store.BotKnowledgeRetentionPage, error) {
+	if _, err := uuid.Parse(id); err != nil || q.Validate() != nil {
+		return nil, store.ErrBotInvalid
+	}
+	path := b.path("/"+url.PathEscape(id)+"/knowledge-retention") + "&limit=" + strconv.Itoa(q.Limit)
+	if q.AfterID != uuid.Nil {
+		path += "&after_id=" + q.AfterID.String() + "&after_sequence=" + strconv.FormatInt(q.AfterSequence, 10)
+	}
+	var out store.BotKnowledgeRetentionPage
+	err := b.request(ctx, http.MethodGet, path, nil, &out)
+	return &out, err
+}
+func (b Bots) UpdateBotKnowledgeRetention(ctx context.Context, id string, q store.BotKnowledgeRetentionUpdate) error {
+	if _, err := uuid.Parse(id); err != nil || q.Validate() != nil {
+		return store.ErrBotInvalid
+	}
+	return b.request(ctx, http.MethodPut, b.path("/"+url.PathEscape(id)+"/knowledge-retention"), q, nil)
+}
+
+func (b Bots) RestoreBotKnowledgeRetirement(ctx context.Context, id string, q store.BotKnowledgeRetirementRestore) (*store.BotKnowledgeRestoreResult, error) {
+	if _, err := uuid.Parse(id); err != nil || q.Validate() != nil {
+		return nil, store.ErrBotInvalid
+	}
+	var out store.BotKnowledgeRestoreResult
+	err := b.request(ctx, http.MethodPost, b.path("/"+url.PathEscape(id)+"/knowledge-retention/restore"), q, &out)
+	return &out, err
+}
+
 func (b Bots) path(suffix string) string {
 	return "/api/studio/bots" + suffix + "?scope=" + url.QueryEscape(string(b.Scope))
 }

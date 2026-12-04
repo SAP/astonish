@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
@@ -64,6 +65,9 @@ func (p *compiledWorkspace) run(line []byte, err error) error {
 	}
 	if p.q.Binding == "" {
 		return errors.New("workspace binding required")
+	}
+	if p.q.Op == workspaceKnowledgeCapabilities {
+		return json.NewEncoder(p.out).Encode(map[string]string{"protocol": BotKnowledgeRotationProtocol})
 	}
 	// An interrupted restore is never a selectable workspace. Only external
 	// recovery may purge this disposable target; no request retries/adopts it.
@@ -913,7 +917,7 @@ func (p *compiledWorkspace) quota(add int64, count int, paths []string) error {
 		}
 	}
 	if total+add > 512<<20 || len(rows)+count > 4096 || nodes+len(prospective)+count > 8192 {
-		return errors.New("workspace quota")
+		return store.ErrBotKnowledgeQuota
 	}
 	return nil
 }
@@ -1349,7 +1353,9 @@ type workspaceKnowledgeRecord struct {
 	Decision struct {
 		Proposals json.RawMessage `json:"proposals"`
 	} `json:"decision"`
-	DecisionDigest string `json:"decision_digest"`
+	DecisionDigest        string          `json:"decision_digest"`
+	PublicationPlan       json.RawMessage `json:"publication_plan"`
+	PublicationPlanDigest string          `json:"publication_plan_digest"`
 }
 
 // Keep receipt identity as JSON values: nil vs [] and every proposal/source field
@@ -1496,7 +1502,23 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 	if len(props) == 0 || len(props) > 64 || !json.Valid(r.Input.Source) {
 		return nil, errors.New("knowledge proposals")
 	}
-	identity, err := json.Marshal(map[string]any{"binding": p.q.Binding, "id": r.ID, "source": r.Input.Source, "decision_digest": r.DecisionDigest, "proposals": r.Decision.Proposals})
+	var rotation *store.BotKnowledgePublicationPlan
+	var strict store.BotKnowledgeExtraction
+	if len(r.PublicationPlan) > 0 && string(r.PublicationPlan) != "null" || r.PublicationPlanDigest != "" {
+		if err = json.Unmarshal(p.q.Record, &strict); err != nil {
+			return nil, err
+		}
+		if err = strict.ValidateRotationPublication(); err != nil {
+			return nil, err
+		}
+		rotation = strict.PublicationPlan
+	}
+	identityFields := map[string]any{"binding": p.q.Binding, "id": r.ID, "source": r.Input.Source, "decision_digest": r.DecisionDigest, "proposals": r.Decision.Proposals}
+	if rotation != nil {
+		identityFields["publication_plan"] = rotation
+		identityFields["publication_plan_digest"] = strict.PublicationPlanDigest
+	}
+	identity, err := json.Marshal(identityFields)
 	if err != nil {
 		return nil, err
 	}
@@ -1513,9 +1535,43 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 		expected = append(expected, map[string]string{"path": prop.Path, "digest": workspaceHash([]byte(prop.Content))})
 	}
 	receipt := ".publications/" + r.ID
+	checkRotationTree := func(files map[string][]byte, committed bool) error {
+		if rotation == nil {
+			return nil
+		}
+		want := map[string]string{}
+		for _, entry := range rotation.PreTree {
+			want[entry.Path] = entry.Digest
+		}
+		if committed {
+			for _, retirement := range rotation.Retirements {
+				delete(want, retirement.Identity.Path)
+			}
+			for _, prop := range props {
+				want[prop.Path] = workspaceHash([]byte(prop.Content))
+			}
+		}
+		count := 0
+		for path, content := range files {
+			if strings.HasPrefix(path, ".publications/") {
+				continue
+			}
+			count++
+			if want[path] != workspaceHash(content) {
+				return store.ErrBotKnowledgeStaleCAS
+			}
+		}
+		if count != len(want) {
+			return store.ErrBotKnowledgeStaleCAS
+		}
+		return nil
+	}
 	if prior, ok := old[receipt]; ok {
 		if !workspaceKnowledgeJSONEqual(prior, identity) {
 			return nil, errors.New("edited knowledge retry")
+		}
+		if err = checkRotationTree(old, true); err != nil {
+			return nil, err
 		}
 		for _, prop := range props {
 			if b, ok := old[prop.Path]; !ok || !bytes.Equal(b, []byte(prop.Content)) {
@@ -1537,9 +1593,17 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 	if p.q.Op == workspaceKnowledgeVerify {
 		return nil, errors.New("knowledge receipt missing")
 	}
+	if err = checkRotationTree(old, false); err != nil {
+		return map[string]string{"error_code": BotKnowledgeWorkspaceStaleCASCode}, nil
+	}
 	staged := make(map[string][]byte, len(old)+len(props)+1)
 	for name, b := range old {
 		staged[name] = b
+	}
+	if rotation != nil {
+		for _, retirement := range rotation.Retirements {
+			delete(staged, retirement.Identity.Path)
+		}
 	}
 	for _, prop := range props {
 		digest := ""
@@ -1564,10 +1628,16 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 			count++
 		}
 	}
+	if rotation != nil && (count > rotation.Policy.MaxEntries || contentSize > rotation.Policy.MaxBytes) {
+		return map[string]string{"error_code": "bot_knowledge_quota_v1"}, nil
+	}
 	if count > 64 || contentSize > 1<<20 {
-		return nil, errors.New("knowledge quota")
+		return map[string]string{"error_code": "bot_knowledge_quota_v1"}, nil
 	}
 	if err = p.quota(size, len(staged), paths); err != nil {
+		if errors.Is(err, store.ErrBotKnowledgeQuota) {
+			return map[string]string{"error_code": "bot_knowledge_quota_v1"}, nil
+		}
 		return nil, err
 	}
 	previous, e := homeOpen(p.root, ".knowledge", unix.O_RDONLY|unix.O_DIRECTORY, 0)
@@ -1590,6 +1660,9 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 		if err = p.write(stage+"/"+name, b, false); err != nil {
 			return nil, err
 		}
+	}
+	if err = stageDir.Sync(); err != nil {
+		return nil, err
 	}
 	checkStage := func() error {
 		current, e := homeOpen(p.root, stage, unix.O_RDONLY|unix.O_DIRECTORY, 0)

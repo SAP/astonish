@@ -179,6 +179,161 @@ func TestBotKnowledgeRequiresRepositoryBarrier(t *testing.T) {
 	}
 }
 
+func TestBotKnowledgeRotationValidation(t *testing.T) {
+	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: "o", TeamID: "t", UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
+	h.Ref = botHomeVolume(h.Scope)
+	l, r := knowledgeFixture(h)
+	p := store.BotKnowledgePublicationPlan{Version: 1, PolicyRevision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: r.DecisionDigest, PreTree: []store.BotKnowledgeEntryIdentity{}, Retirements: []store.BotKnowledgePlannedRetirement{}}
+	r.PublicationPlan = &p
+	r.PublicationPlanDigest = store.BotKnowledgeDigest(p)
+	if err := validateKnowledgePublication(h, l, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"legacy", "digest", "duplicate", "overlap"} {
+		t.Run(mode, func(t *testing.T) {
+			bad := r.Clone()
+			switch mode {
+			case "legacy":
+				bad.PublicationPlan.PolicyRevision = 0
+			case "digest":
+				bad.PublicationPlanDigest = "bad"
+			case "duplicate":
+				identity := store.BotKnowledgeEntryIdentity{Path: "knowledge/old.md", Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte("old")}).Digest(), ExtractionID: uuid.New(), Revision: 1}
+				bad.PublicationPlan.PreTree = []store.BotKnowledgeEntryIdentity{identity, identity}
+			case "overlap":
+				identity := store.BotKnowledgeEntryIdentity{Path: bad.Decision.Proposals[0].Path, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte("old")}).Digest(), ExtractionID: uuid.New(), Revision: 1}
+				bad.PublicationPlan.PreTree = []store.BotKnowledgeEntryIdentity{identity}
+				bad.PublicationPlan.Retirements = []store.BotKnowledgePlannedRetirement{{Identity: identity, Reason: store.BotKnowledgeRotationLowerValue}}
+			}
+			if mode != "digest" {
+				bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+			}
+			if err := validateKnowledgePublication(h, l, bad); err == nil {
+				t.Fatal("malformed plan accepted")
+			}
+		})
+	}
+}
+
+func TestBotKnowledgeRotationDockerPhysical(t *testing.T) {
+	if os.Getenv("ASTONISH_TEST_DOCKER") != "1" {
+		t.Skip("explicit Docker rotation opt-in required")
+	}
+	c, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	image := os.Getenv("ASTONISH_SANDBOX_IMAGE")
+	if image == "" {
+		t.Fatal("explicit freshly rebuilt local image required")
+	}
+	if out, err := exec.CommandContext(c, "docker", "image", "inspect", image).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	db := newBotRetainedSessionFixture(t, c, "docker")
+	h, err := db.EnsureBotHome(c, sandbox.BotHomeScope{OrgID: "rotation-physical", TeamID: "owned", UserID: uuid.NewString(), BotID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := db.DeleteBotHome(ctx, h); err != nil {
+			t.Error(err)
+		}
+	})
+	id := bindBotRetainedSessionFixture(t, c, db, h)
+	live := sandbox.WithBotKnowledgeCommitBarrier(c, func(commit func() error) error { return commit() })
+	check := func(context.Context) error { return nil }
+	preTree := []store.BotKnowledgeEntryIdentity{}
+	for batch := 0; batch < 2; batch++ {
+		l, r := knowledgeFixture(h)
+		r.Input.Source.Sequence = int64(batch + 1)
+		r.Decision.Proposals = nil
+		for i := batch * 32; i < (batch+1)*32; i++ {
+			path := fmt.Sprintf("knowledge/%03d.md", i)
+			kind := store.BotKnowledgeProposalKnowledge
+			if i == 63 {
+				path = "preferences/style.md"
+				kind = store.BotKnowledgeProposalPreference
+			}
+			content := fmt.Sprintf("lesson %03d", i)
+			r.Decision.Proposals = append(r.Decision.Proposals, store.BotKnowledgeProposal{Kind: kind, Path: path, Content: content})
+			preTree = append(preTree, store.BotKnowledgeEntryIdentity{Path: path, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte(content)}).Digest(), ExtractionID: r.ID, Revision: 1})
+		}
+		r.DecisionDigest = store.BotKnowledgeDigest(*r.Decision)
+		rb, e := db.PublishBotKnowledge(live, h, l, r, check)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e := db.VerifyBotKnowledge(c, h, l, r, rb); e != nil {
+			t.Fatal(e)
+		}
+	}
+	l, r := knowledgeFixture(h)
+	r.Input.Source.Sequence = 3
+	r.Decision.Proposals = []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalKnowledge, Path: "knowledge/new.md", Content: "new lesson"}}
+	r.DecisionDigest = store.BotKnowledgeDigest(*r.Decision)
+	plan := store.BotKnowledgePublicationPlan{Version: 1, PolicyRevision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: r.DecisionDigest, PreTree: preTree, Retirements: []store.BotKnowledgePlannedRetirement{{Identity: preTree[0], Reason: store.BotKnowledgeRotationLowerValue}}}
+	r.PublicationPlan = &plan
+	r.PublicationPlanDigest = store.BotKnowledgeDigest(plan)
+	before, e := db.SnapshotBotKnowledge(c, h)
+	if e != nil || len(before) != 64 {
+		t.Fatal(e, len(before))
+	}
+	for _, mode := range []string{"denied", "cancelled", "malformed"} {
+		ctx := live
+		candidate := r.Clone()
+		guard := check
+		switch mode {
+		case "denied":
+			guard = func(context.Context) error { return store.ErrBotForbidden }
+		case "cancelled":
+			var stop context.CancelFunc
+			ctx, stop = context.WithCancel(ctx)
+			stop()
+		case "malformed":
+			candidate.PublicationPlan.PolicyRevision = 0
+			candidate.PublicationPlanDigest = store.BotKnowledgeDigest(*candidate.PublicationPlan)
+		}
+		if _, e := db.PublishBotKnowledge(ctx, h, l, candidate, guard); e == nil {
+			t.Fatal(mode, "accepted")
+		}
+		after, e := db.SnapshotBotKnowledge(c, h)
+		if e != nil || !reflect.DeepEqual(before, after) {
+			t.Fatal(mode, "changed physical tree", e)
+		}
+	}
+	rb, e := db.PublishBotKnowledge(live, h, l, r, check)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Reopen backend while SQL is still at its saved pre-tree. Physical receipt
+	// recovery must return the exact same result, with no planner/model replay.
+	db = &DockerBackend{cfg: db.cfg}
+	if e := db.BindBotHomeSession(h, id); e != nil {
+		t.Fatal(e)
+	}
+	retry, e := db.PublishBotKnowledge(live, h, l, r, check)
+	if e != nil || !reflect.DeepEqual(rb, retry) {
+		t.Fatal("receipt recovery", e)
+	}
+	if e := db.VerifyBotKnowledge(c, h, l, r, rb); e != nil {
+		t.Fatal(e)
+	}
+	after, e := db.SnapshotBotKnowledge(c, h)
+	if e != nil || len(after) != 64 {
+		t.Fatal(e, len(after))
+	}
+	retired, newLesson, protected := false, false, false
+	for _, f := range after {
+		retired = retired || f.Path == preTree[0].Path
+		newLesson = newLesson || f.Path == "knowledge/new.md" && f.Summary == "new lesson"
+		protected = protected || f.Path == "preferences/style.md" && f.Summary == "lesson 063"
+	}
+	if retired || !newLesson || !protected {
+		t.Fatal("rotation lost exact protected tree", retired, newLesson, protected)
+	}
+}
+
 func TestBotKnowledgeDockerPhysical(t *testing.T) {
 	if os.Getenv("ASTONISH_TEST_TASK_WORKSPACE") != "1" {
 		t.Skip("explicit owned-volume acceptance required")

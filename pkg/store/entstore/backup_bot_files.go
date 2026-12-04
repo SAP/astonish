@@ -320,11 +320,14 @@ func (i *botBackupInventory) children(o botBackupObject, r io.Reader) error {
 		if err := botBackupDecode(r, &body); err != nil {
 			return err
 		}
-		record := store.BotKnowledgeExtraction{Input: body.Input, PreparedInput: body.PreparedInput, State: store.BotKnowledgeExtractionHeld, HoldReason: body.HoldReason}
+		record := store.BotKnowledgeExtraction{Input: body.Input, PreparedInput: body.PreparedInput, State: store.BotKnowledgeExtractionHeld, HoldReason: body.HoldReason, Decision: body.Decision, PublicationPlan: body.PublicationPlan, PublicationPlanDigest: body.PublicationPlanDigest}
+		if body.Decision != nil {
+			record.DecisionDigest = store.BotKnowledgeDigest(*body.Decision)
+		}
 		if body.PreparedInput != nil {
 			record.PreparedInputDigest = store.BotKnowledgeDigest(*body.PreparedInput)
 		}
-		if body.Input.Source.BotID != o.Ref.Scope.BotID || !validKnowledgeRetainedInput(record) || record.ValidatePreparedInput() != nil || body.Decision != nil && body.Decision.Validate() != nil {
+		if body.Input.Source.BotID != o.Ref.Scope.BotID || !validKnowledgeRetainedInput(record) || record.ValidatePreparedInput() != nil || record.ValidatePublicationPlan() != nil || body.Decision != nil && body.Decision.Validate() != nil {
 			return store.ErrBotInvalid
 		}
 		return nil

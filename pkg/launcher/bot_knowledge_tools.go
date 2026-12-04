@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
@@ -181,7 +182,7 @@ func BotKnowledgeTools(r bot.RunRequest, scope *BotChatScope, factory tools.LLMF
 		return nil, err
 	}
 	out := []tool.Tool{skill, search, distill}
-	recall, err := newBotKnowledgeRecallTools(scope.KnowledgeRecall, check)
+	recall, err := newBotKnowledgeRecallTools(scope.KnowledgeRecall, check, scope.KnowledgeRetrieved)
 	if err != nil {
 		return nil, err
 	}
@@ -199,10 +200,26 @@ type botKnowledgeRecallArgs struct {
 	Cursor *store.BotKnowledgeRecallCursor `json:"cursor,omitempty"`
 }
 
-func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledgeRecallProjection, error), check func(context.Context) error) ([]tool.Tool, error) {
+const botKnowledgeUnavailableAdvisory = "Learned knowledge is currently unavailable; do not claim remembered preferences or procedures and ask for necessary guidance."
+
+type botKnowledgeRetrievedKey struct{}
+type botKnowledgeRetrievedCallback func(context.Context, store.BotKnowledgeRecallFile) error
+
+func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledgeRecallProjection, error), check func(context.Context) error, callbacks ...func(context.Context, store.BotKnowledgeRecallFile) error) ([]tool.Tool, error) {
 	if recall == nil {
 		return nil, nil
 	}
+	// Progress belongs to the authorized run and exact transformed head, not to
+	// a caller-supplied cursor. Returning a final page alone is not a retrieval.
+	type retrievalKey struct{ run, path, digest string }
+	type pageKey struct {
+		retrievalKey
+		extraction, source, presentation string
+		revision                         int64
+	}
+	var progressMu, useMu sync.Mutex
+	progress := map[pageKey]int{}
+	completed := map[retrievalKey]bool{}
 	var out []tool.Tool
 	for _, name := range []string{"bot_knowledge_search", "bot_knowledge_get"} {
 		name := name
@@ -221,6 +238,41 @@ func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledge
 				return nil, err
 			}
 			var value any
+			run, _ := execution.BotRunIdentityFromContext(c)
+			key := retrievalKey{run.RunID.String(), a.Path, a.Digest}
+			recordUse := func(file store.BotKnowledgeRecallFile) error {
+				useMu.Lock()
+				defer useMu.Unlock()
+				if err := c.Err(); err != nil {
+					return err
+				}
+				if err := check(c); err != nil {
+					return err
+				}
+				var callback func(context.Context, store.BotKnowledgeRecallFile) error
+				if len(callbacks) > 0 {
+					callback = callbacks[0]
+				}
+				if callback == nil {
+					if captured, ok := c.Value(botKnowledgeRetrievedKey{}).(botKnowledgeRetrievedCallback); ok {
+						callback = captured
+					}
+				}
+				if completed[key] {
+					return nil
+				}
+				if len(completed) >= store.BotKnowledgeRetentionMaxEntries {
+					return store.ErrBotKnowledgeRecallTooLarge
+				}
+				if callback != nil {
+					if err := callback(c, file); err != nil {
+						return err
+					}
+				}
+				completed[key] = true
+				return nil
+			}
+			var retrieved *store.BotKnowledgeRecallFile
 			present := func(text string) string {
 				if r := credentials.RedactorFromContext(c); r != nil {
 					text, _ = r.Placeholderize(text)
@@ -232,6 +284,38 @@ func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledge
 				if err != nil {
 					return nil, err
 				}
+				if err := c.Err(); err != nil {
+					return nil, err
+				}
+				if err := check(c); err != nil {
+					return nil, err
+				}
+				pk := pageKey{key, page.ExtractionID.String(), store.BotKnowledgeDigest(page.Source), page.PresentationDigest, page.Revision}
+				progressMu.Lock()
+				defer progressMu.Unlock()
+				start := 0
+				if a.Cursor != nil {
+					start = a.Cursor.RuneOffset
+				}
+				expected, exists := progress[pk]
+				contiguous := start == 0 || (exists && expected == start)
+				if contiguous {
+					if page.Complete {
+						if err := recordUse(page.BotKnowledgeRecallFile); err != nil {
+							return nil, err
+						}
+						delete(progress, pk)
+					} else {
+						if !exists && len(progress) >= store.BotKnowledgeRetentionMaxEntries {
+							return nil, store.ErrBotKnowledgeRecallTooLarge
+						}
+						progress[pk] = page.Next.RuneOffset
+					}
+				} else {
+					// A skipped or replayed page invalidates this sequence. Retrieval
+					// remains available, but accounting requires restarting at zero.
+					delete(progress, pk)
+				}
 				return map[string]any{"status": "ok", "advisory": true, "result": page}, nil
 			}
 			if name == "bot_knowledge_get" {
@@ -239,6 +323,7 @@ func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledge
 				if err != nil {
 					return nil, err
 				}
+				retrieved = &file
 				file.Content = agent.EscapeCurlyPlaceholders(file.Content)
 				if r := credentials.RedactorFromContext(c); r != nil {
 					file.Content, _ = r.Placeholderize(file.Content)
@@ -293,6 +378,11 @@ func newBotKnowledgeRecallTools(recall func(context.Context) (store.BotKnowledge
 			}
 			if len(encoded) > store.BotKnowledgeRecallMaxGetBytes {
 				return nil, store.ErrBotKnowledgeRecallTooLarge
+			}
+			if retrieved != nil {
+				if err := recordUse(*retrieved); err != nil {
+					return nil, err
+				}
 			}
 			return envelope, nil
 		})

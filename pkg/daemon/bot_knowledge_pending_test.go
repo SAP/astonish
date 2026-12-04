@@ -83,6 +83,10 @@ func (h *pendingHTTPHome) PublishBotKnowledge(c context.Context, b *sandbox.BotH
 		return nil, e
 	}
 	reads := []store.BotKnowledgeFileReadback{}
+	staged := make(map[string]string, len(h.files))
+	for key, value := range h.files {
+		staged[key] = value
+	}
 	for _, p := range r.Decision.Proposals {
 		key := b.Scope.BotID + "/" + p.Path
 		old, exists := h.files[key]
@@ -93,9 +97,13 @@ func (h *pendingHTTPHome) PublishBotKnowledge(c context.Context, b *sandbox.BotH
 		if digest != p.ExpectedDigest {
 			return nil, store.ErrBotConflict
 		}
-		h.files[key] = p.Content
+		staged[key] = p.Content
 		reads = append(reads, store.BotKnowledgeFileReadback{Path: p.Path, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte(p.Content)}).Digest()})
 	}
+	if err := check(c); err != nil {
+		return nil, err
+	}
+	h.files = staged
 	return reads, nil
 }
 func (h *pendingHTTPHome) VerifyBotKnowledge(c context.Context, b *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction, reads []store.BotKnowledgeFileReadback) error {
@@ -359,6 +367,19 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			if err != nil || committed.State != store.BotKnowledgeExtractionCommitted {
 				t.Fatalf("commit %v %v", committed, err)
 			}
+			retention := repo.(store.BotKnowledgeRetentionStore)
+			metadata, err := retention.ReadBotKnowledgeRetention(auth, b.ID)
+			if err != nil || len(metadata.Entries) != 1 || metadata.Entries[0].Identity.ExtractionID != committed.ID || metadata.Entries[0].Protection[0] != store.BotKnowledgeProtectionPreference {
+				t.Fatal("default retained preference identity/protection", err)
+			}
+			metadata.Entries[0].Protection = append(metadata.Entries[0].Protection, store.BotKnowledgeProtectionPinned)
+			metadata.Revision++
+			if err := retention.SetBotKnowledgeRetention(auth, b.ID, metadata.Revision-1, *metadata); err != nil {
+				t.Fatal(err)
+			}
+			if committed.PublicationPlan != nil {
+				t.Fatal("normal learning enabled rotation")
+			}
 			db.Close()
 			_, db, err = entstore.NewPlatformServices(c, cfg)
 			if err != nil {
@@ -383,6 +404,14 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			b, err = repo.Get(auth, b.ID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			reopenedMetadata, err := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if err != nil || !reflect.DeepEqual(*metadata, *reopenedMetadata) {
+				t.Fatal("retention changed on reopen", err)
+			}
+			reopenedLesson, err := repo.(store.BotKnowledgeExtractionStore).ReadBotKnowledgeExtraction(auth, rows[0].Input.Source)
+			if err != nil || reopenedLesson.DecisionDigest != committed.DecisionDigest || store.BotKnowledgeDigest(reopenedLesson.Input) != store.BotKnowledgeDigest(committed.Input) || reopenedLesson.PublicationPlan != nil {
+				t.Fatal("retention rewrote committed lesson", err)
 			}
 			// Ask a fresh ordinary turn after reopen; neither the question nor prior answer
 			// contains EUR, so only the committed knowledge projection supplies it.
@@ -426,11 +455,94 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 					t.Fatalf("incomplete paged recall: pages=%d reconstructed=%d", answer.pages, len(answer.reconstructed))
 				}
 			}
+			used, err := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if err != nil || len(used.Entries) != 1 || used.Entries[0].SuccessfulUses != 1 || used.Entries[0].LastUsedSequence < 1 {
+				t.Fatalf("actual reopened retrieval accounting: %+v %v", used, err)
+			}
+			// Reopen SQL after the successful tool callback, not merely before recall.
+			db.Close()
+			_, db, err = entstore.NewPlatformServices(c, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = db.InstallBotContentHomeBackend(home); err != nil {
+				t.Fatal(err)
+			}
+			ods, err = db.ForOrg(org.Slug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo = ods.ForTeam(team.Slug).Bots()
+			if scope == store.BotScopePersonal {
+				repo = ods.ForUser(owner.String()).Bots()
+			}
+			persisted, err := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if err != nil || !reflect.DeepEqual(used, persisted) {
+				t.Fatal("actual accounting did not survive reopen", err)
+			}
+			file := store.BotKnowledgeRecallFile{Path: used.Entries[0].Identity.Path, Digest: used.Entries[0].Identity.Digest, ExtractionID: used.Entries[0].Identity.ExtractionID, Revision: used.Entries[0].Identity.Revision}
+			if err := entstore.RecordBotKnowledgeRetrieval(worker, repo, run.Lease, file); err != nil {
+				t.Fatal(err)
+			}
+			again, err := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if err != nil || !reflect.DeepEqual(used, again) {
+				t.Fatal("duplicate callback changed durable counters", err)
+			}
 			if (result.Status != store.RunSucceeded && result.Status != store.RunPartial) || result.Usage.ToolCalls != int64(expectedTools) || answer.retrievalCalls == 0 || !strings.Contains(result.Report.Summary, "EUR") || (!paged && !strings.Contains(answer.context, "Prefer EUR, not USD")) || answer.calls == 0 || answer.memorySaves != 0 {
 				t.Fatalf("result=%+v calls=%d memory_save=%d context=%s", result, answer.calls, answer.memorySaves, answer.context)
 			}
 		})
 	}
+}
+
+// rotationHTTPReopenFixture keeps the explicit SQLite configuration so acceptance
+// closes every scoped connection and opens a fresh store, not just a new worker.
+func rotationHTTPReopenFixture(t *testing.T) (store.PlatformBackend, string, func() store.PlatformBackend) {
+	t.Helper()
+	unlock := lockDaemonFixtureProvisioning(t)
+	defer unlock()
+	dir := t.TempDir()
+	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
+	_, db, err := entstore.NewPlatformServices(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	owner := uuid.NewString()
+	org := &store.Organization{ID: uuid.NewString(), Slug: "knowledge-http", Name: "Rotation", Status: "active"}
+	if err := db.Users().Create(t.Context(), &store.User{ID: owner, Email: owner + "@test.invalid", DisplayName: "Owner", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Organizations().Create(t.Context(), org); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Organizations().AddMember(t.Context(), owner, org.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProvisionOrg(t.Context(), org.ID, org.Slug); err != nil {
+		t.Fatal(err)
+	}
+	ods, err := db.ForOrg(org.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := &store.Team{ID: uuid.NewString(), Slug: "team", Name: "Team", SchemaName: "team_team"}
+	if err := ods.Teams().CreateTeam(t.Context(), team); err != nil {
+		t.Fatal(err)
+	}
+	if err := ods.Teams().AddMember(t.Context(), &store.TeamMembership{UserID: owner, TeamID: team.ID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() store.PlatformBackend {
+		t.Helper()
+		db.Close()
+		_, db, err = entstore.NewPlatformServices(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	return db, owner, reopen
 }
 
 func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
@@ -621,6 +733,14 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 				}
 			}
 			history()
+			retentionBefore, e := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			retentionBefore.Revision++
+			if e = repo.(store.BotKnowledgeRetentionStore).SetBotKnowledgeRetention(auth, b.ID, retentionBefore.Revision-1, *retentionBefore); e != nil {
+				t.Fatal(e)
+			}
 			db.Close()
 			_, db, e = entstore.NewPlatformServices(c, cfg)
 			if e != nil {
@@ -646,6 +766,10 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 				t.Fatal(e)
 			}
 			history()
+			retentionAfter, e := repo.(store.BotKnowledgeRetentionStore).ReadBotKnowledgeRetention(auth, b.ID)
+			if e != nil || !reflect.DeepEqual(*retentionBefore, *retentionAfter) {
+				t.Fatal("HTTP journey retention persistence", e)
+			}
 			live := &pendingNoActivityStore{BotStore: repo, BotKnowledgeExtractionStore: repo.(store.BotKnowledgeExtractionStore), BotKnowledgeExtractionPendingStore: repo.(store.BotKnowledgeExtractionPendingStore)}
 			candidates, e := repo.(store.BotKnowledgeExtractionPendingStore).ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now(), WorkerID: w.config.WorkerID})
 			if e != nil || len(candidates) != 2 {

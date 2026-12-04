@@ -19,7 +19,25 @@ func (db *DockerBackend) SnapshotBotKnowledge(c context.Context, b *sandbox.BotH
 	return result, err
 }
 
+func (db *DockerBackend) CheckBotKnowledgeRotation(c context.Context, b *sandbox.BotHomeBinding) error {
+	var result struct {
+		Protocol string `json:"protocol"`
+	}
+	if err := db.workspace(c, b, map[string]any{"op": "knowledge-capabilities"}, &result); err != nil {
+		return err
+	}
+	if result.Protocol != sandbox.BotKnowledgeRotationProtocol {
+		return store.ErrBotUnsupported
+	}
+	return nil
+}
+
 func validateKnowledgePublication(b *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction) error {
+	if r.PublicationPlan != nil || r.PublicationPlanDigest != "" {
+		if err := r.ValidateRotationPublication(); err != nil {
+			return err
+		}
+	}
 	if b == nil || b.Validate() != nil || b.Backend != sandbox.BackendKindDocker || l.Validate(time.Now()) != nil || b.Scope.BotID != l.BotID.String() || r.ID != l.ExtractionID || r.Input.Source.BotID != l.BotID || r.Input.Validate() != nil || r.Decision == nil || r.Decision.Validate() != nil || r.Decision.Kind != store.BotKnowledgeDecisionChanges || r.DecisionDigest != store.BotKnowledgeDigest(*r.Decision) || r.Revision < 1 {
 		return store.ErrBotInvalid
 	}
@@ -53,6 +71,11 @@ func (db *DockerBackend) PublishBotKnowledge(c context.Context, b *sandbox.BotHo
 	barrier := sandbox.BotKnowledgeCommitBarrierFromContext(c)
 	if check == nil || barrier == nil {
 		return nil, store.ErrBotUnsupported
+	}
+	if r.PublicationPlan != nil {
+		if err := db.CheckBotKnowledgeRotation(c, b); err != nil {
+			return nil, err
+		}
 	}
 	r = r.Clone()
 	c = sandbox.WithBotHomeWorkspaceCommitGuard(c, func(live context.Context) error {

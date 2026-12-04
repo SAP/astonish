@@ -27,6 +27,153 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestBotKnowledgeRecallUnavailablePrompt(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	for _, failure := range []error{store.ErrBotUnsupported, store.ErrBotKnowledgeRecallInconsistent, errors.New("secret-error-content")} {
+		b := &botFactoryBinding{owner: store.WithServices(f.ctx, f.services), req: f.req, verifyIsolation: func(context.Context) error { return nil }, knowledgeRecall: func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+			return store.BotKnowledgeRecallProjection{Index: "corrupt-index", HotContext: "corrupt-preference"}, failure
+		}}
+		text, err := b.currentMemory(f.ctx)
+		if err != nil || !strings.Contains(text, botKnowledgeUnavailableAdvisory) || strings.Contains(text, "secret-error-content") || strings.Contains(text, "corrupt-") {
+			t.Fatalf("unsafe unavailable prompt: %q %v", text, err)
+		}
+	}
+}
+
+func TestBotKnowledgeRetentionUseAccounting(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	ctx := knowledgeCtx(f)
+	file := store.BotKnowledgeRecallFile{Path: "knowledge/lesson.md", Digest: strings.Repeat("a", 64), Content: "lesson"}
+	uses := 0
+	allowed := true
+	ts, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) {
+		return store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file}}, nil
+	}, func(context.Context) error {
+		if !allowed {
+			return store.ErrBotForbidden
+		}
+		return nil
+	}, func(context.Context, store.BotKnowledgeRecallFile) error { uses++; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ts[0].(botRunnableTool).Run(ctx, map[string]any{}); err != nil || uses != 0 {
+		t.Fatalf("search use: %d %v", uses, err)
+	}
+	args := map[string]any{"path": file.Path, "digest": file.Digest}
+	if _, err = ts[1].(botRunnableTool).Run(ctx, args); err != nil || uses != 1 {
+		t.Fatalf("get use: %d %v", uses, err)
+	}
+	if _, err = ts[1].(botRunnableTool).Run(ctx, args); err != nil || uses != 1 {
+		t.Fatalf("duplicate get: %d %v", uses, err)
+	}
+	allowed = false
+	if _, err = ts[1].(botRunnableTool).Run(ctx, args); !errors.Is(err, store.ErrBotForbidden) || uses != 1 {
+		t.Fatalf("revoked use: %d %v", uses, err)
+	}
+	allowed = true
+	file.Content = strings.Repeat("x", 40000)
+	file.Digest = strings.Repeat("b", 64)
+	args["digest"] = file.Digest
+	args["paged"] = true
+	for {
+		result, err := ts[1].(botRunnableTool).Run(ctx, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(result)
+		var envelope struct {
+			Result store.BotKnowledgeRecallPage `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Result.Complete {
+			break
+		}
+		if uses != 1 {
+			t.Fatal("partial page recorded")
+		}
+		cursor, _ := json.Marshal(envelope.Result.Next)
+		var next map[string]any
+		_ = json.Unmarshal(cursor, &next)
+		args["cursor"] = next
+	}
+	if uses != 2 {
+		t.Fatalf("full paged get not recorded: %d", uses)
+	}
+}
+
+func TestBotKnowledgeRetentionUseContiguousPages(t *testing.T) {
+	for _, mode := range []string{"final-only", "skipped", "replayed", "complete"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBotFactoryFixture(t)
+			ctx := knowledgeCtx(f)
+			file := store.BotKnowledgeRecallFile{Path: "knowledge/large.md", Digest: strings.Repeat("a", 64), Content: strings.Repeat("x", 60000)}
+			projection := store.BotKnowledgeRecallProjection{Files: []store.BotKnowledgeRecallFile{file}}
+			uses := 0
+			ts, err := newBotKnowledgeRecallTools(func(context.Context) (store.BotKnowledgeRecallProjection, error) { return projection, nil }, func(context.Context) error { return nil }, func(context.Context, store.BotKnowledgeRecallFile) error { uses++; return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cursors []*store.BotKnowledgeRecallCursor
+			var cursor *store.BotKnowledgeRecallCursor
+			for {
+				cursors = append(cursors, cursor)
+				page, err := projection.GetPage(file.Path, file.Digest, cursor, agent.EscapeCurlyPlaceholders)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if page.Complete {
+					break
+				}
+				cursor = page.Next
+			}
+			call := func(i int) {
+				t.Helper()
+				args := map[string]any{"path": file.Path, "digest": file.Digest, "paged": true}
+				if cursors[i] != nil {
+					raw, _ := json.Marshal(cursors[i])
+					var c map[string]any
+					_ = json.Unmarshal(raw, &c)
+					args["cursor"] = c
+				}
+				if _, err := ts[1].(botRunnableTool).Run(ctx, args); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "final-only":
+				call(len(cursors) - 1)
+			case "skipped":
+				call(0)
+				for i := 2; i < len(cursors); i++ {
+					call(i)
+				}
+			case "replayed":
+				call(0)
+				call(1)
+				call(1)
+				for i := 2; i < len(cursors); i++ {
+					call(i)
+				}
+			case "complete":
+				for i := range cursors {
+					call(i)
+				}
+				call(len(cursors) - 1)
+			}
+			want := 0
+			if mode == "complete" {
+				want = 1
+			}
+			if uses != want {
+				t.Fatalf("%s accounting = %d, want %d", mode, uses, want)
+			}
+		})
+	}
+}
+
 func TestBotKnowledgeToolsPagedRedaction(t *testing.T) {
 	f := newBotFactoryFixture(t)
 	ctx := knowledgeCtx(f)

@@ -1,5 +1,30 @@
 # Sandbox Backends (Docker OverlayFS, Kubernetes, OpenShell)
 
+## Knowledge rotation publication
+
+Docker and direct Kubernetes expose optional `BotKnowledgeRotationHome`, not a
+generic `Backend` change. `knowledge-capabilities` must return the versioned
+rotation protocol before dispatch; old compiled helpers and the Python fallback
+fail closed rather than ignore a saved plan.
+
+The scoped repository separately commits the immutable policy revision, sorted
+complete SQL pre-tree, retirements and independent plan digest before physical
+work. Publication rechecks executor barriers, policy revision and every exact
+head identity under the root write lock. The helper compares all public learned
+path/digests, stages the full resulting tree including historical receipts, removes
+only validated retirements and uses directory exchange, fsync and complete byte
+readback. Receipts bind the exact plan. Both scoped stores CAS-delete retired
+Bot/path/digest/extraction/revision heads in the transaction adding new heads.
+Physical success followed by SQL rollback retries the saved plan/receipt without
+model replay or reranking; unrelated recall fails closed while inconsistent.
+
+No-safe-set, oversized incoming and positive workspace capacity refusals settle
+Held under fresh authority, releasing causal learning. Active work, cancellation,
+revocation and uncertain transport never authorize deletion. The opt-in
+`TestBotKnowledgeRotationDockerPhysical` requires a freshly rebuilt existing local
+image and existing retained layers/tool-template prerequisites; skipped execution
+is not physical certification.
+
 ## Optional existing-only Home recovery and fenced executors
 
 `BotHomeRecoveryBackend.RecoverBotHome` is separate from explicit

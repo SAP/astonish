@@ -20,7 +20,25 @@ func (b *K8sBackend) SnapshotBotKnowledge(ctx context.Context, h *sandbox.BotHom
 }
 
 // Keep the publication contract identical to the Docker retained-home adapter.
+func (b *K8sBackend) CheckBotKnowledgeRotation(ctx context.Context, h *sandbox.BotHomeBinding) error {
+	var result struct {
+		Protocol string `json:"protocol"`
+	}
+	if err := b.workspace(ctx, h, map[string]any{"op": "knowledge-capabilities"}, &result); err != nil {
+		return err
+	}
+	if result.Protocol != sandbox.BotKnowledgeRotationProtocol {
+		return store.ErrBotUnsupported
+	}
+	return nil
+}
+
 func validateKnowledgePublication(h *sandbox.BotHomeBinding, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction) error {
+	if r.PublicationPlan != nil || r.PublicationPlanDigest != "" {
+		if err := r.ValidateRotationPublication(); err != nil {
+			return err
+		}
+	}
 	if h == nil || h.Validate() != nil || h.Backend != sandbox.BackendKindK8s || l.Validate(time.Now()) != nil || h.Scope.BotID != l.BotID.String() || r.ID != l.ExtractionID || r.Input.Source.BotID != l.BotID || r.Input.Validate() != nil || r.Decision == nil || r.Decision.Validate() != nil || r.Decision.Kind != store.BotKnowledgeDecisionChanges || r.DecisionDigest != store.BotKnowledgeDigest(*r.Decision) || r.Revision < 1 {
 		return store.ErrBotInvalid
 	}
@@ -54,6 +72,11 @@ func (b *K8sBackend) PublishBotKnowledge(ctx context.Context, h *sandbox.BotHome
 	barrier := sandbox.BotKnowledgeCommitBarrierFromContext(ctx)
 	if check == nil || barrier == nil {
 		return nil, store.ErrBotUnsupported
+	}
+	if r.PublicationPlan != nil {
+		if err := b.CheckBotKnowledgeRotation(ctx, h); err != nil {
+			return nil, err
+		}
 	}
 	r = r.Clone()
 	ctx = sandbox.WithBotHomeWorkspaceCommitGuard(ctx, func(live context.Context) error {

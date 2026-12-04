@@ -339,6 +339,741 @@ func (d BotKnowledgeExtractionDecision) Clone() BotKnowledgeExtractionDecision {
 	return d
 }
 
+// Retention contracts are independent of model-authored input/decision digests.
+const BotKnowledgeRetentionVersion = 1
+const BotKnowledgeRetentionMaxEntries = 64
+const BotKnowledgeRetentionMaxBytes = 1024 * 1024
+const BotKnowledgeRetentionMaxCounter int64 = 1<<31 - 1
+
+type BotKnowledgeCapacityReason string
+
+const (
+	BotKnowledgeCapacityQuota          BotKnowledgeCapacityReason = "quota_exceeded"
+	BotKnowledgeCapacityNoSafeRotation BotKnowledgeCapacityReason = "no_safe_rotation"
+)
+
+// Capacity errors classify deterministic refusal, not transport/CAS failures.
+type BotKnowledgeCapacityError struct{ Reason BotKnowledgeCapacityReason }
+
+func (e *BotKnowledgeCapacityError) Error() string {
+	return "bot knowledge capacity: " + string(e.Reason)
+}
+func (e *BotKnowledgeCapacityError) Is(target error) bool {
+	t, ok := target.(*BotKnowledgeCapacityError)
+	return ok && t != nil && e != nil && e.Reason == t.Reason
+}
+
+var ErrBotKnowledgeQuota = &BotKnowledgeCapacityError{Reason: BotKnowledgeCapacityQuota}
+var ErrBotKnowledgeNoSafeRotation = &BotKnowledgeCapacityError{Reason: BotKnowledgeCapacityNoSafeRotation}
+
+type BotKnowledgeRetentionPolicyName string
+
+const BotKnowledgeRetentionConservativeV1 BotKnowledgeRetentionPolicyName = "conservative_v1"
+
+type BotKnowledgeRetentionPolicy struct {
+	Version    int                             `json:"version"`
+	Name       BotKnowledgeRetentionPolicyName `json:"name"`
+	MaxEntries int                             `json:"max_entries"`
+	MaxBytes   int64                           `json:"max_bytes"`
+}
+
+func DefaultBotKnowledgeRetentionPolicy() BotKnowledgeRetentionPolicy {
+	return BotKnowledgeRetentionPolicy{Version: 1, Name: BotKnowledgeRetentionConservativeV1, MaxEntries: BotKnowledgeRetentionMaxEntries, MaxBytes: BotKnowledgeRetentionMaxBytes}
+}
+func (p BotKnowledgeRetentionPolicy) Validate() error {
+	if p.Version != BotKnowledgeRetentionVersion || p.Name != BotKnowledgeRetentionConservativeV1 || p.MaxEntries < 1 || p.MaxEntries > BotKnowledgeRetentionMaxEntries || p.MaxBytes < 1 || p.MaxBytes > BotKnowledgeRetentionMaxBytes {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+type BotKnowledgeEntryIdentity struct {
+	Path         string    `json:"path"`
+	Digest       string    `json:"digest"`
+	ExtractionID uuid.UUID `json:"extraction_id"`
+	Revision     int64     `json:"revision"`
+}
+
+func (i BotKnowledgeEntryIdentity) Validate() error {
+	if !knowledgePath(i.Path) || !knowledgeDigest(i.Digest) || i.ExtractionID == uuid.Nil || i.Revision < 1 {
+		return ErrBotInvalid
+	}
+	// Retention identities match the physical public learned-file namespace.
+	// Keep historical proposal/input path and digest semantics unchanged.
+	for _, segment := range strings.Split(i.Path, "/") {
+		if strings.HasPrefix(segment, ".") {
+			return ErrBotInvalid
+		}
+	}
+	return nil
+}
+
+type BotKnowledgeProtectionReason string
+
+const (
+	BotKnowledgeProtectionPreference BotKnowledgeProtectionReason = "owner_preference"
+	BotKnowledgeProtectionProcedure  BotKnowledgeProtectionReason = "procedure"
+	BotKnowledgeProtectionFailure    BotKnowledgeProtectionReason = "failure_safety"
+	BotKnowledgeProtectionPinned     BotKnowledgeProtectionReason = "owner_pin"
+	BotKnowledgeProtectionReferenced BotKnowledgeProtectionReason = "decision_reference"
+	BotKnowledgeProtectionAmbiguous  BotKnowledgeProtectionReason = "ambiguous_conflict"
+)
+
+func DefaultBotKnowledgeProtection(p string) []BotKnowledgeProtectionReason {
+	switch {
+	case strings.HasPrefix(p, "preferences/"):
+		return []BotKnowledgeProtectionReason{BotKnowledgeProtectionPreference}
+	case strings.HasPrefix(p, "procedures/"):
+		return []BotKnowledgeProtectionReason{BotKnowledgeProtectionProcedure}
+	case strings.HasPrefix(p, "failures/"):
+		return []BotKnowledgeProtectionReason{BotKnowledgeProtectionFailure}
+	case knowledgePath(p):
+		return nil
+	default:
+		return []BotKnowledgeProtectionReason{BotKnowledgeProtectionAmbiguous}
+	}
+}
+
+type BotKnowledgeRotationReason string
+
+const (
+	BotKnowledgeRotationDuplicate  BotKnowledgeRotationReason = "exact_duplicate"
+	BotKnowledgeRotationSuperseded BotKnowledgeRotationReason = "explicit_supersession"
+	BotKnowledgeRotationLowerValue BotKnowledgeRotationReason = "lower_use_older_general"
+)
+
+type BotKnowledgePlannedRetirement struct {
+	Identity BotKnowledgeEntryIdentity  `json:"identity"`
+	Reason   BotKnowledgeRotationReason `json:"reason"`
+}
+
+// Plans are immutable recovery evidence, independent of source/decision hashes.
+// Missing historical fields remain readable but never authorize publication.
+type BotKnowledgePublicationPlan struct {
+	PolicyRevision int64                           `json:"policy_revision,omitempty"`
+	PreTree        []BotKnowledgeEntryIdentity     `json:"pre_tree,omitempty"`
+	Version        int                             `json:"version"`
+	Policy         BotKnowledgeRetentionPolicy     `json:"policy"`
+	DecisionDigest string                          `json:"decision_digest"`
+	Retirements    []BotKnowledgePlannedRetirement `json:"retirements"`
+}
+
+func (p BotKnowledgePublicationPlan) Validate() error {
+	if p.Version != BotKnowledgeRetentionVersion || p.Policy.Validate() != nil || !knowledgeDigest(p.DecisionDigest) || len(p.Retirements) > BotKnowledgeRetentionMaxEntries {
+		return ErrBotInvalid
+	}
+	seen := map[string]bool{}
+	for _, r := range p.Retirements {
+		if r.Identity.Validate() != nil || seen[r.Identity.Path] {
+			return ErrBotInvalid
+		}
+		seen[r.Identity.Path] = true
+		switch r.Reason {
+		case BotKnowledgeRotationDuplicate, BotKnowledgeRotationSuperseded, BotKnowledgeRotationLowerValue:
+		default:
+			return ErrBotInvalid
+		}
+	}
+	if p.PolicyRevision != 0 || p.PreTree != nil {
+		if p.ValidateForPublication() != nil {
+			return ErrBotInvalid
+		}
+	}
+	return nil
+}
+func (p BotKnowledgePublicationPlan) ValidateForPublication() error {
+	if p.Version != BotKnowledgeRetentionVersion || p.Policy.Validate() != nil || !knowledgeDigest(p.DecisionDigest) || p.PolicyRevision < 1 || len(p.PreTree) > BotKnowledgeRetentionMaxEntries {
+		return ErrBotInvalid
+	}
+	active := make(map[string]BotKnowledgeEntryIdentity, len(p.PreTree))
+	last := ""
+	for _, identity := range p.PreTree {
+		if identity.Validate() != nil || identity.Path <= last {
+			return ErrBotInvalid
+		}
+		active[identity.Path], last = identity, identity.Path
+	}
+	seen := map[string]bool{}
+	for _, retirement := range p.Retirements {
+		if active[retirement.Identity.Path] != retirement.Identity || seen[retirement.Identity.Path] {
+			return ErrBotInvalid
+		}
+		seen[retirement.Identity.Path] = true
+		switch retirement.Reason {
+		case BotKnowledgeRotationDuplicate, BotKnowledgeRotationSuperseded, BotKnowledgeRotationLowerValue:
+		default:
+			return ErrBotInvalid
+		}
+	}
+	return nil
+}
+
+// ValidateRotationPublication is deliberately stricter than the historical codec.
+func (r BotKnowledgeExtraction) ValidateRotationPublication() error {
+	if r.PublicationPlan == nil || r.ValidatePublicationPlan() != nil || r.PublicationPlan.ValidateForPublication() != nil {
+		return ErrBotUnsupported
+	}
+	return nil
+}
+
+func (p BotKnowledgePublicationPlan) Clone() BotKnowledgePublicationPlan {
+	if p.PreTree != nil {
+		p.PreTree = append([]BotKnowledgeEntryIdentity{}, p.PreTree...)
+	}
+	if p.Retirements != nil {
+		p.Retirements = append([]BotKnowledgePlannedRetirement{}, p.Retirements...)
+	}
+	return p
+}
+func (r BotKnowledgeExtraction) ValidatePublicationPlan() error {
+	if r.PublicationPlan == nil {
+		if r.PublicationPlanDigest != "" {
+			return ErrBotInvalid
+		}
+		return nil
+	}
+	p := r.PublicationPlan
+	if p.Validate() != nil || r.Decision == nil || r.Decision.Validate() != nil || r.Decision.Kind != BotKnowledgeDecisionChanges || r.DecisionDigest != BotKnowledgeDigest(*r.Decision) || p.DecisionDigest != r.DecisionDigest || r.PublicationPlanDigest != BotKnowledgeDigest(*p) {
+		return ErrBotInvalid
+	}
+	for _, proposal := range r.Decision.Proposals {
+		for _, retirement := range p.Retirements {
+			if retirement.Identity.Path == proposal.Path {
+				return ErrBotInvalid
+			}
+		}
+	}
+	return nil
+}
+
+type BotKnowledgeRetentionAction string
+
+const (
+	BotKnowledgeRetentionPin            BotKnowledgeRetentionAction = "pin"
+	BotKnowledgeRetentionUnpin          BotKnowledgeRetentionAction = "unpin"
+	BotKnowledgeRetentionMarkObsolete   BotKnowledgeRetentionAction = "mark_obsolete"
+	BotKnowledgeRetentionReviewConflict BotKnowledgeRetentionAction = "review_conflict"
+)
+
+type BotKnowledgeRetentionUpdate struct {
+	Identity               BotKnowledgeEntryIdentity   `json:"identity"`
+	ExpectedPolicyRevision int64                       `json:"expected_policy_revision"`
+	Action                 BotKnowledgeRetentionAction `json:"action"`
+	Reason                 string                      `json:"reason"`
+	Confirmed              bool                        `json:"confirmed"`
+}
+
+func (q BotKnowledgeRetentionUpdate) Validate() error {
+	if q.Identity.Validate() != nil || q.ExpectedPolicyRevision < 1 || !q.Confirmed || strings.TrimSpace(q.Reason) == "" || len(q.Reason) > 1024 || !utf8.ValidString(q.Reason) {
+		return ErrBotInvalid
+	}
+	switch q.Action {
+	case BotKnowledgeRetentionPin, BotKnowledgeRetentionUnpin, BotKnowledgeRetentionReviewConflict:
+		return nil
+	case BotKnowledgeRetentionMarkObsolete:
+		if strings.HasPrefix(q.Identity.Path, "procedures/") {
+			return nil
+		}
+		return ErrBotInvalid
+	default:
+		return ErrBotInvalid
+	}
+}
+
+type BotKnowledgeRetentionQuery struct {
+	Limit         int       `json:"limit"`
+	AfterSequence int64     `json:"after_sequence"`
+	AfterID       uuid.UUID `json:"after_id"`
+}
+
+func (q BotKnowledgeRetentionQuery) Validate() error {
+	if q.Limit < 1 || q.Limit > 100 || q.AfterSequence < 0 || (q.AfterID == uuid.Nil) != (q.AfterSequence == 0) {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+type BotKnowledgeRetirement struct {
+	BotKnowledgePlannedRetirement
+	JournalID      uuid.UUID `json:"journal_id"`
+	SourceSequence int64     `json:"source_sequence"`
+	PolicyRevision int64     `json:"policy_revision"`
+}
+type BotKnowledgeOwnerActionAudit struct {
+	JournalID uuid.UUID                 `json:"journal_id"`
+	Identity  BotKnowledgeEntryIdentity `json:"identity"`
+	Review    BotKnowledgeOwnerReview   `json:"review"`
+}
+
+// Owner policy actions use a separate typed, committed no-change receipt. Its
+// action digest is independent of the original model source/decision digests.
+const BotKnowledgeOwnerPolicyActionStatus = "owner_policy_action"
+
+func (j BotKnowledgeExtraction) OwnerPolicyActionAudit() (*BotKnowledgeOwnerActionAudit, error) {
+	if j.Input.Outcome.Status != BotKnowledgeOwnerPolicyActionStatus {
+		return nil, nil
+	}
+	var audit BotKnowledgeOwnerActionAudit
+	if json.Unmarshal([]byte(j.Input.Outcome.Answer), &audit) != nil || audit.Identity.Validate() != nil || audit.Review.ActorID == "" || audit.Review.PolicyRevision < 2 || audit.Review.Reason != j.Input.OwnerMessage || j.State != BotKnowledgeExtractionCommitted || j.Input.Validate() != nil || j.Decision == nil || j.Decision.Kind != BotKnowledgeDecisionNoChange || j.Decision.Validate() != nil || BotKnowledgeDigest(*j.Decision) != j.DecisionDigest || j.PublicationPlan != nil {
+		return nil, ErrBotInvalid
+	}
+	q := BotKnowledgeRetentionUpdate{Identity: audit.Identity, ExpectedPolicyRevision: audit.Review.PolicyRevision - 1, Action: audit.Review.Action, Reason: audit.Review.Reason, Confirmed: true}
+	if q.Validate() != nil {
+		return nil, ErrBotInvalid
+	}
+	audit.JournalID = uuid.Nil
+	raw, _ := json.Marshal(audit)
+	if uuid.NewSHA1(j.Input.Source.BotID, raw) != j.ID {
+		return nil, ErrBotInvalid
+	}
+	audit.JournalID = j.ID
+	return &audit, nil
+}
+
+type BotKnowledgeRetentionPage struct {
+	OwnerActions []BotKnowledgeOwnerActionAudit `json:"owner_actions,omitempty"`
+	Metadata     BotKnowledgeRetentionMetadata  `json:"metadata"`
+	Retired      []BotKnowledgeRetirement       `json:"retired"`
+	NeedsReview  bool                           `json:"needs_review"`
+	Next         *BotKnowledgeRetentionQuery    `json:"next,omitempty"`
+}
+
+// Optional retained-Home publisher. Implementations must use the scoped committed
+// publication barrier, never direct file writes or compute provisioning.
+type BotKnowledgeCommittedPublisher interface {
+	PublishCommitted(context.Context, BotKnowledgeExtractionLease, BotKnowledgeExtraction) error
+}
+
+type BotKnowledgeRetirementRestore struct {
+	JournalID              uuid.UUID                  `json:"journal_id"`
+	Identity               BotKnowledgeEntryIdentity  `json:"identity"`
+	ExpectedHead           *BotKnowledgeEntryIdentity `json:"expected_head"`
+	ExpectedPolicyRevision int64                      `json:"expected_policy_revision"`
+	Reason                 string                     `json:"reason"`
+	Confirmed              bool                       `json:"confirmed"`
+}
+
+func (q BotKnowledgeRetirementRestore) Validate() error {
+	if q.JournalID == uuid.Nil || q.Identity.Validate() != nil || q.ExpectedPolicyRevision < 1 || !q.Confirmed || strings.TrimSpace(q.Reason) == "" || len(q.Reason) > 1024 || !utf8.ValidString(q.Reason) {
+		return ErrBotInvalid
+	}
+	if q.ExpectedHead != nil && (q.ExpectedHead.Validate() != nil || q.ExpectedHead.Path != q.Identity.Path) {
+		return ErrBotInvalid
+	}
+	return nil
+}
+
+type BotKnowledgeRestoreResult struct {
+	ExtractionID uuid.UUID                   `json:"extraction_id"`
+	State        BotKnowledgeExtractionState `json:"state"`
+	NeedsReview  bool                        `json:"needs_review"`
+}
+type BotKnowledgeRetirementRestoreStore interface {
+	RestoreBotKnowledgeRetirement(context.Context, BotID, BotKnowledgeRetirementRestore, BotKnowledgeCommittedPublisher) (*BotKnowledgeRestoreResult, error)
+}
+
+// Optional owner review, distinct from trusted metadata bookkeeping and BotStore.
+type BotKnowledgeRetentionReviewStore interface {
+	ListBotKnowledgeRetention(context.Context, BotID, BotKnowledgeRetentionQuery) (*BotKnowledgeRetentionPage, error)
+	UpdateBotKnowledgeRetention(context.Context, BotID, BotKnowledgeRetentionUpdate) error
+}
+
+type BotKnowledgeOwnerReview struct {
+	ActorID        string                      `json:"actor_id"`
+	Reason         string                      `json:"reason"`
+	Action         BotKnowledgeRetentionAction `json:"action"`
+	PolicyRevision int64                       `json:"policy_revision"`
+}
+type BotKnowledgeReviewedPolicy struct {
+	Review              BotKnowledgeOwnerReview `json:"review"`
+	ObsoleteDerivedNote bool                    `json:"obsolete_derived_note,omitempty"`
+	ConflictReviewed    bool                    `json:"conflict_reviewed,omitempty"`
+}
+
+type BotKnowledgeRetentionEntry struct {
+	ReviewedPolicy   *BotKnowledgeReviewedPolicy    `json:"reviewed_policy,omitempty"`
+	OwnerReview      *BotKnowledgeOwnerReview       `json:"owner_review,omitempty"`
+	Identity         BotKnowledgeEntryIdentity      `json:"identity"`
+	Protection       []BotKnowledgeProtectionReason `json:"protection,omitempty"`
+	SuccessfulUses   int64                          `json:"successful_uses"`
+	LastUsedSequence int64                          `json:"last_used_sequence"`
+}
+
+// Only current active entries are retained here. Historical audit belongs to journals.
+type BotKnowledgeRetentionMetadata struct {
+	Version  int                          `json:"version"`
+	Revision int64                        `json:"revision"`
+	Policy   BotKnowledgeRetentionPolicy  `json:"policy"`
+	Entries  []BotKnowledgeRetentionEntry `json:"entries"`
+}
+
+func (m BotKnowledgeRetentionMetadata) Validate() error {
+	if m.Version != BotKnowledgeRetentionVersion || m.Revision < 1 || m.Policy.Validate() != nil || len(m.Entries) > BotKnowledgeRetentionMaxEntries {
+		return ErrBotInvalid
+	}
+	seen := map[string]bool{}
+	for _, e := range m.Entries {
+		if p := e.ReviewedPolicy; p != nil {
+			r := p.Review
+			if _, err := uuid.Parse(r.ActorID); err != nil || r.PolicyRevision < 1 || r.PolicyRevision > m.Revision || (BotKnowledgeRetentionUpdate{Identity: e.Identity, ExpectedPolicyRevision: r.PolicyRevision, Action: r.Action, Reason: r.Reason, Confirmed: true}).Validate() != nil {
+				return ErrBotInvalid
+			}
+			if p.ObsoleteDerivedNote == p.ConflictReviewed || p.ObsoleteDerivedNote && (r.Action != BotKnowledgeRetentionMarkObsolete || !strings.HasPrefix(e.Identity.Path, "procedures/")) || p.ConflictReviewed && r.Action != BotKnowledgeRetentionReviewConflict {
+				return ErrBotInvalid
+			}
+		}
+		if e.OwnerReview != nil {
+			r := e.OwnerReview
+			if _, err := uuid.Parse(r.ActorID); err != nil || r.PolicyRevision < 1 || r.PolicyRevision > m.Revision || (BotKnowledgeRetentionUpdate{Identity: e.Identity, ExpectedPolicyRevision: r.PolicyRevision, Action: r.Action, Reason: r.Reason, Confirmed: true}).Validate() != nil {
+				return ErrBotInvalid
+			}
+		}
+		if e.Identity.Validate() != nil || seen[e.Identity.Path] || e.SuccessfulUses < 0 || e.SuccessfulUses > BotKnowledgeRetentionMaxCounter || e.LastUsedSequence < 0 || e.LastUsedSequence > BotKnowledgeRetentionMaxCounter || len(e.Protection) > 6 {
+			return ErrBotInvalid
+		}
+		seen[e.Identity.Path] = true
+		reasons := map[BotKnowledgeProtectionReason]bool{}
+		for _, reason := range e.Protection {
+			if reasons[reason] {
+				return ErrBotInvalid
+			}
+			reasons[reason] = true
+			switch reason {
+			case BotKnowledgeProtectionPreference, BotKnowledgeProtectionProcedure, BotKnowledgeProtectionFailure, BotKnowledgeProtectionPinned, BotKnowledgeProtectionReferenced, BotKnowledgeProtectionAmbiguous:
+			default:
+				return ErrBotInvalid
+			}
+		}
+		for _, reason := range DefaultBotKnowledgeProtection(e.Identity.Path) {
+			if !reasons[reason] {
+				return ErrBotInvalid
+			}
+		}
+	}
+	return nil
+}
+func (m BotKnowledgeRetentionMetadata) Clone() BotKnowledgeRetentionMetadata {
+	if m.Entries != nil {
+		m.Entries = append([]BotKnowledgeRetentionEntry{}, m.Entries...)
+	}
+	for i := range m.Entries {
+		if m.Entries[i].ReviewedPolicy != nil {
+			p := *m.Entries[i].ReviewedPolicy
+			m.Entries[i].ReviewedPolicy = &p
+		}
+		if m.Entries[i].OwnerReview != nil {
+			r := *m.Entries[i].OwnerReview
+			m.Entries[i].OwnerReview = &r
+		}
+		if m.Entries[i].Protection != nil {
+			m.Entries[i].Protection = append([]BotKnowledgeProtectionReason{}, m.Entries[i].Protection...)
+		}
+	}
+	return m
+}
+
+// BotKnowledgeRotationEntry is exact, already-authorized readback, not a summary.
+// Bytes and Digest describe raw UTF-8 content (never JSON or publication receipts).
+// SourceSequence is committed provenance, not a filesystem timestamp.
+type BotKnowledgeRotationEntry struct {
+	Identity       BotKnowledgeEntryIdentity
+	Content        string
+	Bytes          int64
+	SourceSequence int64
+}
+
+type BotKnowledgeReviewedChangeKind string
+type BotKnowledgeReviewedRelationship string
+
+const (
+	BotKnowledgeReviewedSupersession BotKnowledgeReviewedChangeKind   = "supersession"
+	BotKnowledgeReviewedObsolete     BotKnowledgeReviewedChangeKind   = "obsolete_derived_note"
+	BotKnowledgeReviewedSameTopic    BotKnowledgeReviewedRelationship = "same_topic"
+	BotKnowledgeReviewedSamePath     BotKnowledgeReviewedRelationship = "same_path"
+)
+
+// Reviewed changes are a planner-only owner-authorized override of category
+// protection. Persisted metadata must still pass its conservative Validate.
+// The caller must verify the review authority; prose is never a review signal.
+type BotKnowledgeReviewedChange struct {
+	Kind          BotKnowledgeReviewedChangeKind
+	Identity      BotKnowledgeEntryIdentity
+	Replacement   BotKnowledgeEntryIdentity
+	Relationship  BotKnowledgeReviewedRelationship
+	Topic         string
+	OwnerReviewed bool
+	DerivedNote   bool
+}
+
+type BotKnowledgeRotationInput struct {
+	Source        BotKnowledgeExtractionSource
+	Active        []BotKnowledgeRotationEntry
+	Metadata      BotKnowledgeRetentionMetadata
+	Decision      BotKnowledgeExtractionDecision
+	Incoming      []BotKnowledgeRotationEntry
+	References    []BotKnowledgeEntryIdentity
+	Reviewed      []BotKnowledgeReviewedChange
+	LiveLease     bool
+	ResumableWork bool
+}
+
+// Result owns all slices; modifying it cannot modify caller input. Projected is
+// the exact sorted resulting identity set, not permission to publish or delete.
+type BotKnowledgeRotationResult struct {
+	Plan           BotKnowledgePublicationPlan
+	Projected      []BotKnowledgeEntryIdentity
+	ProjectedBytes int64
+	NeedsReview    []BotKnowledgeEntryIdentity
+}
+
+const BotKnowledgeCapacityOversizedIncoming BotKnowledgeCapacityReason = "oversized_incoming"
+
+var ErrBotKnowledgeOversizedIncoming = &BotKnowledgeCapacityError{Reason: BotKnowledgeCapacityOversizedIncoming}
+
+// A live/resumable run protects the ENTIRE tree, including apparently unused
+// files. This refusal is retryable; it must not be settled as terminal capacity.
+type BotKnowledgeRotationDeferredError struct{}
+
+func (*BotKnowledgeRotationDeferredError) Error() string {
+	return "bot knowledge rotation deferred: active work"
+}
+func (*BotKnowledgeRotationDeferredError) Retryable() bool { return true }
+func (*BotKnowledgeRotationDeferredError) Is(target error) bool {
+	_, ok := target.(*BotKnowledgeRotationDeferredError)
+	return ok
+}
+
+var ErrBotKnowledgeRotationDeferred = &BotKnowledgeRotationDeferredError{}
+
+// PlanBotKnowledgeRotation is pure. It validates exact readback/CAS identities,
+// then chooses only safe retirements until the raw learned tree fits. No source,
+// skills, revisions, receipts, I/O, or caller-owned data are changed here.
+func PlanBotKnowledgeRotation(in BotKnowledgeRotationInput) (BotKnowledgeRotationResult, error) {
+	zero := BotKnowledgeRotationResult{}
+	if in.Source.Validate() != nil || in.Metadata.Validate() != nil || in.Decision.Validate() != nil || in.Decision.Kind != BotKnowledgeDecisionChanges ||
+		len(in.Active) > BotKnowledgeRetentionMaxEntries || len(in.Active) != len(in.Metadata.Entries) ||
+		len(in.Incoming) != len(in.Decision.Proposals) || len(in.References) > 2*BotKnowledgeRetentionMaxEntries || len(in.Reviewed) > BotKnowledgeRetentionMaxEntries {
+		return zero, ErrBotInvalid
+	}
+	validEntry := func(e BotKnowledgeRotationEntry) bool {
+		if e.Identity.Validate() != nil || !utf8.ValidString(e.Identity.Path) || !utf8.ValidString(e.Content) || e.Bytes != int64(len(e.Content)) || e.Bytes < 1 || e.Bytes > BotKnowledgeRetentionMaxBytes || e.SourceSequence < 1 || e.SourceSequence > in.Source.Sequence {
+			return false
+		}
+		sum := sha256.Sum256([]byte(e.Content))
+		return e.Identity.Digest == hex.EncodeToString(sum[:])
+	}
+	active := make(map[string]BotKnowledgeRotationEntry, len(in.Active))
+	projected := make(map[string]BotKnowledgeRotationEntry, len(in.Active)+len(in.Incoming))
+	var activeBytes, incomingBytes int64
+	for _, e := range in.Active {
+		if !validEntry(e) {
+			return zero, ErrBotInvalid
+		}
+		if _, exists := active[e.Identity.Path]; exists {
+			return zero, ErrBotInvalid
+		}
+		active[e.Identity.Path], projected[e.Identity.Path] = e, e
+		activeBytes += e.Bytes
+	}
+	if activeBytes > BotKnowledgeRetentionMaxBytes {
+		return zero, ErrBotInvalid
+	}
+	metadata := make(map[string]BotKnowledgeRetentionEntry, len(in.Metadata.Entries))
+	for _, m := range in.Metadata.Entries {
+		e, exists := active[m.Identity.Path]
+		if !exists || e.Identity != m.Identity || m.LastUsedSequence > in.Source.Sequence || (m.SuccessfulUses == 0 && m.LastUsedSequence != 0) || (m.SuccessfulUses > 0 && m.LastUsedSequence < e.SourceSequence) {
+			return zero, ErrBotInvalid
+		}
+		metadata[m.Identity.Path] = m
+	}
+	incoming := make(map[string]BotKnowledgeRotationEntry, len(in.Incoming))
+	for _, e := range in.Incoming {
+		if !validEntry(e) || e.SourceSequence != in.Source.Sequence || (len(in.Incoming) > 0 && e.Identity.ExtractionID != in.Incoming[0].Identity.ExtractionID) {
+			return zero, ErrBotInvalid
+		}
+		if _, exists := incoming[e.Identity.Path]; exists {
+			return zero, ErrBotInvalid
+		}
+		incoming[e.Identity.Path], projected[e.Identity.Path] = e, e
+		incomingBytes += e.Bytes
+	}
+	for _, p := range in.Decision.Proposals {
+		e, exists := incoming[p.Path]
+		if !exists || e.Content != p.Content {
+			return zero, ErrBotInvalid
+		}
+		old, exists := active[p.Path]
+		if (!exists && p.ExpectedDigest != "") || (exists && p.ExpectedDigest != old.Identity.Digest) {
+			return zero, ErrBotKnowledgeStaleCAS
+		}
+		if exists && (e.Identity.Revision != old.Identity.Revision+1 || old.Identity.Revision == int64(^uint64(0)>>1)) || !exists && e.Identity.Revision != 1 {
+			return zero, ErrBotInvalid
+		}
+	}
+	protected := make(map[string]bool)
+	for p := range incoming {
+		protected[p] = true
+	}
+	seenRefs := make(map[string]bool)
+	for _, ref := range in.References {
+		a, aok := active[ref.Path]
+		i, iok := incoming[ref.Path]
+		if ref.Validate() != nil || seenRefs[ref.Path] || !(aok && a.Identity == ref || iok && i.Identity == ref) {
+			return zero, ErrBotInvalid
+		}
+		seenRefs[ref.Path], protected[ref.Path] = true, true
+	}
+	reviewed := make(map[string]BotKnowledgeReviewedChangeKind)
+	for _, m := range in.Metadata.Entries {
+		if m.ReviewedPolicy != nil && m.ReviewedPolicy.ObsoleteDerivedNote {
+			reviewed[m.Identity.Path] = BotKnowledgeReviewedObsolete
+		}
+	}
+	for _, review := range in.Reviewed {
+		e, exists := active[review.Identity.Path]
+		if !exists || e.Identity != review.Identity || !review.OwnerReviewed || reviewed[review.Identity.Path] != "" {
+			return zero, ErrBotInvalid
+		}
+		switch review.Kind {
+		case BotKnowledgeReviewedSupersession:
+			replacement, exists := projected[review.Replacement.Path]
+			if !exists || replacement.Identity != review.Replacement || review.Replacement == review.Identity || review.DerivedNote {
+				return zero, ErrBotInvalid
+			}
+			switch review.Relationship {
+			case BotKnowledgeReviewedSameTopic:
+				if len(review.Topic) > 240 || !utf8.ValidString(review.Topic) || strings.TrimSpace(review.Topic) == "" {
+					return zero, ErrBotInvalid
+				}
+			case BotKnowledgeReviewedSamePath:
+				if review.Identity.Path != review.Replacement.Path || review.Topic != "" {
+					return zero, ErrBotInvalid
+				}
+			default:
+				return zero, ErrBotInvalid
+			}
+			// An explicit same-topic review cannot connect different categories.
+			if strings.SplitN(review.Identity.Path, "/", 2)[0] != strings.SplitN(review.Replacement.Path, "/", 2)[0] || strings.HasPrefix(review.Identity.Path, "procedures/") || strings.HasPrefix(review.Identity.Path, "failures/") {
+				return zero, ErrBotInvalid
+			}
+			protected[review.Replacement.Path] = true
+		case BotKnowledgeReviewedObsolete:
+			if !review.DerivedNote || !(strings.HasPrefix(review.Identity.Path, "procedures/") || strings.HasPrefix(review.Identity.Path, "failures/")) || review.Replacement != (BotKnowledgeEntryIdentity{}) || review.Relationship != "" || review.Topic != "" {
+				return zero, ErrBotInvalid
+			}
+		default:
+			return zero, ErrBotInvalid
+		}
+		reviewed[review.Identity.Path] = review.Kind
+	}
+	policy := in.Metadata.Policy
+	if len(in.Incoming) > policy.MaxEntries || incomingBytes > policy.MaxBytes {
+		return zero, ErrBotKnowledgeOversizedIncoming
+	}
+	result := BotKnowledgeRotationResult{Plan: BotKnowledgePublicationPlan{Version: BotKnowledgeRetentionVersion, Policy: policy, PolicyRevision: in.Metadata.Revision, PreTree: []BotKnowledgeEntryIdentity{}, DecisionDigest: BotKnowledgeDigest(in.Decision), Retirements: []BotKnowledgePlannedRetirement{}}, Projected: []BotKnowledgeEntryIdentity{}, NeedsReview: []BotKnowledgeEntryIdentity{}}
+	for _, entry := range in.Active {
+		result.Plan.PreTree = append(result.Plan.PreTree, entry.Identity)
+	}
+	sort.Slice(result.Plan.PreTree, func(i, j int) bool { return result.Plan.PreTree[i].Path < result.Plan.PreTree[j].Path })
+	var bytes int64
+	digestCopies := make(map[string]int)
+	duplicateGroup := make(map[string]bool)
+	for _, e := range projected {
+		bytes += e.Bytes
+		digestCopies[e.Identity.Digest]++
+		duplicateGroup[e.Identity.Digest] = digestCopies[e.Identity.Digest] > 1
+	}
+	type candidate struct {
+		entry  BotKnowledgeRotationEntry
+		meta   BotKnowledgeRetentionEntry
+		reason BotKnowledgeRotationReason
+		rank   int
+	}
+	var candidates []candidate
+	for _, e := range in.Active {
+		m := metadata[e.Identity.Path]
+		blocked := protected[e.Identity.Path]
+		for _, reason := range m.Protection {
+			switch reason {
+			case BotKnowledgeProtectionPreference:
+				blocked = blocked || reviewed[e.Identity.Path] != BotKnowledgeReviewedSupersession
+			case BotKnowledgeProtectionProcedure:
+				blocked = blocked || reviewed[e.Identity.Path] != BotKnowledgeReviewedObsolete
+			case BotKnowledgeProtectionFailure:
+				blocked = blocked || reviewed[e.Identity.Path] != BotKnowledgeReviewedObsolete || m.ReviewedPolicy != nil
+			default:
+				blocked = true // pins, references and ambiguous conflicts never yield
+			}
+			if reason == BotKnowledgeProtectionAmbiguous {
+				result.NeedsReview = append(result.NeedsReview, e.Identity)
+			}
+		}
+		if blocked {
+			continue
+		}
+		c := candidate{entry: e, meta: m, reason: BotKnowledgeRotationLowerValue, rank: 2}
+		if reviewed[e.Identity.Path] != "" {
+			c.reason, c.rank = BotKnowledgeRotationSuperseded, 0
+		} else if digestCopies[e.Identity.Digest] > 1 {
+			c.reason, c.rank = BotKnowledgeRotationDuplicate, 1
+		}
+		candidates = append(candidates, c)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if a.meta.SuccessfulUses != b.meta.SuccessfulUses {
+			return a.meta.SuccessfulUses < b.meta.SuccessfulUses
+		}
+		if a.meta.LastUsedSequence != b.meta.LastUsedSequence {
+			return a.meta.LastUsedSequence < b.meta.LastUsedSequence
+		}
+		if a.entry.SourceSequence != b.entry.SourceSequence {
+			return a.entry.SourceSequence < b.entry.SourceSequence
+		}
+		if a.entry.Identity.Path != b.entry.Identity.Path {
+			return a.entry.Identity.Path < b.entry.Identity.Path
+		}
+		return a.entry.Identity.Digest < b.entry.Identity.Digest
+	})
+	fits := func() bool { return len(projected) <= policy.MaxEntries && bytes <= policy.MaxBytes }
+	if !fits() && (in.LiveLease || in.ResumableWork) {
+		return zero, ErrBotKnowledgeRotationDeferred
+	}
+	for _, c := range candidates {
+		if fits() {
+			break
+		}
+		// A duplicate group never loses its last survivor, even when prior
+		// selections (including explicit supersessions) changed copy counts.
+		if duplicateGroup[c.entry.Identity.Digest] && digestCopies[c.entry.Identity.Digest] < 2 {
+			continue
+		}
+		delete(projected, c.entry.Identity.Path)
+		bytes -= c.entry.Bytes
+		digestCopies[c.entry.Identity.Digest]--
+		result.Plan.Retirements = append(result.Plan.Retirements, BotKnowledgePlannedRetirement{Identity: c.entry.Identity, Reason: c.reason})
+	}
+	if !fits() {
+		return zero, ErrBotKnowledgeNoSafeRotation
+	}
+	for _, e := range projected {
+		result.Projected = append(result.Projected, e.Identity)
+	}
+	sort.Slice(result.Projected, func(i, j int) bool { return result.Projected[i].Path < result.Projected[j].Path })
+	sort.Slice(result.NeedsReview, func(i, j int) bool { return result.NeedsReview[i].Path < result.NeedsReview[j].Path })
+	result.ProjectedBytes = bytes
+	return result, nil
+}
+
+// Optional narrow owner-authorized capability; BotStore remains unchanged.
+type BotKnowledgeRetentionStore interface {
+	ReadBotKnowledgeRetention(context.Context, BotID) (*BotKnowledgeRetentionMetadata, error)
+	SetBotKnowledgeRetention(context.Context, BotID, int64, BotKnowledgeRetentionMetadata) error
+}
+
 // This is a NEW extraction lease, never the now-terminal source run lease.
 // Each mutation rechecks owner scope, revocation, cancellation and current fence.
 type BotKnowledgeExtractionLease struct {
@@ -357,19 +1092,25 @@ func (l BotKnowledgeExtractionLease) Validate(now time.Time) error {
 }
 
 type BotKnowledgeExtraction struct {
-	ID                  uuid.UUID                       `json:"id"`
-	Input               BotKnowledgeExtractionInput     `json:"input"`
-	PreparedInput       *BotKnowledgeExtractionInput    `json:"prepared_input,omitempty"`
-	PreparedInputDigest string                          `json:"prepared_input_digest,omitempty"`
-	State               BotKnowledgeExtractionState     `json:"state"`
-	Revision            int64                           `json:"revision"`
-	AttemptID           uuid.UUID                       `json:"attempt_id"`
-	Decision            *BotKnowledgeExtractionDecision `json:"decision,omitempty"`
-	DecisionDigest      string                          `json:"decision_digest,omitempty"`
-	HoldReason          string                          `json:"hold_reason,omitempty"`
+	ID                    uuid.UUID                       `json:"id"`
+	Input                 BotKnowledgeExtractionInput     `json:"input"`
+	PreparedInput         *BotKnowledgeExtractionInput    `json:"prepared_input,omitempty"`
+	PreparedInputDigest   string                          `json:"prepared_input_digest,omitempty"`
+	State                 BotKnowledgeExtractionState     `json:"state"`
+	Revision              int64                           `json:"revision"`
+	AttemptID             uuid.UUID                       `json:"attempt_id"`
+	Decision              *BotKnowledgeExtractionDecision `json:"decision,omitempty"`
+	DecisionDigest        string                          `json:"decision_digest,omitempty"`
+	PublicationPlan       *BotKnowledgePublicationPlan    `json:"publication_plan,omitempty"`
+	PublicationPlanDigest string                          `json:"publication_plan_digest,omitempty"`
+	HoldReason            string                          `json:"hold_reason,omitempty"`
 }
 
 func (r BotKnowledgeExtraction) Clone() BotKnowledgeExtraction {
+	if r.PublicationPlan != nil {
+		p := r.PublicationPlan.Clone()
+		r.PublicationPlan = &p
+	}
 	r.Input = r.Input.Clone()
 	if r.PreparedInput != nil {
 		i := r.PreparedInput.Clone()
@@ -425,6 +1166,11 @@ type BotKnowledgeExtractionTransition struct {
 // database authority. Implementations additionally compare the live lease/fence,
 // recheck revocation/cancellation, and CAS every expected file digest.
 func (q BotKnowledgeExtractionTransition) Validate(current BotKnowledgeExtraction, now time.Time) error {
+	// This legacy transition cannot atomically apply retirements. Even an empty
+	// attached plan requires a rotation-aware publication protocol.
+	if current.PublicationPlan != nil || current.PublicationPlanDigest != "" {
+		return ErrBotUnsupported
+	}
 	if q.Lease.Validate(now) != nil || q.Lease.ExtractionID != current.ID || q.Lease.BotID != current.Input.Source.BotID || q.ExpectedRevision != current.Revision || q.From != current.State {
 		return ErrBotConflict
 	}
@@ -517,8 +1263,11 @@ type BotKnowledgeExtractionPendingStore interface {
 // callbacks are trusted composition wiring, never model supplied, and must not
 // open another store transaction: they run inside the publication root lock.
 const (
-	BotKnowledgeRecallMaxFiles         = 64
+	BotKnowledgeRecallMaxFiles = 64
+	// SnapshotBytes bounds content only, matching the learned-tree capacity.
 	BotKnowledgeRecallMaxSnapshotBytes = 1024 * 1024
+	// EnvelopeBytes additionally permits bounded path (240) and SHA-256 (64) bytes.
+	BotKnowledgeRecallMaxEnvelopeBytes = BotKnowledgeRecallMaxSnapshotBytes + BotKnowledgeRecallMaxFiles*(240+64)
 	BotKnowledgeRecallMaxIndexBytes    = 8 * 1024
 	BotKnowledgeRecallMaxHotBytes      = 32 * 1024
 	BotKnowledgeRecallMaxGetBytes      = 16 * 1024
@@ -559,7 +1308,7 @@ func NewBotKnowledgeRecallProjection(files []BotKnowledgeRecallFile) (BotKnowled
 	}
 	files = append([]BotKnowledgeRecallFile{}, files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	total := 0
+	total, contentBytes := 0, 0
 	for i, f := range files {
 		if !knowledgePath(f.Path) || f.ExtractionID == uuid.Nil || f.Revision < 1 || f.Source.Validate() != nil || !utf8.ValidString(f.Content) || strings.TrimSpace(f.Content) == "" || (i > 0 && files[i-1].Path == f.Path) {
 			return out, ErrBotKnowledgeRecallInconsistent
@@ -573,8 +1322,9 @@ func NewBotKnowledgeRecallProjection(files []BotKnowledgeRecallFile) (BotKnowled
 		if f.Digest != hex.EncodeToString(h[:]) {
 			return out, ErrBotKnowledgeRecallInconsistent
 		}
+		contentBytes += len(f.Content)
 		total += len(f.Path) + len(f.Digest) + len(f.Content)
-		if total > BotKnowledgeRecallMaxSnapshotBytes {
+		if contentBytes > BotKnowledgeRecallMaxSnapshotBytes || total > BotKnowledgeRecallMaxEnvelopeBytes {
 			return out, ErrBotKnowledgeRecallTooLarge
 		}
 		line := f.Path + " sha256=" + f.Digest + "\n"

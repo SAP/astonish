@@ -45,6 +45,67 @@ type BotHomeManager struct {
 }
 
 var _ bot.HomeManager = (*BotHomeManager)(nil)
+var _ store.BotKnowledgeCommittedPublisher = (*BotHomeManager)(nil)
+
+// PublishCommitted uses existing owner-scoped storage, never Pool or provisioning.
+func (m *BotHomeManager) PublishCommitted(ctx context.Context, lease store.BotKnowledgeExtractionLease, record store.BotKnowledgeExtraction) error {
+	if m == nil || m.Bots == nil {
+		return store.ErrBotUnsupported
+	}
+	if m.Scope != store.BotScopePersonal && m.Scope != store.BotScopeTeam {
+		return store.ErrBotForbidden
+	}
+	p, ok := execution.PrincipalFromContext(ctx)
+	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
+		return store.ErrBotForbidden
+	}
+	if lease.BotID != record.Input.Source.BotID || lease.ExtractionID != record.ID || lease.Validate(time.Now()) != nil {
+		return store.ErrBotInvalid
+	}
+	owned, err := m.Bots.Get(ctx, lease.BotID)
+	if err != nil {
+		return err
+	}
+	if owned == nil || owned.Scope != m.Scope || owned.OwnerID.String() != p.Subject {
+		return store.ErrBotForbidden
+	}
+	backend, ok := m.Backend.(BotKnowledgeHomePublisher)
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	if _, ok := backend.(sandbox.BotKnowledgeRotationHome); !ok {
+		return store.ErrBotUnsupported
+	}
+	return (&BotKnowledgeWorkspace{Bots: m.Bots, Backend: backend}).PublishCommitted(ctx, lease, record)
+}
+
+// ReadCommitted resolves existing owner-scoped storage before the workspace takes
+// the SQL root lock. Recovery and binding lookup never run in its snapshot callback.
+func (m *BotHomeManager) ReadCommitted(ctx context.Context, id store.BotID) (store.BotKnowledgeRecallProjection, error) {
+	if m == nil || m.Bots == nil {
+		return store.BotKnowledgeRecallProjection{}, store.ErrBotUnsupported
+	}
+	if m.Scope != store.BotScopePersonal && m.Scope != store.BotScopeTeam {
+		return store.BotKnowledgeRecallProjection{}, store.ErrBotForbidden
+	}
+	p, ok := execution.PrincipalFromContext(ctx)
+	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
+		return store.BotKnowledgeRecallProjection{}, store.ErrBotForbidden
+	}
+	owned, err := m.Bots.Get(ctx, id)
+	if err != nil {
+		return store.BotKnowledgeRecallProjection{}, err
+	}
+	if owned == nil || owned.Scope != m.Scope || owned.OwnerID.String() != p.Subject {
+		return store.BotKnowledgeRecallProjection{}, store.ErrBotForbidden
+	}
+	backend, ok := m.Backend.(BotKnowledgeHomePublisher)
+	if !ok {
+		return store.BotKnowledgeRecallProjection{}, store.ErrBotUnsupported
+	}
+	return (&BotKnowledgeWorkspace{Bots: m.Bots, Backend: backend}).ReadCommitted(ctx, id)
+}
+
 var _ store.BotFiles = (*BotHomeManager)(nil)
 
 // fileBinding resolves only registered storage. Unlike execution-time binding it

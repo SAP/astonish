@@ -36,6 +36,7 @@ def knowledgeoperation():
  if op=='knowledge-snapshot':
   return [{'path':p,'digest':hashlib.sha256(b).hexdigest(),'summary':b.decode('utf-8')} for p,b in sorted(files.items())]
  r=q['record'];props=r['decision']['proposals'];pub=r['id']
+ if r.get('publication_plan') is not None or r.get('publication_plan_digest'): raise ValueError('rotation protocol unsupported by Python helper')
  if len(parts(pub))!=1 or pub.startswith('.'): raise ValueError('knowledge publication')
  identity={'binding':q['binding'],'id':pub,'source':r['input']['source'],'decision_digest':r['decision_digest'],'proposals':props}
  expected=[{'path':p['path'],'digest':hashlib.sha256(p['content'].encode()).hexdigest()} for p in props]

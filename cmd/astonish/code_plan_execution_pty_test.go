@@ -47,7 +47,8 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 			if err := os.Mkdir(work, 0700); err != nil {
 				t.Fatal(err)
 			}
-			var calls atomic.Int32
+			var calls, assessments atomic.Int32
+			var questionAnswered atomic.Bool
 			var revisedSteps []agent.PlanStepDefinition
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/models") {
@@ -71,7 +72,28 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 				name, text := "", "Verified cadence execution finished"
 				var args any
 				n := int32(0)
-				if len(req.Tools) > 0 {
+				if current, review := codePTYReviewRequest(t, req.Messages, req.Stream, len(req.Tools)); review {
+					assessment := assessments.Add(1)
+					// Exact scripted replies test dispatch, not a semantic matching policy.
+					intent := "retain"
+					switch current {
+					case "Do not continue yet; what did the verifier check?":
+						if reviseReview || assessment != 1 {
+							t.Errorf("unexpected question assessment %d", assessment)
+						}
+					case "correct the reviewed definition":
+						if !reviseReview || assessment != 1 {
+							t.Errorf("unexpected correction assessment %d", assessment)
+						}
+					case "Alright, it seems all good, no visible regression, let's start phase 2", "alright, let's continue, all good so far":
+						intent = "advance"
+					default:
+						t.Errorf("unexpected current review reply %q", current)
+					}
+					text = fmt.Sprintf(`{"intent":%q}`, intent)
+				} else if len(req.Tools) > 0 && !reviseReview && mode == agent.CodePlanReviewEachPhase && assessments.Load() == 1 && questionAnswered.CompareAndSwap(false, true) {
+					text = "The verifier wrote and checked the phase one marker; phase two has not started."
+				} else if len(req.Tools) > 0 {
 					n = calls.Add(1)
 					// More than the former three-continuation limit: these are genuine
 					// assistant finals, not tool responses or injected user messages.
@@ -188,7 +210,9 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--dir", work, "--resume", created.Session.ID())
 			cmd.Dir = work
 			cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+home, "XDG_CONFIG_HOME="+home, "SUDO_USER=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			term := newHandoffPTY(t, cmd)
+			// Code's narrow footer prioritizes permission badges over key hints.
+			// Keep enough width for both so Enter send remains an idle-turn barrier.
+			term := newHandoffPTYSize(t, cmd, 120, 30)
 			defer term.close()
 			term.wait("▸ 1/y  Approve and run", "3    Approve and review each phase")
 			if mode == agent.CodePlanReviewEachPhase {
@@ -220,7 +244,7 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 					t.Fatalf("second phase ran before review: %v", err)
 				}
 				if reviseReview {
-					// A correction request is deliberately not a continuation token.
+					// A correction retains review authority until runtime revision/reverification.
 					term.send("correct the reviewed definition\r")
 					for _, checkpoint := range []struct {
 						calls        int32
@@ -267,13 +291,36 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 								t.Fatalf("reload lost checkpoint evidence: %+v", step)
 							}
 						}
-						term.send("continue\r")
+						if checkpoint.owner == "prerequisite" {
+							term.send("Alright, it seems all good, no visible regression, let's start phase 2\r")
+						} else {
+							term.send("alright, let's continue, all good so far\r")
+						}
 					}
 				} else {
-					term.send("continue\r")
+					term.send("Do not continue yet; what did the verifier check?\r")
+					term.wait("phase two has not started.", "Enter send")
+					time.Sleep(300 * time.Millisecond)
+					if calls.Load() != 7 || assessments.Load() != 1 || !questionAnswered.Load() {
+						t.Fatalf("question did not retain checkpoint: execution=%d assessments=%d answered=%v", calls.Load(), assessments.Load(), questionAnswered.Load())
+					}
+					if _, err := os.Stat(filepath.Join(work, "two.marker")); !os.IsNotExist(err) {
+						t.Fatalf("negated question ran next phase: %v", err)
+					}
+					term.send("Alright, it seems all good, no visible regression, let's start phase 2\r")
 				}
 			}
 			term.wait("Verified cadence execution finished", "Enter send")
+			wantAssessments := int32(0)
+			if mode == agent.CodePlanReviewEachPhase {
+				wantAssessments = 2
+				if reviseReview {
+					wantAssessments = 3
+				}
+			}
+			if assessments.Load() != wantAssessments {
+				t.Fatalf("review assessments=%d want %d", assessments.Load(), wantAssessments)
+			}
 			assertMarker("one")
 			if reviseReview {
 				assertMarker("prerequisite")
@@ -315,4 +362,47 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 			t.Logf("real Code PTY: %s crossed five assistant finals, verified both markers and persisted Results", mode)
 		})
 	}
+}
+
+// Dedicated instruction detection excludes unrelated tool-free title requests.
+// Decisions remain explicit fixtures, never a production phrase matcher.
+func codePTYReviewRequest(t *testing.T, raw json.RawMessage, stream bool, tools int) (string, bool) {
+	t.Helper()
+	var messages []struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		return "", false // Ordinary requests can contain multimodal content.
+	}
+	if len(messages) == 0 || messages[0].Role != "system" || !strings.HasPrefix(messages[0].Content, "Assess the current user's intent at a verified Code phase review checkpoint.") {
+		return "", false
+	}
+	// The OpenAI-compatible adapter merges adjacent user contents with a newline.
+	// Decode exactly the context JSON prefix, then inspect the untouched reply suffix.
+	if stream || tools != 0 || len(messages) != 2 {
+		t.Errorf("review must be nonstream, tool-free and context/current-only: stream=%v tools=%d messages=%d", stream, tools, len(messages))
+		return "", true
+	}
+	var context struct {
+		Goal     string `json:"goal"`
+		Reviewed struct {
+			Name     string `json:"name"`
+			Outcome  string `json:"outcome"`
+			Evidence string `json:"evidence"`
+		} `json:"reviewed"`
+		Next struct {
+			Name string `json:"name"`
+		} `json:"next"`
+	}
+	d := json.NewDecoder(strings.NewReader(messages[1].Content))
+	if err := d.Decode(&context); err != nil || messages[1].Role != "user" || context.Goal == "" || context.Reviewed.Name == "" || context.Reviewed.Outcome == "" || !strings.HasPrefix(context.Reviewed.Evidence, "exit 0") || context.Next.Name == "" {
+		t.Errorf("missing verified review context and untouched current user: %s", raw)
+		return "", true
+	}
+	current, separated := strings.CutPrefix(messages[1].Content[d.InputOffset():], "\n")
+	if !separated || current == "" {
+		t.Errorf("missing current user after review context: %s", raw)
+	}
+	return current, true
 }

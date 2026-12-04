@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,6 +132,37 @@ func TestCodePlanPermissionReenableAcceptance(t *testing.T) {
 
 // These acceptance tests replace only the provider. RunTurn, the ADK runner,
 // plan tools, shell verification, session store and event bridge are real.
+type codeReviewFixtureModel struct {
+	execution   *revisionScriptModel
+	assess      func(context.Context, *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error)
+	assessments int
+}
+
+func (m *codeReviewFixtureModel) Name() string { return m.execution.Name() }
+func (m *codeReviewFixtureModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	if req.Config != nil && req.Config.ResponseMIMEType == "application/json" && req.Config.MaxOutputTokens == 128 {
+		return func(yield func(*adkmodel.LLMResponse, error) bool) {
+			m.assessments++
+			if m.assess != nil {
+				r, e := m.assess(ctx, req)
+				yield(r, e)
+				return
+			}
+			reply := ""
+			for _, p := range req.Contents[len(req.Contents)-1].Parts {
+				reply += p.Text
+			}
+			intent := "retain"
+			switch reply {
+			case "continue", "Alright, it seems all good, no visible regression, let's start phase 2", "alright, let's continue, all good so far", "Yes, begin phase two now.":
+				intent = "advance"
+			}
+			yield(&adkmodel.LLMResponse{Content: genai.NewContentFromText(`{"intent":"`+intent+`"}`, "model")}, nil)
+		}
+	}
+	return m.execution.GenerateContent(ctx, req, stream)
+}
+
 func codePlanAcceptanceBackend(t *testing.T, dir, workspace, id string) (*localAgentBackend, *revisionScriptModel) {
 	t.Helper()
 	b := newFileStoreBackend(t, dir, "code-execution-owner")
@@ -155,7 +187,7 @@ func codePlanAcceptanceBackend(t *testing.T, dir, workspace, id string) (*localA
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := agent.NewChatAgent(m, []tool.Tool{announce, update, complete}, nil, b.sessionSvc, &agent.SystemPromptBuilder{CodeMode: true}, false, true)
+	c := agent.NewChatAgent(&codeReviewFixtureModel{execution: m}, []tool.Tool{announce, update, complete}, nil, b.sessionSvc, &agent.SystemPromptBuilder{CodeMode: true}, false, true)
 	b.result = &ChatFactoryResult{ChatAgent: c}
 	return b, m
 }
@@ -554,12 +586,18 @@ func codePlanRun(t *testing.T, ctx context.Context, b *localAgentBackend, messag
 
 func codePlanAnnounce(t *testing.T, b *localAgentBackend, m *revisionScriptModel, invalidFirst bool) {
 	t.Helper()
-	steps := make([]tools.PlanStepInput, 0, 2)
-	for i := 1; i <= 2; i++ {
-		verify := fmt.Sprintf("printf phase%d >> marker; test \"$(cat marker)\" = phase1", i)
-		if i == 2 {
-			verify += "phase2"
+	codePlanAnnounceCount(t, b, m, invalidFirst, 2)
+}
+
+func codePlanAnnounceCount(t *testing.T, b *localAgentBackend, m *revisionScriptModel, invalidFirst bool, count int) {
+	t.Helper()
+	steps := make([]tools.PlanStepInput, 0, count)
+	for i := 1; i <= count; i++ {
+		expected := ""
+		for j := 1; j <= i; j++ {
+			expected += fmt.Sprintf("phase%d", j)
 		}
+		verify := fmt.Sprintf("printf phase%d >> marker; test \"$(cat marker)\" = %s", i, expected)
 		if invalidFirst && i == 1 {
 			verify = "printf invalid-acceptance >&2; exit 7"
 		}
@@ -577,7 +615,7 @@ func codePlanAnnounce(t *testing.T, b *localAgentBackend, m *revisionScriptModel
 	defer cancel()
 	codePlanRun(t, ctx, b, "plan the two phases", backend.TurnOptions{PlanMode: true})
 	s := codePlanSnapshot(t, b)
-	if len(s.Steps) != 2 || s.Document.Results != "" {
+	if len(s.Steps) != count || s.Document.Results != "" {
 		t.Fatalf("announcement not durable: %+v", s)
 	}
 	if _, err := os.Stat(filepath.Join(b.workingDir, "marker")); !os.IsNotExist(err) {
@@ -860,6 +898,380 @@ func codePlanFinishScript(m *revisionScriptModel) *int {
 	return n
 }
 
+func TestCodePhaseReviewAssessment(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		want           codePhaseReviewIntent
+		bad            bool
+	}{
+		{"advance", `{"intent":"advance"}`, codePhaseReviewAdvance, false}, {"retain", `{"intent":"retain"}`, codePhaseReviewRetain, false}, {"missing", `{}`, codePhaseReviewRetain, true}, {"unknown", `{"intent":"advance","extra":true}`, codePhaseReviewRetain, true}, {"trailing", `{"intent":"advance"}{}`, codePhaseReviewRetain, true}, {"enum", `{"intent":"continue"}`, codePhaseReviewRetain, true}, {"empty", "", codePhaseReviewRetain, true}, {"refusal", "I cannot assess this", codePhaseReviewRetain, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &codeReviewFixtureModel{execution: &revisionScriptModel{}}
+			msg := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: strings.Repeat("current reply", 500)}, {InlineData: &genai.Blob{MIMEType: "image/png", Data: []byte{1, 2, 3}}}}}
+			history := []*genai.Content{}
+			for i := 0; i < 10; i++ {
+				history = append(history, genai.NewContentFromText(strings.Repeat("historical", 600), "user"))
+			}
+			history = append(history, genai.NewContentFromText("[Astonish Per-Turn Context — not user-authored]\nhidden", "user"), &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "shell_command"}}}})
+			m.assess = func(ctx context.Context, r *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
+				if len(r.Config.Tools) != 0 || r.Config.ResponseMIMEType != "application/json" || r.Config.ResponseSchema == nil || r.Config.MaxOutputTokens != 128 || r.Config.SystemInstruction.Parts[0].Text != codePhaseReviewInstruction {
+					t.Fatal("assessment contract not isolated")
+				}
+				if len(r.Contents) != 2 || r.Contents[1] != msg {
+					t.Fatal("current reply or attachments changed")
+				}
+				deadline, ok := ctx.Deadline()
+				if !ok || time.Until(deadline) > 20*time.Second {
+					t.Fatal("missing bounded timeout")
+				}
+				var data struct {
+					History  []*genai.Content `json:"recent_visible_history"`
+					Reviewed struct {
+						Evidence string `json:"evidence"`
+					} `json:"reviewed"`
+				}
+				if err := json.Unmarshal([]byte(r.Contents[0].Parts[0].Text), &data); err != nil {
+					t.Fatal(err)
+				}
+				if len(data.History) != 6 || data.Reviewed.Evidence != "exit 0" {
+					t.Fatal("history/context missing")
+				}
+				for _, c := range data.History {
+					if len(c.Parts[0].Text) > 4096 {
+						t.Fatal("history unbounded")
+					}
+				}
+				return &adkmodel.LLMResponse{Content: genai.NewContentFromText(tc.response, "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 3, CandidatesTokenCount: 2}}, nil
+			}
+			s := agent.PlanSnapshot{Goal: "goal", Document: agent.PlanDocumentInfo{CodeReviewPending: "one"}, Steps: []agent.PlanStepInfo{{Name: "one", Evidence: "exit 0"}, {Name: "two", Summary: "next summary"}}}
+			got, usage, err := assessCodePhaseReview(context.Background(), m, s, msg, history)
+			if got != tc.want || (err != nil) != tc.bad || usage == nil || usage.PromptTokenCount != 3 {
+				t.Fatalf("got=%s err=%v usage=%+v", got, err, usage)
+			}
+		})
+	}
+	t.Run("provider cancellation tool truncation nil", func(t *testing.T) {
+		for _, kind := range []string{"provider", "cancel", "tool", "truncated", "nil"} {
+			m := &codeReviewFixtureModel{execution: &revisionScriptModel{}}
+			ctx, cancel := context.WithCancel(context.Background())
+			m.assess = func(context.Context, *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
+				switch kind {
+				case "provider":
+					return &adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 7, CandidatesTokenCount: 2}}, fmt.Errorf("secret provider payload")
+				case "cancel":
+					cancel()
+					return nil, context.Canceled
+				case "nil":
+					return nil, nil
+				case "tool":
+					return &adkmodel.LLMResponse{Content: &genai.Content{Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: "continue"}}}}}, nil
+				default:
+					return &adkmodel.LLMResponse{FinishReason: genai.FinishReasonMaxTokens, Content: genai.NewContentFromText(`{"intent":"advance"}`, "model")}, nil
+				}
+			}
+			got, usage, err := assessCodePhaseReview(ctx, m, agent.PlanSnapshot{}, genai.NewContentFromText("continue", "user"), nil)
+			cancel()
+			if kind == "provider" && (usage == nil || usage.PromptTokenCount != 7 || usage.CandidatesTokenCount != 2) {
+				t.Fatal("response-plus-error lost assessment usage")
+			}
+			if err == nil || got != codePhaseReviewRetain {
+				t.Fatalf("%s accepted: %s %v", kind, got, err)
+			}
+		}
+		if _, _, err := assessCodePhaseReview(context.Background(), nil, agent.PlanSnapshot{}, genai.NewContentFromText("continue", "user"), nil); err == nil {
+			t.Fatal("nil model accepted")
+		}
+	})
+}
+
+func TestCodePlanReviewIntentRunTurnAcceptance(t *testing.T) {
+	restore := redirectLogsForTUI(false)
+	defer restore()
+	b, m := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+	delegate, err := tools.NewDelegateTasksToolForManager(&agent.SubAgentManager{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.result.ChatAgent.Tools = append(b.result.ChatAgent.Tools, delegate)
+	codePlanAnnounce(t, b, m, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	m.next = func(*adkmodel.LLMRequest) *genai.Content {
+		return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-1", Status: "complete"}, m.calls)
+	}
+	codePlanRun(t, ctx, b, "approve and review each phase", backend.TurnOptions{ApprovedPlanExecution: true, CodePlanExecutionMode: agent.CodePlanReviewEachPhase})
+	before := codePlanSnapshot(t, b)
+	for _, reply := range []string{"Why did phase one pass?", "Do not continue", "The report says 'continue'", "Document the issue first", "Check an unrelated file"} {
+		stage := 0
+		m.next = func(req *adkmodel.LLMRequest) *genai.Content {
+			stage++
+			if stage == 1 {
+				return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-2", Status: "running"}, m.calls)
+			}
+			if stage == 2 {
+				r := codePlanLastResponse(req, "update_plan")
+				if r == nil || r["status"] == "ok" {
+					t.Fatal("update guard allowed later phase")
+				}
+				return codePlanCall("delegate_tasks", tools.DelegateTasksArgs{Tasks: []tools.SubTaskInput{{Name: "later", Task: "begin later phase", PlanStep: "phase-2"}}}, m.calls)
+			}
+			if stage == 3 {
+				r := codePlanLastResponse(req, "delegate_tasks")
+				if r == nil || r["status"] != "blocked" {
+					t.Fatalf("delegate guard failed: %+v", r)
+				}
+			}
+			return genai.NewContentFromText("Review answer; phase two remains pending.", "model")
+		}
+		codePlanRun(t, ctx, b, reply, backend.TurnOptions{})
+		s := codePlanSnapshot(t, b)
+		if s.Sequence != before.Sequence || s.Document.CodeReviewPending != "phase-1" || s.Steps[1].Status != "pending" {
+			t.Fatalf("retained reply crossed checkpoint: %q %+v", reply, s)
+		}
+	}
+	codePlanFinishScript(m)
+	got := codePlanRun(t, ctx, b, "Alright, it seems all good, no visible regression, let's start phase 2", backend.TurnOptions{})
+	committed := false
+	for _, ev := range got {
+		if ev.Kind == events.KindPlanSnapshot && ev.PlanSnapshot != nil && ev.PlanSnapshot.Document.CodeReviewPending == "" && ev.PlanSnapshot.Sequence == before.Sequence+1 {
+			committed = true
+		}
+		if ev.Kind == events.KindToolCall && !committed {
+			t.Fatal("tool preceded durable acknowledgement event")
+		}
+	}
+	if !committed {
+		t.Fatal("missing single-sequence acknowledgement")
+	}
+	after := codePlanSnapshot(t, b)
+	if after.Document.CodeReviewPending != "" || after.Steps[1].Status != "complete" {
+		t.Fatalf("natural approval did not release checkpoint: pending=%q phase2=%s", after.Document.CodeReviewPending, after.Steps[1].Status)
+	}
+	if before.Steps[0].Evidence != after.Steps[0].Evidence {
+		t.Fatal("phase-one evidence changed")
+	}
+	codePlanAssertFinished(t, b, agent.CodePlanReviewEachPhase)
+
+	t.Run("approval fixtures and failures", func(t *testing.T) {
+		for _, reply := range []string{"continue", "alright, let's continue, all good so far", "Alright, it seems all good, no visible regression, let's start phase 2"} {
+			t.Run(reply, func(t *testing.T) {
+				b, m := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+				codePlanAnnounce(t, b, m, false)
+				m.next = func(*adkmodel.LLMRequest) *genai.Content {
+					return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-1", Status: "complete"}, m.calls)
+				}
+				codePlanRun(t, ctx, b, "initial approval", backend.TurnOptions{ApprovedPlanExecution: true, CodePlanExecutionMode: agent.CodePlanReviewEachPhase})
+				fixture := b.result.ChatAgent.LLM.(*codeReviewFixtureModel)
+				for _, kind := range []string{"malformed", "provider"} {
+					fixture.assess = func(context.Context, *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
+						if kind == "provider" {
+							return &adkmodel.LLMResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 17, CandidatesTokenCount: 3}}, fmt.Errorf("secret provider details")
+						}
+						return &adkmodel.LLMResponse{Content: genai.NewContentFromText(`{"intent":"bogus"}`, "model")}, nil
+					}
+					m.next = func(*adkmodel.LLMRequest) *genai.Content { return genai.NewContentFromText("Review answer.", "model") }
+					s := codePlanSnapshot(t, b)
+					got := codePlanRun(t, ctx, b, reply, backend.TurnOptions{})
+					notice, assessmentUsage := false, 0
+					for _, e := range got {
+						if e.Kind == events.KindUsage && e.Usage != nil && e.Usage.Input == 17 && e.Usage.Output == 3 && !e.Usage.Estimated {
+							assessmentUsage++
+						}
+						if strings.Contains(e.Text, "secret provider") {
+							t.Fatal("leaked provider payload")
+						}
+						if e.Kind == events.KindSystem && strings.Contains(e.Text, "review remains pending") {
+							notice = true
+						}
+					}
+					if kind == "provider" && assessmentUsage != 1 {
+						t.Fatalf("assessment error usage emitted %d times, want once", assessmentUsage)
+					}
+					if !notice || codePlanSnapshot(t, b).Sequence != s.Sequence {
+						t.Fatal("assessment failure cleared checkpoint or omitted notice")
+					}
+				}
+				fixture.assess = nil
+				codePlanFinishScript(m)
+				codePlanRun(t, ctx, b, reply, backend.TurnOptions{})
+				codePlanAssertFinished(t, b, agent.CodePlanReviewEachPhase)
+				for e := range getSession(t, b, b.sessionID).Events().All() {
+					if e.Content != nil {
+						for _, p := range e.Content.Parts {
+							if strings.Contains(p.Text, `{"intent":`) {
+								t.Fatal("assessment text persisted in history")
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+	t.Run("three phases require fresh consent", func(t *testing.T) {
+		b, m := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+		codePlanAnnounceCount(t, b, m, false, 3)
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-1", Status: "complete"}, m.calls)
+		}
+		codePlanRun(t, ctx, b, "initial approval", backend.TurnOptions{ApprovedPlanExecution: true, CodePlanExecutionMode: agent.CodePlanReviewEachPhase})
+		one := codePlanSnapshot(t, b)
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-2", Status: "complete"}, m.calls)
+		}
+		codePlanRun(t, ctx, b, "alright, let's continue, all good so far", backend.TurnOptions{})
+		two := codePlanSnapshot(t, b)
+		if two.Document.CodeReviewPending != "phase-2" || two.Steps[2].Status != "pending" || two.Steps[0].Evidence != one.Steps[0].Evidence {
+			t.Fatalf("second review missing or first evidence changed: %+v", two)
+		}
+		fixture := b.result.ChatAgent.LLM.(*codeReviewFixtureModel)
+		fixture.assess = func(_ context.Context, req *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
+			var data struct {
+				History  []*genai.Content `json:"recent_visible_history"`
+				Reviewed struct {
+					Name string `json:"name"`
+				} `json:"reviewed"`
+			}
+			if err := json.Unmarshal([]byte(req.Contents[0].Parts[0].Text), &data); err != nil {
+				t.Fatal(err)
+			}
+			if data.Reviewed.Name != "phase-2" {
+				t.Fatal("assessment used old checkpoint")
+			}
+			found := false
+			for _, c := range data.History {
+				for _, p := range c.Parts {
+					if p.Text == "alright, let's continue, all good so far" {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatal("replay fixture missing historical approval")
+			}
+			return &adkmodel.LLMResponse{Content: genai.NewContentFromText(`{"intent":"retain"}`, "model")}, nil
+		}
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return genai.NewContentFromText("Phase two is awaiting your review.", "model")
+		}
+		codePlanRun(t, ctx, b, "What did phase two verify?", backend.TurnOptions{})
+		if codePlanSnapshot(t, b).Sequence != two.Sequence {
+			t.Fatal("historical approval replayed")
+		}
+		fixture.assess = nil
+		stage := 0
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			stage++
+			switch stage {
+			case 1:
+				return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-3", Status: "complete"}, m.calls)
+			case 2:
+				return codePlanCall("announce_completion", tools.AnnounceCompletionArgs{OutcomeObserved: "Three ordered markers verified"}, m.calls)
+			default:
+				return genai.NewContentFromText("All three verified.", "model")
+			}
+		}
+		codePlanRun(t, ctx, b, "continue", backend.TurnOptions{})
+		final := codePlanSnapshot(t, b)
+		raw, err := os.ReadFile(filepath.Join(b.workingDir, "marker"))
+		if err != nil || string(raw) != "phase1phase2phase3" || !final.IsFullyAccepted() || final.Steps[0].Evidence != one.Steps[0].Evidence {
+			t.Fatalf("three-phase result invalid: %q %v %+v", raw, err, final)
+		}
+		// A completed plan and an ordinary unplanned turn must never assess.
+		n := fixture.assessments
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return genai.NewContentFromText("Ordinary answer.", "model")
+		}
+		codePlanRun(t, ctx, b, "continue", backend.TurnOptions{})
+		if fixture.assessments != n {
+			t.Fatal("completed plan assessed")
+		}
+		unplanned, plain := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+		plain.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return genai.NewContentFromText("Ordinary answer.", "model")
+		}
+		codePlanRun(t, ctx, unplanned, "continue", backend.TurnOptions{})
+		if unplanned.result.ChatAgent.LLM.(*codeReviewFixtureModel).assessments != 0 {
+			t.Fatal("unplanned turn assessed")
+		}
+	})
+	t.Run("autonomous cadence never assesses", func(t *testing.T) {
+		b, m := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+		codePlanAnnounce(t, b, m, false)
+		fixture := b.result.ChatAgent.LLM.(*codeReviewFixtureModel)
+		stage := 0
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			stage++
+			switch stage {
+			case 1:
+				return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-1", Status: "complete"}, m.calls)
+			case 2:
+				return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-2", Status: "complete"}, m.calls)
+			case 3:
+				return codePlanCall("announce_completion", tools.AnnounceCompletionArgs{OutcomeObserved: "Both ordered markers verified"}, m.calls)
+			default:
+				return genai.NewContentFromText("Both verified.", "model")
+			}
+		}
+		codePlanRun(t, ctx, b, "initial approval", backend.TurnOptions{ApprovedPlanExecution: true, CodePlanExecutionMode: agent.CodePlanRunToCompletion})
+		codePlanAssertFinished(t, b, agent.CodePlanRunToCompletion)
+		if fixture.assessments != 0 {
+			t.Fatal("autonomous cadence assessed")
+		}
+	})
+	t.Run("correction then natural approval", TestCodePlanRunTurnReviewCorrectionsAcceptance)
+	t.Run("compaction restart review", TestCodePlanRunTurnModeSurvivesCompactionAndRestartAcceptance)
+	t.Run("mode isolation and owned cancellation", func(t *testing.T) {
+		b, m := codePlanAcceptanceBackend(t, t.TempDir(), t.TempDir(), "")
+		codePlanAnnounce(t, b, m, false)
+		fixture := b.result.ChatAgent.LLM.(*codeReviewFixtureModel)
+		m.next = func(*adkmodel.LLMRequest) *genai.Content {
+			return codePlanCall("update_plan", tools.UpdatePlanArgs{Step: "phase-1", Status: "complete"}, m.calls)
+		}
+		codePlanRun(t, ctx, b, "initial approval", backend.TurnOptions{ApprovedPlanExecution: true, CodePlanExecutionMode: agent.CodePlanReviewEachPhase})
+		m.next = func(*adkmodel.LLMRequest) *genai.Content { return genai.NewContentFromText("Review answer.", "model") }
+		for _, opts := range []backend.TurnOptions{{AskMode: true}, {PlanMode: true}, {GraphPlanMode: true}} {
+			n := fixture.assessments
+			s := codePlanSnapshot(t, b)
+			codePlanRun(t, ctx, b, "continue", opts)
+			if fixture.assessments != n || codePlanSnapshot(t, b).Document.CodeReviewPending != s.Document.CodeReviewPending {
+				t.Fatal("prompt mode assessed or cleared review")
+			}
+		}
+		started := make(chan struct{})
+		fixture.assess = func(c context.Context, _ *adkmodel.LLMRequest) (*adkmodel.LLMResponse, error) {
+			close(started)
+			<-c.Done()
+			return nil, c.Err()
+		}
+		own, cancel := context.WithCancel(context.Background())
+		ch, err := b.RunTurn(own, "continue", backend.TurnOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("assessment did not start asynchronously")
+		}
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			for range ch {
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("owned cancellation did not terminate")
+		}
+		if codePlanSnapshot(t, b).Document.CodeReviewPending != "phase-1" {
+			t.Fatal("cancellation cleared review")
+		}
+	})
+}
+
 func TestCodePlanRunTurnReviewEachPhaseAcceptance(t *testing.T) {
 	restore := redirectLogsForTUI(false)
 	defer restore()
@@ -897,7 +1309,7 @@ func codePlanAssertReviewSummary(t *testing.T, got []events.Event) {
 			text.WriteString(ev.Text)
 		}
 	}
-	for _, want := range []string{"Phase phase-1 verified", "Evidence:", "exit 0", "Paused for review", "continue"} {
+	for _, want := range []string{"Phase phase-1 verified", "Evidence:", "exit 0", "Paused for review", "Tell me whether"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("visible review summary missing %q: %s", want, text.String())
 		}
@@ -959,7 +1371,7 @@ func TestCodePlanRunTurnReviewCorrectionsAcceptance(t *testing.T) {
 	}
 	codePlanAssertUserTurns(t, b, 4)
 	codePlanFinishScript(m)
-	codePlanRun(t, ctx, b, "continue", backend.TurnOptions{})
+	codePlanRun(t, ctx, b, "Yes, begin phase two now.", backend.TurnOptions{})
 	codePlanAssertFinished(t, b, agent.CodePlanReviewEachPhase)
 	codePlanAssertUserTurns(t, b, 5)
 }
@@ -1084,12 +1496,26 @@ func TestCodePlanRunTurnModeSurvivesCompactionAndRestartAcceptance(t *testing.T)
 			if after.Document.CodeExecutionMode != mode || after.Document.CodeReviewPending != before.Document.CodeReviewPending || after.Steps[0].Evidence != before.Steps[0].Evidence || after.PlanID != before.PlanID {
 				t.Fatalf("compaction/restart lost trusted state: before=%+v after=%+v", before, after)
 			}
-			codePlanFinishScript(m)
+			m.next = func(*adkmodel.LLMRequest) *genai.Content {
+				return genai.NewContentFromText("Phase one remains available for review.", "model")
+			}
 			resumeCtx, resumeCancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer resumeCancel()
-			codePlanRun(t, resumeCtx, b, "continue", backend.TurnOptions{})
+			if mode == agent.CodePlanReviewEachPhase {
+				codePlanRun(t, resumeCtx, b, "What did phase one verify?", backend.TurnOptions{})
+				retained := codePlanSnapshot(t, b)
+				if retained.Document.CodeReviewPending != before.Document.CodeReviewPending || retained.Sequence != before.Sequence {
+					t.Fatal("restored question acknowledged review")
+				}
+			}
+			codePlanFinishScript(m)
+			codePlanRun(t, resumeCtx, b, "alright, let's continue, all good so far", backend.TurnOptions{})
 			codePlanAssertFinished(t, b, mode)
-			codePlanAssertUserTurns(t, b, 1) // only the real post-compaction continue
+			turns := 1
+			if mode == agent.CodePlanReviewEachPhase {
+				turns++
+			}
+			codePlanAssertUserTurns(t, b, turns)
 			t.Logf("%s survives disk compaction and fresh backend restart, preserves phase-one evidence and completes phase two", mode)
 		})
 	}

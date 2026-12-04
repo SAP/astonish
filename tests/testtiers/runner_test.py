@@ -117,6 +117,7 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRotationDecisionReferences', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
+    ('./pkg/launcher', 'TestCodePlanReviewIntentRunTurnAcceptance', 'pkg/launcher/code_plan_execution_test.go'),
     ('./pkg/daemon', 'TestBotSelectedHomeRecoveryHTTP', 'pkg/daemon/bot_filefirst_worker_http_test.go'),
     ('./pkg/daemon', 'TestBotSharedResourcesResetHTTP', 'pkg/daemon/bot_shared_resources_test.go'),
     ('./pkg/daemon', 'TestBotExecutorIdentityHTTP', 'pkg/daemon/bot_worker_candidates_test.go'),

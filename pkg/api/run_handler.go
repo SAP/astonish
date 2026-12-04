@@ -141,21 +141,19 @@ func GetBrowserManager() *browser.Manager {
 		if cfgErr == nil {
 			b := &appCfg.Browser
 			cfg = browser.OverrideConfig(browser.ConfigOverrides{
-				Headless:            b.Headless,
-				ViewportWidth:       b.ViewportWidth,
-				ViewportHeight:      b.ViewportHeight,
-				NoSandbox:           b.NoSandbox,
-				ChromePath:          b.ChromePath,
-				UserDataDir:         b.UserDataDir,
-				NavigationTimeout:   b.NavigationTimeout,
-				Proxy:               b.Proxy,
-				RemoteCDPURL:        b.RemoteCDPURL,
-				FingerprintSeed:     b.FingerprintSeed,
-				FingerprintPlatform: b.FingerprintPlatform,
-				HandoffBindAddress:  b.HandoffBindAddress,
-				HandoffPort:         b.HandoffPort,
-				KasmVNCPort:         b.KasmVNCPort,
-				KasmVNCPassword:     b.KasmVNCPassword,
+				Headless:           b.Headless,
+				ViewportWidth:      b.ViewportWidth,
+				ViewportHeight:     b.ViewportHeight,
+				NoSandbox:          b.NoSandbox,
+				ChromePath:         b.ChromePath,
+				UserDataDir:        b.UserDataDir,
+				NavigationTimeout:  b.NavigationTimeout,
+				Proxy:              b.Proxy,
+				RemoteCDPURL:       b.RemoteCDPURL,
+				HandoffBindAddress: b.HandoffBindAddress,
+				HandoffPort:        b.HandoffPort,
+				KasmVNCPort:        b.KasmVNCPort,
+				KasmVNCPassword:    b.KasmVNCPassword,
 			})
 		}
 		globalBrowserMgr = browser.NewManager(cfg)

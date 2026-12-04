@@ -64,33 +64,6 @@ func TestRender_BrowserDefault(t *testing.T) {
 	}
 }
 
-func TestRender_BrowserCloakbrowser(t *testing.T) {
-	cfg := BaseConfig{
-		Core:         false,
-		Architecture: "amd64",
-		Browser: BrowserConfig{
-			Engine:              "cloakbrowser",
-			FingerprintPlatform: "linux",
-			FingerprintSeed:     "auto",
-		},
-	}
-	steps, err := cfg.Render()
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-
-	joined := strings.Join(steps, "\n")
-	if !strings.Contains(joined, "cloakbrowser") {
-		t.Errorf("expected cloakbrowser install, got:\n%s", joined)
-	}
-	if !strings.Contains(joined, "kasmvnc") && !strings.Contains(joined, "KasmVNC") {
-		// KasmVNC deb download URL contains "kasmvnc"
-		if !strings.Contains(joined, "kasmvncserver") {
-			t.Errorf("expected kasmvnc install for container-compatible engine, got:\n%s", joined)
-		}
-	}
-}
-
 func TestRender_BrowserNone(t *testing.T) {
 	cfg := BaseConfig{
 		Core:         true,
@@ -103,7 +76,7 @@ func TestRender_BrowserNone(t *testing.T) {
 	}
 
 	joined := strings.Join(steps, "\n")
-	if strings.Contains(joined, "chromium") || strings.Contains(joined, "cloakbrowser") {
+	if strings.Contains(joined, "chromium") {
 		t.Errorf("engine=none should not install browser packages, got:\n%s", joined)
 	}
 }

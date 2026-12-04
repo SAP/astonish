@@ -1,5 +1,5 @@
 // Package openshell — browser.go implements browser-in-sandbox support for
-// the OpenShell backend. CloakBrowser + KasmVNC are pre-installed in the
+// the OpenShell backend. Chromium + KasmVNC are pre-installed in the
 // sandbox image (docker/sandbox-openshell/Dockerfile); this file provides
 // the runtime wiring to launch them and tunnel CDP connections through the
 // gateway's gRPC exec API.
@@ -92,19 +92,17 @@ func debugLog(format string, args ...any) {
 // BrowserLaunchConfig holds the parameters for launching the browser inside
 // an OpenShell sandbox. Passed from the browser Manager's config.
 type BrowserLaunchConfig struct {
-	ViewportWidth       int
-	ViewportHeight      int
-	FingerprintSeed     string
-	FingerprintPlatform string
-	Proxy               string
-	KasmVNCPort         int
+	ViewportWidth  int
+	ViewportHeight int
+	Proxy          string
+	KasmVNCPort    int
 }
 
 // ---------------------------------------------------------------------------
 // StartBrowserInSandbox
 // ---------------------------------------------------------------------------
 
-// StartBrowserInSandbox launches CloakBrowser + KasmVNC + socat inside an
+// StartBrowserInSandbox launches Chromium + KasmVNC + socat inside an
 // OpenShell sandbox pod. The browser becomes reachable via CDP on port 9222
 // (tunneled through the socat bridge). KasmVNC provides visual handoff
 // via websocket on port 6901.
@@ -113,14 +111,13 @@ type BrowserLaunchConfig struct {
 //
 // Important: all exec commands inside the sandbox run as user "sandbox"
 // (the OpenShell supervisor demotes from root). The script uses
-// HOME=/home/browser to access KasmVNC config and CloakBrowser binary
+// HOME=/home/browser to access KasmVNC config
 // without needing su/runuser (which require root privileges).
 //
 // Prerequisites (baked into the sandbox image):
 //   - KasmVNC installed, "browser" user exists, ~/.vnc/ pre-configured
-//   - CloakBrowser installed via `python3 -m cloakbrowser install`
+//   - Native Chromium package installed at /usr/bin/chromium
 //   - socat installed
-//   - /home/browser/.cloakbrowser/ is chmod 755 (accessible by sandbox user)
 //   - /home/browser/.vnc/ is chmod 755 (accessible by sandbox user)
 func StartBrowserInSandbox(ctx context.Context, gateway GatewayClient, podName string, cfg BrowserLaunchConfig) (io.Closer, error) {
 	width := cfg.ViewportWidth
@@ -237,22 +234,15 @@ func portToHex(port int) string {
 }
 
 // buildBrowserLaunchScript generates the shell script that starts KasmVNC,
-// CloakBrowser, and the socat CDP bridge inside the sandbox.
+// Chromium, and the socat CDP bridge inside the sandbox.
 //
 // All commands run as the sandbox user (no privilege escalation available).
-// KasmVNC config and CloakBrowser binary are accessed via HOME=/home/browser
-// override — both directories must be chmod 755 in the image.
+// KasmVNC config is accessed via the HOME=/home/browser override;
+// /home/browser and its .vnc directory must be accessible to the sandbox user.
+// Chromium is resolved from PATH as the system-installed executable.
 //
-// Dependencies: KasmVNC (vncserver), socat, python3, grep, /proc filesystem.
+// Dependencies: KasmVNC (vncserver), socat, chromium, xdpyinfo, grep, /proc filesystem.
 func buildBrowserLaunchScript(cfg BrowserLaunchConfig, width, height, kasmPort int) string {
-	fingerprintFlags := ""
-	if cfg.FingerprintSeed != "" {
-		fingerprintFlags += fmt.Sprintf(" --fingerprint %s", cfg.FingerprintSeed)
-	}
-	if cfg.FingerprintPlatform != "" {
-		fingerprintFlags += fmt.Sprintf(" --fingerprint-platform %s", cfg.FingerprintPlatform)
-	}
-
 	proxyFlag := ""
 	if cfg.Proxy != "" {
 		proxyFlag = fmt.Sprintf(" --proxy-server=%s", cfg.Proxy)
@@ -260,12 +250,25 @@ func buildBrowserLaunchScript(cfg BrowserLaunchConfig, width, height, kasmPort i
 
 	return fmt.Sprintf(`#!/bin/sh
 set -e
+if ! command -v Xkasmvnc >/dev/null 2>&1; then
+  echo "KasmVNC is required; rebuild the sandbox image with browser engine default" >&2
+  exit 1
+fi
+if ! command -v chromium >/dev/null 2>&1; then
+  echo "Chromium is not installed; rebuild the sandbox image with browser engine default" >&2
+  exit 1
+fi
 
 # Helper: check if a process matching a pattern is running.
 # Uses /proc (always available) instead of pgrep (needs procps).
 proc_running() {
   for p in /proc/[0-9]*/cmdline; do
     [ -f "$p" ] || continue
+    # Only inspect service processes, not shells embedding this script.
+    case "$(cat "${p%%/cmdline}/comm" 2>/dev/null)" in
+      Xkasmvnc|chromium|chrome|socat) ;;
+      *) continue ;;
+    esac
     if tr '\0' ' ' < "$p" 2>/dev/null | grep -q "$1"; then
       return 0
     fi
@@ -321,6 +324,10 @@ KASMCFG
   fi
 fi
 export DISPLAY=:%s
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+  echo "KasmVNC display is not ready" >&2
+  exit 1
+fi
 
 echo "STEP 2: Trust proxy CA" >&2
 
@@ -351,38 +358,17 @@ if [ -f /etc/openshell-tls/openshell-ca.pem ]; then
   ) || echo "CA trust setup failed (non-fatal)" >&2
 fi
 
-echo "STEP 3: Resolve CloakBrowser" >&2
+echo "STEP 3: Resolve Chromium" >&2
+BROWSER_BIN=$(command -v chromium)
 
-# --- 3. Resolve CloakBrowser binary ---
-# CloakBrowser was installed at build time with HOME=/home/browser.
-# Force HOME=/home/browser so get_binary_path() resolves correctly.
-BROWSER_BIN=$(HOME=/home/browser /usr/bin/python3 -c 'from cloakbrowser.config import get_binary_path; print(get_binary_path())' 2>/dev/null) || true
-if [ -z "$BROWSER_BIN" ] || [ ! -f "$BROWSER_BIN" ]; then
-  echo "CloakBrowser not at python path (got: '$BROWSER_BIN'), searching..." >&2
-  # Fallback: find the chrome binary under known install locations.
-  for base in /home/browser/.cloakbrowser /sandbox/.cloakbrowser; do
-    candidate=$(find "$base" -name chrome -type f 2>/dev/null | head -1)
-    if [ -n "$candidate" ] && [ -f "$candidate" ]; then
-      BROWSER_BIN="$candidate"
-      echo "Found CloakBrowser at: $BROWSER_BIN" >&2
-      break
-    fi
-  done
-  if [ -z "$BROWSER_BIN" ] || [ ! -f "$BROWSER_BIN" ]; then
-    echo "No CloakBrowser binary found anywhere" >&2
-    ls -la /home/browser/.cloakbrowser/ >&2 2>/dev/null || true
-    exit 1
-  fi
-fi
+echo "STEP 4: Launch Chromium (bin=$BROWSER_BIN)" >&2
 
-echo "STEP 4: Launch CloakBrowser (bin=$BROWSER_BIN)" >&2
-
-# --- 4. Launch CloakBrowser ---
+# --- 4. Launch Chromium ---
 # Runs as sandbox user directly. Uses /tmp/chromium as user-data-dir
 # (writable by sandbox user; /home/browser/.config may not be).
 # Skip if already running (idempotent for reconnection after CDP timeout).
 if ! proc_running 'remote-debugging-port'; then
-  BROWSER_LOG=/tmp/cloakbrowser.log
+  BROWSER_LOG=/tmp/chromium.log
   setsid "$BROWSER_BIN" \
     --no-sandbox \
     --test-type \
@@ -398,7 +384,7 @@ if ! proc_running 'remote-debugging-port'; then
     --no-first-run \
     --no-default-browser-check \
     --noerrdialogs \
-    --disable-features=TranslateUI%s%s \
+    --disable-features=TranslateUI%s \
     about:blank >"$BROWSER_LOG" 2>&1 &
   sleep 2
 
@@ -406,8 +392,8 @@ if ! proc_running 'remote-debugging-port'; then
 
   # Verify browser started.
   if ! proc_running 'remote-debugging-port'; then
-    echo "CloakBrowser died on startup. Log:" >&2
-    cat /tmp/cloakbrowser.log >&2 2>/dev/null
+    echo "Chromium died on startup. Log:" >&2
+    cat /tmp/chromium.log >&2 2>/dev/null
     exit 1
   fi
 fi
@@ -452,9 +438,9 @@ exec sleep infinity
 		kasmVNCDisplay,
 		// DISPLAY export
 		kasmVNCDisplay,
-		// CloakBrowser launch
+		// Chromium launch
 		cdpInternalPort, width, height,
-		fingerprintFlags, proxyFlag,
+		proxyFlag,
 		// socat proc_running + launch
 		cdpPort, cdpPort, cdpInternalPort,
 		// Verify CDP — port in hex for /proc/net/tcp

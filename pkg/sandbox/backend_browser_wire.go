@@ -21,7 +21,6 @@ const (
 	backendBrowserInternalCDPPort = 9223
 	backendBrowserDefaultVNCPort  = 6901
 	backendBrowserKasmDisplay     = "0"
-	backendBrowserXvfbDisplay     = "99"
 )
 
 func backendKasmVNCConfigYAML(width, height int) string {
@@ -156,7 +155,7 @@ func GetPoolClientFromContext(ctx context.Context, pool ToolNodePool, sessionID 
 		return pool.GetOrCreateWithTemplate(sessionID, tpl)
 	}
 	// No template override: use the pool's default template, which is set at
-	// factory construction time and includes all browser infrastructure (CloakBrowser,
+	// factory construction time and includes all browser infrastructure (Chromium,
 	// KasmVNC, etc.). This ensures browser tools in run_drill get the correct overlay.
 	return pool.GetOrCreate(sessionID)
 }
@@ -229,13 +228,6 @@ func buildBackendBrowserLaunchScript(cfg browser.BrowserConfig, width, height in
 		kasmPort = backendBrowserDefaultVNCPort
 	}
 
-	fingerprintFlags := ""
-	if cfg.FingerprintSeed != "" {
-		fingerprintFlags += fmt.Sprintf(" --fingerprint %s", cfg.FingerprintSeed)
-	}
-	if cfg.FingerprintPlatform != "" {
-		fingerprintFlags += fmt.Sprintf(" --fingerprint-platform %s", cfg.FingerprintPlatform)
-	}
 	proxyFlag := ""
 	if cfg.Proxy != "" {
 		proxyFlag = fmt.Sprintf(" --proxy-server=%s", cfg.Proxy)
@@ -243,9 +235,16 @@ func buildBackendBrowserLaunchScript(cfg browser.BrowserConfig, width, height in
 
 	return fmt.Sprintf(`#!/bin/sh
 set -e
+if ! command -v Xkasmvnc >/dev/null 2>&1; then
+  echo "KasmVNC is required; rebuild the sandbox image with browser engine default" >&2
+  exit 1
+fi
+if ! command -v chromium >/dev/null 2>&1; then
+  echo "Chromium is not installed; rebuild the sandbox image with browser engine default" >&2
+  exit 1
+fi
 
-# Apple Silicon Docker VMs advertise ARMv9 HWCAP bits that CloakBrowser/
-# Chromium cannot execute (SIGILL). The template build installs a mask
+# Apple Silicon Docker VMs advertise ARMv9 HWCAP bits that Chromium cannot execute (SIGILL). The template build installs a mask
 # shim; apply it whenever it is present.
 if [ -f /usr/lib/hwcap_mask.so ]; then
   export LD_PRELOAD=/usr/lib/hwcap_mask.so${LD_PRELOAD:+:$LD_PRELOAD}
@@ -254,6 +253,11 @@ fi
 proc_running() {
   for p in /proc/[0-9]*/cmdline; do
     [ -f "$p" ] || continue
+    # Only inspect service processes, not shells embedding this script.
+    case "$(cat "${p%%/cmdline}/comm" 2>/dev/null)" in
+      Xkasmvnc|chromium|chrome|socat) ;;
+      *) continue ;;
+    esac
     if tr '\0' ' ' < "$p" 2>/dev/null | grep -q "$1"; then
       return 0
     fi
@@ -269,8 +273,7 @@ echo "STEP 1: Display" >&2
 export XAUTHORITY=/tmp/.Xauthority
 touch /tmp/.Xauthority
 mkdir -p /tmp/.X11-unix
-if command -v Xkasmvnc >/dev/null 2>&1; then
-  if ! proc_running 'Xkasmvnc.*:%s'; then
+if ! proc_running 'Xkasmvnc.*:%s'; then
     mkdir -p /tmp/astonish-kasmvnc/.vnc
     cat > /tmp/astonish-kasmvnc/.vnc/kasmvnc.yaml << 'KASMCFG'
 %s
@@ -294,52 +297,19 @@ KASMCFG
       >"$VNC_LOG" 2>&1 &
     sleep 1
     if ! proc_running 'Xkasmvnc.*:%s'; then
-      echo "KasmVNC failed to start, falling back to Xvfb. Log:" >&2
+      echo "KasmVNC failed to start. Log:" >&2
       cat "$VNC_LOG" >&2 2>/dev/null || true
-      export DISPLAY=:%s
-      if command -v Xvfb >/dev/null 2>&1 && ! proc_running 'Xvfb.*:%s'; then
-        setsid Xvfb :%s -screen 0 %dx%dx24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-        sleep 1
-      fi
-    else
-      export DISPLAY=:%s
+      exit 1
     fi
-  else
-    export DISPLAY=:%s
-  fi
-else
-  export DISPLAY=:%s
-  if command -v Xvfb >/dev/null 2>&1 && ! proc_running 'Xvfb.*:%s'; then
-    setsid Xvfb :%s -screen 0 %dx%dx24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-    sleep 1
-  fi
+fi
+export DISPLAY=:%s
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+  echo "KasmVNC display is not ready" >&2
+  exit 1
 fi
 
 echo "STEP 2: Resolve browser" >&2
-BROWSER_BIN=""
-if command -v python3 >/dev/null 2>&1; then
-  BROWSER_BIN=$(HOME=/home/browser python3 -c 'from cloakbrowser.config import get_binary_path; print(get_binary_path())' 2>/dev/null) || true
-fi
-if [ -z "$BROWSER_BIN" ] || [ ! -x "$BROWSER_BIN" ]; then
-  # Do not pipe to head: on macOS APFS layer extracts, libwww-perl HEAD
-  # can clobber coreutils /usr/bin/head.
-  for candidate in /home/browser/.cloakbrowser/*/chrome /home/browser/.cloakbrowser/*/*/chrome /usr/bin/chromium /usr/bin/chromium-browser; do
-    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-      BROWSER_BIN="$candidate"
-      break
-    fi
-  done
-fi
-if [ -z "$BROWSER_BIN" ] || [ ! -x "$BROWSER_BIN" ]; then
-  if command -v chromium >/dev/null 2>&1; then
-    BROWSER_BIN=$(command -v chromium)
-  else
-    echo "No browser binary found" >&2
-    echo "Looked at cloakbrowser get_binary_path and /home/browser/.cloakbrowser/*/chrome" >&2
-    ls -la /home/browser/.cloakbrowser 2>/dev/null >&2 || true
-    exit 1
-  fi
-fi
+BROWSER_BIN=$(command -v chromium)
 
 echo "STEP 3: Launch browser (bin=$BROWSER_BIN)" >&2
 if ! proc_running 'remote-debugging-port'; then
@@ -359,7 +329,7 @@ if ! proc_running 'remote-debugging-port'; then
     --no-first-run \
     --no-default-browser-check \
     --noerrdialogs \
-    --disable-features=TranslateUI%s%s \
+    --disable-features=TranslateUI%s \
     about:blank >"$BROWSER_LOG" 2>&1 &
   sleep 2
   if ! proc_running 'remote-debugging-port'; then
@@ -396,16 +366,8 @@ exec sleep infinity
 		backendBrowserKasmDisplay,
 		backendKasmVNCConfigYAML(width, height),
 		backendBrowserKasmDisplay, width, height, kasmPort,
-		backendBrowserKasmDisplay,
-		backendBrowserXvfbDisplay,
-		backendBrowserXvfbDisplay,
-		backendBrowserXvfbDisplay, width, height,
-		backendBrowserKasmDisplay,
-		backendBrowserKasmDisplay,
-		backendBrowserXvfbDisplay,
-		backendBrowserXvfbDisplay,
-		backendBrowserXvfbDisplay, width, height,
-		backendBrowserInternalCDPPort, width, height, fingerprintFlags, proxyFlag,
+		backendBrowserKasmDisplay, backendBrowserKasmDisplay,
+		backendBrowserInternalCDPPort, width, height, proxyFlag,
 		backendBrowserCDPPort, backendBrowserCDPPort, backendBrowserInternalCDPPort,
 		backendBrowserCDPPort, backendBrowserCDPPort)
 }

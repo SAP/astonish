@@ -4,16 +4,17 @@
 
 Astonish includes a comprehensive browser automation system built on Chrome DevTools Protocol (CDP) via the go-rod library. It provides the AI agent with the ability to navigate websites, fill forms, take screenshots, read page content, and interact with web applications -- all while employing extensive anti-detection measures to avoid being blocked as a bot.
 
-In sandboxed Studio chat, fleet, and drill sessions the browser runs **inside the session container** (CloakBrowser + KasmVNC + socat CDP bridge). CloakBrowser is a patched Chromium binary at `/home/browser/.cloakbrowser/*/chrome`. It is **not** the Debian `chromium` / `chromium-browser` / `google-chrome` package and is **not** on `PATH`. `which chromium` staying empty is expected and is not proof the overlay is unmounted. Agents must call `browser_navigate` to prove the capability. The host process drives go-rod over CDP; it does not launch host Chrome for sandboxed work. Host Chrome is only used for non-sandbox local runs.
+In sandboxed Studio chat, fleet, and drill sessions, installed standard Chromium runs **inside the session overlay** at `/usr/bin/chromium`, launched through `astonish-shell`. The mandatory headed stack is KasmVNC on `:0`, Chromium CDP on `9223` bridged by socat to `9222`, and web VNC on `6901`. Missing Chromium, KasmVNC, or socat fails with actionable diagnostics; sandbox launch never downloads a browser or falls back to Xvfb/headless. Inspect the executable and PATH inside the composed overlay, not just the outer container or host. `browser_navigate` provides live proof beyond installation evidence. The host drives go-rod over CDP, not host Chrome for sandboxed work.
+
+Chromium and its dependencies are installed at base-layer/image build time. Rebuild old base layers and OpenShell images, then create new sessions using them; existing live sessions are not automatically mutated. Local non-sandbox launch uses an explicit executable or auto-discovers installed Chromium/Chrome without runtime downloads. Unsupported legacy engine selections must be reset through Browser Settings; engine selection and fingerprint-seed fields are removed from the supported configuration contract.
 
 ## Key Design Decisions
 
-### Why Headed Mode with Xvfb
+### Display modes
 
-Most browser automation tools default to headless Chrome. Astonish defaults to **headed mode** running on a virtual display (Xvfb) on Linux servers. This was chosen because:
+Sandbox automation always uses headed Chromium on KasmVNC `:0` so automation and human handoff share the same visible session. Missing display prerequisites are errors, not a request to downgrade the stack.
 
-- **Better fingerprint**: Headless Chrome has detectable differences in WebGL rendering, plugin enumeration, and various JavaScript APIs. Headed Chrome with a virtual display is indistinguishable from a real user's browser.
-- **Fallback**: If Xvfb is unavailable, the system falls back to headless mode.
+Local non-sandbox Linux runs can use Xvfb for headed mode, with the existing local headless fallback when no display is available. This local behavior does not apply to sandbox launches.
 - **Desktop support**: On macOS/Windows with a real display, Chrome runs normally without Xvfb.
 
 ### Why Multi-Layer Anti-Detection

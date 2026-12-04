@@ -20,7 +20,7 @@ type OverlayCaptureOpts struct {
 // It is bash with pipefail (no fifo, no /tmp tar):
 //   - A fifo on the layers volume fails on virtiofs (EPERM).
 //   - A fifo+tee pipeline can deadlock and OOM a 8GiB Colima VM.
-//   - A full tar on /tmp ENOSPC's the Docker VM after CloakBrowser+apt.
+//   - A full tar on /tmp ENOSPC's the Docker VM after Chromium+apt.
 //
 // Hash and extract are two sequential tar streams of the overlay upper
 // (Linux volume, cheap). The extract lands on layersDir.

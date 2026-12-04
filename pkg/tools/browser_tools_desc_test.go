@@ -5,20 +5,20 @@ import (
 	"testing"
 )
 
-func TestBrowserNavigateDescription_CloakBrowserNotOnPATH(t *testing.T) {
-	d := BrowserNavigateDescription
-	for _, want := range []string{
-		"CloakBrowser",
-		"/home/browser/.cloakbrowser",
-		"NOT on PATH",
-		"which chromium",
-		"localhost",
-	} {
-		if !strings.Contains(d, want) {
-			t.Errorf("BrowserNavigateDescription missing %q", want)
+func TestBrowserNavigateDescription_InstalledChromium(t *testing.T) {
+	for _, want := range []string{"/usr/bin/chromium", "overlay", "headed KasmVNC :0", "9223", "9222", "6901", "live proof", "without downloading", "localhost", "container bridge IP"} {
+		if !strings.Contains(BrowserNavigateDescription, want) {
+			t.Errorf("browser navigation description missing %q", want)
 		}
 	}
-	if strings.Contains(d, "debian chromium package") && !strings.Contains(d, "NOT the debian") {
-		t.Error("description must say CloakBrowser is not the debian chromium package")
+	for _, forbidden := range []string{"NOT on PATH", "Do not use which chromium", "patched Chromium"} {
+		if strings.Contains(BrowserNavigateDescription, forbidden) {
+			t.Errorf("obsolete guidance %q", forbidden)
+		}
+	}
+	for _, declaration := range browserToolDeclarations() {
+		if declaration.Name == "browser_navigate" && declaration.Description != BrowserNavigateDescription {
+			t.Fatal("catalog and runtime navigation descriptions must agree")
+		}
 	}
 }

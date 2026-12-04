@@ -887,7 +887,7 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 			// Wrap all tool category slices with pool-backed proxies.
 			// Browser tools are NOT wrapped as Node tools; they call the
 			// Manager directly, and the Manager is wired below to launch
-			// Chromium/CloakBrowser inside the sandbox when supported.
+			// Chromium inside the sandbox when supported.
 			coreTools = sandbox.WrapToolsWithPool(coreTools, pool)
 			if len(credToolsSlice) > 0 {
 				credToolsSlice = sandbox.WrapToolsWithPool(credToolsSlice, pool)
@@ -907,7 +907,7 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 			// Note: browserToolsSlice NOT wrapped — browser tools call the
 			// Manager directly (which connects to Chromium in the sandbox via CDP).
 
-			// Wire browser-in-sandbox for OpenShell. CloakBrowser + KasmVNC
+			// Wire browser-in-sandbox for OpenShell. Chromium + KasmVNC
 			// are pre-installed in the sandbox image; we just need to launch
 			// them and tunnel the CDP connection through the gateway exec API.
 			if kind == sandbox.BackendKindOpenShell {
@@ -1634,21 +1634,19 @@ func browserConfigFromApp(appCfg *config.AppConfig) browser.BrowserConfig {
 	}
 	b := &appCfg.Browser
 	return browser.OverrideConfig(browser.ConfigOverrides{
-		Headless:            b.Headless,
-		ViewportWidth:       b.ViewportWidth,
-		ViewportHeight:      b.ViewportHeight,
-		NoSandbox:           b.NoSandbox,
-		ChromePath:          b.ChromePath,
-		UserDataDir:         b.UserDataDir,
-		NavigationTimeout:   b.NavigationTimeout,
-		Proxy:               b.Proxy,
-		RemoteCDPURL:        b.RemoteCDPURL,
-		FingerprintSeed:     b.FingerprintSeed,
-		FingerprintPlatform: b.FingerprintPlatform,
-		HandoffBindAddress:  b.HandoffBindAddress,
-		HandoffPort:         b.HandoffPort,
-		KasmVNCPort:         b.KasmVNCPort,
-		KasmVNCPassword:     b.KasmVNCPassword,
+		Headless:           b.Headless,
+		ViewportWidth:      b.ViewportWidth,
+		ViewportHeight:     b.ViewportHeight,
+		NoSandbox:          b.NoSandbox,
+		ChromePath:         b.ChromePath,
+		UserDataDir:        b.UserDataDir,
+		NavigationTimeout:  b.NavigationTimeout,
+		Proxy:              b.Proxy,
+		RemoteCDPURL:       b.RemoteCDPURL,
+		HandoffBindAddress: b.HandoffBindAddress,
+		HandoffPort:        b.HandoffPort,
+		KasmVNCPort:        b.KasmVNCPort,
+		KasmVNCPassword:    b.KasmVNCPassword,
 	})
 }
 

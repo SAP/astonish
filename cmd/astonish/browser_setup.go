@@ -1,10 +1,8 @@
 package astonish
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,16 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
 	"charm.land/lipgloss/v2"
+	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/charmbracelet/huh"
 )
 
-// handleBrowserSetup runs the interactive browser engine configuration flow.
-// It lets the user select between the default Chromium (auto-downloaded by rod),
-// CloakBrowser (anti-detect Chromium with C++ stealth patches), or a custom
-// Chrome/Chromium binary path. Dependencies are validated and installed
-// automatically where possible.
+// handleBrowserSetup configures an installed Chromium/Chrome executable or a
+// remote CDP browser. Browser installation is a prerequisite, not a runtime step.
 func handleBrowserSetup() error {
 	cfg, err := config.LoadAppConfig()
 	if err != nil {
@@ -37,8 +33,7 @@ func handleBrowserSetup() error {
 	// Step 1: Select browser engine
 	var engine string
 	engineOptions := []huh.Option[string]{
-		huh.NewOption("Default (Chromium, auto-downloaded by Astonish)", "default"),
-		huh.NewOption("CloakBrowser (anti-detect Chromium with stealth patches)", "cloakbrowser"),
+		huh.NewOption("Default (installed Chromium/Chrome)", "default"),
 		huh.NewOption("Custom Chrome/Chromium path", "custom"),
 		huh.NewOption("Connect to your browser (Chrome on your machine)", "remote"),
 	}
@@ -60,8 +55,6 @@ func handleBrowserSetup() error {
 	switch engine {
 	case "default":
 		return configureBrowserDefault(cfg)
-	case "cloakbrowser":
-		return configureBrowserCloak(cfg)
 	case "custom":
 		return configureBrowserCustom(cfg)
 	case "remote":
@@ -75,13 +68,7 @@ func handleBrowserSetup() error {
 func browserStatusDescription(engine string, cfg *config.AppConfig) string {
 	switch engine {
 	case "default":
-		return "Currently using: Default Chromium (auto-downloaded)"
-	case "cloakbrowser":
-		desc := "Currently using: CloakBrowser"
-		if cfg.Browser.FingerprintPlatform != "" {
-			desc += fmt.Sprintf(" (platform: %s)", cfg.Browser.FingerprintPlatform)
-		}
-		return desc
+		return "Currently using: Installed Chromium/Chrome (headed by default)"
 	case "remote":
 		return fmt.Sprintf("Currently using: Remote browser at %s", cfg.Browser.RemoteCDPURL)
 	case "custom":
@@ -99,108 +86,24 @@ func detectCurrentEngine(cfg *config.AppConfig) string {
 	if cfg.Browser.ChromePath == "" {
 		return "default"
 	}
-	if strings.Contains(cfg.Browser.ChromePath, "cloakbrowser") {
-		return "cloakbrowser"
-	}
 	return "custom"
 }
 
-// configureBrowserDefault resets browser config to use the auto-downloaded Chromium.
+// configureBrowserDefault validates installed Chromium/Chrome before saving.
 func configureBrowserDefault(cfg *config.AppConfig) error {
+	bin, err := browser.ResolveExecutable("")
+	if err != nil {
+		return err
+	}
+	if _, err := exec.Command(bin, "--version").CombinedOutput(); err != nil {
+		return fmt.Errorf("installed browser failed to run; check Chromium or Chrome dependencies: %w", err)
+	}
 	cfg.Browser.ChromePath = ""
-	cfg.Browser.FingerprintSeed = ""
-	cfg.Browser.FingerprintPlatform = ""
 	cfg.Browser.RemoteCDPURL = ""
-
 	if err := config.SaveAppConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
-
-	printBrowserSuccess("Browser set to Default Chromium. It will be auto-downloaded on first use.")
-	return nil
-}
-
-// configureBrowserCloak configures CloakBrowser (anti-detect Chromium with
-// stealth patches) and prompts for fingerprint settings. The actual
-// installation of CloakBrowser happens inside the sandbox container during
-// template creation — this function only saves the config values that tell
-// the sandbox builder to use the CloakBrowser engine instead of default
-// Chromium.
-func configureBrowserCloak(cfg *config.AppConfig) error {
-	// 1. Fingerprint platform selection
-	var platform string
-	clearScreen()
-	err := huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Fingerprint platform").
-				Description("Which OS should the browser pretend to be running on?").
-				Options(
-					huh.NewOption("Windows (most common, recommended)", "windows"),
-					huh.NewOption("macOS", "macos"),
-					huh.NewOption("Linux", "linux"),
-				).
-				Value(&platform),
-		),
-	).Run()
-	if err != nil {
-		return err
-	}
-
-	// 2. Fingerprint seed
-	var seedChoice string
-	clearScreen()
-	err = huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Fingerprint seed").
-				Description("The seed determines a unique, consistent browser fingerprint").
-				Options(
-					huh.NewOption("Auto-generate (random, persisted across restarts)", "auto"),
-					huh.NewOption("Enter custom seed", "custom"),
-				).
-				Value(&seedChoice),
-		),
-	).Run()
-	if err != nil {
-		return err
-	}
-
-	var seed string
-	if seedChoice == "auto" {
-		seed = generateFingerprintSeed()
-	} else {
-		clearScreen()
-		err = huh.NewForm(
-			huh.NewGroup(
-				huh.NewInput().
-					Title("Fingerprint seed").
-					Description("Enter a numeric seed (e.g. 42000)").
-					Value(&seed),
-			),
-		).Run()
-		if err != nil {
-			return err
-		}
-		if seed == "" {
-			seed = generateFingerprintSeed()
-		}
-	}
-
-	// 3. Save config — use "cloakbrowser" as the ChromePath sentinel so
-	// DetectBrowserEngine() identifies this as the CloakBrowser engine.
-	// The actual binary is installed inside the sandbox container during
-	// template creation (see BrowserContainerInstallCommands).
-	cfg.Browser.ChromePath = "cloakbrowser"
-	cfg.Browser.FingerprintSeed = seed
-	cfg.Browser.FingerprintPlatform = platform
-	cfg.Browser.RemoteCDPURL = ""
-
-	if err := config.SaveAppConfig(cfg); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-
-	printBrowserSuccess(fmt.Sprintf("Browser configured to use CloakBrowser!\n  Platform: %s\n  Fingerprint seed: %s\n\n  CloakBrowser will be installed in the sandbox container.", platform, seed))
+	printBrowserSuccess("Browser set to installed Chromium/Chrome (headed by default). No browser downloads are performed.")
 	return nil
 }
 
@@ -240,10 +143,10 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 		}
 	}
 
-	// Verify the binary exists and runs
-	if !fileExists(chromePath) {
-		printBrowserError(fmt.Sprintf("File not found: %s", chromePath))
-		return fmt.Errorf("chrome binary not found: %s", chromePath)
+	// Verify the configured executable without falling back to another browser.
+	chromePath, err = browser.ResolveExecutable(chromePath)
+	if err != nil {
+		return err
 	}
 
 	verOut, err := exec.Command(chromePath, "--version").CombinedOutput()
@@ -256,9 +159,7 @@ func configureBrowserCustom(cfg *config.AppConfig) error {
 	fmt.Println()
 
 	cfg.Browser.ChromePath = chromePath
-	// Clear CloakBrowser-specific fields since this is a custom binary
-	cfg.Browser.FingerprintSeed = ""
-	cfg.Browser.FingerprintPlatform = ""
+	cfg.Browser.RemoteCDPURL = ""
 
 	if err := config.SaveAppConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
@@ -339,8 +240,6 @@ func configureBrowserRemote(cfg *config.AppConfig) error {
 	cfg.Browser.RemoteCDPURL = wsURL
 	// Clear local browser fields since we're using a remote browser
 	cfg.Browser.ChromePath = ""
-	cfg.Browser.FingerprintSeed = ""
-	cfg.Browser.FingerprintPlatform = ""
 
 	if err := config.SaveAppConfig(cfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
@@ -402,21 +301,6 @@ func discoverCDPEndpoint(endpoint string) (wsURL string, version string, err err
 	}
 
 	return wsURL, result.Browser, nil
-}
-
-// generateFingerprintSeed creates a random numeric seed between 10000 and 99999.
-func generateFingerprintSeed() string {
-	n, err := rand.Int(rand.Reader, big.NewInt(90000))
-	if err != nil {
-		return "42000" // fallback
-	}
-	return fmt.Sprintf("%d", n.Int64()+10000)
-}
-
-// fileExists returns true if the path exists and is not a directory.
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }
 
 // printBrowserCheck prints a dependency check result line.

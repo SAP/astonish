@@ -225,7 +225,7 @@ func TestCodeSystemPromptContracts_InvestigationWorkPolicy(t *testing.T) {
 		"git log",
 		"debug-regression",
 		"## Live Evidence",
-		"CloakBrowser",
+		"/usr/bin/chromium",
 		"this turn's tool output",
 		"inspect-live-surface",
 		"Understand before changing",

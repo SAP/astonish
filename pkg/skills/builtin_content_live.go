@@ -13,11 +13,14 @@ This is **not** ` + "`debug-regression`" + `. Do not start with ` + "`git log`" 
 
 The capability the user asked about has a product launch path (nested ` + "`AGENTS.md`" + `, architecture docs, codegraph, this skill). Use that path.
 
-Sandbox browser is **CloakBrowser**, not Debian ` + "`chromium`" + `:
+Sandbox browser is **installed standard Chromium**:
 
-- Binary: ` + "`/home/browser/.cloakbrowser/*/chrome`" + ` (or ` + "`HOME=/home/browser python3 -c 'from cloakbrowser.config import get_binary_path; print(get_binary_path())'`" + `)
-- ` + "`which chromium`" + ` / ` + "`which google-chrome`" + ` / ` + "`dpkg -l | grep chrom`" + ` staying empty is **expected**
-- To prove the browser works, call ` + "`browser_navigate`" + `. Do not ` + "`apt-get install chromium`" + `.
+- Binary: ` + "`/usr/bin/chromium`" + ` inside the composed overlay, launched via ` + "`astonish-shell`" + `.
+- Inspect the executable and PATH inside that overlay, not just the outer container or host. Installation evidence is not live browser proof.
+- Chromium, KasmVNC and socat are installed at build time. Sandbox launch requires headed KasmVNC on display :0, Chromium CDP on 9223 bridged to 9222, and web VNC on 6901.
+- Missing prerequisites fail with actionable diagnostics; there is no Xvfb/headless fallback or runtime download/install. Rebuild old base layers/images and start a new session; do not automatically mutate live sessions.
+- Non-sandbox local runs auto-discover an installed Chromium/Chrome executable without downloading a browser. If none exists, install one or configure its executable path.
+- To prove the browser works, call ` + "`browser_navigate`" + `.
 
 ## 2. Inspect the live session
 
@@ -37,7 +40,7 @@ Through the same ` + "`shell_command`" + ` / ` + "`astonish-shell`" + ` the user
 
 ## 4. Only then conclude missing
 
-If the **product** path is absent (CloakBrowser directory missing, overlay not mounted, no session container), report that. Lead with what **is** true (overlay mounted, python present, CloakBrowser at X) before saying what is absent.
+If the **product** path is absent (installed Chromium executable missing, overlay not mounted, no session container), report that with actionable diagnostics. Lead with what **is** true (overlay mounted, Chromium executable present) before saying what is absent.
 
 Do not open with "No, Chromium is not available."
 `
@@ -53,7 +56,7 @@ Astonish drills are the native live harness: the agent composes YAML, the runner
 ## When a drill is the verify command
 
 - Plan phase ` + "`verify_kind=behavior`" + ` on ` + "`pkg/sandbox/`" + `, ` + "`pkg/browser/`" + `, ` + "`pkg/daemon/`" + `, ` + "`pkg/api/`" + `, ` + "`cmd/`" + `, ` + "`web/`" + `
-- User-visible outcome: "session containers run", "browser_navigate works", "overlay has CloakBrowser"
+- User-visible outcome: "session containers run", "browser_navigate works", "overlay has installed Chromium"
 
 Prefer ` + "`run_drill`" + ` (or a small inline drill the runtime can exec) over ` + "`go test`" + ` / ` + "`go build`" + ` as that phase's ` + "`verify`" + `.
 
@@ -62,7 +65,7 @@ Prefer ` + "`run_drill`" + ` (or a small inline drill the runtime can exec) over
 Compose (or reuse) a drill that asserts, mechanically:
 
 1. Overlay is mounted at ` + "`/sandbox/rootfs`" + ` (shell: ` + "`findmnt`" + ` / ` + "`mount`" + `)
-2. CloakBrowser chrome exists and is executable under ` + "`/home/browser/.cloakbrowser`" + `
+2. Installed Chromium exists and is executable at ` + "`/usr/bin/chromium`" + ` inside the overlay
 3. ` + "`browser_navigate`" + ` to a public URL succeeds (not ` + "`which chromium`" + `)
 4. Optional: session container name starts with ` + "`astonish-session-`" + `
 

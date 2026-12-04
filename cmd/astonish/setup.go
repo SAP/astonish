@@ -18,6 +18,7 @@ import (
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/provider/anthropic"
+	copilot_oauth "github.com/SAP/astonish/pkg/provider/copilot_oauth"
 	"github.com/SAP/astonish/pkg/provider/google"
 	"github.com/SAP/astonish/pkg/provider/groq"
 	"github.com/SAP/astonish/pkg/provider/litellm"
@@ -30,7 +31,6 @@ import (
 	"github.com/SAP/astonish/pkg/provider/poe"
 	"github.com/SAP/astonish/pkg/provider/sap"
 	"github.com/SAP/astonish/pkg/provider/xai"
-	copilot_oauth "github.com/SAP/astonish/pkg/provider/copilot_oauth"
 	xai_oauth "github.com/SAP/astonish/pkg/provider/xai_oauth"
 	sboxdocker "github.com/SAP/astonish/pkg/sandbox/docker"
 	"github.com/SAP/astonish/pkg/store"
@@ -1637,7 +1637,7 @@ func handleWebToolSetup() error {
 }
 
 // handleBrowserSetup is defined in browser_setup.go — it runs the interactive
-// browser engine configuration flow (default Chromium, CloakBrowser, or custom).
+// browser configuration flow (installed Chromium, custom, or remote).
 
 // handleSandboxSetup initializes the sandbox (container isolation) as part of
 // the main setup wizard. If Docker is not available, it guides the user to

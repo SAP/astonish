@@ -52,20 +52,6 @@ func TestValidate_EmptyOptionalTools(t *testing.T) {
 	}
 }
 
-func TestValidate_InvalidFingerprintPlatform(t *testing.T) {
-	cfg := BaseConfig{
-		Core:         true,
-		Architecture: "amd64",
-		Browser: BrowserConfig{
-			Engine:              "cloakbrowser",
-			FingerprintPlatform: "android",
-		},
-	}
-	if err := cfg.Validate(); err == nil {
-		t.Error("expected error for invalid fingerprint platform")
-	}
-}
-
 func TestValidate_EmptyArchDefaultsOK(t *testing.T) {
 	cfg := BaseConfig{
 		Core:    true,

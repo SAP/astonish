@@ -7,9 +7,9 @@ import (
 )
 
 // BrowserNavigateDescription is the tool schema for browser_navigate.
-// CloakBrowser is not on PATH; agents must not treat `which chromium` as proof
-// the sandbox browser is missing.
-const BrowserNavigateDescription = "Navigate the browser to a URL. When sandbox is enabled, CloakBrowser (patched Chromium) runs inside the session container at /home/browser/.cloakbrowser/*/chrome — it is NOT the debian chromium package and is NOT on PATH. Do not use which chromium / google-chrome to check the browser; call this tool. Use http://localhost:<port> or http://127.0.0.1:<port> to reach services in the same container. Never use the container bridge IP."
+// Installation probes must inspect the composed overlay; navigation provides
+// live browser proof rather than only executable presence.
+const BrowserNavigateDescription = "Navigate the browser to a URL. Sandbox browser is installed standard Chromium at /usr/bin/chromium inside the overlay, with mandatory headed KasmVNC :0, CDP 9223 bridged to 9222, and VNC 6901. Inspect its executable/PATH inside the overlay; call this tool for live proof. Missing prerequisites require rebuilding layers/images, not runtime downloads or headless fallback. Local runs auto-discover installed Chromium/Chrome without downloading. Use http://localhost:<port> or http://127.0.0.1:<port> to reach services in the same container. Never use the container bridge IP."
 
 // GetBrowserTools creates all browser automation tools sharing a single
 // BrowserManager instance. The browser is launched lazily on first use.

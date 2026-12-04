@@ -129,24 +129,14 @@ type BrowserContainerConfig struct {
 	// ChromePath is the host-side path to the browser binary. Used to detect
 	// the browser engine. Empty = default (apt Chromium).
 	ChromePath string
-	// FingerprintSeed is a deterministic seed for CloakBrowser fingerprint
-	// generation (only effective with CloakBrowser binary).
-	FingerprintSeed string
-	// FingerprintPlatform overrides the OS platform reported by CloakBrowser.
-	// Valid values: "windows", "macos", "linux".
-	FingerprintPlatform string
 }
 
 // DetectBrowserEngine determines which browser engine is configured based on
-// the BrowserContainerConfig fields. Returns "default", "cloakbrowser",
-// "custom", or "remote". Only "default" and "cloakbrowser" are supported in
+// the BrowserContainerConfig fields. Returns "default" or "custom". Only "default" are supported in
 // containers; "custom" and "remote" must fall back to host mode.
 func DetectBrowserEngine(cfg BrowserContainerConfig) string {
 	if cfg.ChromePath == "" {
 		return "default"
-	}
-	if strings.Contains(cfg.ChromePath, "cloakbrowser") {
-		return "cloakbrowser"
 	}
 	return "custom"
 }
@@ -155,7 +145,7 @@ func DetectBrowserEngine(cfg BrowserContainerConfig) string {
 // inside a container. Custom and remote engines are not supported because
 // the host binary may be macOS/Windows and cannot run in a Linux container.
 func IsContainerCompatibleEngine(engine string) bool {
-	return engine == "default" || engine == "cloakbrowser"
+	return engine == "default"
 }
 
 // hwcapMaskShimSource is compiled into /usr/lib/hwcap_mask.so on aarch64.
@@ -245,8 +235,7 @@ unsigned long getauxval(unsigned long type)
 // BrowserContainerInstallCommands returns the commands to install the browser
 // engine and KasmVNC inside a container template. The commands are engine-aware:
 // "default" installs Chromium (from xtradeb PPA on Ubuntu noble, or from
-// native repos on Debian bookworm), "cloakbrowser" installs python3 + pip3 +
-// xvfb + the CloakBrowser package.
+// native repos on Debian bookworm). Only the default engine is supported.
 //
 // The arch parameter is the container architecture ("x86_64" or "aarch64")
 // and is used to select the correct KasmVNC .deb for the platform.
@@ -262,6 +251,9 @@ unsigned long getauxval(unsigned long type)
 // Common packages (X11 deps, fonts, KasmVNC, browser user) are shared across
 // all engines.
 func BrowserContainerInstallCommands(engine, arch string, distro LinuxDistro) [][]string {
+	if !IsContainerCompatibleEngine(engine) {
+		return nil
+	}
 	deps := depsFor(distro)
 
 	// Common: apt update
@@ -270,138 +262,87 @@ func BrowserContainerInstallCommands(engine, arch string, distro LinuxDistro) []
 	}
 
 	// Engine-specific packages
-	switch engine {
-	case "cloakbrowser":
-		// CloakBrowser needs python3, pip3, xvfb (for headed stealth mode),
-		// plus all the shared X11/font deps that Chromium requires.
-		// Unlike the "default" engine where `apt install chromium` pulls in
-		// transitive deps automatically, CloakBrowser is a standalone binary
-		// download — we must install every shared library it links against.
-		cmds = append(cmds, []string{"apt-get", "install", "-y",
-			// CloakBrowser runtime deps
-			"python3", "python3-pip", "xvfb",
-			// Chromium shared deps (CloakBrowser is a patched Chromium).
-			// These must be listed explicitly because the binary is not
-			// installed via apt and has no automatic dependency resolution.
-			"fonts-liberation", "fonts-noto-color-emoji",
-			"xdg-utils", deps.libglib, "libnss3", "libatk-bridge2.0-0",
-			"libx11-xcb1", "libxcomposite1", "libxrandr2",
-			"libgbm1", deps.libasound,
-			"libcups2",            // CUPS printing (required by Chromium's print subsystem)
-			"libpango-1.0-0",      // text layout and rendering
-			"libcairo2",           // 2D graphics
-			"libdbus-1-3",         // D-Bus IPC
-			"libdrm2",             // Direct Rendering Manager
-			"libexpat1",           // XML parsing
-			"libxdamage1",         // X11 damage extension
-			"libxext6",            // X11 extensions
-			"libxfixes3",          // X11 fixes extension
-			"libxkbcommon0",       // keyboard handling
-			"libatspi2.0-0",       // accessibility
-			"libvulkan1",          // Vulkan graphics (optional but avoids warnings)
-			"libxcb-dri3-0",       // XCB DRI3 extension (GPU buffer sharing)
-			"libatk1.0-0",         // ATK accessibility toolkit (base, needed alongside bridge)
-			"libgtk-3-0",          // GTK3 (Chromium UI toolkit dependency)
-			"libgdk-pixbuf-2.0-0", // GDK-Pixbuf image loading
-			"libnspr4",            // Netscape Portable Runtime (NSS dependency)
-			// KasmVNC dependencies
-			deps.libjpegTurbo, "libwebp-dev", "libssl3",
-			"xfonts-base", "xfonts-75dpi", "xfonts-100dpi",
-			"x11-xserver-utils",
-			"x11-utils", // xdpyinfo for recording display probe
-			// openssl for generating the KasmVNC snakeoil cert directly into
-			// /home/browser/.vnc/ (avoids unprivileged container chmod restrictions
-			// on /etc/ssl/private/).
-			"openssl",
-			// CDP port forwarding (Chromium binds DevTools to loopback only)
-			"socat",
-			// Session recording (ffmpeg x11grab of the KasmVNC display)
-			"ffmpeg",
-			// Utilities
-			"wget", "ca-certificates",
-		})
-	default: // "default" — Chromium install (method depends on distro)
-		if deps.useXtradebPPA {
-			// Ubuntu 24.04's chromium-browser package is a snap transitional shim
-			// that triggers `snap install chromium`. Snap does not work inside
-			// unprivileged LXC containers (requires squashfs mounts and AppArmor
-			// confinement), causing the install to hang indefinitely.
-			//
-			// The xtradeb/apps PPA provides native Chromium .deb packages for both
-			// amd64 and arm64. We use the PPA so apt auto-selects the correct
-			// architecture — critical for Apple Silicon Macs where Docker+Incus
-			// runs arm64 containers.
-			//
-			// After adding the PPA, apt-get update may fail with exit code 100
-			// due to AppStream metadata (dep11/Components) download errors during
-			// Ubuntu mirror syncs. These errors are non-fatal for package
-			// installation, so we tolerate them with "|| true".
-			cmds = append(cmds,
-				// Install add-apt-repository tool + shared deps
-				[]string{"apt-get", "install", "-y",
-					"software-properties-common",
-					// Chromium shared deps
-					"fonts-liberation", "fonts-noto-color-emoji",
-					"xdg-utils", deps.libglib, "libnss3", "libatk-bridge2.0-0",
-					"libx11-xcb1", "libxcomposite1", "libxrandr2",
-					"libgbm1", deps.libasound,
-					// KasmVNC dependencies
-					deps.libjpegTurbo, "libwebp-dev", "libssl3",
-					"xfonts-base", "xfonts-75dpi", "xfonts-100dpi",
-					"x11-xserver-utils",
-					"x11-utils", // xdpyinfo for recording display probe
-					// openssl for generating the KasmVNC snakeoil cert directly into
-					// /home/browser/.vnc/ (avoids unprivileged container chmod restrictions
-					// on /etc/ssl/private/).
-					"openssl",
-					// CDP port forwarding (Chromium binds DevTools to loopback only)
-					"socat",
-					// Session recording (ffmpeg x11grab of the KasmVNC display)
-					"ffmpeg",
-					// Utilities
-					"wget", "ca-certificates",
-				},
-				// Add PPA with native Chromium .deb packages (amd64 + arm64)
-				[]string{"add-apt-repository", "-y", "ppa:xtradeb/apps"},
-				// Refresh package lists. Tolerate AppStream metadata errors (dep11
-				// Components download failures during mirror syncs) — these don't
-				// affect package installation. The "|| true" prevents exit code 100
-				// from aborting the template creation.
-				[]string{"sh", "-c", "apt-get update || true"},
-				// Install Chromium (apt auto-selects the correct architecture)
-				[]string{"apt-get", "install", "-y", "chromium"},
-			)
-		} else {
-			// Debian bookworm ships native Chromium .deb packages (no snap, no
-			// PPA needed). Install shared deps + chromium in one step.
-			cmds = append(cmds,
-				[]string{"apt-get", "install", "-y",
-					// Chromium (native .deb on Debian)
-					"chromium",
-					// Chromium shared deps (listed explicitly for consistency
-					// with the Ubuntu path, even though apt would pull most in)
-					"fonts-liberation", "fonts-noto-color-emoji",
-					"xdg-utils", deps.libglib, "libnss3", "libatk-bridge2.0-0",
-					"libx11-xcb1", "libxcomposite1", "libxrandr2",
-					"libgbm1", deps.libasound,
-					// KasmVNC dependencies
-					deps.libjpegTurbo, "libwebp-dev", "libssl3",
-					"xfonts-base", "xfonts-75dpi", "xfonts-100dpi",
-					"x11-xserver-utils",
-					"x11-utils", // xdpyinfo for recording display probe
-					// openssl for generating the KasmVNC snakeoil cert directly into
-					// /home/browser/.vnc/ (avoids unprivileged container chmod restrictions
-					// on /etc/ssl/private/).
-					"openssl",
-					// CDP port forwarding (Chromium binds DevTools to loopback only)
-					"socat",
-					// Session recording (ffmpeg x11grab of the KasmVNC display)
-					"ffmpeg",
-					// Utilities
-					"wget", "ca-certificates",
-				},
-			)
-		}
+	// Chromium install (method depends on distro)
+	if deps.useXtradebPPA {
+		// Ubuntu 24.04's chromium-browser package is a snap transitional shim
+		// that triggers `snap install chromium`. Snap does not work inside
+		// unprivileged LXC containers (requires squashfs mounts and AppArmor
+		// confinement), causing the install to hang indefinitely.
+		//
+		// The xtradeb/apps PPA provides native Chromium .deb packages for both
+		// amd64 and arm64. We use the PPA so apt auto-selects the correct
+		// architecture — critical for Apple Silicon Macs where Docker+Incus
+		// runs arm64 containers.
+		//
+		// After adding the PPA, apt-get update may fail with exit code 100
+		// due to AppStream metadata (dep11/Components) download errors during
+		// Ubuntu mirror syncs. These errors are non-fatal for package
+		// installation, so we tolerate them with "|| true".
+		cmds = append(cmds,
+			// Install add-apt-repository tool + shared deps
+			[]string{"apt-get", "install", "-y",
+				"software-properties-common",
+				// Chromium shared deps
+				"fonts-liberation", "fonts-noto-color-emoji",
+				"xdg-utils", deps.libglib, "libnss3", "libatk-bridge2.0-0",
+				"libx11-xcb1", "libxcomposite1", "libxrandr2",
+				"libgbm1", deps.libasound,
+				// KasmVNC dependencies
+				deps.libjpegTurbo, "libwebp-dev", "libssl3",
+				"xfonts-base", "xfonts-75dpi", "xfonts-100dpi",
+				"x11-xserver-utils",
+				"x11-utils", // xdpyinfo for recording display probe
+				// openssl for generating the KasmVNC snakeoil cert directly into
+				// /home/browser/.vnc/ (avoids unprivileged container chmod restrictions
+				// on /etc/ssl/private/).
+				"openssl",
+				// CDP port forwarding (Chromium binds DevTools to loopback only)
+				"socat",
+				// Session recording (ffmpeg x11grab of the KasmVNC display)
+				"ffmpeg",
+				// Utilities
+				"wget", "ca-certificates",
+			},
+			// Add PPA with native Chromium .deb packages (amd64 + arm64)
+			[]string{"add-apt-repository", "-y", "ppa:xtradeb/apps"},
+			// Refresh package lists. Tolerate AppStream metadata errors (dep11
+			// Components download failures during mirror syncs) — these don't
+			// affect package installation. The "|| true" prevents exit code 100
+			// from aborting the template creation.
+			[]string{"sh", "-c", "apt-get update || true"},
+			// Install Chromium (apt auto-selects the correct architecture)
+			[]string{"apt-get", "install", "-y", "chromium"},
+		)
+	} else {
+		// Debian bookworm ships native Chromium .deb packages (no snap, no
+		// PPA needed). Install shared deps + chromium in one step.
+		cmds = append(cmds,
+			[]string{"apt-get", "install", "-y",
+				// Chromium (native .deb on Debian)
+				"chromium",
+				// Chromium shared deps (listed explicitly for consistency
+				// with the Ubuntu path, even though apt would pull most in)
+				"fonts-liberation", "fonts-noto-color-emoji",
+				"xdg-utils", deps.libglib, "libnss3", "libatk-bridge2.0-0",
+				"libx11-xcb1", "libxcomposite1", "libxrandr2",
+				"libgbm1", deps.libasound,
+				// KasmVNC dependencies
+				deps.libjpegTurbo, "libwebp-dev", "libssl3",
+				"xfonts-base", "xfonts-75dpi", "xfonts-100dpi",
+				"x11-xserver-utils",
+				"x11-utils", // xdpyinfo for recording display probe
+				// openssl for generating the KasmVNC snakeoil cert directly into
+				// /home/browser/.vnc/ (avoids unprivileged container chmod restrictions
+				// on /etc/ssl/private/).
+				"openssl",
+				// CDP port forwarding (Chromium binds DevTools to loopback only)
+				"socat",
+				// Session recording (ffmpeg x11grab of the KasmVNC display)
+				"ffmpeg",
+				// Utilities
+				"wget", "ca-certificates",
+			},
+		)
 	}
 
 	// Common: create browser user (KasmVNC cannot run as root).
@@ -458,7 +399,7 @@ func BrowserContainerInstallCommands(engine, arch string, distro LinuxDistro) []
 		},
 	)
 
-	// Common: configure KasmVNC for headless/non-interactive operation.
+	// Common: configure KasmVNC for headed/non-interactive operation.
 	// KasmVNC has several interactive prompts that hang ExecSimple (which has
 	// no stdin): (1) user creation prompt, (2) desktop environment selection.
 	// We pre-create all required files to skip these prompts entirely.
@@ -479,7 +420,7 @@ KASMCFG
 chown browser:browser /home/browser/.vnc/kasmvnc.yaml`, kasmvncConfigYAML(1920, 1080))},
 		// Create a minimal xstartup that just keeps the X session alive.
 		// We don't need a desktop environment — KasmVNC's X server provides
-		// the display, and the browser is already running headless via CDP.
+		// the display, and the headed browser is controlled via CDP.
 		// For handoff we just need a window manager so the user can interact.
 		[]string{"sh", "-c", `cat > /home/browser/.vnc/xstartup << 'XSTARTUP'
 #!/bin/bash
@@ -504,12 +445,12 @@ chown browser:browser /home/browser/.vnc/xstartup`},
 	// BoringSSL, and zlib detect these features at runtime and use optimized
 	// code paths — but some of these instructions are not fully functional in
 	// the nested virtualization stack (macOS → Docker VM), causing SIGILL
-	// (exit 132) in CloakBrowser/Chromium.
+	// (exit 132) in Chromium.
 	//
 	// The shim intercepts getauxval() and masks out everything beyond baseline
 	// ARMv8.0 + safe extensions (NEON, AES, SHA, CRC32, atomics). This forces
 	// all libraries to use their baseline NEON code paths which work correctly.
-	// It is installed into /etc/ld.so.preload so pip/ensure_binary and later
+	// It is installed into /etc/ld.so.preload so build and later
 	// session processes pick it up without depending on launch scripts.
 	//
 	// Do not resolve the real getauxval via dlsym(RTLD_NEXT) from inside
@@ -530,16 +471,6 @@ printf '/usr/lib/hwcap_mask.so\n' > /etc/ld.so.preload`, hwcapMaskShimSource),
 			},
 			// Remove gcc to keep the template lean (only needed at build time)
 			[]string{"sh", "-c", "apt-get remove -y gcc && apt-get autoremove -y"},
-		)
-	}
-
-	// CloakBrowser-specific: install the Python package and download the binary
-	if engine == "cloakbrowser" {
-		cmds = append(cmds,
-			[]string{"pip3", "install", "--break-system-packages", "cloakbrowser"},
-			// Download the CloakBrowser Chromium binary into ~browser/.cloakbrowser/
-			// Run as the browser user so the binary lands in the right home directory.
-			cloakBrowserEnsureBinaryCmd(distro),
 		)
 	}
 
@@ -591,105 +522,8 @@ func kasmPasswdCmd(distro LinuxDistro) []string {
 	}
 }
 
-// cloakBrowserEnsureBinaryCmd returns the install step for downloading
-// the CloakBrowser binary. Same fuse-overlayfs constraint as
-// kasmPasswdCmd above: non-root execve is unsupported on K8s.
-//
-// Success is "chrome exists on disk", not "python exited 0". ensure_binary()
-// downloads then prints the path; on Apple Silicon the process may still
-// SIGSEGV at interpreter shutdown (exit 139) after a successful extract.
-// GitHub 504s on the arm64 tarball are retried, and a successful extract is
-// cached on the layers volume (outside the overlay upper) so the next rebuild
-// does not hit the network.
-func cloakBrowserEnsureBinaryCmd(distro LinuxDistro) []string {
-	download := `python3 -c "import cloakbrowser; print(cloakbrowser.ensure_binary())"`
-	if distro != DistroDebianBookworm {
-		download = `runuser -u browser -- python3 -c "import cloakbrowser; print(cloakbrowser.ensure_binary())"`
-	}
-	script := fmt.Sprintf(`if [ -f /usr/lib/hwcap_mask.so ]; then export LD_PRELOAD=/usr/lib/hwcap_mask.so${LD_PRELOAD:+:$LD_PRELOAD}; fi
-export CLOAKBROWSER_AUTO_UPDATE=false
-export HOME=/home/browser
-ulimit -c 0 2>/dev/null || true
-CACHE=""
-if [ -d /mnt/astonish-layers ]; then
-  CACHE=/mnt/astonish-layers/.cache/cloakbrowser
-  mkdir -p "$CACHE"
-fi
-find_chrome() {
-  chrome=""
-  for f in /home/browser/.cloakbrowser/*/chrome /home/browser/.cloakbrowser/*/*/chrome; do
-    if [ -f "$f" ]; then chrome=$f; break; fi
-  done
-  echo "$chrome"
-}
-if [ -n "$CACHE" ]; then
-  for f in "$CACHE"/chromium-*/chrome; do
-    if [ -f "$f" ]; then
-      echo "restoring cloakbrowser from layers cache"
-      mkdir -p /home/browser/.cloakbrowser
-      cp -a "$CACHE"/. /home/browser/.cloakbrowser/
-      break
-    fi
-  done
-fi
-i=0
-while [ "$i" -lt 6 ]; do
-  %s || true
-  chrome=$(find_chrome)
-  if [ -n "$chrome" ]; then break; fi
-  i=$((i + 1))
-  echo "cloakbrowser download attempt $i/6 failed, retrying..." >&2
-  sleep $((15 * i))
-done
-chrome=$(find_chrome)
-if [ -z "$chrome" ] && command -v curl >/dev/null 2>&1; then
-  echo "cloakbrowser python download failed; trying curl with resume" >&2
-  python3 - <<'PY'
-from cloakbrowser.config import get_archive_name, get_binary_dir, get_binary_path, get_download_url, get_fallback_download_url
-open("/tmp/cb.url", "w").write(get_download_url() + "\n")
-open("/tmp/cb.url2", "w").write(get_fallback_download_url() + "\n")
-open("/tmp/cb.dir", "w").write(str(get_binary_dir()) + "\n")
-open("/tmp/cb.path", "w").write(str(get_binary_path()) + "\n")
-open("/tmp/cb.archive", "w").write(get_archive_name() + "\n")
-PY
-  url=$(cat /tmp/cb.url)
-  url2=$(cat /tmp/cb.url2)
-  bindir=$(cat /tmp/cb.dir)
-  binpath=$(cat /tmp/cb.path)
-  archive=$(cat /tmp/cb.archive)
-  tarball=/tmp/$archive
-  if [ -n "$CACHE" ]; then tarball=$CACHE/$archive; fi
-  curl -fL --retry 20 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 600 -C - -o "$tarball" "$url" \
-    || curl -fL --retry 20 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 600 -C - -o "$tarball" "$url2" \
-    || true
-  if [ -s "$tarball" ]; then
-    mkdir -p "$bindir"
-    tar -xzf "$tarball" -C "$bindir"
-    set -- "$bindir"/*
-    if [ $# -eq 1 ] && [ -d "$1" ]; then
-      mv "$1"/* "$bindir"/ 2>/dev/null || true
-      rmdir "$1" 2>/dev/null || true
-    fi
-    chmod +x "$binpath" 2>/dev/null || true
-  fi
-  %s || true
-fi
-chrome=$(find_chrome)
-if [ -n "$chrome" ]; then
-  if [ -n "$CACHE" ]; then
-    mkdir -p "$CACHE"
-    cp -a /home/browser/.cloakbrowser/. "$CACHE"/
-  fi
-  echo "cloakbrowser chrome binary is present: $chrome"
-  exit 0
-fi
-echo "cloakbrowser ensure_binary did not leave a chrome binary under /home/browser/.cloakbrowser" >&2
-exit 1`, download, download)
-	return []string{"sh", "-c", script}
-}
-
 // browserStackHealthyScript returns a shell snippet that exits 0 when Chromium
-// (or CloakBrowser) and the socat CDP bridge are both listening. Used for
+// and the socat CDP bridge are both listening. Used for
 // idempotent StartChromiumInContainer and script-level skip-if-running.
 func browserStackHealthyScript() string {
 	return fmt.Sprintf(
@@ -716,7 +550,6 @@ func socatBridgeKillPattern() string {
 func killStaleBrowserStackScript() string {
 	return fmt.Sprintf(
 		`pkill -u browser -f -- '--remote-debugging-port=' 2>/dev/null || true
-pkill -u browser -f -- '/home/browser/.cloakbrowser/' 2>/dev/null || true
 pkill -f -- '%s' 2>/dev/null || true
 sleep 0.5
 `, socatBridgeKillPattern())
@@ -779,7 +612,9 @@ func buildLaunchScript(engine string, cfg BrowserContainerConfig, width, height 
 	// which intercepts getauxval() and masks HWCAP/HWCAP2 down to safe ARMv8.0
 	// baseline features. This forces all libraries to use their baseline NEON
 	// code paths which work correctly.
-	ldPreload := "LD_PRELOAD=/usr/lib/hwcap_mask.so "
+	ldPreload := ""
+	// Apply the optional architecture shim only when provisioned.
+	ldPreload = "${LD_PRELOAD:+LD_PRELOAD=$LD_PRELOAD }"
 
 	idempotentPreamble := fmt.Sprintf(`# Idempotent: reuse a healthy browser stack (CDP reconnect path).
 if %s; then
@@ -788,71 +623,30 @@ fi
 # Half-dead remnants (proc without port, or port without proc) break relaunch.
 %s`, browserStackHealthyScript(), socatBridge, killStaleBrowserStackScript())
 
-	switch engine {
-	case "cloakbrowser":
-		fingerprintFlags := ""
-		if cfg.FingerprintSeed != "" {
-			fingerprintFlags += fmt.Sprintf(" --fingerprint %s", cfg.FingerprintSeed)
-		}
-		if cfg.FingerprintPlatform != "" {
-			fingerprintFlags += fmt.Sprintf(" --fingerprint-platform %s", cfg.FingerprintPlatform)
-		}
+	if !IsContainerCompatibleEngine(engine) {
+		return "echo 'unsupported browser engine: select default' >&2; exit 1"
+	}
+	proxyFlag := ""
+	if cfg.Proxy != "" {
+		proxyFlag = fmt.Sprintf(" --proxy-server=%s", cfg.Proxy)
+	}
 
-		proxyFlag := ""
-		if cfg.Proxy != "" {
-			proxyFlag = fmt.Sprintf(" --proxy-server=%s", cfg.Proxy)
-		}
-
-		return fmt.Sprintf(`%s
-BROWSER_BIN=$(runuser -u browser -- python3 -c "from cloakbrowser.config import get_binary_path; print(get_binary_path())")
-if [ -z "$BROWSER_BIN" ] || [ ! -f "$BROWSER_BIN" ]; then
-  echo "CloakBrowser binary not found" >&2
+	return fmt.Sprintf(`set -e
+if ! command -v chromium >/dev/null 2>&1; then
+  echo "Chromium is not installed; rebuild the base template" >&2
   exit 1
 fi
-export DISPLAY=%s
-BROWSER_LOG=/tmp/cloakbrowser.log
-# Launch CloakBrowser as the browser user on the Xvnc display.
-# Redirect stdout+stderr to a log file so we can diagnose crashes.
-runuser -l browser -c "%sDISPLAY=%s $BROWSER_BIN \
-  --no-sandbox \
-  --test-type \
-  --disable-gpu \
-  --disable-dev-shm-usage \
-  --remote-debugging-port=%d \
-  --window-size=%d,%d \
-  --user-data-dir=%s \
-  --disable-background-timer-throttling \
-  --disable-backgrounding-occluded-windows \
-  --disable-renderer-backgrounding \
-  --disable-blink-features=AutomationControlled \
-  --no-first-run \
-  --no-default-browser-check \
-  --noerrdialogs \
-  --disable-features=TranslateUI%s%s \
-  about:blank >$BROWSER_LOG 2>&1 &"
-sleep 2
-# Verify the browser process started by checking if any chrome/chromium
-# process is running. If not, the binary crashed on startup — report the
-# log so the error propagates to the user instead of a generic CDP timeout.
-if ! pgrep -u browser -f 'chrome|chromium' >/dev/null 2>&1; then
-  echo "CloakBrowser process died on startup. Binary: $BROWSER_BIN" >&2
-  echo "--- browser log ---" >&2
-  cat $BROWSER_LOG >&2 2>/dev/null
-  echo "--- end log ---" >&2
+if ! command -v Xkasmvnc >/dev/null 2>&1; then
+  echo "KasmVNC is required; rebuild the base template" >&2
   exit 1
 fi
+export DISPLAY=:0
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+  echo "KasmVNC display is not ready; start KasmVNC before Chromium" >&2
+  exit 1
+fi
+if [ -f /usr/lib/hwcap_mask.so ]; then export LD_PRELOAD=/usr/lib/hwcap_mask.so; fi
 %s
-# Bridge CDP port to all interfaces so the host can connect
-%s`, idempotentPreamble, display, ldPreload, display, internalCDPPort, width, height, BrowserProfileMountPath, fingerprintFlags, proxyFlag,
-			cdpVerifyScript("CloakBrowser"), socatBridge)
-
-	default: // "default" — headed Google Chrome (/usr/bin/chromium via symlink)
-		proxyFlag := ""
-		if cfg.Proxy != "" {
-			proxyFlag = fmt.Sprintf(" --proxy-server=%s", cfg.Proxy)
-		}
-
-		return fmt.Sprintf(`%s
 export DISPLAY=%s
 BROWSER_LOG=/tmp/chromium.log
 runuser -l browser -c "%sDISPLAY=%s chromium \
@@ -883,8 +677,7 @@ fi
 %s
 # Bridge CDP port to all interfaces so the host can connect
 %s`, idempotentPreamble, display, ldPreload, display, internalCDPPort, width, height, BrowserProfileMountPath, proxyFlag,
-			cdpVerifyScript("Chromium"), socatBridge)
-	}
+		cdpVerifyScript("Chromium"), socatBridge)
 }
 
 // formatBrowserLaunchExitError builds a launch failure error. Exit 143 is

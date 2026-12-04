@@ -245,7 +245,7 @@ jobs:
 
   # --------------------------------------------------------------------------
   # Build and push ghcr.io/sap/astonish-sandbox-openshell (amd64 only)
-  # Full-featured sandbox for NVIDIA OpenShell backend: CloakBrowser, KasmVNC,
+  # Full-featured sandbox for NVIDIA OpenShell backend: installed Chromium, KasmVNC,
   # dev tools. Based on ghcr.io/nvidia/openshell-community/sandboxes/base which
   # is amd64-only.
   # --------------------------------------------------------------------------

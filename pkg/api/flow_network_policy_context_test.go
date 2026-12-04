@@ -100,7 +100,7 @@ func TestWithRuntimeSandboxContextAttachesTeamTemplateLayerAndImage(t *testing.T
 		resolveRuntimeBaseImage = prevBaseImage
 	})
 	resolveRuntimeTemplateLayerChain = func(context.Context, string) []string {
-		return []string{"@base", "cloakbrowser"}
+		return []string{"@base", "browser-tools"}
 	}
 	resolveRuntimeTemplateImage = func(context.Context, string) string {
 		return "ghcr.io/sap/browser-sandbox:test"
@@ -116,7 +116,7 @@ func TestWithRuntimeSandboxContextAttachesTeamTemplateLayerAndImage(t *testing.T
 	if got := store.SandboxTemplateFromContext(ctx); got != "browser-enabled" {
 		t.Fatalf("expected team template, got %q", got)
 	}
-	if got := store.SandboxLayerChainFromContext(ctx); len(got) != 2 || got[1] != "cloakbrowser" {
+	if got := store.SandboxLayerChainFromContext(ctx); len(got) != 2 || got[1] != "browser-tools" {
 		t.Fatalf("expected browser-enabled layer chain, got %v", got)
 	}
 	if got := store.SandboxImageFromContext(ctx); got != "ghcr.io/sap/browser-sandbox:test" {

@@ -115,6 +115,64 @@ describe.each([
   })
 })
 
+describe.each(['default', 'custom', 'remote'])('SetupWizard browser: %s', engine => {
+  it('offers supported engines and PUTs the selected configuration with retry and saved state', async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ providers: [] })))
+    await act(async () => { render(<SetupWizard onComplete={vi.fn()} />) })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: /SQLite \(Recommended\)/ }))
+    fireEvent.change(screen.getByLabelText('Bootstrap Token'), { target: { value: 'bootstrap' } })
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: true })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Initialize Platform' })))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: /OpenAI GPT-4o/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'test-key' } })
+    fetchMock.mockResolvedValueOnce(new Response('{}'))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ models: ['gpt-4o'] })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Test Connection' })))
+    expect(await screen.findByRole('button', { name: 'Connection Verified' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.change(screen.getByPlaceholderText('e.g., openai-prod, anthropic-dev'), { target: { value: 'test-provider' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue' })) })
+    expect(await screen.findByRole('heading', { name: 'Select Default Model' })).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue' })) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Skip for now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.queryByText(/fingerprint|auto-downloaded/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/Use installed Chromium in headed mode/)).toBeInTheDocument()
+    if (engine === 'custom') {
+      fireEvent.click(screen.getByRole('button', { name: /Custom Chrome/ }))
+      fireEvent.change(screen.getByPlaceholderText('/usr/bin/google-chrome'), { target: { value: '/usr/bin/chromium' } })
+    } else if (engine === 'remote') {
+      fireEvent.click(screen.getByRole('button', { name: /Remote Browser/ }))
+      expect(await screen.findByPlaceholderText('192.168.1.100')).toBeInTheDocument()
+      await act(async () => { fireEvent.change(screen.getByPlaceholderText('192.168.1.100'), { target: { value: 'browser.example' } }) })
+      expect(screen.getByPlaceholderText('192.168.1.100')).toHaveValue('browser.example')
+    }
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 500 }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save Browser Config' })))
+    expect(screen.getByText('Failed to save browser config')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Saved' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    fetchMock.mockResolvedValueOnce(new Response('{}'))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save Browser Config' })))
+    expect(screen.getByRole('button', { name: 'Saved' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [url, request] of fetchMock.mock.calls) {
+      expect(url).toBe('/api/settings/full')
+      expect(request?.method).toBe('PUT')
+      expect(JSON.parse(request?.body as string)).toEqual({ browser: {
+        chrome_path: engine === 'custom' ? '/usr/bin/chromium' : '',
+        remote_cdp_url: engine === 'remote' ? 'ws://browser.example:9222' : '',
+      } })
+    }
+  })
+})
+
 describe('SetupWizard', () => {
   const onComplete = vi.fn()
 

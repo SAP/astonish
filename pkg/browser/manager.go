@@ -49,7 +49,7 @@ func timestampToTime(ts float64) time.Time {
 // BrowserConfig configures the managed browser instance.
 type BrowserConfig struct {
 	Headless          bool          // Default: false (headed with Xvfb for stealth)
-	ChromePath        string        // Empty = auto-download via rod launcher
+	ChromePath        string        // Empty = discover installed Chromium or Chrome
 	ViewportWidth     int           // Default: 1920
 	ViewportHeight    int           // Default: 1080
 	NoSandbox         bool          // For running as root in containers
@@ -57,10 +57,6 @@ type BrowserConfig struct {
 	NavigationTimeout time.Duration // Max time to wait for page load (default: 30s)
 	Proxy             string        // HTTP/SOCKS proxy URL. Empty = direct connection.
 	RemoteCDPURL      string        // External CDP endpoint. When set, skip local launch.
-
-	// CloakBrowser fingerprint control (only effective with CloakBrowser binary)
-	FingerprintSeed     string // Deterministic fingerprint seed (e.g. "42000")
-	FingerprintPlatform string // OS to spoof: "windows", "macos", "linux"
 
 	// Handoff (human-in-the-loop)
 	HandoffBindAddress string // Network bind address for CDP handoff. Default: "127.0.0.1"
@@ -99,21 +95,19 @@ func DefaultConfig() BrowserConfig {
 // fields (empty string / 0 = use default) follow the same convention as
 // config.BrowserAppConfig.
 type ConfigOverrides struct {
-	Headless            *bool
-	ViewportWidth       int
-	ViewportHeight      int
-	NoSandbox           *bool
-	ChromePath          string
-	UserDataDir         string
-	NavigationTimeout   int // seconds; 0 = use default
-	Proxy               string
-	RemoteCDPURL        string
-	HandoffBindAddress  string
-	HandoffPort         int
-	FingerprintSeed     string
-	FingerprintPlatform string
-	KasmVNCPort         int
-	KasmVNCPassword     string
+	Headless           *bool
+	ViewportWidth      int
+	ViewportHeight     int
+	NoSandbox          *bool
+	ChromePath         string
+	UserDataDir        string
+	NavigationTimeout  int // seconds; 0 = use default
+	Proxy              string
+	RemoteCDPURL       string
+	HandoffBindAddress string
+	HandoffPort        int
+	KasmVNCPort        int
+	KasmVNCPassword    string
 }
 
 // OverrideConfig applies optional overrides to the default config.
@@ -153,12 +147,6 @@ func OverrideConfig(o ConfigOverrides) BrowserConfig {
 	}
 	if o.HandoffPort > 0 {
 		cfg.HandoffPort = o.HandoffPort
-	}
-	if o.FingerprintSeed != "" {
-		cfg.FingerprintSeed = o.FingerprintSeed
-	}
-	if o.FingerprintPlatform != "" {
-		cfg.FingerprintPlatform = o.FingerprintPlatform
 	}
 	if o.KasmVNCPort > 0 {
 		cfg.KasmVNCPort = o.KasmVNCPort
@@ -820,11 +808,17 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 		return b, nil
 	}
 
+	chromePath, err := ResolveExecutable(m.config.ChromePath)
+	if err != nil {
+		return nil, err
+	}
 	headless := m.config.Headless
 
-	// If headed mode is requested (default), ensure a display is available.
+	// Headed mode is the default; missing display prerequisites are errors.
 	if !headless {
-		headless = m.ensureDisplay()
+		if err := m.ensureDisplay(); err != nil {
+			return nil, err
+		}
 	}
 
 	newLauncher := func(headless bool) (*launcher.Launcher, error) {
@@ -854,9 +848,9 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 			Set(flags.Flag("disable-backgrounding-occluded-windows")).
 			Set(flags.Flag("disable-renderer-backgrounding"))
 
-		if m.config.ChromePath != "" {
-			l = l.Bin(m.config.ChromePath)
-		}
+		// Always pass an explicitly resolved installed binary: an empty Bin lets
+		// Rod download Chromium, which is not permitted at runtime.
+		l = l.Bin(chromePath)
 		if m.config.UserDataDir != "" {
 			// Ensure the profile directory exists with restricted permissions.
 			// Chrome writes cookies, session tokens, and localStorage here.
@@ -867,15 +861,6 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 		}
 		if m.config.Proxy != "" {
 			l = l.Set(flags.Flag("proxy-server"), m.config.Proxy)
-		}
-
-		// CloakBrowser fingerprint flags. These are silently ignored by stock
-		// Chromium, so it's safe to set them unconditionally when configured.
-		if m.config.FingerprintSeed != "" {
-			l = l.Set(flags.Flag("fingerprint"), m.config.FingerprintSeed)
-		}
-		if m.config.FingerprintPlatform != "" {
-			l = l.Set(flags.Flag("fingerprint-platform"), m.config.FingerprintPlatform)
 		}
 
 		return l, nil
@@ -891,22 +876,11 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 		if b := m.reconnectLocalProfileLocked(); b != nil {
 			return b, nil
 		}
-		// Rod launchers are single-use, even when their first launch fails.
+		m.stopXvfb()
 		if !headless {
-			firstErr := err
-			m.logger.Printf("Headed launch failed (%v), falling back to headless", err)
-			m.stopXvfb()
-			l, err = newLauncher(true)
-			if err == nil {
-				u, err = l.Launch()
-			}
-			if err != nil {
-				return nil, fmt.Errorf("failed to launch browser (headed: %v): %w", firstErr, err)
-			}
+			return nil, fmt.Errorf("failed to launch headed Chromium; ensure a working desktop display or install Xvfb on Linux, or explicitly set browser.headless=true: %w", err)
 		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to launch browser: %w", err)
-		}
+		return nil, fmt.Errorf("failed to launch browser; verify the installed Chromium or Chrome executable and its dependencies: %w", err)
 	}
 
 	b := rod.New().ControlURL(u).NoDefaultDevice()
@@ -1240,29 +1214,18 @@ func (m *Manager) SetContainerInfo(containerName, containerIP string) {
 }
 
 // ensureDisplay ensures a display is available for headed mode.
-// On Linux without $DISPLAY, it attempts to start Xvfb.
-// Returns true if we should fall back to headless, false if display is ready.
-func (m *Manager) ensureDisplay() bool {
-	// macOS and Windows have native displays (or the user is running with a GUI).
-	if runtime.GOOS != "linux" {
-		return false
+// On Linux without a DISPLAY environment variable, it attempts to start installed Xvfb.
+// Failure remains a headed-mode error; no implicit headless retry is allowed.
+func (m *Manager) ensureDisplay() error {
+	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" {
+		return nil
 	}
-
-	// If DISPLAY is already set, a display server is running.
-	if os.Getenv("DISPLAY") != "" {
-		return false
-	}
-
-	// No display available. Try to start Xvfb.
 	xvfb := NewXvfb(m.logger)
 	if err := xvfb.Start(m.config.ViewportWidth, m.config.ViewportHeight); err != nil {
-		m.logger.Printf("WARNING: Cannot start Xvfb (%v). Falling back to headless mode.", err)
-		m.logger.Printf("For better stealth against strict sites, install xvfb: apt install xvfb")
-		return true // fall back to headless
+		return fmt.Errorf("headed Chromium requires a working display; set DISPLAY or install Xvfb, or explicitly set browser.headless=true: %w", err)
 	}
-
 	m.xvfb = xvfb
-	return false // display is ready
+	return nil
 }
 
 // detectChromeVersion queries the browser for its actual version and constructs

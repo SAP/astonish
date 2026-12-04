@@ -24,18 +24,18 @@ Astonish Code finds files quickly (codegraph). That is not proof a session conta
 When a plan phase's `verify_kind` is `behavior` and the surface is sandbox, daemon, browser, CLI, or Studio UI, prefer a **drill** (compose with the LLM, replay mechanically via `run_drill`) over package tests:
 
 1. Overlay mounted at `/sandbox/rootfs`
-2. Product binary present (CloakBrowser at `/home/browser/.cloakbrowser/*/chrome`, not `which chromium`)
+2. Installed Chromium executable present at `/usr/bin/chromium` inside the composed overlay
 3. `browser_navigate` to a public URL succeeds
 4. Session container named `astonish-session-*` (Docker) or the pod is Running (Kubernetes)
 
-Builtin skill `verify-live-with-drill` is the agent protocol. Builtin skill `inspect-live-surface` is the diagnostic protocol when the user reports a live miss. Do not install Debian `chromium` to satisfy a PATH probe.
+Builtin skill `verify-live-with-drill` is the agent protocol. Builtin skill `inspect-live-surface` is the diagnostic protocol for live misses. Inspect executable/PATH inside the overlay. Missing prerequisites require rebuilding old layers/images and creating new sessions, not runtime installation or a headless fallback. Sandbox launch requires KasmVNC `:0`, CDP `9223` bridged to `9222`, and VNC `6901`.
 
 Example smoke (agent-composed; mechanical replay):
 
 ```yaml
 type: drill
 suite: sandbox-browser
-description: Overlay has CloakBrowser and browser_navigate works
+description: Overlay has installed Chromium and browser_navigate works
 nodes:
   - name: overlay-mounted
     type: tool
@@ -45,14 +45,14 @@ nodes:
     assert:
       type: contains
       expected: overlay
-  - name: cloakbrowser-binary
+  - name: chromium-binary
     type: tool
     args:
       tool: shell_command
-      command: "ls /home/browser/.cloakbrowser/*/chrome"
+      command: "test -x /usr/bin/chromium && printf 'chromium executable'"
     assert:
       type: contains
-      expected: chrome
+      expected: chromium executable
   - name: navigate-public
     type: tool
     args:

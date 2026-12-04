@@ -11,7 +11,7 @@ func TestClassifyKnownFailure_BrowserStackTransient(t *testing.T) {
 		"Browser CDP connection is dead (closed pipe), reconnecting...",
 		"sandbox is not ready",
 		"browser preflight failed (in-container Chromium/CDP not ready): boom",
-		"CloakBrowser started but DevTools port 9223 is not listening after 5s",
+		"Chromium started but DevTools port 9223 is not listening after 5s",
 	}
 	for _, msg := range cases {
 		v := ClassifyKnownFailure(StepResult{Error: msg, Tool: "browser_navigate"})

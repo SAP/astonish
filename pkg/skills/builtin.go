@@ -34,7 +34,7 @@ func BuiltinSkills() []Skill {
 		},
 		{
 			Name:        "inspect-live-surface",
-			Description: "MUST skill_lookup when the user asks about a live session/sandbox/container/overlay, chromium / google-chrome / CloakBrowser, browser_navigate failed, CDP, or whether a capability is installed. Inspect the product launch path and the running process — do not treat which chromium as overlay failure.",
+			Description: "MUST skill_lookup when the user asks about a live session/sandbox/container/overlay, chromium / google-chrome, browser_navigate failed, CDP, or whether a capability is installed. Inspect the product launch path and the running process — do not treat which chromium as overlay failure.",
 			Content:     BuiltinInspectLiveSurface,
 			Source:      "builtin",
 		},

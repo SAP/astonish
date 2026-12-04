@@ -262,19 +262,17 @@ type SchedulerUpdateRequest struct {
 
 // BrowserUpdateRequest for updating browser settings.
 type BrowserUpdateRequest struct {
-	Headless            *bool   `json:"headless"`
-	ViewportWidth       int     `json:"viewport_width"`
-	ViewportHeight      int     `json:"viewport_height"`
-	NoSandbox           *bool   `json:"no_sandbox"`
-	ChromePath          string  `json:"chrome_path"`
-	UserDataDir         string  `json:"user_data_dir"`
-	NavigationTimeout   int     `json:"navigation_timeout"`
-	Proxy               *string `json:"proxy"`
-	RemoteCDPURL        *string `json:"remote_cdp_url"`
-	FingerprintSeed     string  `json:"fingerprint_seed"`
-	FingerprintPlatform string  `json:"fingerprint_platform"`
-	HandoffBindAddress  string  `json:"handoff_bind_address"`
-	HandoffPort         int     `json:"handoff_port"`
+	Headless           *bool   `json:"headless"`
+	ViewportWidth      int     `json:"viewport_width"`
+	ViewportHeight     int     `json:"viewport_height"`
+	NoSandbox          *bool   `json:"no_sandbox"`
+	ChromePath         string  `json:"chrome_path"`
+	UserDataDir        string  `json:"user_data_dir"`
+	NavigationTimeout  int     `json:"navigation_timeout"`
+	Proxy              *string `json:"proxy"`
+	RemoteCDPURL       *string `json:"remote_cdp_url"`
+	HandoffBindAddress string  `json:"handoff_bind_address"`
+	HandoffPort        int     `json:"handoff_port"`
 }
 
 // SubAgentsUpdateRequest for updating sub-agent settings.
@@ -547,21 +545,19 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.Browser = config.BrowserAppConfig{
-			Headless:            req.Browser.Headless,
-			ViewportWidth:       req.Browser.ViewportWidth,
-			ViewportHeight:      req.Browser.ViewportHeight,
-			NoSandbox:           req.Browser.NoSandbox,
-			ChromePath:          req.Browser.ChromePath,
-			UserDataDir:         req.Browser.UserDataDir,
-			NavigationTimeout:   req.Browser.NavigationTimeout,
-			Proxy:               proxy,
-			RemoteCDPURL:        cdpURL,
-			KasmVNCPort:         cfg.Browser.KasmVNCPort,
-			KasmVNCPassword:     cfg.Browser.KasmVNCPassword,
-			FingerprintSeed:     req.Browser.FingerprintSeed,
-			FingerprintPlatform: req.Browser.FingerprintPlatform,
-			HandoffBindAddress:  req.Browser.HandoffBindAddress,
-			HandoffPort:         req.Browser.HandoffPort,
+			Headless:           req.Browser.Headless,
+			ViewportWidth:      req.Browser.ViewportWidth,
+			ViewportHeight:     req.Browser.ViewportHeight,
+			NoSandbox:          req.Browser.NoSandbox,
+			ChromePath:         req.Browser.ChromePath,
+			UserDataDir:        req.Browser.UserDataDir,
+			NavigationTimeout:  req.Browser.NavigationTimeout,
+			Proxy:              proxy,
+			RemoteCDPURL:       cdpURL,
+			KasmVNCPort:        cfg.Browser.KasmVNCPort,
+			KasmVNCPassword:    cfg.Browser.KasmVNCPassword,
+			HandoffBindAddress: req.Browser.HandoffBindAddress,
+			HandoffPort:        req.Browser.HandoffPort,
 		}
 	}
 

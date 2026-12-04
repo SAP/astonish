@@ -59,7 +59,7 @@ func TestSandboxBrowserErrorTip_LaunchFailedConcrete_NoTip(t *testing.T) {
 	mgr := browser.NewManager(browser.BrowserConfig{})
 	mgr.SandboxEnabled = true
 	mgr.EnsureSessionID("sess-x")
-	err := fmt.Errorf(`failed to start browser in container "astn-sess-x": browser launch exited with code 1: CloakBrowser process died on startup`)
+	err := fmt.Errorf(`failed to start browser in container "astn-sess-x": browser launch exited with code 1: Chromium process died on startup`)
 	tip := sandboxBrowserErrorTip(mgr, err, "")
 	if tip != "" {
 		t.Fatalf("concrete launch failure should not get extra tip: %q", tip)

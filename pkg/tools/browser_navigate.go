@@ -100,7 +100,7 @@ func sandboxBrowserErrorTip(mgr *browser.Manager, err error, navURL string) stri
 	if hasConcreteBrowserLaunchFailure(err) {
 		if isBrowserLaunchSIGTERM(err) {
 			return "in-container browser launch was interrupted by SIGTERM — retry browser_navigate; " +
-				"if it persists check CloakBrowser/Chromium logs in the session container"
+				"if it persists check Chromium logs in the session container"
 		}
 		return ""
 	}
@@ -157,7 +157,8 @@ func hasConcreteBrowserLaunchFailure(err error) bool {
 		"browser launch exited",
 		"failed to launch browser",
 		"interrupted by sigterm",
-		"cloakbrowser",
+		"chromium executable",
+		"required sandbox browser",
 		"devtools port",
 		"failed to start xvnc",
 		"browser stack",

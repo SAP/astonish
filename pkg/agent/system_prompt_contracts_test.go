@@ -280,7 +280,7 @@ func TestSystemPromptContracts_ToolUse(t *testing.T) {
 	// Tool use core rules
 	assertContains(t, prompt, "## Tool Use", "Tool Use section header")
 	assertContains(t, prompt, "## Live Evidence", "Live Evidence section — Studio always-on verification")
-	assertContains(t, prompt, "CloakBrowser", "CloakBrowser in Studio Live Evidence")
+	assertContains(t, prompt, "/usr/bin/chromium", "installed Chromium in Studio Live Evidence")
 	assertContains(t, prompt, "read_file/edit_file/write_file", "file tool preference — prefer dedicated tools over shell sed/awk")
 	assertContains(t, prompt, "shell_command", "shell_command mentioned — for private network fallback and general use")
 
@@ -404,7 +404,7 @@ func TestSystemPromptContracts_Conditional_Minimal(t *testing.T) {
 	assertContains(t, prompt, "You are Astonish", "identity preamble always present")
 	assertContains(t, prompt, "## Tool Use", "Tool Use always present")
 	assertContains(t, prompt, "## Live Evidence", "Live Evidence always present — Studio has no Work Policy; PATH probes must not skip this")
-	assertContains(t, prompt, "CloakBrowser", "CloakBrowser named in Live Evidence so which chromium is not treated as overlay failure")
+	assertContains(t, prompt, "/usr/bin/chromium", "Live Evidence identifies the installed overlay executable")
 	assertContains(t, prompt, "## Knowledge Context", "Knowledge Context always present")
 	assertContains(t, prompt, "## Environment", "Environment always present")
 	assertContains(t, prompt, "## Capabilities", "Capabilities always present")

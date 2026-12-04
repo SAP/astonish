@@ -11,7 +11,7 @@ const FailedFixFollowupContext = `This turn is a failed-fix follow-up. Do not bl
 // session/sandbox/browser. It is short on purpose: inspect-live-surface holds
 // the full protocol. This applies in Studio and Code — the chromium PATH miss
 // happened in Studio, which has no Work Policy of its own.
-const LiveSurfaceFollowupContext = `This turn is a live-surface follow-up. Do not treat a missing debian package name on PATH (which chromium, google-chrome) as proof the product capability is missing. Trace the product launch path, inspect the live overlay/session/process, and use the product tool (browser_navigate for the sandbox browser). Call skill_lookup("inspect-live-surface") if not already loaded this session. Do not offer apt-get install chromium as the CloakBrowser fix.`
+const LiveSurfaceFollowupContext = `This turn is a live-surface follow-up. Trace the product launch path and inspect the installed executable, PATH, and live overlay/session/process. Sandbox Chromium is installed at /usr/bin/chromium inside the overlay; host or outer-container PATH is not overlay evidence. Use browser_navigate for live browser proof. Call skill_lookup("inspect-live-surface") if not already loaded this session. Missing sandbox prerequisites require actionable failure and rebuilding old layers/images, not runtime installation or a headless fallback.`
 
 var failedFixFollowupNeedles = []string{
 	"zero difference",
@@ -45,7 +45,6 @@ var failedFixFollowupNeedles = []string{
 var liveSurfaceFollowupNeedles = []string{
 	"chromium",
 	"google-chrome",
-	"cloakbrowser",
 	"browser_navigate",
 	"no running sandbox",
 	"cdp is not bound",

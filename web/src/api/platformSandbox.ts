@@ -19,9 +19,7 @@ export interface BaseConfig {
   core: boolean
   optional_tools: string[]
   browser: {
-    engine: 'none' | 'default' | 'cloakbrowser'
-    fingerprint_platform?: string
-    fingerprint_seed?: string
+    engine: 'none' | 'default'
   }
   extra_steps?: string[]
   architecture?: string

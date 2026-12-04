@@ -11,8 +11,8 @@ func TestLiveEvidenceSection_SharedAndCodeExtra(t *testing.T) {
 	for _, want := range []string{
 		"## Live Evidence",
 		"this turn's tool output",
-		"CloakBrowser",
-		"which chromium",
+		"/usr/bin/chromium",
+		"overlay",
 		"browser_navigate",
 		"Lead with what is true",
 		"process_read",

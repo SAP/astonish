@@ -306,7 +306,7 @@ func executeRunDrill(ctx tool.Context, deps *runDrillDeps, args RunDrillArgs) (R
 
 	// Set the request context on the browser manager so that ContainerEnsureReadyFunc
 	// can provision the sandbox with the correct overlay layer chain (including
-	// CloakBrowser, KasmVNC). Without this, the manager uses context.Background()
+	// installed Chromium, KasmVNC). Without this, the manager uses context.Background()
 	// which has no template info and creates a bare container without browser binaries.
 	if deps.browserMgr != nil {
 		if reqCtx, ok := any(ctx).(context.Context); ok {
@@ -604,7 +604,7 @@ func buildTestExecutor(ctx tool.Context, deps *runDrillDeps) closableExecutor {
 	} else if deps.toolPool != nil && ctx != nil && ctx.SessionID() != "" {
 		// Use GetPoolClientFromContext to extract sandbox template/chain/image
 		// from the request context. Without this, the pool creates a bare container
-		// that lacks browser overlays (CloakBrowser, KasmVNC, etc.).
+		// that lacks browser overlays (installed Chromium, KasmVNC, etc.).
 		if reqCtx, ok := any(ctx).(context.Context); ok {
 			toolClient = sandbox.GetPoolClientFromContext(reqCtx, deps.toolPool, ctx.SessionID())
 		} else {
@@ -612,8 +612,8 @@ func buildTestExecutor(ctx tool.Context, deps *runDrillDeps) closableExecutor {
 		}
 		sessionID = ctx.SessionID()
 	} else if deps.nodePool != nil && ctx != nil && ctx.SessionID() != "" {
-		// Extract the template from context so Incus sessions get the overlay
-		// with CloakBrowser (same as browser tools going through NodeTool).
+		// Extract the template from context so legacy node sessions get the overlay
+		// with installed Chromium (same as browser tools going through NodeTool).
 		if reqCtx, ok := any(ctx).(context.Context); ok {
 			// Record the caller's tenant before the pool creates a client, so
 			// the container record lands in the correct org/team schema (mirrors

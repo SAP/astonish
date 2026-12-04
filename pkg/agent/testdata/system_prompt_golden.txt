@@ -50,7 +50,7 @@ Always be concise.
 
 - Keep every explicit user requirement until it is completed, superseded, or blocked out loud.
 - Claim done only when this turn's tool output supports it. Running surfaces (sandbox, browser, daemon, CLI, UI): live observation or a drill — not unrelated `go test`. Lead with what is true; do not open with "No, X is not installed" after `which chromium`.
-- Sandbox browser is CloakBrowser at `/home/browser/.cloakbrowser/*/chrome`, not on PATH. Use `browser_navigate`. Starting a rebuild is not done: exit 0 AND the artifact (`process_read`).
+- Sandbox browser is installed Chromium at `/usr/bin/chromium` in the overlay. Inspect it; `browser_navigate` proves it live. Rebuild done: exit 0 AND artifact (`process_read`).
 
 ## Knowledge Context
 

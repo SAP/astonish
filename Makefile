@@ -787,7 +787,7 @@ push-sandbox-base-dev: ensure-builder build-linux build-linux-arm64 sandbox-entr
 		--push .
 	@echo "Pushed: $(DOCKER_REGISTRY)/astonish-sandbox-base:$(DEV_TAG)"
 
-# Build and push the OpenShell sandbox image (amd64 only — KasmVNC + CloakBrowser are amd64)
+# Build and push the OpenShell sandbox image (amd64 only — packaged KasmVNC is amd64)
 push-sandbox-openshell-dev: ensure-builder build-linux
 	@echo "Building and pushing $(DOCKER_REGISTRY)/astonish-sandbox-openshell:$(DEV_TAG) (linux/amd64)..."
 	docker buildx build --platform linux/amd64 \
@@ -838,7 +838,7 @@ push-sandbox-base-dev-fast: ensure-builder sandbox-entrypoint
 		--push .
 	@echo "Pushed: $(DOCKER_REGISTRY)/astonish-sandbox-base:$(DEV_TAG)"
 
-# Fast: build and push OpenShell sandbox image (amd64 only — KasmVNC + CloakBrowser are amd64)
+# Fast: build and push OpenShell sandbox image (amd64 only — packaged KasmVNC is amd64)
 push-sandbox-openshell-dev-fast: ensure-builder build-linux
 	@echo "Building and pushing $(DOCKER_REGISTRY)/astonish-sandbox-openshell:$(DEV_TAG) (linux/amd64)..."
 	docker buildx build --platform linux/amd64 \

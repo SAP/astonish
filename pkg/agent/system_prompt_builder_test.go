@@ -212,7 +212,7 @@ func TestSystemPromptBuilder_SlimPrompt(t *testing.T) {
 
 	// Verify prompt is reasonably compact. Budget includes the always-on
 	// Credential System hint, Reports contract, and Live Evidence (claim-done
-	// + CloakBrowser-not-on-PATH). Live Evidence must stay in the static
+	// + installed Chromium in the overlay). Live Evidence must stay in the static
 	// prefix: vector guidance does not retrieve on a `which chromium` probe.
 	// See pkg/agent/live_evidence.go and docs/architecture/code-agent-investigation.md.
 	if len(prompt) > 7400 {

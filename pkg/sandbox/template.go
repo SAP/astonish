@@ -101,9 +101,8 @@ type BaseTemplateOptions struct {
 	// InstallTools maps optional tool IDs to true if they should be installed.
 	InstallTools map[string]bool
 
-	// BrowserEngine is the detected browser engine ("default", "cloakbrowser",
-	// "custom", "remote"). When set to a container-compatible engine ("default"
-	// or "cloakbrowser"), browser packages (Chromium/CloakBrowser, KasmVNC,
+	// BrowserEngine is the detected browser engine ("default",
+	// "custom", "remote"). When set to "default", browser packages (Chromium, KasmVNC,
 	// socat, X11 deps) are included in the base template. Empty or incompatible
 	// engines skip browser installation — the browser runs on the host instead.
 	BrowserEngine string

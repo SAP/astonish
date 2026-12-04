@@ -1478,10 +1478,8 @@ func IsDaemonModeWorker() bool {
 // All fields are optional — defaults are applied by browser.DefaultConfig().
 type BrowserAppConfig struct {
 	// Headless controls whether the browser runs in headless mode.
-	// Default: false (headed mode with Xvfb on Linux servers for better stealth).
-	// Headed mode produces a more realistic browser fingerprint that avoids
-	// detection by strict anti-bot systems. If Xvfb is not available, Astonish
-	// falls back to headless mode automatically.
+	// Default: false (headed mode). Linux without DISPLAY requires installed Xvfb.
+	// Headless mode must be explicitly requested; display failures are errors.
 	Headless *bool `yaml:"headless,omitempty" json:"headless,omitempty"`
 	// ViewportWidth is the default viewport width in pixels. Default: 1920.
 	ViewportWidth int `yaml:"viewport_width,omitempty" json:"viewport_width,omitempty"`
@@ -1489,7 +1487,7 @@ type BrowserAppConfig struct {
 	ViewportHeight int `yaml:"viewport_height,omitempty" json:"viewport_height,omitempty"`
 	// NoSandbox disables Chrome's sandbox. Auto-detected (true when running as root).
 	NoSandbox *bool `yaml:"no_sandbox,omitempty" json:"no_sandbox,omitempty"`
-	// ChromePath overrides the Chromium binary path. Empty = auto-download via rod.
+	// ChromePath overrides the Chromium binary path. Empty = discover installed Chromium or Chrome.
 	ChromePath string `yaml:"chrome_path,omitempty" json:"chrome_path,omitempty"`
 	// UserDataDir overrides the persistent browser profile directory.
 	// Empty = ~/.config/astonish/browser/ (persistent profile).
@@ -1509,15 +1507,6 @@ type BrowserAppConfig struct {
 	// When set, all local launch options (Headless, ChromePath, NoSandbox, Proxy,
 	// UserDataDir) are ignored since the external browser manages its own config.
 	RemoteCDPURL string `yaml:"remote_cdp_url,omitempty" json:"remote_cdp_url,omitempty"`
-
-	// FingerprintSeed is a deterministic seed for CloakBrowser's fingerprint
-	// generation. Each seed produces a unique but consistent browser fingerprint
-	// (canvas, WebGL, audio, fonts, TLS, etc.). Only effective when ChromePath
-	// points to a CloakBrowser binary. Example: "42000".
-	FingerprintSeed string `yaml:"fingerprint_seed,omitempty" json:"fingerprint_seed,omitempty"`
-	// FingerprintPlatform overrides the OS platform reported by CloakBrowser.
-	// Valid values: "windows", "macos", "linux". Only effective with CloakBrowser.
-	FingerprintPlatform string `yaml:"fingerprint_platform,omitempty" json:"fingerprint_platform,omitempty"`
 
 	// HandoffBindAddress controls network binding for browser handoff (human-in-the-loop).
 	// "127.0.0.1" for local-only (default), "0.0.0.0" for remote access via SSH tunnel.

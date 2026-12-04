@@ -22,7 +22,7 @@ host. Local Studio and daemon use the same overlay contract as Kubernetes:
 - Tools and the in-container browser run via `astonish-shell` chroot
 
 macOS runs that Docker engine in Colima or Docker Desktop. Linux uses a native
-`dockerd`. Same backend, same CloakBrowser path.
+`dockerd`. Same backend, same installed Chromium overlay path.
 
 ## Key Design Decisions
 
@@ -52,8 +52,8 @@ composed at /sandbox/rootfs
 ```
 
 - **@base**: content-addressed layer with Debian + core tools + optional
-  browser stack (CloakBrowser lives under `/home/browser/.cloakbrowser`, not
-  on `PATH` as `chromium`).
+  browser stack (installed Chromium at `/usr/bin/chromium` inside the overlay,
+  with mandatory headed KasmVNC `:0`, CDP `9223` → `9222`, VNC `6901`).
 - **Custom templates**: additional layers stacked on `@base`.
 - **Session**: writes go to the per-session upper. Templates are shared.
 
@@ -77,7 +77,7 @@ execution server that speaks newline-delimited JSON over stdin/stdout.
 Template creation (`astonish sandbox init` / Studio Base Sandbox rebuild):
   1. Ensure @base exists as an overlay layer
   2. Run BuildTemplate with ParentLayers: [@base]
-  3. Install core tools, optional tools, then browser (CloakBrowser)
+  3. Install core tools, optional tools, then standard Chromium and KasmVNC
   4. Capture the overlay upper as a content-addressed layer
 
 Session creation (per chat session, on first tool call):
@@ -218,7 +218,7 @@ MCP servers run inside the overlay via `ContainerMCPTransport`:
 |---|---|---|---|
 | Isolation | Docker container + overlay chroot | Pod + NetworkPolicy | Landlock + seccomp + L7 |
 | Org network | `astonish-org-<slug>` bridge | NetworkPolicy labels | Gateway policy |
-| Browser | CloakBrowser in overlay via CDP | Same in-pod | OpenShell browser wire |
+| Browser | Installed Chromium in overlay via CDP | Same in-pod | OpenShell browser wire |
 
 On Docker Desktop / Colima the VM is an additional boundary. Nested Docker
 (`docker.io` in the base layer) is supported inside the session overlay.

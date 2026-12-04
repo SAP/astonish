@@ -9,7 +9,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
 )
 
-// WireOpenShellBrowserManager configures mgr for in-container CloakBrowser (OpenShell).
+// WireOpenShellBrowserManager configures mgr for in-container Chromium (OpenShell).
 func WireOpenShellBrowserManager(
 	mgr *browser.Manager,
 	gw openshell.GatewayClient,

@@ -11,7 +11,7 @@ func LiveEvidenceSection(codeMode bool) string {
 	sb.WriteString("## Live Evidence\n\n")
 	sb.WriteString("- Keep every explicit user requirement until it is completed, superseded, or blocked out loud.\n")
 	sb.WriteString("- Claim done only when this turn's tool output supports it. Running surfaces (sandbox, browser, daemon, CLI, UI): live observation or a drill — not unrelated `go test`. Lead with what is true; do not open with \"No, X is not installed\" after `which chromium`.\n")
-	sb.WriteString("- Sandbox browser is CloakBrowser at `/home/browser/.cloakbrowser/*/chrome`, not on PATH. Use `browser_navigate`. Starting a rebuild is not done: exit 0 AND the artifact (`process_read`).\n")
+	sb.WriteString("- Sandbox browser is installed Chromium at `/usr/bin/chromium` in the overlay. Inspect it; `browser_navigate` proves it live. Rebuild done: exit 0 AND artifact (`process_read`).\n")
 	if codeMode {
 		sb.WriteString("- Stop-exploring applies to code edits. Running-surface bugs: inspect the live process/overlay before more production edits.\n")
 	}

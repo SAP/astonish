@@ -45,33 +45,13 @@ type BaseConfig struct {
 
 // BrowserConfig controls browser installation in the base template.
 type BrowserConfig struct {
-	// Engine: "none" | "default" | "cloakbrowser".
-	// "default" installs Chromium via apt; "cloakbrowser" installs the
-	// CloakBrowser stealth binary + KasmVNC.
+	// Engine: "none" or "default". Default installs headed Chromium and KasmVNC.
 	Engine string `json:"engine" yaml:"engine"`
-
-	// FingerprintPlatform: OS platform for CloakBrowser fingerprint.
-	// "linux" | "macos" | "windows". Only relevant when Engine="cloakbrowser".
-	FingerprintPlatform string `json:"fingerprint_platform,omitempty" yaml:"fingerprint_platform,omitempty"`
-
-	// FingerprintSeed: "auto" or a fixed hex string for deterministic
-	// fingerprint generation. Only relevant when Engine="cloakbrowser".
-	FingerprintSeed string `json:"fingerprint_seed,omitempty" yaml:"fingerprint_seed,omitempty"`
 }
 
-// DefaultBaseConfig returns a sensible starting point for platform admins.
-// Core tools + CloakBrowser with linux/auto fingerprint.
+// DefaultBaseConfig returns core tools plus headed Chromium and KasmVNC.
 func DefaultBaseConfig() BaseConfig {
-	return BaseConfig{
-		Core:          true,
-		OptionalTools: nil,
-		Browser: BrowserConfig{
-			Engine:              "cloakbrowser",
-			FingerprintPlatform: "linux",
-			FingerprintSeed:     "auto",
-		},
-		Architecture: "amd64",
-	}
+	return BaseConfig{Core: true, Browser: BrowserConfig{Engine: "default"}, Architecture: "amd64"}
 }
 
 // LoadFromJSON parses a BaseConfig from JSON bytes.

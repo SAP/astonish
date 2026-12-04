@@ -10,7 +10,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
-// WireBrowserManager configures mgr so CloakBrowser + KasmVNC run inside the
+// WireBrowserManager configures mgr so Chromium + KasmVNC run inside the
 // OpenShell sandbox (same path Studio chat uses).
 func WireBrowserManager(
 	mgr *browser.Manager,
@@ -33,12 +33,10 @@ func WireBrowserManager(
 	}
 	mgr.ContainerStartBrowserFunc = func(podName string) (io.Closer, error) {
 		return StartBrowserInSandbox(context.Background(), gw, podName, BrowserLaunchConfig{
-			ViewportWidth:       bcfg.ViewportWidth,
-			ViewportHeight:      bcfg.ViewportHeight,
-			FingerprintSeed:     bcfg.FingerprintSeed,
-			FingerprintPlatform: bcfg.FingerprintPlatform,
-			Proxy:               bcfg.Proxy,
-			KasmVNCPort:         bcfg.KasmVNCPort,
+			ViewportWidth:  bcfg.ViewportWidth,
+			ViewportHeight: bcfg.ViewportHeight,
+			Proxy:          bcfg.Proxy,
+			KasmVNCPort:    bcfg.KasmVNCPort,
 		})
 	}
 	mgr.ContainerDialFunc = func(podName string, port int) (net.Conn, error) {

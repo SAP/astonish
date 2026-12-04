@@ -136,19 +136,19 @@ func TestBuiltinSkills_IncludesLiveEvidenceSkills(t *testing.T) {
 	}
 
 	inspect, _ := findSkill(BuiltinSkills(), "inspect-live-surface")
-	for _, want := range []string{"chromium", "browser_navigate", "CloakBrowser", "which chromium", "overlay"} {
+	for _, want := range []string{"chromium", "browser_navigate", "/usr/bin/chromium", "executable and PATH", "overlay"} {
 		if !strings.Contains(inspect.Description, want) && !strings.Contains(inspect.Content, want) {
 			t.Errorf("inspect-live-surface should mention %q in description or content", want)
 		}
 	}
-	for _, want := range []string{"which chromium", "CloakBrowser", "browser_navigate", "Do not start with"} {
+	for _, want := range []string{"executable and PATH", "/usr/bin/chromium", "browser_navigate", "Do not start with", "build time", "no Xvfb/headless fallback", "runtime download/install", "9223", "6901", "auto-discover"} {
 		if !strings.Contains(inspect.Content, want) {
 			t.Errorf("inspect-live-surface content missing %q", want)
 		}
 	}
 
 	drill, _ := findSkill(BuiltinSkills(), "verify-live-with-drill")
-	for _, want := range []string{"run_drill", "verify_kind", "go test", "CloakBrowser"} {
+	for _, want := range []string{"run_drill", "verify_kind", "go test", "/usr/bin/chromium"} {
 		if !strings.Contains(drill.Content, want) {
 			t.Errorf("verify-live-with-drill content missing %q", want)
 		}

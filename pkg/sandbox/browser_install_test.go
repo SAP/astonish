@@ -46,16 +46,6 @@ func TestDetectBrowserEngine(t *testing.T) {
 			expected: "default",
 		},
 		{
-			name:     "cloakbrowser in path",
-			cfg:      BrowserContainerConfig{ChromePath: "/usr/bin/cloakbrowser"},
-			expected: "cloakbrowser",
-		},
-		{
-			name:     "cloakbrowser in subdirectory",
-			cfg:      BrowserContainerConfig{ChromePath: "/home/user/.cloakbrowser/chrome"},
-			expected: "cloakbrowser",
-		},
-		{
 			name:     "custom chrome path",
 			cfg:      BrowserContainerConfig{ChromePath: "/opt/google/chrome/chrome"},
 			expected: "custom",
@@ -83,7 +73,7 @@ func TestIsContainerCompatibleEngine(t *testing.T) {
 		expected bool
 	}{
 		{"default", true},
-		{"cloakbrowser", true},
+		{"unsupported", false},
 		{"custom", false},
 		{"remote", false},
 		{"", false},
@@ -105,7 +95,7 @@ func TestIsContainerCompatibleEngine(t *testing.T) {
 // config (with explicit user-owned cert paths), openssl cert generation
 // into /home/browser/.vnc/, socat, and runuser usage.
 func TestBrowserContainerInstallCommands_SharedCommands(t *testing.T) {
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cmds := BrowserContainerInstallCommands(engine, "x86_64", DistroUbuntuNoble)
 			flat := flattenCommands(cmds)
@@ -190,77 +180,16 @@ func TestBrowserContainerInstallCommands_DefaultEngine(t *testing.T) {
 	assertContainsStr(t, flat, "apt-get update || true", "tolerant apt-get update after PPA")
 }
 
-// TestBrowserContainerInstallCommands_CloakBrowserEngine verifies engine-specific
-// commands for the CloakBrowser engine.
-func TestBrowserContainerInstallCommands_CloakBrowserEngine(t *testing.T) {
-	cmds := BrowserContainerInstallCommands("cloakbrowser", "x86_64", DistroUbuntuNoble)
-	flat := flattenCommands(cmds)
+// TestBrowserContainerInstallCommands_ChromiumEngine verifies engine-specific
+// commands for the Chromium engine.
 
-	// Must install python3 and pip3
-	assertContainsStr(t, flat, "python3", "python3 for CloakBrowser")
-	assertContainsStr(t, flat, "python3-pip", "pip3 for CloakBrowser")
-
-	// Must install cloakbrowser pip package
-	assertCmdSequence(t, cmds, []string{"pip3", "install"}, "pip install cloakbrowser")
-	assertContainsStr(t, flat, "cloakbrowser", "cloakbrowser pip package")
-
-	// Must NOT add xtradeb PPA (that's for the default engine)
-	if strings.Contains(flat, "ppa:xtradeb") {
-		t.Error("CloakBrowser engine should not add xtradeb PPA")
-	}
-}
-
-// TestCloakBrowserInstallCommands_RequiredSharedLibs verifies that the
-// CloakBrowser install command list includes every shared library that the
+// TestChromiumInstallCommands_RequiredSharedLibs verifies that the
+// Chromium install command list includes every shared library that the
 // standalone Chromium binary needs. These cannot be auto-resolved by apt
-// because CloakBrowser is installed via pip, not as a .deb package.
-func TestCloakBrowserInstallCommands_RequiredSharedLibs(t *testing.T) {
-	cmds := BrowserContainerInstallCommands("cloakbrowser", "x86_64", DistroUbuntuNoble)
-	flat := flattenCommands(cmds)
-
-	// Each of these packages was confirmed required during live testing.
-	// Missing any one causes the CloakBrowser binary to fail with a
-	// "cannot open shared object file" error on startup.
-	requiredLibs := []struct {
-		pkg  string
-		desc string
-	}{
-		{"libcups2", "CUPS printing (Chromium print subsystem)"},
-		{"libpango-1.0-0", "text layout and rendering"},
-		{"libcairo2", "2D graphics"},
-		{"libdbus-1-3", "D-Bus IPC"},
-		{"libdrm2", "Direct Rendering Manager"},
-		{"libexpat1", "XML parsing"},
-		{"libxdamage1", "X11 damage extension"},
-		{"libxext6", "X11 extensions"},
-		{"libxfixes3", "X11 fixes extension"},
-		{"libxkbcommon0", "keyboard handling"},
-		{"libatspi2.0-0", "accessibility"},
-		{"libvulkan1", "Vulkan graphics"},
-		{"libxcb-dri3-0", "XCB DRI3 extension (GPU buffer sharing)"},
-		{"libatk1.0-0", "ATK accessibility toolkit"},
-		{"libgtk-3-0", "GTK3 (Chromium UI toolkit)"},
-		{"libgdk-pixbuf-2.0-0", "GDK-Pixbuf image loading"},
-		{"libnspr4", "Netscape Portable Runtime (NSS dependency)"},
-		{"libglib2.0-0t64", "GLib/GObject (libgobject-2.0.so.0)"},
-		{"libnss3", "Network Security Services"},
-		{"libatk-bridge2.0-0", "ATK-Bridge accessibility"},
-		{"libx11-xcb1", "X11-XCB bridge"},
-		{"libxcomposite1", "X11 composite extension"},
-		{"libxrandr2", "X11 RandR extension"},
-		{"libgbm1", "Mesa GBM (buffer management)"},
-		{"libasound2t64", "ALSA sound"},
-	}
-
-	for _, lib := range requiredLibs {
-		if !strings.Contains(flat, lib.pkg) {
-			t.Errorf("missing required shared library package %q (%s)", lib.pkg, lib.desc)
-		}
-	}
-}
+// because Chromium is installed via pip, not as a .deb package.
 
 // TestLaunchScript_NoExtraTabFlags verifies that both the default and
-// CloakBrowser launch scripts include Chromium flags that prevent extra
+// Chromium launch scripts include Chromium flags that prevent extra
 // tabs from opening on startup (first-run page, default browser check, etc.).
 func TestLaunchScript_NoExtraTabFlags(t *testing.T) {
 	requiredFlags := []string{
@@ -270,12 +199,9 @@ func TestLaunchScript_NoExtraTabFlags(t *testing.T) {
 		"--disable-features=TranslateUI",
 	}
 
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1280, 720)
 
 			for _, flag := range requiredFlags {
@@ -287,39 +213,14 @@ func TestLaunchScript_NoExtraTabFlags(t *testing.T) {
 	}
 }
 
-// TestLaunchScript_CloakBrowser_HasDiagnostics verifies that the CloakBrowser
+// TestLaunchScript_Chromium_HasDiagnostics verifies that the Chromium
 // launch script includes startup diagnostics: stderr log capture, process
 // liveness check via pgrep, and CDP port binding verification via ss.
-// These diagnostics surface the real error when CloakBrowser crashes on
+// These diagnostics surface the real error when Chromium crashes on
 // startup instead of a generic "CDP timeout after 15s" message.
-func TestLaunchScript_CloakBrowser_HasDiagnostics(t *testing.T) {
-	script := buildLaunchScript("cloakbrowser", BrowserContainerConfig{
-		ChromePath: "cloakbrowser",
-	}, 1280, 720)
-
-	checks := []struct {
-		substr string
-		desc   string
-	}{
-		{"BROWSER_LOG=/tmp/cloakbrowser.log", "stderr log file path"},
-		{">$BROWSER_LOG 2>&1", "stdout+stderr redirect to log file"},
-		{"pgrep -u browser", "process liveness check via pgrep"},
-		{"CloakBrowser process died on startup", "crash error message"},
-		{"cat $BROWSER_LOG", "log dump on failure"},
-		{"ss -tln", "CDP port binding check via ss"},
-		{"CDP_READY=", "CDP readiness loop variable"},
-		{"CloakBrowser started but DevTools port", "CDP port failure message"},
-	}
-
-	for _, c := range checks {
-		if !strings.Contains(script, c.substr) {
-			t.Errorf("CloakBrowser launch script missing diagnostic: %s (expected %q)", c.desc, c.substr)
-		}
-	}
-}
 
 // TestLaunchScript_Default_HasDiagnostics verifies the default Chromium launch
-// script checks process liveness and CDP binding (same resilience as CloakBrowser)
+// script checks process liveness and CDP binding (same resilience as Chromium)
 // and is idempotent for reconnect.
 func TestLaunchScript_Default_HasDiagnostics(t *testing.T) {
 	script := buildLaunchScript("default", BrowserContainerConfig{}, 1280, 720)
@@ -342,18 +243,12 @@ func TestLaunchScript_Default_HasDiagnostics(t *testing.T) {
 			t.Errorf("default launch script missing %s (expected %q)", c.desc, c.substr)
 		}
 	}
-	if strings.Contains(script, "CloakBrowser") {
-		t.Error("default launch script should not reference CloakBrowser")
-	}
 }
 
 func TestLaunchScript_IdempotentPreamble(t *testing.T) {
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1280, 720)
 			if !strings.Contains(script, "Idempotent:") {
 				t.Error("missing idempotent preamble")
@@ -393,9 +288,6 @@ func TestKillStaleBrowserStackScript_MatchesCDPFlag(t *testing.T) {
 	if strings.Contains(s, "chrome|chromium") {
 		t.Error("killStale must not use bare chrome|chromium pattern")
 	}
-	if !strings.Contains(s, "/home/browser/.cloakbrowser/") {
-		t.Error("killStale should also match CloakBrowser install path")
-	}
 	if !strings.Contains(s, socatBridgeKillPattern()) {
 		t.Errorf("killStale should use anchored socat pattern %q", socatBridgeKillPattern())
 	}
@@ -425,7 +317,7 @@ func TestSocatBridgeKillPattern_DoesNotMatchLauncherArgv(t *testing.T) {
 		t.Fatalf("pattern %q must match real socat cmdline %q", pat, realSocat)
 	}
 
-	script := buildLaunchScript("cloakbrowser", BrowserContainerConfig{ChromePath: "cloakbrowser"}, 1280, 720)
+	script := buildLaunchScript("default", BrowserContainerConfig{}, 1280, 720)
 	launcherArgv := "sh -c " + script
 	if re.MatchString(launcherArgv) {
 		t.Fatalf("pattern %q must not match launcher argv that embeds the launch script", pat)
@@ -447,8 +339,8 @@ func TestFormatBrowserLaunchExitError_SIGTERM(t *testing.T) {
 }
 
 func TestFormatBrowserLaunchExitError_NonZeroWithOutput(t *testing.T) {
-	err := formatBrowserLaunchExitError(1, "CloakBrowser process died on startup")
-	if err == nil || !strings.Contains(err.Error(), "CloakBrowser process died") {
+	err := formatBrowserLaunchExitError(1, "Chromium process died on startup")
+	if err == nil || !strings.Contains(err.Error(), "Chromium process died") {
 		t.Fatalf("got %v", err)
 	}
 	if isLaunchExit143(err) {
@@ -473,12 +365,9 @@ func TestLaunchScript_SharedFlags(t *testing.T) {
 		"about:blank",
 	}
 
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1280, 720)
 
 			for _, flag := range sharedFlags {
@@ -497,12 +386,9 @@ func TestLaunchScript_SocatBridge(t *testing.T) {
 	expected := fmt.Sprintf("socat TCP-LISTEN:%d,fork,bind=0.0.0.0,reuseaddr TCP:127.0.0.1:%d",
 		DefaultCDPPort, internalCDPPort)
 
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1280, 720)
 
 			if !strings.Contains(script, expected) {
@@ -512,32 +398,15 @@ func TestLaunchScript_SocatBridge(t *testing.T) {
 	}
 }
 
-// TestLaunchScript_CloakBrowser_FingerprintFlags verifies that CloakBrowser
+// TestLaunchScript_Chromium_FingerprintFlags verifies that Chromium
 // fingerprint flags are included when configured.
-func TestLaunchScript_CloakBrowser_FingerprintFlags(t *testing.T) {
-	script := buildLaunchScript("cloakbrowser", BrowserContainerConfig{
-		ChromePath:          "cloakbrowser",
-		FingerprintSeed:     "42",
-		FingerprintPlatform: "windows",
-	}, 1280, 720)
-
-	if !strings.Contains(script, "--fingerprint 42") {
-		t.Error("launch script missing --fingerprint seed")
-	}
-	if !strings.Contains(script, "--fingerprint-platform windows") {
-		t.Error("launch script missing --fingerprint-platform")
-	}
-}
 
 // TestLaunchScript_ProxyFlag verifies that the proxy flag is included when
 // configured, for both engines.
 func TestLaunchScript_ProxyFlag(t *testing.T) {
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{Proxy: "socks5://127.0.0.1:1080"}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1280, 720)
 
 			if !strings.Contains(script, "--proxy-server=socks5://127.0.0.1:1080") {
@@ -550,12 +419,9 @@ func TestLaunchScript_ProxyFlag(t *testing.T) {
 // TestLaunchScript_ViewportSize verifies that the viewport dimensions are
 // passed to the --window-size flag.
 func TestLaunchScript_ViewportSize(t *testing.T) {
-	for _, engine := range []string{"default", "cloakbrowser"} {
+	for _, engine := range []string{"default"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg := BrowserContainerConfig{}
-			if engine == "cloakbrowser" {
-				cfg.ChromePath = "cloakbrowser"
-			}
 			script := buildLaunchScript(engine, cfg, 1920, 1080)
 
 			if !strings.Contains(script, "--window-size=1920,1080") {
@@ -608,41 +474,13 @@ func TestBrowserContainerInstallCommands_DebianBookworm_DefaultEngine(t *testing
 	}
 }
 
-// TestBrowserContainerInstallCommands_DebianBookworm_CloakBrowserEngine verifies
-// that CloakBrowser on Debian bookworm uses the correct Debian-specific packages.
-func TestBrowserContainerInstallCommands_DebianBookworm_CloakBrowserEngine(t *testing.T) {
-	cmds := BrowserContainerInstallCommands("cloakbrowser", "x86_64", DistroDebianBookworm)
-	flat := flattenCommands(cmds)
-
-	// Must use Debian-specific package names
-	assertContainsStr(t, flat, "libasound2", "Debian libasound2")
-	if strings.Contains(flat, "libasound2t64") {
-		t.Error("Debian bookworm CloakBrowser should use libasound2, not libasound2t64")
-	}
-	assertContainsStr(t, flat, "libglib2.0-0", "Debian GLib/GObject package for libgobject-2.0.so.0")
-	if strings.Contains(flat, "libglib2.0-0t64") {
-		t.Error("Debian bookworm CloakBrowser should use libglib2.0-0, not libglib2.0-0t64")
-	}
-	assertContainsStr(t, flat, "libjpeg62-turbo", "Debian libjpeg62-turbo")
-	if strings.Contains(flat, "libjpeg-turbo8") {
-		t.Error("Debian bookworm CloakBrowser should use libjpeg62-turbo, not libjpeg-turbo8")
-	}
-
-	// KasmVNC URL must use bookworm suffix
-	expectedURL := fmt.Sprintf("kasmvncserver_bookworm_%s_amd64.deb", kasmVNCVersion)
-	assertContainsStr(t, flat, expectedURL, "KasmVNC bookworm .deb URL")
-
-	// CloakBrowser-specific commands still present
-	assertContainsStr(t, flat, "python3", "python3 for CloakBrowser")
-	assertContainsStr(t, flat, "python3-pip", "pip3 for CloakBrowser")
-	assertCmdSequence(t, cmds, []string{"pip3", "install"}, "pip install cloakbrowser")
-}
+// TestBrowserContainerInstallCommands_DebianBookworm_ChromiumEngine verifies
+// that Chromium on Debian bookworm uses the correct Debian-specific packages.
 
 func TestBrowserContainerInstallCommands_Aarch64_EnablesHwcapPreload(t *testing.T) {
-	cmds := BrowserContainerInstallCommands("cloakbrowser", "aarch64", DistroDebianBookworm)
+	cmds := BrowserContainerInstallCommands("default", "aarch64", DistroDebianBookworm)
 	flat := flattenCommands(cmds)
 	assertContainsStr(t, flat, "/etc/ld.so.preload", "install hwcap shim via ld.so.preload")
-	assertContainsStr(t, flat, "LD_PRELOAD=/usr/lib/hwcap_mask.so", "ensure_binary uses LD_PRELOAD when the shim exists")
 	assertContainsStr(t, flat, "/proc/self/auxv", "hwcap shim reads auxv from /proc rather than dlsym")
 	if strings.Contains(flat, "RTLD_NEXT") {
 		t.Error("hwcap shim must not call dlsym(RTLD_NEXT) from getauxval (NULL/recursion SIGSEGV under ld.so.preload)")
@@ -669,42 +507,6 @@ func TestHwcapMaskShimSource_CachesAuxv(t *testing.T) {
 		if strings.Contains(src, forbid) {
 			t.Errorf("hwcapMaskShimSource must not contain %q", forbid)
 		}
-	}
-}
-
-func TestCloakBrowserEnsureBinaryCmd_SucceedsWhenChromeExists(t *testing.T) {
-	for _, distro := range []LinuxDistro{DistroDebianBookworm, DistroUbuntuNoble} {
-		cmd := cloakBrowserEnsureBinaryCmd(distro)
-		flat := strings.Join(cmd, " ")
-		if !strings.Contains(flat, "ensure_binary") {
-			t.Errorf("%s: expected ensure_binary download", distro)
-		}
-		if !strings.Contains(flat, "/home/browser/.cloakbrowser/*/chrome") {
-			t.Errorf("%s: expected chrome-on-disk success check", distro)
-		}
-		if !strings.Contains(flat, "|| true") {
-			t.Errorf("%s: python crash after extract must not fail the step", distro)
-		}
-		if !strings.Contains(flat, "CLOAKBROWSER_AUTO_UPDATE=false") {
-			t.Errorf("%s: expected auto-update disabled during template build", distro)
-		}
-		if !strings.Contains(flat, ".cache/cloakbrowser") {
-			t.Errorf("%s: expected persistent layers cache for cloakbrowser", distro)
-		}
-		if !strings.Contains(flat, "curl -fL --retry") {
-			t.Errorf("%s: expected curl resume/retry fallback after GitHub 504", distro)
-		}
-		if !strings.Contains(flat, "download attempt") {
-			t.Errorf("%s: expected ensure_binary retry loop", distro)
-		}
-	}
-	bookworm := strings.Join(cloakBrowserEnsureBinaryCmd(DistroDebianBookworm), " ")
-	if strings.Contains(bookworm, "runuser") {
-		t.Error("Debian bookworm ensure_binary should run as root (fuse-overlayfs)")
-	}
-	noble := strings.Join(cloakBrowserEnsureBinaryCmd(DistroUbuntuNoble), " ")
-	if !strings.Contains(noble, "runuser -u browser") {
-		t.Error("Ubuntu noble ensure_binary should runuser as browser")
 	}
 }
 

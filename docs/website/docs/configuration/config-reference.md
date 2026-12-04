@@ -152,13 +152,11 @@ browser:
   viewport_width: 1920
   viewport_height: 1080
   no_sandbox: null
-  chrome_path: ""              # Custom Chromium binary
+  chrome_path: ""              # Empty discovers installed Chromium/Chrome; no runtime download
   user_data_dir: ""
   navigation_timeout: 30       # Seconds
   proxy: ""
   remote_cdp_url: ""           # Connect to existing Chrome instance
-  fingerprint_seed: ""
-  fingerprint_platform: ""
   handoff_bind_address: "127.0.0.1"
   handoff_port: 9222
 

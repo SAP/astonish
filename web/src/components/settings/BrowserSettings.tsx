@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { AlertCircle, Check, Info, Loader2, Save } from 'lucide-react'
+import { AlertCircle, Check, Loader2, Save } from 'lucide-react'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -21,8 +21,6 @@ interface BrowserForm {
   navigation_timeout: number
   proxy: string
   remote_cdp_url: string
-  fingerprint_seed: string
-  fingerprint_platform: string
   handoff_bind_address: string
   handoff_port: number
 }
@@ -43,8 +41,6 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
     navigation_timeout: 30,
     proxy: '',
     remote_cdp_url: '',
-    fingerprint_seed: '',
-    fingerprint_platform: '',
     handoff_bind_address: '',
     handoff_port: 9222
   })
@@ -56,7 +52,6 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
   const getEngineType = (cfg: BrowserForm): string => {
     if (cfg.remote_cdp_url) return 'remote'
     if (!cfg.chrome_path) return 'default'
-    if (cfg.chrome_path.includes('cloakbrowser')) return 'cloakbrowser'
     return 'custom'
   }
 
@@ -74,8 +69,6 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
         navigation_timeout: config.navigation_timeout || 30,
         proxy: config.proxy || '',
         remote_cdp_url: config.remote_cdp_url || '',
-        fingerprint_seed: config.fingerprint_seed || '',
-        fingerprint_platform: config.fingerprint_platform || '',
         handoff_bind_address: config.handoff_bind_address || '',
         handoff_port: config.handoff_port || 9222
       }
@@ -86,15 +79,14 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
 
   const handleEngineChange = (type: string) => {
     setEngineType(type)
-    // Clear engine-specific fields when switching
+    setSaveSuccess(false)
+    setError(null)
     if (type === 'default') {
-      setForm(f => ({ ...f, chrome_path: '', remote_cdp_url: '', fingerprint_seed: '', fingerprint_platform: '' }))
-    } else if (type === 'cloakbrowser') {
-      setForm(f => ({ ...f, remote_cdp_url: '', fingerprint_platform: f.fingerprint_platform || 'windows' }))
+      setForm(f => ({ ...f, chrome_path: '', remote_cdp_url: '' }))
     } else if (type === 'custom') {
-      setForm(f => ({ ...f, remote_cdp_url: '', fingerprint_seed: '', fingerprint_platform: '' }))
+      setForm(f => ({ ...f, remote_cdp_url: '' }))
     } else if (type === 'remote') {
-      setForm(f => ({ ...f, chrome_path: '', fingerprint_seed: '', fingerprint_platform: '' }))
+      setForm(f => ({ ...f, chrome_path: '' }))
     }
   }
 
@@ -134,15 +126,13 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="default">Default (Chromium, auto-downloaded by Astonish)</SelectItem>
-                <SelectItem value="cloakbrowser">CloakBrowser (anti-detect Chromium with stealth patches)</SelectItem>
+                <SelectItem value="default">Default Chromium (installed, headed)</SelectItem>
                 <SelectItem value="custom">Custom Chrome/Chromium path</SelectItem>
                 <SelectItem value="remote">Remote browser (connect via CDP)</SelectItem>
               </SelectContent>
             </Select>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {engineType === 'default' && 'Astonish will automatically download and manage a Chromium binary.'}
-              {engineType === 'cloakbrowser' && 'CloakBrowser provides advanced fingerprint spoofing at the binary level. Install via CLI: astonish config browser.'}
+              {engineType === 'default' && 'Use installed Chromium in headed mode. No first-use browser download.'}
               {engineType === 'custom' && 'Point to an existing Chrome or Chromium installation on your system.'}
               {engineType === 'remote' && 'Connect to a remote browser instance via Chrome DevTools Protocol.'}
             </p>
@@ -160,55 +150,6 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
                 className="bg-background font-mono"
               />
             </div>
-          )}
-
-          {engineType === 'cloakbrowser' && (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="cloakbrowser-binary-path">Chrome Binary Path</Label>
-                <Input
-                  id="cloakbrowser-binary-path"
-                  type="text"
-                  value={form.chrome_path}
-                  onChange={(e) => setForm({ ...form, chrome_path: e.target.value })}
-                  placeholder="~/.cloakbrowser/chromium-.../chrome"
-                  className="bg-background font-mono"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Path to the CloakBrowser binary. Use the CLI to auto-install: <code>astonish config browser</code>.
-                </p>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="fingerprint-platform">Fingerprint Platform</Label>
-                  <Select
-                    value={form.fingerprint_platform || 'windows'}
-                    onValueChange={(value) => setForm({ ...form, fingerprint_platform: value })}
-                  >
-                    <SelectTrigger id="fingerprint-platform" className="bg-background">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="windows">Windows (recommended)</SelectItem>
-                      <SelectItem value="macos">macOS</SelectItem>
-                      <SelectItem value="linux">Linux</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="fingerprint-seed">Fingerprint Seed</Label>
-                  <Input
-                    id="fingerprint-seed"
-                    type="text"
-                    value={form.fingerprint_seed}
-                    onChange={(e) => setForm({ ...form, fingerprint_seed: e.target.value })}
-                    placeholder="e.g. 42000"
-                    className="bg-background font-mono"
-                  />
-                  <p className="text-xs text-muted-foreground">Unique seed for consistent fingerprint generation.</p>
-                </div>
-              </div>
-            </>
           )}
 
           {engineType === 'remote' && (
@@ -240,7 +181,7 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
             <div>
               <Label htmlFor="browser-headless">Headless Mode</Label>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                Run browser without a visible window. Headed mode with Xvfb produces more realistic fingerprints.
+                Run without a visible window only when explicitly enabled. Headed mode is the default.
               </p>
             </div>
             <Switch
@@ -373,16 +314,6 @@ export default function BrowserSettings({ config, onSaved }: BrowserSettingsProp
           </div>
         </CardContent>
       </Card>
-
-      {engineType === 'cloakbrowser' && (
-        <Alert className="border-primary/30 bg-primary/10 text-foreground">
-          <Info className="text-primary" />
-          <AlertDescription>
-            CloakBrowser dependency installation (Python, pip, Xvfb) is only available through the CLI. Run{' '}
-            <code className="rounded bg-background px-1 py-0.5">astonish config browser</code> for guided setup.
-          </AlertDescription>
-        </Alert>
-      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={handleSave} disabled={saving}>

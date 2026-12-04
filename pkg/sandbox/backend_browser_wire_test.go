@@ -122,30 +122,21 @@ func TestWireBackendBrowserManager_PinnedSingleClientOwnership(t *testing.T) {
 
 func TestBuildBackendBrowserLaunchScript_UsesSandboxBrowser(t *testing.T) {
 	script := buildBackendBrowserLaunchScript(browser.BrowserConfig{
-		ViewportWidth:       1366,
-		ViewportHeight:      768,
-		FingerprintSeed:     "seed-1",
-		FingerprintPlatform: "linux",
-		Proxy:               "http://proxy.local:8080",
+		ViewportWidth:  1366,
+		ViewportHeight: 768,
+		Proxy:          "http://proxy.local:8080",
 	}, 1366, 768)
 
 	wants := []string{
 		"export LD_PRELOAD=/usr/lib/hwcap_mask.so",
-		"HOME=/home/browser python3 -c 'from cloakbrowser.config import get_binary_path",
-		"/home/browser/.cloakbrowser",
 		"Xkasmvnc :0",
 		"-websocketPort 6901",
 		"resolution:\n    width: 1366\n    height: 768",
-		"Xvfb :99",
 		"--remote-debugging-port=9223",
 		"socat TCP-LISTEN:9222",
 		"--window-size=1366,768",
-		"--fingerprint seed-1",
-		"--fingerprint-platform linux",
 		"--proxy-server=http://proxy.local:8080",
 		"DONE: browser ready",
-		"/home/browser/.cloakbrowser/*/chrome",
-		"falling back to Xvfb",
 	}
 	for _, want := range wants {
 		if !strings.Contains(script, want) {

@@ -37,7 +37,7 @@ func printConfigUsage() {
 	fmt.Println("    edit                Open config.yaml in default editor")
 	fmt.Println("    show                Print config.yaml contents")
 	fmt.Println("    directory           Print the configuration directory path")
-	fmt.Println("    browser             Configure browser engine (default, CloakBrowser, or custom)")
+	fmt.Println("    browser             Configure installed browser (default, custom, or remote)")
 	fmt.Println("")
 	fmt.Println("options:")
 	fmt.Println("  -h, --help            show this help message and exit")

@@ -26,7 +26,7 @@ export default function SandboxBaseTab() {
   // Form state
   const [core, setCore] = useState(true)
   const [selectedTools, setSelectedTools] = useState<string[]>([])
-  const [browserEngine, setBrowserEngine] = useState<'none' | 'default' | 'cloakbrowser'>('none')
+  const [browserEngine, setBrowserEngine] = useState<BaseConfig['browser']['engine']>('default')
   const [extraSteps, setExtraSteps] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
 
@@ -81,7 +81,7 @@ export default function SandboxBaseTab() {
         const cfg = summaryData.config
         setCore(cfg.core)
         setSelectedTools(cfg.optional_tools || [])
-        setBrowserEngine(cfg.browser?.engine || 'none')
+        setBrowserEngine(cfg.browser?.engine === 'none' ? 'none' : 'default')
         setExtraSteps((cfg.extra_steps || []).join('\n'))
         if (cfg.extra_steps && cfg.extra_steps.length > 0) {
           setShowAdvanced(true)
@@ -565,13 +565,12 @@ export default function SandboxBaseTab() {
           </p>
           <select
             value={browserEngine}
-            onChange={e => setBrowserEngine(e.target.value as 'none' | 'default' | 'cloakbrowser')}
+            onChange={e => setBrowserEngine(e.target.value as 'none' | 'default')}
             className="w-full px-3 py-2 rounded-lg text-xs outline-none"
             style={inputStyle}
           >
             <option value="none">None</option>
-            <option value="default">Chromium (headless, standard)</option>
-            <option value="cloakbrowser">CloakBrowser + KasmVNC (anti-detection)</option>
+            <option value="default">Chromium + KasmVNC (headed, standard)</option>
           </select>
         </div>
 

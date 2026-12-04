@@ -3,7 +3,7 @@
 # Fully-featured sandbox image for Astonish sessions running on the OpenShell
 # backend. Includes all standard tools baked in:
 #   - Core dev tools (docker.io, jq, unzip, socat, etc.)
-#   - CloakBrowser (anti-detection stealth Chromium) + KasmVNC (VNC/web access)
+#   - Headed Chromium + KasmVNC (VNC/web access)
 #
 # The native supervisor does not consume the overlay initialization marker.
 # It uses its existing workspace PVC path, not the Docker/K8s overlay wrapper.
@@ -76,7 +76,7 @@ COPY --from=treesitter-builder /tmp/libastonish-treesitter.so /usr/lib/astonish/
 #   git, gh, vim, nano, build-essential, curl, ca-certificates, gnupg,
 #   openssl, uv, passwd
 #
-# We install only what's missing for full Astonish parity + CloakBrowser/KasmVNC.
+# We install only what's missing for full Astonish parity + Chromium/KasmVNC.
 
 # Ensure apt lists directory exists (NVIDIA base cleans it aggressively)
 RUN mkdir -p /var/lib/apt/lists/partial
@@ -93,10 +93,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-pip python3-venv \
       # ripgrep — fast code search used by grep_search and find_files tools
       ripgrep \
-      # --- CloakBrowser shared library dependencies ---
-      # CloakBrowser is a standalone binary (not apt-installed), so all shared
-      # libraries it links against must be explicitly listed.
-      xvfb \
+      # --- Chromium shared library dependencies ---
+      # Apt resolves Chromium dependencies; these also support KasmVNC.
       ffmpeg \
       fonts-liberation fonts-noto-color-emoji \
       fonts-freefont-ttf fonts-wqy-zenhei fonts-ipafont-gothic \
@@ -124,9 +122,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN npm install -g tavily-mcp@latest
 
 # ===========================================================================
-# CloakBrowser + KasmVNC
+# Chromium + KasmVNC
 # ===========================================================================
-# CloakBrowser is a patched Chromium with anti-detection (fingerprint spoofing).
 # KasmVNC provides VNC/websocket access for visual browser handoff.
 # Architecture: amd64 only.
 
@@ -196,28 +193,24 @@ RUN printf "kasmvnc\nkasmvnc\n" | /usr/bin/kasmvncpasswd -u user -w /home/browse
     && cp /home/browser/.kasmpasswd /root/.kasmpasswd \
     && chmod 644 /home/browser/.kasmpasswd
 
-# --- CloakBrowser ---
-# Install into system Python (3.12) so it's importable at runtime via:
-#   python3 -c "from cloakbrowser.config import get_binary_path; print(get_binary_path())"
-# Then download the stealth Chromium binary into /home/browser/.cloakbrowser/
-# NOTE: The installer tries to launch chrome to verify, which segfaults under QEMU
-# emulation (the binary is native amd64 but QEMU can't emulate it fully). We ignore
-# the exit code and verify the binary exists instead.
-RUN /usr/local/bin/uv pip install --system --break-system-packages --python /usr/bin/python3 cloakbrowser \
-    && (HOME=/home/browser /usr/bin/python3 -m cloakbrowser install || true) \
-    && test -x /home/browser/.cloakbrowser/chromium-*/chrome
+# --- Native Chromium (Ubuntu Noble's stock chromium-browser is snap-only) ---
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends software-properties-common \
+    && add-apt-repository -y ppa:xtradeb/apps \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends chromium \
+    && test -x /usr/bin/chromium \
+    && rm -rf /var/lib/apt/lists/*
 
-# Fix ownership of browser home directory and ensure CloakBrowser + KasmVNC
+# Fix ownership of browser home directory and ensure Chromium + KasmVNC
 # are accessible to the sandbox user (supervisor demotes exec to user "sandbox").
 # The sandbox user needs to:
 #   - Traverse /home/browser (useradd creates it with 0750 — must be 0755)
-#   - Execute the CloakBrowser binary (under .cloakbrowser/)
 #   - Read KasmVNC config, certs, and xstartup (under .vnc/)
 #   - Write KasmVNC runtime files: pid, log, lock (under .vnc/ — must be 0777)
 #   - Start vncserver with HOME=/home/browser
 RUN chown -R browser:browser /home/browser \
     && chmod 755 /home/browser \
-    && chmod -R 755 /home/browser/.cloakbrowser \
     && chmod -R 777 /home/browser/.vnc \
     && chmod 644 /home/browser/.vnc/snakeoil.key /home/browser/.vnc/snakeoil.pem \
     && touch /home/browser/.Xauthority && chmod 666 /home/browser/.Xauthority

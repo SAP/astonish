@@ -45,8 +45,6 @@ interface Settings {
 interface BrowserConfig {
   chrome_path?: string
   remote_cdp_url?: string
-  fingerprint_seed?: string
-  fingerprint_platform?: string
 }
 
 interface InstallResult extends McpInstallResult {
@@ -78,8 +76,7 @@ const PROVIDERS: ProviderDef[] = [
 ]
 
 const BROWSER_ENGINES: BrowserEngine[] = [
-  { id: 'default', name: 'Default Chromium', description: 'Auto-downloaded by Astonish. No setup needed.', recommended: true },
-  { id: 'cloakbrowser', name: 'CloakBrowser', description: 'Anti-detect Chromium with C++ stealth patches. Install via CLI.' },
+  { id: 'default', name: 'Default Chromium', description: 'Use installed Chromium in headed mode. No first-use browser download.', recommended: true },
   { id: 'custom', name: 'Custom Chrome', description: 'Use your own Chrome/Chromium binary.' },
   { id: 'remote', name: 'Remote Browser', description: 'Connect to Chrome running on another machine via CDP.' },
 ]
@@ -354,36 +351,19 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
   // Step 6: Save browser config
   const handleSaveBrowser = async () => {
     setIsLoading(true)
+    setBrowserSaved(false)
     setError(null)
     try {
-      const browserConfig: BrowserConfig = {}
-      if (browserEngine === 'default') {
-        browserConfig.chrome_path = ''
-        browserConfig.remote_cdp_url = ''
-        browserConfig.fingerprint_seed = ''
-        browserConfig.fingerprint_platform = ''
-      } else if (browserEngine === 'custom') {
-        browserConfig.chrome_path = browserCustomPath
-        browserConfig.remote_cdp_url = ''
-        browserConfig.fingerprint_seed = ''
-        browserConfig.fingerprint_platform = ''
-      } else if (browserEngine === 'remote') {
-        const port = browserRemotePort || '9222'
-        browserConfig.remote_cdp_url = `ws://${browserRemoteHost}:${port}`
-        browserConfig.chrome_path = ''
-        browserConfig.fingerprint_seed = ''
-        browserConfig.fingerprint_platform = ''
+      const browserConfig: BrowserConfig = {
+        chrome_path: browserEngine === 'custom' ? browserCustomPath : '',
+        remote_cdp_url: browserEngine === 'remote' ? `ws://${browserRemoteHost}:${browserRemotePort || '9222'}` : '',
       }
-      // CloakBrowser is configured via CLI only — no changes needed
-
-      if (browserEngine !== 'cloakbrowser') {
-        const res = await fetch('/api/settings/full', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ browser: browserConfig })
-        })
-        if (!res.ok) throw new Error('Failed to save browser config')
-      }
+      const res = await fetch('/api/settings/full', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ browser: browserConfig })
+      })
+      if (!res.ok) throw new Error('Failed to save browser config')
       setBrowserSaved(true)
     } catch (err: any) {
       setError(err.message || 'Failed to save browser settings')
@@ -447,7 +427,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
       case 4: return instanceName.trim() !== ''
       case 5: return selectedModel !== ''
       case 6: return webInstalled || webSkipped
-      case 7: return browserSaved || browserEngine === 'default'
+      case 7: return browserSaved
       case 8: return sandboxDone || sandboxSkipped || (sandboxStatus as any)?.baseTemplateExists
       default: return true
     }
@@ -1000,27 +980,16 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
               </div>
             )}
 
-            {browserEngine === 'cloakbrowser' && (
-              <div className="p-4 rounded-lg mb-4 bg-primary/5 border border-primary/20">
-                <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                  CloakBrowser requires dependency installation via the CLI.
-                  Run <code className="text-primary">astonish config browser</code> to set it up.
-                </p>
-              </div>
-            )}
-
             {error && <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center gap-2 mb-4"><AlertCircle size={18} className="text-red-400" /><span className="text-sm text-red-400">{error}</span></div>}
 
-            {browserEngine !== 'default' && browserEngine !== 'cloakbrowser' && (
-              <button
-                onClick={handleSaveBrowser}
-                disabled={isLoading || (browserEngine === 'custom' && !browserCustomPath) || (browserEngine === 'remote' && !browserRemoteHost)}
-                className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-                style={{ background: browserSaved ? 'var(--bg-tertiary)' : 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: browserSaved ? 'var(--text-secondary)' : 'white' }}
-              >
-                {isLoading ? <><Loader2 size={18} className="animate-spin" />Saving...</> : browserSaved ? <><Check size={18} />Saved</> : <><Check size={18} />Save Browser Config</>}
-              </button>
-            )}
+            <button
+              onClick={handleSaveBrowser}
+              disabled={isLoading || (browserEngine === 'custom' && !browserCustomPath) || (browserEngine === 'remote' && !browserRemoteHost)}
+              className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              style={{ background: browserSaved ? 'var(--bg-tertiary)' : 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: browserSaved ? 'var(--text-secondary)' : 'var(--brand-foreground)' }}
+            >
+              {isLoading ? <><Loader2 size={18} className="animate-spin" />Saving...</> : browserSaved ? <><Check size={18} />Saved</> : <><Check size={18} />Save Browser Config</>}
+            </button>
           </div>
         )
 

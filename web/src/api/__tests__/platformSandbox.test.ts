@@ -17,7 +17,7 @@ describe('baseSandboxIsLive', () => {
   it('treats Incus leftover config as not live', () => {
     expect(baseSandboxIsLive(summary({
       legacy_config: true,
-      config: { core: true, optional_tools: [], browser: { engine: 'cloakbrowser' } },
+      config: { core: true, optional_tools: [], browser: { engine: 'default' } },
       configured_at: '2026-09-06T20:02:59Z',
     }))).toBe(false)
   })

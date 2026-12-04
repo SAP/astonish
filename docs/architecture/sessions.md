@@ -6,6 +6,10 @@ Sessions persist the conversation state between the user and the agent across tu
 
 Sessions are the backbone of continuity -- they store the full conversation history (user messages, LLM responses, tool calls, tool results) that gets replayed to the LLM on each turn to maintain context.
 
+## Local Code request identity
+
+The Code turn driver binds `store.WithUserID` to `effectiveUserID()` and `store.WithSessionID` to the effective session being driven, after any compaction selection. Delegation therefore validates the persisted parent against the same directory-scoped owner used by the ADK runner, rather than the shared factory's system-user fallback. Parent metadata and scoped session reads remain mandatory ownership checks. Acceptance exercises the public `delegate_tasks` tool through `RunTurn` without overriding manager identity, then loads child details live and after reopening storage and rolls back the delegated turn.
+
 ## Ownership at remote boundaries
 
 Session-ID authorization requires a stored session even for platform administrators. A scoped-store miss never falls back to daemon-local session metadata. Team session `Get` enforces any supplied `UserID` before loading events; an empty identity is reserved for trusted internal team/fleet lookups, not HTTP authorization.

@@ -208,7 +208,8 @@ type Manager struct {
 	containerIP string
 	// browserProcess keeps the browser exec session alive. When non-nil, closing
 	// it terminates KasmVNC + Chrome + socat inside the container.
-	browserProcess io.Closer
+	containerDisconnect func() error
+	browserProcess      io.Closer
 	// sessionID is the agent session this Manager is bound to.
 	sessionID string
 	// sessionAliases maps delegate sub-agent session IDs to their parent
@@ -1158,6 +1159,7 @@ func (m *Manager) connectContainerCDP() (*rod.Browser, error) {
 	}
 
 	m.browser = b
+	m.containerDisconnect = ws.Close
 	m.cdpURL = cdpURL
 
 	// Detect version from the remote browser for UA matching.

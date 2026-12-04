@@ -2376,6 +2376,10 @@ func (b *localAgentBackend) driveTurn(
 	emit func(string, map[string]any),
 	routingLLM *routing.RoutingLLM,
 ) bool {
+	// Bind the effective Code session identity for request-scoped consumers,
+	// including delegates. The shared factory's system user is not this owner.
+	ctx = store.WithUserID(ctx, b.effectiveUserID())
+	ctx = store.WithSessionID(ctx, sessionID)
 	runtime, err := b.localPlanRuntime(ctx, sessionID, emit)
 	if err != nil {
 		emit("error", map[string]any{"error": err.Error()})

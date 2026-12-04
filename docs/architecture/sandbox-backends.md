@@ -539,6 +539,12 @@ Fleet templates are not a separate scope: they are `scope='team'` rows with `pur
 
 Each template owns a **top layer** (`top_layer_id`) and inherits all ancestor layers. A session from template `T` composes the full chain from the bottom layer of the root ancestor to `T.top_layer_id` as ordered `lowerdir`s (see §5.3). Layers are content-addressed and shared (see §5.11).
 
+The runtime carries the chain oldest-first: literal seed `@base`, configured platform ancestor layers, then team ancestor/top layers. The entrypoint translates that order into overlay precedence; team files override platform/base files, and the session writable upper overrides all template layers. Studio must acquire its first pooled client through `GetPoolClientFromContext` using the bound scoped runtime inputs—even when acquisition is for email catalog construction or drill credential readiness. A plain `GetOrCreate` at those boundaries pins an empty recipe before browser, shell or MCP can supply the resolved chain. Existing clients and retained session recipes remain pinned; this rule does not authorize automatic rebasing.
+
+`TestStudioChatRuntimeFactoryPinsOrderedLayerChain` covers first acquisition for seed, platform, team and multiple ancestors. The opt-in `TestStudioChatOrderedLayersDockerLive` uses an existing configured platform layer and disposable team delta, invokes the real scoped `browser_navigate` tool first, and checks live chain order plus a team file override without installing packages.
+
+Visual browser sharing has a session lifetime, not a model-turn lifetime. Scoped Studio turn cleanup closes its CDP socket without sending `Browser.close` to session-owned Chromium. An active handoff transfers its manager to the owner-scoped handoff registry until the authenticated owner's Done action or the existing 30-minute expiry; later turns can reconnect to the same browser without revoking the viewer token. Done ends sharing, not the browser session. Turn tool authority remains canceled, and detached managers cannot start new tool work. `TestScopedBrowserSharingSurvivesTurnCleanup` covers token/Done ownership after cancellation, and the Docker live acceptance checks page survival across cleanup and a second scoped turn.
+
 Template creation, refresh, and deletion are interface operations on `SandboxBackend` (§3.3). Scope-aware default resolution (§5.13) is implemented in calling code over the interface, not in the backend itself -- backends do not know about orgs/teams/users.
 
 ### 3.9 The `@base` template

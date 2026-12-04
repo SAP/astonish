@@ -165,7 +165,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		if r.Backend != nil && r.Pool != nil {
 			r.EmailTools, err = ScopedChatEmailTools(ScopedChatEmailOptions{
 				Inputs: req.Inputs, Scope: chatruntime.ResourceScopePersonal,
-				Backend: r.Backend, Client: r.Pool.GetOrCreate(req.SessionID), SessionID: req.SessionID,
+				Backend: r.Backend, Client: sandbox.GetPoolClientFromContext(bound, r.Pool, req.SessionID), SessionID: req.SessionID,
 			})
 			if err != nil {
 				return nil, err
@@ -329,7 +329,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		}
 		return size, nil
 	}
-	register, release, err := api.BindScopedBrowserHandoff(ctx, sessionID, mgr)
+	register, release, err := api.BindPersistentScopedBrowserHandoff(ctx, sessionID, mgr, mgr.ReleaseContainerConnection)
 	if err != nil {
 		cancelLifetime()
 		return nil, err
@@ -344,7 +344,16 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 	}
 	r.BrowserManager, r.BrowserTools = mgr, browserTools
 	var once sync.Once
-	return func() { once.Do(func() { cancelLifetime(); release(); mgr.Cleanup() }) }, nil
+	return func() {
+		once.Do(func() {
+			cancelLifetime()
+			if release() {
+				mgr.DetachContainerConnection()
+			} else {
+				mgr.ReleaseContainerConnection()
+			}
+		})
+	}, nil
 }
 
 func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks ChatRuntimeHooks) (_ *ChatFactoryResult, err error) {
@@ -1138,7 +1147,12 @@ func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, re
 				return err
 			}
 			if pool != nil {
-				client := pool.GetOrCreate(sessionID)
+				bound, release, err := binding.bind(current)
+				defer release()
+				if err != nil {
+					return err
+				}
+				client := sandbox.GetPoolClientFromContext(bound, pool, sessionID)
 				if client == nil {
 					return fmt.Errorf("scoped drill credential sandbox client unavailable")
 				}

@@ -325,6 +325,9 @@ type scopedBrowserHandoff struct {
 	container string
 	manager   *browser.Manager
 	created   time.Time
+	detached  bool
+	dispose   func()
+	expiry    *time.Timer
 }
 
 var scopedBrowserHandoffs = struct {
@@ -336,6 +339,21 @@ var scopedBrowserHandoffs = struct {
 // manager. The returned release must run before that manager is disposed.
 // Tokens retain their existing format, lifetime and middleware validation.
 func BindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browser.Manager) (func(string, string) (string, error), func(), error) {
+	register, release, err := bindScopedBrowserHandoff(ctx, sessionID, mgr, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return register, func() { release() }, nil
+}
+
+// BindPersistentScopedBrowserHandoff transfers active visual sharing to the
+// owner-scoped registry on turn cleanup. Done/expiry disposes that detached
+// manager; no tool invocation may outlive the original request authority.
+func BindPersistentScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browser.Manager, dispose func()) (func(string, string) (string, error), func() bool, error) {
+	return bindScopedBrowserHandoff(ctx, sessionID, mgr, dispose)
+}
+
+func bindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browser.Manager, dispose func()) (func(string, string) (string, error), func() bool, error) {
 	owner, ok := execution.PrincipalFromContext(ctx)
 	if !ok || owner.Validate() != nil || owner.Subject == "" || sessionID == "" || mgr == nil {
 		return nil, nil, fmt.Errorf("authenticated browser session required")
@@ -352,6 +370,12 @@ func BindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browse
 			if time.Since(old.created) > 30*time.Minute {
 				delete(scopedBrowserHandoffs.active, old)
 				browser.GetHandoffTokenRegistry().Revoke(old.container)
+				if old.expiry != nil {
+					old.expiry.Stop()
+				}
+				if old.detached && old.dispose != nil {
+					go old.dispose()
+				}
 				continue
 			}
 			if old != entry && old.container == container {
@@ -366,14 +390,33 @@ func BindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browse
 		scopedBrowserHandoffs.active[entry] = struct{}{}
 		return token, nil
 	}
-	release := func() {
+	release := func() bool {
 		scopedBrowserHandoffs.Lock()
 		defer scopedBrowserHandoffs.Unlock()
 		closed = true
 		if _, active := scopedBrowserHandoffs.active[entry]; active {
+			if dispose != nil {
+				entry.detached, entry.dispose = true, dispose
+				if entry.expiry == nil {
+					entry.expiry = time.AfterFunc(time.Until(entry.created.Add(30*time.Minute)), func() {
+						scopedBrowserHandoffs.Lock()
+						_, active := scopedBrowserHandoffs.active[entry]
+						delete(scopedBrowserHandoffs.active, entry)
+						if active {
+							browser.GetHandoffTokenRegistry().Revoke(entry.container)
+						}
+						scopedBrowserHandoffs.Unlock()
+						if active {
+							dispose()
+						}
+					})
+				}
+				return true
+			}
 			delete(scopedBrowserHandoffs.active, entry)
 			browser.GetHandoffTokenRegistry().Revoke(entry.container)
 		}
+		return false
 	}
 	return register, release, nil
 }
@@ -409,8 +452,16 @@ func BrowserHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
 	delete(scopedBrowserHandoffs.active, target)
 	browser.GetHandoffTokenRegistry().Revoke(target.container)
 	// Keep release from disposing the manager until StopHandoff completes.
+	if target.expiry != nil {
+		target.expiry.Stop()
+	}
 	target.manager.StopHandoff()
+	dispose := target.dispose
+	detached := target.detached
 	scopedBrowserHandoffs.Unlock()
+	if detached && dispose != nil {
+		dispose()
+	}
 	respondJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "browser sharing session ended",

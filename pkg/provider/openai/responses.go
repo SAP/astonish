@@ -92,6 +92,16 @@ func toResponsesRequest(req *model.LLMRequest, modelName string, messages []open
 			responseReq.Text = &openai.ResponseTextConfig{Format: &openai.ResponseTextFormat{Type: "json_object"}}
 			if req.Config.ResponseJsonSchema != nil {
 				responseReq.Text.Format = &openai.ResponseTextFormat{Type: "json_schema", Name: "structured_response", Schema: req.Config.ResponseJsonSchema, Strict: true}
+			} else {
+				// JSON-object validation checks input messages, not the separate
+				// instructions field where flow system prompts are translated.
+				// Keep the original prompts and history intact, and make the format
+				// directive explicit in input for both streaming and ordinary calls.
+				responseReq.Input = append([]any{openai.ResponseInputMessage{
+					Type:    "message",
+					Role:    openai.ChatMessageRoleDeveloper,
+					Content: "Return only a valid JSON object, without markdown formatting or additional text.",
+				}}, input...)
 			}
 		}
 	}

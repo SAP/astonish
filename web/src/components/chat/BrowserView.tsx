@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Monitor, ExternalLink, Check, Maximize2, Minimize2, X } from 'lucide-react'
 
 export interface BrowserHandoffData {
@@ -26,6 +26,31 @@ export default function BrowserView({ data, theme, onDone, fillHeight = false }:
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isDone, setIsDone] = useState(false)
   const [iframeLoaded, setIframeLoaded] = useState(false)
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const viewerRef = useRef<HTMLDivElement>(null)
+  const viewerUrl = useMemo(() => {
+    const url = new URL(data.vncProxyUrl, window.location.origin)
+    const settings = new URLSearchParams(url.hash.slice(1))
+    // KasmVNC defaults to remote resize, which the fixed sandbox display
+    // rejects. Scale the complete framebuffer locally instead of cropping it.
+    settings.set('resize', 'scale')
+    url.hash = settings.toString()
+    return url.toString()
+  }, [data.vncProxyUrl])
+  const fitViewer = useCallback(() => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { action: 'resize', value: 'scale' },
+      new URL(viewerUrl).origin,
+    )
+  }, [viewerUrl])
+
+  useEffect(() => {
+    if (!iframeLoaded || isDone) return
+    fitViewer()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitViewer)
+    if (viewerRef.current) observer?.observe(viewerRef.current)
+    return () => observer?.disconnect()
+  }, [iframeLoaded, isDone, isFullscreen, fitViewer])
 
   const handleDone = useCallback(async () => {
     setIsDone(true)
@@ -97,7 +122,7 @@ export default function BrowserView({ data, theme, onDone, fillHeight = false }:
 
         <div className="flex items-center gap-1 ml-auto shrink-0">
           <a
-            href={data.vncProxyUrl}
+            href={viewerUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="p-1 rounded hover:bg-cyan-500/10 transition-colors"
@@ -129,14 +154,15 @@ export default function BrowserView({ data, theme, onDone, fillHeight = false }:
       </div>
 
       {/* KasmVNC iframe */}
-      <div className="relative flex-1 min-h-0" style={{ minHeight: iframeMinHeight }}>
+      <div ref={viewerRef} className="relative flex-1 min-h-0 overflow-hidden" style={{ minHeight: iframeMinHeight }}>
         {!iframeLoaded && (
           <div className="absolute inset-0 flex items-center justify-center" style={{ color: 'var(--text-muted)' }}>
             <span className="text-sm">Loading browser view...</span>
           </div>
         )}
         <iframe
-          src={data.vncProxyUrl}
+          ref={iframeRef}
+          src={viewerUrl}
           className="w-full h-full border-0"
           style={{
             minHeight: isFullscreen || fillHeight ? '100%' : '500px',

@@ -14,7 +14,6 @@ import (
 
 	adkagent "google.golang.org/adk/agent"
 	adkmodel "google.golang.org/adk/model"
-	"google.golang.org/adk/runner"
 	adksession "google.golang.org/adk/session"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
@@ -23,6 +22,8 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/tools"
+	"github.com/SAP/astonish/pkg/tui/backend"
+	"github.com/SAP/astonish/pkg/tui/events"
 )
 
 // codeDelegateGraphToolset stands in only for the configured MCP transport.
@@ -93,7 +94,7 @@ func TestCodeDelegateCoreOnlyGraphAndCappedGrepAcceptance(t *testing.T) {
 	wired, err := NewWiredChatAgent(ctx, &ChatFactoryConfig{
 		AppConfig: appConfig, CodeMode: true, AutoApprove: true,
 		AllowMissingProvider: true, WorkspaceDir: b.workingDir,
-		SessionService: b.sessionSvc,
+		SessionService: b.fileStore,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +107,7 @@ func TestCodeDelegateCoreOnlyGraphAndCappedGrepAcceptance(t *testing.T) {
 	if wired.SwappableLLM == nil {
 		t.Fatal("factory did not expose its swappable provider")
 	}
-	mgr.AppName, mgr.UserID = codeAppName, b.effectiveUserID()
+	// Keep the factory's identity defaults: the Code turn must bind its owner.
 	mgr.Config.MaxRetries = 1
 	mgr.Config.TaskTimeout = 12 * time.Second
 	mgr.Config.InactivityTimeout = 10 * time.Second
@@ -217,17 +218,19 @@ func TestCodeDelegateCoreOnlyGraphAndCappedGrepAcceptance(t *testing.T) {
 	}
 	wired.SwappableLLM.Swap(parent)
 	id := seedSession(t, b, "Investigate with a core-only Code delegate")
-	root, err := adkagent.New(adkagent.Config{Name: codeAppName, Run: wired.ChatAgent.Run})
+	b.sessionID, b.result, b.configured, b.autoApprove = id, wired, true, true
+	b.appConfig = appConfig
+	// Avoid external bootstrap; MCP transport remains the fixture above.
+	if err := os.MkdirAll(filepath.Join(b.workingDir, ".codegraph"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := b.RunTurn(ctx, "Run the investigation", backend.TurnOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rnr, err := runner.New(runner.Config{AppName: codeAppName, Agent: root, SessionService: b.sessionSvc})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, err := range rnr.Run(ctx, b.effectiveUserID(), id, genai.NewContentFromText("Run the investigation", genai.RoleUser), adkagent.RunConfig{}) {
-		if err != nil {
-			t.Fatalf("parent runtime: %v", err)
+	for ev := range stream {
+		if ev.Kind == events.KindError {
+			t.Fatalf("Code turn: %+v", ev)
 		}
 	}
 	if ctx.Err() != nil {
@@ -269,5 +272,20 @@ func TestCodeDelegateCoreOnlyGraphAndCappedGrepAcceptance(t *testing.T) {
 	if strings.Join(calls, ",") != "codegraph_explore,grep_search" {
 		t.Fatalf("persisted child tool sequence = %v", calls)
 	}
-	t.Logf("core-only Code child declared and ran graph first; real rg returned %d retained matches, capped at %d bytes, in %s", grepResult.Total, headLimit, grepElapsed)
+	task := events.DelegationTaskState{Name: result.Results[0].Name, BatchID: result.BatchID, TaskID: result.Results[0].TaskID, ChildSessionID: result.Results[0].ChildSessionID, Attempt: 1}
+	for _, current := range []*localAgentBackend{b, newFileStoreBackend(t, b.fileStore.BaseDir(), b.effectiveUserID())} {
+		current.sessionID = id
+		rows, err := current.LoadDelegationDetail(ctx, task)
+		if err != nil || len(rows) < 5 || rows[0].Text == "" {
+			meta, _ := b.fileStore.GetSessionMeta(task.ChildSessionID)
+			t.Fatalf("live/reopened delegate detail: task=%+v meta=%+v rows=%+v err=%v", task, meta, rows, err)
+		}
+	}
+	if _, err := b.RollbackTo(ctx, id+":1"); err != nil {
+		t.Fatalf("rollback after public Code delegation: %v", err)
+	}
+	if meta, _ := b.fileStore.GetSessionMeta(task.ChildSessionID); meta != nil {
+		t.Fatalf("rollback did not remove delegate: meta=%+v", meta)
+	}
+	t.Logf("Code RunTurn delegated with factory identity defaults; live/reopened detail and rollback verified; real rg returned %d retained matches, capped at %d bytes, in %s", grepResult.Total, headLimit, grepElapsed)
 }

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,13 @@ import (
 
 	"github.com/SAP/astonish/pkg/store"
 )
+
+type BotKnowledgeRotationHome interface {
+	CheckBotKnowledgeRotation(context.Context, *BotHomeBinding) error
+}
+
+const BotKnowledgeRotationProtocol = "bot_knowledge_rotation_v1"
+const workspaceKnowledgeCapabilities = "knowledge-capabilities"
 
 const workspaceScript = "script"
 
@@ -20,8 +28,13 @@ func DecodeBotKnowledgeWorkspaceError(raw []byte) error {
 	var response struct {
 		Code string `json:"error_code"`
 	}
-	if json.Unmarshal(raw, &response) == nil && response.Code == BotKnowledgeWorkspaceStaleCASCode {
-		return store.ErrBotKnowledgeStaleCAS
+	if json.Unmarshal(raw, &response) == nil {
+		switch response.Code {
+		case BotKnowledgeWorkspaceStaleCASCode:
+			return store.ErrBotKnowledgeStaleCAS
+		case "bot_knowledge_quota_v1":
+			return store.ErrBotKnowledgeQuota
+		}
 	}
 	return nil
 }
@@ -81,7 +94,7 @@ func IsCompiledWorkspaceOperation(value any) bool {
 		return false
 	}
 	switch op {
-	case "publish", "resolve", "read", "write", "snapshot", "list", workspaceKnowledgeSnapshot, workspaceKnowledgePublish, workspaceKnowledgeVerify, "restore", workspaceScript:
+	case "publish", "resolve", "read", "write", "snapshot", "list", workspaceKnowledgeSnapshot, workspaceKnowledgeCapabilities, workspaceKnowledgePublish, workspaceKnowledgeVerify, "restore", workspaceScript:
 		return true
 	default:
 		return false

@@ -26,6 +26,315 @@ import (
 	"github.com/SAP/astonish/pkg/store/entstore"
 )
 
+type retentionHTTPStore struct{ store.BotStore }
+
+func (s *retentionHTTPStore) ListBotKnowledgeRetention(context.Context, store.BotID, store.BotKnowledgeRetentionQuery) (*store.BotKnowledgeRetentionPage, error) {
+	return &store.BotKnowledgeRetentionPage{Metadata: store.BotKnowledgeRetentionMetadata{Version: 1, Revision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), Entries: []store.BotKnowledgeRetentionEntry{}}, Retired: []store.BotKnowledgeRetirement{}}, nil
+}
+func (s *retentionHTTPStore) UpdateBotKnowledgeRetention(context.Context, store.BotID, store.BotKnowledgeRetentionUpdate) error {
+	return store.ErrBotConflict
+}
+func TestBotKnowledgeRetentionHTTPEmptyBoundary(t *testing.T) {
+	actor := uuid.NewString()
+	ctx, err := execution.WithPrincipal(context.Background(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: actor, OrgSlug: "org", TeamSlug: "team", Authenticated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = store.WithTenantContext(ctx, &store.TenantContext{OrgSlug: "org", TeamSlug: "team", UserID: actor})
+	ctx = store.WithServices(ctx, &store.Services{Bots: &retentionHTTPStore{}})
+	router := mux.NewRouter()
+	registerBotDocumentRoutes(router)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { router.ServeHTTP(w, r.WithContext(ctx)) }))
+	defer server.Close()
+	response, err := http.Get(server.URL + "/api/studio/bots/" + uuid.NewString() + "/knowledge-retention?scope=team&limit=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatal(response.Status, string(body))
+	}
+	var page store.BotKnowledgeRetentionPage
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil || page.Metadata.Revision != 1 || len(page.Metadata.Entries) != 0 {
+		t.Fatal("loopback empty listing", err)
+	}
+}
+
+type retentionHTTPPublisher struct {
+	store.BotFiles
+	repo        store.BotStore
+	physical    map[string]store.BotKnowledgeFileSummary
+	recallError error
+	fail        bool
+	calls       int
+	last        store.BotKnowledgeExtraction
+}
+
+func (p *retentionHTTPPublisher) snapshot(context.Context) ([]store.BotKnowledgeFileSummary, error) {
+	if p.recallError != nil {
+		return nil, p.recallError
+	}
+	out := []store.BotKnowledgeFileSummary{}
+	for _, f := range p.physical {
+		out = append(out, f)
+	}
+	return out, nil
+}
+func (p *retentionHTTPPublisher) ReadCommitted(c context.Context, id store.BotID) (store.BotKnowledgeRecallProjection, error) {
+	return p.repo.(store.BotKnowledgeRecallStore).ReadCommittedBotKnowledge(c, id, p.snapshot)
+}
+func (p *retentionHTTPPublisher) PublishCommitted(c context.Context, l store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction) error {
+	p.calls++
+	p.last = r.Clone()
+	c = entstore.WithBotKnowledgeRotationSnapshot(c, p.snapshot)
+	return entstore.PublishBotKnowledgeExtraction(c, p.repo, l, r.Revision, func(ctx context.Context, current store.BotKnowledgeExtraction, check func(context.Context) error) ([]store.BotKnowledgeFileReadback, error) {
+		p.last = current.Clone()
+		if p.fail {
+			return nil, errors.New("controlled retained publication unavailable")
+		}
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
+		if err := current.ValidateRotationPublication(); err != nil {
+			return nil, err
+		}
+		fresh := map[string]store.BotKnowledgeFileSummary{}
+		for path, f := range p.physical {
+			fresh[path] = f
+		}
+		for _, ret := range current.PublicationPlan.Retirements {
+			if fresh[ret.Identity.Path].Digest != ret.Identity.Digest {
+				return nil, store.ErrBotKnowledgeStaleCAS
+			}
+			delete(fresh, ret.Identity.Path)
+		}
+		out := []store.BotKnowledgeFileReadback{}
+		for _, q := range current.Decision.Proposals {
+			if fresh[q.Path].Digest != q.ExpectedDigest {
+				return nil, store.ErrBotKnowledgeStaleCAS
+			}
+			f := store.BotKnowledgeFileSummary{Path: q.Path, Summary: q.Content, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte(q.Content)}).Digest()}
+			fresh[q.Path] = f
+			out = append(out, store.BotKnowledgeFileReadback{Path: f.Path, Digest: f.Digest})
+		}
+		p.physical = fresh
+		return out, nil
+	}, func(_ context.Context, _ store.BotKnowledgeExtractionLease, current store.BotKnowledgeExtraction, out []store.BotKnowledgeFileReadback) error {
+		for _, f := range out {
+			if p.physical[f.Path].Digest != f.Digest {
+				return store.ErrBotConflict
+			}
+		}
+		return nil
+	})
+}
+
+// Loopback production router + scoped SQLite + root-fenced publication; no model or compute.
+func TestBotKnowledgeRetentionHTTP(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			f := newSkillStorageHTTPFixture(t)
+			b := f.bot(scope)
+			repo := f.repo(scope)
+			c := f.context(f.owner)
+			p := &retentionHTTPPublisher{repo: repo, physical: map[string]store.BotKnowledgeFileSummary{}}
+			f.base.BotFilesFactory = func(_ context.Context, _ *store.Services, s store.BotScope) (store.BotFiles, error) {
+				if s != scope {
+					return nil, store.ErrBotForbidden
+				}
+				return p, nil
+			}
+			retention := repo.(store.BotKnowledgeRetentionStore)
+			m, err := retention.ReadBotKnowledgeRetention(c, b.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Policy.MaxEntries = 1
+			m.Revision++
+			if err = retention.SetBotKnowledgeRetention(c, b.ID, m.Revision-1, *m); err != nil {
+				t.Fatal(err)
+			}
+			teach := func(path, content, expected string) {
+				worker, lease, _ := f.claim(b, time.Minute)
+				f.finish(b, worker, lease)
+				run, err := repo.GetRun(c, b.ID, lease.RunID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				activities, err := repo.ListActivity(c, b.ID, 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sequence int64
+				for _, a := range activities {
+					if a.Kind == store.BotActivityReport && a.RunID != nil && *a.RunID == run.ID {
+						sequence = a.Sequence
+					}
+				}
+				outcome := store.BotKnowledgeOutcome{Status: string(run.Status), Answer: run.Report.Summary}
+				input := store.BotKnowledgeExtractionInput{SchemaVersion: 1, Complete: true, OwnerMessage: "Prepare a factual digest", Outcome: outcome, Source: store.BotKnowledgeExtractionSource{BotID: b.ID, RunID: run.ID, Version: run.Version, Sequence: sequence, OutcomeDigest: store.BotKnowledgeDigest(outcome)}}
+				ctx := entstore.WithBotKnowledgeSourceVerifier(c, func(_ context.Context, v store.BotKnowledgeExtractionInput) error {
+					if store.BotKnowledgeDigest(v) != store.BotKnowledgeDigest(input) {
+						return store.ErrBotForbidden
+					}
+					return nil
+				})
+				ks := repo.(store.BotKnowledgeExtractionStore)
+				record, err := ks.EnqueueBotKnowledgeExtraction(ctx, input)
+				if err != nil {
+					t.Fatal("enqueue", err)
+				}
+				l, err := ks.ClaimBotKnowledgeExtraction(ctx, input.Source, "retention-http", time.Minute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				begun, _, err := ks.BeginBotKnowledgeExtraction(ctx, l, record.Revision)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "controlled committed lesson", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalKnowledge, Path: path, Content: content, ExpectedDigest: expected}}}
+				prepared, err := ks.TransitionBotKnowledgeExtraction(ctx, store.BotKnowledgeExtractionTransition{Lease: l, ExpectedRevision: begun.Revision, From: begun.State, To: store.BotKnowledgeExtractionPrepared, Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = p.PublishCommitted(ctx, l, *prepared); err != nil {
+					t.Fatal("publish", err)
+				}
+			}
+			endpoint := skillPath(b, "/knowledge-retention")
+			page := func() store.BotKnowledgeRetentionPage {
+				return skillDecode[store.BotKnowledgeRetentionPage](t, f.request("GET", endpoint+"&limit=100", f.owner, "", 200))
+			}
+			availability := func(want string) {
+				t.Helper()
+				raw := f.request("GET", endpoint, f.owner, "", 200)
+				v := skillDecode[struct {
+					Availability botKnowledgeAvailability `json:"availability"`
+				}](t, raw)
+				if v.Availability.Status != want || v.Availability.EvaluatedAt.IsZero() {
+					t.Fatalf("availability %s: %+v", want, v)
+				}
+				if strings.Contains(string(raw), "CORRUPT_SECRET") {
+					t.Fatal("invalid bytes leaked")
+				}
+			}
+			availability("empty")
+			if v := page(); len(v.Metadata.Entries) != 0 || len(v.Retired) != 0 {
+				t.Fatal("not empty")
+			}
+			teach("knowledge/old.md", "old factual lesson", "")
+			teach("knowledge/new.md", "new factual lesson", "")
+			availability("available")
+			good := p.physical["knowledge/new.md"]
+			corrupt := good
+			corrupt.Summary = "CORRUPT_SECRET"
+			p.physical[good.Path] = corrupt
+			availability("degraded")
+			delete(p.physical, good.Path)
+			availability("degraded")
+			p.physical[good.Path] = good
+			p.recallError = errors.New("CORRUPT_SECRET storage address")
+			availability("degraded")
+			p.recallError = store.ErrBotForbidden
+			f.request("GET", endpoint, f.owner, "", 403)
+			p.recallError = nil
+			availability("available")
+			factoryBefore := f.base.BotFilesFactory
+			f.base.BotFilesFactory = nil
+			availability("unsupported")
+			f.base.BotFilesFactory = factoryBefore
+			audit := page()
+			if len(audit.Retired) != 1 || len(audit.Metadata.Entries) != 1 || audit.Retired[0].Identity.Path != "knowledge/old.md" {
+				t.Fatalf("retirement audit %+v", audit)
+			}
+			q := store.BotKnowledgeRetirementRestore{JournalID: audit.Retired[0].JournalID, Identity: audit.Retired[0].Identity, ExpectedPolicyRevision: audit.Metadata.Revision, Reason: "owner reviewed historical lesson", Confirmed: true}
+			post := func(actor string, q store.BotKnowledgeRetirementRestore, status int) []byte {
+				raw, _ := json.Marshal(q)
+				return f.request("POST", skillPath(b, "/knowledge-retention/restore"), actor, string(raw), status)
+			}
+			before := store.BotKnowledgeDigest(audit)
+			calls := p.calls
+			cancelled := q
+			cancelled.Confirmed = false
+			post(f.owner, cancelled, 400)
+			stale := q
+			stale.ExpectedPolicyRevision++
+			post(f.owner, stale, 409)
+			if scope == store.BotScopeTeam {
+				post(f.member, q, 403)
+			}
+			factory := f.base.BotFilesFactory
+			f.base.BotFilesFactory = nil
+			post(f.owner, q, 503)
+			f.base.BotFilesFactory = factory
+			if store.BotKnowledgeDigest(page()) != before || p.calls != calls {
+				t.Fatal("cancel/stale/unsupported mutated state")
+			}
+			pending, err := repo.(store.BotKnowledgeExtractionPendingStore).ListPendingBotKnowledgeExtractions(c, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now().Add(10 * time.Minute), WorkerID: "inspect", Page: store.BotPage{Limit: 100}})
+			if err != nil || len(pending) != 0 {
+				t.Fatal("unsupported queued restore", pending, err)
+			}
+			p.fail = true
+			post(f.owner, q, 500)
+			failed := p.last.Clone()
+			if failed.State != store.BotKnowledgeExtractionPrepared || failed.Decision == nil {
+				t.Fatal("failure lost prepared evidence", failed)
+			}
+			if store.BotKnowledgeDigest(page()) != before || p.physical[q.Identity.Path].Path != "" {
+				t.Fatal("failure changed active state")
+			}
+			p.fail = false
+			result := skillDecode[store.BotKnowledgeRestoreResult](t, post(f.owner, q, 200))
+			if result.State != store.BotKnowledgeExtractionCommitted || result.ExtractionID != failed.ID {
+				t.Fatal("retry did not reuse prepared restore", result)
+			}
+			restored := page()
+			found := false
+			for _, entry := range restored.Metadata.Entries {
+				if entry.Identity.Path == q.Identity.Path {
+					found = false
+					for _, protection := range entry.Protection {
+						if protection == store.BotKnowledgeProtectionPinned && entry.Identity.Digest == q.Identity.Digest {
+							found = true
+						}
+					}
+				}
+			}
+			if !found || p.physical[q.Identity.Path].Summary != "old factual lesson" || len(restored.Retired) < 2 {
+				t.Fatal("restore/audit/protection lost", restored)
+			}
+			post(f.owner, q, 409)
+			// A later committed lesson at the retired path must defeat the old reviewed request.
+			teach(q.Identity.Path, "newer factual correction", q.Identity.Digest)
+			newer := page()
+			staleHead := q
+			staleHead.ExpectedPolicyRevision = newer.Metadata.Revision
+			post(f.owner, staleHead, 409)
+			if p.physical[q.Identity.Path].Summary != "newer factual correction" {
+				t.Fatal("stale review overwrote newer head")
+			}
+			// Reopen the scoped databases and verify the read-only retirement audit.
+			stable := store.BotKnowledgeDigest(page())
+			f.reopen()
+			repo = f.repo(scope)
+			p.repo = repo
+			f.base.BotFilesFactory = factory
+			if store.BotKnowledgeDigest(page()) != stable {
+				t.Fatal("retirement audit lost on reopen")
+			}
+			if scope == store.BotScopeTeam {
+				ods, _ := f.db.ForOrg(f.org.Slug)
+				if err := ods.Teams().RemoveMember(c, f.member, f.team.ID); err != nil {
+					t.Fatal(err)
+				}
+				f.request("GET", endpoint, f.member, "", 403)
+				post(f.member, q, 403)
+			}
+		})
+	}
+}
+
 type botBoundaryStore struct {
 	store.BotStore
 	calls int

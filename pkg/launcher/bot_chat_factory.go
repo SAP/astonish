@@ -46,12 +46,13 @@ var errBotWorkHistoryExhausted = errors.New("Bot work history lookup limit exhau
 type BotChatScope struct {
 	// OwnerEmail reads fresh account/link facts; it neither grants nor sends.
 	// KnowledgeRecall reads only SQL-committed heads from the exact saved Home.
-	KnowledgeRecall func(context.Context) (store.BotKnowledgeRecallProjection, error)
-	OwnerEmail      func(context.Context) (store.BotOwnerEmailDelivery, error)
-	Services        *store.Services
-	Sessions        session.Service
-	Models          bot.ModelResolver
-	Cleanup         func()
+	KnowledgeRetrieved func(context.Context, store.BotKnowledgeRecallFile) error
+	KnowledgeRecall    func(context.Context) (store.BotKnowledgeRecallProjection, error)
+	OwnerEmail         func(context.Context) (store.BotOwnerEmailDelivery, error)
+	Services           *store.Services
+	Sessions           session.Service
+	Models             bot.ModelResolver
+	Cleanup            func()
 }
 
 // BotChatSafeResources contains only explicitly supplied, mechanically guarded
@@ -497,7 +498,7 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		// Interactive prepared plans also need the trusted classifier; installing
 		// metadata does not replace their turn authorizer with autonomy policy.
 		owner = agent.WithBotPolicyRuntime(owner, safe.PolicyRuntime)
-		binding := &botFactoryBinding{declarations: declarations, synthesisReserve: newBotSynthesisReserve(req.Budget, req.Version.Budget), research: safe.Research, owner: owner, req: req, ownerEmail: scoped.OwnerEmail, knowledgeRecall: scoped.KnowledgeRecall, verifyIsolation: safe.VerifyIsolation}
+		binding := &botFactoryBinding{declarations: declarations, synthesisReserve: newBotSynthesisReserve(req.Budget, req.Version.Budget), research: safe.Research, owner: owner, req: req, ownerEmail: scoped.OwnerEmail, knowledgeRecall: scoped.KnowledgeRecall, knowledgeRetrieved: scoped.KnowledgeRetrieved, verifyIsolation: safe.VerifyIsolation}
 		if binding.synthesisReserve != nil {
 			if req.Mandate != nil {
 				binding.synthesisReserve.authorityDeadline = req.Mandate.Authorization.Snapshot().ExpiresAt
@@ -906,17 +907,18 @@ type botFactoryBinding struct {
 	researchOnly     bool
 	tasks            *botTaskServices
 	// Captured from the genuine shared catalog, never a name-only tool lookup at dispatch.
-	publicFetch      *sandbox.NodeTool
-	taskSearch       botRunnableTool
-	taskSearchConfig *config.AppConfig
-	redactTask       func(string) string
-	research         *BotResearchEpisode
-	sharedResearch   *botConfiguredResearchTool
-	knowledgeRecall  func(context.Context) (store.BotKnowledgeRecallProjection, error)
-	ownerEmail       func(context.Context) (store.BotOwnerEmailDelivery, error)
-	owner            context.Context
-	req              bot.RunRequest
-	verifyIsolation  func(context.Context) error
+	publicFetch        *sandbox.NodeTool
+	taskSearch         botRunnableTool
+	taskSearchConfig   *config.AppConfig
+	redactTask         func(string) string
+	research           *BotResearchEpisode
+	sharedResearch     *botConfiguredResearchTool
+	knowledgeRetrieved func(context.Context, store.BotKnowledgeRecallFile) error
+	knowledgeRecall    func(context.Context) (store.BotKnowledgeRecallProjection, error)
+	ownerEmail         func(context.Context) (store.BotOwnerEmailDelivery, error)
+	owner              context.Context
+	req                bot.RunRequest
+	verifyIsolation    func(context.Context) error
 }
 
 func (b *botFactoryBinding) check(ctx context.Context) error {
@@ -1040,6 +1042,9 @@ func (b *botFactoryBinding) bind(ctx context.Context) context.Context {
 		po := agent.NewBotWorkerPromptOverridesFromBase(agent.PromptOverridesFromContext(b.owner), b.req)
 		po.PlanMode = b.req.PlanMode
 		owner = agent.WithPromptOverrides(owner, po)
+	}
+	if b.knowledgeRetrieved != nil {
+		owner = context.WithValue(owner, botKnowledgeRetrievedKey{}, botKnowledgeRetrievedCallback(b.knowledgeRetrieved))
 	}
 	return owner
 }
@@ -1283,6 +1288,9 @@ func (b *botFactoryBinding) currentMemory(ctx context.Context) (string, error) {
 		recall, err := b.knowledgeRecall(bound)
 		if errors.Is(err, store.ErrBotForbidden) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", err
+		}
+		if err != nil {
+			text += "\n\n## Learned knowledge availability\n" + botKnowledgeUnavailableAdvisory + "\n"
 		}
 		if err == nil && recall.Index != "" {
 			// JSON quoting prevents learned Markdown from forging prompt sections;

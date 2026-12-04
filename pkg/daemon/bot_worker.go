@@ -355,7 +355,14 @@ func (w *BotWorker) loadScope(ctx context.Context, r bot.RunRequest) (*launcher.
 		workspace := launcher.BotKnowledgeWorkspace{Backend: backend, Bots: repo}
 		return workspace.ReadCommitted(c, r.Bot.ID)
 	}
-	return &launcher.BotChatScope{Services: svc, Sessions: ss, Models: resolver, KnowledgeRecall: recall, OwnerEmail: w.ownerEmailResolver(r), Cleanup: func() {}}, nil
+	retrieved := func(c context.Context, file store.BotKnowledgeRecallFile) error {
+		repo := svc.Bots
+		if r.Bot.Scope == store.BotScopePersonal {
+			repo = svc.PersonalBots
+		}
+		return entstore.RecordBotKnowledgeRetrieval(c, repo, r.Run.Lease, file)
+	}
+	return &launcher.BotChatScope{Services: svc, Sessions: ss, Models: resolver, KnowledgeRecall: recall, KnowledgeRetrieved: retrieved, OwnerEmail: w.ownerEmailResolver(r), Cleanup: func() {}}, nil
 }
 
 func (w *BotWorker) Start(ctx context.Context) {

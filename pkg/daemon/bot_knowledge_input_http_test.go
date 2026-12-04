@@ -34,10 +34,13 @@ import (
 
 type knowledgeHTTPBackend struct {
 	fileFirstHTTPBackend
-	exact            sandbox.BotHomeBinding
-	root             string
-	publicationError error
-	publicationCalls int
+	exact               sandbox.BotHomeBinding
+	root                string
+	publicationError    error
+	publicationCalls    int
+	publicationReceipt  string
+	publicationReadback []store.BotKnowledgeFileReadback
+	publicationTree     map[string]string
 }
 
 func (b *knowledgeHTTPBackend) EnsureBotHome(c context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
@@ -92,41 +95,129 @@ func (b *knowledgeHTTPBackend) PublishBotKnowledge(c context.Context, h *sandbox
 	if err := check(c); err != nil {
 		return nil, err
 	}
-	out := []store.BotKnowledgeFileReadback{}
-	for _, p := range r.Decision.Proposals {
-		if !strings.HasPrefix(p.Path, "preferences/") {
-			return nil, store.ErrBotForbidden
-		}
-		old, err := b.SnapshotBotKnowledge(c, h)
-		if err != nil {
+	if r.Decision == nil || r.Decision.Validate() != nil {
+		return nil, store.ErrBotInvalid
+	}
+	if r.PublicationPlan != nil || r.PublicationPlanDigest != "" {
+		if err := r.ValidateRotationPublication(); err != nil {
 			return nil, err
 		}
-		digest := ""
-		for _, f := range old {
-			if f.Path == p.Path {
-				digest = f.Digest
+	}
+	// A saved receipt recovers physical success after a repository rollback;
+	// it never reranks retirements or reapplies proposal CAS to the post-tree.
+	receipt := store.BotKnowledgeDigest(struct {
+		Source   store.BotKnowledgeExtractionSource
+		Decision store.BotKnowledgeExtractionDecision
+		Plan     string
+	}{r.Input.Source, *r.Decision, r.PublicationPlanDigest})
+	if b.publicationReceipt == receipt {
+		if err := b.VerifyBotKnowledge(c, h, l, r, b.publicationReadback); err != nil {
+			return nil, err
+		}
+		return append([]store.BotKnowledgeFileReadback{}, b.publicationReadback...), nil
+	}
+	old, err := b.SnapshotBotKnowledge(c, h)
+	if err != nil {
+		return nil, err
+	}
+	staged := make(map[string]string, len(old))
+	digests := make(map[string]string, len(old))
+	for _, file := range old {
+		staged[file.Path], digests[file.Path] = file.Summary, file.Digest
+	}
+	if plan := r.PublicationPlan; plan != nil {
+		if len(plan.PreTree) != len(old) {
+			return nil, store.ErrBotKnowledgeStaleCAS
+		}
+		for _, identity := range plan.PreTree {
+			if digests[identity.Path] != identity.Digest {
+				return nil, store.ErrBotKnowledgeStaleCAS
 			}
 		}
-		if digest != p.ExpectedDigest {
-			return nil, store.ErrBotConflict
+		for _, retirement := range plan.Retirements {
+			delete(staged, retirement.Identity.Path)
 		}
-		if err = os.MkdirAll(filepath.Join(b.root, "preferences"), 0700); err != nil {
-			return nil, err
+	}
+	out := []store.BotKnowledgeFileReadback{}
+	for _, p := range r.Decision.Proposals {
+		if r.PublicationPlan == nil && !strings.HasPrefix(p.Path, "preferences/") {
+			return nil, store.ErrBotForbidden
 		}
-		if err = check(c); err != nil {
-			return nil, err
+		if digests[p.Path] != p.ExpectedDigest {
+			return nil, store.ErrBotKnowledgeStaleCAS
 		}
-		if err = os.WriteFile(filepath.Join(b.root, p.Path), []byte(p.Content), 0600); err != nil {
-			return nil, err
-		}
+		staged[p.Path] = p.Content
 		out = append(out, store.BotKnowledgeFileReadback{Path: p.Path, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte(p.Content)}).Digest()})
 	}
+	var total int64
+	for _, content := range staged {
+		total += int64(len(content))
+	}
+	policy := store.DefaultBotKnowledgeRetentionPolicy()
+	if r.PublicationPlan != nil {
+		policy = r.PublicationPlan.Policy
+	}
+	if len(staged) > policy.MaxEntries || total > policy.MaxBytes {
+		return nil, store.ErrBotKnowledgeQuota
+	}
+	// Build a complete invisible tree. The controlled fixture's root pointer is
+	// its publication boundary: no failed CAS, write, or barrier changes it.
+	next, err := os.MkdirTemp(filepath.Dir(b.root), ".knowledge-publication-")
+	if err != nil {
+		return nil, err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(next)
+		}
+	}()
+	for path, content := range staged {
+		filename := filepath.Join(next, path)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+			return nil, err
+		}
+	}
+	if err := check(c); err != nil {
+		return nil, err
+	}
+	b.root = next
+	b.publicationReceipt = receipt
+	b.publicationReadback = append([]store.BotKnowledgeFileReadback{}, out...)
+	b.publicationTree = staged
+	published = true
 	return out, nil
 }
-func (b *knowledgeHTTPBackend) VerifyBotKnowledge(c context.Context, h *sandbox.BotHomeBinding, _ store.BotKnowledgeExtractionLease, _ store.BotKnowledgeExtraction, out []store.BotKnowledgeFileReadback) error {
+func (b *knowledgeHTTPBackend) VerifyBotKnowledge(c context.Context, h *sandbox.BotHomeBinding, _ store.BotKnowledgeExtractionLease, r store.BotKnowledgeExtraction, out []store.BotKnowledgeFileReadback) error {
 	files, err := b.SnapshotBotKnowledge(c, h)
 	if err != nil {
 		return err
+	}
+	if b.publicationTree != nil {
+		if len(files) != len(b.publicationTree) {
+			return store.ErrBotConflict
+		}
+		for _, file := range files {
+			content, exists := b.publicationTree[file.Path]
+			if !exists || file.Summary != content {
+				return store.ErrBotConflict
+			}
+		}
+	}
+	if r.PublicationPlan != nil {
+		if err := r.ValidateRotationPublication(); err != nil {
+			return err
+		}
+		for _, retirement := range r.PublicationPlan.Retirements {
+			for _, file := range files {
+				if file.Path == retirement.Identity.Path {
+					return store.ErrBotConflict
+				}
+			}
+		}
 	}
 	for _, want := range out {
 		found := false
@@ -148,15 +239,145 @@ func TestKnowledgeInputLargeHomeHTTP(t *testing.T)      { knowledgeInputHTTP(t, 
 func TestBotKnowledgeEvidenceConflictHTTP(t *testing.T) { knowledgeInputHTTP(t, true) }
 
 func knowledgeInputHTTP(t *testing.T, conflict bool) {
-	knowledgeCorrectionHTTP(t, conflict, false, false)
+	knowledgeCorrectionHTTP(t, conflict, false, false, false)
 }
-func TestBotCausalCorrectionHTTP(t *testing.T)       { knowledgeCorrectionHTTP(t, false, true, false) }
-func TestBotAffectedFileCorrectionHTTP(t *testing.T) { knowledgeCorrectionHTTP(t, false, true, true) }
+func TestBotCausalCorrectionHTTP(t *testing.T) { knowledgeCorrectionHTTP(t, false, true, false, false) }
+func TestBotAffectedFileCorrectionHTTP(t *testing.T) {
+	knowledgeCorrectionHTTP(t, false, true, true, false)
+}
+func TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection(t *testing.T) {
+	t.Run("publisher-rotation", knowledgeHTTPPublicationRotation)
+	t.Run("publisher-atomic", knowledgeHTTPPublicationAtomic)
+	knowledgeCorrectionHTTP(t, false, false, false, true)
+}
 
-func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
+func knowledgeHTTPPublicationRotation(t *testing.T) {
+	backend := &knowledgeHTTPBackend{root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(backend.root, "knowledge"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backend.root, "knowledge/old.md"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	identity := store.BotKnowledgeEntryIdentity{Path: "knowledge/old.md", Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte("old")}).Digest(), ExtractionID: uuid.New(), Revision: 1}
+	decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "new lesson", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/new.md", Content: "new"}}}
+	policy := store.DefaultBotKnowledgeRetentionPolicy()
+	policy.MaxEntries = 1
+	plan := store.BotKnowledgePublicationPlan{Version: store.BotKnowledgeRetentionVersion, Policy: policy, PolicyRevision: 1, PreTree: []store.BotKnowledgeEntryIdentity{identity}, DecisionDigest: store.BotKnowledgeDigest(decision), Retirements: []store.BotKnowledgePlannedRetirement{{Identity: identity, Reason: store.BotKnowledgeRotationLowerValue}}}
+	record := store.BotKnowledgeExtraction{Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision), PublicationPlan: &plan, PublicationPlanDigest: store.BotKnowledgeDigest(plan)}
+	check := func(context.Context) error { return nil }
+	root := backend.root
+	plan.PolicyRevision = 0
+	record.PublicationPlanDigest = store.BotKnowledgeDigest(plan)
+	if _, err := backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check); !errors.Is(err, store.ErrBotUnsupported) || backend.root != root {
+		t.Fatalf("malformed plan published: %v", err)
+	}
+	plan.PolicyRevision = 1
+	record.PublicationPlanDigest = store.BotKnowledgeDigest(plan)
+	out, err := backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.VerifyBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, out); err != nil {
+		t.Fatal(err)
+	}
+	files, err := backend.SnapshotBotKnowledge(t.Context(), nil)
+	if err != nil || len(files) != 1 || files[0].Path != "preferences/new.md" {
+		t.Fatalf("rotation tree: %+v %v", files, err)
+	}
+	if _, err := backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check); err != nil {
+		t.Fatalf("rotation receipt recovery: %v", err)
+	}
+}
+
+func knowledgeHTTPPublicationAtomic(t *testing.T) {
+	backend := &knowledgeHTTPBackend{root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(backend.root, "preferences"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backend.root, "preferences/old.md"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner corrections", Proposals: []store.BotKnowledgeProposal{
+		{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/new.md", Content: "new"},
+		{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/old.md", Content: "corrected", ExpectedDigest: (sandbox.BotHomeWorkspaceFile{Data: []byte("wrong")}).Digest()},
+	}}
+	record := store.BotKnowledgeExtraction{Decision: &decision, DecisionDigest: store.BotKnowledgeDigest(decision)}
+	root := backend.root
+	check := func(context.Context) error { return nil }
+	if _, err := backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check); !errors.Is(err, store.ErrBotKnowledgeStaleCAS) {
+		t.Fatalf("stale CAS: %v", err)
+	}
+	files, err := backend.SnapshotBotKnowledge(t.Context(), nil)
+	if err != nil || backend.root != root || len(files) != 1 || files[0].Summary != "old" {
+		t.Fatalf("partial CAS publication: %+v %v", files, err)
+	}
+	decision.Proposals[1].ExpectedDigest = files[0].Digest
+	record.DecisionDigest = store.BotKnowledgeDigest(decision)
+	checks := 0
+	if _, err = backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, func(context.Context) error {
+		checks++
+		if checks == 2 {
+			return context.Canceled
+		}
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled barrier: %v", err)
+	}
+	if backend.root != root {
+		t.Fatal("cancelled publication changed root")
+	}
+	out, err := backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = backend.VerifyBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, out); err != nil {
+		t.Fatal(err)
+	}
+	published := backend.root
+	if _, err = backend.PublishBotKnowledge(t.Context(), nil, store.BotKnowledgeExtractionLease{}, record, check); err != nil || backend.root != published {
+		t.Fatalf("saved receipt recovery: %v", err)
+	}
+}
+
+// Only the rotation journey enables the optional protocol; legacy fixtures keep
+// exercising their original publication contract.
+type rotationKnowledgeHTTPBackend struct{ *knowledgeHTTPBackend }
+
+func (*rotationKnowledgeHTTPBackend) CheckBotKnowledgeRotation(context.Context, *sandbox.BotHomeBinding) error {
+	return nil
+}
+
+// The acceptance root composes real HTTP/SQLite journeys with controlled generation
+// and retained-file publication. Physical sandbox and live-provider proof is separate.
+func TestBotKnowledgeRotationHTTPAcceptance(t *testing.T) {
+	for _, pressure := range []string{"entries", "bytes"} {
+		t.Run(pressure, func(t *testing.T) {
+			knowledgeCorrectionHTTPMode(t, false, false, false, false, pressure)
+		})
+	}
+	// Reuse the existing all-protected capacity/causal recovery contract rather
+	// than weaken or duplicate its Held/no-model-replay assertions.
+	t.Run("held-later-fitting", func(t *testing.T) {
+		knowledgeCorrectionHTTP(t, false, false, false, true)
+	})
+}
+
+func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected, quota bool) {
+	knowledgeCorrectionHTTPMode(t, conflict, causal, affected, quota, "")
+}
+
+func knowledgeCorrectionHTTPMode(t *testing.T, conflict, causal, affected, quota bool, pressure string) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			db, owner := setupChannelResolverFixture(t, "knowledge-http", "team", "telegram", "linked")
+			var db store.PlatformBackend
+			var owner string
+			var reopen func() store.PlatformBackend
+			if pressure != "" || quota {
+				db, owner, reopen = rotationHTTPReopenFixture(t)
+			} else {
+				db, owner = setupChannelResolverFixture(t, "knowledge-http", "team", "telegram", "linked")
+			}
 			org, err := db.ForOrg("knowledge-http")
 			if err != nil {
 				t.Fatal(err)
@@ -214,13 +435,21 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 					t.Fatal(err)
 				}
 			}
-			svc := &store.Services{Bots: repo, Sessions: ss}
+			svc := &store.Services{Bots: repo, Sessions: ss, Credentials: org.ForTeam("team").Credentials()}
+			svc.BotFilesFactory = func(_ context.Context, _ *store.Services, requested store.BotScope) (store.BotFiles, error) {
+				if requested != scope {
+					return nil, store.ErrBotForbidden
+				}
+				return &launcher.BotHomeManager{Backend: &rotationKnowledgeHTTPBackend{backend}, Recovery: backend, Bots: repo, Scope: scope}, nil
+			}
 			if scope == store.BotScopePersonal {
 				svc.PersonalBots = repo
 				svc.PersonalSessions = ss
 			}
 			router := mux.NewRouter()
 			router.HandleFunc("/bots/{botID}/messages", api.BotMessageHandler).Methods("POST")
+			router.HandleFunc("/bots/{botID}/knowledge-retention", api.BotKnowledgeRetentionHandler).Methods("GET")
+			router.HandleFunc("/bots/{botID}/knowledge-retention/restore", api.BotKnowledgeRetentionRestoreHandler).Methods("POST")
 			router.HandleFunc("/bots/{botID}/sessions/{sessionID}/events", api.BotEventsHandler).Methods("GET")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requestCtx, cancelRequest := context.WithCancel(auth)
@@ -332,6 +561,272 @@ func knowledgeCorrectionHTTP(t *testing.T, conflict, causal, affected bool) {
 			d := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner correction", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/format.md", Content: "# Format\nUse compact bullets.\n"}}}
 			decision, _ := json.Marshal(d)
 			llm.response = &model.LLMResponse{Content: genai.NewContentFromText(string(decision), "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 50}}
+			restart := func() {
+				t.Helper()
+				w.Stop()
+				db = reopen()
+				if e := db.(*entstore.Store).InstallBotContentHomeBackend(backend); e != nil {
+					t.Fatal(e)
+				}
+				org, err = db.ForOrg("knowledge-http")
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo, ss = org.ForTeam("team").Bots(), org.ForTeam("team").Sessions()
+				if scope == store.BotScopePersonal {
+					repo, ss = org.ForUser(owner).Bots(), org.ForUser(owner).Sessions()
+				}
+				journal = repo.(store.BotKnowledgeExtractionStore)
+				svc.Bots, svc.Sessions = repo, ss
+				svc.Credentials = org.ForTeam("team").Credentials()
+				if scope == store.BotScopePersonal {
+					svc.PersonalBots, svc.PersonalSessions = repo, ss
+				}
+				cfg := w.config
+				cfg.Backend = db
+				w = &BotWorker{config: cfg}
+			}
+			if pressure != "" {
+				rotation := &rotationKnowledgeHTTPBackend{backend}
+				workspace := &launcher.BotKnowledgeWorkspace{Backend: rotation, Bots: repo}
+				publish := func(source *store.BotKnowledgeExtraction, proposals []store.BotKnowledgeProposal) *store.BotKnowledgeExtraction {
+					t.Helper()
+					choice := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "Controlled owner lesson", Proposals: proposals}
+					encoded, e := json.Marshal(choice)
+					if e != nil || choice.Validate() != nil {
+						t.Fatalf("invalid controlled choice: %v", e)
+					}
+					llm.response.Content = genai.NewContentFromText(string(encoded), "model")
+					if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, source); e != nil {
+						t.Fatal(e)
+					}
+					saved, e := journal.ReadBotKnowledgeExtraction(auth, source.Input.Source)
+					if e != nil || saved.State != store.BotKnowledgeExtractionCommitted {
+						t.Fatalf("lesson not committed: state=%s hold=%s err=%v", saved.State, saved.HoldReason, e)
+					}
+					return saved
+				}
+				protected := []store.BotKnowledgeProposal{
+					{Kind: store.BotKnowledgeProposalPreference, Path: "preferences/currency.md", Content: "# Currency\nPrefer EUR, not USD."},
+					{Kind: store.BotKnowledgeProposalProcedure, Path: "procedures/review.md", Content: "Ask the owner to review before publishing."},
+					{Kind: store.BotKnowledgeProposalFailure, Path: "failures/safety.md", Content: "Never disclose private credentials."},
+				}
+				publish(r, protected)
+				count, size, batchSize := 61, 30, 32
+				if pressure == "bytes" {
+					count, size, batchSize = 60, 17000, 3
+				}
+				for start := 0; start < count; start += batchSize {
+					var proposals []store.BotKnowledgeProposal
+					for n := start; n < min(start+batchSize, count); n++ {
+						content := fmt.Sprintf("General lesson %02d: ", n)
+						content += strings.Repeat("x", size-len(content))
+						proposals = append(proposals, store.BotKnowledgeProposal{Kind: store.BotKnowledgeProposalKnowledge, Path: fmt.Sprintf("knowledge/%02d.md", n), Content: content})
+					}
+					publish(commit("Retain general lessons", false), proposals)
+				}
+				before, e := workspace.ReadCommitted(auth, b.ID)
+				if e != nil || len(before.Files) != count+3 {
+					t.Fatalf("seeded tree: count=%d err=%v", len(before.Files), e)
+				}
+				var beforeBytes int
+				for _, file := range before.Files {
+					beforeBytes += len(file.Content)
+				}
+				incoming := store.BotKnowledgeProposal{Kind: store.BotKnowledgeProposalKnowledge, Path: "knowledge/new.md", Content: "A newly learned general lesson."}
+				if pressure == "bytes" {
+					incoming.Content += strings.Repeat("y", 60000)
+					if int64(beforeBytes+len(incoming.Content)) <= store.DefaultBotKnowledgeRetentionPolicy().MaxBytes {
+						t.Fatal("byte journey did not exceed the default quota")
+					}
+				}
+				rotated := publish(commit("Remember a new general lesson", false), []store.BotKnowledgeProposal{incoming})
+				wantRetirements := 1
+				if pressure == "bytes" {
+					wantRetirements = 2
+				}
+				if rotated.PublicationPlan == nil || rotated.ValidateRotationPublication() != nil || len(rotated.PublicationPlan.Retirements) != wantRetirements {
+					t.Fatalf("missing exact retirement plan: %+v", rotated.PublicationPlan)
+				}
+				for n, retirement := range rotated.PublicationPlan.Retirements {
+					if retirement.Identity.Path != fmt.Sprintf("knowledge/%02d.md", n) || retirement.Reason != store.BotKnowledgeRotationLowerValue {
+						t.Fatalf("unexpected deterministic retirement: %+v", retirement)
+					}
+				}
+				request := func(method, suffix string, body any, status int) []byte {
+					t.Helper()
+					encoded, e := json.Marshal(body)
+					if e != nil {
+						t.Fatal(e)
+					}
+					req, e := http.NewRequestWithContext(t.Context(), method, server.URL+"/bots/"+b.ID.String()+suffix+"?scope="+string(scope), bytes.NewReader(encoded))
+					if e != nil {
+						t.Fatal(e)
+					}
+					req.Header.Set("Content-Type", "application/json")
+					resp, e := server.Client().Do(req)
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer resp.Body.Close()
+					raw, e := io.ReadAll(resp.Body)
+					if e != nil || resp.StatusCode != status {
+						t.Fatalf("%s %s: status=%d body=%s err=%v", method, suffix, resp.StatusCode, raw, e)
+					}
+					return raw
+				}
+				readAudit := func() store.BotKnowledgeRetentionPage {
+					t.Helper()
+					var page store.BotKnowledgeRetentionPage
+					if e := json.Unmarshal(request(http.MethodGet, "/knowledge-retention", nil, 200), &page); e != nil {
+						t.Fatal(e)
+					}
+					return page
+				}
+				page := readAudit()
+				if len(page.Retired) != wantRetirements {
+					t.Fatalf("HTTP audit missing retirements: %+v", page)
+				}
+				calls := llm.calls
+				restart()
+				workspace.Bots = repo
+				if e := w.reconcileKnowledge(auth, repo, ss, *b); e != nil {
+					t.Fatal(e)
+				}
+				reopened := readAudit()
+				if store.BotKnowledgeDigest(page) != store.BotKnowledgeDigest(reopened) || llm.calls != calls {
+					t.Fatal("reopen changed audit or replayed generation")
+				}
+				projection, e := workspace.ReadCommitted(auth, b.ID)
+				if e != nil || len(projection.Files) != count+4-wantRetirements {
+					t.Fatalf("reopened rotated tree: %d %v", len(projection.Files), e)
+				}
+				var total int64
+				contents := map[string]string{}
+				for _, file := range projection.Files {
+					total += int64(len(file.Content))
+					contents[file.Path] = file.Content
+				}
+				if total > store.DefaultBotKnowledgeRetentionPolicy().MaxBytes || contents[incoming.Path] != incoming.Content {
+					t.Fatal("rotated tree exceeds quota or lost incoming lesson")
+				}
+				for _, p := range protected {
+					if contents[p.Path] != p.Content {
+						t.Fatalf("protected guidance lost: %s", p.Path)
+					}
+				}
+				retired := reopened.Retired[0]
+				for _, entry := range reopened.Retired {
+					if entry.Identity.Path == "knowledge/00.md" {
+						retired = entry
+					}
+				}
+				review := store.BotKnowledgeRetirementRestore{JournalID: retired.JournalID, Identity: retired.Identity, ExpectedPolicyRevision: reopened.Metadata.Revision, Reason: "Owner reviewed the exact retired lesson", Confirmed: false}
+				request(http.MethodPost, "/knowledge-retention/restore", review, 400)
+				if store.BotKnowledgeDigest(readAudit()) != store.BotKnowledgeDigest(reopened) || llm.calls != calls {
+					t.Fatal("unconfirmed restore mutated knowledge")
+				}
+				review.Confirmed = true
+				var restored store.BotKnowledgeRestoreResult
+				if e := json.Unmarshal(request(http.MethodPost, "/knowledge-retention/restore", review, 200), &restored); e != nil || restored.State != store.BotKnowledgeExtractionCommitted {
+					t.Fatalf("reviewed restore: %+v %v", restored, e)
+				}
+				restart()
+				workspace.Bots = repo
+				projection, e = workspace.ReadCommitted(auth, b.ID)
+				found := false
+				for _, file := range projection.Files {
+					if file.Path == retired.Identity.Path && file.Digest == retired.Identity.Digest && file.ExtractionID == restored.ExtractionID {
+						found = true
+					}
+				}
+				finalAudit := readAudit()
+				if e != nil || !found || len(finalAudit.Retired) < wantRetirements || llm.calls != calls {
+					t.Fatalf("restore/reopen lost exact head/history or replayed model: found=%v audit=%+v err=%v", found, finalAudit, e)
+				}
+				return
+			}
+			if quota {
+				rotation := &rotationKnowledgeHTTPBackend{knowledgeHTTPBackend: backend}
+				workspace := &launcher.BotKnowledgeWorkspace{Backend: rotation, Bots: repo}
+				// Seed via real committed sources and one-time model preparation.
+				for batch := range 2 {
+					seed := r
+					if batch != 0 {
+						seed = commit("Retain remaining preferences", false)
+					}
+					seedDecision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "owner preferences"}
+					for n := range 32 {
+						seedDecision.Proposals = append(seedDecision.Proposals, store.BotKnowledgeProposal{Kind: store.BotKnowledgeProposalPreference, Path: fmt.Sprintf("preferences/%02d.md", batch*32+n), Content: fmt.Sprintf("owner preference %02d", batch*32+n)})
+					}
+					rawSeed, _ := json.Marshal(seedDecision)
+					llm.response.Content = genai.NewContentFromText(string(rawSeed), "model")
+					if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, seed); e != nil {
+						t.Fatal(e)
+					}
+				}
+				blocked := commit("Remember an additional preference", false)
+				later := commit("Correct preferences/00.md to revised formatting", false)
+				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, later); !errors.Is(e, store.ErrBotConflict) || llm.calls != 2 {
+					t.Fatalf("causal barrier: %v calls=%d", e, llm.calls)
+				}
+				calls := backend.publicationCalls
+				rawBlocked, _ := json.Marshal(d)
+				llm.response.Content = genai.NewContentFromText(string(rawBlocked), "model")
+				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, blocked); e != nil {
+					t.Fatal(e)
+				}
+				held, e := journal.ReadBotKnowledgeExtraction(auth, blocked.Input.Source)
+				if e != nil || held.State != store.BotKnowledgeExtractionHeld || held.HoldReason != string(store.BotKnowledgeCapacityNoSafeRotation) || backend.publicationCalls != calls {
+					t.Fatalf("capacity not settled safely: %+v %v", held, e)
+				}
+				correction := d.Clone()
+				correction.Proposals[0].Path = "preferences/00.md"
+				correction.Proposals[0].ExpectedDigest = (sandbox.BotHomeWorkspaceFile{Data: []byte("owner preference 00")}).Digest()
+				correction.Proposals[0].Content = "revised owner preference"
+				rawCorrection, _ := json.Marshal(correction)
+				llm.response.Content = genai.NewContentFromText(string(rawCorrection), "model")
+				if e := w.processKnowledgeRecord(auth, repo, journal, workspace, *b, later); e != nil {
+					t.Fatal(e)
+				}
+				saved, e := journal.ReadBotKnowledgeExtraction(auth, later.Input.Source)
+				if e != nil || saved.State != store.BotKnowledgeExtractionCommitted || saved.PreparedInput == nil || len(saved.PreparedInput.PriorFiles) != 64 || llm.calls != 4 {
+					t.Fatalf("later correction: %+v %v calls=%d", saved, e, llm.calls)
+				}
+				projection, e := workspace.ReadCommitted(auth, b.ID)
+				if e != nil || len(projection.Files) != 64 {
+					t.Fatal("protected tree changed", e)
+				}
+				found := false
+				for _, file := range projection.Files {
+					if file.Path == "preferences/00.md" && file.Content == correction.Proposals[0].Content {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("correction missing")
+				}
+				callsAfterFitting := llm.calls
+				publicationCalls := backend.publicationCalls
+				restart()
+				workspace.Bots = repo
+				if e := w.reconcileKnowledge(auth, repo, ss, *b); e != nil {
+					t.Fatal(e)
+				}
+				heldAfterReopen, e := journal.ReadBotKnowledgeExtraction(auth, blocked.Input.Source)
+				if e != nil || heldAfterReopen.State != store.BotKnowledgeExtractionHeld || heldAfterReopen.HoldReason != string(store.BotKnowledgeCapacityNoSafeRotation) || llm.calls != callsAfterFitting || backend.publicationCalls != publicationCalls {
+					t.Fatalf("reopen replayed Held or fitting lesson: state=%v err=%v calls=%d publications=%d", heldAfterReopen.State, e, llm.calls, backend.publicationCalls)
+				}
+				projection, e = workspace.ReadCommitted(auth, b.ID)
+				if e != nil || len(projection.Files) != 64 {
+					t.Fatalf("reopened fitting tree: %d %v", len(projection.Files), e)
+				}
+				pending, e := repo.(store.BotKnowledgeExtractionPendingStore).ListPendingBotKnowledgeExtractions(auth, b.ID, store.BotKnowledgeExtractionPendingQuery{Now: time.Now().Add(time.Hour), WorkerID: "restarted"})
+				if e != nil || len(pending) != 0 {
+					t.Fatal("Held replay candidate", e, pending)
+				}
+				return
+			}
 			if causal {
 				target := "preferences/format.md"
 				var seedRecords []*store.BotKnowledgeExtraction

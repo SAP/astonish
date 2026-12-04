@@ -1,6 +1,7 @@
 package entstore
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,102 @@ func assertKnowledgeContentAbsent(t *testing.T, data map[string]any) {
 		if strings.Contains(string(raw), text) {
 			t.Fatalf("knowledge content leaked into SQL: %s", text)
 		}
+	}
+}
+
+func TestBotKnowledgeRetentionCodecCompatibility(t *testing.T) {
+	codec := newBotContentCodec(t.TempDir(), store.BotContentScope{OwnerID: uuid.NewString()})
+	v := knowledgeContentFixture()
+	legacy := botKnowledgeContent{PreparedInput: v.Record.PreparedInput, Input: v.Record.Input, Decision: v.Record.Decision, HoldReason: v.Record.HoldReason}
+	raw, _ := json.Marshal(legacy)
+	if strings.Contains(string(raw), "publication_plan") {
+		t.Fatal("absent plan changes legacy encoding")
+	}
+	inputDigest, decisionDigest := store.BotKnowledgeDigest(v.Record.Input), v.Record.DecisionDigest
+	data, err := codec.encodeKnowledge(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, data)
+	if err != nil || got.Record.PublicationPlan != nil || store.BotKnowledgeDigest(got.Record.Input) != inputDigest || got.Record.DecisionDigest != decisionDigest {
+		t.Fatal("legacy digest changed", err)
+	}
+	p := store.BotKnowledgePublicationPlan{Version: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: decisionDigest, Retirements: []store.BotKnowledgePlannedRetirement{{Identity: store.BotKnowledgeEntryIdentity{Path: "knowledge/prior.md", Digest: skillSHA("prior"), ExtractionID: uuid.New(), Revision: 2}, Reason: store.BotKnowledgeRotationDuplicate}}}
+	v.Record.PublicationPlan, v.Record.PublicationPlanDigest = &p, store.BotKnowledgeDigest(p)
+	data, err = codec.encodeKnowledge(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, data)
+	if err != nil || !reflect.DeepEqual(v, *got) || store.BotKnowledgeDigest(got.Record.Input) != inputDigest || got.Record.DecisionDigest != decisionDigest {
+		t.Fatal("plan roundtrip", err)
+	}
+	if got.Record.ValidateRotationPublication() == nil {
+		t.Fatal("legacy incomplete plan authorized publication")
+	}
+	p.PolicyRevision = 1
+	p.PreTree = []store.BotKnowledgeEntryIdentity{p.Retirements[0].Identity}
+	v.Record.PublicationPlan = &p
+	v.Record.PublicationPlanDigest = store.BotKnowledgeDigest(p)
+	data, err = codec.encodeKnowledge(t.Context(), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, data)
+	if err != nil || got.Record.ValidateRotationPublication() != nil || !reflect.DeepEqual(v, *got) {
+		t.Fatal("strict plan codec", err)
+	}
+	for name, change := range map[string]func(*store.BotKnowledgePublicationPlan){
+		"policy_revision":    func(p *store.BotKnowledgePublicationPlan) { p.PolicyRevision = 0 },
+		"duplicate_pre_tree": func(p *store.BotKnowledgePublicationPlan) { p.PreTree = append(p.PreTree, p.PreTree[0]) },
+		"foreign_pre_tree":   func(p *store.BotKnowledgePublicationPlan) { p.PreTree[0].ExtractionID = uuid.New() },
+		"version":            func(p *store.BotKnowledgePublicationPlan) { p.Version++ },
+		"identity":           func(p *store.BotKnowledgePublicationPlan) { p.Retirements[0].Identity.Revision = 0 },
+		"hidden_file":        func(p *store.BotKnowledgePublicationPlan) { p.Retirements[0].Identity.Path = "knowledge/.hidden.md" },
+		"hidden_directory": func(p *store.BotKnowledgePublicationPlan) {
+			p.Retirements[0].Identity.Path = "knowledge/.hidden/lesson.md"
+		},
+		"path": func(p *store.BotKnowledgePublicationPlan) { p.Retirements[0].Identity.Path = "../escape.md" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := v.Record.Clone()
+			change(bad.PublicationPlan)
+			bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+			// Bypass encoder validation to prove the persisted disk decoder rejects
+			// an otherwise correctly scoped, digest-bound malformed plan too.
+			body := botKnowledgeContent{Input: bad.Input, Decision: bad.Decision, PublicationPlan: bad.PublicationPlan, PublicationPlanDigest: bad.PublicationPlanDigest, HoldReason: bad.HoldReason}
+			raw, _ := json.Marshal(body)
+			disk, err := codec.Open(t.Context(), bad.Input.Source.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref, err := disk.Put(t.Context(), store.BotContentEvidence, bad.Revision, int64(len(raw)), bytes.NewReader(raw), func(commit func() error) error { return commit() })
+			disk.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record botKnowledgeRecord
+			if err := decodeBotRecord(data, &record); err != nil {
+				t.Fatal(err)
+			}
+			record.Content, record.PublicationPlanDigest = *ref, bad.PublicationPlanDigest
+			encoded, _ := json.Marshal(record)
+			if _, err := codec.decodeKnowledge(t.Context(), bad.Input.Source.BotID, bad.ID, map[string]any{"bot_record_v2": string(encoded)}); !errors.Is(err, store.ErrBotInvalid) {
+				t.Fatal("bad persisted plan decoded", err)
+			}
+			if _, err := codec.encodeKnowledge(t.Context(), knowledgeEnvelope{Record: bad}); !errors.Is(err, store.ErrBotInvalid) {
+				t.Fatal("bad plan encoded", err)
+			}
+		})
+	}
+	var record botKnowledgeRecord
+	if err := decodeBotRecord(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	record.PublicationPlanDigest = ""
+	encoded, _ := json.Marshal(record)
+	if _, err := codec.decodeKnowledge(t.Context(), v.Record.Input.Source.BotID, v.Record.ID, map[string]any{"bot_record_v2": string(encoded)}); !errors.Is(err, store.ErrBotInvalid) {
+		t.Fatal("unbound plan accepted", err)
 	}
 }
 

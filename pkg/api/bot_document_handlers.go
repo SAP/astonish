@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	botdomain "github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/memory"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -25,7 +29,194 @@ func botDocumentFiles(r *http.Request) (store.BotFiles, error) {
 	return svc.BotFilesFactory(r.Context(), svc, scope)
 }
 
+func BotKnowledgeRetentionHandler(w http.ResponseWriter, r *http.Request) {
+	repo, _, ok := botRequestStore(w, r)
+	if !ok {
+		return
+	}
+	id, ok := botPathID(w, r)
+	if !ok {
+		return
+	}
+	capability, ok := repo.(store.BotKnowledgeRetentionReviewStore)
+	if !ok {
+		botHTTPError(w, store.ErrBotUnsupported)
+		return
+	}
+	limit, ok := botMemoryInt(w, r, "limit", 50, 1, 100)
+	if !ok {
+		return
+	}
+	q := store.BotKnowledgeRetentionQuery{Limit: limit}
+	if text := r.URL.Query().Get("after_id"); text != "" {
+		var err error
+		q.AfterID, err = uuid.Parse(text)
+		if err != nil {
+			botHTTPError(w, store.ErrBotInvalid)
+			return
+		}
+		q.AfterSequence, err = strconv.ParseInt(r.URL.Query().Get("after_sequence"), 10, 64)
+		if err != nil {
+			botHTTPError(w, store.ErrBotInvalid)
+			return
+		}
+	}
+	if q.Validate() != nil {
+		botHTTPError(w, store.ErrBotInvalid)
+		return
+	}
+	page, err := capability.ListBotKnowledgeRetention(r.Context(), id, q)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	availability, err := evaluateBotKnowledgeAvailability(r, repo, id)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	botWriteJSON(w, http.StatusOK, struct {
+		*store.BotKnowledgeRetentionPage
+		Availability botKnowledgeAvailability `json:"availability"`
+	}{page, availability})
+}
+
+const (
+	botKnowledgeAvailable   = "available"
+	botKnowledgeEmpty       = "empty"
+	botKnowledgeDegraded    = "degraded"
+	botKnowledgeUnsupported = "unsupported"
+)
+
+type botKnowledgeAvailability struct {
+	Status      string    `json:"status"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
+	Category    string    `json:"category,omitempty"`
+}
+
+// This is a read-only operational check, not semantic validation or usage evidence.
+// Home resolution/recovery must finish before ReadCommitted's root transaction.
+func evaluateBotKnowledgeAvailability(r *http.Request, repo store.BotStore, id store.BotID) (botKnowledgeAvailability, error) {
+	out := botKnowledgeAvailability{Status: botKnowledgeUnsupported}
+	var projection store.BotKnowledgeRecallProjection
+	files, err := botDocumentFiles(r)
+	if err == nil {
+		if reader, ok := files.(interface {
+			ReadCommitted(context.Context, store.BotID) (store.BotKnowledgeRecallProjection, error)
+		}); ok {
+			projection, err = reader.ReadCommitted(r.Context(), id)
+		} else {
+			err = store.ErrBotUnsupported
+		}
+	}
+	out.EvaluatedAt = time.Now().UTC()
+	if r.Context().Err() != nil {
+		return out, r.Context().Err()
+	}
+	switch {
+	case err == nil:
+		out.Status = botKnowledgeAvailable
+		if len(projection.Files) == 0 {
+			out.Status = botKnowledgeEmpty
+		}
+	case errors.Is(err, store.ErrBotForbidden), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return out, err
+	case errors.Is(err, store.ErrBotUnsupported):
+		out.Category = "unsupported"
+	default:
+		out.Status = botKnowledgeDegraded
+		out.Category = "storage_unavailable"
+		if errors.Is(err, store.ErrBotKnowledgeRecallInconsistent) {
+			out.Category = "inconsistent"
+		}
+		if errors.Is(err, store.ErrBotKnowledgeRecallTooLarge) {
+			out.Category = "capacity"
+		}
+	}
+	return out, nil
+}
+func BotKnowledgeRetentionUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	repo, _, ok := botRequestStore(w, r)
+	if !ok {
+		return
+	}
+	id, ok := botPathID(w, r)
+	if !ok {
+		return
+	}
+	capability, ok := repo.(store.BotKnowledgeRetentionReviewStore)
+	if !ok {
+		botHTTPError(w, store.ErrBotUnsupported)
+		return
+	}
+	var q store.BotKnowledgeRetentionUpdate
+	if !botDecodeRequest(w, r, &q) {
+		return
+	}
+	redactor, err := botFilePreviewRedactor(r)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	if err := capability.UpdateBotKnowledgeRetention(credentials.WithRedactor(r.Context(), redactor), id, q); err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	botWriteJSON(w, http.StatusOK, struct {
+		Updated bool `json:"updated"`
+	}{true})
+}
+func BotKnowledgeRetentionRestoreHandler(w http.ResponseWriter, r *http.Request) {
+	repo, _, ok := botRequestStore(w, r)
+	if !ok {
+		return
+	}
+	id, ok := botPathID(w, r)
+	if !ok {
+		return
+	}
+	capability, ok := repo.(store.BotKnowledgeRetirementRestoreStore)
+	if !ok {
+		botHTTPError(w, store.ErrBotUnsupported)
+		return
+	}
+	var q store.BotKnowledgeRetirementRestore
+	if !botDecodeRequest(w, r, &q) {
+		return
+	}
+	if q.Validate() != nil {
+		botHTTPError(w, store.ErrBotInvalid)
+		return
+	}
+	// Resolve the production request-scoped adapter before any durable queue write.
+	files, err := botDocumentFiles(r)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	publisher, ok := files.(store.BotKnowledgeCommittedPublisher)
+	if !ok {
+		botHTTPError(w, store.ErrBotUnsupported)
+		return
+	}
+	redactor, err := botFilePreviewRedactor(r)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	ctx := credentials.WithRedactor(r.Context(), redactor)
+	result, err := capability.RestoreBotKnowledgeRetirement(ctx, id, q, publisher)
+	if err != nil {
+		botHTTPError(w, err)
+		return
+	}
+	botWriteJSON(w, http.StatusOK, result)
+}
+
 func registerBotDocumentRoutes(router *mux.Router) {
+	router.HandleFunc("/api/studio/bots/{botID}/knowledge-retention/restore", BotKnowledgeRetentionRestoreHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{botID}/knowledge-retention", BotKnowledgeRetentionHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{botID}/knowledge-retention", BotKnowledgeRetentionUpdateHandler).Methods(http.MethodPut)
 	router.HandleFunc("/api/studio/bots/{botID}/documents/{document:.*}/ingest", BotDocumentIngestHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{botID}/documents", BotDocumentsHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{botID}/documents/{document:.*}", BotDocumentEditHandler).Methods(http.MethodPut)

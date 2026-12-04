@@ -572,7 +572,7 @@ func (w *BotWorker) processKnowledgeRecord(c context.Context, repo store.BotStor
 		return e
 	}
 	e = workspace.PublishCommitted(c, lease, *record)
-	if errors.Is(e, store.ErrBotKnowledgeStaleCAS) {
+	if errors.Is(e, store.ErrBotKnowledgeStaleCAS) || errors.Is(e, store.ErrBotKnowledgeQuota) || errors.Is(e, store.ErrBotKnowledgeNoSafeRotation) || errors.Is(e, store.ErrBotKnowledgeOversizedIncoming) {
 		return nil
 	} // repository durably Held; never regenerate
 	return e

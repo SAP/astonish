@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { getActiveTeam } from '@/api/teamContext'
+import { listBotKnowledgeRetention, updateBotKnowledgeRetention, restoreBotKnowledgeRetirement, type KnowledgeRetentionPage, type KnowledgeIdentity, type KnowledgeRetirement, type KnowledgeCursor } from '@/api/botMemory'
 import BotMemoryReviewEditor from './BotMemoryReviewEditor'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -96,6 +98,76 @@ function CorrectionEditor({ bot, record, readOnly, onChange }: BotMemoryCharterP
   </section>
 }
 
+const Availability = { Available: 'available', Empty: 'empty', Degraded: 'degraded', Unsupported: 'unsupported' } as const
+const KnowledgeActionLabel = { pin: 'Pin', unpin: 'Unpin', mark_obsolete: 'Mark obsolete derived note', review_conflict: 'Review conflict', restore: 'Restore' } as const
+type KnowledgeDraft = { action: keyof typeof KnowledgeActionLabel; identity: KnowledgeIdentity; policy: number; journal?: string; head: KnowledgeIdentity | null }
+const knowledgeKey = (identity: KnowledgeIdentity | null) => identity ? `${identity.path}:${identity.digest}:${identity.extraction_id}:${identity.revision}` : 'absent'
+function LearnedKnowledge({ bot, readOnly, enabled = true, onChange }: BotMemoryCharterPanelProps) {
+  const [page, setPage] = useState<KnowledgeRetentionPage>(), [tab, setTab] = useState<'active' | 'retired'>('active')
+  const [loading, setLoading] = useState(true), [error, setError] = useState(''), [attempt, setAttempt] = useState(0)
+  const [draft, setDraft] = useState<KnowledgeDraft>(), [reason, setReason] = useState(''), [stage, setStage] = useState<DocumentStage>(Stage.Edit)
+  const [mutationError, setMutationError] = useState(''), [notice, setNotice] = useState('')
+  const generation = useRef(0), read = useRef<AbortController | null>(null), mutation = useRef<AbortController | null>(null)
+  const team = getActiveTeam()
+  const load = async (cursor?: KnowledgeCursor) => {
+    read.current?.abort(); const controller = new AbortController(); read.current = controller
+    const current = ++generation.current
+    setLoading(true); setError('')
+    try {
+      const value = await listBotKnowledgeRetention(bot, cursor, controller.signal)
+      if (controller.signal.aborted || current !== generation.current || team !== getActiveTeam()) return
+      setPage(previous => {
+        if (!cursor || !previous) return value
+        if (previous.metadata.revision !== value.metadata.revision) { setError('Retention changed. Refresh learned knowledge before continuing.'); return previous }
+        const retired = new Map(previous.retired.map(item => [`${item.journal_id}:${knowledgeKey(item.identity)}`, item]))
+        value.retired.forEach(item => retired.set(`${item.journal_id}:${knowledgeKey(item.identity)}`, item))
+        return { ...value, needs_review: previous.needs_review || value.needs_review, retired: [...retired.values()] }
+      })
+    } catch (e) { if (!controller.signal.aborted && current === generation.current && team === getActiveTeam()) setError(e instanceof BotAPIError && e.status === 403 ? 'Access to learned knowledge is not authorized.' : 'Learned knowledge could not be evaluated. Retry when storage is available.') }
+    finally { if (!controller.signal.aborted && current === generation.current && team === getActiveTeam()) setLoading(false) }
+  }
+  useEffect(() => {
+    if (enabled) { setStage(previous => previous === Stage.Saving ? Stage.Conflict : previous); void load() }
+    return () => { ++generation.current; read.current?.abort(); mutation.current?.abort() }
+  }, [bot.id, bot.scope, enabled, attempt, team])
+  const begin = (action: KnowledgeDraft['action'], identity: KnowledgeIdentity, retired?: KnowledgeRetirement) => {
+    if (!page || readOnly || draft || loading || error) return
+    setDraft({ action, identity: { ...identity }, policy: page.metadata.revision, journal: retired?.journal_id, head: page.metadata.entries?.find(entry => entry.identity.path === identity.path)?.identity ?? null })
+    setReason(''); setStage(Stage.Edit); setMutationError(''); setNotice('')
+  }
+  const confirm = async () => {
+    if (!draft || readOnly || !enabled || stage !== Stage.Review || !reason.trim() || loading || error || team !== getActiveTeam()) return
+    const controller = new AbortController(); mutation.current = controller; setStage(Stage.Saving); setMutationError('')
+    try {
+      const common = { identity: draft.identity, expected_policy_revision: draft.policy, reason, confirmed: true }
+      if (draft.action === 'restore') {
+        const result = await restoreBotKnowledgeRetirement(bot, { ...common, journal_id: draft.journal!, expected_head: draft.head }, controller.signal)
+        if (controller.signal.aborted || team !== getActiveTeam()) return
+        if (result.needs_review || result.state !== 'committed') { setMutationError('New lesson needs retention review. Restore is not confirmed; refresh and review.'); setStage(Stage.Conflict); return }
+      } else await updateBotKnowledgeRetention(bot, { ...common, action: draft.action }, controller.signal)
+      if (controller.signal.aborted || team !== getActiveTeam()) return
+      setDraft(undefined); setReason(''); setStage(Stage.Edit); setNotice('Learned knowledge change confirmed.'); setAttempt(n => n + 1); onChange?.()
+    } catch (e) { if (!controller.signal.aborted && team === getActiveTeam()) { setMutationError(`${message(e)}. Draft retained; refresh and review before retrying.`); setStage(Stage.Conflict) } }
+  }
+  const entries = page?.metadata.entries ?? []
+  const stale = !!draft && !!page && (draft.policy !== page.metadata.revision || (draft.action !== 'restore' ? !entries.some(entry => knowledgeKey(entry.identity) === knowledgeKey(draft.identity)) : knowledgeKey(entries.find(entry => entry.identity.path === draft.identity.path)?.identity ?? null) !== knowledgeKey(draft.head)))
+  return <section aria-label="Learned knowledge" className="space-y-3 rounded border border-border bg-card p-4">
+    <h2 className="font-semibold">Learned knowledge</h2><p className="text-sm text-muted-foreground">Committed learned files and retirement audit, separate from catalogue Memory Health. Unpinning does not remove other protections.</p>
+    <Button variant="outline" disabled={loading || stage === Stage.Saving} onClick={() => setAttempt(n => n + 1)}>Refresh learned knowledge</Button>
+    {loading && <p role="status">Loading learned knowledge…</p>}
+    {error && <div role="alert">Learned knowledge unavailable: {error}<Button variant="outline" disabled={loading} onClick={() => setAttempt(n => n + 1)}>Retry learned knowledge</Button></div>}
+    {page && !error && <>
+      {page.availability && <p role={page.availability.status === Availability.Degraded ? 'alert' : 'status'}>{page.availability.status === Availability.Degraded ? 'Learned knowledge is currently unavailable. Do not rely on remembered preferences or procedures; provide necessary guidance.' : page.availability.status === Availability.Unsupported ? 'Learned knowledge availability is unsupported by this storage adapter.' : page.availability.status === Availability.Empty ? 'No committed learned knowledge yet.' : 'Learned knowledge is available.'} Evaluated: {page.availability.evaluated_at}</p>}
+      <p>Policy {page.metadata.policy.name} · revision {page.metadata.revision} · {entries.length}/{page.metadata.policy.max_entries} active files · limit {page.metadata.policy.max_bytes} bytes</p>
+      {page.needs_review && <p role="status">New lesson needs retention review</p>}
+      <div role="tablist" aria-label="Learned knowledge views"><Button role="tab" aria-selected={tab === 'active'} variant="outline" onClick={() => setTab('active')}>Active</Button><Button role="tab" aria-selected={tab === 'retired'} variant="outline" onClick={() => setTab('retired')}>Retired</Button></div>
+      {tab === 'active' ? <div role="tabpanel" aria-label="Active learned knowledge">{!entries.length && (!page.availability || page.availability.status === Availability.Empty) && <p>No learned knowledge yet</p>}{entries.map(entry => <article key={knowledgeKey(entry.identity)} className="space-y-2 rounded border border-border p-3"><h3>{entry.identity.path}</h3><p className="break-all">Digest: {entry.identity.digest} · extraction {entry.identity.extraction_id} · revision {entry.identity.revision}</p><p>Category: {entry.identity.path.split('/')[0]} · Protection: {entry.protection?.join(', ') || 'None'} · Successful uses: {entry.successful_uses} · Last used sequence: {entry.last_used_sequence}</p>{entry.owner_review && <p>Owner review: {entry.owner_review.action} — {entry.owner_review.reason} · policy {entry.owner_review.policy_revision}</p>}<Button variant="outline" disabled={readOnly || !!draft || loading} onClick={() => begin(entry.protection?.includes('pinned') ? 'unpin' : 'pin', entry.identity)}>{entry.protection?.includes('pinned') ? 'Unpin' : 'Pin'} {entry.identity.path}</Button>{entry.identity.path.startsWith('procedures/') && !entry.protection?.includes('failure_safety') && !entry.reviewed_policy?.obsolete_derived_note && <Button variant="outline" disabled={readOnly || !!draft || loading} onClick={() => begin('mark_obsolete', entry.identity)}>{KnowledgeActionLabel.mark_obsolete} {entry.identity.path}</Button>}{entry.protection?.includes('ambiguous_conflict') && <Button variant="outline" disabled={readOnly || !!draft || loading} onClick={() => begin('review_conflict', entry.identity)}>{KnowledgeActionLabel.review_conflict} {entry.identity.path}</Button>}{entry.reviewed_policy && <p>Retention decision: {entry.reviewed_policy.obsolete_derived_note ? 'Obsolete derived note' : 'Conflict reviewed'} — {entry.reviewed_policy.review.reason} · policy {entry.reviewed_policy.review.policy_revision}</p>}</article>)}</div> : <div role="tabpanel" aria-label="Retired learned knowledge">{!page.retired.length && <p>No retired learned knowledge.</p>}{page.retired.map(item => <article key={`${item.journal_id}:${knowledgeKey(item.identity)}`} className="space-y-2 rounded border border-border p-3"><h3>{item.identity.path}</h3><p className="break-all">Digest: {item.identity.digest} · retirement journal {item.journal_id}</p><p>Retired: {item.reason} · source sequence {item.source_sequence} · policy revision {item.policy_revision}</p><Button variant="outline" disabled={readOnly || !!draft || loading} onClick={() => begin('restore', item.identity, item)}>Restore {item.identity.path}</Button></article>)}{page.next && <Button variant="outline" disabled={loading || stage === Stage.Saving} onClick={() => void load(page.next)}>Load more retirements</Button>}</div>}
+    </>}
+    {draft && <section aria-label="Review learned knowledge change" className="space-y-2 rounded border border-border p-3"><h3>Review {KnowledgeActionLabel[draft.action]}</h3>{draft.action === 'mark_obsolete' && <p>Confirm this exact derived procedure note is obsolete. This makes it eligible for retention retirement; it does not delete it now or release pins, safety lessons, references or unresolved conflict protection. Unpinning requires a separate review.</p>}{draft.action === 'review_conflict' && <p>Confirm you reviewed the conflict for this exact learned file and record your decision in the reason. This clears only ambiguous conflict protection; pins and all other protections remain. It does not overwrite content or declare another lesson obsolete.</p>}<p className="break-all">{draft.identity.path} · digest {draft.identity.digest} · extraction {draft.identity.extraction_id} · revision {draft.identity.revision} · policy revision {draft.policy}</p>{draft.action === 'restore' && <p className="break-all">Expected current head: {draft.head?.digest ?? 'No active file at this path'}. Historical content will be protected; capacity may require review.</p>}<Input aria-label="Learned knowledge reason" value={reason} maxLength={1024} disabled={readOnly || stage === Stage.Saving} onChange={e => { setReason(e.target.value); setStage(Stage.Edit) }} />{stale && <p role="alert">This draft is stale. Cancel and review the current exact identity and policy revision.</p>}{mutationError && <p role="alert">{mutationError}</p>}{stage === Stage.Review ? <Button disabled={readOnly || stale || loading || !!error} onClick={() => void confirm()}>Confirm learned knowledge change</Button> : <Button disabled={readOnly || !reason.trim() || stale || loading || !!error || stage === Stage.Saving || stage === Stage.Conflict} onClick={() => setStage(Stage.Review)}>Review learned knowledge change</Button>}<Button variant="outline" disabled={stage === Stage.Saving} onClick={() => { setDraft(undefined); setReason(''); setMutationError(''); setStage(Stage.Edit) }}>Cancel learned knowledge change</Button>{stage === Stage.Conflict && !stale && !loading && !error && <Button variant="outline" onClick={() => { setStage(Stage.Edit); setMutationError('') }}>Review same exact request again</Button>}</section>}
+    {notice && <p role="status">{notice}</p>}
+  </section>
+}
+
 function Panel({ bot, readOnly, onChange, enabled = true }: BotMemoryCharterPanelProps) {
   const [documents, setDocuments] = useState<BotDocuments>(), [health, setHealth] = useState<BotMemoryHealth>()
   const [documentError, setDocumentError] = useState(''), [healthError, setHealthError] = useState('')
@@ -121,6 +193,7 @@ function Panel({ bot, readOnly, onChange, enabled = true }: BotMemoryCharterPane
     {readOnly && <p>Read-only access. Changes require an authorized owner or administrator.</p>}
     {documentError ? <div role="alert">{documentError}<Button variant="outline" onClick={() => setDocumentAttempt(n => n + 1)}>Retry documents</Button></div> : !documents && <p role="status">Loading documents…</p>}
     {documents && <><p>Version {documents.version} · revision {documents.revision}</p>{!documents.documents.length && <p>No documents available.</p>}{documents.documents.map(document => <DocumentEditor key={document.name} bot={bot} document={document} revision={documents.revision} readOnly={readOnly} onChange={onChange} />)}</>}
+    <LearnedKnowledge key={getActiveTeam() ?? 'personal'} bot={bot} readOnly={readOnly} enabled={enabled} onChange={onChange} />
     <section className="space-y-3"><h2 className="font-semibold">Memory Health</h2><Button variant="outline" disabled={healthLoading} onClick={() => setHealthAttempt(n => n + 1)}>{healthLoading ? 'Refreshing Memory Health…' : 'Refresh Memory Health'}</Button>
       {healthError ? <div role="alert">{healthError}<Button variant="outline" onClick={() => setHealthAttempt(n => n + 1)}>Retry Memory Health</Button></div> : !health && <p role="status">Loading Memory Health…</p>}
       {health && <><p>Evaluated: {health.snapshot.evaluated_at} · Scope: {health.scope}</p><p>Recommendations are review-only; never automatically applied.</p>{health.snapshot.truncated && <p role="status">Bounded snapshot: additional memory records are omitted.</p>}

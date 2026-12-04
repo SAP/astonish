@@ -12,10 +12,97 @@ import (
 	"time"
 )
 
+func (s *personalBotStore) RestoreBotKnowledgeRetirement(c context.Context, id store.BotID, q store.BotKnowledgeRetirementRestore, p store.BotKnowledgeCommittedPublisher) (*store.BotKnowledgeRestoreResult, error) {
+	return s.repository().RestoreBotKnowledgeRetirement(c, id, q, p)
+}
+
+var _ store.BotKnowledgeRetirementRestoreStore = (*personalBotStore)(nil)
+var _ store.BotKnowledgeRetentionReviewStore = (*personalBotStore)(nil)
+
+func (s *personalBotStore) ListBotKnowledgeRetention(c context.Context, id store.BotID, q store.BotKnowledgeRetentionQuery) (*store.BotKnowledgeRetentionPage, error) {
+	return s.repository().ListBotKnowledgeRetention(c, id, q)
+}
+func (s *personalBotStore) UpdateBotKnowledgeRetention(c context.Context, id store.BotID, q store.BotKnowledgeRetentionUpdate) error {
+	return s.repository().UpdateBotKnowledgeRetention(c, id, q)
+}
+func (d personalBotDB) hasRetentionCapacityHold(c context.Context, id uuid.UUID) (bool, error) {
+	// Held journals may be anywhere in history, not just the current page.
+	rows, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.StateEQ(kb.StateHeld)).Order(personalent.Desc(kb.FieldSourceSequence)).Limit(100).All(c)
+	if err != nil {
+		return false, personalBotError(err)
+	}
+	for _, row := range rows {
+		v, err := d.decodePersonalKnowledge(c, row)
+		if err != nil {
+			return false, err
+		}
+		switch v.Record.HoldReason {
+		case string(store.BotKnowledgeCapacityNoSafeRotation), string(store.BotKnowledgeCapacityQuota), string(store.BotKnowledgeCapacityOversizedIncoming):
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (d personalBotDB) readRetentionJournals(c context.Context, id uuid.UUID, q store.BotKnowledgeRetentionQuery) ([]store.BotKnowledgeExtraction, error) {
+	query := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.StateIn(kb.StateCommitted, kb.StateHeld, kb.StatePrepared, kb.StateFilesReady)).Order(personalent.Asc(kb.FieldSourceSequence), personalent.Asc(kb.FieldID)).Limit(q.Limit + 1)
+	if q.AfterID != uuid.Nil {
+		query.Where(kb.Or(kb.SourceSequenceGT(q.AfterSequence), kb.And(kb.SourceSequenceEQ(q.AfterSequence), kb.IDGT(q.AfterID))))
+	}
+	rows, err := query.All(c)
+	if err != nil {
+		return nil, personalBotError(err)
+	}
+	out := make([]store.BotKnowledgeExtraction, 0, len(rows))
+	for _, row := range rows {
+		v, err := d.decodePersonalKnowledge(c, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v.Record.Clone())
+	}
+	return out, nil
+}
+
+var _ store.BotKnowledgeRetentionStore = (*personalBotStore)(nil)
+
+func (s *personalBotStore) ReadBotKnowledgeRetention(c context.Context, id store.BotID) (*store.BotKnowledgeRetentionMetadata, error) {
+	return s.repository().ReadBotKnowledgeRetention(c, id)
+}
+func (s *personalBotStore) SetBotKnowledgeRetention(c context.Context, id store.BotID, expected int64, m store.BotKnowledgeRetentionMetadata) error {
+	return s.repository().SetBotKnowledgeRetention(c, id, expected, m)
+}
+func (d personalBotDB) writeKnowledgeRetention(c context.Context, root botStoredRecord, data map[string]any) error {
+	n, err := d.client.Bot.Update().Where(bot.IDEQ(root.Bot.ID), bot.RevisionEQ(root.Bot.Revision), bot.LastSeqEQ(root.LastSequence), bot.FenceEQ(root.Fence)).SetData(data).AddRevision(1).Save(c)
+	if err != nil {
+		return personalBotError(err)
+	}
+	if n != 1 {
+		return store.ErrBotConflict
+	}
+	return nil
+}
+
 var _ store.BotKnowledgeRecallStore = (*personalBotStore)(nil)
 
 func (s *personalBotStore) ReadCommittedBotKnowledge(c context.Context, id store.BotID, snapshot store.BotKnowledgeRecallSnapshot) (store.BotKnowledgeRecallProjection, error) {
 	return s.repository().ReadCommittedBotKnowledge(c, id, snapshot)
+}
+
+func (d personalBotDB) unsettledKnowledgePublication(c context.Context, id uuid.UUID) (bool, error) {
+	rows, err := d.client.BotKnowledgeExtraction.Query().Where(kb.BotIDEQ(id), kb.StateIn(kb.StatePrepared, kb.StateFilesReady)).All(c)
+	if err != nil {
+		return false, personalBotError(err)
+	}
+	for _, row := range rows {
+		v, err := d.decodePersonalKnowledge(c, row)
+		if err != nil {
+			return false, err
+		}
+		if v.Record.PublicationPlan != nil || v.Record.PublicationPlanDigest != "" || v.Record.Input.Outcome.Status == "owner_restore" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (d personalBotDB) readKnowledgeRecallHeads(c context.Context, id uuid.UUID) ([]knowledgeRecallHead, error) {
@@ -140,7 +227,12 @@ func (d personalBotDB) saveKnowledge(c context.Context, v knowledgeEnvelope, exp
 	r := v.Record
 	s := r.Input.Source
 	if expected == 0 {
-		_, e = d.client.BotKnowledgeExtraction.Create().SetID(r.ID).SetBotID(s.BotID).SetRunID(s.RunID).SetOutcomeDigest(s.OutcomeDigest).SetSourceSequence(s.Sequence).SetSourceVersion(s.Version).SetRevision(r.Revision).SetState(kb.State(r.State)).SetFence(v.Lease.Fence).SetWorkerID(v.Lease.WorkerID).SetData(data).Save(c)
+		_, e = d.client.BotKnowledgeExtraction.Create().SetID(r.ID).SetBotID(s.BotID).SetRunID(s.RunID).SetOutcomeDigest(s.OutcomeDigest).SetSourceSequence(s.Sequence).SetSourceVersion(s.Version).SetRevision(r.Revision).SetState(kb.State(r.State)).SetFence(v.Lease.Fence).SetWorkerID(v.Lease.WorkerID).SetNillableLeaseExpiresAt(func() *time.Time {
+			if v.Lease.ExpiresAt.IsZero() {
+				return nil
+			}
+			return &v.Lease.ExpiresAt
+		}()).SetData(data).Save(c)
 		return personalBotError(e)
 	}
 	n, e := d.client.BotKnowledgeExtraction.Update().Where(kb.IDEQ(r.ID), kb.BotIDEQ(s.BotID), kb.RevisionEQ(expected)).SetRevision(r.Revision).SetState(kb.State(r.State)).SetFence(v.Lease.Fence).SetWorkerID(v.Lease.WorkerID).SetLeaseExpiresAt(v.Lease.ExpiresAt).SetData(data).Save(c)
@@ -153,6 +245,23 @@ func (d personalBotDB) saveKnowledge(c context.Context, v knowledgeEnvelope, exp
 	return nil
 }
 func (d personalBotDB) validateKnowledgeHeads(c context.Context, r store.BotKnowledgeExtraction) error {
+	if r.PublicationPlan != nil || r.PublicationPlanDigest != "" {
+		if err := r.ValidateRotationPublication(); err != nil {
+			return err
+		}
+		heads, err := d.readKnowledgeRecallHeads(c, r.Input.Source.BotID)
+		if err != nil {
+			return err
+		}
+		if len(heads) != len(r.PublicationPlan.PreTree) {
+			return store.ErrBotKnowledgeStaleCAS
+		}
+		for i, head := range heads {
+			if (store.BotKnowledgeEntryIdentity{Path: head.Path, Digest: head.Digest, ExtractionID: head.ExtractionID, Revision: head.Revision}) != r.PublicationPlan.PreTree[i] {
+				return store.ErrBotKnowledgeStaleCAS
+			}
+		}
+	}
 	if r.Decision == nil {
 		return store.ErrBotInvalid
 	}
@@ -184,6 +293,18 @@ func (d personalBotDB) commitKnowledgeHeads(c context.Context, r store.BotKnowle
 	if e := d.validateKnowledgeHeads(c, r); e != nil {
 		return e
 	}
+	if r.PublicationPlan != nil {
+		for _, retirement := range r.PublicationPlan.Retirements {
+			identity := retirement.Identity
+			n, err := d.client.BotKnowledgeFileHead.Delete().Where(kh.BotIDEQ(r.Input.Source.BotID), kh.PathEQ(identity.Path), kh.DigestEQ(identity.Digest), kh.ExtractionIDEQ(identity.ExtractionID), kh.RevisionEQ(identity.Revision)).Exec(c)
+			if err != nil {
+				return personalBotError(err)
+			}
+			if n != 1 {
+				return store.ErrBotKnowledgeStaleCAS
+			}
+		}
+	}
 	for _, p := range r.Decision.Proposals {
 		digest := skillSHA(p.Content)
 		if p.ExpectedDigest == "" {
@@ -193,7 +314,15 @@ func (d personalBotDB) commitKnowledgeHeads(c context.Context, r store.BotKnowle
 			}
 			continue
 		}
-		n, e := d.client.BotKnowledgeFileHead.Update().Where(kh.BotIDEQ(r.Input.Source.BotID), kh.PathEQ(p.Path), kh.DigestEQ(p.ExpectedDigest)).SetDigest(digest).SetExtractionID(r.ID).AddRevision(1).Save(c)
+		update := d.client.BotKnowledgeFileHead.Update().Where(kh.BotIDEQ(r.Input.Source.BotID), kh.PathEQ(p.Path), kh.DigestEQ(p.ExpectedDigest))
+		if r.PublicationPlan != nil {
+			for _, identity := range r.PublicationPlan.PreTree {
+				if identity.Path == p.Path {
+					update.Where(kh.ExtractionIDEQ(identity.ExtractionID), kh.RevisionEQ(identity.Revision))
+				}
+			}
+		}
+		n, e := update.SetDigest(digest).SetExtractionID(r.ID).AddRevision(1).Save(c)
 		if e != nil {
 			return personalBotError(e)
 		}
@@ -201,7 +330,7 @@ func (d personalBotDB) commitKnowledgeHeads(c context.Context, r store.BotKnowle
 			return store.ErrBotConflict
 		}
 	}
-	return nil
+	return carryKnowledgeHeadProtection(c, d, r.Input.Source.BotID)
 }
 func (d personalBotDB) purgeKnowledge(c context.Context, b uuid.UUID) error {
 	if _, e := d.client.BotKnowledgeFileHead.Delete().Where(kh.BotIDEQ(b)).Exec(c); e != nil {

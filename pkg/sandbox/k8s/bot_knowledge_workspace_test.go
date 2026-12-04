@@ -69,6 +69,53 @@ func knowledgeBackend(t *testing.T, personal bool) (*K8sBackend, *sandbox.BotHom
 	return b, h, client
 }
 
+func TestBotKnowledgeRotationOldHelperRefused(t *testing.T) {
+	b,h,_:=knowledgeBackend(t,false)
+	for _,protocol:=range []string{"", "old",sandbox.BotKnowledgeRotationProtocol}{
+		b.execExecutorFactory=func(*rest.Config,string,*url.URL)(remoteExecutor,error){return homeReadExecutor(func(_ context.Context,o remotecommand.StreamOptions)error{line,e:=bufio.NewReader(o.Stdin).ReadBytes('\n');if e!=nil{return e};var request map[string]any;if e=json.Unmarshal(line,&request);e!=nil{return e};if request["op"]!="knowledge-capabilities"{t.Fatal("wrong handshake")};return json.NewEncoder(o.Stdout).Encode(map[string]string{"protocol":protocol})}),nil}
+		err:=b.CheckBotKnowledgeRotation(t.Context(),h)
+		if protocol==sandbox.BotKnowledgeRotationProtocol&&err!=nil||protocol!=sandbox.BotKnowledgeRotationProtocol&&!errors.Is(err,store.ErrBotUnsupported){t.Fatal(protocol,err)}
+	}
+}
+
+func TestBotKnowledgeRotationValidation(t *testing.T) {
+	_, h, client := knowledgeBackend(t, false)
+	l, r := knowledgeFixture(h)
+	p := store.BotKnowledgePublicationPlan{Version: 1, PolicyRevision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: r.DecisionDigest, PreTree: []store.BotKnowledgeEntryIdentity{}, Retirements: []store.BotKnowledgePlannedRetirement{}}
+	r.PublicationPlan = &p
+	r.PublicationPlanDigest = store.BotKnowledgeDigest(p)
+	if err := validateKnowledgePublication(h, l, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"legacy", "digest", "duplicate", "overlap"} {
+		t.Run(mode, func(t *testing.T) {
+			bad := r.Clone()
+			switch mode {
+			case "legacy":
+				bad.PublicationPlan.PolicyRevision = 0
+			case "digest":
+				bad.PublicationPlanDigest = "bad"
+			case "duplicate":
+				identity := store.BotKnowledgeEntryIdentity{Path: "knowledge/old.md", Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte("old")}).Digest(), ExtractionID: uuid.New(), Revision: 1}
+				bad.PublicationPlan.PreTree = []store.BotKnowledgeEntryIdentity{identity, identity}
+			case "overlap":
+				identity := store.BotKnowledgeEntryIdentity{Path: bad.Decision.Proposals[0].Path, Digest: (sandbox.BotHomeWorkspaceFile{Data: []byte("old")}).Digest(), ExtractionID: uuid.New(), Revision: 1}
+				bad.PublicationPlan.PreTree = []store.BotKnowledgeEntryIdentity{identity}
+				bad.PublicationPlan.Retirements = []store.BotKnowledgePlannedRetirement{{Identity: identity, Reason: store.BotKnowledgeRotationLowerValue}}
+			}
+			if mode != "digest" {
+				bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+			}
+			if err := validateKnowledgePublication(h, l, bad); err == nil {
+				t.Fatal("malformed plan accepted")
+			}
+		})
+	}
+	if len(client.Actions()) != 0 {
+		t.Fatal("validation touched Kubernetes")
+	}
+}
+
 func TestBotKnowledgeValidation(t *testing.T) {
 	b, h, client := knowledgeBackend(t, false)
 	l, r := knowledgeFixture(h)

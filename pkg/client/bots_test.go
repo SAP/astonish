@@ -16,6 +16,73 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestBotKnowledgeRetentionRestoreClient(t *testing.T) {
+	id := uuid.NewString()
+	q := store.BotKnowledgeRetirementRestore{JournalID: uuid.New(), Identity: store.BotKnowledgeEntryIdentity{Path: "knowledge/a.md", Digest: strings.Repeat("a", 64), ExtractionID: uuid.New(), Revision: 1}, ExpectedPolicyRevision: 2, Reason: "reviewed restore", Confirmed: true}
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/studio/bots/"+id+"/knowledge-retention/restore" || r.URL.Query().Get("scope") != "team" || r.Header.Get("Authorization") != "Bearer token" {
+			t.Error("restore transport lost scope/auth")
+		}
+		var got store.BotKnowledgeRetirementRestore
+		if json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, q) {
+			t.Error("restore identity changed")
+		}
+		_ = json.NewEncoder(w).Encode(store.BotKnowledgeRestoreResult{State: store.BotKnowledgeExtractionHeld, NeedsReview: true})
+	}))
+	defer s.Close()
+	c := NewWithConfig(s.URL)
+	c.cached = &Tokens{AccessToken: "token"}
+	b := Bots{Client: c, Scope: store.BotScopeTeam}
+	out, err := b.RestoreBotKnowledgeRetirement(context.Background(), id, q)
+	if err != nil || !out.NeedsReview {
+		t.Fatal(out, err)
+	}
+	q.Confirmed = false
+	if _, err := b.RestoreBotKnowledgeRetirement(context.Background(), id, q); err == nil || calls != 1 {
+		t.Fatal("cancel reached HTTP")
+	}
+}
+
+func TestBotKnowledgeRetentionClient(t *testing.T) {
+	id := uuid.NewString()
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer token" || r.URL.Query().Get("scope") != "team" || r.URL.Path != "/api/studio/bots/"+id+"/knowledge-retention" {
+			t.Error("transport scope/auth/path")
+		}
+		if r.Method == http.MethodGet {
+			if r.URL.Query().Get("limit") != "7" {
+				t.Error("limit lost")
+			}
+			_ = json.NewEncoder(w).Encode(store.BotKnowledgeRetentionPage{})
+		} else {
+			var q store.BotKnowledgeRetentionUpdate
+			if json.NewDecoder(r.Body).Decode(&q) != nil || q.Validate() != nil {
+				t.Error("review DTO lost")
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer s.Close()
+	c := NewWithConfig(s.URL)
+	c.cached = &Tokens{AccessToken: "token"}
+	b := Bots{Client: c, Scope: store.BotScopeTeam}
+	if _, err := b.ListBotKnowledgeRetention(context.Background(), id, store.BotKnowledgeRetentionQuery{Limit: 7}); err != nil {
+		t.Fatal(err)
+	}
+	q := store.BotKnowledgeRetentionUpdate{Identity: store.BotKnowledgeEntryIdentity{Path: "knowledge/a.md", Digest: strings.Repeat("a", 64), ExtractionID: uuid.New(), Revision: 1}, ExpectedPolicyRevision: 2, Action: store.BotKnowledgeRetentionPin, Reason: "keep", Confirmed: true}
+	if err := b.UpdateBotKnowledgeRetention(context.Background(), id, q); err != nil {
+		t.Fatal(err)
+	}
+	q.Confirmed = false
+	if b.UpdateBotKnowledgeRetention(context.Background(), id, q) == nil || calls != 2 {
+		t.Fatal("cancel reached transport")
+	}
+}
+
 func TestBotsAuthenticatedDTOAndScope(t *testing.T) {
 	id := uuid.New()
 	var method, path string

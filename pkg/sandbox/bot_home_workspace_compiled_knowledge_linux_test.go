@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,6 +47,67 @@ func knowledgeCompiledSnapshot(t *testing.T, root *os.File) string {
 		t.Fatal(err)
 	}
 	return out.String()
+}
+
+func TestCompiledKnowledgeRotation(t *testing.T) {
+	root := knowledgeCompiledRoot(t)
+	first := knowledgeCompiledRecord("first")
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, first, "commit\n", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	before := knowledgeCompiledSnapshot(t, root)
+	old := store.BotKnowledgeEntryIdentity{Path: "knowledge/é.md", Digest: workspaceHash([]byte("# café <&> 😀\u2028\n")), ExtractionID: uuid.New(), Revision: 1}
+	preference := store.BotKnowledgeEntryIdentity{Path: "preferences/style.md", Digest: workspaceHash([]byte("# style\n")), ExtractionID: old.ExtractionID, Revision: 1}
+	decision := store.BotKnowledgeExtractionDecision{SchemaVersion: 1, Kind: store.BotKnowledgeDecisionChanges, Reason: "new lesson", Proposals: []store.BotKnowledgeProposal{{Kind: store.BotKnowledgeProposalKnowledge, Path: "knowledge/new.md", Content: "new lesson"}}}
+	plan := store.BotKnowledgePublicationPlan{Version: 1, PolicyRevision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: store.BotKnowledgeDigest(decision), PreTree: []store.BotKnowledgeEntryIdentity{old, preference}, Retirements: []store.BotKnowledgePlannedRetirement{{Identity: old, Reason: store.BotKnowledgeRotationLowerValue}}}
+	record := store.BotKnowledgeExtraction{ID: uuid.New(), Decision: &decision, DecisionDigest: plan.DecisionDigest, PublicationPlan: &plan, PublicationPlanDigest: store.BotKnowledgeDigest(plan)}
+	for _, approval := range []string{"deny\n", ""} {
+		if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, record, approval, io.Discard); err == nil {
+			t.Fatal("denied rotation committed")
+		}
+		if got := knowledgeCompiledSnapshot(t, root); got != before {
+			t.Fatal("denied rotation changed tree")
+		}
+	}
+	bad := record.Clone()
+	bad.PublicationPlan.PreTree[0].Digest = workspaceHash([]byte("wrong"))
+	bad.PublicationPlan.Retirements[0].Identity = bad.PublicationPlan.PreTree[0]
+	bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+	var stale bytes.Buffer
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, bad, "commit\n", &stale); err != nil || DecodeBotKnowledgeWorkspaceError(stale.Bytes()) == nil {
+		t.Fatal("stale pre-tree accepted", err, stale.String())
+	}
+	bad = record.Clone()
+	bad.PublicationPlan.PolicyRevision = 0
+	bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, bad, "commit\n", io.Discard); err == nil {
+		t.Fatal("legacy incomplete rotation accepted")
+	}
+	var committed bytes.Buffer
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, record, "commit\n", &committed); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{workspaceKnowledgePublish, workspaceKnowledgeVerify} {
+		var out bytes.Buffer
+		if err := knowledgeCompiledCall(root, op, record, "commit\n", &out); err != nil || out.String() != committed.String() {
+			t.Fatal("receipt recovery", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root.Name(), ".knowledge", old.Path)); !os.IsNotExist(err) {
+		t.Fatal("retired content remains", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root.Name(), ".knowledge", preference.Path)); err != nil || string(b) != "# style\n" {
+		t.Fatal("protected preference lost", err)
+	}
+	if _, err := os.Stat(filepath.Join(root.Name(), ".knowledge/.publications/first")); err != nil {
+		t.Fatal("historical receipt removed", err)
+	}
+	bad = record.Clone()
+	bad.PublicationPlan.PolicyRevision++
+	bad.PublicationPlanDigest = store.BotKnowledgeDigest(*bad.PublicationPlan)
+	if err := knowledgeCompiledCall(root, workspaceKnowledgePublish, bad, "commit\n", io.Discard); err == nil {
+		t.Fatal("mutated recovery plan accepted")
+	}
 }
 
 func TestCompiledKnowledgeRoundTripAndFences(t *testing.T) {

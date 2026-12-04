@@ -113,6 +113,10 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/daemon', 'TestBotKnowledgeRotationHTTPAcceptance', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRotationDecisionReferences', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
     ('./pkg/daemon', 'TestBotSelectedHomeRecoveryHTTP', 'pkg/daemon/bot_filefirst_worker_http_test.go'),
     ('./pkg/daemon', 'TestBotSharedResourcesResetHTTP', 'pkg/daemon/bot_shared_resources_test.go'),
     ('./pkg/daemon', 'TestBotExecutorIdentityHTTP', 'pkg/daemon/bot_worker_candidates_test.go'),
@@ -132,6 +136,12 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/daemon', 'TestBotPostTeardownKnowledgeDockerAcceptance', 'pkg/daemon/bot_knowledge_docker_test.go'),
     ('./pkg/store/entstore', 'TestBotMemoryRewriteRollbackReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
     ('./pkg/store/entstore', 'TestBotMemorySelectedHomeReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
+    ('./pkg/daemon', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/daemon/bot_knowledge_input_http_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRotationPublicationCAS', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRotationPhysicalCommitSQLRollback', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
+    ('./pkg/store/entstore', 'TestBotKnowledgeRotationFreshAuthority', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
+    ('./pkg/sandbox/docker', 'TestBotKnowledgeRotationDockerPhysical', 'pkg/sandbox/docker/bot_knowledge_workspace_test.go'),
 })
 
 

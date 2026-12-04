@@ -3,14 +3,46 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BotMemoryCharterPanel } from '../BotPanels'
 import * as api from '@/api/botMemory'
 import { BotAPIError, type Bot } from '@/api/bots'
-vi.mock('@/api/botMemory', () => ({ getBotDocuments: vi.fn(), getBotMemoryHealth: vi.fn(), saveBotDocument: vi.fn(), submitBotCorrection: vi.fn(), reconcileBotCorrection: vi.fn() }))
+import { setActiveTeam } from '@/api/teamContext'
+import * as teamContext from '@/api/teamContext'
+vi.mock('@/api/botMemory', () => ({ listBotKnowledgeRetention: vi.fn(), updateBotKnowledgeRetention: vi.fn(), restoreBotKnowledgeRetirement: vi.fn(), getBotDocuments: vi.fn(), getBotMemoryHealth: vi.fn(), saveBotDocument: vi.fn(), submitBotCorrection: vi.fn(), reconcileBotCorrection: vi.fn() }))
 const bot = { id: 'bot', scope: 'personal', revision: 2, version: 1 } as Bot
 const projection = { bot_id: 'bot', revision: 2, version: 1, documents: [{ name: 'SOUL.md', content: 'Original' }, { name: 'MEMORY.md', content: 'Projected evidence', read_only: true, source_version: 'fingerprint' }] }
+const identity = { path: 'knowledge/lesson.md', digest: 'a'.repeat(64), extraction_id: 'extraction', revision: 1 }
+const retention: api.KnowledgeRetentionPage = { metadata: { version: 1, revision: 4, policy: { version: 1, name: 'conservative_v1', max_entries: 64, max_bytes: 1048576 }, entries: [{ identity, protection: [], successful_uses: 2, last_used_sequence: 3 }] }, retired: [{ identity: { ...identity, digest: 'b'.repeat(64) }, journal_id: 'journal', reason: 'lower_use_older_general', source_sequence: 2, policy_revision: 3 }], needs_review: true }
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.clearAllMocks(); setActiveTeam(null)
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue(retention)
+  vi.mocked(api.updateBotKnowledgeRetention).mockResolvedValue(undefined)
+  vi.mocked(api.restoreBotKnowledgeRetirement).mockResolvedValue({ extraction_id: 'restore', state: 'committed', needs_review: false })
   vi.mocked(api.getBotDocuments).mockResolvedValue(projection)
   vi.mocked(api.getBotMemoryHealth).mockResolvedValue({ bot_id: 'bot', scope: 'personal', review_only: true, apply_supported: true, snapshot: { records: [{ id: 'memory', snippet: 'Thursday', path: 'source', session_id: 'session', created_by: 'owner' }], fingerprints: {}, fingerprint: 'hash', truncated: false, evaluated_at: 'today' }, health: { recommendation_count: 0, recommendations: [], evaluated_at: 'today' } })
 })
+it('refreshes degraded availability only after validation and preserves review drafts', async () => {
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  fireEvent.click(await screen.findByRole('button', { name: `Pin ${identity.path}` }))
+  fireEvent.change(screen.getByLabelText('Learned knowledge reason'), { target: { value: 'Keep useful guidance' } })
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, availability: { status: 'degraded', evaluated_at: 'first', category: 'inconsistent' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  expect(await screen.findByText(/Do not rely on remembered preferences/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Keep useful guidance')
+  vi.mocked(api.listBotKnowledgeRetention).mockRejectedValueOnce(new Error('SECRET storage address'))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  expect(await screen.findByText(/could not be evaluated/)).toBeInTheDocument()
+  expect(screen.queryByText(/SECRET/)).not.toBeInTheDocument()
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, availability: { status: 'available', evaluated_at: 'recovered' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Retry learned knowledge' }))
+  expect(await screen.findByText(/Learned knowledge is available/)).toBeInTheDocument()
+  expect(screen.queryByText(/Do not rely on remembered preferences/)).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Keep useful guidance')
+})
+it.each(['unsupported', 'empty'] as const)('distinguishes %s from degraded or unknown knowledge', async status => {
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries: [] }, availability: { status, evaluated_at: 'today' } })
+  render(<BotMemoryCharterPanel bot={bot} readOnly />)
+  expect(await screen.findByText(status === 'empty' ? /No committed learned knowledge yet/ : /availability is unsupported/)).toBeInTheDocument()
+  if (status === 'unsupported') expect(screen.queryByText('No learned knowledge yet')).not.toBeInTheDocument()
+})
+
 it('requires review and reason and preserves local edits across conflict comparison', async () => {
   vi.mocked(api.saveBotDocument).mockRejectedValue(new BotAPIError(409, 'revision conflict'))
   render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
@@ -92,4 +124,208 @@ it('does not read documents while Details is closed and preserves drafts on reop
   expect(signal.aborted).toBe(true)
   view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled />)
   expect(await screen.findByLabelText('Content SOUL.md')).toHaveValue('Unfinished draft')
+})
+
+it('keeps learned unavailable separate from empty and retries', async () => {
+  vi.mocked(api.listBotKnowledgeRetention).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries: null }, retired: [], needs_review: false })
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  expect(await screen.findByText(/Learned knowledge could not be evaluated/)).toBeInTheDocument()
+  expect(screen.queryByText('No learned knowledge yet')).not.toBeInTheDocument()
+  expect(screen.getByText('Memory Health')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry learned knowledge' }))
+  expect(await screen.findByText('No learned knowledge yet')).toBeInTheDocument()
+})
+const prepareKnowledge = async (action = 'Pin') => {
+  fireEvent.click(await screen.findByRole('button', { name: `${action} knowledge/lesson.md` }))
+  fireEvent.change(screen.getByLabelText('Learned knowledge reason'), { target: { value: 'Owner verified' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Review learned knowledge change' }))
+}
+it('requires local reviewed pin confirmation and cancelling makes no mutation', async () => {
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  expect(await screen.findByText('New lesson needs retention review')).toBeInTheDocument()
+  await prepareKnowledge()
+  expect(api.updateBotKnowledgeRetention).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel learned knowledge change' }))
+  expect(api.updateBotKnowledgeRetention).not.toHaveBeenCalled()
+  await prepareKnowledge()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  await waitFor(() => expect(api.updateBotKnowledgeRetention).toHaveBeenCalledWith(bot, { identity, expected_policy_revision: 4, action: 'pin', reason: 'Owner verified', confirmed: true }, expect.any(AbortSignal)))
+  expect(await screen.findByText('Learned knowledge change confirmed.')).toBeInTheDocument()
+})
+it('unpins exactly and read-only access cannot change protection', async () => {
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries: [{ ...retention.metadata.entries![0], protection: ['pinned', 'owner_preference'] }] } })
+  const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  await prepareKnowledge('Unpin')
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  await waitFor(() => expect(api.updateBotKnowledgeRetention).toHaveBeenCalledWith(bot, expect.objectContaining({ identity, action: 'unpin' }), expect.any(AbortSignal)))
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, id: 'readonly' }} readOnly />)
+  expect(await screen.findByRole('button', { name: 'Unpin knowledge/lesson.md' })).toBeDisabled()
+})
+it('preserves exact draft through refresh and blocks stale policy/digest', async () => {
+  const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  await prepareKnowledge()
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, revision: 8 }} readOnly={false} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  await waitFor(() => expect(api.listBotKnowledgeRetention).toHaveBeenCalledTimes(2))
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Owner verified')
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, revision: 5, entries: [{ ...retention.metadata.entries![0], identity: { ...identity, digest: 'c'.repeat(64) } }] } })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh learned knowledge' })).not.toBeDisabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  expect(await screen.findByText(/This draft is stale/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Confirm learned knowledge change' })).toBeDisabled()
+  expect(api.updateBotKnowledgeRetention).not.toHaveBeenCalled()
+})
+it('retains restore draft on capacity failure with exact historical and current identities', async () => {
+  vi.mocked(api.restoreBotKnowledgeRetirement).mockResolvedValue({ extraction_id: 'restore', state: 'held', needs_review: true })
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Retired' }))
+  expect(screen.getByText(/Retired: lower_use_older_general/)).toBeInTheDocument()
+  await prepareKnowledge('Restore')
+  expect(api.restoreBotKnowledgeRetirement).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText(/Restore is not confirmed/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Owner verified')
+  expect(api.restoreBotKnowledgeRetirement).toHaveBeenCalledWith(bot, { journal_id: 'journal', identity: retention.retired[0].identity, expected_head: identity, expected_policy_revision: 4, reason: 'Owner verified', confirmed: true }, expect.any(AbortSignal))
+})
+it('retains failed mutation draft and clears it on identity or team switch', async () => {
+  vi.mocked(api.updateBotKnowledgeRetention).mockRejectedValue(new BotAPIError(409, 'stale digest'))
+  const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  await prepareKnowledge()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText(/stale digest.*Draft retained/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Owner verified')
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, id: 'other' }} readOnly={false} />)
+  expect(screen.queryByLabelText('Learned knowledge reason')).not.toBeInTheDocument()
+  await prepareKnowledge()
+  setActiveTeam('new-team')
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, id: 'other' }} readOnly={false} />)
+  expect(screen.queryByLabelText('Learned knowledge reason')).not.toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh learned knowledge' })).not.toBeDisabled())
+})
+it('discards stale reads and mutations after switching identities', async () => {
+  let resolveRead!: (page: api.KnowledgeRetentionPage) => void
+  vi.mocked(api.listBotKnowledgeRetention).mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve }))
+  const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  expect(screen.getByText('Loading learned knowledge…')).toBeInTheDocument()
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, id: 'other' }} readOnly={false} />)
+  await prepareKnowledge()
+  let resolveMutation!: () => void
+  vi.mocked(api.updateBotKnowledgeRetention).mockImplementationOnce(() => new Promise(resolve => { resolveMutation = resolve }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  view.rerender(<BotMemoryCharterPanel bot={{ ...bot, id: 'third' }} readOnly={false} />)
+  resolveRead({ ...retention, needs_review: false }); resolveMutation()
+  await screen.findByRole('button', { name: 'Pin knowledge/lesson.md' })
+  expect(screen.queryByText('Learned knowledge change confirmed.')).not.toBeInTheDocument()
+  expect(screen.getByText('New lesson needs retention review')).toBeInTheDocument()
+})
+it('deduplicates retirement pagination and preserves draft on close/reopen', async () => {
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValueOnce({ ...retention, next: { limit: 25, after_sequence: 2, after_id: 'journal' } }).mockResolvedValue(retention)
+  const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Retired' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Load more retirements' }))
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Restore knowledge/lesson.md' })).toHaveLength(1))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Restore knowledge/lesson.md' })).not.toBeDisabled())
+  await prepareKnowledge('Restore')
+  view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled={false} />)
+  view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled />)
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Owner verified')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh learned knowledge' })).not.toBeDisabled())
+})
+
+it('blocks restoring over a changed head even at the same policy revision', async () => {
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Retired' }))
+  await prepareKnowledge('Restore')
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries: [{ ...retention.metadata.entries![0], identity: { ...identity, digest: 'd'.repeat(64) } }] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  expect(await screen.findByText(/This draft is stale/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Confirm learned knowledge change' })).toBeDisabled()
+  expect(api.restoreBotKnowledgeRetirement).not.toHaveBeenCalled()
+})
+
+it('uses the scoped request wrapper for bounded list, exact pin and restore bodies', async () => {
+  const actual = await vi.importActual<typeof api>('@/api/botMemory')
+  const fetch = vi.spyOn(teamContext, 'teamFetch').mockResolvedValue(new Response(JSON.stringify(retention), { status: 200 }))
+  try {
+    await actual.listBotKnowledgeRetention(bot, { limit: 25, after_sequence: 2, after_id: 'journal' })
+    const url = new URL(String(fetch.mock.calls[0][0]), 'http://studio')
+    expect(url.pathname).toBe('/api/studio/bots/bot/knowledge-retention')
+    expect(url.searchParams.get('scope')).toBe('personal'); expect(url.searchParams.get('limit')).toBe('25'); expect(url.searchParams.get('after_id')).toBe('journal')
+    const update = { identity, expected_policy_revision: 4, action: 'pin' as const, reason: 'Reviewed', confirmed: true }
+    fetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await actual.updateBotKnowledgeRetention(bot, update)
+    expect(fetch.mock.calls[1][1]).toEqual(expect.objectContaining({ method: 'PUT', body: JSON.stringify(update) }))
+    const restore = { journal_id: 'journal', identity: retention.retired[0].identity, expected_head: identity, expected_policy_revision: 4, reason: 'Restore reviewed', confirmed: true }
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ extraction_id: 'new', state: 'committed', needs_review: false }), { status: 200 }))
+    expect(await actual.restoreBotKnowledgeRetirement(bot, restore)).toEqual({ extraction_id: 'new', state: 'committed', needs_review: false })
+    expect(fetch.mock.calls[2][0]).toContain('/knowledge-retention/restore?scope=personal')
+    expect(fetch.mock.calls[2][1]).toEqual(expect.objectContaining({ method: 'POST', body: JSON.stringify(restore) }))
+    fetch.mockResolvedValueOnce(new Response('forbidden', { status: 403 }))
+    await expect(actual.listBotKnowledgeRetention({ ...bot, scope: 'team' })).rejects.toMatchObject({ status: 403 })
+  } finally { fetch.mockRestore() }
+})
+it('keeps restore HTTP failure draft and confirms a fresh reviewed restore', async () => {
+  vi.mocked(api.restoreBotKnowledgeRetirement).mockRejectedValueOnce(new BotAPIError(409, 'newer lesson'))
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  fireEvent.click(await screen.findByRole('tab', { name: 'Retired' }))
+  await prepareKnowledge('Restore')
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText(/newer lesson.*Draft retained/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh learned knowledge' })).not.toBeDisabled())
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Owner verified')
+  fireEvent.click(screen.getByRole('button', { name: 'Review same exact request again' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Review learned knowledge change' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText('Learned knowledge change confirmed.')).toBeInTheDocument()
+})
+
+it.each([
+  ['mark_obsolete', 'Mark obsolete derived note', 'procedures/lesson.md', ['active_procedure', 'pinned']],
+  ['review_conflict', 'Review conflict', 'knowledge/lesson.md', ['ambiguous_conflict', 'pinned']],
+] as const)('reviews %s with exact identity, cancellation and refreshed stale failure', async (action, label, path, protection) => {
+  const exact = { ...identity, path }
+  const entry = { ...retention.metadata.entries![0], identity: exact, protection: [...protection] }
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries: [entry] } })
+  vi.mocked(api.updateBotKnowledgeRetention).mockRejectedValueOnce(new BotAPIError(409, 'stale policy'))
+  render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
+  const prepare = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: `${label} ${path}` }))
+    expect(screen.getByRole('button', { name: 'Review learned knowledge change' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Learned knowledge reason'), { target: { value: 'Exact owner decision' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review learned knowledge change' }))
+  }
+  await prepare()
+  expect(screen.getByText(action === 'mark_obsolete' ? /does not delete it now or release pins/ : /pins and all other protections remain/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel learned knowledge change' }))
+  expect(api.updateBotKnowledgeRetention).not.toHaveBeenCalled()
+  await prepare()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText(/stale policy.*Draft retained/)).toBeInTheDocument()
+  expect(api.updateBotKnowledgeRetention).toHaveBeenCalledWith(bot, { identity: exact, action, expected_policy_revision: 4, reason: 'Exact owner decision', confirmed: true }, expect.any(AbortSignal))
+  const latest = { ...exact, digest: 'e'.repeat(64), revision: 2 }
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, revision: 5, entries: [{ ...entry, identity: latest }] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh learned knowledge' }))
+  expect(await screen.findByText(/This draft is stale/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Learned knowledge reason')).toHaveValue('Exact owner decision')
+  expect(screen.getByRole('button', { name: 'Review learned knowledge change' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel learned knowledge change' }))
+  await prepare()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm learned knowledge change' }))
+  expect(await screen.findByText('Learned knowledge change confirmed.')).toBeInTheDocument()
+  expect(api.updateBotKnowledgeRetention).toHaveBeenLastCalledWith(bot, { identity: latest, action, expected_policy_revision: 5, reason: 'Exact owner decision', confirmed: true }, expect.any(AbortSignal))
+})
+
+it('offers obsolete only for eligible derived procedures, never safety failures, and respects read-only review', async () => {
+  const entries = [
+    { ...retention.metadata.entries![0], identity: { ...identity, path: 'failures/safety.md' }, protection: ['failure_safety'] },
+    { ...retention.metadata.entries![0], identity: { ...identity, path: 'procedures/safety.md' }, protection: ['failure_safety'] },
+    { ...retention.metadata.entries![0], identity: { ...identity, path: 'procedures/note.md' }, protection: ['active_procedure', 'ambiguous_conflict'] },
+    retention.metadata.entries![0],
+  ]
+  vi.mocked(api.listBotKnowledgeRetention).mockResolvedValue({ ...retention, metadata: { ...retention.metadata, entries } })
+  render(<BotMemoryCharterPanel bot={bot} readOnly />)
+  expect(await screen.findByRole('button', { name: 'Mark obsolete derived note procedures/note.md' })).toBeDisabled()
+  expect(screen.getAllByRole('button', { name: /Mark obsolete derived note/ })).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'Review conflict procedures/note.md' })).toBeDisabled()
 })

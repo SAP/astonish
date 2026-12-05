@@ -184,13 +184,16 @@ func (r *botRepository) CheckpointProgress(ctx context.Context, q store.BotProgr
 		if err := cp.ValidateSuccessor(prev); err != nil {
 			return err
 		}
-		if s.ProgressPending != 0 || s.ProgressUncertain || cp.DispatchLedgerCursor != s.ProgressCursor || !progressUsageAtLeast(cp.Usage, s.Run.Usage) {
+		if s.ProgressPending != 0 || s.ProgressUncertain || cp.DispatchLedgerCursor != s.ProgressCursor {
 			return store.ErrBotConflict
 		}
 		// Account owned active time ourselves; caller usage cannot erase it.
 		progressAccount(s, r.clock())
 		if cp.Usage.RuntimeNanos < s.Run.Usage.RuntimeNanos {
 			cp.Usage.RuntimeNanos = s.Run.Usage.RuntimeNanos
+		}
+		if !progressUsageAtLeast(cp.Usage, s.Run.Usage) {
+			return store.ErrBotConflict
 		}
 		if s.ProgressCursor > 0 && s.Run.Usage.CostMicros == nil {
 			cp.Usage.CostMicros = nil

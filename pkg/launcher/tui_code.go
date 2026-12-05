@@ -1732,11 +1732,11 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 
 	transferred = true
 	go func() {
-		defer finishWork()
 		defer func() {
 			outClosed.Store(true)
 			close(out)
 		}()
+		defer finishWork()
 
 		emit("session", map[string]any{"sessionId": sessionID, "isNew": isNew})
 

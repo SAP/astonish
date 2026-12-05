@@ -130,7 +130,11 @@ func (s *botAuthorizedOperationRuntime) EnqueueAuthorizedOperation(ctx context.C
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(m, current) || !reflect.DeepEqual(before.Bot, rec.Bot) || !reflect.DeepEqual(source, run) || p != provenance {
+		expectedSource := *source
+		if !run.Run.Lease.ExpiresAt.Before(source.Run.Lease.ExpiresAt) {
+			expectedSource.Run.Lease.ExpiresAt = run.Run.Lease.ExpiresAt
+		}
+		if !reflect.DeepEqual(m, current) || !reflect.DeepEqual(before.Bot, rec.Bot) || !reflect.DeepEqual(&expectedSource, run) || p != provenance {
 			return store.ErrBotConflict
 		}
 		if old, err := readMandateOperation(ctx, tx, rec, q.MandateRef, id); err == nil {

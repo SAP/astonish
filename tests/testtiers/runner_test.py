@@ -1143,7 +1143,7 @@ class ReviewBuildWiringTests(unittest.TestCase):
         self.assertIsNotNone(block)
         self.assertIn(condition, block.group())
         self.assertIn('            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json\n'
-                      '          else\n            go test -v -coverprofile=coverage.out ./...\n', block.group())
+                      '          else\n            go test -v -timeout=20m -coverprofile=coverage.out ./...\n', block.group())
         self.assertIn("branches: ['**']", self.workflow)
         self.assertIn('branches: [main, goadk_migration]', self.workflow)
         self.assertNotIn('continue-on-error', self.workflow)

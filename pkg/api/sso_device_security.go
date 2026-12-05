@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -25,19 +26,81 @@ func ssoSecretHash(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
 }
+
 func ssoBrowserCookieName(code string) string { return "astonish_sso_" + ssoSecretHash(code)[:24] }
+
+func ssoHostBrowserCookieName(code string) string { return "__Host-" + ssoBrowserCookieName(code) }
+
+func isLoopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "]"), "[")
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func ssoBrowserCookieNameForRequest(r *http.Request, code string) (string, bool) {
+	if isSecureRequest(r) {
+		return ssoHostBrowserCookieName(code), true
+	}
+	if isLoopbackHost(r.Host) {
+		return ssoBrowserCookieName(code), true
+	}
+	return "", false
+}
+
+// readSSOBrowserCookie enforces __Host- on HTTPS, allows the unprefixed cookie
+// only on loopback plain HTTP, and rejects ambiguous duplicate binding cookies.
+func readSSOBrowserCookie(r *http.Request, code string) (string, bool) {
+	expectedName, ok := ssoBrowserCookieNameForRequest(r, code)
+	if !ok {
+		return "", false
+	}
+	baseName := ssoBrowserCookieName(code)
+	hostName := ssoHostBrowserCookieName(code)
+	var matched *http.Cookie
+	count := 0
+	for _, c := range r.Cookies() {
+		if c.Name == baseName || c.Name == hostName {
+			count++
+			matched = c
+		}
+	}
+	if count != 1 || matched == nil || matched.Name != expectedName || matched.Value == "" {
+		return "", false
+	}
+	return matched.Value, true
+}
+
 func ssoBrowserMatches(r *http.Request, sess *deviceSession) bool {
-	cookie, err := r.Cookie(ssoBrowserCookieName(sess.DeviceCode))
-	return err == nil && cookie.Value != "" && sess.Security.BrowserHash != "" && subtle.ConstantTimeCompare([]byte(ssoSecretHash(cookie.Value)), []byte(sess.Security.BrowserHash)) == 1
+	value, ok := readSSOBrowserCookie(r, sess.DeviceCode)
+	return ok && sess.Security.BrowserHash != "" && subtle.ConstantTimeCompare([]byte(ssoSecretHash(value)), []byte(sess.Security.BrowserHash)) == 1
 }
-func setSSOBrowserCookie(w http.ResponseWriter, r *http.Request, code, value string) {
-	http.SetCookie(w, &http.Cookie{Name: ssoBrowserCookieName(code), Value: value, Path: "/api/auth/sso/", MaxAge: int(deviceSessionTTL.Seconds()), HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteLaxMode})
+
+func setSSOBrowserCookie(w http.ResponseWriter, r *http.Request, code, value string) bool {
+	name, ok := ssoBrowserCookieNameForRequest(r, code)
+	if !ok {
+		return false
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   int(deviceSessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+	return true
 }
+
 func ssoResponseHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 }
+
 func (h *SSOHandler) renderDeviceApproval(w http.ResponseWriter, locator, csrf string) {
 	ssoResponseHeaders(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -61,6 +124,7 @@ func (s *memoryDeviceSessionStore) Claim(_ context.Context, code, state, next st
 	s.byState[next] = code
 	return true
 }
+
 func (s *memoryDeviceSessionStore) Consume(_ context.Context, code string) *deviceSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,6 +137,7 @@ func (s *memoryDeviceSessionStore) Consume(_ context.Context, code string) *devi
 	copy := *sess
 	return &copy
 }
+
 func normalizeSSOUserCode(value string) string {
 	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(value), "-", ""))
 }

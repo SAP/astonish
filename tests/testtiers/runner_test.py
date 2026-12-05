@@ -113,9 +113,6 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
-    ('./pkg/api', 'TestSSODeviceSecurityHTTP', 'pkg/api/sso_device_security_test.go'),
-    ('./pkg/api', 'TestSSODeviceSQLConsumeDeleteFailure', 'pkg/api/sso_device_security_test.go'),
-    ('./pkg/api', 'TestSSODeviceSuccessHTTP', 'pkg/api/sso_device_success_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgeRotationHTTPAcceptance', 'pkg/daemon/bot_knowledge_input_http_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
@@ -174,6 +171,10 @@ FAST_SENTINELS = {
         'TestScopedChatRuntimeParserWrapper',
         'TestIsolatedBotWorkflowEvidence',
         'TestInternalIsolatedBotWorkflowEvidence',
+        'TestSSODeviceSecurityHTTP',
+        'TestSSODeviceSQLConsumeDeleteFailure',
+        'TestSSODeviceExpiredAndLegacy',
+        'TestSSODeviceSuccessHTTP',
     ),
     './pkg/daemon': (
         'TestBotConfiguredProtocolPolicyBoundaries',
@@ -183,6 +184,7 @@ FAST_SENTINELS = {
     './pkg/store/entstore': (
         'TestBotContentVersionCodec',
         'TestBotContentVersionCodecMissingStorage',
+        'TestDeviceSessionStoreMultiReplicaClaimCompleteAndConsume',
     ),
     './pkg/browser': ('TestNavigationGuardAllowLoopbackRetainsSSRFProtection',),
 }

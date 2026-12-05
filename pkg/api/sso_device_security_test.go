@@ -131,6 +131,21 @@ func TestSSODeviceSecurityHTTP(t *testing.T) {
 			if resp.StatusCode != 403 {
 				t.Fatal("CSRF accepted")
 			}
+			// Ambiguous duplicate binding cookies on POST approval must be rejected.
+			dupVerifyReq, err := http.NewRequest(http.MethodPost, cli.VerifyURL, strings.NewReader(url.Values{"user_code": {cli.UserCode}, "csrf": {cookies[0].Value}}.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dupVerifyReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			dupVerifyReq.Header.Set("Cookie", ssoBrowserCookieName(cli.DeviceCode)+"=planted; "+ssoBrowserCookieName(cli.DeviceCode)+"="+cookies[0].Value)
+			resp, err = attacker.Do(dupVerifyReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("duplicate cookie on verify accepted: %d", resp.StatusCode)
+			}
 			resp = post(cli.UserCode, cookies[0].Value)
 			resp.Body.Close()
 			if resp.StatusCode != 302 {
@@ -153,6 +168,21 @@ func TestSSODeviceSecurityHTTP(t *testing.T) {
 			resp.Body.Close()
 			if !strings.Contains(string(data), "unconfirmed") {
 				t.Fatal("foreign callback accepted")
+			}
+			// Ambiguous duplicate binding cookies on callback must also be rejected without consuming state.
+			dupCallbackReq, err := http.NewRequest(http.MethodGet, server.URL+"/api/auth/sso/callback?state="+state+"&code=unused", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dupCallbackReq.Header.Set("Cookie", ssoBrowserCookieName(cli.DeviceCode)+"="+cookies[0].Value+"; "+ssoHostBrowserCookieName(cli.DeviceCode)+"="+cookies[0].Value)
+			resp, err = attacker.Do(dupCallbackReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dupData, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if !strings.Contains(string(dupData), "unconfirmed") || exchanges.Load() != 0 {
+				t.Fatalf("duplicate cookie callback accepted: %s", dupData)
 			}
 			sess.Status = deviceStatusComplete
 			sess.AccessToken = "access"
@@ -212,6 +242,7 @@ func TestSSODeviceSecurityHTTP(t *testing.T) {
 			}
 			var poll struct {
 				Status       string `json:"status"`
+				Error        string `json:"error"`
 				AccessToken  string `json:"access_token"`
 				RefreshToken string `json:"refresh_token"`
 			}
@@ -255,6 +286,59 @@ func TestSSODeviceSecurityHTTP(t *testing.T) {
 			if err != nil || resp.StatusCode != http.StatusOK || poll.Status != string(deviceStatusFailed) || poll.AccessToken != "" || poll.RefreshToken != "" {
 				t.Fatalf("invalidated poll %d %+v %v", resp.StatusCode, poll, err)
 			}
+			// IdP error callback: foreign browser cannot fail a pending session, while the bound browser does.
+			denyFlow := initFlow("cli", attacker)
+			resp, err = browser.Get(denyFlow.VerifyURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			denyURL, _ := url.Parse(denyFlow.VerifyURL)
+			var denyCSRF string
+			for _, cookie := range jar.Cookies(denyURL) {
+				if cookie.Name == ssoBrowserCookieName(denyFlow.DeviceCode) {
+					denyCSRF = cookie.Value
+				}
+			}
+			resp, err = browser.PostForm(denyFlow.VerifyURL, url.Values{"user_code": {denyFlow.UserCode}, "csrf": {denyCSRF}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				t.Fatalf("denyFlow approval: %d", resp.StatusCode)
+			}
+			denyAuthURL, _ := url.Parse(resp.Header.Get("Location"))
+			denyState := denyAuthURL.Query().Get("state")
+			resp, err = attacker.Get(server.URL + "/api/auth/sso/callback?error=access_denied&state=" + denyState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if cur := backend.GetByCode(context.Background(), denyFlow.DeviceCode); cur == nil || cur.Status != deviceStatusPending {
+				t.Fatalf("foreign error callback invalidated pending session: %+v", cur)
+			}
+			resp, err = browser.Get(server.URL + "/api/auth/sso/callback?error=access_denied&state=" + denyState)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			resp, err = attacker.Post(server.URL+"/api/auth/sso/poll", "application/json", strings.NewReader(`{"device_code":"`+denyFlow.DeviceCode+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			poll = struct {
+				Status       string `json:"status"`
+				Error        string `json:"error"`
+				AccessToken  string `json:"access_token"`
+				RefreshToken string `json:"refresh_token"`
+			}{}
+			_ = json.NewDecoder(resp.Body).Decode(&poll)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || poll.Status != string(deviceStatusFailed) || !strings.Contains(poll.Error, "access_denied") {
+				t.Fatalf("authorized IdP denial did not mark CLI session failed: status=%d poll=%+v", resp.StatusCode, poll)
+			}
+
 			web := initFlow("web", browser)
 			resp, _ = attacker.Get(web.VerifyURL)
 			resp.Body.Close()
@@ -271,9 +355,110 @@ func TestSSODeviceSecurityHTTP(t *testing.T) {
 			if resp.StatusCode != 403 {
 				t.Fatal("web poll accepted")
 			}
+
+			// HTTPS / __Host- cookie protection and non-loopback HTTP rejection.
+			tlsServer := httptest.NewTLSServer(PlatformAuthMiddleware(f.pa, router))
+			defer tlsServer.Close()
+			tlsClient := tlsServer.Client()
+			tlsClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			// Plain HTTP on non-loopback host must be refused for browser cookie setting.
+			nonLoopbackInit, _ := http.NewRequest(http.MethodPost, server.URL+"/api/auth/sso/init", strings.NewReader(`{"client_type":"web"}`))
+			nonLoopbackInit.Host = "app.example.com"
+			nonLoopbackInit.Header.Set("Content-Type", "application/json")
+			resp, err = attacker.Do(nonLoopbackInit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden || len(resp.Cookies()) != 0 {
+				t.Fatalf("non-loopback plain HTTP init allowed cookie: status=%d cookies=%v", resp.StatusCode, resp.Cookies())
+			}
+
+			// Proxied HTTPS on app.example.com and direct TLS must issue __Host- cookie with Secure; Path=/; HttpOnly; SameSite=Lax; Domain="".
+			proxiedInit, _ := http.NewRequest(http.MethodPost, server.URL+"/api/auth/sso/init", strings.NewReader(`{"client_type":"cli"}`))
+			proxiedInit.Host = "app.example.com"
+			proxiedInit.Header.Set("X-Forwarded-Proto", "https")
+			proxiedInit.Header.Set("Content-Type", "application/json")
+			resp, err = attacker.Do(proxiedInit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var httpsCLI ssoInitResponse
+			if err := json.NewDecoder(resp.Body).Decode(&httpsCLI); err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("https init: %d %v", resp.StatusCode, err)
+			}
+			resp.Body.Close()
+			if !strings.HasPrefix(httpsCLI.VerifyURL, "https://app.example.com/api/auth/sso/verify/") {
+				t.Fatalf("unexpected https verify URL: %s", httpsCLI.VerifyURL)
+			}
+			httpsLocator := httpsCLI.VerifyURL[strings.LastIndex(httpsCLI.VerifyURL, "/")+1:]
+			tlsGet, _ := http.NewRequest(http.MethodGet, tlsServer.URL+"/api/auth/sso/verify/"+httpsLocator, nil)
+			tlsGet.Host = "app.example.com"
+			resp, err = tlsClient.Do(tlsGet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			var hostCookie *http.Cookie
+			for _, c := range resp.Cookies() {
+				if c.Name == ssoHostBrowserCookieName(httpsCLI.DeviceCode) {
+					hostCookie = c
+				}
+			}
+			if hostCookie == nil || !hostCookie.Secure || !hostCookie.HttpOnly || hostCookie.Path != "/" || hostCookie.Domain != "" || hostCookie.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("invalid __Host- cookie attributes: %+v", hostCookie)
+			}
+			// Sibling-domain planted unprefixed cookie must be rejected on HTTPS verify POST.
+			siblingPost, _ := http.NewRequest(http.MethodPost, tlsServer.URL+"/api/auth/sso/verify/"+httpsLocator, strings.NewReader(url.Values{"user_code": {httpsCLI.UserCode}, "csrf": {hostCookie.Value}}.Encode()))
+			siblingPost.Host = "app.example.com"
+			siblingPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			siblingPost.AddCookie(&http.Cookie{Name: ssoBrowserCookieName(httpsCLI.DeviceCode), Value: hostCookie.Value})
+			resp, err = tlsClient.Do(siblingPost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("unprefixed sibling cookie accepted on HTTPS verify: %d", resp.StatusCode)
+			}
+			// Valid __Host- cookie succeeds on HTTPS verify POST.
+			validHTTPSPost, _ := http.NewRequest(http.MethodPost, tlsServer.URL+"/api/auth/sso/verify/"+httpsLocator, strings.NewReader(url.Values{"user_code": {httpsCLI.UserCode}, "csrf": {hostCookie.Value}}.Encode()))
+			validHTTPSPost.Host = "app.example.com"
+			validHTTPSPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			validHTTPSPost.AddCookie(&http.Cookie{Name: hostCookie.Name, Value: hostCookie.Value})
+			resp, err = tlsClient.Do(validHTTPSPost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				t.Fatalf("valid __Host- cookie rejected on HTTPS verify: %d", resp.StatusCode)
+			}
+			httpsAuthURL, _ := url.Parse(resp.Header.Get("Location"))
+			httpsState := httpsAuthURL.Query().Get("state")
+			// Sibling-planted unprefixed cookie (or duplicate cookie) on HTTPS callback must be rejected.
+			for _, cookieHeader := range []string{
+				ssoBrowserCookieName(httpsCLI.DeviceCode) + "=" + hostCookie.Value,
+				ssoBrowserCookieName(httpsCLI.DeviceCode) + "=" + hostCookie.Value + "; " + hostCookie.Name + "=" + hostCookie.Value,
+				hostCookie.Name + "=planted; " + hostCookie.Name + "=" + hostCookie.Value,
+			} {
+				cbReq, _ := http.NewRequest(http.MethodGet, tlsServer.URL+"/api/auth/sso/callback?state="+httpsState+"&code=unused", nil)
+				cbReq.Host = "app.example.com"
+				cbReq.Header.Set("Cookie", cookieHeader)
+				resp, err = tlsClient.Do(cbReq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cbBody, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if !strings.Contains(string(cbBody), "unconfirmed") || exchanges.Load() != 0 {
+					t.Fatalf("HTTPS callback accepted invalid cookie header %q: body=%s exchanges=%d", cookieHeader, cbBody, exchanges.Load())
+				}
+			}
 		})
 	}
 }
+
 func TestSSODeviceSQLConsumeDeleteFailure(t *testing.T) {
 	f := newRefreshFixture(t)
 	f.pa = NewPlatformAuth(config.PlatformAuthConfig{Mode: config.AuthModeOIDC}, f.backend, config.StorageConfig{Backend: "sqlite"})
@@ -330,21 +515,71 @@ func TestSSODeviceSQLConsumeDeleteFailure(t *testing.T) {
 }
 
 func TestSSODeviceExpiredAndLegacy(t *testing.T) {
-	backend := &memoryDeviceSessionStore{sessions: map[string]*deviceSession{}, byState: map[string]string{}}
-	sess := &deviceSession{DeviceCode: "secret", State: "public", Status: deviceStatusComplete, CreatedAt: time.Now().Add(-time.Hour)}
-	_ = backend.Create(context.Background(), sess)
-	if backend.Consume(context.Background(), sess.DeviceCode) != nil {
-		t.Fatal("expired redemption")
-	}
-	sess.CreatedAt = time.Now()
-	sess.Status = deviceStatusPending
-	_ = backend.Create(context.Background(), sess)
-	h := NewSSOHandlerWithPG(nil, backend)
-	r := httptest.NewRequest("GET", "/", nil)
-	r = mux.SetURLVars(r, map[string]string{"device_code": "public"})
-	w := httptest.NewRecorder()
-	h.handleVerify(w, r)
-	if w.Code != 400 {
-		t.Fatal("legacy flow authorized")
+	for _, db := range []bool{false, true} {
+		t.Run(map[bool]string{false: "memory", true: "sqlite"}[db], func(t *testing.T) {
+			f := newRefreshFixture(t)
+			f.pa = NewPlatformAuth(config.PlatformAuthConfig{Mode: config.AuthModeOIDC}, f.backend, config.StorageConfig{Backend: "sqlite"})
+			ctx := context.Background()
+			var backend DeviceSessionBackend = &memoryDeviceSessionStore{sessions: map[string]*deviceSession{}, byState: map[string]string{}}
+			if db {
+				backend = DeviceSessionBackendFromStore(f.db)
+			}
+			// Expired completed session cannot be consumed.
+			expiredComplete := &deviceSession{
+				DeviceCode: "expired-complete-" + uuid.NewString(),
+				State:      "expired-state-" + uuid.NewString(),
+				Nonce:      "nonce",
+				ProviderID: "provider",
+				ClientType: "cli",
+				Status:     deviceStatusPending,
+				CreatedAt:  time.Now().Add(-time.Hour),
+				Security:   deviceSecurity{PKCEVerifier: "pkce", Authorized: true},
+			}
+			if err := backend.Create(ctx, expiredComplete); err != nil {
+				t.Fatal(err)
+			}
+			expiredComplete.Status = deviceStatusComplete
+			expiredComplete.AccessToken = "expired-access"
+			if err := backend.Complete(ctx, expiredComplete.DeviceCode, expiredComplete); err == nil {
+				t.Fatal("Complete succeeded on expired session")
+			}
+			if backend.Consume(ctx, expiredComplete.DeviceCode) != nil {
+				t.Fatal("expired redemption succeeded")
+			}
+
+			// Legacy pending/complete sessions without PKCEVerifier fail closed on verify, callback, and poll.
+			legacy := &deviceSession{
+				DeviceCode: "legacy-" + uuid.NewString(),
+				State:      "legacy-state-" + uuid.NewString(),
+				Nonce:      "nonce",
+				ProviderID: "provider",
+				ClientType: "cli",
+				Status:     deviceStatusPending,
+				CreatedAt:  time.Now(),
+			}
+			if err := backend.Create(ctx, legacy); err != nil {
+				t.Fatal(err)
+			}
+			h := NewSSOHandlerWithPG(f.pa, backend)
+			r := httptest.NewRequest(http.MethodGet, "/api/auth/sso/verify/"+legacy.State, nil)
+			r = mux.SetURLVars(r, map[string]string{"device_code": legacy.State})
+			w := httptest.NewRecorder()
+			h.handleVerify(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("legacy verify status = %d, want 400", w.Code)
+			}
+			cbReq := httptest.NewRequest(http.MethodGet, "/api/auth/sso/callback?state="+legacy.State+"&code=unused", nil)
+			cbRec := httptest.NewRecorder()
+			h.handleCallback(cbRec, cbReq)
+			if cbRec.Code != http.StatusBadRequest || !strings.Contains(cbRec.Body.String(), "unconfirmed") {
+				t.Fatalf("legacy callback accepted: code=%d body=%s", cbRec.Code, cbRec.Body.String())
+			}
+			pollReq := httptest.NewRequest(http.MethodPost, "/api/auth/sso/poll", strings.NewReader(`{"device_code":"`+legacy.DeviceCode+`"}`))
+			pollRec := httptest.NewRecorder()
+			h.handlePoll(pollRec, pollReq)
+			if pollRec.Code != http.StatusForbidden {
+				t.Fatalf("legacy poll status = %d, want 403", pollRec.Code)
+			}
+		})
 	}
 }

@@ -2,6 +2,7 @@ package entstore
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	platforment "github.com/SAP/astonish/ent/platform"
@@ -81,9 +82,15 @@ func (s *DeviceSessionStore) GetByState(ctx context.Context, state string) (*Dev
 	return entToRow(ent), nil
 }
 
-// Complete marks a device session as complete with result data.
-func (s *DeviceSessionStore) Complete(ctx context.Context, code string, status string, errorMsg string, resultData map[string]any) error {
-	update := s.client.DeviceSession.UpdateOneID(code).
+// Complete marks a pending, non-expired device session with matching state as complete or error.
+func (s *DeviceSessionStore) Complete(ctx context.Context, code, state, status, errorMsg string, resultData map[string]any) error {
+	update := s.client.DeviceSession.Update().
+		Where(
+			devicesession.ID(code),
+			devicesession.StateEQ(state),
+			devicesession.StatusEQ(devicesession.StatusPending),
+			devicesession.ExpiresAtGT(time.Now()),
+		).
 		SetStatus(devicesession.Status(status))
 
 	if errorMsg != "" {
@@ -93,8 +100,14 @@ func (s *DeviceSessionStore) Complete(ctx context.Context, code string, status s
 		update = update.SetResultData(resultData)
 	}
 
-	_, err := update.Save(ctx)
-	return err
+	n, err := update.Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("device session %s not pending, state mismatch, or expired", code)
+	}
+	return nil
 }
 
 // Cleanup removes expired device sessions.

@@ -79,7 +79,7 @@ func (b *entDeviceSessionBackend) Complete(ctx context.Context, code string, ses
 	if sess.Status == deviceStatusFailed {
 		status = string(devicesession.StatusError)
 	}
-	return b.store.Complete(ctx, code, status, sess.ErrorMessage, resultData)
+	return b.store.Complete(ctx, code, sess.State, status, sess.ErrorMessage, resultData)
 }
 
 // toDeviceSession converts an entstore.DeviceSessionRow to a deviceSession.

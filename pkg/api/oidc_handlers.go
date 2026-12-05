@@ -161,6 +161,10 @@ func (s *memoryDeviceSessionStore) GetByState(_ context.Context, state string) *
 func (s *memoryDeviceSessionStore) Complete(_ context.Context, code string, sess *deviceSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cur := s.sessions[code]
+	if cur == nil || cur.State != sess.State || cur.Status != deviceStatusPending || time.Since(cur.CreatedAt) > deviceSessionTTL {
+		return fmt.Errorf("device session %s not pending, state mismatch, or expired", code)
+	}
 	copy := *sess
 	s.sessions[code] = &copy
 	return nil
@@ -288,7 +292,10 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 	} else {
 		browserSecret := generateSecureToken(32)
 		security.BrowserHash = ssoSecretHash(browserSecret)
-		setSSOBrowserCookie(w, r, deviceCode, browserSecret)
+		if !setSSOBrowserCookie(w, r, deviceCode, browserSecret) {
+			respondError(w, http.StatusForbidden, "HTTPS is required for SSO login on non-loopback hosts")
+			return
+		}
 	}
 
 	// Create device session
@@ -374,13 +381,16 @@ func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if r.Method == http.MethodGet {
 			csrf := generateSecureToken(32)
-			setSSOBrowserCookie(w, r, sess.DeviceCode, csrf)
+			if !setSSOBrowserCookie(w, r, sess.DeviceCode, csrf) {
+				respondError(w, http.StatusForbidden, "HTTPS is required for SSO login on non-loopback hosts")
+				return
+			}
 			h.renderDeviceApproval(w, locator, csrf)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		cookie, err := r.Cookie(ssoBrowserCookieName(sess.DeviceCode))
-		if err != nil || r.ParseForm() != nil || cookie.Value == "" || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(r.PostForm.Get("csrf"))) != 1 {
+		cookieValue, ok := readSSOBrowserCookie(r, sess.DeviceCode)
+		if !ok || r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(cookieValue), []byte(r.PostForm.Get("csrf"))) != 1 {
 			respondError(w, http.StatusForbidden, "Invalid authorization confirmation")
 			return
 		}
@@ -394,7 +404,7 @@ func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusForbidden, "Incorrect code. Restart login from your terminal.")
 			return
 		}
-		sess.Security.BrowserHash = ssoSecretHash(cookie.Value)
+		sess.Security.BrowserHash = ssoSecretHash(cookieValue)
 	}
 	sess.Security.Authorized = true
 	nextState := generateSecureToken(24)
@@ -442,6 +452,15 @@ func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 	if idpError != "" {
 		desc := r.URL.Query().Get("error_description")
+		if state != "" {
+			if sess := h.deviceSessions.GetByState(ctx, state); sess != nil {
+				claimedState := generateSecureToken(24)
+				if sess.Security.Authorized && sess.Security.PKCEVerifier != "" && ssoBrowserMatches(r, sess) && h.deviceSessions.Claim(ctx, sess.DeviceCode, state, claimedState, sess.Security) {
+					sess.State = claimedState
+					h.failDeviceSession(sess, fmt.Sprintf("identity provider error: %s", idpError))
+				}
+			}
+		}
 		h.renderCallbackError(w, fmt.Sprintf("Identity provider error: %s — %s", idpError, desc))
 		return
 	}
@@ -1077,8 +1096,7 @@ h1 { font-size: 20px; font-weight: 600; color: var(--text); margin-bottom: 8px; 
 func generateSecureToken(bytes int) string {
 	b := make([]byte, bytes)
 	if _, err := rand.Read(b); err != nil {
-		// Fallback (should never happen)
-		return fmt.Sprintf("%d", time.Now().UnixNano())
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
 	}
 	return hex.EncodeToString(b)
 }

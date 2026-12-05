@@ -4,11 +4,16 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 )
 
@@ -510,7 +515,10 @@ func TestSandboxPinRouteEnforcesOwnership(t *testing.T) {
 				t.Errorf("mate pin(%q) status = %d, want 404; body %s", id, rec.Code, rec.Body.String())
 			}
 			entry := fix.registry.GetByContainerName(ownerContainer)
-			if entry != nil && entry.Pinned {
+			if entry == nil {
+				t.Fatalf("owner container entry disappeared after mate pin(%q)", id)
+			}
+			if entry.Pinned {
 				t.Errorf("mate pin(%q) mutated owner Pinned state", id)
 			}
 		}
@@ -539,15 +547,389 @@ func TestSandboxPinRouteEnforcesOwnership(t *testing.T) {
 		if entry := fix.registry.GetByContainerName(ownerContainer); entry == nil || !entry.Pinned {
 			t.Fatal("mate unpin cleared owner's Pinned=true")
 		}
+
+		// Owner can unpin their own container
+		rec = httptest.NewRecorder()
+		SandboxPinContainerHandler(rec, portRouteRequest(ownerSrc, http.MethodPost,
+			"/api/sandbox/containers/"+ownerContainer+"/pin",
+			`{"pinned":false}`, map[string]string{"id": ownerContainer}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("owner unpin status = %d, want 200; body %s", rec.Code, rec.Body.String())
+		}
+		if entry := fix.registry.GetByContainerName(ownerContainer); entry == nil || entry.Pinned {
+			t.Fatal("owner unpin did not clear Pinned to false")
+		}
 	})
 }
 
 func TestSandboxTemplateDelete_NonAdmin403(t *testing.T) {
-	req := platformSandboxRequest(t, "user-member", "member", &memSessionStore{})
-	req = mux.SetURLVars(req, map[string]string{"name": "custom"})
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	tplReg, err := sandbox.NewTemplateRegistry()
+	if err != nil {
+		t.Fatalf("NewTemplateRegistry: %v", err)
+	}
+	if err := tplReg.Add(&sandbox.TemplateMeta{Name: "custom", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("Add template: %v", err)
+	}
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/sandbox/templates/{name}", SandboxTemplateDeleteHandler).Methods(http.MethodDelete)
+
+	for _, role := range []string{"member", "admin", "owner"} {
+		req := platformSandboxRequest(t, "user-"+role, role, &memSessionStore{})
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/templates/custom", nil).WithContext(req.Context())
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, delReq)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("role %s template delete status = %d, want 403; body %s", role, rec.Code, rec.Body.String())
+		}
+		if !tplReg.Exists("custom") {
+			t.Fatalf("role %s deleted template from registry despite 403", role)
+		}
+	}
+}
+
+func TestSandboxCanonicalResolutionAndPrefixAmbiguity(t *testing.T) {
+	st, err := sandbox.NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalSessionStore: %v", err)
+	}
+	reg := sandbox.NewSessionRegistryFromStore(st)
+
+	// Older session: exact container name "astonish-session-owner"
+	// Younger session: container name "astonish-session-owner-2" (sorts first in List() because CreatedAt is newer)
+	t1 := time.Now().Add(-2 * time.Minute)
+	t2 := time.Now().Add(-1 * time.Minute)
+	if err := reg.PutSession(&store.SandboxSession{
+		SessionID:     "chat-owner",
+		ChatSessionID: "chat-owner",
+		Backend:       "docker",
+		ContainerName: "astonish-session-owner",
+		State:         store.SandboxSessionStateRunning,
+		ExposedPorts:  []int{3000},
+		CreatedAt:     t1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.PutSession(&store.SandboxSession{
+		SessionID:     "chat-owner-2",
+		ChatSessionID: "chat-owner-2",
+		Backend:       "docker",
+		ContainerName: "astonish-session-owner-2",
+		State:         store.SandboxSessionStateRunning,
+		ExposedPorts:  []int{3000},
+		CreatedAt:     t2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := &memSessionStore{metas: map[string]*store.SessionMeta{
+		"chat-owner":   {ID: "chat-owner", UserID: "user-owner", AppName: "astonish"},
+		"chat-owner-2": {ID: "chat-owner-2", UserID: "user-mate", AppName: "astonish"},
+	}}
+	ownerReq := withSandboxRegistry(platformSandboxRequest(t, "user-owner", "member", sessions), reg)
+	mateReq := withSandboxRegistry(platformSandboxRequest(t, "user-mate", "member", sessions), reg)
+
+	// 1. Ambiguous prefix "astonish-session-" matches both sessions -> must fail closed (404) and mutate neither.
+	for _, caller := range []*http.Request{ownerReq, mateReq} {
+		rec := httptest.NewRecorder()
+		SandboxUnexposePortHandler(rec, portRouteRequest(caller, http.MethodDelete,
+			"/api/sandbox/containers/astonish-session-/expose/3000", "",
+			map[string]string{"id": "astonish-session-", "port": "3000"}))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("ambiguous prefix status = %d, want 404; body %s", rec.Code, rec.Body.String())
+		}
+	}
+	if !reg.IsPortExposed("astonish-session-owner", 3000) || !reg.IsPortExposed("astonish-session-owner-2", 3000) {
+		t.Fatal("ambiguous prefix mutated an exposed port")
+	}
+
+	// 2. Exact match on "astonish-session-owner" (even though it is also a prefix of "astonish-session-owner-2")
+	// must resolve to "chat-owner": denied for mate, allowed for owner, and never mutating "astonish-session-owner-2".
 	rec := httptest.NewRecorder()
-	SandboxTemplateDeleteHandler(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("template delete status = %d, want 403; body %s", rec.Code, rec.Body.String())
+	SandboxUnexposePortHandler(rec, portRouteRequest(mateReq, http.MethodDelete,
+		"/api/sandbox/containers/astonish-session-owner/expose/3000", "",
+		map[string]string{"id": "astonish-session-owner", "port": "3000"}))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("mate exact name status = %d, want 404", rec.Code)
+	}
+	if !reg.IsPortExposed("astonish-session-owner", 3000) {
+		t.Fatal("mate removed owner's port")
+	}
+
+	rec = httptest.NewRecorder()
+	SandboxUnexposePortHandler(rec, portRouteRequest(ownerReq, http.MethodDelete,
+		"/api/sandbox/containers/astonish-session-owner/expose/3000", "",
+		map[string]string{"id": "astonish-session-owner", "port": "3000"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner exact name status = %d, want 200; body %s", rec.Code, rec.Body.String())
+	}
+	if reg.IsPortExposed("astonish-session-owner", 3000) {
+		t.Fatal("owner exact name did not remove owner's port")
+	}
+	if !reg.IsPortExposed("astonish-session-owner-2", 3000) {
+		t.Fatal("owner exact name mutated mate's container with longer prefix")
+	}
+}
+
+func TestTeamTemplateEditorRequiresTeamAdminOnGenericRoutes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	svc, backend, err := entstore.NewPlatformServices(ctx, entstore.Config{
+		DSN:     filepath.Join(dir, "platform.db"),
+		DataDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+
+	orgID := uuid.NewString()
+	if err := backend.ProvisionOrg(ctx, orgID, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	orgStore, err := backend.ForOrg("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orgStore.ProvisionTeam(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	teamObj := &store.Team{ID: uuid.NewString(), Name: "General", Slug: "general", SchemaName: "team_general"}
+	if err := orgStore.Teams().CreateTeam(ctx, teamObj); err != nil {
+		t.Fatal(err)
+	}
+	adminID := uuid.NewString()
+	memberID := uuid.NewString()
+	if err := orgStore.Teams().AddMember(ctx, &store.TeamMembership{TeamID: teamObj.ID, UserID: adminID, Role: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := orgStore.Teams().AddMember(ctx, &store.TeamMembership{TeamID: teamObj.ID, UserID: memberID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := sandbox.NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := sandbox.NewSessionRegistryFromStore(st)
+	if err := reg.PutSession(&store.SandboxSession{
+		SessionID:     "team-template-general",
+		ChatSessionID: "team-template-general",
+		Backend:       "docker",
+		ContainerName: "astonish-session-team-template-general",
+		State:         store.SandboxSessionStateRunning,
+		ExposedPorts:  []int{3000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	makeReq := func(userID, orgRole string) *http.Request {
+		rCtx := store.WithTenantContext(context.Background(), &store.TenantContext{
+			OrgSlug:  "acme",
+			TeamSlug: "general",
+			UserID:   userID,
+		})
+		rCtx = WithPlatformUser(rCtx, &PlatformUser{
+			ID:       userID,
+			OrgSlug:  "acme",
+			TeamSlug: "general",
+			Role:     orgRole,
+		})
+		req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(store.WithServices(rCtx, svc))
+		return withSandboxRegistry(req, reg)
+	}
+
+	memberReq := makeReq(memberID, "member")
+	teamAdminReq := makeReq(adminID, "member")
+
+	// Ordinary team member must be denied on generic routes for team-template-general.
+	if sandboxSessionVisible(memberReq, reg, "team-template-general") {
+		t.Fatal("ordinary team member must not have access to team-template-general")
+	}
+	for _, fn := range []func(){
+		func() {
+			rec := httptest.NewRecorder()
+			SandboxListExposedPortsHandler(rec, portRouteRequest(memberReq, http.MethodGet,
+				"/api/sandbox/containers/team-template-general/expose", "",
+				map[string]string{"id": "team-template-general"}))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("member GET expose status = %d, want 404", rec.Code)
+			}
+		},
+		func() {
+			rec := httptest.NewRecorder()
+			SandboxUnexposePortHandler(rec, portRouteRequest(memberReq, http.MethodDelete,
+				"/api/sandbox/containers/team-template-general/expose/3000", "",
+				map[string]string{"id": "team-template-general", "port": "3000"}))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("member DELETE expose status = %d, want 404", rec.Code)
+			}
+		},
+		func() {
+			rec := httptest.NewRecorder()
+			SandboxPinContainerHandler(rec, portRouteRequest(memberReq, http.MethodPost,
+				"/api/sandbox/containers/team-template-general/pin", `{"pinned":true}`,
+				map[string]string{"id": "team-template-general"}))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("member POST pin status = %d, want 404", rec.Code)
+			}
+		},
+		func() {
+			rec := httptest.NewRecorder()
+			SandboxContainerDeleteHandler(rec, portRouteRequest(memberReq, http.MethodDelete,
+				"/api/sandbox/containers/team-template-general", "",
+				map[string]string{"id": "team-template-general"}))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("member DELETE container status = %d, want 404", rec.Code)
+			}
+		},
+	} {
+		fn()
+	}
+	if !reg.IsPortExposed("astonish-session-team-template-general", 3000) {
+		t.Fatal("ordinary team member removed team-template editor port")
+	}
+
+	// Team admin is allowed.
+	if !sandboxSessionVisible(teamAdminReq, reg, "team-template-general") {
+		t.Fatal("team admin must have access to team-template-general")
+	}
+	rec := httptest.NewRecorder()
+	SandboxPinContainerHandler(rec, portRouteRequest(teamAdminReq, http.MethodPost,
+		"/api/sandbox/containers/team-template-general/pin", `{"pinned":true}`,
+		map[string]string{"id": "team-template-general"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("team admin pin status = %d, want 200; body %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	SandboxUnexposePortHandler(rec, portRouteRequest(teamAdminReq, http.MethodDelete,
+		"/api/sandbox/containers/team-template-general/expose/3000", "",
+		map[string]string{"id": "team-template-general", "port": "3000"}))
+	if rec.Code != http.StatusOK || reg.IsPortExposed("astonish-session-team-template-general", 3000) {
+		t.Fatalf("team admin unexpose failed: status=%d", rec.Code)
+	}
+}
+
+func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
+	globalDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", globalDir)
+
+	// Seed the unscoped process-global registry with a container.
+	globalReg, err := sandbox.NewSessionRegistry()
+	if err != nil {
+		t.Fatalf("NewSessionRegistry: %v", err)
+	}
+	if err := globalReg.PutSession(&store.SandboxSession{
+		SessionID:     "global-secret-session",
+		ChatSessionID: "global-secret-session",
+		Backend:       "docker",
+		ContainerName: "astonish-session-global",
+		State:         store.SandboxSessionStateRunning,
+		ExposedPorts:  []int{3000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/sandbox/containers/{id}/expose/{port}", SandboxUnexposePortHandler).Methods(http.MethodDelete)
+	router.HandleFunc("/api/sandbox/containers/{id}/pin", SandboxPinContainerHandler).Methods(http.MethodPost)
+
+	// 1. Platform mode with missing TenantContext -> must fail closed (500) and never touch globalReg.
+	svcNoProvider := &store.Services{Mode: store.ModePlatform}
+	ctxMissingTC := WithPlatformUser(store.WithServices(context.Background(), svcNoProvider), &PlatformUser{
+		ID: "user-1", Role: "member",
+	})
+	req := httptest.NewRequest(http.MethodDelete, "/api/sandbox/containers/astonish/expose/3000", nil).WithContext(ctxMissingTC)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("missing tenant context status = %d, want 500; body %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Platform mode with nil provider / unprovisioned team -> must fail closed (500) and never touch globalReg.
+	ctxNilProvider := store.WithTenantContext(ctxMissingTC, &store.TenantContext{
+		OrgSlug: "acme", TeamSlug: "missing-team", UserID: "user-1",
+	})
+	req = httptest.NewRequest(http.MethodDelete, "/api/sandbox/containers/astonish/expose/3000", nil).WithContext(ctxNilProvider)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unavailable team store status = %d, want 500; body %s", rec.Code, rec.Body.String())
+	}
+
+	if !globalReg.IsPortExposed("astonish-session-global", 3000) {
+		t.Fatal("platform registry failure fell back to global registry and removed port")
+	}
+
+	// 3. Real SQLite multi-org/multi-team routed requests: cross-team and cross-org with same team slug.
+	sqlDir := t.TempDir()
+	sqlSvc, backend, err := entstore.NewPlatformServices(context.Background(), entstore.Config{
+		DSN:     filepath.Join(sqlDir, "platform.db"),
+		DataDir: sqlDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+
+	for _, orgSlug := range []string{"org-a", "org-b"} {
+		if err := backend.ProvisionOrg(context.Background(), uuid.NewString(), orgSlug); err != nil {
+			t.Fatal(err)
+		}
+		oStore, err := backend.ForOrg(orgSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, teamSlug := range []string{"general", "delivery"} {
+			if err := oStore.ProvisionTeam(context.Background(), teamSlug); err != nil {
+				t.Fatal(err)
+			}
+			if err := oStore.Teams().CreateTeam(context.Background(), &store.Team{
+				ID: uuid.NewString(), Name: teamSlug, Slug: teamSlug, SchemaName: "team_" + teamSlug,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	orgAGeneral := backend.SandboxSessionsForTeam(context.Background(), "org-a", "general")
+	if err := orgAGeneral.Put(context.Background(), &store.SandboxSession{
+		SessionID:     "sess-orga-general",
+		ChatSessionID: "sess-orga-general",
+		Backend:       "docker",
+		ContainerName: "astonish-session-orga-general",
+		State:         store.SandboxSessionStateRunning,
+		CreatedBy:     uuid.NewSHA1(uuid.NameSpaceOID, []byte("owner-a")).String(),
+		ExposedPorts:  []int{3000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Request from org-b/general (same team slug "general" in a different org) or org-a/delivery
+	for _, tc := range []store.TenantContext{
+		{OrgSlug: "org-a", TeamSlug: "delivery", UserID: uuid.NewString()},
+		{OrgSlug: "org-b", TeamSlug: "general", UserID: uuid.NewString()},
+	} {
+		rCtx := store.WithTenantContext(context.Background(), &tc)
+		rCtx = WithPlatformUser(rCtx, &PlatformUser{
+			ID: tc.UserID, OrgSlug: tc.OrgSlug, TeamSlug: tc.TeamSlug, Role: "admin",
+		})
+		rCtx = store.WithServices(rCtx, sqlSvc)
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/containers/astonish/expose/3000", nil).WithContext(rCtx)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, delReq)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant (%s/%s) unexpose status = %d, want 404; body %s", tc.OrgSlug, tc.TeamSlug, rec.Code, rec.Body.String())
+		}
+	}
+
+	got, err := orgAGeneral.Get(context.Background(), "sess-orga-general")
+	if err != nil || got == nil || len(got.ExposedPorts) != 1 || got.ExposedPorts[0] != 3000 {
+		t.Fatalf("org-a/general port did not survive cross-tenant requests: %+v err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(sqlDir, "sandbox_sessions.json")); err == nil {
+		t.Fatal("unexpected sandbox_sessions.json created in SQLite dataDir")
 	}
 }

@@ -3,8 +3,13 @@ package entstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -17,6 +22,7 @@ import (
 	"github.com/SAP/astonish/ent/platform/oauthtoken"
 	"github.com/SAP/astonish/ent/platform/pendinglinkcode"
 	teament "github.com/SAP/astonish/ent/team"
+	"github.com/SAP/astonish/pkg/sandbox/tmplmeta"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -184,25 +190,90 @@ func (s *Store) AllSandboxSessionIDs(ctx context.Context) (map[string]bool, erro
 	return result, nil
 }
 
+// TeamSandboxStoreTarget identifies a tenant team and its scoped SandboxSessionStore.
+type TeamSandboxStoreTarget struct {
+	OrgSlug    string
+	TeamSlug   string
+	OrgDBName  string
+	TeamSchema string
+	Store      store.SandboxSessionStore
+}
+
+// ListTeamSandboxStores enumerates all team-scoped SandboxSessionStore instances
+// across all organizations on both PostgreSQL and SQLite backends.
+func (s *Store) ListTeamSandboxStores(ctx context.Context) ([]TeamSandboxStoreTarget, error) {
+	switch s.dialect {
+	case DialectPostgres:
+		teamSchemas, err := s.ListTeamSchemas(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list team schemas: %w", err)
+		}
+		var targets []TeamSandboxStoreTarget
+		for _, ts := range teamSchemas {
+			sessStore := s.sandboxSessionsForSchema(ts.orgDBName, ts.schemaName)
+			if sessStore == nil {
+				continue
+			}
+			targets = append(targets, TeamSandboxStoreTarget{
+				OrgDBName:  ts.orgDBName,
+				TeamSchema: ts.schemaName,
+				TeamSlug:   strings.TrimPrefix(ts.schemaName, "team_"),
+				Store:      sessStore,
+			})
+		}
+		return targets, nil
+
+	case DialectSQLite:
+		s.reconcileLegacySQLiteSandboxSessionsOnce(ctx)
+		orgs, err := s.Organizations().List(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list organizations for sandbox stores: %w", err)
+		}
+		var targets []TeamSandboxStoreTarget
+		for _, org := range orgs {
+			orgStore, err := s.ForOrg(org.Slug)
+			if err != nil || orgStore == nil {
+				return nil, fmt.Errorf("open organization %q for sandbox stores: %w", org.Slug, err)
+			}
+			teams, err := orgStore.Teams().ListTeams(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list teams in organization %q for sandbox stores: %w", org.Slug, err)
+			}
+			for _, team := range teams {
+				sessStore := s.sandboxSessionsForSQLiteTeam(org.Slug, team.Slug)
+				if sessStore == nil {
+					return nil, fmt.Errorf("open sandbox session store for %s/%s", org.Slug, team.Slug)
+				}
+				targets = append(targets, TeamSandboxStoreTarget{
+					OrgSlug:    org.Slug,
+					TeamSlug:   team.Slug,
+					OrgDBName:  org.Slug,
+					TeamSchema: teamSchemaName(team.Slug),
+					Store:      sessStore,
+				})
+			}
+		}
+		return targets, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported dialect: %s", s.dialect)
+	}
+}
+
 // AllSandboxSessions returns metadata for all sandbox sessions across all team
-// schemas. This is a platform-admin/background-worker surface for GC and audit;
-// user request paths must continue to use tenant-scoped stores.
+// schemas/databases. This is a platform-admin/background-worker surface for GC
+// and audit; user request paths must continue to use tenant-scoped stores.
 func (s *Store) AllSandboxSessions(ctx context.Context) ([]store.SandboxSessionGCInfo, error) {
-	teamSchemas, err := s.ListTeamSchemas(ctx)
+	targets, err := s.ListTeamSandboxStores(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list team schemas: %w", err)
+		return nil, err
 	}
 
 	var result []store.SandboxSessionGCInfo
-	for _, ts := range teamSchemas {
-		sessStore := s.sandboxSessionsForSchema(ts.orgDBName, ts.schemaName)
-		if sessStore == nil {
-			continue
-		}
-		sessions, err := sessStore.List(ctx, store.SandboxSessionFilter{})
+	for _, ts := range targets {
+		sessions, err := ts.Store.List(ctx, store.SandboxSessionFilter{})
 		if err != nil {
-			// Non-fatal: schema might not have sandbox_sessions table yet.
-			slog.Debug("AllSandboxSessions: list failed", "db", ts.orgDBName, "schema", ts.schemaName, "error", err)
+			slog.Debug("AllSandboxSessions: list failed", "db", ts.OrgDBName, "schema", ts.TeamSchema, "error", err)
 			continue
 		}
 		for _, sess := range sessions {
@@ -211,8 +282,8 @@ func (s *Store) AllSandboxSessions(ctx context.Context) ([]store.SandboxSessionG
 			}
 			result = append(result, store.SandboxSessionGCInfo{
 				SandboxSession: *sess,
-				OrgDBName:      ts.orgDBName,
-				TeamSchema:     ts.schemaName,
+				OrgDBName:      ts.OrgDBName,
+				TeamSchema:     ts.TeamSchema,
 			})
 		}
 	}
@@ -220,11 +291,19 @@ func (s *Store) AllSandboxSessions(ctx context.Context) ([]store.SandboxSessionG
 }
 
 // DeleteSandboxSessionInTeam removes a sandbox session row from the exact team
-// schema that owns it. It is used by GC only after the corresponding persisted
-// upper directory has been reclaimed.
+// schema or database that owns it. It is used by GC only after the corresponding
+// persisted upper directory has been reclaimed.
 func (s *Store) DeleteSandboxSessionInTeam(ctx context.Context, orgDBName, teamSchema, sessionID string) error {
 	if orgDBName == "" || teamSchema == "" {
 		return fmt.Errorf("DeleteSandboxSessionInTeam: org database and team schema are required")
+	}
+	if s.dialect == DialectSQLite {
+		teamSlug := strings.TrimPrefix(teamSchema, "team_")
+		sessStore := s.SandboxSessionsForTeam(ctx, orgDBName, teamSlug)
+		if sessStore == nil {
+			return fmt.Errorf("DeleteSandboxSessionInTeam: sandbox session store unavailable for %s.%s", orgDBName, teamSchema)
+		}
+		return sessStore.Delete(ctx, sessionID)
 	}
 	sessStore := s.sandboxSessionsForSchema(orgDBName, teamSchema)
 	if sessStore == nil {
@@ -233,13 +312,35 @@ func (s *Store) DeleteSandboxSessionInTeam(ctx context.Context, orgDBName, teamS
 	return sessStore.Delete(ctx, sessionID)
 }
 
+func (s *Store) sandboxSessionsForSQLiteTeam(orgSlug, teamSlug string) store.SandboxSessionStore {
+	orgStore, err := s.ForOrg(orgSlug)
+	if err != nil || orgStore == nil {
+		return nil
+	}
+	teams, err := orgStore.Teams().GetTeamBySlug(context.Background(), teamSlug)
+	if err != nil || teams == nil {
+		// Only open a team store for an existing provisioned team in SQLite mode,
+		// unless the team database file already exists on disk.
+		dbPath := filepath.Join(s.dataDir, "orgs", orgSlug, "teams", teamSlug+".db")
+		if _, statErr := os.Stat(dbPath); statErr != nil {
+			return nil
+		}
+	}
+	ts := orgStore.ForTeam(teamSlug)
+	tds, ok := ts.(*teamDataStore)
+	if !ok || tds == nil || tds.client == nil {
+		return nil
+	}
+	return &teamSandboxSessionStore{client: tds.client}
+}
+
 // SandboxSessionsForTeam returns a SandboxSessionStore for the given org and
 // team. For PostgreSQL mode, opens a connection to the team schema within the
 // org database and returns an Ent-backed store. For SQLite mode, opens the
 // team's SQLite database via ForOrg/ForTeam so each team's sandbox sessions
 // are isolated in its own database rather than falling back to the unscoped
 // process-global JSON file.
-func (s *Store) SandboxSessionsForTeam(_ context.Context, orgSlug, teamSlug string) store.SandboxSessionStore {
+func (s *Store) SandboxSessionsForTeam(ctx context.Context, orgSlug, teamSlug string) store.SandboxSessionStore {
 	if orgSlug == "" || teamSlug == "" {
 		return nil
 	}
@@ -249,16 +350,8 @@ func (s *Store) SandboxSessionsForTeam(_ context.Context, orgSlug, teamSlug stri
 		schema := teamSchemaName(teamSlug)
 		return s.sandboxSessionsForSchema(orgDB, schema)
 	case DialectSQLite:
-		orgStore, err := s.ForOrg(orgSlug)
-		if err != nil || orgStore == nil {
-			return nil
-		}
-		ts := orgStore.ForTeam(teamSlug)
-		tds, ok := ts.(*teamDataStore)
-		if !ok || tds == nil || tds.client == nil {
-			return nil
-		}
-		return &teamSandboxSessionStore{client: tds.client}
+		s.reconcileLegacySQLiteSandboxSessionsOnce(ctx)
+		return s.sandboxSessionsForSQLiteTeam(orgSlug, teamSlug)
 	default:
 		return nil
 	}
@@ -390,13 +483,50 @@ func (s *Store) sandboxSessionsForSchema(orgDBName, schemaName string) store.San
 }
 
 // PruneStaleSandboxSessions removes sandbox_sessions records whose
-// chat_session_id does not correspond to an existing chat session in the same
-// team schema. These stale records accumulate when session deletion previously
-// failed to clean up the sandbox registry (before the PG-backed
-// TryDestroySession fix).
-//
-// Returns the total number of records deleted across all team schemas.
+// chat_session_id does not correspond to an existing chat session.
+// Returns the total number of records deleted across all team schemas/databases.
 func (s *Store) PruneStaleSandboxSessions(ctx context.Context) (int, error) {
+	if s.dialect == DialectSQLite {
+		liveIDs, err := s.AllChatSessionIDs(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("PruneStaleSandboxSessions: enumerate live sessions: %w", err)
+		}
+		targets, err := s.ListTeamSandboxStores(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("PruneStaleSandboxSessions: list team stores: %w", err)
+		}
+		now := time.Now()
+		total := 0
+		for _, ts := range targets {
+			rows, lErr := ts.Store.List(ctx, store.SandboxSessionFilter{})
+			if lErr != nil {
+				continue
+			}
+			for _, sess := range rows {
+				if sess == nil || sess.Pinned {
+					continue
+				}
+				chatID := sess.ChatSessionID
+				if chatID == "" {
+					chatID = sess.SessionID
+				}
+				if liveIDs[chatID] || liveIDs[sess.SessionID] {
+					continue
+				}
+				age := now.Sub(sess.CreatedAt)
+				active := sess.State == store.SandboxSessionStateCreating ||
+					sess.State == store.SandboxSessionStateRunning ||
+					sess.State == store.SandboxSessionStateResuming
+				if (active && age > time.Hour) || (!active && age > 10*time.Minute) {
+					if err := ts.Store.Delete(ctx, sess.SessionID); err == nil {
+						total++
+					}
+				}
+			}
+		}
+		return total, nil
+	}
+
 	teamSchemas, err := s.ListTeamSchemas(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("PruneStaleSandboxSessions: list team schemas: %w", err)
@@ -416,21 +546,6 @@ func (s *Store) PruneStaleSandboxSessions(ctx context.Context) (int, error) {
 			continue
 		}
 
-		// Delete sandbox_sessions whose chat_session_id has no matching row in sessions.
-		// The special 'team-template-*' rows (used for template builds) have
-		// chat_session_id = id, and there's never a matching chat session for them.
-		// They are intentionally pruned here — they represent build artifacts, not
-		// live sessions.
-		//
-		// Safety guards:
-		//   - Skip records younger than 10 minutes to avoid a race where the
-		//     sandbox_session is inserted before the chat sessions row is committed
-		//     (or when the chat session lives in a different org database).
-		//   - For active states (creating/running/resuming), use a longer grace
-		//     period of 1 hour. This handles the case where a chat session is
-		//     deleted while the sandbox is still running (e.g., user clears chat
-		//     history, or daemon restart loses in-memory state). Without this,
-		//     running-state orphans are never pruned and pods accumulate forever.
 		res, err := db.ExecContext(ctx, `
 			DELETE FROM sandbox_sessions ss
 			WHERE NOT EXISTS (
@@ -460,23 +575,19 @@ func (s *Store) PruneStaleSandboxSessions(ctx context.Context) (int, error) {
 }
 
 // ListIdleSandboxSessions returns all running (non-pinned) sandbox sessions
-// across all team schemas whose last_active_at is before the given cutoff.
+// across all team schemas/databases whose last_active_at is before the given cutoff.
 // Used by the idle watchdog to find sessions that should be evicted.
 func (s *Store) ListIdleSandboxSessions(ctx context.Context, cutoff time.Time) ([]store.SandboxSession, error) {
-	teamSchemas, err := s.ListTeamSchemas(ctx)
+	targets, err := s.ListTeamSandboxStores(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("ListIdleSandboxSessions: list team schemas: %w", err)
+		return nil, fmt.Errorf("ListIdleSandboxSessions: %w", err)
 	}
 
 	var result []store.SandboxSession
-	for _, ts := range teamSchemas {
-		sessStore := s.sandboxSessionsForSchema(ts.orgDBName, ts.schemaName)
-		if sessStore == nil {
-			continue
-		}
-		sessions, lErr := sessStore.List(ctx, store.SandboxSessionFilter{State: store.SandboxSessionStateRunning})
+	for _, ts := range targets {
+		sessions, lErr := ts.Store.List(ctx, store.SandboxSessionFilter{State: store.SandboxSessionStateRunning})
 		if lErr != nil {
-			slog.Debug("ListIdleSandboxSessions: list failed", "db", ts.orgDBName, "schema", ts.schemaName, "error", lErr)
+			slog.Debug("ListIdleSandboxSessions: list failed", "db", ts.OrgDBName, "schema", ts.TeamSchema, "error", lErr)
 			continue
 		}
 		for _, sess := range sessions {
@@ -492,27 +603,259 @@ func (s *Store) ListIdleSandboxSessions(ctx context.Context, cutoff time.Time) (
 }
 
 // MarkSandboxSessionEvicted finds the given sandbox session (by SessionID)
-// across all team schemas and sets its state to Evicted, clearing container/pod
-// names. Used by the idle watchdog after pod deletion.
+// across all team schemas/databases and sets its state to Evicted, clearing
+// container/pod names. Used by the idle watchdog after pod deletion.
 func (s *Store) MarkSandboxSessionEvicted(ctx context.Context, sessionID string) error {
-	teamSchemas, err := s.ListTeamSchemas(ctx)
+	targets, err := s.ListTeamSandboxStores(ctx)
 	if err != nil {
-		return fmt.Errorf("MarkSandboxSessionEvicted: list team schemas: %w", err)
+		return fmt.Errorf("MarkSandboxSessionEvicted: %w", err)
 	}
 
-	for _, ts := range teamSchemas {
-		sessStore := s.sandboxSessionsForSchema(ts.orgDBName, ts.schemaName)
-		if sessStore == nil {
-			continue
-		}
-		sess, gErr := sessStore.Get(ctx, sessionID)
+	for _, ts := range targets {
+		sess, gErr := ts.Store.Get(ctx, sessionID)
 		if gErr != nil || sess == nil {
 			continue
 		}
 		sess.State = store.SandboxSessionStateEvicted
 		sess.ContainerName = ""
 		sess.PodName = ""
-		return sessStore.Put(ctx, sess)
+		return ts.Store.Put(ctx, sess)
 	}
 	return fmt.Errorf("MarkSandboxSessionEvicted: session %q not found", sessionID)
+}
+
+// ReconcileLegacySQLiteSandboxSessions migrates ownership-validated records
+// from legacy sandbox_sessions.json files into their owning SQLite team store.
+// Ambiguous or unattributable records are quarantined (left out of team stores
+// and moved out of the active JSON file into sandbox_sessions.quarantine.json)
+// so they are never duplicated across tenants or served from an unscoped store.
+// Safe and idempotent to call repeatedly.
+func (s *Store) ReconcileLegacySQLiteSandboxSessions(ctx context.Context) error {
+	if s.dialect != DialectSQLite {
+		return nil
+	}
+	s.sqliteSandboxCutoverMu.Lock()
+	defer s.sqliteSandboxCutoverMu.Unlock()
+
+	var candidatePaths []string
+	if s.dataDir != "" {
+		candidatePaths = append(candidatePaths, filepath.Join(s.dataDir, "sandbox_sessions.json"))
+	}
+	if sbDir, err := tmplmeta.SandboxDataDir(); err == nil && sbDir != "" {
+		p := filepath.Join(sbDir, "sandbox_sessions.json")
+		if len(candidatePaths) == 0 || candidatePaths[0] != p {
+			candidatePaths = append(candidatePaths, p)
+		}
+	}
+
+	for _, jsonPath := range candidatePaths {
+		if err := s.reconcileLegacySQLiteSandboxFile(ctx, jsonPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) reconcileLegacySQLiteSandboxSessionsOnce(ctx context.Context) {
+	if err := s.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
+		slog.Warn("reconcile legacy SQLite sandbox sessions failed", "error", err)
+	}
+}
+
+func (s *Store) reconcileLegacySQLiteSandboxFile(ctx context.Context, jsonPath string) error {
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read legacy sandbox_sessions.json (%s): %w", jsonPath, err)
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+
+	var rows []*store.SandboxSession
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return fmt.Errorf("parse legacy sandbox_sessions.json (%s): %w", jsonPath, err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	var quarantined []*store.SandboxSession
+	changed := false
+	for _, row := range rows {
+		if row == nil || row.SessionID == "" {
+			changed = true
+			continue
+		}
+		orgSlug, teamSlug, ok := s.resolveLegacySandboxSessionTenant(ctx, row)
+		if !ok {
+			quarantined = append(quarantined, row)
+			changed = true
+			continue
+		}
+		teamStore := s.sandboxSessionsForSQLiteTeam(orgSlug, teamSlug)
+		if teamStore == nil {
+			quarantined = append(quarantined, row)
+			continue
+		}
+		existing, gErr := teamStore.Get(ctx, row.SessionID)
+		if gErr != nil {
+			quarantined = append(quarantined, row)
+			continue
+		}
+		if existing == nil {
+			if pErr := teamStore.Put(ctx, row); pErr != nil {
+				quarantined = append(quarantined, row)
+				continue
+			}
+		}
+		changed = true
+	}
+
+	if !changed {
+		return nil
+	}
+
+	// Persist any quarantined rows to a separate quarantine file for admin
+	// inspection and remove the active sandbox_sessions.json so legacy global
+	// records cannot be read again.
+	if len(quarantined) > 0 {
+		qPath := filepath.Join(filepath.Dir(jsonPath), "sandbox_sessions.quarantine.json")
+		var allQuarantined []*store.SandboxSession
+		if existingQ, qErr := os.ReadFile(qPath); qErr == nil && len(existingQ) > 0 {
+			_ = json.Unmarshal(existingQ, &allQuarantined)
+		}
+		seen := make(map[string]bool, len(allQuarantined))
+		for _, q := range allQuarantined {
+			if q != nil {
+				seen[q.SessionID] = true
+			}
+		}
+		for _, q := range quarantined {
+			if q != nil && !seen[q.SessionID] {
+				allQuarantined = append(allQuarantined, q)
+				seen[q.SessionID] = true
+			}
+		}
+		if qBytes, mErr := json.MarshalIndent(allQuarantined, "", "  "); mErr == nil {
+			_ = os.WriteFile(qPath, qBytes, 0o600)
+		}
+	}
+
+	if err := os.Remove(jsonPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove migrated sandbox_sessions.json (%s): %w", jsonPath, err)
+	}
+	return nil
+}
+
+// resolveLegacySandboxSessionTenant determines the unique authoritative
+// (orgSlug, teamSlug) for a legacy sandbox session row. Returns ("", "", false)
+// if the row cannot be attributed to a single tenant without ambiguity.
+func (s *Store) resolveLegacySandboxSessionTenant(ctx context.Context, row *store.SandboxSession) (string, string, bool) {
+	orgs, err := s.Organizations().List(ctx)
+	if err != nil || len(orgs) == 0 {
+		return "", "", false
+	}
+
+	type tenantMatch struct {
+		orgSlug  string
+		teamSlug string
+	}
+	var matches []tenantMatch
+	addMatch := func(orgSlug, teamSlug string) {
+		if orgSlug == "" || teamSlug == "" {
+			return
+		}
+		for _, m := range matches {
+			if m.orgSlug == orgSlug && m.teamSlug == teamSlug {
+				return
+			}
+		}
+		matches = append(matches, tenantMatch{orgSlug: orgSlug, teamSlug: teamSlug})
+	}
+
+	// 1. Synthetic team-template-<teamSlug> session.
+	if strings.HasPrefix(row.SessionID, "team-template-") {
+		teamSlug := strings.TrimPrefix(row.SessionID, "team-template-")
+		for _, org := range orgs {
+			orgStore, oErr := s.ForOrg(org.Slug)
+			if oErr != nil || orgStore == nil {
+				continue
+			}
+			if t, tErr := orgStore.Teams().GetTeamBySlug(ctx, teamSlug); tErr == nil && t != nil {
+				addMatch(org.Slug, teamSlug)
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0].orgSlug, matches[0].teamSlug, true
+		}
+		return "", "", false
+	}
+
+	chatID := row.ChatSessionID
+	if chatID == "" {
+		chatID = row.SessionID
+	}
+
+	// 2. Search team session stores and personal session stores across orgs.
+	for _, org := range orgs {
+		orgStore, oErr := s.ForOrg(org.Slug)
+		if oErr != nil || orgStore == nil {
+			continue
+		}
+		teams, tErr := orgStore.Teams().ListTeams(ctx)
+		if tErr != nil {
+			continue
+		}
+		for _, team := range teams {
+			ts := orgStore.ForTeam(team.Slug)
+			if ts == nil {
+				continue
+			}
+			meta, mErr := ts.Sessions().GetSessionMeta(ctx, chatID)
+			if mErr == nil && meta != nil {
+				if row.CreatedBy != "" && meta.UserID != "" && row.CreatedBy != meta.UserID {
+					continue
+				}
+				addMatch(org.Slug, team.Slug)
+			}
+		}
+
+		members, uErr := s.Users().ListByOrg(ctx, org.ID)
+		if uErr != nil {
+			continue
+		}
+		for _, member := range members {
+			if row.CreatedBy != "" && row.CreatedBy != member.ID {
+				continue
+			}
+			ps := orgStore.ForUser(member.ID)
+			if ps == nil {
+				continue
+			}
+			meta, mErr := ps.Sessions().GetSessionMeta(ctx, chatID)
+			if mErr != nil || meta == nil {
+				continue
+			}
+			if meta.UserID != "" && meta.UserID != member.ID {
+				continue
+			}
+			userTeams, utErr := orgStore.Teams().ListTeamsForUser(ctx, member.ID)
+			if utErr == nil && len(userTeams) == 1 {
+				addMatch(org.Slug, userTeams[0].Slug)
+			} else if len(teams) == 1 {
+				addMatch(org.Slug, teams[0].Slug)
+			} else {
+				// Ambiguous team membership within org for personal chat session.
+				return "", "", false
+			}
+		}
+	}
+
+	if len(matches) == 1 {
+		return matches[0].orgSlug, matches[0].teamSlug, true
+	}
+	return "", "", false
 }

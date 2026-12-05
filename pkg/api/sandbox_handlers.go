@@ -474,11 +474,35 @@ func SandboxPruneHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load existing session IDs from the session store
+	// Load existing session IDs from the authoritative platform store in
+	// platform mode, or from the local file store in personal mode.
 	existingSessionIDs := make(map[string]bool)
-	if sessDir, dirErr := config.GetSessionsDir(&appCfg.Sessions); dirErr == nil {
-		if store, fsErr := persistentsession.NewFileStore(sessDir); fsErr == nil {
-			if indexData, loadErr := store.Index().Load(); loadErr == nil {
+	if isPlatformMode(r) {
+		type allChatSessionsProvider interface {
+			AllChatSessionIDs(ctx context.Context) (map[string]bool, error)
+		}
+		var provider allChatSessionsProvider
+		if pb := getPlatformBackend(); pb != nil {
+			provider, _ = pb.(allChatSessionsProvider)
+		}
+		if provider == nil {
+			if svc := store.FromRequest(r); svc != nil && svc.Platform != nil {
+				provider, _ = svc.Platform.(allChatSessionsProvider)
+			}
+		}
+		if provider == nil {
+			respondError(w, http.StatusServiceUnavailable, "platform backend unavailable for prune")
+			return
+		}
+		liveIDs, lErr := provider.AllChatSessionIDs(r.Context())
+		if lErr != nil {
+			respondError(w, http.StatusInternalServerError, "failed to enumerate live sessions: "+lErr.Error())
+			return
+		}
+		existingSessionIDs = liveIDs
+	} else if sessDir, dirErr := config.GetSessionsDir(&appCfg.Sessions); dirErr == nil {
+		if fStore, fsErr := persistentsession.NewFileStore(sessDir); fsErr == nil {
+			if indexData, loadErr := fStore.Index().Load(); loadErr == nil {
 				for id := range indexData.Sessions {
 					existingSessionIDs[id] = true
 				}
@@ -486,7 +510,7 @@ func SandboxPruneHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	b, cleanup, bErr := sandbox.BackendFromAppConfig(appCfg)
+	b, cleanup, bErr := sandboxBackendForAuthorizedRequest(r)
 	if bErr != nil {
 		respondError(w, http.StatusServiceUnavailable, "backend init: "+bErr.Error())
 		return
@@ -845,18 +869,11 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 	// Resolve container name — accept session ID, container name, or prefix.
 	// Authorize the resolved session ID, not the raw URL segment, so a prefix
 	// cannot skip the owner check.
-	containerName := resolveContainerName(sessRegistry, id)
-	sessionID, found := sessRegistry.ResolveSessionID(id)
-	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
-	if containerName == "" || !found || sess == nil {
-		if sess != nil {
-			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
-		}
+	sess, containerName, ok := resolveAndAuthorizeSandboxContainer(w, r, sessRegistry, id)
+	if !ok {
 		return
 	}
-	if sess.ContainerName != "" {
-		containerName = sess.ContainerName
-	}
+	sessionID := sess.SessionID
 
 	added, err := sessRegistry.ExposePort(containerName, req.Port)
 	if err != nil {
@@ -921,17 +938,9 @@ func SandboxUnexposePortHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Authorize the resolved session ID, not the raw URL segment, so a prefix
 	// cannot skip the owner check.
-	containerName := resolveContainerName(sessRegistry, id)
-	sessionID, found := sessRegistry.ResolveSessionID(id)
-	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
-	if containerName == "" || !found || sess == nil {
-		if sess != nil {
-			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
-		}
+	_, containerName, ok := resolveAndAuthorizeSandboxContainer(w, r, sessRegistry, id)
+	if !ok {
 		return
-	}
-	if sess.ContainerName != "" {
-		containerName = sess.ContainerName
 	}
 
 	removed, err := sessRegistry.UnexposePort(containerName, port)
@@ -1073,24 +1082,38 @@ func SandboxListExposedPortsHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// resolveAndAuthorizeSandboxContainer resolves a caller-supplied identifier
+// (session ID, container name, or unambiguous prefix) once via the registry,
+// authorizes the resolved session row, and returns that row along with its
+// canonical ContainerName. Fails closed with 404 if resolution fails, is
+// ambiguous, is unauthorized, or has no canonical container name.
+func resolveAndAuthorizeSandboxContainer(w http.ResponseWriter, r *http.Request, registry *sandbox.SessionRegistry, input string) (*store.SandboxSession, string, bool) {
+	sessionID, found := registry.ResolveSessionID(input)
+	if !found || sessionID == "" {
+		respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", input))
+		return nil, "", false
+	}
+	sess := authorizeSandboxSession(w, r, registry, sessionID)
+	if sess == nil {
+		return nil, "", false
+	}
+	if sess.ContainerName == "" {
+		respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", input))
+		return nil, "", false
+	}
+	return sess, sess.ContainerName, true
+}
+
 // resolveContainerName resolves a user-provided identifier to a container name.
 // Accepts: session ID, container name, session ID prefix, or container name prefix.
+// Ambiguous prefix matches across distinct sessions return "".
 func resolveContainerName(registry *sandbox.SessionRegistry, input string) string {
-	// Try exact session ID
-	if entry := registry.Get(input); entry != nil {
-		return entry.ContainerName
+	sessionID, found := registry.ResolveSessionID(input)
+	if !found || sessionID == "" {
+		return ""
 	}
-	// Try container name or prefix
-	for _, entry := range registry.List() {
-		if entry.ContainerName == input {
-			return entry.ContainerName
-		}
-		if strings.HasPrefix(entry.SessionID, input) {
-			return entry.ContainerName
-		}
-		if strings.HasPrefix(entry.ContainerName, input) {
-			return entry.ContainerName
-		}
+	if entry := registry.Get(sessionID); entry != nil {
+		return entry.ContainerName
 	}
 	return ""
 }

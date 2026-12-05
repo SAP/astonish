@@ -11,6 +11,9 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/mock"
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
+	"github.com/google/uuid"
 )
 
 func TestCleanupCyclePreservesLiveSession(t *testing.T) {
@@ -123,4 +126,130 @@ func assertCleanupLogContains(t *testing.T, logger *Logger, path, want string) {
 func readLogFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	return string(data), err
+}
+
+func TestCleanupCycleSQLiteTeamBackedSandboxes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, entStore, err := entstore.NewPlatformServices(ctx, entstore.Config{
+		DSN:     filepath.Join(dir, "platform.db"),
+		DataDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = entStore.Close() })
+
+	orgID := uuid.NewString()
+	if err := entStore.Organizations().Create(ctx, &store.Organization{
+		ID: orgID, Name: "Acme", Slug: "acme", Status: "active",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := entStore.ProvisionOrg(ctx, orgID, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	org, err := entStore.ForOrg("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := org.ProvisionTeam(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	if err := org.Teams().CreateTeam(ctx, &store.Team{
+		ID: uuid.NewString(), Name: "General", Slug: "general", SchemaName: "team_general",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	teamSB := entStore.SandboxSessionsForTeam(ctx, "acme", "general")
+	if teamSB == nil {
+		t.Fatal("expected team sandbox store")
+	}
+	for _, sess := range []*store.SandboxSession{
+		{
+			SessionID:     "orphan-unpinned",
+			ChatSessionID: "orphan-unpinned",
+			Backend:       "docker",
+			ContainerName: "astonish-session-orphan",
+			State:         store.SandboxSessionStateRunning,
+		},
+		{
+			SessionID:     "orphan-pinned",
+			ChatSessionID: "orphan-pinned",
+			Backend:       "docker",
+			ContainerName: "astonish-session-pinned",
+			State:         store.SandboxSessionStateRunning,
+			Pinned:        true,
+		},
+		{
+			SessionID:     "live-session",
+			ChatSessionID: "live-session",
+			Backend:       "docker",
+			ContainerName: "astonish-session-live",
+			State:         store.SandboxSessionStateRunning,
+		},
+	} {
+		if err := teamSB.Put(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mb := mock.New()
+	for _, id := range []string{"orphan-unpinned", "orphan-pinned", "live-session"} {
+		if _, err := mb.CreateSession(ctx, sandbox.SessionSpec{SessionID: id, OrgSlug: "acme", TeamSlug: "general"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deps := defaultCleanupCycleDeps(entStore)
+	deps.loadConfig = func() (*config.AppConfig, error) { return nil, errors.New("use supplied config") }
+	deps.backendWithSessions = func(_ *config.AppConfig, reg *sandbox.SessionRegistry) (sandbox.Backend, func(), error) {
+		return &registryGateBackend{Backend: mb, reg: reg}, nil, nil
+	}
+
+	logger, logPath := cleanupTestLogger(t)
+	runCleanupCycle(ctx, cleanupTestConfig(), func(context.Context) (map[string]bool, error) {
+		return map[string]bool{"live-session": true}, nil
+	}, nil, logger, deps)
+
+	calls := mb.DestroySessionCalls()
+	if len(calls) != 1 || calls[0] != "orphan-unpinned" {
+		t.Fatalf("DestroySessionCalls = %v, want [orphan-unpinned]", calls)
+	}
+	if got, _ := teamSB.Get(ctx, "orphan-unpinned"); got != nil {
+		t.Fatalf("expected orphan-unpinned to be removed from team store, got %+v", got)
+	}
+	if got, _ := teamSB.Get(ctx, "orphan-pinned"); got == nil {
+		t.Fatal("expected orphan-pinned to survive cleanup")
+	}
+	if got, _ := teamSB.Get(ctx, "live-session"); got == nil {
+		t.Fatal("expected live-session to survive cleanup")
+	}
+	assertCleanupLogContains(t, logger, logPath, "live=1 pruned=1")
+}
+
+// registryGateBackend simulates DockerBackend's requireRegisteredSession gate:
+// DestroySession refuses an ID that is not in the injected registry and removes
+// the row from the injected registry on success.
+type registryGateBackend struct {
+	sandbox.Backend
+	reg *sandbox.SessionRegistry
+}
+
+func (b *registryGateBackend) DestroySession(ctx context.Context, sessionID string) error {
+	if b.reg == nil {
+		return errors.New("nil registry")
+	}
+	rec, err := b.reg.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return errors.New("session not registered in injected registry")
+	}
+	if err := b.Backend.DestroySession(ctx, sessionID); err != nil {
+		return err
+	}
+	return b.reg.Remove(sessionID)
 }

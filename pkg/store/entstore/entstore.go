@@ -83,6 +83,9 @@ type Store struct {
 	sandboxSessClients sync.Map
 	// Deduplicates concurrent sandbox session store opens.
 	sandboxSessFlight singleflight.Group
+
+	// Serializes legacy SQLite sandbox_sessions.json reconciliation.
+	sqliteSandboxCutoverMu sync.Mutex
 }
 
 // Config holds configuration for creating a new Store.

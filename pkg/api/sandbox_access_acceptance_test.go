@@ -92,4 +92,7 @@ func TestSandboxAccessAcceptance(t *testing.T) {
 	if pin.Code != http.StatusNotFound {
 		t.Fatalf("teammate pin status = %d, want 404", pin.Code)
 	}
+	if entry := fix.registry.GetByContainerName("astonish-session-owner"); entry == nil || entry.Pinned {
+		t.Fatalf("teammate pin mutated owner Pinned state: %+v", entry)
+	}
 }

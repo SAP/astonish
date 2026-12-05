@@ -783,73 +783,13 @@ func findCodeWorkspaceSession(ctx context.Context, w *codeWorkspaceContext, stor
 	return nil, nil, os.ErrNotExist
 }
 
-func (b *localAgentBackend) enrichWorkspaceSession(ctx context.Context, s backend.SessionSummary) backend.SessionSummary {
-	w := b.workspace
-	if w == nil {
-		return s
-	}
-	s.ProjectRoot = w.project.OriginalRoot
-	s.WorkspaceMode = backend.WorkspaceCurrent
-	r, _, err := findCodeWorkspaceSession(ctx, w, b.fileStore, s.ID)
-	if err == nil {
-		s.WorkspaceID = r.ID
-		s.WorkspacePath = r.InvocationDir
-		s.WorkspaceMode = backend.WorkspaceIndependent
-		s.WorkspaceRetained = r.State == gitutil.WorkspaceRetained
-		s.WorkspaceActive = w.record != nil && r.ID == w.record.ID && w.lease != nil
-	}
-	return s
-}
-
 // Enrich project listing using only durable owners plus managed bindings.
 func (b *localAgentBackend) projectSessionMetas(ctx context.Context) ([]persistentsession.SessionMeta, error) {
-	w := b.workspace
-	if w == nil {
-		return b.fileStore.ListSessionMetas(codeAppName, b.effectiveUserID())
+	snapshot, err := b.sessionListingSnapshot(ctx)
+	if err != nil {
+		return nil, err
 	}
-	owners, e := w.owners(ctx)
-	if e != nil {
-		return nil, e
-	}
-	records, e := w.manager.List(ctx, w.project)
-	if e != nil {
-		return nil, e
-	}
-	users := map[string]bool{b.effectiveUserID(): true}
-	for _, o := range owners {
-		users[o.UserID] = true
-	}
-	for _, r := range records {
-		for _, s := range r.Sessions {
-			if s.AppName == codeAppName {
-				users[s.UserID] = true
-			}
-		}
-	}
-	var out []persistentsession.SessionMeta
-	seen := map[string]bool{}
-	for u := range users {
-		metas, e := b.fileStore.ListSessionMetas(codeAppName, u)
-		if e != nil {
-			return nil, e
-		}
-		for _, m := range metas {
-			if m.AppName == codeAppName && m.UserID == u && !seen[m.ID] {
-				out = append(out, m)
-				seen[m.ID] = true
-			}
-		}
-	}
-	pending, e := b.pendingDeletionMetas(ctx)
-	if e != nil {
-		return nil, e
-	}
-	for _, meta := range pending {
-		if !seen[meta.ID] {
-			out = append(out, meta)
-			seen[meta.ID] = true
-		}
-	}
+	out := snapshot.roots
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }

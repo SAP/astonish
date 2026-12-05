@@ -86,6 +86,10 @@ type Store struct {
 
 	// Serializes legacy SQLite sandbox_sessions.json reconciliation.
 	sqliteSandboxCutoverMu sync.Mutex
+
+	// Private dependency seams for fault-injection tests of public GC inventory.
+	sandboxInventorySchemas func(context.Context) ([]teamSchemaRef, error)
+	sandboxInventoryOpen    func(string, string) (store.SandboxSessionStore, error)
 }
 
 // Config holds configuration for creating a new Store.

@@ -204,28 +204,15 @@ type TeamSandboxStoreTarget struct {
 func (s *Store) ListTeamSandboxStores(ctx context.Context) ([]TeamSandboxStoreTarget, error) {
 	switch s.dialect {
 	case DialectPostgres:
-		teamSchemas, err := s.ListTeamSchemas(ctx)
+		listSchemas := s.ListTeamSchemas
+		if s.sandboxInventorySchemas != nil {
+			listSchemas = s.sandboxInventorySchemas
+		}
+		teamSchemas, err := listSchemas(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("list team schemas: %w", err)
 		}
-		var targets []TeamSandboxStoreTarget
-		for _, ts := range teamSchemas {
-			if ts.orgSlug == "" || ts.teamSlug == "" {
-				return nil, fmt.Errorf("incomplete tenant metadata for schema %s.%s", ts.orgDBName, ts.schemaName)
-			}
-			sessStore := s.sandboxSessionsForSchema(ts.orgDBName, ts.schemaName)
-			if sessStore == nil {
-				continue
-			}
-			targets = append(targets, TeamSandboxStoreTarget{
-				OrgSlug:    ts.orgSlug,
-				TeamSlug:   ts.teamSlug,
-				OrgDBName:  ts.orgDBName,
-				TeamSchema: ts.schemaName,
-				Store:      sessStore,
-			})
-		}
-		return targets, nil
+		return s.collectPostgresTeamSandboxStores(teamSchemas, s.sandboxSessionsForSchemaStrict)
 
 	case DialectSQLite:
 		if err := s.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
@@ -494,6 +481,9 @@ func (s *Store) sandboxSessionsForSchema(orgDBName, schemaName string) store.San
 // for a PostgreSQL team schema, distinguishing errSandboxSessionsTableAbsent
 // (unmigrated schema) from operational connection/query errors.
 func (s *Store) sandboxSessionsForSchemaStrict(orgDBName, schemaName string) (store.SandboxSessionStore, error) {
+	if s.sandboxInventoryOpen != nil {
+		return s.sandboxInventoryOpen(orgDBName, schemaName)
+	}
 	cacheKey := orgDBName + "|" + schemaName
 
 	// Fast path: check cache.

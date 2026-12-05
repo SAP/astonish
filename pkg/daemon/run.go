@@ -1436,7 +1436,7 @@ func Run(cfg RunConfig) error {
 	cleanupDone := make(chan struct{})
 	go func() {
 		defer close(cleanupDone)
-		runPeriodicCleanup(ctx, appCfg, backend.AllChatSessionIDs, nil, logger)
+		runPeriodicCleanup(ctx, appCfg, backend.AllChatSessionIDs, nil, logger, entStore)
 	}()
 
 	// Start transient table cleanup in platform mode (device_sessions, pending_link_codes).
@@ -2267,23 +2267,50 @@ func (a *dbFleetTemplateRegistryAdapter) GetFleet(key string) (channels.FleetTem
 
 type sessionIDProvider func(context.Context) (map[string]bool, error)
 
-type cleanupCycleDeps struct {
-	loadConfig func() (*config.AppConfig, error)
-	backend    func(*config.AppConfig) (sandbox.Backend, func(), error)
-	registry   func() (*sandbox.SessionRegistry, error)
+type cleanupTeamRegistryTarget struct {
+	OrgSlug  string
+	TeamSlug string
+	Registry *sandbox.SessionRegistry
 }
 
-func defaultCleanupCycleDeps() cleanupCycleDeps {
-	return cleanupCycleDeps{
-		loadConfig: config.LoadAppConfig,
-		backend:    sandbox.BackendFromAppConfig,
-		registry:   sandbox.NewSessionRegistry,
+type cleanupCycleDeps struct {
+	loadConfig          func() (*config.AppConfig, error)
+	backend             func(*config.AppConfig) (sandbox.Backend, func(), error)
+	backendWithSessions func(*config.AppConfig, *sandbox.SessionRegistry) (sandbox.Backend, func(), error)
+	registry            func() (*sandbox.SessionRegistry, error)
+	teamRegistries      func(context.Context) ([]cleanupTeamRegistryTarget, error)
+}
+
+func defaultCleanupCycleDeps(entStore *entstore.Store) cleanupCycleDeps {
+	deps := cleanupCycleDeps{
+		loadConfig:          config.LoadAppConfig,
+		backend:             sandbox.BackendFromAppConfig,
+		backendWithSessions: sandbox.BackendFromAppConfigWithSessions,
+		registry:            sandbox.NewSessionRegistry,
 	}
+	if entStore != nil {
+		deps.teamRegistries = func(ctx context.Context) ([]cleanupTeamRegistryTarget, error) {
+			targets, err := entStore.ListTeamSandboxStores(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]cleanupTeamRegistryTarget, 0, len(targets))
+			for _, t := range targets {
+				out = append(out, cleanupTeamRegistryTarget{
+					OrgSlug:  t.OrgSlug,
+					TeamSlug: t.TeamSlug,
+					Registry: sandbox.NewSessionRegistryFromStore(t.Store),
+				})
+			}
+			return out, nil
+		}
+	}
+	return deps
 }
 
 // runPeriodicCleanup runs session expiry and orphan container pruning on a timer.
 // It runs once shortly after startup, then periodically based on config.
-func runPeriodicCleanup(ctx context.Context, appCfg *config.AppConfig, sessionIDs sessionIDProvider, sessionStore *persistentsession.FileStore, logger *Logger) {
+func runPeriodicCleanup(ctx context.Context, appCfg *config.AppConfig, sessionIDs sessionIDProvider, sessionStore *persistentsession.FileStore, logger *Logger, entStores ...*entstore.Store) {
 	// Initial delay to avoid slowing down startup
 	select {
 	case <-ctx.Done():
@@ -2291,7 +2318,11 @@ func runPeriodicCleanup(ctx context.Context, appCfg *config.AppConfig, sessionID
 	case <-time.After(30 * time.Second):
 	}
 
-	deps := defaultCleanupCycleDeps()
+	var entStore *entstore.Store
+	if len(entStores) > 0 {
+		entStore = entStores[0]
+	}
+	deps := defaultCleanupCycleDeps(entStore)
 	// Run once immediately after the initial delay
 	runCleanupCycle(ctx, appCfg, sessionIDs, sessionStore, logger, deps)
 
@@ -2340,6 +2371,7 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 
+	snapshotAt := time.Now()
 	var liveSessionIDs map[string]bool
 	var err error
 	switch {
@@ -2355,6 +2387,48 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 			err = sandbox.ErrOrphanPruneAuthorityUnavailable
 		}
 		logger.Printf("[cleanup] Skipped orphan pruning: authoritative live-session snapshot unavailable: %v", err)
+		return
+	}
+	ctx = sandbox.WithOrphanSnapshotBoundary(ctx, snapshotAt)
+
+	if deps.teamRegistries != nil {
+		targets, tErr := deps.teamRegistries(ctx)
+		if tErr != nil {
+			logger.Printf("[cleanup] Skipped orphan pruning: tenant sandbox store enumeration failed: %v", tErr)
+			return
+		}
+		backendFactory := deps.backendWithSessions
+		if backendFactory == nil {
+			backendFactory = func(cfg *config.AppConfig, reg *sandbox.SessionRegistry) (sandbox.Backend, func(), error) {
+				if deps.backend != nil {
+					return deps.backend(cfg)
+				}
+				return sandbox.BackendFromAppConfigWithSessions(cfg, reg)
+			}
+		}
+		totalPruned := 0
+		for _, target := range targets {
+			if target.OrgSlug == "" || target.TeamSlug == "" {
+				logger.Printf("[cleanup] Skipped orphan pruning for target with incomplete tenant scope (org=%q team=%q)", target.OrgSlug, target.TeamSlug)
+				continue
+			}
+			b, cleanup, bErr := backendFactory(appCfg, target.Registry)
+			if bErr != nil {
+				logger.Printf("[cleanup] Orphan pruning backend init failed for %s/%s: %v", target.OrgSlug, target.TeamSlug, bErr)
+				continue
+			}
+			filter := &sandbox.SessionFilter{OrgSlug: target.OrgSlug, TeamSlug: target.TeamSlug}
+			pruned, pErr := sandbox.PruneOrphansForBackendFiltered(ctx, b, target.Registry, liveSessionIDs, filter)
+			if cleanup != nil {
+				cleanup()
+			}
+			if pErr != nil {
+				logger.Printf("[cleanup] Orphan pruning failed for %s/%s: %v", target.OrgSlug, target.TeamSlug, pErr)
+				continue
+			}
+			totalPruned += pruned
+		}
+		logger.Printf("[cleanup] Reconciled authoritative live-session snapshot: live=%d pruned=%d", len(liveSessionIDs), totalPruned)
 		return
 	}
 

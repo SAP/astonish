@@ -350,6 +350,8 @@ func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxS
 	}
 	if len(sess.ExposedPorts) > 0 {
 		mut.SetExposedPorts(portsToAny(sess.ExposedPorts))
+	} else {
+		mut.SetExposedPorts([]any{})
 	}
 }
 

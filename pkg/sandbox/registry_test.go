@@ -480,3 +480,38 @@ func TestPinnedPersistence(t *testing.T) {
 		t.Error("expected Pinned to persist across save/load")
 	}
 }
+
+func TestResolverSessionRegistryFailsClosedOnResolverFailure(t *testing.T) {
+	defaultStore, err := NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamAStore, err := NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewResolverSessionRegistry(defaultStore, func(orgSlug, teamSlug string) store.SandboxSessionStore {
+		if orgSlug == "acme" && teamSlug == "team-a" {
+			return teamAStore
+		}
+		return nil // simulate unavailable store
+	})
+
+	// Valid scope succeeds and writes to teamAStore, not defaultStore.
+	r.SetSessionScope("sess-a", "acme", "team-a")
+	if err := r.Put("sess-a", "c-sess-a", "base"); err != nil {
+		t.Fatalf("Put valid scope: %v", err)
+	}
+	if got, _ := defaultStore.Get(t.Context(), "sess-a"); got != nil {
+		t.Fatal("sess-a leaked into defaultStore")
+	}
+
+	// Failed scope resolution must fail closed and NOT fall back to defaultStore.
+	r.SetSessionScope("sess-fail", "acme", "broken-team")
+	if err := r.Put("sess-fail", "c-sess-fail", "base"); err == nil {
+		t.Fatal("expected Put on failed tenant scope to fail closed")
+	}
+	if got, _ := defaultStore.Get(t.Context(), "sess-fail"); got != nil {
+		t.Fatal("sess-fail fell back to defaultStore after resolver failure")
+	}
+}

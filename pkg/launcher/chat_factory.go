@@ -825,12 +825,15 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 			//   - save/use/list_sandbox_template tools (Incus image-clone)
 			//   - MCP stdio servers inside sandbox (host fallback OK)
 
-			// In platform mode, use PG-backed session registry for cross-replica
-			// consistency. Prefer TenantContext from ctx; fall back to default
-			// org slug from AppConfig + "general" team.
+			// In platform mode, use the tenant-scoped DB session registry.
+			// Never fall back to the unscoped process-global JSON file in platform mode.
 			var sessRegistry *sandbox.SessionRegistry
 			if cfg.PlatformMode {
 				if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
+					provider, ok := svc.Platform.(store.SandboxSessionProvider)
+					if !ok {
+						return nil, fmt.Errorf("sandbox session provider unavailable in platform mode")
+					}
 					orgSlug := store.OrgSlugFromContext(ctx)
 					teamSlug := store.TeamSlugFromContext(ctx)
 					if orgSlug == "" {
@@ -839,15 +842,20 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 					if teamSlug == "" {
 						teamSlug = "general"
 					}
-					if provider, ok := svc.Platform.(store.SandboxSessionProvider); ok {
-						if sessStore := provider.SandboxSessionsForTeam(ctx, orgSlug, teamSlug); sessStore != nil {
-							sessRegistry = sandbox.NewSessionRegistryFromStore(sessStore)
-						}
+					var defaultStore store.SandboxSessionStore
+					if orgSlug != "" && teamSlug != "" {
+						defaultStore = provider.SandboxSessionsForTeam(ctx, orgSlug, teamSlug)
 					}
+					sessRegistry = sandbox.NewResolverSessionRegistry(defaultStore, func(orgSlug, teamSlug string) store.SandboxSessionStore {
+						if orgSlug == "" || teamSlug == "" {
+							return nil
+						}
+						return provider.SandboxSessionsForTeam(ctx, orgSlug, teamSlug)
+					})
+				} else {
+					sessRegistry = sandbox.NewResolverSessionRegistry(nil, nil)
 				}
-			}
-
-			if sessRegistry == nil {
+			} else if sessRegistry == nil {
 				var regErr error
 				sessRegistry, regErr = sandbox.NewSessionRegistry()
 				if regErr != nil {
@@ -867,22 +875,6 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 
 			limits := sandbox.EffectiveLimits(&cfg.AppConfig.Sandbox)
 			pool := sandbox.NewBackendPool(b, sandbox.ToResourceLimits(limits), sessRegistry)
-
-			// Browser-first provisioning may happen after this shared chat factory
-			// was created. Resolve the persistent sandbox store from the live
-			// request's org/team before the backend creates the session.
-			if cfg.PlatformMode {
-				if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
-					if provider, ok := svc.Platform.(store.SandboxSessionProvider); ok {
-						sessRegistry.SetStoreResolver(func(orgSlug, teamSlug string) store.SandboxSessionStore {
-							if orgSlug == "" || teamSlug == "" {
-								return nil
-							}
-							return provider.SandboxSessionsForTeam(ctx, orgSlug, teamSlug)
-						})
-					}
-				}
-			}
 
 			// Wrap all tool category slices with pool-backed proxies.
 			// Browser tools are NOT wrapped as Node tools; they call the

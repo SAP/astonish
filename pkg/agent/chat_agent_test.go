@@ -1566,3 +1566,12 @@ func TestParseMCPToolRef(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedArtifactMemoryImageQueue(t *testing.T) {
+	chat := &ChatAgent{}
+	chat.EnqueueGeneratedImage([]byte("trusted-image"), "png")
+	images := chat.DrainImages()
+	if len(images) != 1 || string(images[0].Data) != "trusted-image" || images[0].Format != "png" || len(chat.DrainImages()) != 0 {
+		t.Fatal("memory-only queue did not retain/drain bytes")
+	}
+}

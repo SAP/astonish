@@ -18,6 +18,19 @@ func NewBotReport(invocationID, eventID, text string) Event {
 	return Event{Kind: KindBotReport, InvocationID: invocationID, EventID: eventID, Text: text}
 }
 
+func (t *Transcript) applyBotFinalOutcome(ev Event) {
+	o := ev.BotFinalOutcome
+	if o == nil || o.Validate() != nil || o.BotID.String() != t.BotID || o.HomeSessionID.String() != t.SessionID || ev.EventID != o.EventID || ev.InvocationID != "bot-report:"+o.RunID.String() {
+		return
+	}
+	// Advance only this run via the same ordered reducer as snapshots. A
+	// duplicate publication may still supply a not-yet-observed terminal state.
+	t.applyBotRunState(&o.RunState)
+	report := NewBotReport(ev.InvocationID, o.EventID, o.FinalText)
+	report.BotFilePublication = o.FilePublication
+	t.appendBotReport(report)
+}
+
 func (t *Transcript) appendBotReport(ev Event) {
 	if !IsBotReportInvocation(ev.InvocationID) || ev.Text == "" {
 		return
@@ -39,10 +52,36 @@ func (t *Transcript) appendBotReport(ev Event) {
 		cp.Artifacts = append([]store.BotPublishedArtifact(nil), p.Artifacts...)
 		publication = &cp
 		for _, a := range p.Artifacts {
+			alreadyReady := false
+			for _, item := range t.Items {
+				if item.BotArtifactReady != nil && item.BotArtifactReady.ArtifactID == a.ID {
+					alreadyReady = true
+					break
+				}
+			}
+			if alreadyReady {
+				continue
+			}
 			text += fmt.Sprintf("\n\nFile: %s (%d bytes) — %s", a.RelativePath, a.SizeBytes, a.Preview)
 		}
 		text += "\n\n/bots files → p: published files (preview or save)"
 	}
 	t.Items = append(t.Items, Item{Kind: ItemAgent, InvocationID: ev.InvocationID, EventID: ev.EventID, Content: text, BotFilePublication: publication})
 	t.nextTextReplaces = false
+}
+
+// Neutral availability never completes a turn or adopts Employee authorship.
+func (t *Transcript) appendBotArtifactReady(ev Event) {
+	r := ev.BotArtifactReady
+	if r == nil || r.SchemaVersion != store.BotArtifactRegistryVersion || r.EventID != ev.EventID || r.EventID != store.BotArtifactReadyEventID(r.ArtifactID) || r.ArtifactID != r.Artifact.ID || r.Sequence < 1 || r.HomeID != r.Artifact.HomeID {
+		return
+	}
+	for _, item := range t.Items {
+		if item.BotArtifactReady != nil && item.BotArtifactReady.ArtifactID == r.ArtifactID {
+			return
+		}
+	}
+	cp := *r
+	text := fmt.Sprintf("File ready: %s (%d bytes) — available; review %s\n/bots files → p: generated files (preview or save)", r.Artifact.RelativePath, r.Artifact.SizeBytes, r.ReviewState)
+	t.Items = append(t.Items, Item{Kind: ItemSystem, EventID: r.EventID, InvocationID: r.EventID, Content: text, BotArtifactReady: &cp})
 }

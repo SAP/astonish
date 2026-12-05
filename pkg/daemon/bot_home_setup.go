@@ -37,6 +37,7 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 	if err != nil {
 		return nil, err
 	}
+	ownerCtx = sandbox.WithBotHomeFileOperationFromContext(ownerCtx, ctx)
 	backend, ok := w.config.Sandbox.(sandbox.BotHomeBackend)
 	if !ok {
 		return nil, store.ErrBotUnsupported
@@ -178,7 +179,10 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 // initializeBotHomeDocuments runs only during authorized setup. Retrying never
 // replaces an existing owner's file, even when reviewed configuration changed.
 // File contents remain separate from the protected version/policy authority.
-func initializeBotHomeDocuments(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, version store.BotVersion, authorize func(func() error) error) error {
+func initializeBotHomeDocuments(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, version store.BotVersion, authorize func(func() error) error) (errResult error) {
+	// Attachments are operation-owned; file bytes and authorization stay fresh.
+	ctx, endFiles := sandbox.WithBotHomeFileOperation(ctx)
+	defer func() { errResult = errors.Join(errResult, endFiles()) }()
 	if files == nil || home == nil || authorize == nil {
 		return store.ErrBotUnsupported
 	}

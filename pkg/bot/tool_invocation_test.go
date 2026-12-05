@@ -1,0 +1,92 @@
+package bot
+
+import (
+	"context"
+	"testing"
+
+	"errors"
+	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+)
+
+func TestToolInvocationReceiptBinding(t *testing.T) {
+	identity := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: uuid.NewString(), OrgSlug: "org", TeamSlug: "team"}
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, ToolExecutionMode: execution.ToolExecutionTrusted, AllowedTools: []string{"shell_command"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := execution.WithRunPolicy(execution.WithBotRunIdentity(context.Background(), identity), policy)
+	ctx, _ = WithToolOutcomes(ctx)
+	args := map[string]any{"command": "printf test"}
+	want := NewToolNonexecutionOutcome(ctx, "call", "shell_command", args, ToolFeedbackTerminal).Nonexecution
+	if !RecordToolInvocationCompletion(ctx, "call", "shell_command", args, map[string]any{"exit_code": 0}, nil) {
+		t.Fatal("missing completion")
+	}
+	receipt := TakeToolInvocationCompletion(ctx, "call")
+	if !receipt.ValidFor(identity, "call", "shell_command", want.ArgumentDigest) || receipt.ValidFor(identity, "other", "shell_command", want.ArgumentDigest) || receipt.ValidFor(identity, "call", "other", want.ArgumentDigest) || receipt.ValidFor(identity, "call", "shell_command", "other") {
+		t.Fatal("binding violated")
+	}
+	if TakeToolInvocationCompletion(ctx, "call").ValidFor(identity, "call", "shell_command", want.ArgumentDigest) {
+		t.Fatal("receipt replay")
+	}
+	RecordToolInvocationCompletion(ctx, "call", "shell_command", args, map[string]any{}, nil)
+	RecordToolInvocationCompletion(ctx, "call", "shell_command", args, map[string]any{}, nil)
+	if TakeToolInvocationCompletion(ctx, "call").ValidFor(identity, "call", "shell_command", want.ArgumentDigest) {
+		t.Fatal("duplicate invocation certified")
+	}
+}
+
+func TestToolInvocationJoinedFailure(t *testing.T) {
+	identity := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: uuid.NewString(), OrgSlug: "org", TeamSlug: "team"}
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, ToolExecutionMode: execution.ToolExecutionTrusted, AllowedTools: []string{"browser_evaluate"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		result    map[string]any
+		err       error
+		completed bool
+	}{
+		{"javascript", nil, errors.New("TypeError: node is null"), true},
+		{"negative-envelope", map[string]any{"error": "TypeError"}, nil, true},
+		{"cancel", nil, context.Canceled, false},
+		{"deadline", nil, context.DeadlineExceeded, false},
+		{"lease", nil, store.ErrBotConflict, false},
+		{"revoked", nil, store.ErrBotForbidden, false},
+		{"budget", nil, ErrBudgetExceeded, false},
+		{"unknown-cost", nil, ErrBudgetUnknownCost, false},
+		{"unresolved-boundary", nil, ErrProgressBoundaryUnsafe, false},
+		{"terminal-run", nil, &RunError{Class: ErrorPermanent, TerminalForAttempt: true}, false},
+		{"uncertain-effect", nil, &RunError{Class: ErrorPermanent, UncertainEffect: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := execution.WithRunPolicy(execution.WithBotRunIdentity(context.Background(), identity), policy)
+			ctx, _ = WithToolOutcomes(ctx)
+			args := map[string]any{}
+			if got := RecordToolInvocationCompletion(ctx, "call", "browser_evaluate", args, tc.result, tc.err); got != tc.completed {
+				t.Fatalf("completed=%t want=%t", got, tc.completed)
+			}
+			receipt := TakeToolInvocationCompletion(ctx, "call")
+			binding := NewToolNonexecutionOutcome(ctx, "call", "browser_evaluate", args, ToolFeedbackTerminal).Nonexecution
+			if receipt.ValidFor(identity, "call", "browser_evaluate", binding.ArgumentDigest) != tc.completed {
+				t.Fatal("completion binding")
+			}
+			if ToolInvocationSucceeded(tc.result, tc.err) {
+				t.Fatal("failed invocation became success")
+			}
+			if _, ok := TakeToolOutcome(ctx, "call"); ok {
+				t.Fatal("completion minted effect attestation")
+			}
+		})
+	}
+}
+
+func TestToolInvocationResultErrors(t *testing.T) {
+	for _, result := range []map[string]any{nil, {"error": "failed"}, {"success": false}, {"exit_code": 1}, {"exit_code": nil}, {"isError": true}, {"result": map[string]any{"exit_code": 2}}, {"status": "failed"}} {
+		if ToolInvocationSucceeded(result, nil) {
+			t.Fatalf("negative result completed: %v", result)
+		}
+	}
+}

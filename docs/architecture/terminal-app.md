@@ -631,3 +631,25 @@ loading state, error plus `r` Retry, and request-identity stale-response protect
 Escape returns to chat without quitting. Backends without the capability retain the
 live activity/empty view; detail transport implementations must authorize child
 membership under the current parent session.
+
+### Save-first Bot file availability
+
+The canonical `bot_artifact_ready_v1` frame maps through `tui_bots_wire.go` to
+`events.KindBotArtifactReady`. Its neutral system item shows file name, byte size,
+availability and initial review status without completing another running turn
+or inventing Employee prose. Live/replay/reconnect share stable event and
+artifact-ID deduplication. Final report items omit repeated ready file lines; old
+report-only publications still show their files.
+
+`/bots files` retains working Home navigation; `p` opens the immutable
+generated/published listing. `BotArtifactsBackend` adds scoped registry pagination
+to the existing `BotFilesBackend`, and legacy report-only entries retain their
+report ID/sequence route. Registry entries use `client.BotFileRef.ArtifactID` with
+zero report sequence to select `/artifacts/{id}`. Every operation checks the
+selected Bot/Home/session before transport and clears cached data on access loss.
+The list shows current review status independently of availability. Preview is
+bounded inert text; images can be saved for an external image viewer, without
+promising inline terminal binary rendering. Downloads still require an explicit
+new local destination, stream into a private temporary file and atomically
+commit without overwriting; Esc cancels the owned read/save. No terminal file
+operation provisions compute, retries work or broadens administrative controls.

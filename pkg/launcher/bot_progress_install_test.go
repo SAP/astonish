@@ -5,9 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
+	"google.golang.org/adk/model"
 )
 
 type boundaryOnceProbe struct {
@@ -45,6 +47,59 @@ func TestBotProgressInstalledBoundaryExactlyOnce(t *testing.T) {
 	}
 	if p.calls != 2 {
 		t.Fatal("authorized while tool was active")
+	}
+}
+
+func TestBotProgressParentJoinBeforeSettlement(t *testing.T) {
+	joined := false
+	hook := &agent.BotWorkerBoundary{Drain: func(context.Context) error { joined = true; return nil }}
+	owner := agent.WithBotWorkerBoundary(context.Background(), hook)
+	b := &botFactoryBinding{owner: owner}
+	b.installProgressBridge()
+	b.progress.pending = append(b.progress.pending, func(context.Context) error {
+		if !joined {
+			t.Fatal("parent settlement loaded work before terminal join")
+		}
+		return nil
+	})
+	if err := hook.Drain(owner); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBotProgressWorkerControllerIsolation(t *testing.T) {
+	calls := 0
+	controller := &bot.ProgressController{Boundary: func(context.Context) error { calls++; return nil }}
+	owner := bot.WithProgressController(context.Background(), controller)
+	originalDrainCalls := 0
+	original := &agent.BotWorkerBoundary{Drain: func(context.Context) error { originalDrainCalls++; return nil }, Boundary: func(context.Context, *model.LLMRequest) error { return store.ErrBotForbidden }}
+	owner = agent.WithBotWorkerBoundary(owner, original)
+	b := &botFactoryBinding{owner: owner, workerOnly: true}
+	b.installProgressBridge()
+	settled := 0
+	b.progress.pending = append(b.progress.pending, func(context.Context) error { settled++; return nil })
+	hook := agent.BotWorkerBoundaryFromContext(b.owner)
+	if hook == nil || hook.Drain == nil || !hook.WorkerOnly || original.WorkerOnly {
+		t.Fatal("missing settlement-only worker hook")
+	}
+	if err := hook.Drain(b.owner); err != nil {
+		t.Fatal(err)
+	}
+	if settled != 1 || calls != 0 {
+		t.Fatalf("settled=%d parent evaluations=%d", settled, calls)
+	}
+	if agent.BotWorkerBoundaryFromContext(owner) != original || hook == original || originalDrainCalls != 1 {
+		t.Fatal("mutated parent hook or lost original drain")
+	}
+	if err := hook.Boundary(b.owner, nil); !errors.Is(err, store.ErrBotForbidden) {
+		t.Fatal("worker cooperative boundary lost")
+	}
+	if err := controller.Boundary(owner); err != nil || calls != 1 {
+		t.Fatal("parent boundary changed")
+	}
+	b.progress.active = 1
+	if !errors.Is(hook.Drain(b.owner), bot.ErrProgressBoundaryUnsafe) {
+		t.Fatal("active dispatch not fenced")
 	}
 }
 

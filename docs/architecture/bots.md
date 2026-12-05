@@ -1,5 +1,44 @@
 # Bots Architecture
 
+## Strict Employee ownership acceptance
+
+`TestEmployeeOwnershipDockerAcceptance` is a controlled-provider production-factory journey, not live-model certification. Its required physical environment is supplied explicitly: existing Docker image, retained layer directory/base ID, and installed headed Studio browser. The actual executor overlay must expose executable `/usr/bin/chromium`, display :0, CDP 9222 and VNC 6901; no runtime download, headless substitute, layer mutation or user-daemon restart is permitted.
+
+Normal and same-worker correction journeys bind exact original screenshot bytes to immutable receipts and Employee model inputs. The worker's misleading summary cannot substitute for inspection. Early artifact download does not end the assignment; a gated canonical final carries terminal authority to the client without polling. A reopened SQLite store and retained Docker Home serve the same identities/bytes without another provider dispatch or capture. The harness enforces one private construction and the three final production indexes; scoped HTTP gates retain stop/join, uncertainty, watchdog and exact approval-resume coverage without redundant physical setup. Fresh passing strict evidence, not source presence, is required to claim these guarantees. Synthetic purpose counts and timing observations do not establish paid-model quality or total latency.
+
+## Resume preparation and private-worker boundaries
+
+Owner interaction continuation resumes the saved assignment under fresh authorization and lease; it is not lifecycle activation or replay of the original task. The production factory preserves the incoming `BotWorkerBoundary` when rebinding owner scope and constructing a private worker. Private execution keeps `WorkerOnly`, its own cooperative boundary and the shared progress-dispatch queue's drain hook: joined usage is settled without invoking the Employee's semantic progress evaluator during private bootstrap or model submission. Only the Employee evaluates assignment progress after its controller boundary.
+
+`employee_worker_await` releases the parent's effect lane and observes runtime events with a bounded wait, not model polling. A terminal observation waits for the original dispatch to join, subject to cancellation and the wait budget. If a terminal-condition Await exhausts that budget and returns a snapshot before the dispatch joins, the next progress-enabled Employee turn drains the original worker joins **before** parent usage settlement, fresh work reads, progress evaluation/checkpointing or another model decision. Nonterminal progress/boundary waits and unsatisfied terminal waits awakened by the watchdog instead permit a responsive intervention-only model turn while owned private work remains live: only the sealed observe, await, steer and stop controls bypass the effect lane; start, continue, blocking `employee_chat` and artifact inspection do not. Pending receipts must belong to those live workers, and unknown effects or an unsafe progress ledger fence the boundary rather than granting intervention authority. A timeout or a saved file is not assignment completion. The sealed native adapter records the invocation-bound Await service return exactly once; the service must not mint a second outcome. Duplicate, missing or mismatched receipts remain fail-closed, and a read-only control observation is not proof that the private worker's effects succeeded.
+
+Home setup, existing-Home recovery and interactive preclaim hydration use operation-owned `WithBotHomeFileOperation` attachments. Scoped context rebinding forwards that operation so bounded file work can share attachments, while every file access and commit still checks fresh binding/authorization. Deferred teardown runs on success, error and cancellation and joins cleanup errors; it does not delete retained Home data or close borrowed daemon infrastructure. Existing retained Home preparation verifies storage without starting compute. Executor-capable backends allocate compute only after the supervisor's durable leased reservation; preclaim preparation leaves the admitted run queued and unclaimed.
+
+`TestEmployeeTitleResumeWorkerStartupDocker` and `TestBotHomeResumePreparationDocker` are exact controlled-tier roots alongside `TestEmployeeOwnershipDockerAcceptance`, not paid-model or deployment certification. The first covers title/question continuation, a gated private startup and actual Docker browser navigation; the second covers personal/team cold and warm Home preparation, bounded attachment creation and owned-helper detachment. Their physical prerequisites must be supplied explicitly and required execution must contain no skips. `TestEmployeeWorkerProgressAwaitReceipt` and `TestEmployeeWorkerProgressAwaitBoundary` remain isolated fast-tier contracts, not composed live journeys. Selector self-tests establish classification only; fresh passing Docker evidence is still required for lifecycle acceptance.
+
+## Prompt-submission preparation contract
+
+Home preparation failures are durably classified as `BotReportFailureHomePrerequisite` (`bot_home_prerequisite`) by the scoped queued CAS. Definitive protocol incompatibility fails immediately; transient failures receive at most three durable attempts. Terminal failure remains failed after repair: only a fresh owner request admits new work. Reconciliation recognizes the typed failed/finished state, not technical diagnostic strings (which may be absent on readback), and skips Employee narration, schedule coordination and historical question publication intents for that exact state. Existing failure activity remains visible; other failed runs still reconcile normally. The actual producer image must implement the Home file command: a mutable tag name is not compatibility evidence, and no runtime pull, retag or automatic replay repairs an incompatible image.
+
+
+Preparation caches only immutable first-party `(group, name)` declaration identities, keyed by the skills/sub-agent feature flags. It never caches executables, request scope, settings, disables, credentials, authority or dynamic MCP/A2A metadata. `newProductionBotMandatePolicy` obtains one fresh `DiscoverBotChatToolResources` result per resolution and reuses that invocation's disable filter after composing baseline and Bot extensions; catalog growth must not multiply scoped discovery reads. Missing cached integration metadata supplies no authority, and scoped-store/malformed-metadata errors fail closed.
+
+Pure declaration packing performs **zero authority reads**. Only closed, exact concrete metadata-only tools/toolsets and recursively proven internal forwarding wrappers qualify; a public metadata-only claim, embedded recognized tool, name match or unknown wrapper is not proof. Schema packing is not dispatch permission. Actual model submission and tool execution still recheck fresh owner/membership, policy, live lease, isolation, cancellation, credential and budget authority at their existing boundaries.
+
+`loadBotBootstrapDocuments` overlaps only the five bounded Home opens (`SOUL.md`, `IDENTITY.md`, `USER.md`, `CHARTER.md`, `MEMORY.md`) when the production `BotHomeManager` opts into concurrency. Other file adapters retain serial behavior. Streams are request-local, never installed as a runtime cache; each open resolves the scoped binding. Existing document validation retains ordered projection, full-file SHA-256 identity, UTF-8 truncation, 16 KiB critical/12 KiB memory prompt limits and bounded range checks. Error/cancellation cancels and joins opens and closes owned streams; authority is rechecked after the operation. This does not parallelize writes, grant file text authority or start compute.
+
+### Observed latency and remaining acceptance gaps
+
+The current combined controlled log supplied for this change reports admission-to-first-Employee submission **1.95–2.04 s**, actual required-read interval union **1.52–1.58 s**, residual **0.43–0.46 s**, and tool-return **96–127 ms**, against the originally reported roughly six-minute delay. Only nested actual content/Home reads count as required I/O; aggregate factory/document/authorization spans must not be subtracted or double-counted. These observations are not a fresh paid-provider benchmark or a universal latency guarantee. The final-UI samples **1.015 s / 1.15 s failed** the existing under-one-second gate: overall final acceptance is not all passing. Paid-model quality remains unverified.
+
+The composed scoped SQLite/production-mandate roots are controlled-tier tests, even when their metadata work is fast; pure declaration and required-read-attribution contracts without storage remain fast. See [execution-tier guidance](testing.md#untagged-execution-tiers).
+
+## Bounded Employee evidence measurement
+
+`botEmployeeBindPrivateEvidence` returns a call-local map of complete trusted reference/body pairs. Review reuses only full immutable reference equality and a freshly recomputed digest; arbitrary candidate bodies are never a hydration cache. Other evidence uses `botAgentWorkService.completeEvidence` once per response identity, retaining public offset/limit reads, current-run private dispatch validation, cancellation and bounded transcript pages/bytes. No authority, failed lookup or mutable content is cached.
+
+`entstore.WithBotExecutionCounterObserver` carries optional payload-free typed work/purpose counts across reconstructed owner contexts alongside the timing observer. Physical assessment attempts, transcript pages, complete-response serializations, hydrated identities and bytes are measured without source text, credentials or human waiting. Appended stage constants preserve prior numeric values. `BotExecutionIntervalUnion` accounts overlapping active spans once and excludes approval/admission aggregates. Controlled personal/team HTTP/SQLite acceptance verifies one serialization/hydration and unchanged model-purpose bounds; synthetic timings do not establish real-provider speed or explain historical elapsed time.
+
 ### Recall availability and observed use
 
 Bot prompt bootstrap excludes failed learned bytes and emits the fixed learned-knowledge-unavailable advisory on non-authority recall failures. Forbidden, cancellation and deadline failures remain fatal; error details never become prompt context. Local Code mode is unaffected.
@@ -15,6 +54,28 @@ Every accepted owner policy change atomically appends a deterministic, typed `ow
 Owner updates use typed `pin`, `unpin`, `mark_obsolete`, and `review_conflict` operations with exact active identity, expected policy revision, reason and explicit confirmation. `mark_obsolete` attests that a learned `procedures/` Markdown entry is an obsolete **derived note**; it cannot apply to actual versioned skills, preferences or failure/safety notes. Persisted typed reviewed policy retains its actor/reason/revision separately from the latest pin action. Default category protection remains present and is only interpreted by the deterministic planner; pins and decision references still block retirement. Conflict review releases only an explicitly present ambiguity protection, never category protection or pins. Replacement identities discard exact reviewed overrides.
 
 Restore preparation uses a deterministic owner-action journal ID derived from Bot scope, exact review and actor. Pending retries use a root-scoped primary-key lookup rather than walking a bounded first history page. Historical source/decision evidence remains immutable, while fresh owner-action evidence retains original provenance. A newer same-path head must be explicitly reviewed via expected-head CAS and is never silently overwritten.
+
+## Save-first generated outputs
+
+`common.GeneratedArtifactSink` is installed on the original owner/run binding and inherited by private workers and delegated calls. Concrete browser screenshot/PDF handlers and provider raster `InlineData` synchronously supply actual bytes, call identity, MIME and size. `botGeneratedArtifactSink` validates bounded streams, saves create-only `outputs/generated/<identity>/<basename>` working bytes, snapshots through the retained Home service, then commits the artifact registry before returning a compact receipt. Registration failure leaves working bytes intact but returns an error and no ready receipt; identity retries reuse staged bytes, conflicting digest/MIME fails. This does not grant tool execution or bypass tenant, mandate or lease checks.
+
+Screenshots and generated model images use a separate memory-only observer for the existing image queue; the receipt and persisted model event contain no base64/InlineData body. Finalized recording handlers consume the scoped backend reader only after stop/stat, never start/status paths. Ordinary Chat/Code retain their existing handlers when no sink is installed. `publish_file` derives MIME from actual saved content and commits the same registry; an already-registered identical path/digest returns the accumulated receipt. Arbitrary reads, source edits, MCP claims and provisional recording paths are not automatic producers.
+
+## Exact retained artifact inspection
+
+For fresh Employee-led assignments, the sealed `employee_artifact_inspect` capability accepts only a current-run artifact ID (plus bounded text paging), never an owner, session, mutable path or storage selector. Full supported text or labeled PNG/JPEG model input records an exact immutable inspection receipt; a partial page or unsupported binary does not attest full inspection. Inspection alone neither marks the artifact assessed nor certifies task success or external effects. The Employee uses its normal next decision to judge adequacy and may request a precise same-handle correction. Trusted per-dispatch `BotChatResources.BindArtifactCorrection` composition binds the original authorized producer sink to the inspected registry record; new bytes create a distinct superseding identity, leaving prior bytes downloadable. Final candidate evidence requires the new revision's exact inspection and consumed correction receipt; stale digests and unfinished corrections cannot qualify. Fresh fully inspected eligible results do not require an extra reviewer, while explicit criteria, historical review/repair state and uncertain effects retain existing review/no-replay rules. Completion and required-review reserve remains inside existing time/token caps.
+
+The existing Employee review path opens exact registry receipts (or legacy run-local receipts) through `artifactReviewReader`, retaining owner/Home/live-guard checks and bounded size/SHA-256 validation. UTF-8 documents remain file-backed candidate bodies. PNG/JPEG inspection uses labeled digest-bound `genai.InlineData` only in memory, on both initial and existing bounded correction requests; image bytes never enter candidate bodies or SQL control metadata. PDF/video and other unsupported binary formats remain ready with explicit Unverified inspection rather than rejecting the collection or inferring content from a filename. External factual and execution claims retain their existing evidence validation.
+
+Independent review transitions use `UpdateArtifactReview` only for the exact unchanged candidate and registry identity with the current lease and Pending review-revision CAS. Failed review cannot delete readiness, change bytes or retract the file library/card; work narration can still honestly remain partial or withheld. Adjustments use new immutable artifact identities with `supersedes_id`, retaining prior downloadable bytes. Ordinary requests acquire no new mandatory review calls, tool authority or trust changes.
+
+## Saved artifact registry
+
+The optional `store.BotArtifactStore` registers already-saved immutable `content-v1/` artifacts independently of completed work reports. Personal and team repositories validate current owner membership, exact selected Home, live run lease/fence, names, MIME, size and SHA-256 against opened retained bytes. A transaction preserves unrelated Bot metadata in the versioned `artifact_registry_v1` string envelope, advances the ordered activity sequence, records the availability receipt and appends a neutral Home event under `bot_artifact_ready_v1`. `WithBotArtifactReadyNotifier` queues availability notification on the scoped transaction's after-commit hook; rollback and duplicate retries never notify. Callers may also consume the returned committed receipt, but must not emit it twice. No read/list operation provisions compute.
+
+Deduplication binds run, trusted producer, tool call and output index; exact retries return the original identity and conflicting reuse fails. Revisions receive distinct immutable artifact IDs and may explicitly supersede an earlier artifact. Availability is not Employee review, completion or effect certification. Review transitions from Pending to Assessed, Failed or Unverified through an exact review-revision CAS under a live lease; review cannot rewrite artifact bytes.
+
+Backup and staging-GC reference closure include explicit registry, ready-activity and ready-session content edges. Restore maps typed retained refs and registered destination Home identity, marks registry review Unverified and preserves provenance without importing execution authority. Unknown/malformed registry versions fail closed; arbitrary JSON/model paths never become content roots.
 
 ## Overview
 
@@ -32,6 +93,14 @@ The system separates five responsibilities:
 
 This document describes the current design and its boundaries. General authentication, storage, scheduler and sandbox architecture remain documented in their respective subsystem documents.
 
+## Shared tool execution policy
+
+Production Bots deliberately default to **trusted enabled-tool execution**: `BotWorker.toolExecutionMode()` selects `ToolExecutionTrusted` when its test-only override is absent, and `productionBotPolicyRuntime` installs trusted dispatch for registry-backed private interactive work. All currently enabled tools run automatically, not just browser reads. This explicitly trusts external effects such as sends, writes, purchases, deletes, publication, security changes and scheduling through those enabled tools; unknown effect classification alone is not an approval requirement. Trust does not enable missing tools, broaden an admitted resource ceiling, bypass tenant denies or supply credentials.
+
+`pkg/execution.RunPolicySpec.ToolExecutionMode` is typed and immutable after construction. Its zero value, `ToolExecutionClassified`, still preserves conservative effect-based authorization for callers and restricted integration/approval harnesses that do not opt into trust. Explicit `ToolExecutionTrusted` authorizes every exact enabled, non-denied, non-approval-restricted tool regardless of its valid effect classification, without relabeling effects or inventing constraint evidence. Identity, authenticated actor/scope, the exact allowed/denied tool ceiling and a valid exact action digest are checked before this trust decision; live lease, revocation, cancellation, configured budgets, target/argument validation and scoped credential resolution remain mandatory. A runtime mode cannot override a present RunPolicy's exact-tool restrictions.
+
+`RequireApprovalTools` is an immutable exact-identity exception list for deliberately restricted execution paths and future explicit restrictions; it is not a blanket production confirmation gate. These tools require an exact-action approval even for verified reads; matching unexpired, non-revoked grants return `PolicyConsumeGrant`, not unconditional authority, and remain bound to the action's content, recipient and target fingerprint. `WithGrant` preserves mode and exceptions. `Narrow` intersects enabled tools, preserves denied tools/mode/exceptions and drops every grant. Trusted children may execute valid unknown or consequential effects only through their narrowed trusted tools; classified children and explicitly approval-restricted child tools retain the consequential-effect prohibition, and children cannot acquire grants. The public `TrustsTool(string) bool` is a capability query, not a substitute for policy evaluation or live authorization. Ordinary non-Bot execution is unchanged.
+
 ## Startup and resource ownership
 
 The production composition root is `pkg/daemon/run.go`. Studio Chat, rather than optional messaging channels, supplies Bot infrastructure:
@@ -44,7 +113,7 @@ The production composition root is `pkg/daemon/run.go`. Studio Chat, rather than
 
 API-only mode does not start a Bot worker. Retained-file access uses the existing Studio backend, with a separately configured offline adapter where supported; absence does not authorize a host-filesystem fallback.
 
-The worker and resettable Studio factories borrow the shared sandbox backend and tool-node pool. Settings Reset closes model/catalog-local resources, not the borrowed pool; idle and active Bot attempts retain the same execution owner. The worker owns its dispatch loops, leases and attempts, not the shared infrastructure or retained Home lifecycle. Stopping an attempt must not destroy retained Home data. Worker shutdown cancels and joins its work; daemon-owned execution resources shut down once, after all borrowers have been cancelled and joined.
+The worker borrows the shared sandbox backend; the worker and resettable Studio factories borrow the shared tool-node pool. Settings Reset closes model/catalog-local resources, not the borrowed pool; idle and active Bot attempts retain the same execution owner. The worker owns its dispatch loops, leases and attempts, not the shared infrastructure or retained Home lifecycle. Stopping an attempt must not destroy retained Home data. Worker shutdown cancels and joins its work; daemon-owned execution resources shut down once, after all borrowers have been cancelled and joined.
 
 Scheduler readiness is established when the Bot callbacks are installed. Activation of an enabled trigger requires that wiring, current owner membership, matching revision/version, registered Home and configured model readiness. This readiness check is not an eager model call or permission to create arbitrary compute.
 
@@ -74,6 +143,18 @@ Lifecycle transitions are implemented by repository transactions around the stat
 
 Run state is separate from Bot lifecycle. Queued work is claimed into Running. It may complete, fail, cancel, wait for an interaction or become interrupted. Waiting/interrupted work can continue only through the corresponding admitted transition. A paused conversation, a one-off test, an approval answer and lifecycle resume do not implicitly enable one another.
 
+## Production sandbox recipe acquisition
+
+Production injects `BotWorkerConfig.SandboxTemplates` from the platform backend.
+`BotHomeManager.ResolveSandbox` resolves the immutable version template before the
+first canonical Home client is allocated. `ResolveBotSandboxRecipe` preserves
+seed → configured base → oldest-first template ancestors and propagates actual
+store errors; it never consults ambient viewer settings or an API global. The
+shared Bot Chat adapter receives the same store explicitly, binds recipe selectors,
+and uses context-aware first acquisition for email/catalog construction. Retained
+Home identity, exact executor lease/generation and lazy readiness are unchanged;
+incompatible existing recipes fail closed, never automatically rebased.
+
 ## Ownership and exposure
 
 Ordinary remote Bot requests pass through the platform authentication middleware, then `botRequestStore` resolves canonical identity and scope. Personal/team selectors choose a repository; they do not confer authority. Repository selection never silently falls from personal storage to team storage.
@@ -96,6 +177,12 @@ Bot-linked session/file aliases resolve their authoritative scoped Bot and reten
 ## Shared Chat runtime
 
 `NewBotWorker` builds the Bot Chat factory and runtime adapter around shared Chat. The scoped catalog supplies normal shell/file/process/browser/workflow/drill/MCP and delegation executables. Bot-specific publication, task-workspace, research and accounting/provenance adapters extend that runtime; they do not form a second general tool-dispatch engine.
+
+General Bots are personality-driven workers, not research-first agents. A configured `BotResearchEpisode` retains search serialization, reservation accounting and source observation; its `needs_search`, empty or failed state never blocks ordinary browser, HTTP, web-fetch or MCP tools. Those tools still pass enabled-tool policy, live authority/isolation, session binding and budget checks. Optional search-first, explicit-URL and provided-material detail constraints apply only to the dedicated `researchOnly` continuation lane, not the general worker or interactive dispatch.
+
+New production mandates capture concrete tool identities from the shared Chat declaration catalog (`BotChatToolResources`), including browser, shell/process, sandbox-template and configured cached MCP/A2A tools. Catalog admission does not start executables, discover remote cards or resolve credentials. Bare names, `group/name` disables and qualified integration identities are applied to both executable catalogs and the final composed mandate baseline; network origins and Bot-control resources are not treated as tool names. The runtime continues to enforce scoped stores, live membership, lease fencing, cancellation and budgets. Trusted production execution automatically authorizes enabled browser clicks/submissions/JavaScript and other enabled tools, rather than limiting automatic execution to HTTP(S) navigation, observations or screenshots. Browser read classification remains useful evidence and remains part of conservative classified execution; it is not the production trust ceiling. Explicit approval-restricted tools retain exact-action approval. Tool availability is not permission to bypass transport prerequisites, scoped credential requirements or tenant network rules.
+
+Bot A2A execution uses persisted cards for both schema generation and invocation endpoint/protocol selection, matching admission's concrete identities without execution-time discovery. An enabled integration without cached discovery metadata contributes no Bot tool authority; use the existing authorized integration refresh before new admission. Existing mandates keep their captured resource ceilings: deploying a broader catalog does not enrich an old grant or replay a completed task. A fresh owner message receives a newly admitted mandate.
 
 Each attempt reconstructs the accountable owner's active account, organization and team membership. `authenticateOwner` discards ambient viewer/service values before installing narrowly allowed execution context. In-memory dispatch hints are wakeups containing durable identifiers, not executable authority or saved model instructions.
 
@@ -132,15 +219,37 @@ Assignments persist their input and intent before execution. Work may need clari
 - Interactive execution requires the original caller ceiling plus live authority; the ceiling alone cannot recreate a caller after restart.
 - Autonomous work uses validated run policy and, where applicable, a durable bounded mandate.
 
-`BotTurnAuthorizationRegistry` is process-local, bounded and expiry-checked. It has no authority-restore API. Loss of the live caller context requires fresh authorization rather than substituting the daemon's accountable-owner principal. These caller-context loss rules apply to registry-backed interactive authorization. Production source-bound mandate admission is independent of the process-local registry; continuation still requires the persisted mandate and fresh validation of current authority.
+`BotTurnAuthorizationRegistry` is process-local, bounded and expiry-checked. It has no authority-restore API. Loss of the live caller context requires fresh authorization rather than substituting the daemon's accountable-owner principal. These caller-context loss rules apply to registry-backed interactive authorization. Production source-bound mandate admission is independent of the process-local registry; continuation still requires the persisted mandate and fresh validation of current authority. For durable interactive exact-action approvals, `DecideAndRequeueApprovedRun` validates the authenticated owner, live mandate and the scoped server-owned private-worker dispatch trace together; the owner decision does not broaden the mandate or authorize the rest of a worker script. Mandate occupancy is released while waiting and reacquired only at that same approved checkpoint with settled model charges and unchanged cumulative usage. Missing dispatch provenance, consumed approvals and uncertain effects never authorize replay.
 
-Tool authorization precedes secret resolution, startup and side effects. Classification can describe a verified action but cannot replace its executable or arguments. Delegated execution retains narrowed scope, provenance and current authority rather than daemon-global access.
+Tool authorization precedes secret resolution, startup and side effects. Classification can describe a verified action but cannot replace its executable, arguments or actual target fingerprint. Delegated execution retains narrowed scope, provenance and current authority rather than daemon-global access. Trusted mode changes the enabled-tool approval decision, not historical records: prior approvals, consumed checkpoints and uncertain-effect receipts remain intact, and explicitly restricted integration paths still exercise durable exact-action approval. Prompt guidance must describe the selected typed runtime mode rather than impose classified-only prohibitions on trusted work; neither prompt text nor saved history can broaden authority.
 
 Effect receipts and checkpoints distinguish completed work from uncertain external effects. Recovery must not blindly replay an uncertain send or mutation. A committed progress checkpoint is not equivalent to completion; a restored tool result is not proof a new action was authorized.
 
 Mandate admission, operator policy and cumulative accounting are rechecked at their respective boundaries. Reservation and reconciliation distinguish admitted capacity from actual usage across continuation. Production retains cumulative token, tool and model-cost accounting without enforcing historical local execution caps or whole-run time ceilings. Durable admission/concurrency limits, external-action spend, current authority, operational call timeouts and configured generation-health policies remain enforced.
 
+Trusted invocation completion is separate from result success. `RecordToolInvocationCompletion` binds a joined authorized continuation to its exact run, call, executable and arguments even when it returns ordinary execution feedback (for example JavaScript `TypeError`, a negative result envelope or nonzero shell exit). Progress can durably settle that invocation and return the original failure to the model for correction; neither a successful task, a read-only action, nonexecution nor independently verified external effects are inferred. Report effect state remains unknown without actual effect receipts. Cancellation, tool deadlines, stale leases, revoked scoped authority, budget/policy failures, duplicate invocations and explicit conflicting/unresolved outcome receipts remain fail-closed. Pending calls still block the next model boundary. Final failure summaries identify fixed safe stop categories for unresolved dispatch, stale execution and revoked authority; native wrapped causes remain intact and arbitrary tool/provider bodies never enter public diagnostics.
+
 Ordinary read-only answers use the agent-led flow. They do not require a separate reviewer, narration tool or file publication merely to produce a final answer. Pinned compatibility protocols may impose additional assessment rules, but those do not grant authority or replace current-run provenance.
+
+### Generic Employee outcome ownership
+
+`SystemPromptBuilder.applyBotPrompt` includes `botEmployeeResponsibilitiesGuidance` exactly once for Employee execution: interactive Chat/Home turns, explicitly interactive runs and manual/scheduled background work. Initial, cloned and durable-work-refreshed prompts share this guidance. Private Chat workers, title-confirmation-only stages, control-only conversations, ordinary Chat and Code do not acquire this responsibility paragraph.
+
+The Employee owns the intended complete, useful, usable outcome: clarify only materially unresolved ambiguity, refine relevant context/constraints and anticipated defects from the request without inventing owner demands, and examine the actual deliverable and available evidence rather than accepting worker completion or metadata. Concrete corrections continue via `employee_chat` using the same exact `worker_id`, specific feedback and retained useful work; the Employee re-evaluates the corrected result. It may faithfully organize, trim or refine content within its capabilities and delegates modifications beyond them. Finalized work uses existing retention/delivery tools when applicable; saved intermediates and ready files establish availability, not acceptance. Owner-facing communication remains personality-driven, concise and truthful about completion, partial outcomes and limitations. Learning preserves adaptable preferences and useful approaches, with current evidence for current claims, not a universal checklist or authority inferred from past success.
+
+This is proportional prompt guidance, not a mandatory review call, research pass or fixed workflow. `botSavedArtifactGuidance` likewise requires assessing actual results against the requested outcome rather than making that responsibility conditional on an explicit inspection request; content inspection uses the same saved bytes when needed and available. Existing readiness, immutable-revision, retention, publication, approval, budget and unresolved-effect safeguards remain unchanged. Self-assessment never certifies an external effect or permits replay.
+
+**Capability boundary:** these prompt contracts prove rendered guidance, not model adherence or successful artifact examination/correction. They add no Employee tool, direct artifact reader, vision input, orchestration retry loop or file-delivery capability. Actual inspection and correction remain limited to evidence and capabilities exposed by the existing runtime; unsupported inspection must remain honestly unverified rather than inferred from a successful worker or ready receipt.
+
+### Durable private worker control
+
+The optional `EmployeeWorkerControlService` complements the unchanged blocking `employee_chat`/`Send` interface with six sealed Employee-only tools: start, observe, steer, stop, continue and await. Start commits a content-free control receipt under the original lease before asynchronous execution. Observe is a snapshot read; Await subscribes to coalesced sequence changes without provider calls. In progress-v1, a bounded terminal-condition Await may return its snapshot before the dispatch joins, but the next Employee turn joins the original worker before parent usage settlement, fresh work reads, progress evaluation or another provider request. A nonterminal Await or unsatisfied terminal watchdog wakeup instead keeps supervision responsive through an intervention-only model boundary while owned work is live, without settling outstanding worker receipts or creating a semantic checkpoint; unknown effects and pending receipts not owned by those live workers fail closed. Startup before the first Await remains asynchronous so construction cannot deadlock behind controller bookkeeping. The Await receipt attests only a scoped control-ledger observation, never worker success or external effects. Trusted function-call identities deduplicate commands across the run; reusing an identity with different arguments fails closed.
+
+A run-owned effect lane serializes worker dispatches and parent executable tools within the same physical workspace. Parent model boundaries and waits release the lane. Sealed control adapters must bypass lane acquisition while retaining cancellation, ownership and live authorization checks; otherwise an observation can deadlock behind the execution it monitors. Steering is accepted durably and applied to the next request only after joined dispatches. Continue reuses the exact conversation and constructed worker, not new authority or budget. Stop cancels and joins before cleanup; unresolved effects fence continuation. Separate strict v1 dispatch and control ledgers remain private and restore from current-run history, never Home projection.
+
+The API acceptance fixture uses personal/team HTTP admission, real SQLite storage, ChatRunner and actual sealed parent tool calls. It covers early handles, provider-free observation/waits, joined steering, same-history correction, injected-clock stall/intervention coalescing, stop/join with known and unresolved effects, transcript restoration with no uncertain replay, and exact owner approval through HTTP followed by server-selected resume and consumed-action rejection. Control and v1 ledgers share the exact dispatch identity; neither a receipt nor approval alone attests an effect. Finalization rejects queued/live execution, terminal receipts whose execution goroutine has not joined, and accepted-but-unapplied steering retained in either memory or the restored durable ledger. Provider-only cancellation may settle zero dispatched tools using the still-live original owner context; cancellation after a missing tool response remains fenced.
+
+Productive fingerprints incorporate only new immutable artifact/evidence digests and settled obligation outcomes. Activity and waiting heartbeats never reset productive time. The trusted watchdog defaults to two-minute inactivity and five-second observation (bounded by the caller's remaining wait/context budget). An unchanged fingerprint emits one coalesced intervention; accepted steering acknowledges that wakeup without declaring progress or causing a second notification. The fake clock establishes runtime behavior, not real-provider speed or judgment.
 
 ## Bounded background work
 
@@ -187,6 +296,8 @@ The storage model is hybrid:
 Runtime record bytes are not universally externalized into Home files. Configuration selection copies the supported Bot-owned reference closure into the registered Home adapter without transferring ownership of independent intake/template objects. Selection does not itself authorize staging garbage collection. Explicit owner-authorized `CollectBotStagingOrphans` collects only old unreferenced document/full-memory objects with a grace of at least 24 hours. It rejects active leases/deleted Bots and retains the SQL root write fence plus publication/directory locks through typed live/backup closure validation, filesystem inspection and unlink. Memory writers acquire the SQL selection fence before staging and retain it through selection, so neither active writers nor rollback-selected snapshots are swept. Unknown kinds, opaque JSON, age alone and missing receipts confer no deletion authority; reads/startup do not run GC.
 
 Home registration is server-owned and validated against tenant, Bot and owner. The selected backend binding, including its exact saved storage scope/reference, is durable authority for recovery; current personal/team principal selection must not reconstruct or substitute that scope. A stable conversation ID does not mean Home has been physically provisioned. `EnsureBotHome` remains explicit provisioning; `RecoverBotHome` checks only the registered selection, without allocation or compute startup. Missing storage, mismatched bindings or unsupported recovery fail closed, creating no replacement volume/subtree and never selecting viewer-owned storage. Attempt/container cleanup retains Home; physical purge belongs to a separate authorized retention operation.
+
+Home preclaim preparation owns bounded retained-file attachment operations in `prepareExistingBotHomeSession` and `prepareInteractiveHome`; trusted caller/owner rebinding carries only that resource lifetime. `initializeBotHomeDocuments` owns its own bounded operation across all five required checks and create-only writes. Each compiled process still validates current storage/mount identity, source digest and commit authority; no mutable bytes, membership, lease or binding are cached. All helpers are joined and removed before preparation returns (including failures), and cleanup errors fail preparation before claim. Already registered Homes only recover their saved volumes: no overlay rehydration, executor launch or document reinitialization occurs.
 
 Writes stage bytes and cross a live lease/CAS commit barrier before atomic selection. Reads validate scope, kind, revision, size and digest. Mutable working files cannot substitute for immutable selected records. Protected credential/runtime paths are not ordinary user files.
 
@@ -317,3 +428,78 @@ s.
 - [Sessions](sessions.md)
 - [Remote CLI client](remote-cli-client.md)
 - [Testing](testing.md)
+
+### Trusted invocation completion and effect evidence
+
+`pkg/launcher/bot_progress_dispatch.go` records an in-process invocation completion only after an authorized trusted tool continuation returns successfully. `pkg/bot/tool_invocation.go` binds it to the run, call, concrete executable and argument digest; negative result envelopes, nonzero shell exits, cancellation and duplicate receipts cannot certify completion. This is evidence that the tool returned successfully, **not** independent verification of external effects, read-only classification, source usefulness or task success. Existing negative/conflicting effect receipts remain authoritative.
+
+`pkg/api/bot_runner_report.go` consumes this separate receipt without adding a generic missing-effect-metadata warning. Unclassified completed invocations retain `unknown` external-effect state, including across progress restoration; they never become `read_only` or `confirmed`. The agent can assess completion from actual results without a false unresolved classification warning. Uncertain/error invocations retain conservative report and no-replay boundaries. Classified execution remains unchanged.
+
+### Save-first generated-output boundary
+
+Bot producers carry an owner/run-bound `common.GeneratedArtifactSink`. A successful
+screenshot, model raster image, PDF or finalized recording saves exact bytes into
+retained `outputs/generated/`, snapshots them immutably, and commits the versioned
+artifact registry before returning a compact reference. The memory-only image
+observer preserves model inspection without base64 in control metadata. Without a
+Bot sink ordinary Chat/Code result behavior is unchanged.
+
+The producer/run/call/output-index determines a stable snapshot and artifact identity.
+Runtime reconstruction reuses the saved create-only bytes; existing registry records
+are lease-rechecked through idempotent commit, and receipt accumulation deduplicates
+by saved path and digest. Trusted revision adapters may supply `SupersedesID`; the
+registry validates that relationship. Registry failure returns an error without a
+ready receipt, retaining working bytes for recovery rather than repeating capture.
+
+Only the pinned built-in NodeTool's independently verified `load_file` or
+`write_file` receipt can register retained `outputs/` files at shared dispatch.
+Read tools, source edits, arbitrary sandbox paths and model/MCP path claims are not
+eligible. Explicit `publish_file` uses a stable saved-path/digest identity so loading
+or publishing the same saved bytes does not create another artifact. Completion
+report recovery registers its deterministic immutable snapshot when the registry is
+available, while preserving existing report/review gates. Recording start/status
+never publish; failed finalization never opens the recording stream.
+
+### One-time final tool views
+
+`NewScopedChatRuntime` guards the complete execution catalog first. Optional
+`ChatRuntimeHooks.FinalizeToolView` and `FinalizeChildToolView` then narrow copied
+containers, retaining exact executable/lazy-toolset identities, before any final
+index or provider declarations are built. Ordinary Chat/Code callers leave these
+hooks nil. Flow/drill execution and distillation retain the full guarded catalog;
+the Employee's model-visible index does not grant direct execution. Sealed proposal
+and Employee worker-control tools remain native, not progressive external targets.
+Workers preserve qualified A2A identities and guarded lazy MCP sets. Each worker
+still owns fresh inputs, bindings, secrets, conversations, compaction and cleanup;
+there is no shared mutable agent or credential/authorization cache.
+
+The controlled personal/team `TestEmployeeConstructionHTTPAcceptance` uses HTTP
+admission and the production daemon worker: one Employee index plus one worker
+and one narrowed child index (three physical builds, versus six with discarded
+intermediate/replacement indexes), one worker construction across same-handle
+correction. Payload-free counters report work counts; timing spans report actual
+setup/execution, not synthetic provider speedups.
+
+
+### Atomic committed Employee final outcome
+
+Eligible fresh agent-led Employee finals are published in the terminal `CommitRun`
+transaction. Their Home row contains `bot_final_outcome`; the canonical transport
+emits exactly one `bot_final_outcome_v1` presentation frame, combining immutable
+publication identity, final text, optional reviewed file publication and the bound
+terminal `BotRunState`. Early `bot_artifact_ready_v1` means availability only.
+
+The API compares the full outcome with the scoped committed final reader and
+checks exact publication event, report sequence, Employee speech, text, timestamp
+and optional file receipt before projecting. It constructs a new allowlisted row,
+never forwarding original actions/private worker ledgers or storage references.
+Canonical projection returns before legacy text/file branches and deduplicates by
+event identity. Consumers apply content and matching-run state together; a final
+for A cannot terminate B or generic transport. Historical/coordinator and ordinary
+Chat behavior retain existing readers.
+
+`ASTONISH_BOT_BROWSER_PATH=/absolute/installed/chrome bash
+scripts/verify-bot-final-outcome.sh` builds Studio and runs the isolated production
+HTTP/SQLite headed-browser gate for personal/team. Missing executable, skipped
+cases or zero matched tests fail closed; no browser downloads or live daemon
+restarts occur. Controlled provider counts do not prove paid-provider latency.

@@ -65,10 +65,14 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 	// Scope to an iframe if requested
 	targetPage := pg
 	if opts.Frame != "" {
-		frameEl, err := pg.Element(opts.Frame)
+		frameEls, err := pg.Elements(opts.Frame)
 		if err != nil {
-			return nil, fmt.Errorf("iframe %q not found: %w", opts.Frame, err)
+			return nil, fmt.Errorf("iframe %q lookup failed: %w", opts.Frame, err)
 		}
+		if len(frameEls) == 0 {
+			return nil, fmt.Errorf("iframe %q not found", opts.Frame)
+		}
+		frameEl := frameEls[0]
 		framePage, err := frameEl.Frame()
 		if err != nil {
 			return nil, fmt.Errorf("could not access iframe %q: %w", opts.Frame, err)
@@ -79,20 +83,28 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 	// Scope to a CSS selector if requested
 	var scopeNodeID proto.DOMBackendNodeID
 	if opts.Selector != "" {
-		el, err := targetPage.Element(opts.Selector)
+		els, err := targetPage.Elements(opts.Selector)
 		if err != nil {
-			return nil, fmt.Errorf("selector %q not found: %w", opts.Selector, err)
+			return nil, fmt.Errorf("selector %q lookup failed: %w", opts.Selector, err)
 		}
-		desc, err := el.Describe(0, false)
+		if len(els) == 0 {
+			return nil, fmt.Errorf("selector %q not found", opts.Selector)
+		}
+		desc, err := els[0].Describe(0, false)
 		if err != nil {
 			return nil, fmt.Errorf("could not describe element for %q: %w", opts.Selector, err)
 		}
 		scopeNodeID = desc.BackendNodeID
 	}
 
-	// Get the full accessibility tree
+	// Depth is relative to the selected subtree, not the document root.
+	// Do not prune away the selected node before finding it. Explicit FrameID
+	// is needed for same-process iframes sharing their parent CDP session.
 	req := proto.AccessibilityGetFullAXTree{}
-	if opts.MaxDepth > 0 {
+	if targetPage.IsIframe() {
+		req.FrameID = targetPage.FrameID
+	}
+	if opts.MaxDepth > 0 && opts.Selector == "" {
 		depth := opts.MaxDepth
 		req.Depth = &depth
 	}
@@ -102,7 +114,7 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 	}
 
 	if len(res.Nodes) == 0 {
-		return takeDOMSnapshot(pg, refs, opts)
+		return takeDOMSnapshot(targetPage, refs, opts)
 	}
 
 	// Count how many nodes are actually visible (not ignored).
@@ -117,7 +129,7 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 		}
 	}
 	if visible < 10 {
-		return takeDOMSnapshot(pg, refs, opts)
+		return takeDOMSnapshot(targetPage, refs, opts)
 	}
 
 	// Build a parent→children map and a nodeID→node lookup
@@ -140,13 +152,17 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 		}
 	}
 
-	// If scoping to a specific node, find it in the tree
-	if scopeNodeID != 0 {
+	// A selector must never silently fall back to the document roots.
+	if opts.Selector != "" {
+		roots = nil
 		for _, n := range res.Nodes {
-			if n.BackendDOMNodeID == proto.DOMBackendNodeID(scopeNodeID) {
+			if scopeNodeID != 0 && n.BackendDOMNodeID == scopeNodeID {
 				roots = []proto.AccessibilityAXNodeID{n.NodeID}
 				break
 			}
+		}
+		if len(roots) == 0 {
+			return takeDOMSnapshot(targetPage, refs, opts)
 		}
 	}
 
@@ -160,6 +176,11 @@ func TakeSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*SnapshotRe
 	}
 
 	text := sb.String()
+	// A matched ignored AX node can have no mapped children even though its
+	// visible DOM contains controls. Judge the scoped output, not document density.
+	if opts.Selector != "" && strings.TrimSpace(text) == "" {
+		return takeDOMSnapshot(targetPage, refs, opts)
+	}
 
 	// Truncate if needed
 	if len(text) > opts.MaxChars {
@@ -370,11 +391,12 @@ func takeDOMSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*Snapsho
 
 	// The JS walker produces a text tree and a list of interactive refs.
 	// Each interactive element gets a data-astonish-ref attribute for later resolution.
-	jsCode := fmt.Sprintf(`() => {
+	jsCode := fmt.Sprintf(`(selector) => {
 		const MAX_DEPTH = %d;
 		const INTERACTIVE_ONLY = %t;
 		const COMPACT = %t;
 		const INTERACTIVE_TAGS = new Set(['A','BUTTON','INPUT','SELECT','TEXTAREA','DETAILS','SUMMARY']);
+		const interactiveRolesForDOM = new Set(['button','link','tab','menuitem','checkbox','radio','switch','option']);
 		const SKIP_TAGS = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','PATH','META','LINK']);
 		const HEADING_TAGS = new Set(['H1','H2','H3','H4','H5','H6']);
 		const SEMANTIC_TAGS = {'NAV':'navigation','MAIN':'main','HEADER':'banner','FOOTER':'contentinfo','ASIDE':'complementary','SECTION':'region','ARTICLE':'article','UL':'list','OL':'list','LI':'listitem','TABLE':'table','FORM':'form','IMG':'img'};
@@ -403,7 +425,7 @@ func takeDOMSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*Snapsho
 		}
 
 		function isVisible(el) {
-			if (!el.offsetParent && el.tagName!=='BODY' && el.tagName!=='HTML') return false;
+			if (!el.getClientRects().length && el.tagName!=='BODY' && el.tagName!=='HTML') return false;
 			const s = getComputedStyle(el);
 			return s.display!=='none' && s.visibility!=='hidden';
 		}
@@ -433,7 +455,7 @@ func takeDOMSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*Snapsho
 			if (el.tagName !== 'BODY' && !isVisible(el)) return;
 
 			const role = getRole(el);
-			const name = getName(el);
+			const name = getName(el) || (interactiveRolesForDOM.has(role) ? (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0,200) : '');
 			const isInteractive = INTERACTIVE_TAGS.has(el.tagName) || (el.getAttribute && (el.getAttribute('role')==='button' || el.getAttribute('role')==='link')) || el.getAttribute('tabindex') === '0';
 			const hasRole = role !== '';
 
@@ -473,11 +495,15 @@ func takeDOMSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*Snapsho
 			}
 		}
 
-		walk(document.body, 0);
+		const root = selector ? document.querySelector(selector) : document.body;
+		if (!root) throw new Error("snapshot selector not found: " + selector);
+		// A new scoped ref1 must not resolve an old whole-page ref1.
+		for (const el of document.querySelectorAll('[data-astonish-ref]')) el.removeAttribute('data-astonish-ref');
+		walk(root, 0);
 		return JSON.stringify({text: lines.join('\n'), refs: refList, refCount: refCounter});
 	}`, maxDepth, interactiveOnly, compact)
 
-	result, err := pg.Eval(jsCode)
+	result, err := pg.Eval(jsCode, opts.Selector)
 	if err != nil {
 		return nil, fmt.Errorf("DOM snapshot failed: %w", err)
 	}
@@ -492,14 +518,36 @@ func takeDOMSnapshot(pg *rod.Page, refs *RefMap, opts SnapshotOptions) (*Snapsho
 		return nil, fmt.Errorf("DOM snapshot parse error: %w", err)
 	}
 
-	// Populate the RefMap with CSS-selector-based entries
-	refs.Reset()
+	// Resolve iframe fallback refs by backend ID: interaction tools receive
+	// the main page, whose CSS lookup cannot see inside the frame.
+	entries := make([]RefEntry, 0, len(data.Refs))
 	for _, r := range data.Refs {
-		refs.Add(RefEntry{
-			Role:        r.Role,
-			Name:        r.Name,
-			CSSSelector: fmt.Sprintf("[data-astonish-ref=%q]", r.Ref),
+		var backendNodeID proto.DOMBackendNodeID
+		if pg.IsIframe() {
+			els, err := pg.Elements(fmt.Sprintf("[data-astonish-ref=%q]", r.Ref))
+			if err != nil {
+				return nil, fmt.Errorf("DOM snapshot ref %s lookup failed: %w", r.Ref, err)
+			}
+			if len(els) == 0 {
+				return nil, fmt.Errorf("DOM snapshot ref %s disappeared", r.Ref)
+			}
+			desc, err := els[0].Describe(0, false)
+			if err != nil {
+				return nil, fmt.Errorf("DOM snapshot ref %s describe failed: %w", r.Ref, err)
+			}
+			backendNodeID = desc.BackendNodeID
+		}
+		entries = append(entries, RefEntry{
+			BackendDOMNodeID: backendNodeID,
+			Role:             r.Role,
+			Name:             r.Name,
+			CSSSelector:      fmt.Sprintf("[data-astonish-ref=%q]", r.Ref),
 		})
+	}
+
+	refs.Reset()
+	for _, entry := range entries {
+		refs.Add(entry)
 	}
 
 	text := data.Text

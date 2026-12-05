@@ -722,14 +722,43 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 				if e = json.Unmarshal(raw, &body); e != nil {
 					t.Fatal(e)
 				}
-				count := 0
+				// Each assignment retains its source intent and atomic Home receipt.
+				// Only the intent owns a knowledge extraction identity.
+				sourceRuns := make(map[uuid.UUID]bool)
+				publicationRuns := make(map[uuid.UUID]bool)
 				for _, a := range body.Activity {
-					if a.Kind == store.BotActivityReport {
-						count++
+					if a.Kind != store.BotActivityReport {
+						continue
 					}
+					var envelope struct {
+						Source *store.BotKnowledgeExtractionSource `json:"knowledge_source"`
+					}
+					if e = json.Unmarshal(a.Payload, &envelope); e != nil {
+						t.Fatal(e)
+					}
+					if envelope.Source != nil {
+						if a.RunID == nil || envelope.Source.RunID != *a.RunID || envelope.Source.Sequence != a.Sequence || sourceRuns[*a.RunID] {
+							t.Fatalf("invalid or duplicate knowledge source: %+v", a)
+						}
+						sourceRuns[*a.RunID] = true
+						continue
+					}
+					var publication store.BotPublication
+					if e = json.Unmarshal(a.Payload, &publication); e != nil {
+						t.Fatal(e)
+					}
+					if a.RunID == nil || publication.RunID != *a.RunID || publication.BotID != b.ID || publication.EventID != store.BotPublicationEventID(publication.RunID, publication.ReportSequence) || publicationRuns[publication.RunID] {
+						t.Fatalf("invalid or duplicate Home receipt: %+v", a)
+					}
+					publicationRuns[publication.RunID] = true
 				}
-				if count != 3 {
-					t.Fatalf("reports %d", count)
+				if len(sourceRuns) != 3 || len(publicationRuns) != 3 {
+					t.Fatalf("knowledge sources=%d Home receipts=%d", len(sourceRuns), len(publicationRuns))
+				}
+				for _, source := range sources {
+					if !sourceRuns[source.RunID] || !publicationRuns[source.RunID] {
+						t.Fatalf("missing source or receipt for run %s", source.RunID)
+					}
 				}
 			}
 			history()

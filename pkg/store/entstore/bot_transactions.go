@@ -1437,6 +1437,7 @@ func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (ou
 		}
 		outcomeRun := saved.Run
 		outcomeRun.StateSequence = sequence
+		outcomeRun.StateCommittedAt = now
 		// Freeze report data before it can be mutated by later resume/work stages.
 		rawOutcome, err := json.Marshal(outcomeRun)
 		if err != nil {
@@ -1469,23 +1470,37 @@ func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (ou
 			extraction.OwnerMessage = saved.Instructions
 			extraction.Outcome.Status = string(q.Status)
 			extraction.Outcome.Answer = q.Report.Summary
-			extraction.Source = store.BotKnowledgeExtractionSource{BotID: q.Lease.BotID, RunID: q.Lease.RunID, Version: saved.Run.Version, Sequence: rec.LastSequence + 1, OutcomeDigest: store.BotKnowledgeDigest(extraction.Outcome)}
+			extraction.Source = store.BotKnowledgeExtractionSource{BotID: q.Lease.BotID, RunID: q.Lease.RunID, Version: saved.Run.Version, Sequence: sequence, OutcomeDigest: store.BotKnowledgeDigest(extraction.Outcome)}
 			resultPayload["knowledge_source"] = extraction.Source
 		}
 		payload, err := json.Marshal(resultPayload)
 		if err != nil {
 			return err
 		}
-		if err := insertBotRunStateActivity(ctx, tx, store.BotActivity{BotID: q.Lease.BotID, RunID: &q.Lease.RunID, Sequence: rec.LastSequence + 1, Kind: store.BotActivityReport, Payload: payload, CreatedAt: now}, fmt.Sprintf("result:%s:%d", q.Lease.RunID, q.Lease.Fence)); err != nil {
+		if err := insertBotRunStateActivity(ctx, tx, store.BotActivity{BotID: q.Lease.BotID, RunID: &q.Lease.RunID, Sequence: sequence, Kind: store.BotActivityReport, Payload: payload, CreatedAt: now}, fmt.Sprintf("result:%s:%d", q.Lease.RunID, q.Lease.Fence)); err != nil {
 			return err
 		}
 		if extraction != nil {
-			extraction.OwnerMessage = saved.Instructions
-			extraction.Outcome.Status = string(q.Status)
-			extraction.Outcome.Answer = q.Report.Summary
-			extraction.Source = store.BotKnowledgeExtractionSource{BotID: q.Lease.BotID, RunID: q.Lease.RunID, Version: saved.Run.Version, Sequence: rec.LastSequence + 1, OutcomeDigest: store.BotKnowledgeDigest(extraction.Outcome)}
-			_, err := r.enqueueBotKnowledgeExtractionTx(ctx, tx, *extraction)
-			return err
+			if _, err := r.enqueueBotKnowledgeExtractionTx(ctx, tx, *extraction); err != nil {
+				return err
+			}
+		}
+		// Fresh agent speech only: historical review, operation/fallback, waiting
+		// and schedule-coordinator outcomes retain their existing publication path.
+		// Legacy body-only artifacts have no immutable file-publication envelope;
+		// keep their existing commit path rather than rolling back a valid outcome.
+		immutableArtifacts := true
+		for _, artifact := range q.Report.Artifacts {
+			if artifact.ContentRef == nil {
+				immutableArtifacts = false
+				break
+			}
+		}
+		if immutableArtifacts && q.Status.Terminal() && rec.Bot.Home.ID != uuid.Nil && saved.Work != nil && saved.Work.Protocol == store.BotWorkProtocolAgentLedV1 && !saved.EmployeeScheduleCoordinator && saved.EmployeePresentation == nil && q.Report.EmployeeMessage != nil && q.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent && speech != nil {
+			_, err := r.publishReportTx(ctx, tx, store.BotPublicationRequest{BotID: q.Lease.BotID, RunID: q.Lease.RunID, ReportSequence: sequence, Now: now})
+			if err != nil {
+				return err
+			}
 		}
 		return nil
 	})

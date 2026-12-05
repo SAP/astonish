@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/docs/slides/themes"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -264,7 +266,7 @@ func TestGetTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"create_deck", "fill_slides", "fill_slide", "get_archetype", "write_slide", "get_deck", "read_slide", "list_decks", "list_slide_templates", "get_template_variant_previews", "validate_deck", "review_deck", "list_deck_assets", "add_deck_image", "add_slide_image", "ask_user"}
+	want := []string{"export_deck", "create_deck", "fill_slides", "fill_slide", "get_archetype", "write_slide", "get_deck", "read_slide", "list_decks", "list_slide_templates", "get_template_variant_previews", "validate_deck", "review_deck", "list_deck_assets", "add_deck_image", "add_slide_image", "ask_user"}
 	if len(got) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(got), len(want))
 	}
@@ -2784,5 +2786,69 @@ func TestFillSlidesImportedCoverUsesUploadedTitleImage(t *testing.T) {
 	wantRef := "sha256-" + hex.EncodeToString(sum[:])
 	if !strings.Contains(got.Slide.Content, `asset-ref="`+wantRef+`"`) {
 		t.Fatalf("uploaded cover photo missing:\n%s", got.Slide.Content)
+	}
+}
+
+type generatedSlidesSink struct {
+	data  []byte
+	input common.GeneratedArtifactInput
+	err   error
+}
+
+func (s *generatedSlidesSink) Produce(ctx context.Context, in common.GeneratedArtifactInput) (*common.GeneratedArtifactReceipt, error) {
+	s.input = in
+	s.data, _ = io.ReadAll(in.Body)
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &common.GeneratedArtifactReceipt{ArtifactID: "saved", Path: "outputs/deck.html", MediaType: in.MediaType, SizeBytes: int64(len(s.data))}, nil
+}
+func TestGeneratedArtifactSlides(t *testing.T) {
+	backend := &memoryDocsStore{}
+	ctx := toolContext(t, backend)
+	if _, err := createDeck(ctx, CreateDeckArgs{Slug: "export", Title: "Final deck"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeSlide(ctx, WriteSlideArgs{DeckSlug: "export", Markup: `<ast-slide id="one"><ast-text id="title" x="10" y="10" w="400" h="80">Final bytes</ast-text></ast-slide>`}); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := exportDeck(ctx, ExportDeckArgs{DeckSlug: "export"}, "call")
+	if err != nil || !strings.Contains(fallback.HTML, "<!doctype html>") || !strings.Contains(fallback.HTML, "Final bytes") {
+		t.Fatalf("fallback=%+v error=%v", fallback, err)
+	}
+	sink := &generatedSlidesSink{}
+	bound := common.WithGeneratedArtifactSink(ctx, sink)
+	if _, err := getDeck(bound, GetDeckArgs{Slug: "export"}); err != nil {
+		t.Fatal(err)
+	}
+	if sink.data != nil {
+		t.Fatal("document projection published")
+	}
+	result, err := exportDeck(bound, ExportDeckArgs{DeckSlug: "export"}, "call")
+	if err != nil || result.Artifact == nil || result.HTML != "" || string(sink.data) != fallback.HTML || sink.input.Producer != "export_deck" || sink.input.CallID != "call" || sink.input.MediaType != "text/html" {
+		t.Fatalf("result=%+v input=%+v error=%v", result, sink.input, err)
+	}
+	sink.err = fmt.Errorf("persistence refused")
+	result, err = exportDeck(bound, ExportDeckArgs{DeckSlug: "export"}, "failure")
+	if err == nil || result.Artifact != nil || result.HTML != "" {
+		t.Fatalf("persistence failure lost: %+v %v", result, err)
+	}
+	cancelled, cancel := context.WithCancel(bound)
+	cancel()
+	if _, err := exportDeck(cancelled, ExportDeckArgs{DeckSlug: "export"}, "cancelled"); err != context.Canceled {
+		t.Fatalf("cancel error=%v", err)
+	}
+	tools, err := GetTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range tools {
+		if tool.Name() == "export_deck" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("export tool not registered")
 	}
 }

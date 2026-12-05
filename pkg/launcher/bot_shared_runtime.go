@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"path"
+	"reflect"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/agent"
@@ -59,8 +62,10 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		r.LLM = in.llm
 		d.Resources = &r
 		d.UseScopedEngines = true
+		endCredentials := observeBotFactoryStage(ctx, BotStageFactoryCredentials)
 		redactor := credentials.NewRedactor()
 		redactor.HydrateFromStore(in.credentials)
+		endCredentials(nil)
 		scope := chatruntime.ResourceScopeTeam
 		if b.req.Bot.Scope == store.BotScopePersonal {
 			scope = chatruntime.ResourceScopePersonal
@@ -82,7 +87,23 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 				return provider.NewBudgetLLM(llm, b.req.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 			}
 		}
-		inputs, e := chatruntime.Build(ctx, chatruntime.BuildOptions{ProviderFactory: providerFactory, Principal: b.req.Principal, Services: in.scope.Services, ResourceScope: scope, AppConfig: local.AppConfig, Pool: r.Pool, LLM: in.llm, Redactor: redactor, FilesystemSkills: r.FilesystemSkills, FallbackPolicy: chatruntime.FallbackForbidden})
+		var selectors chatruntime.SandboxSelectors
+		services := in.scope.Services
+		if in.safe.SandboxTemplates != nil {
+			recipe, err := ResolveBotSandboxRecipe(b.owner, in.safe.SandboxTemplates, b.req.Version.SandboxTemplate)
+			if err != nil {
+				return nil, err
+			}
+			selectors = recipe.Selectors()
+			// The immutable Bot version selects its recipe, not a viewer/team
+			// settings TemplateName. All other scoped settings remain unchanged.
+			localServices := *services
+			localServices.Settings = botRecipeSettings{SettingsStore: services.Settings, template: recipe.Template}
+			services = &localServices
+		}
+		endInputs := observeBotFactoryStage(ctx, BotStageFactoryInputs)
+		inputs, e := chatruntime.Build(ctx, chatruntime.BuildOptions{Templates: selectors, ProviderFactory: providerFactory, Principal: b.req.Principal, Services: services, ResourceScope: scope, AppConfig: local.AppConfig, Pool: r.Pool, LLM: in.llm, Redactor: redactor, FilesystemSkills: r.FilesystemSkills, FallbackPolicy: chatruntime.FallbackForbidden})
+		endInputs(e)
 		if e != nil {
 			return nil, e
 		}
@@ -137,7 +158,7 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		// scoped transport as Studio, retaining Bot's exact authorization adapter.
 		r.EmailTools = nil
 		if r.Backend != nil {
-			r.EmailTools, e = ScopedChatEmailTools(ScopedChatEmailOptions{Inputs: inputs, Scope: scope, Backend: r.Backend, Client: r.Pool.GetOrCreate(d.SessionID), SessionID: d.SessionID})
+			r.EmailTools, e = ScopedChatEmailTools(ScopedChatEmailOptions{Inputs: inputs, Scope: scope, Backend: r.Backend, Client: sandbox.GetPoolClientFromContext(b.owner, r.Pool, d.SessionID), SessionID: d.SessionID})
 			if e != nil {
 				return nil, e
 			}
@@ -190,7 +211,9 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 			}
 		}
 		if !botFactoryInteractive(b.req) || b.workerOnly {
-			in.safe.PolicyRuntime.Classifier = botCapturedDrillClassifier{owner: b.owner, fallback: in.safe.PolicyRuntime.Classifier}
+			checkpoint, checkpointErr := bot.DecodeApprovalCheckpoint(b.req.Run.Checkpoint, b.req.Run)
+			forceCapture := checkpointErr == nil && checkpoint.Format == bot.ApprovalCheckpointFormat
+			in.safe.PolicyRuntime.Classifier = botCapturedDrillClassifier{owner: b.owner, fallback: in.safe.PolicyRuntime.Classifier, forceCapture: forceCapture}
 			b.owner = agent.WithBotPolicyRuntime(b.owner, in.safe.PolicyRuntime)
 		}
 		// Only genuine Bot extensions belong here. Ordinary tools in an old daemon
@@ -215,11 +238,15 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		in.safe.PolicyRuntime.Classifier = botCommittedRecallClassifier{tool: "bot_knowledge_get", fallback: botCommittedRecallClassifier{tool: "bot_knowledge_search", fallback: in.safe.PolicyRuntime.Classifier}}
 		b.owner = agent.WithBotPolicyRuntime(b.owner, in.safe.PolicyRuntime)
 	}
+	endMemory := observeBotFactoryStage(ctx, BotStageFactoryMemory)
 	memory, e := b.currentMemory(ctx)
+	endMemory(e)
 	if e != nil {
 		return nil, e
 	}
+	endGuidance := observeBotFactoryStage(ctx, BotStageFactoryGuidance)
 	workspace, e := b.tasks.guidance(ctx)
+	endGuidance(e)
 	if e != nil {
 		return nil, e
 	}
@@ -228,18 +255,130 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		return nil, e
 	}
 	hooks.Prompt = botSharedPrompt(memory + workspace + provenance)
-	wired, e := NewScopedChatRuntime(b.owner, d, hooks)
+	if d.Resources != nil && d.Resources.Backend != nil {
+		backend := d.Resources.Backend
+		b.owner = common.WithCompletedRecordingReader(b.owner, func(call context.Context, filename string) (io.ReadCloser, error) {
+			if path.Dir(filename) != "/tmp/astonish-recordings" || path.Clean(filename) != filename || strings.ContainsAny(filename, "\\\x00\r\n") {
+				return nil, store.ErrBotInvalid
+			}
+			bound := b.bind(call)
+			if err := b.check(bound); err != nil {
+				return nil, err
+			}
+			return backend.PullFile(bound, b.req.Run.SessionID.String(), filename)
+		})
+	}
+	proposal, e := newBotProposalTool(b)
 	if e != nil {
 		return nil, e
 	}
-	if !control {
-		if entry := wired.ChatAgent.ToolIndex.GetToolEntry("web_fetch"); entry != nil {
-			if shared, ok := entry.Tool.(*chatRuntimeTool); ok {
-				b.publicFetch, _ = shared.chatRuntimeRunnable.(*sandbox.NodeTool)
-			}
+	if proposal != nil {
+		proposal, e = agent.NewBotProposalCaptureTool(proposal)
+		if e != nil {
+
+			return nil, e
 		}
-		if entry := wired.ChatAgent.ToolIndex.GetToolEntry("perplexity_web_search"); entry != nil {
-			if shared, ok := entry.Tool.(*chatRuntimeTool); ok {
+		hooks.NativeTools = append(hooks.NativeTools, proposal)
+	}
+
+	originalArtifactSink := common.GeneratedArtifactSinkFromContext(b.owner)
+	if b.workerOnly {
+		b.owner = common.WithGeneratedArtifactSink(b.owner, &employeeCorrectionArtifactSink{sink: originalArtifactSink, inspection: newEmployeeArtifactInspection(b, in.scope)})
+	}
+	b.owner = api.WithEmployeeArtifactCorrectionBinder(b.owner, func(call context.Context, inspected store.BotArtifact) (context.Context, error) {
+		inspection := newEmployeeArtifactInspection(b, in.scope)
+		record, err := inspection.resolve(call, inspected.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(record.BotArtifact, inspected) {
+			return nil, store.ErrBotForbidden
+		}
+		sink := originalArtifactSink
+		if sink == nil {
+			return nil, store.ErrBotUnsupported
+		}
+		return common.WithGeneratedArtifactSink(call, &employeeCorrectionArtifactSink{sink: sink, inspection: inspection}), nil
+	})
+	employee := !b.workerOnly && !b.researchOnly && bot.EmployeeChatServiceFromContext(b.owner) != nil
+	if employee && !control && !b.req.Run.ControlOnly() && (b.req.Run.TitleConfirmation == nil || b.req.Run.TitleConfirmation.State != store.BotTitleConfirmationNeedsQuestion) {
+		artifactInspection := newEmployeeArtifactInspection(b, in.scope)
+		artifactTool, err := artifactInspection.tool()
+		if err != nil {
+			return nil, err
+		}
+		hooks.NativeTools = append(hooks.NativeTools, artifactTool)
+		d.LLM = &employeeArtifactInspectionLLM{LLM: d.LLM, inspection: artifactInspection}
+	}
+	if employee {
+		var employeeTools []tool.Tool
+		employeeTools = append(employeeTools, hooks.NativeTools...)
+		// Schedule inspection is scoped local metadata, not a delegation to a
+		// tool-enabled worker. Keep it available during a paused conversation.
+		inspection, err := newBotScheduleInspectionTool(b, in.scope)
+		if err != nil {
+			return nil, err
+		}
+		employeeTools = append(employeeTools, inspection)
+		orchestrate, err := functiontool.New(functiontool.Config{Name: "employee_chat", Description: "Send a request to private tool-enabled Chat. Empty worker_id starts; exact returned worker_id follows up in the same history. Results are private evidence, not owner speech."}, func(ctx tool.Context, request bot.EmployeeChatRequest) (*bot.EmployeeChatResult, error) {
+			bound := b.bind(ctx)
+			if err := b.check(bound); err != nil {
+				return nil, err
+			}
+			service := bot.EmployeeChatServiceFromContext(bound)
+			if service == nil {
+				return nil, store.ErrBotUnsupported
+			}
+			return service.Send(bound, request)
+		})
+		if err != nil {
+			return nil, err
+		}
+		sealed, err := agent.NewBotEmployeeChatTool(orchestrate, func(ctx tool.Context) (tool.Context, error) {
+			if b.workerOnly || b.researchOnly || b.req.Run.ControlOnly() || b.req.Run.TitleConfirmation != nil && b.req.Run.TitleConfirmation.State == store.BotTitleConfirmationNeedsQuestion || ctx.SessionID() != b.req.Run.SessionID.String() {
+				return nil, store.ErrBotForbidden
+			}
+			bound := b.bind(ctx)
+			if err := b.check(bound); err != nil {
+				return nil, err
+			}
+			return botBoundToolContext{Context: ctx, owner: bound}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		employeeTools = append(employeeTools, sealed)
+		if bot.EmployeeWorkerControlServiceFromContext(b.owner) != nil && !control && (b.req.Run.TitleConfirmation == nil || b.req.Run.TitleConfirmation.State != store.BotTitleConfirmationNeedsQuestion) {
+			controls, controlErr := agent.NewBotEmployeeWorkerControlTools(&b.req, func(call tool.Context) (tool.Context, error) {
+				if b.workerOnly || b.researchOnly || b.req.Run.ControlOnly() || b.req.Run.TitleConfirmation != nil && b.req.Run.TitleConfirmation.State == store.BotTitleConfirmationNeedsQuestion || call.SessionID() != b.req.Run.SessionID.String() {
+					return nil, store.ErrBotForbidden
+				}
+				bound := b.bind(call)
+				if err := b.check(bound); err != nil {
+					return nil, err
+				}
+				return botBoundToolContext{Context: call, owner: bound}, nil
+			})
+			if controlErr != nil {
+
+				return nil, controlErr
+			}
+			employeeTools = append(employeeTools, controls...)
+		}
+
+		hooks.NativeTools = employeeTools
+	}
+	hooks.FinalizeToolView = func(_ context.Context, view ChatToolView) (ChatToolView, error) {
+		// Capture engine adapters from the full guarded catalog before narrowing.
+		for _, t := range directCodeTools(view.Tools, agent.SortedGroups(view.Groups)) {
+			shared, ok := t.(*chatRuntimeTool)
+			if !ok {
+				continue
+			}
+			switch t.Name() {
+			case "web_fetch":
+				b.publicFetch, _ = shared.chatRuntimeRunnable.(*sandbox.NodeTool)
+			case "perplexity_web_search":
 				b.taskSearch = shared.chatRuntimeRunnable
 				if b.sharedResearch != nil {
 					b.sharedResearch.shared = shared.chatRuntimeRunnable.Run
@@ -247,11 +386,83 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 				b.taskSearchConfig = d.Config.AppConfig
 			}
 		}
+		if b.researchOnly {
+			var reads []tool.Tool
+			for _, t := range directCodeTools(view.Tools, agent.SortedGroups(view.Groups)) {
+				if t.Name() == "perplexity_web_search" || t.Name() == "web_fetch" {
+					reads = append(reads, t)
+				}
+			}
+			return ChatToolView{Tools: reads, Direct: true}, nil
+		}
+		if employee {
+			employeeTools := append([]tool.Tool(nil), view.NativeTools...)
+			for _, t := range directCodeTools(view.Tools, agent.SortedGroups(view.Groups)) {
+				if wrapped, ok := t.(*chatRuntimeTool); ok {
+					if _, pinned := wrapped.chatRuntimeRunnable.(*botKnowledgeRecallTool); pinned {
+						employeeTools = append(employeeTools, t)
+						continue
+					}
+				}
+				switch t.Name() {
+				case "ask_user", botWorkReadTool, botWorkUpdateTool, botEvidenceReadTool, botCheckWorkTool:
+					employeeTools = append(employeeTools, t)
+				}
+			}
+
+			// Selected scoped handlers remain guarded; sealed local controls stay native.
+			native := view.NativeTools
+			return ChatToolView{Tools: employeeTools[len(native):], NativeTools: native, Direct: true}, nil
+		}
+		if control {
+			return ChatToolView{NativeTools: view.NativeTools, Direct: true}, nil
+		}
+		if b.workerOnly {
+			workerTools := directCodeTools(view.Tools, agent.SortedGroups(view.Groups))
+			var filtered []tool.Tool
+			for _, t := range workerTools {
+				if t.Name() != "ask_user" && t.Name() != "employee_chat" {
+					filtered = append(filtered, t)
+				}
+			}
+			workerGroups := map[string]*agent.ToolGroup{}
+			for name, group := range view.Groups {
+				if group.Name == "a2a" {
+					copy := *group
+					copy.Tools = append([]tool.Tool(nil), group.Tools...)
+					workerGroups[name] = &copy
+					var rest []tool.Tool
+					for _, t := range filtered {
+						found := false
+						for _, a := range group.Tools {
+							if t == a {
+								found = true
+							}
+						}
+						if !found {
+							rest = append(rest, t)
+						}
+					}
+					filtered = rest
+				} else if strings.HasPrefix(group.Name, "mcp:") && len(group.Toolsets) > 0 {
+					copy := *group
+					copy.Tools = nil
+					copy.Toolsets = append([]tool.Toolset(nil), group.Toolsets...)
+					workerGroups[name] = &copy
+				}
+			}
+			return ChatToolView{Tools: filtered, Groups: workerGroups, NativeTools: view.NativeTools}, nil
+		}
+		return view, nil
 	}
-	if !control && (b.req.Mandate != nil || botFactoryInteractive(b.req)) {
-		// Preserve Chat's bridge executables. Only local metadata is sealed as
-		// discovery; the resolved action still runs through the shared guard.
-		for i, candidate := range wired.ChatAgent.Tools {
+	hooks.FinalizeChildToolView = func(_ context.Context, view ChatToolView) (ChatToolView, error) {
+		return ChatToolView{Tools: botChildWorkTools(view.Tools), Groups: botChildWorkGroups(view.Groups)}, nil
+	}
+	hooks.FinalizeProviderTools = func(ts []tool.Tool) ([]tool.Tool, error) {
+		if employee || control || b.researchOnly || (b.req.Mandate == nil && !botFactoryInteractive(b.req)) {
+			return ts, nil
+		}
+		for i, candidate := range ts {
 			name := candidate.Name()
 			if name != "search_tools" && name != "describe_tools" {
 				continue
@@ -279,177 +490,30 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 				return bound, nil
 			})
 			if e != nil {
-				wired.Cleanup()
+
 				return nil, e
 			}
-			wired.ChatAgent.Tools[i] = wrapped
+			ts[i] = wrapped
 		}
+
+		return ts, nil
 	}
+	endChat := observeBotFactoryStage(ctx, BotStageFactoryChat)
+	wired, e := NewScopedChatRuntime(b.owner, d, hooks)
+	endChat(e)
+	if e != nil {
+		return nil, e
+	}
+	b.owner = common.WithGeneratedImageObserver(b.owner, wired.ChatAgent.EnqueueGeneratedImage)
 	if mgr := wired.ChatAgent.SubAgentManager; mgr != nil {
 		mgr.AppName = "astonish"
 		mgr.UserID = b.req.Bot.OwnerID.String()
-		mgr.ToolGroups = botChildWorkGroups(mgr.ToolGroups)
-		idx, e := newChatToolIndex(b.owner, botChildWorkTools(wired.InternalTools), agent.SortedGroups(mgr.ToolGroups), nil, nil)
-		if e != nil {
-			wired.Cleanup()
-			return nil, e
-		}
-		mgr.ToolIndex = idx
-	}
-	if control {
-		wired.ChatAgent.Tools = nil
-		wired.InternalTools = nil
-	}
-	proposal, e := newBotProposalTool(b)
-	if e != nil {
-		wired.Cleanup()
-		return nil, e
-	}
-	if proposal != nil {
-		proposal, e = agent.NewBotProposalCaptureTool(proposal)
-		if e != nil {
-			wired.Cleanup()
-			return nil, e
-		}
-		wired.ChatAgent.Tools = append(wired.ChatAgent.Tools, proposal)
-		wired.InternalTools = append(wired.InternalTools, proposal)
 	}
 	if !b.workerOnly {
 		if e = restoreBotPlan(ctx, wired.ChatAgent, in.scope, d.SessionID, b.req.Bot.OwnerID.String()); e != nil {
 			wired.Cleanup()
 			return nil, e
 		}
-	}
-	if b.workerOnly {
-		// Remove question extensions as well as shared catalog tools.
-		var workerTools []tool.Tool
-		for _, t := range wired.InternalTools {
-			if t != proposal && t.Name() != "ask_user" && t.Name() != "employee_chat" {
-				workerTools = append(workerTools, t)
-			}
-		}
-		// Keep the configured A2A group's qualified identity; flattening every
-		// eager executable into _main makes saved a2a/name approvals unresolvable.
-		if group := wired.PromptBuilder.Catalog; group != nil {
-			for _, g := range group {
-				if g == nil || g.Name != "a2a" {
-					continue
-				}
-				var remaining []tool.Tool
-				for _, t := range workerTools {
-					configured := false
-					for _, candidate := range g.Tools {
-						if t == candidate {
-							configured = true
-							break
-						}
-					}
-					if !configured {
-						remaining = append(remaining, t)
-					}
-				}
-				workerTools = remaining
-			}
-		}
-		// Preserve only already-guarded lazy MCP sets from shared construction.
-		// Copying only Toolsets avoids reintroducing questions or sealed capture
-		// through group.Tools, and retains each original executable wrapper.
-		var workerGroups []*agent.ToolGroup
-		for _, group := range wired.PromptBuilder.Catalog {
-			if group != nil && group.Name == "a2a" {
-				copy := *group
-				copy.Tools = append([]tool.Tool(nil), group.Tools...)
-				workerGroups = append(workerGroups, &copy)
-				continue
-			}
-			if group == nil || !strings.HasPrefix(group.Name, "mcp:") || len(group.Toolsets) == 0 {
-				continue
-			}
-			copy := *group
-			copy.Tools = nil
-			copy.Toolsets = append([]tool.Toolset(nil), group.Toolsets...)
-			workerGroups = append(workerGroups, &copy)
-		}
-		idx, err := newChatToolIndex(b.owner, workerTools, workerGroups, nil, nil)
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		wired.ChatAgent.ToolIndex = idx
-		// Retain sealed metadata discovery when rebuilding the private catalog;
-		// actual targets still pass their original execution authorization.
-		wired.ChatAgent.Tools, err = botProviderTools(idx, b)
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		wired.ChatAgent.Toolsets = nil
-		// Sealed capture must remain native. It deliberately is not an external
-		// executable and cannot inherit the progressive bridge's policy path.
-		if proposal != nil {
-			wired.ChatAgent.Tools = append(wired.ChatAgent.Tools, proposal)
-		}
-		wired.InternalTools = workerTools
-	} else if !b.researchOnly && bot.EmployeeChatServiceFromContext(b.owner) != nil {
-		var employeeTools []tool.Tool
-		// Schedule inspection is scoped local metadata, not a delegation to a
-		// tool-enabled worker. Keep it available during a paused conversation.
-		inspection, err := newBotScheduleInspectionTool(b, in.scope)
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		employeeTools = append(employeeTools, inspection)
-		for _, t := range wired.InternalTools {
-			if wrapped, ok := t.(*chatRuntimeTool); ok {
-				if _, pinned := wrapped.chatRuntimeRunnable.(*botKnowledgeRecallTool); pinned {
-					employeeTools = append(employeeTools, t)
-					continue
-				}
-			}
-			switch t.Name() {
-			case "ask_user", "propose_bot_control", botWorkReadTool, botWorkUpdateTool, botEvidenceReadTool, botCheckWorkTool:
-				employeeTools = append(employeeTools, t)
-			}
-		}
-		orchestrate, err := functiontool.New(functiontool.Config{Name: "employee_chat", Description: "Send a request to private tool-enabled Chat. Empty worker_id starts; exact returned worker_id follows up in the same history. Results are private evidence, not owner speech."}, func(ctx tool.Context, request bot.EmployeeChatRequest) (*bot.EmployeeChatResult, error) {
-			bound := b.bind(ctx)
-			if err := b.check(bound); err != nil {
-				return nil, err
-			}
-			service := bot.EmployeeChatServiceFromContext(bound)
-			if service == nil {
-				return nil, store.ErrBotUnsupported
-			}
-			return service.Send(bound, request)
-		})
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		sealed, err := agent.NewBotEmployeeChatTool(orchestrate, func(ctx tool.Context) (tool.Context, error) {
-			if b.workerOnly || b.researchOnly || b.req.Run.ControlOnly() || b.req.Run.TitleConfirmation != nil && b.req.Run.TitleConfirmation.State == store.BotTitleConfirmationNeedsQuestion || ctx.SessionID() != b.req.Run.SessionID.String() {
-				return nil, store.ErrBotForbidden
-			}
-			bound := b.bind(ctx)
-			if err := b.check(bound); err != nil {
-				return nil, err
-			}
-			return botBoundToolContext{Context: ctx, owner: bound}, nil
-		})
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		employeeTools = append(employeeTools, sealed)
-		idx, err := newChatToolIndex(b.owner, employeeTools, nil, nil, nil)
-		if err != nil {
-			wired.Cleanup()
-			return nil, err
-		}
-		wired.ChatAgent.Tools, wired.ChatAgent.Toolsets, wired.ChatAgent.ToolIndex, wired.ChatAgent.SubAgentManager = employeeTools, nil, idx, nil
-		wired.InternalTools = employeeTools
-		wired.MCPToolsets = nil
 	}
 	return wired, nil
 }
@@ -661,7 +725,7 @@ func (h botSharedDispatch) Dispatch(ctx tool.Context, t tool.Tool, args any, nex
 	// Validate inside the authorized continuation so progress accounting sees
 	// the uncertain write before closing its journal entry. This is Bot policy,
 	// not a change to ordinary Chat's NodeTool transport contract.
-	if _, builtin := target.(*sandbox.NodeTool); builtin && target.Name() == "write_file" {
+	if _, builtin := target.(*sandbox.NodeTool); builtin && (target.Name() == "write_file" || target.Name() == "load_file") {
 		run := next
 		if run == nil {
 			run = target.Run
@@ -669,7 +733,12 @@ func (h botSharedDispatch) Dispatch(ctx tool.Context, t tool.Tool, args any, nex
 		next = func(c tool.Context, a any) (map[string]any, error) {
 			result, err := run(c, a)
 			if err == nil && result["error"] == nil {
-				err = validateBotSharedWriteReceipt(a, result)
+				if target.Name() == "write_file" {
+					err = validateBotSharedWriteReceipt(a, result)
+				}
+				if err == nil {
+					err = registerBotBuiltinOutput(c, target.Name(), a, result)
+				}
 			}
 			return result, err
 		}

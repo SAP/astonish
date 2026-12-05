@@ -95,11 +95,18 @@ func (b *botFactoryBinding) beginProgress(ctx context.Context, kind store.BotPro
 		}
 		return nil, store.ErrBotInvalid
 	}
+	activity := func(active bool) {
+		if hook := agent.BotWorkerBoundaryFromContext(b.owner); hook != nil && hook.Activity != nil {
+			hook.Activity(ctx, kind, active)
+		}
+	}
+	activity(true)
 	return func(outcome store.BotProgressDispatchOutcome, actual store.BotUsage, evidence string) {
 		b.progress.mu.Lock()
-		defer b.progress.mu.Unlock()
 		b.progress.active--
 		b.progress.pending = append(b.progress.pending, func(c context.Context) error { return d.Settle(c, receipt.DispatchID, outcome, actual, evidence) })
+		b.progress.mu.Unlock()
+		activity(false)
 	}, nil
 }
 
@@ -108,7 +115,9 @@ func (b *botFactoryBinding) beginProgress(ctx context.Context, kind store.BotPro
 // early from a goroutine would permit evaluation while an effect is still live.
 func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableTool, args any, run func(tool.Context, any) (map[string]any, error)) (map[string]any, error) {
 	if !bot.ProgressExecutionEnabled(b.req) {
-		return run(ctx, args)
+		result, err := run(ctx, args)
+		bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, err)
+		return result, err
 	}
 	finish, err := b.beginProgress(ctx, store.BotProgressDispatchTool, struct {
 		Name string
@@ -148,10 +157,23 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 		// controlled search adapter). This is not evidence of successful facts.
 		evidence = "trusted-read-dispatch:" + ctx.FunctionCallID()
 	}
+	// Completed trusted dispatch settles the invocation, not its external effects.
+	invocationCompleted := bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, callErr)
+	if invocationCompleted {
+		outcome = store.BotProgressDispatchSettled
+		evidence = "tool invocation joined and returned; external effects not independently verified:" + ctx.FunctionCallID()
+		if !bot.ToolInvocationSucceeded(result, callErr) {
+			evidence = "tool invocation joined and returned a failure; external effects not independently verified:" + ctx.FunctionCallID()
+		}
+	}
 	// Only an out-of-band exact trusted receipt can prove a write settled. Do
 	// not infer nonexecution from an error or a response's status/success fields.
 	if receipt, ok := bot.TakeToolOutcome(ctx, ctx.FunctionCallID()); ok {
 		bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), receipt)
+		if invocationCompleted && (receipt.ReceiptConflict || !receipt.Verified || len(receipt.Unverified) != 0) {
+			outcome = store.BotProgressDispatchUncertain
+			evidence = ""
+		}
 		if receipt.NonexecutionFor(ctx, ctx.FunctionCallID(), t.Name(), args) {
 			outcome = store.BotProgressDispatchNotExecuted
 			evidence = "tool-receipt:" + ctx.FunctionCallID()

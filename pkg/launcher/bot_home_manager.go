@@ -27,6 +27,8 @@ type BotHomeManager struct {
 	Recovery sandbox.BotHomeRecoveryBackend
 	Pool     sandbox.ToolNodePool
 	Bots     store.BotStore
+	// ResolveSandbox is trusted production wiring, not an ambient viewer default.
+	ResolveSandbox func(context.Context, string) (BotSandboxRecipe, error)
 	// resolveBinding is an internal composition/test seam; production defaults to
 	// the concrete scoped SQL registry resolver, never request-supplied metadata.
 	resolveBinding func(context.Context, store.BotStore, store.BotID) (store.Bot, sandbox.BotHomeBinding, error)
@@ -425,7 +427,15 @@ func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) erro
 		if err := sandbox.BindBotHome(m.Pool, b.HomeSessionID.String(), binding); err != nil {
 			return err
 		}
-		m.Pool.GetOrCreateWithTemplate(b.HomeSessionID.String(), r.Template) // metadata-only lazy client
+		clientCtx := store.WithSandboxTemplate(ctx, r.Template)
+		if m.ResolveSandbox != nil {
+			recipe, err := m.ResolveSandbox(ctx, r.Template)
+			if err != nil {
+				return err
+			}
+			clientCtx = recipe.Bind(ctx)
+		}
+		sandbox.GetPoolClientFromContext(clientCtx, m.Pool, b.HomeSessionID.String()) // metadata-only lazy client
 		m.Pool.Alias(r.PhysicalSessionID.String(), b.HomeSessionID.String())
 		return nil
 	}

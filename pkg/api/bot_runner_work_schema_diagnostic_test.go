@@ -19,7 +19,7 @@ func TestBotWorkSchemaCorrectionDiagnostic(t *testing.T) {
 		truncated         bool
 	}{
 		{"unknown-field", `{"criteria":[{"verdict_note":"private-secret"}]}`, `json: unknown field "verdict_note"`, false},
-		{"nested-type", `{"criteria":[{"verdict":42}]}`, "criteria.verdict", false},
+		{"nested-type", `{"criteria":[{"verdict":42}]}`, "criteria.0.verdict", false},
 		{"escaped-field", "{" + string(fieldJSON) + ":1}", fmt.Sprintf("json: unknown field %q", malicious), false},
 		{"bounded-field", "{" + string(hugeJSON) + ":1}", "json: unknown field", true},
 	} {

@@ -2,16 +2,18 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 )
 
-// BotHomePrerequisiteError leaves the admitted turn queued, without a lease or
-// runtime effects. Retrying preflight uses the same deterministic retained home.
+// BotHomePrerequisiteError identifies actual provisioning failure before runtime.
+// The worker records it durably and permits only bounded preclaim retries.
 type BotHomePrerequisiteError struct{ Err error }
 
 func (e *BotHomePrerequisiteError) Error() string {
@@ -21,7 +23,10 @@ func (e *BotHomePrerequisiteError) Unwrap() error { return e.Err }
 
 // prepareInteractiveHome is shared by title and message admissions. It runs once
 // before Supervisor loads/claims the run, never inside admission's SQL transaction.
-func (w *BotWorker) prepareInteractiveHome(ctx context.Context, repo store.BotStore, id store.BotID, runID store.RunID) error {
+func (w *BotWorker) prepareInteractiveHome(ctx context.Context, repo store.BotStore, id store.BotID, runID store.RunID) (errResult error) {
+	// Attachments are operation-owned; file bytes and authorization stay fresh.
+	ctx, endFiles := sandbox.WithBotHomeFileOperation(ctx)
+	defer func() { errResult = errors.Join(errResult, endFiles()) }()
 	run, err := repo.GetRun(ctx, id, runID)
 	if err != nil {
 		return err
@@ -78,6 +83,7 @@ func (w *BotWorker) prepareInteractiveHome(ctx context.Context, repo store.BotSt
 	if err != nil {
 		return err
 	}
+	caller = sandbox.WithBotHomeFileOperationFromContext(caller, ctx)
 	caller = entstore.WithBotContentReadOperationFromContext(caller, ctx)
 	caller = execution.WithBotRunIdentity(caller, identity)
 	caller = execution.WithBotTurnAuthorizer(caller, auth)

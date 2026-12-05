@@ -38,7 +38,7 @@ type mandateQuestionContinuation struct {
 }
 
 type mandateUsage struct {
-	// Ordinary questions retain accounting only for same-mandate occupancy
+	// Questions and exact private dispatches retain accounting for same-mandate occupancy
 	// reacquisition at the exact completed checkpoint; never for general replay.
 	QuestionContinuations map[string]mandateQuestionContinuation
 	// Only a released, checkpointed initial title question may transfer its
@@ -61,25 +61,36 @@ const (
 	mandateResearchReserve
 )
 
-// quotaQuestionApproval binds retained occupancy to a typed ordinary question,
-// never an action/plan grant, and to the completed lease rather than a newer fence.
-func (s *botMandateRuntime) quotaQuestionApproval(ctx context.Context, tx botDB, saved *botStoredRun, rec *botStoredRecord, status store.ApprovalStatus) (*store.BotApproval, error) {
+// quotaContinuationApproval binds retained occupancy to a typed ordinary question
+// or one exact private-worker dispatch, at the completed lease rather than a
+// newer fence. Neither checkpoint permits general replay or resets usage.
+func (s *botMandateRuntime) quotaContinuationApproval(ctx context.Context, tx botDB, saved *botStoredRun, rec *botStoredRecord, status store.ApprovalStatus) (*store.BotApproval, error) {
 	run := saved.Run
 	if !run.IsInteractiveChat() || run.Version != rec.Bot.Version || (run.TitleConfirmation != nil && run.TitleConfirmation.State != store.BotTitleConfirmationConfirmed) {
 		return nil, store.ErrBotForbidden
 	}
 	c, err := botdomain.DecodeApprovalCheckpoint(run.Checkpoint, run)
-	if err != nil || c.Format != botdomain.InteractionCheckpointFormat || c.Fence != run.Lease.Fence || rec.ActiveRunID != nil {
+	if err != nil || (c.Format != botdomain.InteractionCheckpointFormat && c.Format != botdomain.ApprovalCheckpointFormat) || c.Fence != run.Lease.Fence || rec.ActiveRunID != nil {
 		return nil, store.ErrBotConflict
 	}
 	a, err := tx.ReadApproval(ctx, run.BotID, c.ApprovalID)
 	if err != nil {
 		return nil, err
 	}
-	if !c.Matches(*a) || a.Status != status || a.Interaction == nil || a.Interaction.Kind != store.BotInteractionQuestion || !s.repo.clock().Before(a.ExpiresAt) {
+	if !c.Matches(*a) || a.Status != status || !s.repo.clock().Before(a.ExpiresAt) {
 		return nil, store.ErrBotForbidden
 	}
-	if status == store.ApprovalApproved && (a.DecidedAt == nil || a.DecidedBy == nil || *a.DecidedBy != rec.Bot.OwnerID || a.Interaction.ValidateResponse(a.Response) != nil) {
+	if c.Format == botdomain.ApprovalCheckpointFormat {
+		if run.MandateRef == nil || a.Interaction != nil {
+			return nil, store.ErrBotForbidden
+		}
+		if err := privateWorkerApprovalBinding(ctx, tx, rec.Bot, run, *a); err != nil {
+			return nil, err
+		}
+	} else if a.Interaction == nil || a.Interaction.Kind != store.BotInteractionQuestion {
+		return nil, store.ErrBotForbidden
+	}
+	if status == store.ApprovalApproved && (a.DecidedAt == nil || a.DecidedBy == nil || *a.DecidedBy != rec.Bot.OwnerID || (a.Interaction != nil && a.Interaction.ValidateResponse(a.Response) != nil)) {
 		return nil, store.ErrBotForbidden
 	}
 	return a, nil
@@ -224,7 +235,7 @@ func (s *botMandateRuntime) quota(ctx context.Context, ref store.BotMandateRef, 
 					if saved.Run.Status != store.RunQueued || pending.Usage.Ref != ref || pending.Checkpoint != string(saved.Run.Checkpoint) {
 						return store.ErrBotConflict
 					}
-					a, err := s.quotaQuestionApproval(ctx, tx, saved, rec, store.ApprovalApproved)
+					a, err := s.quotaContinuationApproval(ctx, tx, saved, rec, store.ApprovalApproved)
 					if err != nil || a.ID != pending.ApprovalID {
 						return store.ErrBotForbidden
 					}
@@ -347,11 +358,11 @@ func (s *botMandateRuntime) quota(ctx context.Context, ref store.BotMandateRef, 
 			if current.Ref != ref {
 				return store.ErrBotForbidden
 			}
-			// Release never grants replay. Only a genuine pending ordinary question
+			// Release never grants replay. Only a validated pending continuation
 			// with all model charges settled may retain its cumulative ledger.
 			delete(usage.QuestionContinuations, id)
 			if saved.Run.Status == store.RunWaitingApproval {
-				if a, e := s.quotaQuestionApproval(ctx, tx, saved, rec, store.ApprovalPending); e == nil {
+				if a, e := s.quotaContinuationApproval(ctx, tx, saved, rec, store.ApprovalPending); e == nil {
 					settled := true
 					for _, model := range current.Models {
 						settled = settled && model.Settled

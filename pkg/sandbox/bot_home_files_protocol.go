@@ -15,6 +15,7 @@ const (
 	BotHomeFileNotFound  BotHomeFileErrorCode = "not_found"
 	BotHomeFileForbidden BotHomeFileErrorCode = "forbidden"
 	BotHomeFileFailed    BotHomeFileErrorCode = "failed"
+	BotHomeFileConflict  BotHomeFileErrorCode = "conflict"
 )
 
 // BotHomeFileError never contains helper paths or arbitrary exception text.
@@ -25,7 +26,7 @@ type BotHomeFileError struct {
 
 func (e *BotHomeFileError) Error() string { return "bot home file helper: " + string(e.Code) }
 func (e *BotHomeFileError) Is(target error) bool {
-	return e.Code == BotHomeFileNotFound && target == store.ErrBotNotFound || e.Code == BotHomeFileForbidden && target == store.ErrBotForbidden
+	return e.Code == BotHomeFileNotFound && target == store.ErrBotNotFound || e.Code == BotHomeFileForbidden && target == store.ErrBotForbidden || e.Code == BotHomeFileConflict && target == store.ErrBotConflict
 }
 
 // DecodeBotHomeFileLine preserves success metadata and rejects malformed or
@@ -47,10 +48,18 @@ func DecodeBotHomeFileLine(line []byte, out any) error {
 			return err
 		}
 		switch e.Code {
-		case BotHomeFileNotFound, BotHomeFileForbidden, BotHomeFileFailed:
+		case BotHomeFileNotFound, BotHomeFileForbidden, BotHomeFileFailed, BotHomeFileConflict:
 			return &e
 		default:
 			return fmt.Errorf("invalid file helper error code")
+		}
+	}
+	if _, ok := out.(*BotHomeFileCommitReady); ok {
+		if len(envelope) != 1 || string(envelope["commit"]) != "true" {
+			if _, node := envelope["ready"]; node {
+				return fmt.Errorf("%w: generic node readiness received; sandbox image does not implement the Home file command", ErrBotHomeFileProtocol)
+			}
+			return fmt.Errorf("%w: expected exclusive commit:true frame", ErrBotHomeFileProtocol)
 		}
 	}
 	return json.Unmarshal(line, out)
@@ -63,3 +72,18 @@ func BotHomeFileTerminalError(err error) bool {
 	var e *BotHomeFileError
 	return errors.As(err, &e)
 }
+
+// BotHomeFileCommitReady is exclusively the confined helper's mutation fence.
+// Generic node readiness or file metadata is never mutation authorization.
+type BotHomeFileCommitReady struct {
+	Commit bool `json:"commit"`
+}
+
+var ErrBotHomeFileProtocol error = &botHomeFileProtocolError{}
+
+// Only this typed protocol failure grants definitive prerequisite classification.
+// Diagnostic strings and transport errors must never supply this capability.
+type botHomeFileProtocolError struct{}
+
+func (*botHomeFileProtocolError) Error() string                    { return "incompatible bot home file protocol" }
+func (*botHomeFileProtocolError) HomePrerequisiteDefinitive() bool { return true }

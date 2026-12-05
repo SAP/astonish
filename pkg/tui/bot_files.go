@@ -26,8 +26,9 @@ const (
 )
 
 type botFileRow struct {
-	entry store.BotFileEntry
-	ref   client.BotFileRef
+	entry  store.BotFileEntry
+	ref    client.BotFileRef
+	review store.BotArtifactReviewState
 }
 type botFilesState struct {
 	mode                                       botFilesMode
@@ -126,6 +127,41 @@ func (m model) loadBotFiles() (tea.Model, tea.Cmd) {
 		default:
 			out.state.rows = nil
 			if state.published {
+				if artifacts, ok := m.backend.(backend.BotArtifactsBackend); ok {
+					page, err := artifacts.ListBotArtifacts(ctx, state.root, state.cursor)
+					if err != nil {
+						out.err = err
+						break
+					}
+					if page == nil {
+						out.err = store.ErrBotNotFound
+						break
+					}
+					out.state.next = page.Next
+					seen := map[uuid.UUID]bool{}
+					for _, a := range page.Artifacts {
+						if a.BotID != state.root.BotID || a.HomeID != state.root.HomeID || a.HomeSessionID != state.root.HomeSessionID {
+							out.err = store.ErrBotConflict
+							out.state.rows = nil
+							return out
+						}
+						ref := state.root
+						ref.Path, ref.ArtifactID, ref.SHA256 = a.RelativePath, a.ID, a.SHA256
+						preview := store.BotFilePreviewDownload
+						if strings.HasPrefix(a.MediaType, "text/") && a.MediaType != "text/html" {
+							preview = store.BotFilePreviewText
+						}
+						out.state.rows = append(out.state.rows, botFileRow{entry: store.BotFileEntry{Path: a.RelativePath, Kind: store.BotFileRegular, SizeBytes: a.SizeBytes, Preview: preview}, ref: ref, review: a.ReviewState})
+						seen[a.ID] = true
+					}
+					// Historical report-only artifacts remain selectable on their original route.
+					for _, row := range published {
+						if !seen[row.ref.ArtifactID] {
+							out.state.rows = append(out.state.rows, row)
+						}
+					}
+					break
+				}
 				out.state.rows = published
 				break
 			}
@@ -250,7 +286,7 @@ func (m model) handleBotFilesKey(key string) (tea.Model, tea.Cmd) {
 		state.root.Path = ""
 		return m.loadBotFiles()
 	case "n":
-		if state.mode == botFilesList && state.next != "" && !state.published {
+		if state.mode == botFilesList && state.next != "" {
 			state.cursor = state.next
 			return m.loadBotFiles()
 		}
@@ -315,7 +351,7 @@ func (m model) renderBotFiles() string {
 	var s strings.Builder
 	title := "Bot files — retained Home"
 	if state.published {
-		title = "Bot files — immutable published files"
+		title = "Bot files — immutable generated/published files"
 	}
 	fmt.Fprintf(&s, "%s\n%s\n\n", title, botFileDisplay(state.root.Path))
 	switch {
@@ -345,6 +381,9 @@ func (m model) renderBotFiles() string {
 				mark = "> "
 			}
 			fmt.Fprintf(&s, "%s%s [%s, %d bytes]\n", mark, botFileDisplay(row.entry.Path), row.entry.Kind, row.entry.SizeBytes)
+			if row.review != "" {
+				fmt.Fprintf(&s, "   available · review %s\n", row.review)
+			}
 		}
 		s.WriteString(botFileDisplay(state.notice))
 	}

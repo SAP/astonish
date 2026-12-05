@@ -418,6 +418,9 @@ func newExecutorDockerAcceptance(t *testing.T) *executorDockerAcceptance {
 	}
 	platform, owner := setupChannelResolverFixture(t, "executor-"+uuid.NewString(), "team", "telegram", uuid.NewString())
 	db := platform.(*entstore.Store)
+	if err := configureExecutorDockerBaseLayer(ctx, db, layers, os.Getenv("ASTONISH_BOT_HOME_TEST_BASE_LAYER")); err != nil {
+		t.Fatal(err)
+	}
 	// Resolve the unique test organization without depending on ambient config.
 	orgs, err := db.Organizations().List(ctx)
 	if err != nil || len(orgs) != 1 {

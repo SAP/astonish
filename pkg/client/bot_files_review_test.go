@@ -138,3 +138,17 @@ func TestBotFilesListAndDownloadPreserveStatus(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestBotFileRegistryNativeIdentity(t *testing.T) {
+	b := Bots{Client: NewWithConfig("https://example.invalid"), Scope: store.BotScopeTeam}
+	id, aid := uuid.New(), uuid.New()
+	target, err := b.filePath(BotFileRef{BotID: id, ArtifactID: aid}, "preview")
+	if err != nil || !strings.Contains(target, "/"+id.String()+"/artifacts/"+aid.String()+"/preview") || strings.Contains(target, "/reports/") {
+		t.Fatal(target, err)
+	}
+	// Historical report identity remains an explicit, distinct route.
+	target, err = b.filePath(BotFileRef{BotID: id, ArtifactID: aid, RunID: uuid.New(), ReportSequence: 4}, "download")
+	if err != nil || !strings.Contains(target, "/reports/4/artifacts/") {
+		t.Fatal(target, err)
+	}
+}

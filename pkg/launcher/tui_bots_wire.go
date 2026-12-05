@@ -112,6 +112,31 @@ func botTranscriptEvents(frame client.SSEEvent) ([]events.Event, error) {
 			return []events.Event{events.NewBotReport(p.InvocationID, p.EventID, p.Text)}, nil
 		}
 		return mapSSEToEvents(&frame, false), nil
+	case "bot_final_outcome_v1":
+		// Transport projection is metadata, not part of the strict public DTO.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return nil, err
+		}
+		delete(fields, "_projection")
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		o, err := store.DecodeBotFinalOutcomeJSON(raw)
+		if err != nil {
+			return nil, err
+		}
+		return []events.Event{{Kind: events.KindBotFinalOutcome, EventID: o.EventID, InvocationID: "bot-report:" + o.RunID.String(), BotFinalOutcome: &o}}, nil
+	case store.BotArtifactReadyKey:
+		var r store.BotArtifactReady
+		if err := json.Unmarshal(data, &r); err != nil {
+			return nil, err
+		}
+		if r.SchemaVersion != store.BotArtifactRegistryVersion || r.EventID != store.BotArtifactReadyEventID(r.ArtifactID) || r.ArtifactID != r.Artifact.ID || r.Sequence < 1 || r.HomeID != r.Artifact.HomeID {
+			return nil, store.ErrBotInvalid
+		}
+		return []events.Event{{Kind: events.KindBotArtifactReady, EventID: r.EventID, InvocationID: r.EventID, BotArtifactReady: &r}}, nil
 	case "turn_complete":
 		return []events.Event{events.NewDone()}, nil
 	case store.BotOperationKey:

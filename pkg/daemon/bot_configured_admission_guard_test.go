@@ -120,14 +120,15 @@ func TestBotChatConfiguredAdmissionPolicyMatrix(t *testing.T) {
 					}
 				})
 			}
-			// Mandate denial uses the real directory/network/configuration resolver, not
-			// a hand-written allowlist. The terminal failed-worker HTTP assertion stays.
+			// Mandate denial uses the real directory/network/configuration resolver with
+			// explicit current disables; enabled Chat tools now belong to new mandates.
 			backend, user := setupChannelResolverFixture(t, "admission", "team", "telegram", "linked")
 			ref := store.BotMandateRef{ID: uuid.New(), BotID: bid, Revision: 1, OwnerID: user, OrgSlug: "admission", TeamSlug: "team"}
 			policyCtx, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user, OrgSlug: "admission", TeamSlug: "team", Authenticated: true})
 			if err != nil {
 				t.Fatal(err)
 			}
+			policyCtx = store.WithDisabledTools(policyCtx, []string{"shell_command", "run_flow"})
 			resolved, err := newProductionBotMandatePolicy(backend, &config.AppConfig{})(policyCtx, ref)
 			if err != nil {
 				t.Fatal(err)

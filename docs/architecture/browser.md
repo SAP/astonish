@@ -41,6 +41,9 @@ Instead of returning raw HTML for the LLM to parse, the browser provides **acces
 - Each interactive element gets a `ref` ID that the agent can use for subsequent interactions (click, type, select).
 - The AX tree is much smaller than the DOM while containing the semantically important content.
 - **DOM fallback**: For sites with minimal AX trees (heavily div-based layouts), a JavaScript DOM walker provides equivalent output.
+- **Selector scope is strict**: `TakeSnapshot` locates the selected subtree before applying its output depth limit. A missing selector fails promptly; an unmapped AX target falls back to the selected DOM subtree, never the whole page. `Frame` selects the iframe for both AX retrieval and DOM fallback. DOM snapshots clear prior ref tags before assigning new ones; iframe fallback refs retain backend node IDs so main-page interaction tools can click the actual frame element.
+
+Isolated live regression command: `ASTONISH_SCOPED_SNAPSHOT_ACCEPTANCE=1 go test ./pkg/browser -run '^TestScopedSnapshotHeadedAcceptance$' -count=1 -v`. This requires installed headed Chrome/Chromium, uses a temporary profile and local HTTP fixture, and checks full/efficient dialog scope, deep targets, sparse DOM fallback, fresh clickable Agree refs, missing selectors, ordinary page snapshots, and iframe AX/DOM refs. It never attaches to a user's daemon browser.
 
 ### Why CDP Handoff for Human-in-the-Loop
 
@@ -173,7 +176,9 @@ boundary, not physical sandbox/browser deployment or website reliability.
 
 ### Screenshot Handling
 
-- Auto-compression for large screenshots: images over 2000px are resized, JPEG quality is reduced progressively until under 5MB.
+- Full-page capture uses `Page.getLayoutMetrics.CSSContentSize` plus CDP `Page.captureScreenshot` with the **entire document clip**, `captureBeyondViewport`, and a scale accounting for device pixel ratio. Chromium produces at most 2000px on either side (at most 4 million output pixels) **before** image encoding/Go decoding. It never expands the layout viewport: responsive/resize-sensitive pages keep their normal layout. Very tall documents become reduced-resolution whole-page previews, not silently cropped images.
+- Viewport and element/ref capture retain their existing Rod behavior and post-capture 2000px resize. Encoded images must fit 5MiB; JPEG quality is reduced progressively, while oversized PNG, invalid/unsupported geometry (including subpixel results), capture, and compression failures return explicit errors with no uncompressed-success fallback. Capture diagnostics include CSS dimensions, scale, and limit.
+- `TestBoundedScreenshotHeadedAcceptance` is an opt-in installed headed-browser fixture (`ASTONISH_SCREENSHOT_ACCEPTANCE=1`); `ASTONISH_SCREENSHOT_CDP` targets an **isolated** overlay browser. It checks a resize-sensitive 120,000px-tall document's top/bottom pixels, output bounds, unchanged viewport/DPR, and viewport/element compatibility. It does not use user sessions or download browsers.
 - Screenshots are extracted from tool results by the `AfterToolCallback` and delivered via a side-channel (images in Telegram, attachments in email) rather than keeping base64 blobs in the conversation history.
 
 ## Key Files

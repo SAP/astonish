@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { botFileAccess, downloadBotFile, isBotFilePublication, listBotFiles, previewBotFile, statBotFile, type BotFilePublication } from '../botFiles'
+import { BotFileTargetKind, isBotArtifactReady, listBotArtifacts, botFileAccess, downloadBotFile, isBotFilePublication, listBotFiles, previewBotFile, statBotFile, type BotFilePublication } from '../botFiles'
 import { teamFetch } from '../teamContext'
 vi.mock('../teamContext', () => ({ teamFetch: vi.fn(), getActiveTeam: () => 'team' }))
 const target = { botId: 'bot', scope: 'team' as const, path: 'work/a b.bin' }
@@ -86,4 +86,22 @@ it('immutable adapter uses publication identity, not mutable working path', asyn
   const adapter = botFileAccess({ ...target, runId: 'run', reportSequence: 7, artifactId: 'artifact' }, 'text', 'digest')
   await adapter.readPreview(new AbortController().signal)
   expect(teamFetch).toHaveBeenCalledWith('/api/studio/bots/bot/runs/run/reports/7/artifacts/artifact/preview?scope=team', expect.anything())
+})
+
+const artifact = { id: 'a', home_id: 'h', relative_path: 'generated/capture.png', sha256: 'a'.repeat(64), size_bytes: 70, media_type: 'image/png', title: 'Capture' }
+it('validates the exact public ready shape and rejects private refs and identity mismatch', () => {
+ const ready = { schema_version: 1, bot_id: 'b', run_id: 'r', home_id: 'h', home_session_id: 's', artifact_id: 'a', event_id: 'bot-artifact-ready:a', sequence: 1, ready_at: '2026-12-01T00:00:00Z', artifact, review_state: 'pending' }
+ expect(isBotArtifactReady(ready)).toBe(true)
+ expect(isBotArtifactReady({ ...ready, artifact_id: 'other' })).toBe(false)
+ expect(isBotArtifactReady({ ...ready, artifact: { ...artifact, content_ref: {} } })).toBe(false)
+})
+it('selects registry URLs without a run/report path and validates list pages', async () => {
+ const record = { ...artifact, schema_version: 1, bot_id: 'b', run_id: 'r', home_session_id: 's', producer: 'browser', call_id: 'call', output_index: 0, sequence: 1, ready_at: '2026-12-01T00:00:00Z', review_state: 'pending', review_revision: 1 }
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({ artifacts: [record], next: 'next' })))
+ expect((await listBotArtifacts('b', 'team', undefined, 'cursor')).artifacts[0]).toEqual(record)
+ expect(teamFetch).toHaveBeenLastCalledWith('/api/studio/bots/b/artifacts?scope=team&limit=100&cursor=cursor', expect.anything())
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'image/png' } }))
+ const access = botFileAccess({ kind: BotFileTargetKind.Registry, botId: 'b', scope: 'team', path: artifact.relative_path, artifactId: 'a' }, 'download', artifact.sha256)
+ await access.readBlob!(new AbortController().signal)
+ expect(teamFetch).toHaveBeenLastCalledWith('/api/studio/bots/b/artifacts/a/preview?scope=team', expect.anything())
 })

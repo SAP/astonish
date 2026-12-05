@@ -113,6 +113,19 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/daemon', 'TestBotModelSubmissionMetadataLatency', 'pkg/daemon/bot_model_submission_latency_test.go'),
+    ('./pkg/daemon', 'TestProductionBotMandateSingleMetadataDiscovery', 'pkg/daemon/bot_mandate_single_discovery_test.go'),
+    ('./pkg/daemon', 'TestEmployeeTitleHomePrerequisiteFailureDocker', 'pkg/daemon/bot_home_prerequisite_docker_test.go'),
+    ('./pkg/daemon', 'TestEmployeeTitleResumeWorkerStartupDocker', 'pkg/daemon/bot_worker_startup_conflict_docker_test.go'),
+    ('./pkg/daemon', 'TestBotHomeResumePreparationDocker', 'pkg/daemon/bot_home_resume_docker_test.go'),
+    ('./pkg/daemon', 'TestEmployeeOwnershipDockerAcceptance', 'pkg/daemon/bot_employee_ownership_docker_test.go'),
+    ('./pkg/api', 'TestBotFinalOutcomeBrowserAcceptance', 'pkg/api/bot_final_outcome_browser_test.go'),
+    ('./pkg/api', 'TestEmployeeArtifactCorrectionHTTPAcceptance', 'pkg/api/bot_employee_artifact_correction_http_test.go'),
+    ('./pkg/api', 'TestEmployeeConstructionHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerControlHTTPAcceptance', 'pkg/api/bot_employee_worker_control_http_test.go'),
+    ('./pkg/api', 'TestEmployeeEfficiencyHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
+    ('./pkg/api', 'TestBotFileWorkspaceBrowserAcceptance', 'pkg/api/bot_file_workspace_browser_test.go'),
+    ('./pkg/daemon', 'TestBotChatNavigateScreenshotDockerAcceptance', 'pkg/daemon/bot_chat_tools_acceptance_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgeRotationHTTPAcceptance', 'pkg/daemon/bot_knowledge_input_http_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
@@ -180,6 +193,7 @@ FAST_SENTINELS = {
         'TestBotConfiguredProtocolPolicyBoundaries',
         'TestIsolatedBotWorkflowEvidence',
         'TestBotIntentLiveGuardNeverElevatesConversation',
+        'TestSubmissionRequiredReadAttribution',
     ),
     './pkg/store/entstore': (
         'TestBotContentVersionCodec',
@@ -416,10 +430,12 @@ class TierSelectorTests(unittest.TestCase):
         for mutation in ('missing-baseline', 'missing-extension', 'renamed-root',
                          'moved-source', 'duplicate', 'unregistered'):
             bad = copy.deepcopy(entries)
-            if mutation == 'missing-baseline':
-                bad.pop(0)
-            elif mutation == 'missing-extension':
-                bad.pop()
+            if mutation in ('missing-baseline', 'missing-extension'):
+                roots = (ORIGINAL_CONTROLLED_BASELINE if mutation == 'missing-baseline'
+                         else CONTROLLED_EXTENSIONS)
+                index = next(i for i, e in enumerate(bad)
+                             if (e['package'], e['test'], e['source']) in roots)
+                bad.pop(index)
             elif mutation == 'renamed-root':
                 bad[0]['test'] += 'Replacement'
             elif mutation == 'moved-source':
@@ -1228,3 +1244,46 @@ class ReviewBuildWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class SaveFirstLiveEvidenceTests(unittest.TestCase):
+    def test_live_evidence_requires_all_live_roots(self):
+        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
+        result = subprocess.run(['node', str(script), '--live-evidence'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('reject skipped tests', result.stderr)
+
+    def test_missing_live_evidence_is_not_a_pass(self):
+        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(['node', str(script), '--live-evidence', '--require-all-live-tests', '--docker-evidence', directory + '/missing.json'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ENOENT', result.stderr)
+
+
+class SaveFirstLiveEvidenceGateTests(unittest.TestCase):
+    """Receipt failures must stop before launching a browser or generating fixtures."""
+    def invoke(self, receipt, require=True):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / 'docker.json'
+            evidence.write_text(json.dumps(receipt))
+            command = ['node', str(root / 'tests/scenarios/bot-files-ui.mjs'), '--live-evidence', '--docker-evidence', str(evidence)]
+            if require:
+                command.append('--require-all-live-tests')
+            return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
+
+    def test_missing_required_live_flag_rejected(self):
+        result = self.invoke({}, require=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Live acceptance must reject skipped tests', result.stderr)
+
+    def test_stale_receipt_rejected(self):
+        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': '2000-01-01T00:00:00Z'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Stale live evidence', result.stderr)
+
+    def test_current_wrong_source_receipt_rejected(self):
+        import datetime
+        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'source_sha256': 'stale'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Evidence source changed', result.stderr)

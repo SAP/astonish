@@ -1,11 +1,16 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
 )
 
@@ -80,12 +85,13 @@ type BrowserScreenshotArgs struct {
 }
 
 type BrowserScreenshotResult struct {
-	ImageBase64 string `json:"image_base64"`
-	Format      string `json:"format"`
+	ImageBase64 string                           `json:"image_base64,omitempty"`
+	Artifact    *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
+	Format      string                           `json:"format"`
 }
 
 func BrowserTakeScreenshot(mgr *browser.Manager, refs *browser.RefMap) func(tool.Context, BrowserScreenshotArgs) (BrowserScreenshotResult, error) {
-	return func(_ tool.Context, args BrowserScreenshotArgs) (BrowserScreenshotResult, error) {
+	return func(ctx tool.Context, args BrowserScreenshotArgs) (BrowserScreenshotResult, error) {
 		pg, err := mgr.CurrentPage()
 		if err != nil {
 			return BrowserScreenshotResult{}, fmt.Errorf("failed to get browser page: %w", err)
@@ -101,6 +107,9 @@ func BrowserTakeScreenshot(mgr *browser.Manager, refs *browser.RefMap) func(tool
 			return BrowserScreenshotResult{}, err
 		}
 
+		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+			return saveBrowserScreenshot(ctx, sink, data, format)
+		}
 		return BrowserScreenshotResult{
 			ImageBase64: base64.StdEncoding.EncodeToString(data),
 			Format:      format,
@@ -228,4 +237,22 @@ func levelPriority(level string) int {
 	default:
 		return 0
 	}
+}
+
+// saveBrowserScreenshot consumes only bytes returned by the concrete capture.
+// Never reconstructs a claimed image or asks the model to capture twice.
+func saveBrowserScreenshot(ctx tool.Context, sink common.GeneratedArtifactSink, data []byte, format string) (BrowserScreenshotResult, error) {
+	if len(data) == 0 || len(data) > 32<<20 || (format != "png" && format != "jpeg") {
+		return BrowserScreenshotResult{}, fmt.Errorf("invalid or oversized screenshot")
+	}
+	_, actual, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || actual != format {
+		return BrowserScreenshotResult{}, fmt.Errorf("invalid screenshot MIME")
+	}
+	receipt, err := sink.Produce(ctx, common.GeneratedArtifactInput{Producer: "browser_take_screenshot", CallID: ctx.FunctionCallID(), Basename: "screenshot." + format, MediaType: "image/" + format, SizeBytes: int64(len(data)), Body: bytes.NewReader(data)})
+	if err != nil {
+		return BrowserScreenshotResult{}, fmt.Errorf("save screenshot: %w", err)
+	}
+	common.ObserveGeneratedImage(ctx, data, format)
+	return BrowserScreenshotResult{Format: format, Artifact: receipt}, nil
 }

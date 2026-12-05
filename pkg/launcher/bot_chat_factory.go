@@ -15,6 +15,7 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
@@ -65,10 +66,11 @@ type BotChatSafeResources struct {
 	// receives scoped config only; nil never permits ambient provider fallback.
 	ProviderFactory func(context.Context, string, string, *config.AppConfig) (model.LLM, error)
 	// ChatConfig and Catalog are trusted owner-scoped Chat dependencies, never host defaults.
-	ChatConfig    *config.AppConfig
-	Catalog       *ChatCatalogResources
-	TaskWorkspace bot.TaskWorkspace
-	Research      *BotResearchEpisode
+	ChatConfig       *config.AppConfig
+	SandboxTemplates store.SandboxTemplateStore
+	Catalog          *ChatCatalogResources
+	TaskWorkspace    bot.TaskWorkspace
+	Research         *BotResearchEpisode
 	// SynthesisNow optionally supplies the soft stopping-policy clock. It never
 	// changes budget, lease, authorization or operation deadlines.
 	SynthesisNow func() time.Time
@@ -302,6 +304,7 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		// Construction borrows the adapter's first-request operation, or owns a
 		// synchronous operation when called independently. Current SQL/root/mandate
 		// checks still execute; borrowed bytes end at the model/tool boundary.
+		owner = copyChatConstructionObserver(owner, ctx)
 		owner = entstore.CopyImmutableReadWindow(owner, ctx)
 		owner = entstore.WithBotContentReadOperationFromContext(owner, ctx)
 		if end, ok := ctx.Value(botStartupReadsKey{}).(func()); ok {
@@ -313,6 +316,8 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		owner = api.WithBotDefinitionConsentFromContext(owner, ctx)
 		owner = bot.WithToolOutcomesFromContext(owner, ctx)
 		owner = bot.WithEmployeeChatServiceFromContext(owner, ctx)
+		owner = bot.WithEmployeeWorkerControlServiceFromContext(owner, ctx)
+		owner = agent.WithBotWorkerBoundaryFromContext(owner, ctx)
 		owner = bot.WithBotWorkServicesFromContext(owner, ctx)
 		declarations := &botDeclarationReads{}
 		cleanups := []func(){cancelOwner, declarations.close}
@@ -329,7 +334,9 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 				cleanup()
 			}
 		}()
+		endScope := observeBotFactoryStage(owner, BotStageFactoryScope)
 		scoped, err := cfg.LoadScope(owner, req)
+		endScope(err)
 		if scoped != nil && scoped.Cleanup != nil {
 			cleanups = append(cleanups, scoped.Cleanup)
 		}
@@ -361,14 +368,18 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		owner = withoutGenericBotMemory(owner)
 		owner = store.WithFlowStore(owner, services.PersonalFlows)
 		owner = store.WithTeamFlowStore(owner, services.Flows)
+		endSession := observeBotFactoryStage(owner, BotStageFactorySession)
 		existing, err := scoped.Sessions.Get(owner, &session.GetRequest{AppName: "astonish", UserID: req.Bot.OwnerID.String(), SessionID: req.Run.SessionID.String()})
+		endSession(err)
 		if err != nil {
 			return nil, err
 		}
 		if existing == nil || existing.Session == nil || existing.Session.ID() != req.Run.SessionID.String() || existing.Session.UserID() != req.Bot.OwnerID.String() || existing.Session.AppName() != "astonish" {
 			return nil, store.ErrBotForbidden
 		}
+		endModel := observeBotFactoryStage(owner, BotStageFactoryModel)
 		resolved, err := scoped.Models.Resolve(owner, req.Run.SessionID)
+		endModel(err)
 		if err != nil {
 			return nil, err
 		}
@@ -441,7 +452,9 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 			// a control-only conversation. Identity, lease and model budgets remain bound.
 			safe = &BotChatSafeResources{WorkspaceDir: "/workspace", PolicyRuntime: agent.BotPolicyRuntimeFromContext(ctx), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}
 		} else {
+			endPrepare := observeBotFactoryStage(owner, BotStageFactoryPrepare)
 			safe, err = cfg.Prepare(owner, req, scoped)
+			endPrepare(err)
 		}
 		if safe != nil && safe.Cleanup != nil {
 			cleanups = append(cleanups, safe.Cleanup)
@@ -452,7 +465,10 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		if safe == nil || safe.Cleanup == nil || safe.VerifyIsolation == nil || (!botFactoryInteractive(req) && (safe.PolicyRuntime.Guard == nil || safe.PolicyRuntime.Classifier == nil)) || safe.WorkspaceDir == "" {
 			return nil, store.ErrBotUnsupported
 		}
-		if err = safe.VerifyIsolation(owner); err != nil {
+		endIsolation := observeBotFactoryStage(owner, BotStageFactoryIsolation)
+		err = safe.VerifyIsolation(owner)
+		endIsolation(err)
+		if err != nil {
 			return nil, err
 		}
 		if err = validateBotFactoryRequest(ctx, req); err != nil {
@@ -543,10 +559,15 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		// Bound tool contexts resolve values from owner, not the caller; install
 		// the same metered auxiliary capability there before publishing resources.
 		owner = agent.WithBotAuxiliaryLLM(owner, llm)
+		if safe.FileReceipts != nil {
+			owner = common.WithGeneratedArtifactSink(owner, newBotGeneratedArtifactSink(&botFileAdapter{request: req, scope: scoped, receipts: safe.FileReceipts}, binding))
+		}
 		binding.owner = owner
 		deps := &botChatDependencies{scope: scoped, safe: safe, binding: binding, llm: llm, contextWindow: contextWindow, credentials: creds}
 		chatCfg := &ChatFactoryConfig{AppConfig: &config.AppConfig{}, ProviderName: resolved.Provider, ModelName: resolved.Model, PlatformMode: true, SessionService: scoped.Sessions}
+		endRuntime := observeBotFactoryStage(owner, BotStageFactorySharedRuntime)
 		wired, err := newBotScopedChatRuntime(owner, chatCfg, deps)
+		endRuntime(err)
 		if wired != nil && wired.Cleanup != nil {
 			cleanups = append(cleanups, wired.Cleanup)
 		}
@@ -673,20 +694,7 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 				cancel()
 				return nil, e
 			}
-			var reads []tool.Tool
-			for _, name := range []string{"perplexity_web_search", "web_fetch"} {
-				if entry := fresh.ChatAgent.ToolIndex.GetToolEntry(name); entry != nil {
-					reads = append(reads, entry.Tool)
-				}
-			}
-			index, e := newChatToolIndex(owner, reads, nil, nil, nil)
-			if e != nil {
-				fresh.Cleanup()
-				cancel()
-				return nil, e
-			}
 			chat := fresh.ChatAgent
-			chat.Tools, chat.Toolsets, chat.ToolIndex, chat.SubAgentManager = reads, nil, index, nil
 			return &api.BotChatResources{ProgressDispatch: bot.ProgressDispatchFromContext(owner), Agent: chat, SessionService: scoped.Sessions, AppName: "astonish", Cleanup: func() { fresh.Cleanup(); cancel() }, PolicyRuntime: &directed.PolicyRuntime}, nil
 		}
 		workerFactory := func(c context.Context, directed api.BotEmployeeWorkerRequest) (*api.BotChatResources, error) {
@@ -696,10 +704,14 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 			if err := binding.check(c); err != nil {
 				return nil, err
 			}
-			owner, cancel := context.WithCancel(binding.bind(c))
+			owner, cancel := context.WithCancel(agent.WithBotWorkerBoundaryFromContext(binding.bind(c), c))
 			owner = agent.WithBotPrivateWorkerExecution(owner)
 			freshBinding := *binding
 			freshBinding.owner, freshBinding.conversationID, freshBinding.workerOnly = owner, directed.ConversationID, true
+			// Keep the joined dispatch queue shared, but install the private drain
+			// on the API's incoming worker hooks rather than the Employee boundary.
+			freshBinding.installProgressBridge()
+			owner = freshBinding.owner
 			freshBinding.declarations = &botDeclarationReads{}
 			freshModel := &botFactoryLLM{LLM: &botProgressLLM{LLM: wrapped, binding: &freshBinding}, binding: &freshBinding}
 			freshScope, freshSafe := *scoped, *safe
@@ -708,10 +720,11 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 			freshScope.Sessions = scoped.Sessions
 			fresh, err := newBotScopedChatRuntime(owner, chatCfg, &botChatDependencies{scope: &freshScope, safe: &freshSafe, binding: &freshBinding, llm: freshModel, contextWindow: contextWindow, credentials: creds})
 			if err != nil {
+				freshBinding.declarations.close()
 				cancel()
 				return nil, err
 			}
-			return &api.BotChatResources{Agent: fresh.ChatAgent, SessionService: directed.Sessions, AppName: "astonish", PolicyRuntime: &freshSafe.PolicyRuntime, PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, Cleanup: func() { fresh.Cleanup(); freshBinding.declarations.close(); cancel() }}, nil
+			return &api.BotChatResources{BindArtifactCorrection: newEmployeeArtifactInspection(&freshBinding, &freshScope).bindCorrection, Agent: fresh.ChatAgent, SessionService: directed.Sessions, AppName: "astonish", PolicyRuntime: &freshSafe.PolicyRuntime, PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, Cleanup: func() { fresh.Cleanup(); freshBinding.declarations.close(); cancel() }}, nil
 		}
 		return &api.BotChatResources{WorkerFactory: workerFactory, ArtifactBody: binding.artifactReviewReader(scoped, safe.FileReceipts), RepairFileDelivery: binding.fileDeliveryRepair(scoped, safe.FileReceipts), RecoverFileDelivery: binding.fileDeliveryRecovery(scoped, safe.FileReceipts), PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, ProgressDispatch: bot.ProgressDispatchFromContext(owner), ResearchFactory: researchFactory, ModelSelection: &store.SessionPin{Provider: resolved.Provider, Model: resolved.Model}, PriorRun: priorRun, ValidateWorkContinuation: continuation, EvidenceReader: evidenceReader, AssessmentContext: binding.assessmentContext, Skills: skills, Redact: redact, Work: work, Authorization: req.Authorization, Transcript: transcript, Agent: wired.ChatAgent, SessionService: scoped.Sessions, AppName: "astonish", Cleanup: cleanup, PolicyRuntime: &safe.PolicyRuntime}, nil
 	}, nil
@@ -1137,7 +1150,15 @@ func (l *botFactoryLLM) GenerateContent(ctx context.Context, req *model.LLMReque
 			l.generateSynthesis(bound, request, yield)
 			return
 		}
+		generationID := uuid.NewString()
+		outputIndex := 0
 		for response, err := range l.LLM.GenerateContent(bound, request, stream) {
+			if err == nil && response != nil && response.Content != nil && purpose != bot.ModelCallPurposeAssessment && purpose != bot.ModelCallPurposeProgress {
+				err = saveBotModelImages(bound, response, generationID, &outputIndex)
+				if err != nil {
+					response = nil
+				}
+			}
 			if !yield(response, err) || err != nil {
 				return
 			}
@@ -1272,11 +1293,9 @@ func (b *botFactoryBinding) currentMemory(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	documents, err := bot.NewDocuments(repo, files)
-	if err != nil {
-		return "", err
-	}
-	projection, err := documents.Load(bound, b.req.Bot.ID, 0)
+	endDocuments := observeBotFactoryStage(bound, BotStageFactoryDocuments)
+	projection, err := loadBotBootstrapDocuments(bound, repo, files, b.req.Bot.ID)
+	endDocuments(err)
 	if err != nil {
 		return "", err
 	}
@@ -1285,7 +1304,9 @@ func (b *botFactoryBinding) currentMemory(ctx context.Context) (string, error) {
 	}
 	text := agent.BotDocumentsPrompt(projection.Documents)
 	if b.knowledgeRecall != nil {
+		endRecall := observeBotFactoryStage(bound, BotStageFactoryRecall)
 		recall, err := b.knowledgeRecall(bound)
+		endRecall(err)
 		if errors.Is(err, store.ErrBotForbidden) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", err
 		}
@@ -1425,8 +1446,10 @@ func (t *botBoundTool) Run(ctx tool.Context, args any) (map[string]any, error) {
 	if t.binding.synthesisReserve.synthesis() {
 		return botSynthesisStoppedResult(bound, t.Name(), args), nil
 	}
-	if err := t.binding.checkResearchDetail(bound, ctx.SessionID(), t.Name(), args); err != nil {
-		return nil, err
+	if t.binding.researchOnly {
+		if err := t.binding.checkResearchDetail(bound, ctx.SessionID(), t.Name(), args); err != nil {
+			return nil, err
+		}
 	}
 	if _, pinned := t.botRunnableTool.(*botKnowledgeRecallTool); pinned {
 		runtime := agent.BotPolicyRuntimeFromContext(bound)
@@ -1518,12 +1541,25 @@ func (t *botBoundTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) (
 	if ctx == nil {
 		return store.ErrBotForbidden
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := t.binding.owner.Err(); err != nil {
+		return err
+	}
+	if pureToolDeclaration(t.botRunnableTool) {
+		return t.packRequest(ctx, req)
+	}
 	binding := t.binding.declarations.bind(t.binding, req)
 	bound := botBoundToolContext{Context: ctx, owner: binding.bind(ctx)}
 	if err := binding.check(bound); err != nil {
 		return err
 	}
-	if err := t.botRunnableTool.ProcessRequest(bound, req); err != nil {
+	return t.packRequest(bound, req)
+}
+
+func (t *botBoundTool) packRequest(ctx tool.Context, req *model.LLMRequest) error {
+	if err := t.botRunnableTool.ProcessRequest(ctx, req); err != nil {
 		return err
 	}
 	// Function tools register themselves in the request. Keep that dispatch
@@ -1533,5 +1569,39 @@ func (t *botBoundTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) (
 			req.Tools[t.Name()] = t
 		}
 	}
+	return nil
+}
+
+// saveBotModelImages consumes actual provider InlineData before yielding any
+// durable event. Unsupported image types fail closed; no binary SQL payload.
+func saveBotModelImages(ctx context.Context, response *model.LLMResponse, callID string, index *int) error {
+	sink := common.GeneratedArtifactSinkFromContext(ctx)
+	if sink == nil || response == nil || response.Content == nil {
+		return nil
+	}
+	content := *response.Content
+	content.Parts = append([]*genai.Part(nil), content.Parts...)
+	for i, part := range content.Parts {
+		if part == nil || part.InlineData == nil || !strings.HasPrefix(part.InlineData.MIMEType, "image/") {
+			continue
+		}
+		media := part.InlineData.MIMEType
+		if media != "image/png" && media != "image/jpeg" {
+			return fmt.Errorf("unsupported generated raster MIME %q", media)
+		}
+		format := strings.TrimPrefix(media, "image/")
+		receipt, err := sink.Produce(ctx, common.GeneratedArtifactInput{Producer: "model_inline_image", CallID: callID, OutputIndex: *index, Basename: "generated." + format, MediaType: media, SizeBytes: int64(len(part.InlineData.Data)), Body: bytes.NewReader(part.InlineData.Data)})
+		if err != nil {
+			return err
+		}
+		*index++
+		common.ObserveGeneratedImage(ctx, part.InlineData.Data, format)
+		copy := *part
+		copy.InlineData = nil
+		raw, _ := json.Marshal(receipt)
+		copy.Text = "Saved generated image: " + string(raw)
+		content.Parts[i] = &copy
+	}
+	response.Content = &content
 	return nil
 }

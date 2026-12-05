@@ -61,6 +61,11 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 	if err != nil {
 		return err
 	}
+	if run.Status == store.RunFailed && run.FinishedAt != nil && run.Report.Failure != nil && run.Report.Failure.Kind == store.BotReportFailureHomePrerequisite {
+		// Preclaim failure is already durable operational feedback, not an
+		// Employee outcome requiring model narration or schedule coordination.
+		return nil
+	}
 	if run.MandateRef == nil || !run.Status.Terminal() || !run.UsesHomeHistory() {
 		return nil
 	}
@@ -199,6 +204,17 @@ func ReconcileBotPublications(ctx context.Context, repo store.BotStore, id store
 				continue
 			}
 			if intent.Intent != store.BotOutboxPublish {
+				continue
+			}
+			// A queued continuation can fail Home preparation after its question
+			// intent was committed. That operational outcome is already visible in
+			// durable run activity; it must not re-enter Employee publication.
+			run, readErr := repo.GetRun(ctx, id, *activity.RunID)
+			if readErr != nil {
+				failures = append(failures, readErr)
+				continue
+			}
+			if run.Status == store.RunFailed && run.FinishedAt != nil && run.Report.Failure != nil && run.Report.Failure.Kind == store.BotReportFailureHomePrerequisite {
 				continue
 			}
 			publication, err := publisher.PublishOutcome(ctx, id, *activity.RunID, activity.Sequence)

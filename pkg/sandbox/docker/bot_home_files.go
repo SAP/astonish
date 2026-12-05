@@ -517,7 +517,7 @@ func (db *DockerBackend) mutateHomeFile(ctx context.Context, b *sandbox.BotHomeB
 			return nil, e
 		}
 	}
-	var ready struct{ Commit bool }
+	var ready sandbox.BotHomeFileCommitReady
 	if e = p.response(&ready); e != nil {
 		return nil, e
 	}
@@ -699,7 +699,7 @@ func (db *DockerBackend) CollectBotHomeContentOrphans(ctx context.Context, b *sa
 	if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_complete", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)}); err != nil {
 		return nil, err
 	}
-	var ready struct{ Commit bool }
+	var ready sandbox.BotHomeFileCommitReady
 	if err = p.response(&ready); err != nil {
 		return nil, err
 	}

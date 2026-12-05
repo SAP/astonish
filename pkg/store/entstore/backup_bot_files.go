@@ -214,6 +214,15 @@ func (i *botBackupInventory) inlineRoots(id store.BotID, row botHomeConfiguratio
 }
 
 func (i *botBackupInventory) rootsFromMemory(botID store.BotID, metadata map[string]any) error {
+	registry, err := readBotArtifacts(botID, metadata)
+	if err != nil {
+		return err
+	}
+	for _, a := range registry.Entries {
+		if err := i.add(botBackupObject{Ref: *a.ContentRef, Codec: botBackupLeaf}); err != nil {
+			return err
+		}
+	}
 	value, ok := metadata[botMemoryHeadKey]
 	if !ok {
 		return nil
@@ -358,6 +367,13 @@ func (i *botBackupInventory) children(o botBackupObject, r io.Reader) error {
 		// Outcomes and publication receipts share ActivityReport; these are named
 		// payload projections, not recursive untyped JSON reference searches.
 		if body.Activity.Kind == store.BotActivityReport {
+			var ready store.BotArtifactReady
+			if json.Unmarshal(body.Activity.Payload, &ready) == nil && ready.EventID != "" && strings.HasPrefix(ready.EventID, "bot-artifact-ready:") {
+				if ready.Validate() != nil {
+					return store.ErrBotInvalid
+				}
+				artifacts = append(artifacts, ready.Artifact)
+			}
 			var payload struct {
 				Report    store.BotReport     `json:"report"`
 				Artifacts []store.BotArtifact `json:"artifacts"`
@@ -386,7 +402,17 @@ func (i *botBackupInventory) children(o botBackupObject, r io.Reader) error {
 		if body.BotID != o.Ref.Scope.BotID || body.Event == nil {
 			return store.ErrBotInvalid
 		}
-		// FilePublication state is a public projection with artifact IDs, not refs.
+		// Ready state has one explicit immutable content edge.
+		if value, ok := body.Event.Actions.StateDelta[store.BotArtifactReadyKey]; ok {
+			var ready store.BotArtifactReady
+			if err := botBackupDecodeValue(value, &ready); err != nil {
+				return err
+			}
+			if ready.Validate() != nil {
+				return store.ErrBotInvalid
+			}
+			artifacts = append(artifacts, ready.Artifact)
+		}
 	case botBackupMemory:
 		var body botDiskMemoryCatalogue
 		if err := botBackupDecode(r, &body); err != nil {

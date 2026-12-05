@@ -170,6 +170,8 @@ type EmployeeChatResult struct {
 
 // Send is serial and shares original effective budgets, deadline, model and
 // authority. No model-supplied owner/run/session/authority or fresh caps/grants.
+// EmployeeWorkerControlService is a separate optional capability; existing Send
+// implementations and request/result JSON remain unchanged.
 type EmployeeChatService interface {
 	Send(context.Context, EmployeeChatRequest) (*EmployeeChatResult, error)
 }
@@ -362,7 +364,11 @@ func ProgressDispatchFromContext(ctx context.Context) ProgressDispatch {
 }
 
 type RunRequest struct {
-	PlanMode bool // durable owner-selected mode; never inherited from Home history
+	// ToolExecutionMode is selected by trusted server composition for registry-backed
+	// runs without a policy. A policy, when present, remains authoritative.
+	// This is never accepted from public JSON or inferred from a missing policy.
+	ToolExecutionMode execution.ToolExecutionMode `json:"-"`
+	PlanMode          bool                        // durable owner-selected mode; never inherited from Home history
 	// ProgressYieldRequested is a trusted worker drain signal, never model input.
 	ProgressYieldRequested func() bool
 	// CurrentLease follows supervisor renewals without extending authority.

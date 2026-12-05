@@ -406,7 +406,7 @@ func (b *K8sBackend) mutateHomeFile(ctx context.Context, h *sandbox.BotHomeBindi
 			return nil, err
 		}
 	}
-	var ready struct{ Commit bool }
+	var ready sandbox.BotHomeFileCommitReady
 	if err = p.response(&ready); err != nil {
 		return nil, err
 	}
@@ -570,7 +570,7 @@ func (b *K8sBackend) CollectBotHomeContentOrphans(ctx context.Context, h *sandbo
 	if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_complete", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)}); err != nil {
 		return nil, err
 	}
-	var ready struct{ Commit bool }
+	var ready sandbox.BotHomeFileCommitReady
 	if err = p.response(&ready); err != nil {
 		return nil, err
 	}

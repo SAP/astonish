@@ -235,15 +235,33 @@ func (s *Store) DeleteSandboxSessionInTeam(ctx context.Context, orgDBName, teamS
 
 // SandboxSessionsForTeam returns a SandboxSessionStore for the given org and
 // team. For PostgreSQL mode, opens a connection to the team schema within the
-// org database and returns an Ent-backed store. For SQLite mode, returns nil.
+// org database and returns an Ent-backed store. For SQLite mode, opens the
+// team's SQLite database via ForOrg/ForTeam so each team's sandbox sessions
+// are isolated in its own database rather than falling back to the unscoped
+// process-global JSON file.
 func (s *Store) SandboxSessionsForTeam(_ context.Context, orgSlug, teamSlug string) store.SandboxSessionStore {
-	if s.dialect != DialectPostgres {
+	if orgSlug == "" || teamSlug == "" {
 		return nil
 	}
-
-	orgDB := s.orgDBName(orgSlug)
-	schema := teamSchemaName(teamSlug)
-	return s.sandboxSessionsForSchema(orgDB, schema)
+	switch s.dialect {
+	case DialectPostgres:
+		orgDB := s.orgDBName(orgSlug)
+		schema := teamSchemaName(teamSlug)
+		return s.sandboxSessionsForSchema(orgDB, schema)
+	case DialectSQLite:
+		orgStore, err := s.ForOrg(orgSlug)
+		if err != nil || orgStore == nil {
+			return nil
+		}
+		ts := orgStore.ForTeam(teamSlug)
+		tds, ok := ts.(*teamDataStore)
+		if !ok || tds == nil || tds.client == nil {
+			return nil
+		}
+		return &teamSandboxSessionStore{client: tds.client}
+	default:
+		return nil
+	}
 }
 
 // teamSchemaRef represents a team schema within an org database.

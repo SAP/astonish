@@ -656,6 +656,9 @@ func SandboxTemplateCreateHandler(w http.ResponseWriter, r *http.Request) {
 // SandboxTemplateDeleteHandler handles DELETE /api/sandbox/templates/{name}.
 // Deletes a template (cannot delete @base).
 func SandboxTemplateDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if !allowHostSandboxMutation(w, r) {
+		return
+	}
 	name := mux.Vars(r)["name"]
 	if name == "" {
 		respondError(w, http.StatusBadRequest, "missing template name")
@@ -844,11 +847,15 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 	// cannot skip the owner check.
 	containerName := resolveContainerName(sessRegistry, id)
 	sessionID, found := sessRegistry.ResolveSessionID(id)
-	if containerName == "" || !found || authorizeSandboxSession(w, r, sessRegistry, sessionID) == nil {
-		if containerName == "" || !found {
+	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
+	if containerName == "" || !found || sess == nil {
+		if sess != nil {
 			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
 		}
 		return
+	}
+	if sess.ContainerName != "" {
+		containerName = sess.ContainerName
 	}
 
 	added, err := sessRegistry.ExposePort(containerName, req.Port)
@@ -912,10 +919,19 @@ func SandboxUnexposePortHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Authorize the resolved session ID, not the raw URL segment, so a prefix
+	// cannot skip the owner check.
 	containerName := resolveContainerName(sessRegistry, id)
-	if containerName == "" {
-		respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
+	sessionID, found := sessRegistry.ResolveSessionID(id)
+	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
+	if containerName == "" || !found || sess == nil {
+		if sess != nil {
+			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
+		}
 		return
+	}
+	if sess.ContainerName != "" {
+		containerName = sess.ContainerName
 	}
 
 	removed, err := sessRegistry.UnexposePort(containerName, port)
@@ -967,10 +983,19 @@ func SandboxPinContainerHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Authorize the resolved session ID, not the raw URL segment, so a prefix
+	// cannot skip the owner check.
 	containerName := resolveContainerName(sessRegistry, id)
-	if containerName == "" {
-		respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
+	sessionID, found := sessRegistry.ResolveSessionID(id)
+	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
+	if containerName == "" || !found || sess == nil {
+		if sess != nil {
+			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
+		}
 		return
+	}
+	if sess.ContainerName != "" {
+		containerName = sess.ContainerName
 	}
 
 	if err := sessRegistry.SetPinned(containerName, req.Pinned); err != nil {
@@ -1001,11 +1026,15 @@ func SandboxListExposedPortsHandler(w http.ResponseWriter, r *http.Request) {
 
 	containerName := resolveContainerName(sessRegistry, id)
 	sessionID, found := sessRegistry.ResolveSessionID(id)
-	if containerName == "" || !found || authorizeSandboxSession(w, r, sessRegistry, sessionID) == nil {
-		if containerName == "" || !found {
+	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
+	if containerName == "" || !found || sess == nil {
+		if sess != nil {
 			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
 		}
 		return
+	}
+	if sess.ContainerName != "" {
+		containerName = sess.ContainerName
 	}
 
 	entry := sessRegistry.GetByContainerName(containerName)

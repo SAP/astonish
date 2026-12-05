@@ -476,10 +476,10 @@ type SandboxSessionStore interface {
 // SandboxSessionProvider is an optional interface that PlatformBackend
 // implementations can satisfy to provide team-scoped sandbox session stores.
 // Used by the sandbox backend to create DB-backed session registries for
-// cross-replica consistency in multi-node deployments.
+// tenant isolation and cross-replica consistency.
 //
-// SQLite deployments return nil (single-node, file-based registry is fine).
-// PostgreSQL deployments return a store backed by the team's schema.
+// Both PostgreSQL (team schema) and SQLite (per-team database) platform
+// deployments return a store scoped to the team.
 type SandboxSessionProvider interface {
 	// SandboxSessionsForTeam returns a SandboxSessionStore for the given
 	// org and team, or nil if DB-backed sessions are not supported.

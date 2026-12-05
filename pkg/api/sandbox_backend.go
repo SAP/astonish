@@ -109,12 +109,12 @@ func buildPGSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
 // sandboxSessionRegistryForRequest returns the sandbox SessionRegistry that
 // the caller is allowed to see, scoped to the request's tenant.
 //
-// In platform (multi-tenant / PostgreSQL) mode it returns the DB-backed
-// registry for the caller's org/team via buildPGSessionRegistry, so lookups
-// (List, ResolveSessionID, GetByContainerName, ...) only observe that team's
-// sandbox sessions. In personal / single-tenant (SQLite) mode
-// buildPGSessionRegistry returns nil and we fall back to the local
-// file-based registry, which is adequate because there is only one tenant.
+// In platform (multi-tenant / PostgreSQL or SQLite) mode it returns the
+// DB-backed registry for the caller's org/team via buildPGSessionRegistry,
+// so lookups (List, ResolveSessionID, GetByContainerName, ...) only observe
+// that team's sandbox sessions. In personal / single-tenant mode without a
+// platform backend or tenant context, buildPGSessionRegistry returns nil and
+// we fall back to the local file-based registry.
 //
 // SECURITY: sandbox container-management handlers MUST obtain their registry
 // through this helper rather than calling sandbox.NewSessionRegistry()

@@ -73,4 +73,23 @@ func TestSandboxAccessAcceptance(t *testing.T) {
 	if prune.Code != http.StatusForbidden {
 		t.Fatalf("non-admin prune status = %d, want 403", prune.Code)
 	}
+
+	if _, err := fix.registry.ExposePort("astonish-session-owner", 3000); err != nil {
+		t.Fatalf("ExposePort: %v", err)
+	}
+	unexpose := httptest.NewRecorder()
+	SandboxUnexposePortHandler(unexpose, portRouteRequest(mate, http.MethodDelete,
+		"/api/sandbox/containers/astonish/expose/3000", "",
+		map[string]string{"id": "astonish", "port": "3000"}))
+	if unexpose.Code != http.StatusNotFound || !fix.registry.IsPortExposed("astonish-session-owner", 3000) {
+		t.Fatalf("teammate unexpose status = %d (want 404), port exposed = %v", unexpose.Code, fix.registry.IsPortExposed("astonish-session-owner", 3000))
+	}
+
+	pin := httptest.NewRecorder()
+	SandboxPinContainerHandler(pin, portRouteRequest(mate, http.MethodPost,
+		"/api/sandbox/containers/astonish/pin", `{"pinned":true}`,
+		map[string]string{"id": "astonish"}))
+	if pin.Code != http.StatusNotFound {
+		t.Fatalf("teammate pin status = %d, want 404", pin.Code)
+	}
 }

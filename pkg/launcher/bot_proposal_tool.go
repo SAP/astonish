@@ -260,12 +260,22 @@ func (t *botProposalTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest
 	if ctx == nil {
 		return store.ErrBotForbidden
 	}
-	binding := t.binding.declarations.bind(t.binding, req)
-	bound := botBoundToolContext{Context: ctx, owner: binding.bind(ctx)}
-	if err := binding.check(bound); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := t.botRunnableTool.ProcessRequest(bound, req); err != nil {
+	if err := t.binding.owner.Err(); err != nil {
+		return err
+	}
+	var declarationContext tool.Context = ctx
+	if !pureToolDeclaration(t.botRunnableTool) {
+		binding := t.binding.declarations.bind(t.binding, req)
+		bound := botBoundToolContext{Context: ctx, owner: binding.bind(ctx)}
+		if err := binding.check(bound); err != nil {
+			return err
+		}
+		declarationContext = bound
+	}
+	if err := t.botRunnableTool.ProcessRequest(declarationContext, req); err != nil {
 		return err
 	}
 	if req != nil && req.Tools != nil {

@@ -1,0 +1,98 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/SAP/astonish/pkg/store"
+
+	"github.com/SAP/astonish/pkg/common"
+	"github.com/SAP/astonish/pkg/execution"
+)
+
+// ToolInvocationReceipt attests only that authorized dispatch joined and returned.
+// Failed reports are completed invocations, never successful effect attestations.
+// It is not a source-read receipt or independent verification of external effects.
+// Its fields are private: result JSON cannot mint an invocation receipt.
+type ToolInvocationReceipt struct {
+	binding  *ToolNonexecutionReceipt
+	conflict bool
+}
+
+func (r ToolInvocationReceipt) ValidFor(identity execution.BotRunIdentity, callID, target, digest string) bool {
+	return !r.conflict && r.binding.ValidFor(identity, callID, target, digest)
+}
+
+// ToolInvocationSucceeded recognizes a positive returned result, not semantic task success.
+// Known negative envelopes and nonzero shell exits never become success evidence.
+func ToolInvocationSucceeded(result map[string]any, err error) bool {
+	if !common.ToolResultSucceeded(result, err) {
+		return false
+	}
+	if value, exists := result["exit_code"]; exists && fmt.Sprint(value) != "0" {
+		return false
+	}
+	if value, exists := result["isError"]; exists && value != false {
+		return false
+	}
+	if child, ok := result["result"].(map[string]any); ok && !ToolInvocationSucceeded(child, nil) {
+		return false
+	}
+	return true
+}
+
+// RecordToolInvocationCompletion is called only after the authorized continuation
+// joins and returns. A trusted policy is necessary but never dispatch authority.
+func RecordToolInvocationCompletion(ctx context.Context, callID, target string, args any, result map[string]any, err error) bool {
+	ledger, _ := ctx.Value(toolOutcomesKey{}).(*ToolOutcomes)
+	policy := execution.RunPolicyFromContext(ctx)
+	identity, valid := execution.BotRunIdentityFromContext(ctx)
+	if ledger == nil || !valid || policy == nil || policy.Identity() != identity || !policy.TrustsTool(target) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrBotConflict) || errors.Is(err, store.ErrBotForbidden) || errors.Is(err, store.ErrBotExpired) || errors.Is(err, ErrBudgetExceeded) {
+		return false
+	}
+	var runFailure *RunError
+	if errors.As(err, &runFailure) && (runFailure.TerminalForAttempt || runFailure.UncertainEffect) {
+		return false
+	}
+	if _, budgetFailure := BudgetFailureMessage(err); budgetFailure || errors.Is(err, ErrProgressBoundaryUnsafe) {
+		return false
+	}
+	var policyFailure interface{ ApprovalRequired() bool }
+	if errors.As(err, &policyFailure) {
+		return false
+	}
+	binding := NewToolNonexecutionOutcome(ctx, callID, target, args, ToolFeedbackTerminal).Nonexecution
+	if binding == nil {
+		return false
+	}
+	// Validate JSON representability but do not promote returned bytes into effect evidence.
+	if _, err := json.Marshal(result); err != nil {
+		return false
+	}
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	if ledger.invocations == nil {
+		ledger.invocations = make(map[string]ToolInvocationReceipt)
+	}
+	if prior, exists := ledger.invocations[callID]; exists {
+		prior.conflict = true
+		ledger.invocations[callID] = prior
+		return false
+	}
+	ledger.invocations[callID] = ToolInvocationReceipt{binding: binding}
+	return true
+}
+
+func TakeToolInvocationCompletion(ctx context.Context, callID string) ToolInvocationReceipt {
+	ledger, _ := ctx.Value(toolOutcomesKey{}).(*ToolOutcomes)
+	if ledger == nil {
+		return ToolInvocationReceipt{}
+	}
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	receipt := ledger.invocations[callID]
+	delete(ledger.invocations, callID)
+	return receipt
+}

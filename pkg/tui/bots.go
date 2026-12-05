@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -478,11 +477,10 @@ func (m model) renderBotsOverlay() string {
 		}
 		if len(m.bots.decisions) > 0 {
 			a := m.bots.decisions[m.bots.cursor]
-			raw, _ := json.MarshalIndent(a.Action, "", "  ")
 			if a.Interaction != nil {
 				m.renderBotQuestion(&s, a)
 			}
-			fmt.Fprintf(&s, "\nRun: %s  Version: %d\nDigest: %s\nExpires: %s\n%s\n", a.RunID, a.Version, a.ActionDigest, a.ExpiresAt.Format(time.RFC3339), raw)
+			fmt.Fprintf(&s, "\nRun: %s  Version: %d\nDigest: %s\nExpires: %s\n%s\n", a.RunID, a.Version, a.ActionDigest, a.ExpiresAt.Format(time.RFC3339), renderBotActionDescription(a.Action))
 		}
 		if m.bots.confirm != "" {
 			fmt.Fprintf(&s, "\nConfirm %s for this exact action: Enter (Esc cancels)", m.bots.confirm)

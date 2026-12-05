@@ -21,10 +21,13 @@ import (
 // fencing, sandbox readiness and shared usage accounting. A policy alone is not
 // an execution guard. No production readiness adapter is installed here.
 type RunPreparation struct {
-	Mandate       *MandateExecution
-	Authorization execution.BotTurnAuthorizer
-	Policy        *execution.RunPolicy
-	Budget        execution.RunBudget
+	// ToolExecutionMode is private server-selected guidance and dispatch mode for
+	// registry-backed runs; the zero value preserves classified execution.
+	ToolExecutionMode execution.ToolExecutionMode `json:"-"`
+	Mandate           *MandateExecution
+	Authorization     execution.BotTurnAuthorizer
+	Policy            *execution.RunPolicy
+	Budget            execution.RunBudget
 }
 type RunReadiness func(context.Context, store.BotRunInput) (RunPreparation, error)
 
@@ -305,7 +308,7 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 	input.Run.Lease = lease
 	input.Run.Status = store.RunRunning
 	input.Run.StartedAt = &now
-	request := RunRequest{PlanMode: input.PlanMode, Task: input.Task.Clone(), Work: input.Work.Clone(), Mandate: prepared.Mandate, Bot: input.Bot, Version: input.Version, Run: input.Run, Principal: p, Authorization: prepared.Authorization, Interactive: prepared.Mandate == nil && input.Run.IsInteractiveChat(), Policy: prepared.Policy, Budget: prepared.Budget, Goals: input.Goals, Instructions: input.Instructions, Attachments: input.Attachments, Now: now}
+	request := RunRequest{ToolExecutionMode: prepared.ToolExecutionMode, PlanMode: input.PlanMode, Task: input.Task.Clone(), Work: input.Work.Clone(), Mandate: prepared.Mandate, Bot: input.Bot, Version: input.Version, Run: input.Run, Principal: p, Authorization: prepared.Authorization, Interactive: prepared.Mandate == nil && input.Run.IsInteractiveChat(), Policy: prepared.Policy, Budget: prepared.Budget, Goals: input.Goals, Instructions: input.Instructions, Attachments: input.Attachments, Now: now}
 	request.Progress = input.Progress.Clone()
 	request.ProgressYieldRequested = s.config.ProgressYieldRequested
 	request.ProgressStore, _ = s.config.Store.(store.BotProgressStore)

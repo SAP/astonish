@@ -104,8 +104,20 @@ func TestBotStartupAdapterReadsCloseOnFailure(t *testing.T) {
 
 type startupFailureStore struct {
 	store.BotStore
-	ctx context.Context
-	err error
+	ctx    context.Context
+	err    error
+	runErr error
+}
+
+func (s *startupFailureStore) GetRun(ctx context.Context, id store.BotID, runID store.RunID) (*store.BotRun, error) {
+	s.ctx = ctx
+	if !startupReadsActive(ctx) {
+		return nil, errors.New("missing startup operation")
+	}
+	if s.runErr != nil {
+		return nil, s.runErr
+	}
+	return &store.BotRun{BotID: id, ID: runID, Status: store.RunQueued}, nil
 }
 
 func (s *startupFailureStore) Get(ctx context.Context, _ uuid.UUID) (*store.Bot, error) {
@@ -116,13 +128,20 @@ func (s *startupFailureStore) Get(ctx context.Context, _ uuid.UUID) (*store.Bot,
 	return nil, s.err
 }
 func TestBotStartupReadsCloseOnPreflightFailure(t *testing.T) {
-	want := errors.New("preflight storage failure")
-	repo := &startupFailureStore{err: want}
-	w := &BotWorker{}
-	if err := w.execute(context.Background(), repo, nil, uuid.New(), uuid.New()); !errors.Is(err, want) {
-		t.Fatal(err)
-	}
-	if repo.ctx == nil || startupReadsActive(repo.ctx) {
-		t.Fatal("failed startup retained immutable bytes")
+	for _, stage := range []string{"queued-run", "existing-home"} {
+		t.Run(stage, func(t *testing.T) {
+			want := errors.New("preflight storage failure")
+			repo := &startupFailureStore{err: want}
+			if stage == "queued-run" {
+				repo.runErr = want
+			}
+			w := &BotWorker{}
+			if err := w.execute(context.Background(), repo, nil, uuid.New(), uuid.New()); !errors.Is(err, want) {
+				t.Fatal(err)
+			}
+			if repo.ctx == nil || startupReadsActive(repo.ctx) {
+				t.Fatal("failed startup retained immutable bytes")
+			}
+		})
 	}
 }

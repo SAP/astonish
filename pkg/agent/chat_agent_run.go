@@ -1031,10 +1031,21 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 		// Build BeforeModelCallbacks
 		var beforeModelCallbacks []llmagent.BeforeModelCallback
-		if progress := bot.ProgressControllerFromContext(ctx); progress != nil && turnOverrides != nil && turnOverrides.Bot != nil {
+		if BotWorkerBoundaryFromContext(ctx) != nil {
 			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
 				if c.EndModelPreparation != nil {
 					c.EndModelPreparation()
+				}
+				return nil, runBotWorkerBoundary(call, req)
+			})
+		}
+		if progress := bot.ProgressControllerFromContext(ctx); (BotWorkerBoundaryFromContext(ctx) == nil || !BotWorkerBoundaryFromContext(ctx).WorkerOnly) && progress != nil && turnOverrides != nil && turnOverrides.Bot != nil {
+			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
+				if c.EndModelPreparation != nil {
+					c.EndModelPreparation()
+				}
+				if hook := BotWorkerBoundaryFromContext(call); hook != nil && hook.ControlOnly {
+					return nil, nil
 				}
 				decision, err := progress.Check(call)
 				if err != nil {
@@ -1153,6 +1164,12 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		}}, beforeToolCallbacks...)
 		codeLoop := newCodePlanLoop(ctx)
 		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{codeLoop.beforeTool}, beforeToolCallbacks...)
+		// Keep cooperative cancellation outside botNativeCallbacks. Sealed Employee
+		// orchestration must control the worker without waiting for its effect lane;
+		// all executable/deferred tools still require the permit and policy checks.
+		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(call tool.Context, called tool.Tool, _ map[string]any) (map[string]any, error) {
+			return nil, permitBotWorkerTool(call, called)
+		}}, beforeToolCallbacks...)
 		beforeModelCallbacks = append(beforeModelCallbacks, codeLoop.beforeModel)
 		mainThreadTools := append([]tool.Tool(nil), c.Tools...)
 		llmAgent, err := llmagent.New(llmagent.Config{

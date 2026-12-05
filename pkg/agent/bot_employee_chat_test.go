@@ -100,6 +100,66 @@ func TestEmployeeChatServiceReturnReceipt(t *testing.T) {
 	}
 }
 
+func TestEmployeeArtifactInspectionSealedDispatch(t *testing.T) {
+	base := botPolicyContext(t, botBoundaryContext(t), nil, nil)
+	id, _ := execution.BotRunIdentityFromContext(base)
+	id.ActorID = uuid.NewString()
+	base = bot.WithEmployeeChatService(execution.WithBotRunIdentity(base, id), employeeChatTestService{})
+	base, _ = bot.WithToolOutcomes(base)
+	laneCalls := 0
+	base = WithBotWorkerBoundary(base, &BotWorkerBoundary{PermitTool: func(context.Context) error { laneCalls++; return errors.New("lane held") }})
+	ctx := employeeChatReceiptContext{Context: &contextToolContext{minimalReadonlyContext{Context: base}}, id: "inspect-call"}
+	artifact := uuid.NewString()
+	calls := 0
+	raw, err := functiontool.New(functiontool.Config{Name: "employee_artifact_inspect", Description: "local bytes"}, func(tool.Context, struct {
+		ArtifactID string `json:"artifact_id"`
+	}) (*BotEmployeeArtifactInspectionReceipt, error) {
+		calls++
+		return &BotEmployeeArtifactInspectionReceipt{ArtifactID: artifact, RunID: id.RunID.String(), HomeID: uuid.NewString(), MediaType: "text/plain", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Status: "text_read"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := botNativeCallbacks(nil, nil)[0]
+	args := map[string]any{"artifact_id": artifact}
+	if _, err := cb(ctx, raw, args); err == nil || calls != 0 {
+		t.Fatal("name-only inspection bypass")
+	}
+	bot.TakeToolOutcome(ctx, ctx.FunctionCallID())
+	sealed, err := NewBotEmployeeArtifactInspectionTool(raw, func(c tool.Context) (tool.Context, error) { return c, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cb(ctx, sealed, args); err != nil || calls != 1 || laneCalls != 0 {
+		t.Fatalf("sealed inspection: %v calls=%d lane=%d", err, calls, laneCalls)
+	}
+	outcome, found := bot.TakeToolOutcome(ctx, ctx.FunctionCallID())
+	if !found || len(outcome.Unchanged) != 1 || len(outcome.Changed) != 0 || len(outcome.Artifacts) != 0 {
+		t.Fatalf("inspection attestation: %+v found=%v", outcome, found)
+	}
+	req := &model.LLMRequest{}
+	if err := sealed.(proposalCaptureRunnable).ProcessRequest(ctx, req); err != nil || req.Tools[sealed.Name()] != sealed {
+		t.Fatal("raw inspection registered")
+	}
+	cancelled, cancel := context.WithCancel(base)
+	cancel()
+	cancelCtx := employeeChatReceiptContext{Context: &contextToolContext{minimalReadonlyContext{Context: cancelled}}, id: "inspect-call"}
+	if _, err := cb(cancelCtx, sealed, args); err == nil || calls != 1 {
+		t.Fatal("cancelled inspection ran")
+	}
+	foreign := employeeChatReceiptContext{Context: ctx, id: "other-call"}
+	bad, _ := NewBotEmployeeArtifactInspectionTool(raw, func(tool.Context) (tool.Context, error) { return foreign, nil })
+	if _, err := cb(ctx, bad, args); err == nil || calls != 1 {
+		t.Fatal("call ID binding changed")
+	}
+	if err := AuthorizeBotTool(base, "employee_artifact_inspect", args); err == nil {
+		t.Fatal("global classifier widened")
+	}
+	if employeeArtifactInspectionReturned(map[string]any{"result": &bot.EmployeeChatResult{WorkerID: uuid.NewString(), Status: bot.EmployeeChatCompleted}}, nil, id, args) {
+		t.Fatal("worker result treated as inspection")
+	}
+}
+
 type employeeChatTestService struct{}
 
 func (employeeChatTestService) Send(context.Context, bot.EmployeeChatRequest) (*bot.EmployeeChatResult, error) {

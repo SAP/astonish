@@ -202,8 +202,9 @@ class EmployeeAcceptanceTests(unittest.TestCase):
                             ('presentation', 'TestBotHistoryStreamHTTPAcceptance')):
             self.assertIn(test, driver.EMPLOYEE_GATES[phase]['./pkg/api'])
         for (package, test), markers in driver.EMPLOYEE_MARKERS.items():
-            phase = 'contracts' if package == './pkg/launcher' else 'delivery'
-            self.assertIn(test, driver.employee_required(package, driver.EMPLOYEE_GATES[phase][package]))
+            phases = [phase for phase, gates in driver.EMPLOYEE_GATES.items()
+                      if package in gates and test in driver.employee_required(package, gates[package])]
+            self.assertTrue(phases, (package, test))
             self.assertTrue(markers)
 
     def test_original_authority_expiry_requires_both_scopes_and_negative_control(self):

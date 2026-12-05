@@ -166,7 +166,9 @@ func TestBotKnowledgeProductionWiringEveryTurnWithoutPublisher(t *testing.T) {
 			if err = w.reconcileKnowledge(auth, live, ss, *b); err != nil {
 				t.Fatal(err)
 			}
-			if live.pages != 1 || live.rows != 1 {
+			// The report-only reader includes the source intent and atomic final receipt.
+			// The receipt has no knowledge_source and must not create another extraction.
+			if live.pages != 1 || live.rows != 2 {
 				t.Fatalf("live report pages=%d rows=%d", live.pages, live.rows)
 			}
 			if llm.calls != 0 {

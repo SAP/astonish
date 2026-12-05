@@ -501,7 +501,7 @@ func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, lea
 	home := testRetainedContentBackend(t, backend)
 	var prepared, cleaned atomic.Int32
 	shared := &launcher.ChatCatalogResources{Pool: pool}
-	worker, err := NewBotWorker(BotWorkerConfig{Backend: backend, Sandbox: home, Pool: pool, WorkerID: "process-" + mode, TurnRegistry: turns, MandatePolicy: newProductionBotMandatePolicy(backend, &config.AppConfig{}), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+	worker, err := NewBotWorker(BotWorkerConfig{ToolExecutionMode: classifiedBotExecutionMode(), Backend: backend, Sandbox: home, Pool: pool, WorkerID: "process-" + mode, TurnRegistry: turns, MandatePolicy: newProductionBotMandatePolicy(backend, &config.AppConfig{}), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 		return llm, nil
 	}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		prepared.Add(1)
@@ -517,7 +517,7 @@ func runConfiguredProcessAdmission(t *testing.T, scope store.BotScope, mode, lea
 			return nil, err
 		}
 		copy := *shared
-		return &launcher.BotChatSafeResources{ChatConfig: local, ProviderFactory: provider.GetProvider, Catalog: &copy, WorkspaceDir: "/workspace", PolicyRuntime: productionBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned.Add(1) }}, nil
+		return &launcher.BotChatSafeResources{ChatConfig: local, ProviderFactory: provider.GetProvider, Catalog: &copy, WorkspaceDir: "/workspace", PolicyRuntime: classifiedBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned.Add(1) }}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

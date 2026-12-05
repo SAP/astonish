@@ -157,6 +157,47 @@ func TestEmployeeWorkerFactoryTools(t *testing.T) {
 	if got.WorkerFactory == nil || got.Agent.ToolIndex.GetToolEntry("employee_chat") == nil {
 		t.Fatal("missing Employee orchestration")
 	}
+	controlNames := []string{"employee_worker_start", "employee_worker_observe", "employee_worker_steer", "employee_worker_stop", "employee_worker_continue", "employee_worker_await", "employee_artifact_inspect"}
+	for _, name := range controlNames {
+		entry := got.Agent.ToolIndex.GetToolEntry(name)
+		if entry == nil {
+			t.Fatalf("Employee missing sealed control %s", name)
+		}
+		// A retained seal remains forbidden after crossing a mode boundary or
+		// presenting a different conversation; no service request is dispatched.
+		binding := botFactoryModelForTest(t, got.Agent.LLM).binding
+		args := map[string]any{"worker_id": uuid.NewString(), "expected_sequence": float64(0)}
+		switch name {
+		case "employee_artifact_inspect":
+			args = map[string]any{"artifact_id": uuid.NewString()}
+		case "employee_worker_start":
+			args = map[string]any{"message": "work"}
+		case "employee_worker_steer", "employee_worker_continue":
+			args["message"] = "correct"
+		case "employee_worker_await":
+			args["condition"], args["wait_millis"] = "progress", float64(5)
+		}
+		for _, mode := range []string{"worker", "research", "control", "title", "foreign-session"} {
+			oldRun := binding.req.Run
+			binding.workerOnly, binding.researchOnly = mode == "worker", mode == "research"
+			if mode == "control" {
+				binding.req.Run.Intent = store.BotIntentConversation
+			}
+			if mode == "title" {
+				binding.req.Run.TitleConfirmation = &store.BotTitleConfirmation{State: store.BotTitleConfirmationNeedsQuestion}
+			}
+			callSession := f.req.Run.SessionID.String()
+			if mode == "foreign-session" {
+				callSession = uuid.NewString()
+			}
+			call := employeeInteractiveToolContext{botFactoryHandoffContext{base: binding.owner, session: callSession, functionCallID: "retained-control"}}
+			_, callErr := entry.Tool.(botRunnableTool).Run(call, args)
+			binding.workerOnly, binding.researchOnly, binding.req.Run = false, false, oldRun
+			if !errors.Is(callErr, store.ErrBotForbidden) {
+				t.Fatalf("retained %s mode %s: %v", name, mode, callErr)
+			}
+		}
+	}
 	if got.Agent.SubAgentManager != nil || len(got.Agent.Toolsets) != 0 {
 		t.Fatal("Employee retains execution manager/toolsets")
 	}
@@ -188,7 +229,7 @@ func TestEmployeeWorkerFactoryTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer worker.Cleanup()
-	for _, name := range []string{"ask_user", "employee_chat"} {
+	for _, name := range append([]string{"ask_user", "employee_chat"}, controlNames...) {
 		if worker.Agent.ToolIndex.GetToolEntry(name) != nil {
 			t.Fatalf("private worker exposes %s", name)
 		}
@@ -1506,5 +1547,26 @@ func TestBotChatFactoryRuntimeToolless(t *testing.T) {
 	}
 	if result.Status != store.RunSucceeded || result.Report.Summary != "controlled result" || f.scopeCleaned != 1 || f.safeCleaned != 1 {
 		t.Fatalf("result=%+v cleanup=%d/%d", result, f.scopeCleaned, f.safeCleaned)
+	}
+}
+
+func TestBotChatFactoryFinalViewCleanup(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	prepare := f.cfg.Prepare
+	f.cfg.Prepare = func(c context.Context, q bot.RunRequest, s *BotChatScope) (*BotChatSafeResources, error) {
+		safe, err := prepare(c, q, s)
+		if err != nil {
+			return safe, err
+		}
+		// Invalid composition fails before final view construction and still owns cleanup.
+		safe.Catalog.Prepared = true
+		return safe, nil
+	}
+	got, err := f.construct(t)
+	if err == nil || got != nil {
+		t.Fatal("invalid catalog reached final Employee view")
+	}
+	if f.scopeCleaned != 1 || f.safeCleaned != 1 {
+		t.Fatalf("construction failure cleanup=%d/%d", f.scopeCleaned, f.safeCleaned)
 	}
 }

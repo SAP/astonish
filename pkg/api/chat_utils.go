@@ -210,6 +210,21 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 		}
 		out.Events = append(out.Events, ChatEvent{ID: fmt.Sprintf("%s/%s/%d", p.SessionID, clean.ID, len(out.Events)), Type: kind, Data: data, Timestamp: clean.Timestamp})
 	}
+	if value, ok := clean.Actions.StateDelta[store.BotFinalOutcomeKey]; ok {
+		raw, _ := json.Marshal(value)
+		o, err := store.DecodeBotFinalOutcomeJSON(raw)
+		if err != nil {
+			return out, err
+		}
+		out.RunID, out.TurnID, out.Sequence = o.RunID, clean.InvocationID, o.RunState.StateSequence
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return out, err
+		}
+		data["invocationId"] = clean.InvocationID
+		appendEvent("bot_final_outcome_v1", data)
+		return out, nil
+	}
 	if value, ok := clean.Actions.StateDelta["bot_runtime_event"]; ok {
 		raw, _ := json.Marshal(value)
 		var runtime bot.RuntimeEvent
@@ -227,7 +242,7 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 			}
 		}
 	}
-	for _, key := range []string{store.BotRunStateKey, store.BotOperationKey, store.BotFilePublicationKey, agent.PlanSnapshotStateKey} {
+	for _, key := range []string{store.BotRunStateKey, store.BotOperationKey, store.BotArtifactReadyKey, store.BotFilePublicationKey, agent.PlanSnapshotStateKey} {
 		if value, ok := clean.Actions.StateDelta[key]; ok {
 			if key == agent.PlanSnapshotStateKey {
 				if snapshot, valid := decodePlanSnapshot(value); valid {
@@ -1299,6 +1314,12 @@ func fileTypeFromExt(ext string) string {
 func summarizeToolResult(resp map[string]any) interface{} {
 	if resp == nil {
 		return nil
+	}
+	// Keep failure provenance for Studio and terminal consumers. Flattening an
+	// error to text makes EOF look like a successful scalar result; partial output
+	// must not mask a failure either.
+	if failure, ok := resp["error"]; ok && failure != nil && failure != "" {
+		return resp
 	}
 	if v, ok := resp["result"]; ok {
 		if s, ok := v.(string); ok {

@@ -1,5 +1,7 @@
+import { isBotFinalOutcome, BotFinalOutcomeEvent } from '@/api/botFinalOutcome'
 import { BotPublicationDelivery } from './bots/BotFilesPanel'
-import { isBotFilePublication } from '@/api/botFiles'
+import BotArtifactView from './bots/BotArtifactView'
+import { isBotArtifactReady, BotArtifactEvent, isBotFilePublication } from '@/api/botFiles'
 import { BotStatus } from '../api/bots'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Send, Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Square, Copy, Check, Code, RotateCcw, Clock, Search, Users, User, Info, FileText, Globe, ListChecks, AppWindow, Brain, Paperclip, X, Bug } from 'lucide-react'
@@ -305,7 +307,7 @@ interface StudioChatProps {
   hideSidebar?: boolean
   botRoute?: import('./bots/botRoute').BotRoute
   userId?: string
-  botThread?: { botId: string; scope: import('../api/bots').BotScope; readOnly: boolean; status?: import('../api/bots').BotStatusValue; toolFree?: boolean; pendingApprovalIds?: string[]; questionApprovalIds?: string[]; questionApprovalAnchors?: { reviewId: string; questionId: string }[]; renderReview?: (kind: 'proposal' | 'approval', id: string, question?: import('@/api/questions').Question) => React.ReactNode; operations?: BotOperationView[]; decisionsReadOnly?: boolean; runStates?: BotRunState[]; onOperationsChange?: (operations: BotOperationView[]) => void; onSend: (text: string, attachments?: AttachmentPayload[], operations?: BotOperationView[]) => Promise<import('../api/botReviews').BotMessageReceipt | void> }
+  botThread?: { artifacts?: import('@/api/botFiles').BotArtifactRecord[]; homeId?: string; onArtifactsChange?: () => void; botId: string; scope: import('../api/bots').BotScope; readOnly: boolean; status?: import('../api/bots').BotStatusValue; toolFree?: boolean; pendingApprovalIds?: string[]; questionApprovalIds?: string[]; questionApprovalAnchors?: { reviewId: string; questionId: string }[]; renderReview?: (kind: 'proposal' | 'approval', id: string, question?: import('@/api/questions').Question) => React.ReactNode; operations?: BotOperationView[]; decisionsReadOnly?: boolean; runStates?: BotRunState[]; onOperationsChange?: (operations: BotOperationView[]) => void; onSend: (text: string, attachments?: AttachmentPayload[], operations?: BotOperationView[]) => Promise<import('../api/botReviews').BotMessageReceipt | void> }
   initialSessionId?: string | null
   pendingChatMessage?: { message: string; systemContext?: string } | null
   onPendingChatMessageConsumed?: () => void
@@ -1203,6 +1205,33 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       setGenerationProgress(null)
       setMessages(finalizeStreamingAgentText)
     }
+    if (botThreadRef.current && eventType === BotFinalOutcomeEvent) {
+      const thread = botThreadRef.current
+      // Canonical transport metadata is not part of the strict outcome DTO.
+      const { _projection, timestamp, invocationId, ...payload } = data
+      if (!isBotFinalOutcome(payload) || payload.bot_id !== thread.botId || payload.home_session_id !== sessionId || (thread.homeId && payload.home_id !== thread.homeId)) return
+      const outcome = payload
+      // React batches these updates in this sole live/replay callback. Only the
+      // ordered matching run advances; never set generic transport Done.
+      setBotRunStates(prev => mergeBotRunState(prev, outcome.run_state, thread.botId, sessionId))
+      setGenerationProgress(null)
+      setMessages(prev => {
+        if (prev.some(m => (m as ChatMsg & { eventId?: string }).eventId === outcome.event_id || m.type === 'bot_file_publication' && m.publication.event_id === outcome.event_id)) return prev
+        const finalized = finalizeStreamingAgentText(prev)
+        return outcome.file_publication
+          ? [...finalized, { type: 'bot_file_publication', publication: outcome.file_publication, eventId: outcome.event_id, invocationId: `bot-report:${outcome.run_id}` }]
+          : [...finalized, { type: 'agent', content: outcome.final_text, eventId: outcome.event_id, invocationId: `bot-report:${outcome.run_id}`, timestamp: outcome.run_state.committed_at, _streaming: false }]
+      })
+      if (outcome.file_publication) thread.onArtifactsChange?.()
+      return
+    }
+    if (botThreadRef.current && eventType === BotArtifactEvent.Ready) {
+      if (!isBotArtifactReady(data) || data.bot_id !== botThreadRef.current.botId || data.home_session_id !== sessionId || (botThreadRef.current.homeId && data.home_id !== botThreadRef.current.homeId)) return
+      const ready = data
+      setMessages(prev => prev.some(m => m.type === 'bot_artifact_ready' && m.ready.artifact_id === ready.artifact_id) ? prev : [...finalizeStreamingAgentText(prev), { type: 'bot_artifact_ready', ready }])
+      botThreadRef.current.onArtifactsChange?.()
+      return
+    }
     if (botThreadRef.current && eventType === 'bot_operation') {
       const botId = botThreadRef.current.botId
       if (!isBotOperation(data) || data.bot_id !== botId || data.home_session_id !== sessionId) return
@@ -1221,6 +1250,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       return
     }
     if (botThreadRef.current && eventType === 'bot_review') {
+      botThreadRef.current.onArtifactsChange?.()
       if (data.kind !== 'proposal' && data.kind !== 'approval') return
       const kind = data.kind
       const reviewId = String(data.review_id || data.reviewId || '')
@@ -3290,8 +3320,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                 )
               }
 
+              if (msg.type === 'bot_artifact_ready') {
+                return botThread ? <BotArtifactView key={msg.ready.event_id} artifact={msg.ready.artifact} botId={msg.ready.bot_id} scope={botThread.scope} reviewState={botThread.artifacts?.find(a => a.id === msg.ready.artifact_id)?.review_state || msg.ready.review_state} reviewSummary={botThread.artifacts?.find(a => a.id === msg.ready.artifact_id)?.review_summary} /> : null
+              }
               if (msg.type === 'bot_file_publication') {
-                return botThread ? <BotPublicationDelivery key={msg.publication.event_id} publication={msg.publication} scope={botThread.scope} /> : null
+                return botThread ? <BotPublicationDelivery key={msg.publication.event_id} publication={{ ...msg.publication, artifacts: msg.publication.artifacts.filter(a => !messages.some(m => m.type === 'bot_artifact_ready' && m.ready.artifact_id === a.id)) }} scope={botThread.scope} /> : null
               }
 
               if (msg.type === 'artifact') {

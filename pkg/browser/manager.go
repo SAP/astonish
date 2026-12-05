@@ -542,12 +542,19 @@ func (m *Manager) clearBrowserConnectionLocked() {
 	m.pages = make(map[proto.TargetTargetID]*PageState)
 	m.pagesMu.Unlock()
 	m.detachLocalBrowserLocked()
+	// The container CDP socket is owned separately from Chromium's process.
+	// Detach it instead of sending Browser.close over a dead (or shared) socket.
+	if m.containerDisconnect != nil {
+		_ = m.containerDisconnect()
+		m.containerDisconnect = nil
+		m.browser = nil
+	}
 	if m.browser != nil {
 		b := m.browser
 		m.browser = nil
 		func() {
 			defer func() { _ = recover() }()
-			_ = b.Close()
+			_ = b.Timeout(2 * time.Second).Close()
 		}()
 	}
 	if m.browserProcess != nil {
@@ -634,8 +641,11 @@ func (m *Manager) isBrowserDead(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "closed pipe") ||
+	if strings.Contains(msg, "file already closed") || strings.Contains(msg, "closed pipe") ||
 		strings.Contains(msg, "broken pipe") ||
 		strings.Contains(msg, "connection reset") ||
 		strings.Contains(msg, "use of closed network connection") ||
@@ -776,7 +786,7 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 			// Health check: verify the CDP connection is still alive.
 			// Browser.Version() is a lightweight CDP call (Browser.getVersion)
 			// that exercises the full pipe/WebSocket without side effects.
-			if _, err := m.browser.Version(); err != nil {
+			if _, err := m.browser.Timeout(2 * time.Second).Version(); err != nil {
 				if m.isBrowserDead(err) {
 					m.logger.Printf("Browser CDP connection is dead (%v), reconnecting...", err)
 					m.resetBrowserLocked()
@@ -1008,6 +1018,8 @@ func (m *Manager) resolveCDPURL(containerName, ip string) (string, error) {
 func (m *Manager) launchInContainer() (*rod.Browser, error) {
 	b, err := m.launchInContainerInner()
 	if err != nil {
+		// Failed startup must not retain its debugger GUID or leak an exec stream.
+		m.clearBrowserConnectionLocked()
 		return nil, err
 	}
 

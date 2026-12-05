@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/client"
@@ -36,6 +37,42 @@ func canonicalBotFrame(t *testing.T, sessionID, eventID, typ, payload string, cu
 		t.Fatal(err)
 	}
 	return client.SSEEvent{Type: typ, ID: id, Data: string(raw)}
+}
+
+func TestBotFinalOutcomeWireOneEvent(t *testing.T) {
+	bot, home, run := uuid.New(), uuid.New(), uuid.New()
+	o := store.BotFinalOutcome{SchemaVersion: 1, PublicationID: uuid.New(), EventID: "final-row", BotID: bot, HomeID: uuid.New(), HomeSessionID: home, RunID: run, FinalText: "Final answer", RunState: store.BotRunState{SchemaVersion: 1, BotID: bot, RunID: run, SessionID: home, HomeSessionID: home, Presentation: store.BotRunPresentationHomeInteractive, Status: store.RunSucceeded, StateSequence: 2, CommittedAt: time.Now()}}
+	raw, err := store.EncodeBotFinalOutcome(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["_projection"] = map[string]any{"event_id": "home/final/0"}
+	raw, _ = json.Marshal(payload)
+	mapper := &botTranscriptMapper{}
+	frame := client.SSEEvent{Type: "bot_final_outcome_v1", Data: string(raw)}
+	mapped, err := mapper.mapFrame(frame)
+	if err != nil || len(mapped) != 1 || mapped[0].Kind != events.KindBotFinalOutcome || mapped[0].BotFinalOutcome.FinalText != o.FinalText {
+		t.Fatalf("not single outcome: %+v %v", mapped, err)
+	}
+	tr := events.NewTranscript()
+	tr.BotID, tr.SessionID = bot.String(), home.String()
+	tr.Apply(mapped[0])
+	if tr.Streaming || len(tr.Items) != 1 {
+		t.Fatalf("not final: %+v", tr)
+	}
+	mapped, err = mapper.mapFrame(frame)
+	if err != nil || len(mapped) != 0 {
+		t.Fatal("replay duplicated")
+	}
+	payload["private_trace"] = "reject"
+	raw, _ = json.Marshal(payload)
+	if _, err := botTranscriptEvents(client.SSEEvent{Type: frame.Type, Data: string(raw)}); err == nil {
+		t.Fatal("unknown private field accepted")
+	}
 }
 
 func TestBotTranscriptTurnContextMarker(t *testing.T) {

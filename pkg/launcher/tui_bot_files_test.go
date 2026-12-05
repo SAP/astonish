@@ -78,3 +78,35 @@ func TestBotFilesBackendRejectsForeignSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBotArtifactReadyLiveRestoreParity(t *testing.T) {
+	home, id := uuid.New(), uuid.New()
+	ready := store.BotArtifactReady{SchemaVersion: 1, BotID: uuid.New(), RunID: uuid.New(), HomeID: home, HomeSessionID: uuid.New(), ArtifactID: id, EventID: store.BotArtifactReadyEventID(id), Sequence: 1, Artifact: store.BotArtifact{ID: id, HomeID: home, RelativePath: "capture.png", SizeBytes: 42, MediaType: "image/png"}, ReviewState: store.BotArtifactReviewPending}
+	raw, _ := json.Marshal(ready)
+	frame := canonicalBotFrame(t, ready.HomeSessionID.String(), ready.EventID, store.BotArtifactReadyKey, string(raw), 1)
+	mapper := botTranscriptMapper{}
+	live, err := mapper.mapFrame(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore, err := botTranscriptEvents(frame)
+	if err != nil || !reflect.DeepEqual(live, restore) {
+		t.Fatal(restore, err)
+	}
+	tr := events.NewTranscript()
+	tr.Apply(events.NewToolCall("pending", "pending", nil))
+	status := tr.Status
+	for _, ev := range append(live, restore...) {
+		tr.Apply(ev)
+	}
+	if len(tr.Items) != 2 || tr.Items[1].BotArtifactReady.ArtifactID != id || !tr.Streaming || tr.Status != status {
+		t.Fatal(tr)
+	}
+	if duplicate, err := mapper.mapFrame(frame); err != nil || len(duplicate) != 0 {
+		t.Fatal(duplicate, err)
+	}
+	b := &botPlatformBackend{selected: &store.Bot{ID: uuid.New()}}
+	if _, err := b.ListBotArtifacts(context.Background(), client.BotFileRef{BotID: uuid.New()}, ""); err != store.ErrBotConflict {
+		t.Fatal(err)
+	}
+}

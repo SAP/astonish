@@ -7,10 +7,11 @@ import (
 	"strings"
 )
 
-// Applied to the logical executable (not execute_tool/delegate/drill envelope).
-// Every executable view retains this binding; children cannot unlock a parent.
+// Optional detail constraints for the dedicated research-only lane. A configured
+// search episode records searches; its presence never makes general Bot tools
+// research-first. Apply constraints to the logical executable, not its envelope.
 func (b *botFactoryBinding) checkResearchDetail(ctx context.Context, session, name string, args any) error {
-	if b.research == nil {
+	if !b.researchOnly || b.research == nil {
 		return nil
 	}
 	if name != "web_fetch" && name != "http_request" && !strings.HasPrefix(name, "browser_") && !strings.HasPrefix(name, "mcp:") {

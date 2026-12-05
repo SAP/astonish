@@ -43,6 +43,11 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 			binary := bytes.Repeat([]byte{0, 255, 42, 5}, (17<<20)/4)
 			digest := sha256.Sum256(binary)
 			p := store.BotFilePublication{SchemaVersion: 1, BotID: b.ID, HomeID: b.Home.ID, HomeSessionID: b.HomeSessionID, RunID: run, ReportSequence: 1, EventID: store.BotPublicationEventID(run, 1), Summary: "Workspace delivery ready", Artifacts: []store.BotPublishedArtifact{{ID: uuid.New(), HomeID: b.Home.ID, RelativePath: "report.md", SHA256: strings.Repeat("a", 64), Preview: store.BotFilePreviewText}, {ID: uuid.New(), HomeID: b.Home.ID, RelativePath: "large.bin", SHA256: hex.EncodeToString(digest[:]), SizeBytes: int64(len(binary)), Preview: store.BotFilePreviewDownload}}}
+			var records []store.BotArtifactRecord
+			for i, a := range p.Artifacts {
+				records = append(records, store.BotArtifactRecord{SchemaVersion: store.BotArtifactRegistryVersion, BotArtifact: store.BotArtifact{ID: a.ID, HomeID: a.HomeID, RelativePath: a.RelativePath, SHA256: a.SHA256, SizeBytes: a.SizeBytes, MediaType: []string{"text/markdown", "application/octet-stream"}[i]}, BotID: b.ID, HomeSessionID: b.HomeSessionID, RunID: run, Producer: "pty-fixture", CallID: a.RelativePath, Sequence: int64(i + 1), ReadyAt: time.Now(), ReviewState: store.BotArtifactReviewPending, ReviewRevision: 1})
+			}
+			ready := records[1].Ready()
 			base := "/api/studio/bots/" + b.ID.String()
 			var mutations, downloads, subscriptions atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +71,8 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 					write(store.BotSnapshot{Bot: b})
 				case r.URL.Path == base+"/runs":
 					write(map[string]any{"runs": []any{}})
+				case r.URL.Path == base+"/artifacts":
+					write(store.BotArtifactPage{Artifacts: records})
 				case r.URL.Path == base+"/files":
 					write(store.BotFilePage{Entries: []store.BotFileEntry{{Path: "MEMORY.md", Kind: store.BotFileRegular, Preview: store.BotFilePreviewText, Freshness: "v1"}}})
 				case strings.HasSuffix(r.URL.Path, "/preview"):
@@ -86,8 +93,10 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					// Repeat the durable publication under a fresh cursor as well as reconnect:
 					// the transcript reducer must deduplicate by publication identity.
-					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 1, p.EventID, store.BotFilePublicationKey, p)
-					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 2, p.EventID, store.BotFilePublicationKey, p)
+					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 1, ready.EventID, store.BotArtifactReadyKey, ready)
+					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 2, ready.EventID, store.BotArtifactReadyKey, ready)
+					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 3, p.EventID, store.BotFilePublicationKey, p)
+					writeBotCanonicalPTYFrame(t, w, b.HomeSessionID, run, 4, p.EventID, store.BotFilePublicationKey, p)
 					if n == 1 {
 						return
 					}
@@ -160,6 +169,7 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 					}
 					time.Sleep(200 * time.Millisecond)
 				}
+				wait("File ready: large.bin")
 				wait("Workspace delivery ready")
 				wait("File: report.md")
 				if restart == 1 {
@@ -172,7 +182,7 @@ func TestBotFileWorkspacePTYAcceptance(t *testing.T) {
 				wait("MEMORY retained goals and paths")
 				send("\x1b")
 				send("p")
-				wait("immutable published files")
+				wait("immutable generated/published files")
 				send("\r")
 				wait("REPORT immutable source preview")
 				send("\x1b")

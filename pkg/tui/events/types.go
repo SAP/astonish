@@ -12,6 +12,8 @@ const KindPlanSnapshot Kind = "plan_snapshot"
 
 const KindBotOperation Kind = "bot_operation"
 const KindBotRunState Kind = "bot_run_state"
+const KindBotArtifactReady Kind = "bot_artifact_ready"
+const KindBotFinalOutcome Kind = "bot_final_outcome_v1"
 const KindBotReport Kind = "bot_report"
 
 // Kind identifies a chat event. Values mirror Studio SSE types where possible
@@ -110,6 +112,8 @@ type DelegationTask struct {
 
 // Event is one unit of chat progress. Fields are optional by Kind.
 type Event struct {
+	BotFinalOutcome          *store.BotFinalOutcome
+	BotArtifactReady         *store.BotArtifactReady
 	BotFilePublication       *store.BotFilePublication
 	PlanSnapshot             *agent.PlanSnapshot
 	InvocationID             string // canonical publication identity for KindBotReport

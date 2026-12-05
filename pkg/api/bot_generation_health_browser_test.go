@@ -216,7 +216,7 @@ func generationHealthBrowserServer(t *testing.T, f *interactiveHTTPFixture, dist
 		case "/api/agents", "/api/tools":
 			value = []any{}
 		case "/api/settings/config":
-			value = map[string]any{}
+			value = map[string]any{"bots_ui_enabled": true}
 		case "/api/settings/providers/effective":
 			value = map[string]any{"providers": map[string]any{}}
 		}

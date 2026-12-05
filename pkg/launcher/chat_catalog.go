@@ -181,6 +181,12 @@ func buildChatBase(cfg *ChatFactoryConfig) (*ChatCatalogResources, error) {
 		return nil, fmt.Errorf("failed to initialize internal tools: %w", err)
 	}
 
+	return buildChatBaseWithTools(cfg, coreTools)
+}
+
+// buildChatBaseWithTools shares registration with metadata-only callers, which
+// supply isolated internal declarations rather than loading host configuration.
+func buildChatBaseWithTools(cfg *ChatFactoryConfig, coreTools []tool.Tool) (*ChatCatalogResources, error) {
 	// Credential tools → deferred category.
 	// Credentials require a platform vault (PG-backed or file-backed store) that
 	// is never present in Astonish Code mode, so all credential tools are no-ops
@@ -356,6 +362,10 @@ func buildChatBase(cfg *ChatFactoryConfig) (*ChatCatalogResources, error) {
 // discovery, browsers, pools or global callbacks. Bind inputs on each invocation
 // as well as construction; Bot authorization remains the caller's outer boundary.
 func BuildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *ChatFactoryConfig) (*ChatCatalog, error) {
+	return buildChatCatalog(ctx, inputs, cfg, true)
+}
+
+func buildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *ChatFactoryConfig, applyDisables bool) (*ChatCatalog, error) {
 	if cfg == nil || cfg.AppConfig == nil {
 		return nil, fmt.Errorf("chat catalog configuration required")
 	}
@@ -559,30 +569,47 @@ func BuildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *Chat
 		}
 	}
 	disabled := map[string]bool{}
-	for _, name := range store.DisabledToolsFromContext(ctx) {
-		disabled[name] = true
+	if applyDisables {
+		for _, name := range store.DisabledToolsFromContext(ctx) {
+			disabled[name] = true
+		}
 	}
-	filter := func(ts []tool.Tool) []tool.Tool {
+	filter := func(group string, ts []tool.Tool) []tool.Tool {
 		out := make([]tool.Tool, 0, len(ts))
 		for _, t := range ts {
-			if t != nil && !disabled[t.Name()] {
+			if t != nil && !chatToolDisabled(disabled, group, t.Name()) {
 				out = append(out, t)
 			}
 		}
 		return out
 	}
-	mainThreadTools = filter(mainThreadTools)
+	// Main-thread entries retain their actual catalog group for qualified disables.
+	mainGroups := map[string]string{}
+	for _, g := range toolGroups {
+		if g != nil {
+			for _, t := range g.Tools {
+				if t != nil && agent.BotToolIdentity(g.Name, t.Name()) == t.Name() {
+					mainGroups[t.Name()] = g.Name
+				}
+			}
+		}
+	}
+	var filteredMain []tool.Tool
+	for _, t := range mainThreadTools {
+		filteredMain = append(filteredMain, filter(mainGroups[t.Name()], []tool.Tool{t})...)
+	}
+	mainThreadTools = filteredMain
 	for name, g := range toolGroups {
 		if g == nil {
 			delete(toolGroups, name)
 			continue
 		}
 		copy := *g
-		copy.Tools = filter(g.Tools)
+		copy.Tools = filter(g.Name, g.Tools)
 		if len(disabled) > 0 {
 			copy.Toolsets = make([]tool.Toolset, 0, len(g.Toolsets))
 			for _, ts := range g.Toolsets {
-				copy.Toolsets = append(copy.Toolsets, &chatCatalogFilteredToolset{Toolset: ts, disabled: disabled})
+				copy.Toolsets = append(copy.Toolsets, &chatCatalogFilteredToolset{Toolset: ts, disabled: disabled, group: g.Name})
 			}
 		}
 		toolGroups[name] = &copy
@@ -594,6 +621,7 @@ func BuildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *Chat
 type chatCatalogFilteredToolset struct {
 	tool.Toolset
 	disabled map[string]bool
+	group    string
 }
 
 func (s *chatCatalogFilteredToolset) Tools(ctx adkagent.ReadonlyContext) ([]tool.Tool, error) {
@@ -603,7 +631,7 @@ func (s *chatCatalogFilteredToolset) Tools(ctx adkagent.ReadonlyContext) ([]tool
 	}
 	out := make([]tool.Tool, 0, len(ts))
 	for _, t := range ts {
-		if !s.disabled[t.Name()] {
+		if t != nil && !chatToolDisabled(s.disabled, s.group, t.Name()) {
 			out = append(out, t)
 		}
 	}

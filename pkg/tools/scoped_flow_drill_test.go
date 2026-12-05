@@ -1,10 +1,15 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/common"
+	"github.com/SAP/astonish/pkg/config"
 	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
@@ -169,3 +174,111 @@ func TestRunDrillScopedHandler(t *testing.T) {
 		t.Fatalf("cancelled executed: %v calls=%d", err, calls)
 	}
 }
+
+type generatedDrillSink struct {
+	inputs []common.GeneratedArtifactInput
+	data   [][]byte
+	err    error
+}
+
+func (s *generatedDrillSink) Produce(ctx context.Context, in common.GeneratedArtifactInput) (*common.GeneratedArtifactReceipt, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	data, err := io.ReadAll(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	s.inputs = append(s.inputs, in)
+	s.data = append(s.data, data)
+	return &common.GeneratedArtifactReceipt{ArtifactID: in.Basename, Path: "outputs/" + in.Basename, MediaType: in.MediaType, SizeBytes: int64(len(data))}, nil
+}
+func TestGeneratedArtifactDrillScoped(t *testing.T) {
+	for _, mode := range []string{"complete", "stop-error", "sink-error", "ordinary", "already-saved", "cancelled", "reader-error", "oversize"} {
+		t.Run(mode, func(t *testing.T) {
+			sink := &generatedDrillSink{}
+			denied := errors.New("persistence refused")
+			if mode == "sink-error" {
+				sink.err = denied
+			}
+			base := context.Background()
+			if mode != "ordinary" {
+				base = common.WithGeneratedArtifactSink(base, sink)
+			}
+			opened := 0
+			video := []byte("\x00\x00\x00\x18ftypmp42finalized")
+			base = common.WithCompletedRecordingReader(base, func(ctx context.Context, path string) (io.ReadCloser, error) {
+				opened++
+				if path != "/scoped/scene.mp4" {
+					t.Fatalf("untrusted read %q", path)
+				}
+				if mode == "reader-error" {
+					return nil, denied
+				}
+				if mode == "oversize" {
+					return io.NopCloser(io.LimitReader(zeroDrillReader{}, (32<<20)+1)), nil
+				}
+				return io.NopCloser(bytes.NewReader(video)), nil
+			})
+			base, cancel := context.WithCancel(base)
+			defer cancel()
+			deps := &ScopedDrillExecution{NewExecutor: func(tool.Context) (adrill.ToolExecutor, error) {
+				return scopedDrillExecutorFunc(func(ctx context.Context, name string, args map[string]any) (any, error) {
+					if name == "browser_stop_recording" {
+						if mode == "stop-error" {
+							return nil, denied
+						}
+						if mode == "cancelled" {
+							cancel()
+						}
+						result := BrowserStopRecordingResult{Path: "/scoped/scene.mp4", SizeBytes: int64(len(video))}
+						if mode == "already-saved" {
+							result.Path = "outputs/scene.mp4"
+							result.Artifact = &common.GeneratedArtifactReceipt{ArtifactID: "scene", Path: result.Path, MediaType: "video/mp4"}
+						}
+						return result, nil
+					}
+					return map[string]any{"stdout": "ok"}, nil
+				}), nil
+			}}
+			suite := &adrill.LoadedSuite{Name: "fixture", Config: &config.AgentConfig{SuiteConfig: &config.DrillSuiteConfig{}}}
+			tests := []adrill.LoadedTest{{Name: "tutorial", Config: &config.AgentConfig{Type: "drill", Suite: "fixture", DrillConfig: &config.DrillConfig{Mode: "tutorial"}, Nodes: []config.Node{{Name: "scene", Type: "tool", Record: "start", Args: map[string]any{"tool": "shell_command", "command": "fixture"}}}}}}
+			result, err := executeScopedDrillSuite(&mockToolCtx{Context: base}, deps, suite, tests, false)
+			if mode == "stop-error" || mode == "sink-error" || mode == "cancelled" || mode == "reader-error" || mode == "oversize" {
+				if err == nil || len(result.Artifacts) != 0 {
+					t.Fatalf("failure lost: %+v %v", result, err)
+				}
+				return
+			}
+			if err != nil || result.Status != "passed" {
+				t.Fatalf("result=%+v error=%v", result, err)
+			}
+			if mode == "ordinary" {
+				if opened != 0 || len(sink.inputs) != 0 || len(result.Artifacts) != 0 {
+					t.Fatal("ordinary changed")
+				}
+				return
+			}
+			if len(result.Artifacts) != 2 {
+				t.Fatalf("artifacts=%+v", result.Artifacts)
+			}
+			if mode == "complete" && (opened != 1 || len(sink.inputs) != 2 || !bytes.Equal(sink.data[0], video)) {
+				t.Fatalf("not exact scene bytes: opened=%d inputs=%+v", opened, sink.inputs)
+			}
+			if mode == "already-saved" && (opened != 0 || len(sink.inputs) != 1) {
+				t.Fatal("recording saved twice")
+			}
+			var manifest adrill.SceneManifest
+			if err := json.Unmarshal(sink.data[len(sink.data)-1], &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if len(manifest.Scenes) != 1 || manifest.Scenes[0].Path != "outputs/scene.mp4" {
+				t.Fatalf("manifest=%+v", manifest)
+			}
+		})
+	}
+}
+
+type zeroDrillReader struct{}
+
+func (zeroDrillReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }

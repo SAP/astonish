@@ -29,6 +29,9 @@ func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) 
 	defer func() {
 		if err != nil && !p.streaming {
 			code := BotHomeFileFailed
+			if errors.Is(err, errHomeFileConflict) || errors.Is(err, unix.EEXIST) {
+				code = BotHomeFileConflict
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				code = BotHomeFileNotFound
 			}
@@ -126,6 +129,7 @@ func OpenBotHomeFileRoots(mount *os.File, owner string, needPrivate, createPriva
 }
 
 var errHomeForbidden = errors.New("forbidden retained path")
+var errHomeFileConflict = errors.New("conflict")
 
 type homeFileRequest struct {
 	Op         string  `json:"op"`
@@ -662,7 +666,7 @@ func (p *compiledHomeFiles) write() error {
 			if e != nil {
 				return e
 			}
-			return errors.New("conflict")
+			return errHomeFileConflict
 		}
 		if len(p.q.Expected) != 64 {
 			return errors.New("precondition required")
@@ -681,7 +685,7 @@ func (p *compiledHomeFiles) write() error {
 			return e
 		}
 		if got != p.q.Expected {
-			return errors.New("conflict")
+			return errHomeFileConflict
 		}
 		return homeUnchanged(old, s)
 	}

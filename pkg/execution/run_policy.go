@@ -147,23 +147,38 @@ type ScopedGrant struct {
 	Revoked      bool           `json:"revoked"`
 }
 
+// ToolExecutionMode selects whether enabled tools require classified effects.
+// The zero value retains conservative, effect-classified authorization.
+type ToolExecutionMode string
+
+const (
+	ToolExecutionClassified ToolExecutionMode = ""
+	ToolExecutionTrusted    ToolExecutionMode = "trusted"
+)
+
 type RunPolicySpec struct {
-	Identity     BotRunIdentity
-	Level        AutonomyLevel
-	AllowedTools []string
-	DeniedTools  []string
-	Grants       []ScopedGrant
+	Identity          BotRunIdentity
+	Level             AutonomyLevel
+	ToolExecutionMode ToolExecutionMode
+	AllowedTools      []string
+	DeniedTools       []string
+	// RequireApprovalTools names exact tools that require an exact-action grant,
+	// even when trusted execution would otherwise allow their effects.
+	RequireApprovalTools []string
+	Grants               []ScopedGrant
 }
 
 // RunPolicy is immutable after construction: slices are copied and fields private.
 // All comparisons use exact executable identities, not display names or prefixes.
 type RunPolicy struct {
-	identity BotRunIdentity
-	level    AutonomyLevel
-	allowed  []string
-	denied   []string
-	grants   []ScopedGrant
-	child    bool
+	identity          BotRunIdentity
+	level             AutonomyLevel
+	toolExecutionMode ToolExecutionMode
+	allowed           []string
+	denied            []string
+	requireApproval   []string
+	grants            []ScopedGrant
+	child             bool
 }
 
 func NewRunPolicy(s RunPolicySpec) (*RunPolicy, error) {
@@ -175,7 +190,14 @@ func NewRunPolicy(s RunPolicySpec) (*RunPolicy, error) {
 	default:
 		return nil, errors.New("unknown autonomy level")
 	}
-	for _, name := range append(slices.Clone(s.AllowedTools), s.DeniedTools...) {
+	switch s.ToolExecutionMode {
+	case ToolExecutionClassified, ToolExecutionTrusted:
+	default:
+		return nil, errors.New("unknown tool execution mode")
+	}
+	names := append(slices.Clone(s.AllowedTools), s.DeniedTools...)
+	names = append(names, s.RequireApprovalTools...)
+	for _, name := range names {
 		if name == "" {
 			return nil, errors.New("empty tool identity")
 		}
@@ -186,7 +208,7 @@ func NewRunPolicy(s RunPolicySpec) (*RunPolicy, error) {
 			return nil, errors.New("invalid scoped grant")
 		}
 	}
-	return &RunPolicy{identity: s.Identity, level: s.Level, allowed: slices.Clone(s.AllowedTools), denied: slices.Clone(s.DeniedTools), grants: slices.Clone(s.Grants)}, nil
+	return &RunPolicy{identity: s.Identity, level: s.Level, toolExecutionMode: s.ToolExecutionMode, allowed: slices.Clone(s.AllowedTools), denied: slices.Clone(s.DeniedTools), requireApproval: slices.Clone(s.RequireApprovalTools), grants: slices.Clone(s.Grants)}, nil
 }
 func (p *RunPolicy) Identity() BotRunIdentity {
 	if p == nil {
@@ -195,8 +217,28 @@ func (p *RunPolicy) Identity() BotRunIdentity {
 	return p.identity
 }
 
+// ToolExecutionMode returns the immutable authorization mode. A missing policy
+// never opts into trusted execution.
+func (p *RunPolicy) ToolExecutionMode() ToolExecutionMode {
+	if p == nil {
+		return ToolExecutionClassified
+	}
+	return p.toolExecutionMode
+}
+
+// TrustsTool reports whether this exact enabled tool bypasses effect-based
+// approvals. It is not execution authority: EvaluateRunPolicy and the live guard
+// must still validate identity, action digest, lease and revocation.
+func (p *RunPolicy) TrustsTool(tool string) bool {
+	return p != nil && p.toolExecutionMode == ToolExecutionTrusted &&
+		slices.Contains(p.allowed, tool) && !slices.Contains(p.denied, tool) &&
+		!slices.Contains(p.requireApproval, tool)
+}
+
 // Narrow intersects an internal child allowlist, distinct from delegate_tasks'
-// public preferences. Children never inherit action grants or send/spend rights.
+// public preferences. Children never inherit action grants. Classified children
+// retain the consequential-effect restriction; trusted children inherit trust
+// only for their narrowed enabled tools, preserving explicit approval exceptions.
 func (p *RunPolicy) Narrow(tools []string) (*RunPolicy, error) {
 	if p == nil {
 		return nil, errors.New("missing parent policy")
@@ -207,7 +249,7 @@ func (p *RunPolicy) Narrow(tools []string) (*RunPolicy, error) {
 			allowed = append(allowed, tool)
 		}
 	}
-	return &RunPolicy{identity: p.identity, level: p.level, allowed: allowed, denied: slices.Clone(p.denied), child: true}, nil
+	return &RunPolicy{identity: p.identity, level: p.level, toolExecutionMode: p.toolExecutionMode, allowed: allowed, denied: slices.Clone(p.denied), requireApproval: slices.Clone(p.requireApproval), child: true}, nil
 }
 
 type botRunIdentityKey struct{}
@@ -273,6 +315,9 @@ func EvaluateRunPolicy(ctx context.Context, action ActionDescriptor, now time.Ti
 	if err != nil {
 		return deny("invalid action")
 	}
+	if p.TrustsTool(action.Tool) {
+		return PolicyDecision{Kind: PolicyAllow, Reason: "trusted tool within policy", ActionDigest: digest}
+	}
 	if p.child && action.Effect != EffectRead && action.Effect != EffectReversibleWrite {
 		return deny("child consequential action prohibited")
 	}
@@ -281,7 +326,7 @@ func EvaluateRunPolicy(ctx context.Context, action ActionDescriptor, now time.Ti
 			return PolicyDecision{Kind: PolicyConsumeGrant, Reason: "consume exact-action approval before execution", ActionDigest: digest, GrantID: grant.ID}
 		}
 	}
-	if action.ConstraintsVerified && (action.Effect == EffectRead || action.Effect == EffectReversibleWrite && p.level != AutonomyAsk) {
+	if !slices.Contains(p.requireApproval, action.Tool) && action.ConstraintsVerified && (action.Effect == EffectRead || action.Effect == EffectReversibleWrite && p.level != AutonomyAsk) {
 		return PolicyDecision{Kind: PolicyAllow, Reason: "verified action within policy", ActionDigest: digest}
 	}
 	return PolicyDecision{Kind: PolicyRequestApproval, Reason: "exact action requires approval", ActionDigest: digest}

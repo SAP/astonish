@@ -442,6 +442,8 @@ const (
 	BotReportFailureOperational     BotReportFailureKind = "operational"
 	BotReportFailureInterrupted     BotReportFailureKind = "interrupted"
 	BotReportFailureSetup           BotReportFailureKind = "setup"
+	// Assigned by the trusted queued Home-preparation CAS, never diagnostic prose.
+	BotReportFailureHomePrerequisite BotReportFailureKind = "bot_home_prerequisite"
 )
 
 type BotReportFailure struct {

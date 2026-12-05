@@ -27,6 +27,9 @@ type autoHomeBackend struct {
 	*regressionHomeBackend
 	calls           int
 	fail            bool
+	recoveryErr     error
+	recoveryCalls   int
+	writeErr        error
 	before          func()
 	recordStartup   bool
 	startupOpens    map[string]int
@@ -36,6 +39,26 @@ type autoHomeBackend struct {
 	classifiedOpens int
 	startupHomeCtx  context.Context
 }
+
+func (b *autoHomeBackend) RecoverBotHome(ctx context.Context, home *sandbox.BotHomeBinding) error {
+	b.recoveryCalls++
+	if b.recoveryErr != nil {
+		return b.recoveryErr
+	}
+	return b.regressionHomeBackend.RecoverBotHome(ctx, home)
+}
+
+func (b *autoHomeBackend) WriteBotHomeFile(ctx context.Context, home *sandbox.BotHomeBinding, q store.BotFileWrite) (*store.BotFileEntry, error) {
+	if b.writeErr != nil {
+		return nil, b.writeErr
+	}
+	return b.regressionHomeBackend.WriteBotHomeFile(ctx, home, q)
+}
+
+type homeProtocolTestError struct{}
+
+func (homeProtocolTestError) Error() string                    { return "missing commit barrier SECRET-PAYLOAD" }
+func (homeProtocolTestError) HomePrerequisiteDefinitive() bool { return true }
 
 func (b *autoHomeBackend) OpenBotContent(ctx context.Context, home *sandbox.BotHomeBinding, ref store.BotContentRef, r store.BotFileRange) (*store.BotFileStream, error) {
 	// The immutable-read cache holds its mutex while calling this backend.
@@ -117,7 +140,7 @@ func (r *autoHomeRuntime) Start(ctx context.Context, q bot.RunRequest, _ bot.Eve
 }
 
 func TestBotInteractiveAutoHomeHTTP(t *testing.T) {
-	for _, mode := range []string{"title", "message", "failure-retry", "revoked", "cas", "restart", "cancelled"} {
+	for _, mode := range []string{"title", "message", "failure-retry", "failure-bounded", "failure-write", "failure-existing", "recovery-cancelled", "revoked", "cas", "restart", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			dir := t.TempDir()
@@ -255,6 +278,76 @@ func TestBotInteractiveAutoHomeHTTP(t *testing.T) {
 				registry.Cancel(execution.BotRunIdentity{BotID: created.ID, RunID: runID, Version: 1, ActorID: owner, OrgSlug: org.Slug, TeamSlug: team.Slug})
 				if err := worker.prepareInteractiveHome(ownerCtx, repo, created.ID, runID); err == nil {
 					t.Fatal("pending title bypassed revoked authority")
+				}
+				return
+			}
+			if mode == "failure-write" || mode == "failure-existing" || mode == "recovery-cancelled" {
+				if mode != "failure-write" {
+					if err = worker.prepareInteractiveHome(ownerCtx, repo, created.ID, runID); err != nil {
+						t.Fatal(err)
+					}
+					backend.recoveryErr = homeProtocolTestError{}
+				} else {
+					backend.writeErr = homeProtocolTestError{}
+				}
+				if mode == "recovery-cancelled" {
+					backend.recoveryErr = context.Canceled
+				}
+				for attempt := 0; attempt < 8; attempt++ {
+					_ = worker.execute(ownerCtx, repo, ss, created.ID, runID)
+				}
+				failed, e := repo.GetRun(caller, created.ID, runID)
+				if mode == "recovery-cancelled" {
+					if e != nil || failed.Status != store.RunQueued || failed.Report.Failure != nil || runtime.calls != 0 {
+						t.Fatalf("cancellation marked failure: %+v %v", failed, e)
+					}
+					return
+				}
+				if e != nil || failed.Status != store.RunFailed || failed.StartedAt != nil || runtime.calls != 0 || failed.Report.Failure == nil || strings.Contains(failed.Report.Failure.TechnicalDetails, "SECRET") {
+					t.Fatalf("definitive preclaim failure: %+v %v", failed, e)
+				}
+				if mode == "failure-existing" && backend.recoveryCalls != 1 {
+					t.Fatalf("recovery repeated %d times", backend.recoveryCalls)
+				}
+				resp, e := server.Client().Get(server.URL + "/api/studio/bots/" + created.ID.String() + "/runs/" + runID.String() + "?scope=personal")
+				if e != nil {
+					t.Fatal(e)
+				}
+				var visible store.BotRun
+				e = json.NewDecoder(resp.Body).Decode(&visible)
+				resp.Body.Close()
+				if e != nil || resp.StatusCode != http.StatusOK || visible.Status != store.RunFailed || visible.Report.Failure == nil {
+					t.Fatalf("HTTP failure invisible: %+v HTTP=%d %v", visible, resp.StatusCode, e)
+				}
+				backend.writeErr, backend.recoveryErr = nil, nil
+				currentHome, e := repo.Get(caller, created.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = worker.provisionHome(ownerCtx, repo, created.ID, currentHome.Revision); e != nil {
+					t.Fatal(e)
+				}
+				var next store.BotMessageReceipt
+				if e = json.Unmarshal(request("/api/studio/bots/"+created.ID.String()+"/messages?scope=personal", `{"version":1,"instructions":"New request after repair","idempotency_key":"repaired"}`), &next); e != nil {
+					t.Fatal(e)
+				}
+				if e = worker.execute(ownerCtx, repo, ss, created.ID, next.Run.ID); e != nil {
+					t.Fatal(e)
+				}
+				old, e := repo.GetRun(caller, created.ID, runID)
+				if e != nil || old.Status != store.RunFailed || runtime.calls != 1 {
+					t.Fatalf("repair replayed original run: %+v calls=%d %v", old, runtime.calls, e)
+				}
+				return
+			}
+			if mode == "failure-bounded" {
+				backend.fail = true
+				for attempt := 0; attempt < 8; attempt++ {
+					t.Logf("preclaim attempt: %v", worker.execute(ownerCtx, repo, ss, created.ID, runID))
+				}
+				failed, e := repo.GetRun(caller, created.ID, runID)
+				if e != nil || failed.Status != store.RunFailed || failed.Lease.Fence != 0 || failed.StartedAt != nil || failed.FinishedAt == nil || failed.Report.Failure == nil || failed.Report.Failure.Kind != store.BotReportFailureHomePrerequisite || backend.calls != store.BotHomePrerequisiteMaxAttempts || runtime.calls != 0 {
+					t.Fatalf("Home failure endlessly queued: run=%+v attempts=%d runtime=%d err=%v", failed, backend.calls, runtime.calls, e)
 				}
 				return
 			}

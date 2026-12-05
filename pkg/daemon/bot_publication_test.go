@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -14,7 +15,12 @@ type publicationReconcileStore struct {
 	store.BotPublicationStore
 	activities []store.BotActivity
 	seen       []store.BotPublicationRequest
+	run        store.BotRun
 	publishErr error
+}
+
+func (s *publicationReconcileStore) GetRun(context.Context, store.BotID, store.RunID) (*store.BotRun, error) {
+	return &s.run, nil
 }
 
 func (s *publicationReconcileStore) ListActivity(_ context.Context, _ store.BotID, after int64, limit int) ([]store.BotActivity, error) {
@@ -58,6 +64,36 @@ func TestBotPublicationMemoryCommitAndRetry(t *testing.T) {
 	}
 	if err := ReconcileBotPublications(t.Context(), s, id, nil, index); err != nil || calls != 2 {
 		t.Fatal("metadata-only retry failed", err, calls)
+	}
+}
+
+func TestBotPublicationHomePrerequisiteTerminalOnly(t *testing.T) {
+	id, runID := uuid.New(), uuid.New()
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		status   store.RunStatus
+		kind     store.BotReportFailureKind
+		finished bool
+		want     int
+	}{
+		{"durable preclaim", store.RunFailed, store.BotReportFailureHomePrerequisite, true, 0},
+		{"ordinary setup", store.RunFailed, store.BotReportFailureSetup, true, 1},
+		{"operational", store.RunFailed, store.BotReportFailureOperational, true, 1},
+		{"queued retry", store.RunQueued, store.BotReportFailureHomePrerequisite, false, 1},
+		{"unfinished", store.RunFailed, store.BotReportFailureHomePrerequisite, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &publicationReconcileStore{run: store.BotRun{Status: tc.status, Report: store.BotReport{Failure: &store.BotReportFailure{Kind: tc.kind}}}}
+			if tc.finished {
+				s.run.FinishedAt = &now
+			}
+			payload, _ := json.Marshal(map[string]any{"intent": store.BotOutboxPublish})
+			s.activities = []store.BotActivity{{BotID: id, RunID: &runID, Sequence: 1, Kind: store.BotActivityReport, Payload: payload}}
+			if err := ReconcileBotPublications(t.Context(), s, id, nil); err != nil || len(s.seen) != tc.want {
+				t.Fatalf("publications=%d want=%d error=%v", len(s.seen), tc.want, err)
+			}
+		})
 	}
 }
 

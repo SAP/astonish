@@ -5,16 +5,16 @@ import ArtifactCard from '@/components/chat/ArtifactCard'
 import { fileTypeFromFileName } from '@/utils/artifactMedia'
 import { getActiveTeam } from '@/api/teamContext'
 import type { Bot, BotScope } from '@/api/bots'
-import { BotFileKind, botFileAccess, invalidatesBotFiles, listBotFiles, type BotFileEntry, type BotFilePage, type BotFilePublication, type BotFileTarget } from '@/api/botFiles'
+import { BotFileKind, BotFileTargetKind, botFileAccess, invalidatesBotFiles, listBotFiles, type BotFileEntry, type BotFilePage, type BotFilePublication, type BotFileTarget } from '@/api/botFiles'
 
 export function BotFileSelection({ target, entry }: { target: BotFileTarget; entry: BotFileEntry }) {
-  const access = useMemo(() => botFileAccess(target, entry.preview, entry.freshness), [target.botId, target.scope, target.path, target.runId, target.reportSequence, target.artifactId, entry.preview, entry.freshness])
+  const access = useMemo(() => botFileAccess(target, entry.preview, entry.freshness), [target.kind, target.botId, target.scope, target.path, target.runId, target.reportSequence, target.artifactId, entry.preview, entry.freshness])
   const name = target.path.split('/').pop() || target.path
   return <EmbeddedFileViewer key={`${access.identity}/${access.freshness}`} artifact={{ path: target.path, fileName: name, fileType: fileTypeFromFileName(name), toolName: 'write_file' }} fileAccess={access} />
 }
 function PublishedFile({ publication: p, artifact: a, scope }: { publication: BotFilePublication; artifact: BotFilePublication['artifacts'][number]; scope: BotScope }) {
   const [open, setOpen] = useState(false)
-  const target = useMemo(() => ({ botId: p.bot_id, scope, path: a.relative_path, runId: p.run_id, reportSequence: p.report_sequence, artifactId: a.id }), [p.bot_id, scope, a.relative_path, p.run_id, p.report_sequence, a.id])
+  const target = useMemo(() => ({ kind: BotFileTargetKind.Report, botId: p.bot_id, scope, path: a.relative_path, runId: p.run_id, reportSequence: p.report_sequence, artifactId: a.id }), [p.bot_id, scope, a.relative_path, p.run_id, p.report_sequence, a.id])
   const access = useMemo(() => botFileAccess(target, a.preview, a.sha256), [target, a.preview, a.sha256])
   return <div data-artifact-id={a.id} onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}>
     <ArtifactCard data={{ type: 'artifact', path: a.relative_path, toolName: 'write_file' }} fileAccess={access} sizeBytes={a.size_bytes} onOpenInPanel={a.preview === 'text' ? () => setOpen(v => !v) : undefined} />
@@ -40,7 +40,7 @@ function Files({ bot, enabled, revision }: { bot: Pick<Bot, 'id' | 'scope' | 'ho
     if (!available) { setPagination(undefined); setSelection(undefined); setPage(undefined); setError(''); setLoading(false); return }
     const controller = new AbortController()
     setLoading(true); setError(''); setSelection(undefined)
-    listBotFiles({ botId: bot.id, scope: bot.scope, path }, controller.signal, cursor, showHidden).then(value => {
+    listBotFiles({ kind: BotFileTargetKind.Working, botId: bot.id, scope: bot.scope, path }, controller.signal, cursor, showHidden).then(value => {
       if (!controller.signal.aborted) setPage(old => cursor ? { ...value, entries: [...(old?.entries || []), ...value.entries] } : value)
     }).catch(e => { if (!controller.signal.aborted) { setError(e instanceof Error ? e.message : String(e)); if (invalidatesBotFiles(e)) setPage(undefined) } }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()

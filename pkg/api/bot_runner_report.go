@@ -36,13 +36,14 @@ const botEmployeePrivateScheduleSourceKey = "employee-private-schedule-source"
 
 type botAgentReadJournalKey struct{}
 type botAgentReadCall struct {
-	identity execution.BotRunIdentity
-	digest   string
-	name     string // transport identity, including execute_tool
-	concrete string // validated target captured from invocation, never result JSON
-	read     bool
-	source   bool // eligible source read, excluding work/skill bookkeeping
-	bridge   bool
+	identity            execution.BotRunIdentity
+	digest              string
+	name                string // transport identity, including execute_tool
+	concrete            string // validated target captured from invocation, never result JSON
+	read                bool
+	source              bool // eligible source read, excluding work/skill bookkeeping
+	bridge              bool
+	completedInvocation bool
 }
 type botAgentReadJournal struct {
 	mu                      sync.Mutex
@@ -52,6 +53,7 @@ type botAgentReadJournal struct {
 	confirmed               bool
 	uncertain               bool
 	constrainedTextComplete bool
+	unknownCompletedEffect  bool
 }
 
 type botProgressPendingRead struct {
@@ -65,11 +67,12 @@ type botProgressPendingRead struct {
 }
 
 type botProgressReadJournal struct {
-	Seen      map[string]bool                   `json:"seen"`
-	Completed map[string]bool                   `json:"completed"`
-	Pending   map[string]botProgressPendingRead `json:"pending,omitempty"`
-	Confirmed bool                              `json:"confirmed"`
-	Uncertain bool                              `json:"uncertain"`
+	Seen                   map[string]bool                   `json:"seen"`
+	Completed              map[string]bool                   `json:"completed"`
+	Pending                map[string]botProgressPendingRead `json:"pending,omitempty"`
+	Confirmed              bool                              `json:"confirmed"`
+	Uncertain              bool                              `json:"uncertain"`
+	UnknownCompletedEffect bool                              `json:"unknown_completed_effect,omitempty"`
 }
 
 func (j *botAgentReadJournal) progressSnapshot() *botProgressReadJournal {
@@ -82,7 +85,7 @@ func (j *botAgentReadJournal) progressSnapshot() *botProgressReadJournal {
 	// The response may arrive after restore and must still settle the exact
 	// classified read. Historical checkpoints without Pending remain fail-closed
 	// through their persisted Uncertain bit.
-	s := &botProgressReadJournal{Seen: map[string]bool{}, Completed: map[string]bool{}, Pending: map[string]botProgressPendingRead{}, Confirmed: j.confirmed, Uncertain: j.uncertain}
+	s := &botProgressReadJournal{Seen: map[string]bool{}, Completed: map[string]bool{}, Pending: map[string]botProgressPendingRead{}, Confirmed: j.confirmed, Uncertain: j.uncertain, UnknownCompletedEffect: j.unknownCompletedEffect}
 	for k, v := range j.seen {
 		s.Seen[k] = v
 	}
@@ -105,6 +108,7 @@ func (j *botAgentReadJournal) restoreProgress(s *botProgressReadJournal) {
 	}
 	j.seen, j.completed = s.Seen, s.Completed
 	j.confirmed, j.uncertain = s.Confirmed, s.Uncertain
+	j.unknownCompletedEffect = s.UnknownCompletedEffect
 }
 
 func (j *botAgentReadJournal) capture(ctx context.Context, call *genai.FunctionCall) {
@@ -238,7 +242,10 @@ func (j *botAgentReadJournal) take(response *genai.FunctionResponse, receipts ..
 	if confirmedEffect {
 		j.confirmed = true
 	}
-	if (!read && !noEffect && !confirmedEffect) || (len(receipts) == 1 && receipts[0].Nonexecution != nil && !noEffect) || j.completed[response.ID] {
+	if entry.completedInvocation && !read && !noEffect && !confirmedEffect {
+		j.unknownCompletedEffect = true
+	}
+	if (!read && !noEffect && !confirmedEffect && !entry.completedInvocation) || (len(receipts) == 1 && receipts[0].Nonexecution != nil && !noEffect) || j.completed[response.ID] {
 		j.uncertain = true
 	}
 	if j.completed == nil {
@@ -263,7 +270,7 @@ func (j *botAgentReadJournal) effectState() store.BotReportEffectState {
 	if j.uncertain || len(j.calls) != 0 || len(j.completed) != len(j.seen) {
 		return store.BotReportEffectsUncertain
 	}
-	if len(j.seen) == 0 && !j.constrainedTextComplete {
+	if j.unknownCompletedEffect || (len(j.seen) == 0 && !j.constrainedTextComplete) {
 		return store.BotReportEffectsUnknown
 	}
 	if j.confirmed {
@@ -389,6 +396,18 @@ func (cr *ChatRunner) observeBotToolOutcome(role string, response *genai.Functio
 		invocation, boundInvocation = journal.calls[response.ID]
 		journal.mu.Unlock()
 	}
+	completionReceipt := bot.TakeToolInvocationCompletion(cr.ctx, response.ID)
+	completedInvocation := boundInvocation && invocation.name == response.Name && completionReceipt.ValidFor(invocation.identity, response.ID, invocation.concrete, invocation.digest) && (!ok || (outcome.Verified && !outcome.ReceiptConflict && len(outcome.Unverified) == 0 && outcome.Nonexecution == nil))
+	if completedInvocation {
+		// The bound joined continuation may return execution feedback. It is
+		// recoverable only while the caller is live; this never certifies success.
+		observation.Recoverable = cr.ctx.Err() == nil
+		journal.mu.Lock()
+		entry := journal.calls[response.ID]
+		entry.completedInvocation = true
+		journal.calls[response.ID] = entry
+		journal.mu.Unlock()
+	}
 	read, source := journal.take(response, outcome)
 	observation.SourceEligible = source
 	if boundInvocation && invocation.name == response.Name && outcome.Nonexecution.ValidFor(invocation.identity, response.ID, invocation.concrete, invocation.digest) && outcome.Verified && !outcome.ReceiptConflict && len(outcome.Changed) == 0 && len(outcome.Unchanged) == 0 && len(outcome.Unverified) == 0 && len(outcome.Artifacts) == 0 && len(outcome.SourceAccess) == 0 && outcome.SourceRead == nil && outcome.RoutineCapture == nil && outcome.ScheduleCapture == nil && outcome.NextRunAt == nil {
@@ -449,6 +468,10 @@ func (cr *ChatRunner) observeBotToolOutcome(role string, response *genai.Functio
 		// The actual source response is already journaled above. A read has no
 		// external effect to attest; do not promote its JSON to observation,
 		// artifact, schedule, or send receipts. Explicit failed receipts still win.
+		return
+	}
+	if completedInvocation && !ok {
+		// Invocation completed; no assertion about read semantics or external effect.
 		return
 	}
 	if !ok || !outcome.Verified {

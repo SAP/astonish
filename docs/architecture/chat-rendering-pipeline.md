@@ -1,5 +1,34 @@
 # Chat Rendering Pipeline
 
+## Save-first Bot artifact availability
+
+The current canonical HTTP event name is **`bot_artifact_ready_v1`** (the TUI
+normalizes it to `bot_artifact_ready`). Its public `BotArtifactReady` DTO has a
+nested `artifact`, matching artifact/Home IDs, stable `bot-artifact-ready:<id>`
+event ID, sequence and ready time, and review state. Private `ContentRef` is absent.
+`StudioChat.applyChatEvent` validates Bot/Home/session binding before appending a
+neutral hard boundary once per artifact ID; it only closes a text segment, never
+marks work or a model turn complete. Live and restore use this same reducer through
+`connectBotEvents`; private worker traces remain excluded by the server projection.
+
+`BotArtifactView` is shared by inline delivery and the title library. PNG/JPEG bytes
+are fetched via `teamFetch` from the immutable registry preview route into Blob URLs
+with abort/revoke cleanup. Text (including HTML/SVG) is inert preformatted content;
+other media are download cards, not active URLs. Download uses the existing native
+cookie/ticket contract. Revised outputs have separate IDs, and legacy report delivery
+suppresses files already delivered by ready identity without suppressing Employee text.
+The existing Markdown three-signal and last-turn video harness gates are unchanged.
+The library uses paged `/artifacts`, not recursive working-file enumeration. Ready,
+review and scoped reconnect refreshes reload an open library; review status is not
+availability or completion certification.
+
+The headed fixture runner's `--artifact-events --restore` sequence uses a scoped
+`go test -json ./pkg/api -run '^TestBotArtifactStudioFixtureContract$'` DTO export,
+then production Chat, shared preview and library components. It asserts duplicate
+suppression, identical Chat/library Blob hashes and download destinations, independent
+revision, failed review, and restored original bytes before final text is released.
+This is isolated UI/protocol proof, not real-Docker/paid-model acceptance.
+
 ## Bot delivery bubbles and timestamps
 
 The shared text reducer starts a new agent bubble when a known invocation ID
@@ -358,6 +387,8 @@ The backend emits **27 distinct event types** across `chat_runner.go` and `chat_
 | `approval` | `{name, args, options}` | Show approval card with Approve/Deny buttons |
 | `network_denial_hint` | `{session_id, denials[]}` | Show `NetworkDenialPrompt` so the user can approve or deny blocked sandbox egress |
 | `auto_approved` | `{name}` | Show auto-approved badge |
+
+Tool-result display projection (`summarizeToolResult`) is shared by live SSE and restored ADK history. Successful scalar `result`/`output` values remain strings (never character-index objects). Nonempty `error` responses retain their object envelope, including partial output, so Studio and terminal tool-status reducers can distinguish an `EOF` failure from successful text without guessing from the message. Provider-visible/persisted FunctionResponse data is unchanged.
 
 For OpenShell network policy failures, `chat_runner.go` emits `network_denial_hint` as the single UI contract for both Studio and terminal clients. Network-aware tools (`http_request`, `web_fetch`, browser tools) use their URL argument or error body to identify the blocked endpoint. `shell_command` also has a generic fallback: if a non-zero shell/curl result looks like a network failure but stdout lacks explicit proxy details, the backend extracts any `http://` or `https://` URLs from the original shell command and prompts for those host/port pairs after applying the effective network policy.
 
@@ -944,3 +975,47 @@ unverified, with the latter two explicitly deferred rather than passed.
 
 No phase-4 receipt/requirement or production/schema/daemon behavior changes are
 part of this accounting update.
+
+### Save-first Bot availability protocol
+
+A trusted producer saves exact bytes to retained Bot Home and commits a
+`BotArtifactRecord` with the neutral Home row `bot_artifact_ready_v1` atomically.
+This is file availability, not Employee speech, task completion, report promotion
+or review certification. The stable row identity is
+`bot-artifact-ready:{artifactID}`; Home log position supplies live/replay ordering.
+`marshalCommittedBotTranscriptEvent` re-reads the scoped registry and compares
+the immutable receipt before serialization. Mutable review assessment does not
+rewrite the initial pending availability envelope. Private storage references,
+unknown state and worker text are stripped. `SessionEventProjector` emits one
+matching canonical availability event and suppresses duplicate row identities
+while retaining cursor progress; history and SSE use the same projector.
+Consumers deduplicate final report files against already-ready artifact IDs,
+while preserving old report-only artifacts. Binary previews/downloads use the
+artifact-ID API, not base64 embedded in model prose or SQL transcript bodies.
+The last-turn + Markdown + backend `isReport` promotion gate remains unchanged.
+Scoped HTTP fixture tests hold an actual fixture LLM response while consuming
+ready SSE/reload; this is not real-Docker or built-Studio browser certification.
+
+
+### Atomic committed Employee final outcome
+
+Eligible fresh agent-led Employee finals are published in the terminal `CommitRun`
+transaction. Their Home row contains `bot_final_outcome`; the canonical transport
+emits exactly one `bot_final_outcome_v1` presentation frame, combining immutable
+publication identity, final text, optional reviewed file publication and the bound
+terminal `BotRunState`. Early `bot_artifact_ready_v1` means availability only.
+
+The API compares the full outcome with the scoped committed final reader and
+checks exact publication event, report sequence, Employee speech, text, timestamp
+and optional file receipt before projecting. It constructs a new allowlisted row,
+never forwarding original actions/private worker ledgers or storage references.
+Canonical projection returns before legacy text/file branches and deduplicates by
+event identity. Consumers apply content and matching-run state together; a final
+for A cannot terminate B or generic transport. Historical/coordinator and ordinary
+Chat behavior retain existing readers.
+
+`ASTONISH_BOT_BROWSER_PATH=/absolute/installed/chrome bash
+scripts/verify-bot-final-outcome.sh` builds Studio and runs the isolated production
+HTTP/SQLite headed-browser gate for personal/team. Missing executable, skipped
+cases or zero matched tests fail closed; no browser downloads or live daemon
+restarts occur. Controlled provider counts do not prove paid-provider latency.

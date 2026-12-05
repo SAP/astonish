@@ -145,8 +145,9 @@ func ValidObservation(e store.BotEvidence) bool {
 // ToolOutcomes carries attestations out-of-band because ADK functiontool JSON
 // round-trips its return value. The model cannot create entries in this ledger.
 type ToolOutcomes struct {
-	mu      sync.Mutex
-	records map[string]ToolOutcome
+	mu          sync.Mutex
+	records     map[string]ToolOutcome
+	invocations map[string]ToolInvocationReceipt
 }
 type toolOutcomesKey struct{}
 

@@ -141,7 +141,7 @@ def file_first_env(source, tier='local'):
                'GOROOT', 'GOPATH', 'GOCACHE', 'GOMODCACHE', 'GOPROXY', 'GONOSUMDB', 'GOPRIVATE',
                'CGO_ENABLED', 'CC', 'CXX', 'PKG_CONFIG_PATH', 'DOCKER_HOST', 'DOCKER_CONTEXT',
                'DOCKER_CONFIG', 'ASTONISH_BOT_BROWSER_PATH', 'ASTONISH_SANDBOX_IMAGE',
-               'ASTONISH_BOT_HOME_TEST_LAYERS', 'ASTONISH_MEMORY_BROWSER_ACCEPTANCE',
+               'ASTONISH_BOT_HOME_TEST_LAYERS', 'ASTONISH_BOT_HOME_TEST_BASE_LAYER', 'ASTONISH_MEMORY_BROWSER_ACCEPTANCE',
                'ASTONISH_TEST_DOCKER', 'ASTONISH_TEST_TASK_CONTINUITY'}
     if tier in ('postgres', 'kubernetes-home'):
         allowed |= FILE_FIRST_PG_ENV
@@ -3056,7 +3056,7 @@ def completed_evidence_main(argv):
 
 
 # Employee acceptance is a controlled-local tier, not release/deployment proof.
-EMPLOYEE_PHASES = ('contracts', 'dispatch', 'delivery', 'latency', 'presentation', 'all')
+EMPLOYEE_PHASES = ('contracts', 'dispatch', 'delivery', 'latency', 'presentation', 'ownership', 'all')
 EMPLOYEE_GATES = {
     'contracts': {
         './pkg/launcher': ['TestBotSharedResearchAdvertisedSchema', 'TestBotSharedResearchToolErrorCorrection',
@@ -3104,8 +3104,22 @@ EMPLOYEE_GATES = {
                       'TestBotEventsHTTPAcceptance', 'TestBotHistoryStreamHTTPAcceptance'],
         './cmd/astonish': ['TestBotEmployeeObjectivePTY', 'TestBotConversationPresentationPTYAcceptance'],
     },
+    'ownership': {
+        './pkg/api': ['TestEmployeeWorkerControlHTTPAcceptance',
+                      'TestEmployeeArtifactCorrectionHTTPAcceptance',
+                      'TestEmployeeConstructionHTTPAcceptance', 'TestEmployeeEfficiencyHTTPAcceptance'],
+        './pkg/daemon': ['TestEmployeeOwnershipDockerAcceptance'],
+    },
 }
 EMPLOYEE_SUBTESTS = {
+    'TestEmployeeOwnershipDockerAcceptance': ['normal', 'same-worker-correction'],
+    'TestEmployeeWorkerControlHTTPAcceptance': [scope + '/' + case
+        for scope in ('personal', 'team')
+        for case in ('correction', 'stop', 'approval', 'watchdog', 'stop-known')],
+    'TestEmployeeArtifactCorrectionHTTPAcceptance': [scope + '/' + media
+        for scope in ('personal', 'team') for media in ('text/plain', 'image/png')],
+    'TestEmployeeConstructionHTTPAcceptance': ['personal', 'team'],
+    'TestEmployeeEfficiencyHTTPAcceptance': ['personal', 'team'],
     'TestEmployeeOriginalAuthorityExpiryContract': ['personal', 'team'] +
         [scope + '/original_expiry' for scope in ('personal', 'team')],
     'TestBotSharedSearchTargetDriftContract': ['model', 'provider', 'credential'],
@@ -3155,6 +3169,22 @@ EMPLOYEE_MARKERS.update({
     for count, requested in (('six', '6'), ('eight', '8'))
 })
 
+
+EMPLOYEE_MARKERS.update({
+    ('./pkg/daemon', 'TestEmployeeOwnershipDockerAcceptance/' + case):
+        ('OWNERSHIP_LIVE', 'headed-overlay-chromium=true', 'exact-image-inspection=true',
+         'scoped-download-digest=true', 'early-artifact=true', 'worker-constructions=1',
+         'indexes=3', 'captures=' + captures, 'same-handle=true',
+         'wait-provider-dispatches=0', 'after-final-dispatches=0', 'reopened=true',
+         'canonical-final=true', 'hydration-once=true', 'commit-client-no-poll=true')
+    for case, captures in (('normal', '1'), ('same-worker-correction', '2'))
+})
+EMPLOYEE_MARKERS.update({
+    ('./pkg/api', 'TestEmployeeArtifactCorrectionHTTPAcceptance/' + scope + '/' + media):
+        ('OWNERSHIP_CORRECTION', 'constructions=1', 'productions=2', 'inspections=2',
+         'employee=8', 'worker=4', 'review=0', 'immutable-download=true')
+    for scope in ('personal', 'team') for media in ('text/plain', 'image/png')
+})
 
 class EmployeeEvidence(ConsolidationEvidence):
     """Bind diagnostics to exact running package/subcase, never package prose."""

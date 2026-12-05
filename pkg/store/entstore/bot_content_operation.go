@@ -2,6 +2,7 @@ package entstore
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 )
@@ -51,6 +52,16 @@ func (s BotExecutionStage) String() string {
 		return "learning-recovery"
 	case BotStageLearningPublication:
 		return "learning-publication"
+	case BotStageWorkerConstruction:
+		return "worker-construction"
+	case BotStageEvidenceHydration:
+		return "evidence-hydration"
+	case BotStageEmployeeDecision:
+		return "employee-decision"
+	case BotStageAssessment:
+		return "assessment"
+	case BotStagePublication:
+		return "publication"
 	default:
 		return "unknown"
 	}
@@ -77,6 +88,11 @@ const (
 	BotStageLearningExtraction
 	BotStageLearningRecovery
 	BotStageLearningPublication
+	BotStageWorkerConstruction
+	BotStageEvidenceHydration
+	BotStageEmployeeDecision
+	BotStageAssessment
+	BotStagePublication
 )
 
 type BotExecutionResult uint8
@@ -104,7 +120,10 @@ func CopyBotExecutionObserver(dst, src context.Context) context.Context {
 		return dst
 	}
 	if observe, ok := src.Value(botExecutionObserverKey{}).(func(BotExecutionTiming)); ok {
-		return WithBotExecutionObserver(dst, observe)
+		dst = WithBotExecutionObserver(dst, observe)
+	}
+	if observe, ok := src.Value(botExecutionCounterKey{}).(func(BotExecutionCount)); ok {
+		dst = WithBotExecutionCounterObserver(dst, observe)
 	}
 	return dst
 }
@@ -138,6 +157,79 @@ func ObserveBotExecutionStageSince(ctx context.Context, stage BotExecutionStage,
 			observe(BotExecutionTiming{Stage: stage, Result: result, Duration: duration, StartedAt: started, EndedAt: ended})
 		})
 	}
+}
+
+// BotExecutionCounter and BotExecutionPurpose are closed, payload-free categories.
+// Observers must synchronize their own accumulation when shared across workers.
+type BotExecutionCounter uint8
+
+const (
+	BotCounterWorkerConstruction BotExecutionCounter = iota + 1
+	BotCounterModelAttempt
+	BotCounterTranscriptPage
+	BotCounterResponseSerialization
+	BotCounterEvidenceHydration
+	BotCounterEvidenceBytes
+)
+
+type BotExecutionPurpose uint8
+
+const (
+	BotPurposeProducer BotExecutionPurpose = iota + 1
+	BotPurposeAssessment
+	BotPurposeRepair
+	BotPurposeFormatCorrection
+	BotPurposeEmployeeDecision
+)
+
+type BotExecutionCount struct {
+	Counter BotExecutionCounter
+	Purpose BotExecutionPurpose
+	Count   int64
+}
+type botExecutionCounterKey struct{}
+
+func WithBotExecutionCounterObserver(ctx context.Context, observe func(BotExecutionCount)) context.Context {
+	return context.WithValue(ctx, botExecutionCounterKey{}, observe)
+}
+func ObserveBotExecutionCount(ctx context.Context, counter BotExecutionCounter, purpose BotExecutionPurpose, count int64) {
+	if ctx == nil || count <= 0 {
+		return
+	}
+	if observe, _ := ctx.Value(botExecutionCounterKey{}).(func(BotExecutionCount)); observe != nil {
+		observe(BotExecutionCount{counter, purpose, count})
+	}
+}
+
+// BotExecutionIntervalUnion accounts nested execution spans once. Approval is a
+// human wait, and queue/owner-setup are admission aggregates, not active execution.
+func BotExecutionIntervalUnion(events []BotExecutionTiming) time.Duration {
+	intervals := make([]BotExecutionTiming, 0, len(events))
+	for _, e := range events {
+		if e.Stage == BotStageApproval || e.Stage == BotStageQueue || e.Stage == BotStageOwnerSetup || !e.EndedAt.After(e.StartedAt) || e.StartedAt.IsZero() {
+			continue
+		}
+		intervals = append(intervals, e)
+	}
+	sort.Slice(intervals, func(i, j int) bool { return intervals[i].StartedAt.Before(intervals[j].StartedAt) })
+	var total time.Duration
+	var start, end time.Time
+	for _, e := range intervals {
+		if start.IsZero() {
+			start, end = e.StartedAt, e.EndedAt
+			continue
+		}
+		if e.StartedAt.After(end) {
+			total += end.Sub(start)
+			start, end = e.StartedAt, e.EndedAt
+		} else if e.EndedAt.After(end) {
+			end = e.EndedAt
+		}
+	}
+	if !start.IsZero() {
+		total += end.Sub(start)
+	}
+	return total
 }
 
 type botContentReadOperationKey struct{}

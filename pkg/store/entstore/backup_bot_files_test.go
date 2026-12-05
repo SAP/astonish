@@ -19,6 +19,32 @@ import (
 	adksession "google.golang.org/adk/session"
 )
 
+func TestBackupBotFilesArtifactRegistryClosure(t *testing.T) {
+	r, owner, worker, q := artifactFixture(t, store.BotScopeTeam)
+	a, err := r.CommitArtifact(worker, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := r.db.GetBot(owner, a.BotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := newBotBackupInventory([]store.BotContentScope{a.ContentRef.Scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = inv.rootsFromMemory(a.BotID, rec.Metadata); err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.objects) != 1 || inv.objects[0].Ref != *a.ContentRef {
+		t.Fatal("registry not in backup/GC closure")
+	}
+	rec.Metadata[store.BotArtifactRegistryKey] = `{"version":99,"entries":{}}`
+	if inv.rootsFromMemory(a.BotID, rec.Metadata) == nil {
+		t.Fatal("malformed registry certified")
+	}
+}
+
 func botFileTestScope() store.BotContentScope {
 	return store.BotContentScope{OrgID: "org", TeamID: "team", OwnerID: uuid.NewString(), BotID: uuid.New()}
 }

@@ -51,7 +51,7 @@ func productionBotExecutionObserver(v entstore.BotExecutionTiming) {
 // attempts, never the shared pool/backend or retained Home lifecycle.
 func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig, shared *launcher.ChatCatalogResources, registry *execution.BotTurnAuthorizationRegistry) (*BotWorker, func(), error) {
 	release := func() {}
-	if backend == nil || cfg == nil || shared == nil || shared.Backend == nil || shared.Pool == nil || shared.Prepared {
+	if backend == nil || cfg == nil || shared == nil || shared.Backend == nil || shared.Pool == nil || shared.Prepared || backend.SandboxTemplates() == nil {
 		return nil, release, store.ErrBotUnsupported
 	}
 	b, pool := shared.Backend, shared.Pool
@@ -66,7 +66,7 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 			return nil, release, err
 		}
 	}
-	w, err := NewBotWorker(BotWorkerConfig{ObserveExecution: productionBotExecutionObserver, KnowledgeSafety: botKnowledgeSafety, KnowledgeRedactor: productionKnowledgeRedactor(backend, cfg), MandatePolicy: newProductionBotMandatePolicy(backend, cfg), TurnRegistry: registry, Backend: backend, Sandbox: b, Pool: pool, WorkerID: "bot-" + uuid.NewString(), ModelOptions: provider.BudgetLLMOptions{SupportsOutputLimit: true}, ResolveModel: func(ctx context.Context, p execution.Principal, scope store.BotScope, name, modelName string) (model.LLM, error) {
+	w, err := NewBotWorker(BotWorkerConfig{ObserveExecution: productionBotExecutionObserver, KnowledgeSafety: botKnowledgeSafety, KnowledgeRedactor: productionKnowledgeRedactor(backend, cfg), MandatePolicy: newProductionBotMandatePolicy(backend, cfg), TurnRegistry: registry, Backend: backend, SandboxTemplates: backend.SandboxTemplates(), Sandbox: b, Pool: pool, WorkerID: "bot-" + uuid.NewString(), ModelOptions: provider.BudgetLLMOptions{SupportsOutputLimit: true}, ResolveModel: func(ctx context.Context, p execution.Principal, scope store.BotScope, name, modelName string) (model.LLM, error) {
 		org, err := backend.ForOrg(p.OrgSlug)
 		if err != nil {
 			return nil, err
@@ -211,7 +211,7 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 		if err != nil {
 			return nil, err
 		}
-		resources := &launcher.BotChatSafeResources{ChatConfig: local, ProviderFactory: provider.GetProvider, Catalog: &catalog, WorkspaceDir: workspaceDir,
+		resources := &launcher.BotChatSafeResources{ChatConfig: local, SandboxTemplates: backend.SandboxTemplates(), ProviderFactory: provider.GetProvider, Catalog: &catalog, WorkspaceDir: workspaceDir,
 			PolicyRuntime:   productionBotPolicyRuntime(guard),
 			VerifyIsolation: guard.check, Cleanup: func() {}}
 		if workspaceBackend, ok := b.(sandbox.BotHomeWorkspaceBackend); ok {
@@ -279,7 +279,11 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 }
 
 func productionBotPolicyRuntime(guard botLiveGuard) agent.BotPolicyRuntime {
-	runtime := agent.BotPolicyRuntime{Guard: guard, Classifier: launcher.BotCatalogueClassifier{}}
+	toolMode := guard.request.ToolExecutionMode
+	if guard.request.Policy != nil {
+		toolMode = guard.request.Policy.ToolExecutionMode()
+	}
+	runtime := agent.BotPolicyRuntime{ToolExecutionMode: toolMode, Guard: guard, Classifier: launcher.BotBrowserReadClassifier{Fallback: launcher.BotCatalogueClassifier{}}}
 	// Keep absence as a nil interface: a typed-nil mandate fails closed at dispatch.
 	if guard.request.Mandate != nil {
 		runtime.Mandate = guard.request.Mandate
@@ -446,7 +450,12 @@ type botLiveGuard struct {
 }
 
 func (g botLiveGuard) check(ctx context.Context) error {
-	if g.request.Mandate != nil {
+	// Only the exact concrete budget checks this same mandate synchronously.
+	// Do not infer authority from custom budgets or reuse an earlier callback's
+	// observation: Budget.Check below must remain fresh on every invocation.
+	mandateBudget, combined := g.request.Budget.(*bot.MandateBudget)
+	combined = combined && mandateBudget != nil && mandateBudget.SharedRunBudget != nil && mandateBudget.Mandate == g.request.Mandate
+	if g.request.Mandate != nil && !combined {
 		if err := g.request.Mandate.Check(ctx); err != nil {
 			return err
 		}
@@ -490,7 +499,7 @@ func (g botLiveGuard) Authorize(ctx context.Context, a execution.ActionDescripto
 		return execution.PolicyDecision{Kind: execution.PolicyDeny, Reason: "conversation cannot execute tools"}, store.ErrBotForbidden
 	}
 	d := execution.EvaluateRunPolicy(ctx, a, time.Now())
-	if a.Effect == execution.EffectSpend || a.SpendMinor != 0 {
+	if (a.Effect == execution.EffectSpend || a.SpendMinor != 0) && !execution.RunPolicyFromContext(ctx).TrustsTool(a.Tool) {
 		return d, fmt.Errorf("%w: no production purchase adapter can enforce saved currency and spend caps", store.ErrBotUnsupported)
 	}
 	if d.Kind == execution.PolicyConsumeGrant {
@@ -525,8 +534,9 @@ func (g botLiveGuard) Authorize(ctx context.Context, a execution.ActionDescripto
 }
 
 // authorizePrivateInteractive does not mint an autonomy policy. The marker selects
-// the private boundary; current caller authority and exact durable evidence grant
-// execution. Approval consumption remains exclusively owned by the resume adapter.
+// the private boundary; trusted production dispatch still requires current caller
+// authority and exact action evidence. Classified dispatch retains exact approvals.
+// Approval consumption remains exclusively owned by the resume adapter.
 func (g botLiveGuard) authorizePrivateInteractive(ctx context.Context, a execution.ActionDescriptor) (execution.PolicyDecision, error) {
 	deny := execution.PolicyDecision{Kind: execution.PolicyDeny, Reason: "invalid private interactive execution binding"}
 	worker, private := agent.BotPrivateWorkerExecution(ctx)
@@ -544,6 +554,10 @@ func (g botLiveGuard) authorizePrivateInteractive(ctx context.Context, a executi
 		return deny, store.ErrBotInvalid
 	}
 	d := execution.PolicyDecision{Kind: execution.PolicyRequestApproval, ActionDigest: digest, Reason: "exact private worker action requires durable approval"}
+	if agent.BotPolicyRuntimeFromContext(ctx).ToolExecutionMode == execution.ToolExecutionTrusted {
+		d.Kind, d.Reason = execution.PolicyAllow, "trusted private worker tool"
+		return d, nil
+	}
 	if a.Effect == execution.EffectSpend || a.SpendMinor != 0 {
 		return deny, fmt.Errorf("%w: no production purchase adapter can enforce saved currency and spend caps", store.ErrBotUnsupported)
 	}

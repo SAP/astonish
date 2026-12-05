@@ -1,0 +1,54 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { botFileAccess, BotFileTargetKind, invalidatesBotFiles, type BotArtifact, type BotArtifactReviewState } from '@/api/botFiles'
+import type { BotScope } from '@/api/bots'
+import { getActiveTeam } from '@/api/teamContext'
+
+/** Both surfaces resolve the same immutable ID; HTML/SVG never receive active media URLs. */
+export default function BotArtifactView({ artifact, botId, scope, reviewState = 'pending', reviewSummary, onInvalidated }: { artifact: BotArtifact; botId: string; scope: BotScope; reviewState?: BotArtifactReviewState; reviewSummary?: string; onInvalidated?: () => void }) {
+  const team = getActiveTeam()
+  const raster = artifact.media_type === 'image/png' || artifact.media_type === 'image/jpeg'
+  const text = artifact.media_type.startsWith('text/') || ['application/json', 'application/xml', 'image/svg+xml'].includes(artifact.media_type)
+  const access = useMemo(() => botFileAccess({ kind: BotFileTargetKind.Registry, botId, scope, path: artifact.relative_path, artifactId: artifact.id }, text ? 'text' : 'download', artifact.sha256), [botId, scope, artifact.id, artifact.relative_path, artifact.sha256, text, team])
+  const [preview, setPreview] = useState<{ identity: string; url?: string; content?: string; error?: string; unavailable?: boolean }>()
+  const downloadController = useRef<AbortController | null>(null)
+  useEffect(() => () => downloadController.current?.abort(), [access.identity])
+  const [busy, setBusy] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    let objectURL: string | undefined
+    setPreview(undefined); setDownloadError('')
+    const load = async () => {
+      try {
+        if (raster) {
+          const blob = await access.readBlob!(controller.signal)
+          if (controller.signal.aborted) return
+          objectURL = URL.createObjectURL(blob)
+          setPreview({ identity: access.identity, url: objectURL })
+        } else if (text) {
+          const result = await access.readPreview(controller.signal)
+          if (!controller.signal.aborted) setPreview({ identity: access.identity, content: result.content + (result.truncated ? '\n…Preview truncated' : '') })
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setPreview({ identity: access.identity, error: error instanceof Error ? error.message : 'Preview unavailable', unavailable: invalidatesBotFiles(error) })
+          if (invalidatesBotFiles(error)) onInvalidated?.()
+        }
+      }
+    }
+    if (raster || text) void load()
+    return () => { controller.abort(); if (objectURL) URL.revokeObjectURL(objectURL) }
+  }, [access, raster, text, onInvalidated])
+  const current = preview?.identity === access.identity ? preview : undefined
+  return <section data-artifact-id={artifact.id} data-artifact-sha256={artifact.sha256} aria-label={`File ready ${artifact.title || artifact.relative_path}`} className="my-3 min-w-0 rounded-lg border border-border bg-card p-3 text-foreground">
+    <p className="text-sm font-medium">{artifact.title || artifact.relative_path.split('/').pop()}</p>
+    <p className="break-all text-xs text-muted-foreground">{artifact.relative_path} · {artifact.size_bytes || 0} bytes</p>
+    <p className="my-2 text-xs text-muted-foreground">File available · Review {reviewState}{reviewSummary ? ` — ${reviewSummary}` : ''}</p>
+    {current?.error ? <p role="alert" className="text-sm">{current.error}</p> : current?.url ? <img src={current.url} alt={artifact.title || 'Generated image'} className="max-h-96 w-full rounded object-contain" /> : current?.content !== undefined ? <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words text-xs">{current.content}</pre> : raster || text ? <p role="status" className="text-sm">Loading preview…</p> : <p className="text-xs text-muted-foreground">Download to view this file.</p>}
+    <button disabled={busy || current?.unavailable} className="mt-3 rounded px-3 py-2 text-sm hover:bg-background focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" onClick={async () => {
+      setBusy(true); setDownloadError('')
+      try { downloadController.current?.abort(); downloadController.current = new AbortController(); await access.download(downloadController.current.signal) } catch (error) { setDownloadError(error instanceof Error ? error.message : 'Download unavailable'); if (invalidatesBotFiles(error)) { setPreview({ identity: access.identity, error: 'Files unavailable', unavailable: true }); onInvalidated?.() } } finally { setBusy(false) }
+    }}>{busy ? 'Preparing download…' : 'Download'}</button>
+    {downloadError && <p role="alert" className="text-sm">{downloadError}</p>}
+  </section>
+}

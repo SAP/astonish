@@ -1384,3 +1384,56 @@ func TestSharedChatDelegationAndCompactionBehavior(t *testing.T) {
 		})
 	}
 }
+
+func TestChatRuntimeFinalToolViewNarrowing(t *testing.T) {
+	fixture, err := functiontool.New(functiontool.Config{Name: "fixture"}, func(tool.Context, struct{}) (map[string]any, error) { return map[string]any{"ok": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := functiontool.New(functiontool.Config{Name: "other"}, func(tool.Context, struct{}) (map[string]any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"nil", "narrow", "replace", "mutate-group", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			cleaned, builds := 0, 0
+			ctx := WithChatConstructionObserver(t.Context(), func() { builds++ })
+			catalog := &ChatCatalog{MainThreadTools: []tool.Tool{fixture}, Groups: map[string]*agent.ToolGroup{"fixture": {Name: "fixture", Tools: []tool.Tool{fixture}}}}
+			hooks := ChatRuntimeHooks{}
+			if mode != "nil" {
+				hooks.FinalizeToolView = func(_ context.Context, v ChatToolView) (ChatToolView, error) {
+					switch mode {
+					case "narrow":
+						return ChatToolView{Tools: v.Tools, Direct: true}, nil
+					case "replace":
+						v.Tools = []tool.Tool{other}
+					case "mutate-group":
+						v.Groups["fixture"].Tools = []tool.Tool{other}
+					case "error":
+						return v, errors.New("finalization failed")
+					}
+					return v, nil
+				}
+			}
+			result, err := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}}, LLM: provider.NewPlaceholderLLM(), Sessions: session.InMemoryService(), Catalog: catalog, Cleanup: func() { cleaned++ }}, hooks)
+			if mode == "nil" || mode == "narrow" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if builds != 1 || result.ChatAgent.ToolIndex.GetToolEntry("fixture") == nil {
+					t.Fatal("final index missing")
+				}
+				if mode == "narrow" && (len(result.ChatAgent.Tools) != 1 || result.ChatAgent.Tools[0] != fixture) {
+					t.Fatal("direct view changed identity")
+				}
+				result.Cleanup()
+				result.Cleanup()
+			} else if err == nil || builds != 0 {
+				t.Fatal("broadening/failure reached index")
+			}
+			if cleaned != 1 || catalog.Groups["fixture"].Tools[0] != fixture {
+				t.Fatal("cleanup or borrowed catalog mutated")
+			}
+		})
+	}
+}

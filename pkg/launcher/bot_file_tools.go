@@ -36,6 +36,8 @@ type BotPublishedFileReceipt struct {
 	Purpose       string              `json:"purpose"`
 	MemorySummary string              `json:"memory_summary"`
 	Ref           store.BotContentRef `json:"ref"`
+	MediaType     string              `json:"media_type,omitempty"`
+	ArtifactID    string              `json:"artifact_id,omitempty"`
 }
 
 // BotFileReceipts is run-local and intentionally has no model-callable setter.
@@ -54,6 +56,21 @@ func (r *BotFileReceipts) Snapshot() []BotPublishedFileReceipt {
 	return append([]BotPublishedFileReceipt(nil), r.receipts...)
 }
 
+// add preserves registry identity when adapters or runtimes retry delivery.
+func (r *BotFileReceipts) add(receipt BotPublishedFileReceipt) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, prior := range r.receipts {
+		if prior.RunID == receipt.RunID && prior.Path == receipt.Path && prior.Ref.SHA256 == receipt.Ref.SHA256 {
+			return
+		}
+	}
+	r.receipts = append(r.receipts, receipt)
+}
+
 // Artifacts binds accumulator receipts to this run and Home. It never decodes a
 // tool response or final answer and does not copy file bodies into the candidate.
 func (r *BotFileReceipts) Artifacts(req bot.RunRequest) []store.BotArtifact {
@@ -63,7 +80,7 @@ func (r *BotFileReceipts) Artifacts(req bot.RunRequest) []store.BotArtifact {
 		if receipt.RunID != req.Run.ID || ref.Validate() != nil || ref.Kind != store.BotContentArtifact || ref.Scope.BotID != req.Bot.ID || ref.Scope.OwnerID != req.Bot.OwnerID.String() {
 			continue
 		}
-		result = append(result, store.BotArtifact{ID: uuid.NewSHA1(req.Run.ID, []byte(ref.Key+":"+ref.SHA256)), HomeID: req.Bot.Home.ID, RelativePath: receipt.Path, SHA256: ref.SHA256, Title: receipt.Title, Purpose: receipt.Purpose, MemorySummary: receipt.MemorySummary, SizeBytes: ref.SizeBytes, ContentRef: &ref})
+		result = append(result, store.BotArtifact{ID: uuid.NewSHA1(req.Run.ID, []byte(ref.Key+":"+ref.SHA256)), HomeID: req.Bot.Home.ID, RelativePath: receipt.Path, SHA256: ref.SHA256, Title: receipt.Title, Purpose: receipt.Purpose, MemorySummary: receipt.MemorySummary, SizeBytes: ref.SizeBytes, MediaType: receipt.MediaType, ContentRef: &ref})
 	}
 	return result
 }
@@ -461,8 +478,34 @@ func (a *botFileAdapter) publish(ctx tool.Context, args BotPublishFileArgs) (Bot
 	if err != nil {
 		return result, err
 	}
+	if newBotGeneratedArtifactSink(a, nil).repository() != nil {
+		entry, e := f.Stat(ctx, a.request.Bot.ID, args.Path)
+		if e != nil {
+			return result, e
+		}
+		if entry == nil || entry.Kind != store.BotFileRegular {
+			return result, store.ErrBotConflict
+		}
+		for _, prior := range a.receipts.Snapshot() {
+			if prior.Path == args.Path && prior.Ref.SHA256 == entry.SHA256 && prior.ArtifactID != "" {
+				return prior, nil
+			}
+		}
+	}
 	// Key and digest come from trusted execution, not model-supplied references.
 	key := "runs/" + a.request.Run.ID.String() + "/" + uuid.NewString()
+	callID := ctx.FunctionCallID()
+	if newBotGeneratedArtifactSink(a, nil).repository() != nil {
+		entry, e := f.Stat(ctx, a.request.Bot.ID, args.Path)
+		if e != nil {
+			return result, e
+		}
+		if entry == nil || entry.Kind != store.BotFileRegular {
+			return result, store.ErrBotConflict
+		}
+		callID = fmt.Sprintf("%x", sha256.Sum256([]byte(args.Path+":"+entry.SHA256)))
+		key = "runs/" + a.request.Run.ID.String() + "/saved/" + callID
+	}
 	ref, err := f.PublishSnapshot(ctx, a.request.Bot.ID, args.Path, key, nil)
 	if err != nil {
 		return result, err
@@ -470,8 +513,41 @@ func (a *botFileAdapter) publish(ctx tool.Context, args BotPublishFileArgs) (Bot
 	if ref == nil || ref.Validate() != nil || ref.Kind != store.BotContentArtifact || ref.Scope.BotID != a.request.Bot.ID || ref.Scope.OwnerID != a.request.Bot.OwnerID.String() {
 		return result, store.ErrBotConflict
 	}
+	// MIME is derived from the actual immutable snapshot, not the extension alone.
+	media := "application/octet-stream"
+	if registry := newBotGeneratedArtifactSink(a, nil).repository(); registry != nil {
+		stream, e := f.OpenContent(ctx, *ref, store.BotFileRange{Length: 512})
+		if e != nil {
+			return result, e
+		}
+		if stream == nil || stream.ReadCloser == nil {
+			return result, store.ErrBotConflict
+		}
+		prefix, e := io.ReadAll(io.LimitReader(stream, 512))
+		closeErr := stream.Close()
+		if e != nil {
+			return result, e
+		}
+		if closeErr != nil {
+			return result, closeErr
+		}
+		media = botSavedFileMediaType(args.Path, prefix)
+		lease := a.request.Run.Lease
+		if a.request.CurrentLease != nil {
+			lease = a.request.CurrentLease()
+		}
+		artifact := store.BotArtifact{ID: uuid.NewSHA1(a.request.Run.ID, []byte(ref.Key+":"+ref.SHA256)), HomeID: a.request.Bot.Home.ID, RelativePath: args.Path, SHA256: ref.SHA256, Title: args.Title, Purpose: args.Purpose, MemorySummary: args.MemorySummary, SizeBytes: ref.SizeBytes, MediaType: media, ContentRef: ref}
+		record, e := registry.CommitArtifact(ctx, store.BotArtifactCommit{Lease: lease, Artifact: artifact, Producer: "saved_file", CallID: callID})
+		if e != nil {
+			return result, e
+		}
+		if record == nil || record.ID != artifact.ID || record.SHA256 != ref.SHA256 {
+			return result, store.ErrBotConflict
+		}
+		result.ArtifactID = record.ID.String()
+	}
 	a.recordFileObservation(ctx, "Snapshotted retained file "+args.Path, ref.SHA256)
-	result = BotPublishedFileReceipt{RunID: a.request.Run.ID, Path: args.Path, Title: args.Title, Purpose: args.Purpose, MemorySummary: args.MemorySummary, Ref: *ref}
+	result = BotPublishedFileReceipt{RunID: a.request.Run.ID, Path: args.Path, Title: args.Title, Purpose: args.Purpose, MemorySummary: args.MemorySummary, Ref: *ref, MediaType: media, ArtifactID: result.ArtifactID}
 	a.receipts.mu.Lock()
 	defer a.receipts.mu.Unlock()
 	for _, prior := range a.receipts.receipts {

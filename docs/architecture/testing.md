@@ -1,5 +1,11 @@
 # Testing Architecture
 
+## Employee ownership gate
+
+Run `bash scripts/verify-employee-ownership.sh` with explicit `ASTONISH_TEST_DOCKER=1`, `ASTONISH_SANDBOX_IMAGE`, `ASTONISH_BOT_HOME_TEST_LAYERS`, `ASTONISH_BOT_HOME_TEST_BASE_LAYER`, and absolute executable `ASTONISH_BOT_BROWSER_PATH`. The wrapper inspects existing prerequisites before launching; it never pulls/builds a sandbox image, mutates/rebases layers or restarts any user process. Missing infrastructure blocks acceptance rather than skipping it.
+
+The existing employee driver's `ownership` phase preserves old gates and requires exact new HTTP and Docker roots/subcases plus diagnostics tied to the running test, current source hashes, and zero skips/zero unmatched roots. The wrapper then runs the atomic final built-Studio browser gate once. The controlled Docker model measures physical Employee/private-worker calls, bounded event waits, exact inspection and immutable download digests, construction/index counts and commit-to-client time (<1 second from actual committed timestamp, excluding injected waits). Reopen/reload cannot execute the assignment again. Its scenario anchor is deliberately not a BOTS-001–010 release test_ref; paid-provider quality/speed, PostgreSQL/Kubernetes deployment and pre-existing user Bots remain outside this proof.
+
 ## Corrected Bot Chat model gates — 2026-11-07
 
 `TestIntegrationPostgresBotChatModel` and `TestIntegrationPostgresBotTitleStartState` exercise real PostgreSQL personal/team transactions, not SQLite substitution. The new gate checks title replay across reopen, execution mode/caller-ceiling persistence and public redaction, queued state, custom question continuation after registry revocation, explicit reauthorization and one saved run/fresh fence. It requires `ASTONISH_PG_ACTIVATION_DISPOSABLE=1` plus a dedicated loopback nondefault-port DSN using role `astonish_activation_final`, database `postgres`, TLS disabled and no fallback hosts; absence fails rather than skips. Use disposable PostgreSQL with pgvector and remove its tmpfs container afterward.
@@ -911,3 +917,35 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, body: stream })
 
 The files `pkg/api/integration_test.go`, `integration_scenarios_test.go`, `integration_expanded_test.go`, and `integration_gaps_test.go` use `MockLLM` and have **no build tag**. Despite their "integration" naming, they run under `make test-unit` (no external deps needed). This naming predates the three-tier taxonomy. They are effectively handler-level unit tests that wire multiple internal components together with mocked boundaries.
 ries.
+
+## Save-first retained Bot files acceptance
+
+The bounded controlled live roots are `TestBotChatNavigateScreenshotDockerAcceptance`
+(`pkg/daemon`) and `TestBotFileWorkspaceBrowserAcceptance` (`pkg/api`). Build Studio
+first. The Docker root requires explicit `ASTONISH_TEST_DOCKER=1`, an installed
+`ASTONISH_SANDBOX_IMAGE`, configured `ASTONISH_BOT_HOME_TEST_LAYERS` and
+`ASTONISH_BOT_HOME_TEST_BASE_LAYER`; it must not pull/build layers or alter live
+sessions. It withholds the next model response after one production capture and
+checks registry HTTP, ready SSE, headed Studio Chat and title library native
+downloads, then executor teardown and reload. The browser root opts in with
+`ASTONISH_MEMORY_BROWSER_ACCEPTANCE=1`, uses installed Chrome (or
+`ASTONISH_BOT_BROWSER_PATH`), real registry commits and production HTTP routes;
+retained fixture storage is controlled, not Docker. Both roots write dated,
+source-hashed receipts under `/tmp/astonish-bot-*-evidence.json`. Each opt-in
+root removes its old receipt before checking prerequisites, and records `passed`
+only after every assertion. Missing or skipped prerequisites cannot reuse an old
+receipt. The runner also rejects receipts older than changed production sink,
+HTTP, Chat or title-library source.
+
+The existing `go test -tags pty ./cmd/astonish -run
+'^TestBotFileWorkspacePTYAcceptance$' -count=1` journey now consumes duplicate
+native `bot_artifact_ready_v1` frames and the registry list in both personal/team
+modes, restarts the CLI for replay, and checks the 17MiB byte-exact save only after
+explicit destination consent. Legacy working-file preview and report rendering
+remain exercised; no model, tools or mutation are admitted by these reads.
+
+`node tests/scenarios/bot-files-ui.mjs --live-evidence --require-all-live-tests --restore`
+rejects missing/stale/source-mismatched live receipts before running the headed
+layout/ready/revision/failed-review/restore drill. Skipped live roots cannot produce
+receipts. These are bounded component acceptance, not qualifying deployed
+BOTS-001–010 scenario references.

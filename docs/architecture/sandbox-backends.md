@@ -1,5 +1,7 @@
 # Sandbox Backends (Docker OverlayFS, Kubernetes, OpenShell)
 
+Home file preparation requires the actual producer image to implement the Home file command and its versioned protocol; generic node readiness is not Home readiness. Mutable `latest`/`dev` labels do not establish compatibility. An incompatible immutable image fails closed before execution, retains Home data, and requires explicit compatible-image composition plus a fresh request rather than replay of a terminal assignment.
+
 ## Knowledge rotation publication
 
 Docker and direct Kubernetes expose optional `BotKnowledgeRotationHome`, not a
@@ -61,6 +63,30 @@ retained session record — **before** entering the durable SQL `Submitted` comm
 callback, and re-validates inside it. A deterministic incompatibility therefore
 fails while the reservation is still `Reserved`, instead of leaving an
 identityless `Submitted`/`Revoking` record that blocks later generations.
+
+Production Bot recipe wiring resolves the immutable Bot version's template through
+`launcher.ResolveBotSandboxRecipe` and the explicitly injected platform
+`SandboxTemplateStore` before `BotHomeManager.BindRun` acquires its first canonical
+lazy client. The ordered overlay is seed `@base`, configured platform delta, then
+oldest-first template ancestors. Store/DAG errors fail closed rather than becoming
+seed-only defaults. Home/executor staging and aliasing remain metadata-only; the
+first authorized tool still performs exact-generation readiness. The shared Bot
+Chat/email adapter binds the same recipe using explicit selectors and
+`GetPoolClientFromContext`, not a viewer's template setting or API singleton.
+Existing retained recipe incompatibility still rejects without automatic rebase.
+`NodeTool.ProcessRequest` is metadata-only and never eagerly launches this
+executor during model-request declaration packing; its actual authorized `Run`
+retains client acquisition and exact-generation readiness. Pure declarations
+perform no authority reads, but actual model/tool dispatch still checks fresh
+policy, membership, lease, isolation and cancellation.
+
+Prompt bootstrap overlaps only the five bounded Home document opens when
+`BotHomeManager.BotBootstrapReadsConcurrent` opts in. Other adapters keep serial
+reads; each open retains current registered-scope resolution, confinement and
+backend-owned stream closure/cancel/join. Request-local streams preserve existing
+ordered document validation, SHA-256 identity and 16 KiB critical/12 KiB memory
+limits. This is storage-only concurrency, not cached authority, unbounded fan-out,
+parallel writes or executor startup. See [prompt preparation](bots.md#prompt-submission-preparation-contract).
 
 Private executor controls and compiled helper exchanges are versioned. Unknown
 versions/capabilities fail closed; compatible rewrites preserve controls, and
@@ -2044,3 +2070,15 @@ When this option is `true`, `http_request` can reach private/loopback IPs from t
 - CephFS CSI driver: https://github.com/ceph/ceph-csi
 - OpenStack Manila CSI driver: https://github.com/kubernetes/cloud-provider-openstack/tree/master/pkg/csi/manila
 - Rook: https://rook.io
+
+### Home file mutation framing
+
+`BotHomeFileCommitReady` is an exclusive `{"commit":true}` frame, not a
+zero-valued decode of arbitrary metadata. Docker and Kubernetes share the decoder;
+`{"ready":true}` identifies the generic node protocol and fails explicitly with
+`ErrBotHomeFileProtocol` before the caller's commit authorization is invoked.
+A compatible shipped `node --internal-home-files` command has no node-ready frame.
+Create-only existing targets and stale expected digests emit the bounded `conflict`
+error code (`store.ErrBotConflict`), never commit readiness or success metadata.
+Absent create-only targets invoke the authorization callback exactly once and
+retain the helper's pre/post-authorization path, stage, and target checks.

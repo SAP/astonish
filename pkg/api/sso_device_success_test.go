@@ -437,14 +437,28 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 		platformBackendInstance = backendA
 		defer func() { platformBackendInstance = old }()
 
+		publicHost := "127.0.0.1:18092"
+		redirectURI = "http://" + publicHost + "/api/auth/sso/callback"
+		var callbackHitsA, callbackHitsB atomic.Int32
+
 		routerA := mux.NewRouter()
 		RegisterSSORoutes(routerA, NewSSOHandlerWithPG(pa, DeviceSessionBackendFromStore(storeA)))
-		serverA := httptest.NewServer(PlatformAuthMiddleware(pa, routerA))
+		serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/auth/sso/callback" {
+				callbackHitsA.Add(1)
+			}
+			PlatformAuthMiddleware(pa, routerA).ServeHTTP(w, r)
+		}))
 		defer serverA.Close()
 
 		routerB := mux.NewRouter()
 		RegisterSSORoutes(routerB, NewSSOHandlerWithPG(pa, DeviceSessionBackendFromStore(storeB)))
-		serverB := httptest.NewServer(PlatformAuthMiddleware(pa, routerB))
+		serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/auth/sso/callback" {
+				callbackHitsB.Add(1)
+			}
+			PlatformAuthMiddleware(pa, routerB).ServeHTTP(w, r)
+		}))
 		defer serverB.Close()
 		servers := []*httptest.Server{serverA, serverB}
 
@@ -452,7 +466,13 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 		client := &http.Client{CheckRedirect: noRedirect}
 
 		// Initiate on replica A.
-		resp, err := client.Post(serverA.URL+"/api/auth/sso/init", "application/json", strings.NewReader(`{"client_type":"cli"}`))
+		initReq, err := http.NewRequest(http.MethodPost, serverA.URL+"/api/auth/sso/init", strings.NewReader(`{"client_type":"cli"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		initReq.Host = publicHost
+		initReq.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(initReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +483,12 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 		locator := vu.Path[strings.LastIndex(vu.Path, "/")+1:]
 
 		// GET approval page on replica B to obtain CSRF cookie.
-		resp, err = client.Get(serverB.URL + "/api/auth/sso/verify/" + locator)
+		getVerifyReq, err := http.NewRequest(http.MethodGet, serverB.URL+"/api/auth/sso/verify/"+locator, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		getVerifyReq.Host = publicHost
+		resp, err = client.Do(getVerifyReq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -491,6 +516,7 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 				if e != nil {
 					return
 				}
+				req.Host = publicHost
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				req.AddCookie(csrfCookie)
 				res, e := client.Do(req)
@@ -532,16 +558,12 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				srv := servers[idx%2]
-				mu.Lock()
-				if redirectURI == "" {
-					redirectURI = srv.URL + "/api/auth/sso/callback"
-				}
-				cbTarget := redirectURI + "?" + url.Values{"state": {q.Get("state")}, "code": {"success-idp-code"}}.Encode()
-				mu.Unlock()
+				cbTarget := srv.URL + "/api/auth/sso/callback?" + url.Values{"state": {q.Get("state")}, "code": {"success-idp-code"}}.Encode()
 				req, e := http.NewRequest(http.MethodGet, cbTarget, nil)
 				if e != nil {
 					return
 				}
+				req.Host = publicHost
 				req.AddCookie(csrfCookie)
 				res, e := client.Do(req)
 				if e != nil {
@@ -555,8 +577,8 @@ func TestSSODeviceSuccessHTTP(t *testing.T) {
 			}(i)
 		}
 		wg.Wait()
-		if callbackWins.Load() != 1 || exchanges.Load() != 1 {
-			t.Fatalf("expected 1 callback winner and 1 token exchange across replicas, got wins=%d exchanges=%d", callbackWins.Load(), exchanges.Load())
+		if callbackHitsA.Load() != 4 || callbackHitsB.Load() != 4 || callbackWins.Load() != 1 || exchanges.Load() != 1 {
+			t.Fatalf("expected 4 hits per replica, 1 callback winner, and 1 token exchange across replicas, got hitsA=%d hitsB=%d wins=%d exchanges=%d", callbackHitsA.Load(), callbackHitsB.Load(), callbackWins.Load(), exchanges.Load())
 		}
 
 		// Race 8 concurrent poll redemptions across replica A and replica B.

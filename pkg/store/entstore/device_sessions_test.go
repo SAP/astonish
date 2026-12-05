@@ -178,9 +178,11 @@ func TestDeviceSessionStoreMultiReplicaClaimCompleteAndConsume(t *testing.T) {
 		run(t, dsn, false)
 	})
 
-	if pgDSN := os.Getenv("ASTONISH_PG_SSO_DSN"); pgDSN != "" {
-		t.Run("postgres", func(t *testing.T) {
-			run(t, pgDSN, true)
-		})
-	}
+	t.Run("postgres", func(t *testing.T) {
+		pgDSN := os.Getenv("ASTONISH_PG_SSO_DSN")
+		if pgDSN == "" {
+			t.Skip("ASTONISH_PG_SSO_DSN not set")
+		}
+		run(t, pgDSN, true)
+	})
 }

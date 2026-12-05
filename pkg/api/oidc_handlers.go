@@ -332,7 +332,7 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 
 	// Build the verify URL (the URL the user opens in their browser)
 	scheme := "https"
-	if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+	if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
 	}
 	// X-Forwarded-Proto can only upgrade (http→https), never downgrade.
@@ -885,7 +885,7 @@ func (h *SSOHandler) handleListProviders(w http.ResponseWriter, r *http.Request)
 func (h *SSOHandler) buildOAuth2Config(r *http.Request, provider *store.OIDCProvider) *oauth2.Config {
 	// Build callback URL
 	scheme := "https"
-	if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+	if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
 	}
 	// X-Forwarded-Proto can only upgrade (http→https), never downgrade.

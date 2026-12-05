@@ -171,6 +171,10 @@ FAST_SENTINELS = {
         'TestScopedChatRuntimeParserWrapper',
         'TestIsolatedBotWorkflowEvidence',
         'TestInternalIsolatedBotWorkflowEvidence',
+        'TestSSODeviceSecurityHTTP',
+        'TestSSODeviceSQLConsumeDeleteFailure',
+        'TestSSODeviceExpiredAndLegacy',
+        'TestSSODeviceSuccessHTTP',
     ),
     './pkg/daemon': (
         'TestBotConfiguredProtocolPolicyBoundaries',
@@ -180,6 +184,7 @@ FAST_SENTINELS = {
     './pkg/store/entstore': (
         'TestBotContentVersionCodec',
         'TestBotContentVersionCodecMissingStorage',
+        'TestDeviceSessionStoreMultiReplicaClaimCompleteAndConsume',
     ),
     './pkg/browser': ('TestNavigationGuardAllowLoopbackRetainsSSRFProtection',),
 }

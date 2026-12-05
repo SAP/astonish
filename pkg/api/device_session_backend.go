@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 
+	"github.com/SAP/astonish/ent/platform/devicesession"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 )
@@ -34,6 +35,7 @@ type entDeviceSessionBackend struct {
 
 func (b *entDeviceSessionBackend) Create(ctx context.Context, sess *deviceSession) error {
 	return b.store.Create(ctx, &entstore.DeviceSessionRow{
+		ResultData: map[string]any{"security": sess.Security},
 		DeviceCode: sess.DeviceCode,
 		State:      sess.State,
 		Nonce:      sess.Nonce,
@@ -63,6 +65,7 @@ func (b *entDeviceSessionBackend) GetByState(ctx context.Context, state string) 
 
 func (b *entDeviceSessionBackend) Complete(ctx context.Context, code string, sess *deviceSession) error {
 	resultData := map[string]any{
+		"security":        sess.Security,
 		"access_token":    sess.AccessToken,
 		"refresh_token":   sess.RefreshToken,
 		"expires_in":      sess.ExpiresIn,
@@ -72,7 +75,11 @@ func (b *entDeviceSessionBackend) Complete(ctx context.Context, code string, ses
 		"available_orgs":  sess.AvailableOrgs,
 		"available_teams": sess.AvailableTeams,
 	}
-	return b.store.Complete(ctx, code, string(sess.Status), sess.ErrorMessage, resultData)
+	status := string(sess.Status)
+	if sess.Status == deviceStatusFailed {
+		status = string(devicesession.StatusError)
+	}
+	return b.store.Complete(ctx, code, sess.State, status, sess.ErrorMessage, resultData)
 }
 
 // toDeviceSession converts an entstore.DeviceSessionRow to a deviceSession.
@@ -88,8 +95,11 @@ func (b *entDeviceSessionBackend) toDeviceSession(row *entstore.DeviceSessionRow
 		CreatedAt:    row.CreatedAt,
 	}
 
-	// Deserialize result_data if session is complete
-	if row.ResultData != nil && sess.Status != deviceStatusPending {
+	if row.Status == string(devicesession.StatusError) {
+		sess.Status = deviceStatusFailed
+	}
+	// Deserialize security metadata and result_data
+	if row.ResultData != nil {
 		// ResultData is already a map[string]any — re-marshal/unmarshal for typed fields
 		data, err := json.Marshal(row.ResultData)
 		if err != nil {
@@ -97,6 +107,7 @@ func (b *entDeviceSessionBackend) toDeviceSession(row *entstore.DeviceSessionRow
 			return sess
 		}
 		var result struct {
+			Security       deviceSecurity   `json:"security"`
 			AccessToken    string           `json:"access_token"`
 			RefreshToken   string           `json:"refresh_token"`
 			ExpiresIn      int              `json:"expires_in"`
@@ -109,6 +120,7 @@ func (b *entDeviceSessionBackend) toDeviceSession(row *entstore.DeviceSessionRow
 		if err := json.Unmarshal(data, &result); err != nil {
 			slog.Warn("failed to unmarshal device session result_data", "code", row.DeviceCode, "error", err)
 		} else {
+			sess.Security = result.Security
 			sess.AccessToken = result.AccessToken
 			sess.RefreshToken = result.RefreshToken
 			sess.ExpiresIn = result.ExpiresIn
@@ -125,3 +137,15 @@ func (b *entDeviceSessionBackend) toDeviceSession(row *entstore.DeviceSessionRow
 
 // Compile-time interface check
 var _ DeviceSessionBackend = (*entDeviceSessionBackend)(nil)
+
+func (b *entDeviceSessionBackend) Claim(ctx context.Context, code, state, next string, security deviceSecurity) bool {
+	ok, err := b.store.Claim(ctx, code, state, next, map[string]any{"security": security})
+	return err == nil && ok
+}
+func (b *entDeviceSessionBackend) Consume(ctx context.Context, code string) *deviceSession {
+	row, err := b.store.Consume(ctx, code)
+	if err != nil || row == nil {
+		return nil
+	}
+	return b.toDeviceSession(row)
+}

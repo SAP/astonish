@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -68,6 +69,7 @@ const (
 
 // deviceSession holds state for a single CLI SSO login attempt.
 type deviceSession struct {
+	Security   deviceSecurity
 	DeviceCode string
 	State      string // OIDC state parameter (binds browser flow to this session)
 	Nonce      string // OIDC nonce for ID token validation
@@ -98,6 +100,8 @@ type DeviceSessionBackend interface {
 	GetByCode(ctx context.Context, code string) *deviceSession
 	GetByState(ctx context.Context, state string) *deviceSession
 	Complete(ctx context.Context, code string, sess *deviceSession) error
+	Claim(ctx context.Context, code, state, next string, security deviceSecurity) bool
+	Consume(ctx context.Context, code string) *deviceSession
 }
 
 // --------------------------------------------------------------------------
@@ -127,7 +131,8 @@ func newMemoryDeviceSessionStore() *memoryDeviceSessionStore {
 func (s *memoryDeviceSessionStore) Create(_ context.Context, sess *deviceSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[sess.DeviceCode] = sess
+	copy := *sess
+	s.sessions[sess.DeviceCode] = &copy
 	s.byState[sess.State] = sess.DeviceCode
 	return nil
 }
@@ -136,10 +141,11 @@ func (s *memoryDeviceSessionStore) GetByCode(_ context.Context, code string) *de
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	sess := s.sessions[code]
-	if sess != nil && time.Since(sess.CreatedAt) > deviceSessionTTL {
+	if sess == nil || time.Since(sess.CreatedAt) > deviceSessionTTL {
 		return nil
 	}
-	return sess
+	copy := *sess
+	return &copy
 }
 
 func (s *memoryDeviceSessionStore) GetByState(_ context.Context, state string) *deviceSession {
@@ -155,7 +161,12 @@ func (s *memoryDeviceSessionStore) GetByState(_ context.Context, state string) *
 func (s *memoryDeviceSessionStore) Complete(_ context.Context, code string, sess *deviceSession) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[code] = sess
+	cur := s.sessions[code]
+	if cur == nil || cur.State != sess.State || cur.Status != deviceStatusPending || time.Since(cur.CreatedAt) > deviceSessionTTL {
+		return fmt.Errorf("device session %s not pending, state mismatch, or expired", code)
+	}
+	copy := *sess
+	s.sessions[code] = &copy
 	return nil
 }
 
@@ -211,7 +222,7 @@ func RegisterSSORoutes(router *mux.Router, sso *SSOHandler) {
 	router.HandleFunc("/api/auth/sso/poll", sso.handlePoll).Methods("POST")
 
 	// Browser flow endpoints (redirect chain)
-	router.HandleFunc("/api/auth/sso/verify/{device_code}", sso.handleVerify).Methods("GET")
+	router.HandleFunc("/api/auth/sso/verify/{device_code}", sso.handleVerify).Methods("GET", "POST")
 	router.HandleFunc("/api/auth/sso/callback", sso.handleCallback).Methods("GET")
 
 	// Discovery endpoint: lists available SSO providers (for login UI)
@@ -228,6 +239,7 @@ type ssoInitRequest struct {
 }
 
 type ssoInitResponse struct {
+	UserCode   string `json:"user_code,omitempty"`
 	DeviceCode string `json:"device_code"`
 	VerifyURL  string `json:"verify_url"`
 	ExpiresIn  int    `json:"expires_in"`
@@ -235,6 +247,7 @@ type ssoInitResponse struct {
 }
 
 func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
+	ssoResponseHeaders(w)
 	var req ssoInitRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -265,10 +278,25 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 		provider = providers[0]
 	}
 
-	// Generate device code and OIDC state/nonce
+	if req.ClientType != "" && req.ClientType != "cli" && req.ClientType != "web" {
+		respondError(w, http.StatusBadRequest, "invalid client_type")
+		return
+	}
+	// Generate independent redemption secret, public locator, human code and PKCE verifier.
 	deviceCode := generateSecureToken(32)
 	state := generateSecureToken(24)
 	nonce := generateSecureToken(24)
+	security := deviceSecurity{PKCEVerifier: generateSecureToken(32)}
+	if req.ClientType != "web" {
+		security.UserCode = strings.ToUpper(generateSecureToken(6))
+	} else {
+		browserSecret := generateSecureToken(32)
+		security.BrowserHash = ssoSecretHash(browserSecret)
+		if !setSSOBrowserCookie(w, r, deviceCode, browserSecret) {
+			respondError(w, http.StatusForbidden, "HTTPS is required for SSO login on non-loopback hosts")
+			return
+		}
+	}
 
 	// Create device session
 	continueURI, err := oauthContinueURI(r.URL.Query().Get("oauth_continue"))
@@ -288,6 +316,7 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sess := &deviceSession{
+		Security:   security,
 		DeviceCode: deviceCode,
 		State:      state,
 		Nonce:      nonce,
@@ -303,7 +332,7 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 
 	// Build the verify URL (the URL the user opens in their browser)
 	scheme := "https"
-	if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+	if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
 	}
 	// X-Forwarded-Proto can only upgrade (http→https), never downgrade.
@@ -312,10 +341,11 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 	if proto := r.Header.Get("X-Forwarded-Proto"); proto == "https" {
 		scheme = "https"
 	}
-	verifyURL := fmt.Sprintf("%s://%s/api/auth/sso/verify/%s", scheme, r.Host, deviceCode)
+	verifyURL := fmt.Sprintf("%s://%s/api/auth/sso/verify/%s", scheme, r.Host, state)
 
 	respondJSON(w, http.StatusOK, ssoInitResponse{
 		DeviceCode: deviceCode,
+		UserCode:   security.UserCode,
 		VerifyURL:  verifyURL,
 		ExpiresIn:  int(deviceSessionTTL.Seconds()),
 		Interval:   2,
@@ -327,9 +357,9 @@ func (h *SSOHandler) handleInit(w http.ResponseWriter, r *http.Request) {
 // --------------------------------------------------------------------------
 
 func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
-	deviceCode := mux.Vars(r)["device_code"]
-
-	sess := h.deviceSessions.GetByCode(r.Context(), deviceCode)
+	ssoResponseHeaders(w)
+	locator := mux.Vars(r)["device_code"]
+	sess := h.deviceSessions.GetByState(r.Context(), locator)
 	if sess == nil {
 		respondError(w, http.StatusBadRequest, "Invalid or expired device code. Please restart the login process.")
 		return
@@ -339,6 +369,50 @@ func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sess.Security.PKCEVerifier == "" {
+		respondError(w, http.StatusBadRequest, "Restart login with an updated client")
+		return
+	}
+	if sess.ClientType == "web" {
+		if r.Method != http.MethodGet || !ssoBrowserMatches(r, sess) {
+			respondError(w, http.StatusForbidden, "Login must finish in the browser that started it")
+			return
+		}
+	} else {
+		if r.Method == http.MethodGet {
+			csrf := generateSecureToken(32)
+			if !setSSOBrowserCookie(w, r, sess.DeviceCode, csrf) {
+				respondError(w, http.StatusForbidden, "HTTPS is required for SSO login on non-loopback hosts")
+				return
+			}
+			h.renderDeviceApproval(w, locator, csrf)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		cookieValue, ok := readSSOBrowserCookie(r, sess.DeviceCode)
+		if !ok || r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(cookieValue), []byte(r.PostForm.Get("csrf"))) != 1 {
+			respondError(w, http.StatusForbidden, "Invalid authorization confirmation")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(normalizeSSOUserCode(r.PostForm.Get("user_code"))), []byte(sess.Security.UserCode)) != 1 {
+			// A failed code invalidates this attempt, bounding online guesses.
+			failedState := generateSecureToken(24)
+			if h.deviceSessions.Claim(r.Context(), sess.DeviceCode, locator, failedState, sess.Security) {
+				sess.State = failedState
+				h.failDeviceSession(sess, "incorrect user code")
+			}
+			respondError(w, http.StatusForbidden, "Incorrect code. Restart login from your terminal.")
+			return
+		}
+		sess.Security.BrowserHash = ssoSecretHash(cookieValue)
+	}
+	sess.Security.Authorized = true
+	nextState := generateSecureToken(24)
+	if !h.deviceSessions.Claim(r.Context(), sess.DeviceCode, locator, nextState, sess.Security) {
+		respondError(w, http.StatusConflict, "Login already authorized")
+		return
+	}
+	sess.State = nextState
 	// Load the OIDC provider
 	pgStore := getPlatformBackend()
 	if pgStore == nil {
@@ -357,7 +431,7 @@ func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 	authURL := oauth2Cfg.AuthCodeURL(
 		sess.State,
 		oauth2.SetAuthURLParam("nonce", sess.Nonce),
-		oauth2.S256ChallengeOption(sess.DeviceCode), // Use device code as PKCE code verifier
+		oauth2.S256ChallengeOption(sess.Security.PKCEVerifier),
 	)
 
 	http.Redirect(w, r, authURL, http.StatusFound)
@@ -368,6 +442,7 @@ func (h *SSOHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 // --------------------------------------------------------------------------
 
 func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
+	ssoResponseHeaders(w)
 	ctx := r.Context()
 
 	// Extract state and code from IdP response
@@ -377,6 +452,15 @@ func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 
 	if idpError != "" {
 		desc := r.URL.Query().Get("error_description")
+		if state != "" {
+			if sess := h.deviceSessions.GetByState(ctx, state); sess != nil {
+				claimedState := generateSecureToken(24)
+				if sess.Security.Authorized && sess.Security.PKCEVerifier != "" && ssoBrowserMatches(r, sess) && h.deviceSessions.Claim(ctx, sess.DeviceCode, state, claimedState, sess.Security) {
+					sess.State = claimedState
+					h.failDeviceSession(sess, fmt.Sprintf("identity provider error: %s", idpError))
+				}
+			}
+		}
 		h.renderCallbackError(w, fmt.Sprintf("Identity provider error: %s — %s", idpError, desc))
 		return
 	}
@@ -393,6 +477,12 @@ func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	claimedState := generateSecureToken(24)
+	if !sess.Security.Authorized || sess.Security.PKCEVerifier == "" || !ssoBrowserMatches(r, sess) || !h.deviceSessions.Claim(ctx, sess.DeviceCode, state, claimedState, sess.Security) {
+		h.renderCallbackError(w, "Invalid, unconfirmed, or already used login session")
+		return
+	}
+	sess.State = claimedState
 	// Load OIDC provider
 	pgStore := getPlatformBackend()
 	if pgStore == nil {
@@ -411,7 +501,7 @@ func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	// Exchange authorization code for tokens
 	oauth2Cfg := h.buildOAuth2Config(r, provider)
 	token, err := oauth2Cfg.Exchange(ctx, code,
-		oauth2.VerifierOption(sess.DeviceCode), // PKCE verifier
+		oauth2.VerifierOption(sess.Security.PKCEVerifier),
 	)
 	if err != nil {
 		slog.Error("OIDC token exchange failed", "error", err)
@@ -653,11 +743,18 @@ func (h *SSOHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	sess.TeamSlug = teamSlug
 	sess.AvailableOrgs = availableOrgs
 	sess.AvailableTeams = availableTeams
-	_ = h.deviceSessions.Complete(ctx, sess.DeviceCode, sess)
+	if err := h.deviceSessions.Complete(ctx, sess.DeviceCode, sess); err != nil {
+		h.renderCallbackError(w, "Failed to complete login session")
+		return
+	}
 
 	// Web UI flow: set session cookies and resume the OAuth authorization request
 	// when this browser login originated from an extension authorization flow.
 	if sess.ClientType == "web" {
+		if h.deviceSessions.Consume(ctx, sess.DeviceCode) == nil {
+			h.renderCallbackError(w, "Login already consumed")
+			return
+		}
 		setAccessTokenCookie(w, r, accessToken, h.pa.jwt.AccessTokenTTL())
 		setRefreshTokenCookie(w, r, refreshToken, h.pa.jwt.RefreshTokenTTL())
 		if continueURI, err := oauthContinueCookie(r, sess.DeviceCode); err != nil {
@@ -691,6 +788,7 @@ type ssoPollRequest struct {
 }
 
 func (h *SSOHandler) handlePoll(w http.ResponseWriter, r *http.Request) {
+	ssoResponseHeaders(w)
 	var req ssoPollRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceCode == "" {
 		respondError(w, http.StatusBadRequest, "device_code is required")
@@ -703,6 +801,10 @@ func (h *SSOHandler) handlePoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sess.ClientType == "web" || sess.Security.PKCEVerifier == "" {
+		respondError(w, http.StatusForbidden, "Session cannot be polled")
+		return
+	}
 	switch sess.Status {
 	case deviceStatusPending:
 		respondJSON(w, http.StatusAccepted, map[string]any{
@@ -716,6 +818,11 @@ func (h *SSOHandler) handlePoll(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case deviceStatusComplete:
+		sess = h.deviceSessions.Consume(r.Context(), req.DeviceCode)
+		if sess == nil {
+			respondError(w, http.StatusGone, "Login already redeemed")
+			return
+		}
 		respondJSON(w, http.StatusOK, map[string]any{
 			"status":          "complete",
 			"access_token":    sess.AccessToken,
@@ -778,7 +885,7 @@ func (h *SSOHandler) handleListProviders(w http.ResponseWriter, r *http.Request)
 func (h *SSOHandler) buildOAuth2Config(r *http.Request, provider *store.OIDCProvider) *oauth2.Config {
 	// Build callback URL
 	scheme := "https"
-	if r.TLS == nil && (strings.HasPrefix(r.Host, "localhost") || strings.HasPrefix(r.Host, "127.0.0.1")) {
+	if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
 	}
 	// X-Forwarded-Proto can only upgrade (http→https), never downgrade.
@@ -989,8 +1096,7 @@ h1 { font-size: 20px; font-weight: 600; color: var(--text); margin-bottom: 8px; 
 func generateSecureToken(bytes int) string {
 	b := make([]byte, bytes)
 	if _, err := rand.Read(b); err != nil {
-		// Fallback (should never happen)
-		return fmt.Sprintf("%d", time.Now().UnixNano())
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
 	}
 	return hex.EncodeToString(b)
 }

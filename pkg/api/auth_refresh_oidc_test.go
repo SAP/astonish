@@ -79,7 +79,7 @@ func TestRefreshSessionHTTPOIDCPersistence(t *testing.T) {
 				t.Fatal(err)
 			}
 			devices := &memoryDeviceSessionStore{sessions: map[string]*deviceSession{}, byState: map[string]string{}}
-			sess := &deviceSession{DeviceCode: "refresh-code", State: "refresh-state", Nonce: "refresh-nonce", ProviderID: provider.ID, ClientType: clientType, Status: deviceStatusPending, CreatedAt: time.Now()}
+			sess := &deviceSession{Security: deviceSecurity{Authorized: true, PKCEVerifier: "refresh-verifier", BrowserHash: ssoSecretHash("browser-secret")}, DeviceCode: "refresh-code", State: "refresh-state", Nonce: "refresh-nonce", ProviderID: provider.ID, ClientType: clientType, Status: deviceStatusPending, CreatedAt: time.Now()}
 			if err := devices.Create(context.Background(), sess); err != nil {
 				t.Fatal(err)
 			}
@@ -93,13 +93,16 @@ func TestRefreshSessionHTTPOIDCPersistence(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(h.handleCallback))
 			defer server.Close()
-			resp, err := http.Get(server.URL + "?state=refresh-state&code=idp-code")
+			callbackReq, _ := http.NewRequest("GET", server.URL+"?state=refresh-state&code=idp-code", nil)
+			callbackReq.AddCookie(&http.Cookie{Name: ssoBrowserCookieName(sess.DeviceCode), Value: "browser-secret"})
+			resp, err := http.DefaultClient.Do(callbackReq)
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			assertNoIssuedTokens(t, authResponse{}, resp.Cookies())
+			sess = devices.GetByCode(context.Background(), sess.DeviceCode)
 			if sess.Status != deviceStatusFailed || sess.AccessToken != "" || sess.RefreshToken != "" || sess.ErrorMessage != "failed to create session" {
 				t.Fatalf("untracked OIDC credentials published: %+v", sess)
 			}

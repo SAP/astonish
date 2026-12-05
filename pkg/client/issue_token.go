@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -102,17 +103,16 @@ func IssueTokenSSO(serverURL, providerID string, onStatus func(status string)) (
 		return nil, parseErrorResponse(resp)
 	}
 
-	var initResp struct {
-		DeviceCode string `json:"device_code"`
-		VerifyURL  string `json:"verify_url"`
-		ExpiresIn  int    `json:"expires_in"`
-		Interval   int    `json:"interval"`
-	}
+	var initResp ssoDeviceInitResponse
 	if err := json.NewDecoder(resp.Body).Decode(&initResp); err != nil {
 		return nil, fmt.Errorf("decode SSO init response: %w", err)
 	}
 
-	// Step 2: Open the verify URL in the browser
+	if err := initResp.displayUserCode(os.Stderr); err != nil {
+		return nil, err
+	}
+
+	// Step 2: Open the public verify URL in the browser (without either code)
 	if onStatus != nil {
 		onStatus("opening_browser")
 	}

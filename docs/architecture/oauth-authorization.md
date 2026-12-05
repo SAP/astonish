@@ -11,6 +11,18 @@ This architecture deliberately separates two concerns:
 
 An external identity provider does not become an implicit Astonish token issuer. Astonish first validates the upstream login, resolves the user and tenant memberships, and then issues its own narrowly scoped credential. This prevents external claim vocabulary, key rotation, token lifetimes, and provider-specific policy from leaking into every execution surface.
 
+## Upstream SSO device authorization
+
+The `/api/auth/sso/*` login adapter is distinct from downstream OAuth grants. CLI initiation returns independent values: a high-entropy `device_code` used only for polling, a twelve-character hexadecimal `user_code` displayed in the terminal, and a verification URL containing an opaque session locator. Neither code appears in the verification URL or approval page. GET renders a warning and an empty code-entry form; it never starts CLI IdP authentication. The user must enter the code from their own terminal and submit a browser-cookie-bound CSRF token. One incorrect code invalidates that attempt, bounding online guessing. Cancellation leaves the flow unauthenticated until expiry.
+
+Browser (`client_type: web`) initiation instead sets a per-session HttpOnly, SameSite=Lax, Secure-on-HTTPS cookie. Both verification and callback require that initiating browser cookie. Browser sessions cannot return credentials through polling. Studio's existing same-origin initiation and navigation remain unchanged, including validated OAuth continuation.
+
+Verification atomically rotates the public locator into a fresh OIDC state after approval, recording the approving browser binding. Callback requires this approval, the matching cookie, and an atomic state claim before exchanging an authorization code. The upstream PKCE verifier is independently generated and never shared with the CLI or embedded in the URL. ID-token signature, issuer, audience and nonce checks remain unchanged. Successful CLI completion publishes credentials only after refresh-session and device-session persistence succeed; redemption conditionally deletes the completed row so only one caller can receive it. Web completion consumes the row before setting authentication cookies. Failures never publish credentials. Device sessions expire after ten minutes.
+
+Security metadata uses the existing platform device-session `result_data` JSON field, so no schema migration is required. Memory and SQL implementations provide the same atomic claim/consume contract; SQL conditional updates/deletes coordinate across replicas. API failure status maps to the existing database `error` enum. Pending sessions created before this change lack required metadata and fail closed; users must restart login. Deploy all API replicas together—mixed old/new servers are unsupported. Update CLI clients together with the server: new clients reject responses lacking `user_code`, and old clients cannot display the code required by the hardened server. Previously issued access/refresh tokens are not automatically revoked by this protocol change; operators investigating exploitation must revoke affected login sessions separately.
+
+Human code entry and explicit device authorization mitigate remote phishing; they cannot protect a user who enters an attacker-supplied code despite the warning. See RFC 8628 sections 3.3 and 5.4.
+
 ## System boundary
 
 ```mermaid

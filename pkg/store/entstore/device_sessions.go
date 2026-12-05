@@ -44,6 +44,7 @@ func (s *DeviceSessionStore) Create(ctx context.Context, sess *DeviceSessionRow)
 		SetProviderID(sess.ProviderID).
 		SetClientType(sess.ClientType).
 		SetStatus(devicesession.StatusPending).
+		SetResultData(sess.ResultData).
 		SetCreatedAt(sess.CreatedAt).
 		SetExpiresAt(sess.ExpiresAt).
 		Save(ctx)
@@ -121,4 +122,24 @@ func entToRow(e *platforment.DeviceSession) *DeviceSessionRow {
 		row.ErrorMessage = *e.ErrorMessage
 	}
 	return row
+}
+
+// Claim atomically rotates the browser locator/state while the session is pending.
+func (s *DeviceSessionStore) Claim(ctx context.Context, code, state, next string, data map[string]any) (bool, error) {
+	n, err := s.client.DeviceSession.Update().Where(devicesession.ID(code), devicesession.StateEQ(state), devicesession.StatusEQ(devicesession.StatusPending), devicesession.ExpiresAtGT(time.Now())).SetState(next).SetResultData(data).Save(ctx)
+	return n == 1, err
+}
+
+// Consume returns credentials only to the winner of a conditional delete.
+// Both SQL dialects serialize the delete; a preceding read cannot authorize delivery.
+func (s *DeviceSessionStore) Consume(ctx context.Context, code string) (*DeviceSessionRow, error) {
+	row, err := s.GetByCode(ctx, code)
+	if err != nil || row.Status != string(devicesession.StatusComplete) {
+		return nil, err
+	}
+	n, err := s.client.DeviceSession.Delete().Where(devicesession.ID(code), devicesession.StatusEQ(devicesession.StatusComplete), devicesession.ExpiresAtGT(time.Now())).Exec(ctx)
+	if err != nil || n != 1 {
+		return nil, err
+	}
+	return row, nil
 }

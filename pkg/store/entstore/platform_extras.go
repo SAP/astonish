@@ -279,7 +279,9 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 // Schema.Create() during provisioning. This is kept for interface compatibility.
 func (s *Store) MigrateAllSchemas(ctx context.Context) error {
 	if s.dialect == DialectSQLite {
-		s.reconcileLegacySQLiteSandboxSessionsOnce(ctx)
+		if err := s.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
+			return fmt.Errorf("reconcile legacy SQLite sandbox sessions: %w", err)
+		}
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -252,4 +253,91 @@ func (b *registryGateBackend) DestroySession(ctx context.Context, sessionID stri
 		return err
 	}
 	return b.reg.Remove(sessionID)
+}
+
+type transientListFailStore struct {
+	store.SandboxSessionStore
+	failList bool
+}
+
+func (s *transientListFailStore) List(ctx context.Context, filter store.SandboxSessionFilter) ([]*store.SandboxSession, error) {
+	if s.failList {
+		return nil, errors.New("simulated transient list failure")
+	}
+	return s.SandboxSessionStore.List(ctx, filter)
+}
+
+func TestCleanupCycleFailsClosedOnListErrorAndIncompleteOrgFilter(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Transient registry List() failure followed by working Get() on an old pinned pod:
+	// PruneOrphansForBackendFiltered MUST abort on ListStrict error and never delete the pod.
+	baseStore, err := sandbox.NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseStore.Put(ctx, &store.SandboxSession{
+		SessionID:     "old-pinned-pod",
+		ChatSessionID: "old-pinned-pod",
+		Backend:       "k8s",
+		ContainerName: "astn-sess-old-pinned",
+		State:         store.SandboxSessionStateRunning,
+		Pinned:        true,
+		CreatedAt:     time.Now().Add(-3 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flakyStore := &transientListFailStore{SandboxSessionStore: baseStore, failList: true}
+	flakyReg := sandbox.NewSessionRegistryFromStore(flakyStore)
+
+	mb := mock.New()
+	_, _ = mb.CreateSession(ctx, sandbox.SessionSpec{
+		SessionID: "old-pinned-pod",
+		OrgSlug:   "org-a",
+		TeamSlug:  "general",
+	})
+	mb.SetSessionCreatedAt("old-pinned-pod", time.Now().Add(-3*time.Hour))
+
+	if _, err := sandbox.PruneOrphansForBackendFiltered(ctx, mb, flakyReg, map[string]bool{}, &sandbox.SessionFilter{
+		OrgSlug:  "org-a",
+		TeamSlug: "general",
+	}); err == nil {
+		t.Fatal("expected PruneOrphansForBackendFiltered to fail closed when registry List fails")
+	}
+	if calls := mb.DestroySessionCalls(); len(calls) != 0 {
+		t.Fatalf("DestroySession called despite registry List failure: %v", calls)
+	}
+
+	// 2. Two organizations sharing the same team slug ("general"), with an old pinned non-chat pod in org-b.
+	// Reconciling org-a/general must never touch org-b/general's pod, and an incomplete filter (OrgSlug=="")
+	// must be rejected.
+	mb2 := mock.New()
+	orgAStore, _ := sandbox.NewLocalSessionStore(t.TempDir())
+	orgAReg := sandbox.NewSessionRegistryFromStore(orgAStore)
+
+	_, _ = mb2.CreateSession(ctx, sandbox.SessionSpec{
+		SessionID: "org-b-pinned-pod",
+		OrgSlug:   "org-b",
+		TeamSlug:  "general",
+	})
+	mb2.SetSessionCreatedAt("org-b-pinned-pod", time.Now().Add(-3*time.Hour))
+
+	// Incomplete filter (missing OrgSlug) must fail closed.
+	if _, err := sandbox.PruneOrphansForBackendFiltered(ctx, mb2, orgAReg, map[string]bool{}, &sandbox.SessionFilter{
+		TeamSlug: "general",
+	}); err == nil {
+		t.Fatal("expected incomplete tenant filter (empty OrgSlug) to be rejected")
+	}
+
+	// Complete filter for org-a/general must not delete org-b/general's pod.
+	pruned, err := sandbox.PruneOrphansForBackendFiltered(ctx, mb2, orgAReg, map[string]bool{}, &sandbox.SessionFilter{
+		OrgSlug:  "org-a",
+		TeamSlug: "general",
+	})
+	if err != nil {
+		t.Fatalf("PruneOrphansForBackendFiltered(org-a/general): %v", err)
+	}
+	if calls := mb2.DestroySessionCalls(); len(calls) != 0 {
+		t.Fatalf("reconciling org-a/general deleted pods %v (pruned=%d)", calls, pruned)
+	}
 }

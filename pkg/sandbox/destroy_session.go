@@ -106,7 +106,13 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 	if existingSessionIDs == nil {
 		return 0, ErrOrphanPruneAuthorityUnavailable
 	}
-	entries := registry.List()
+	if registry == nil {
+		return 0, fmt.Errorf("sandbox: session registry is required for orphan pruning")
+	}
+	entries, listErr := registry.ListStrict(ctx)
+	if listErr != nil {
+		return 0, fmt.Errorf("sandbox: enumerate registered sessions for prune: %w", listErr)
+	}
 	pruned := 0
 
 	for _, entry := range entries {
@@ -118,6 +124,19 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		}
 		if entry.Pinned {
 			continue // manually created, exempt from cleanup
+		}
+		// Recheck live registry state and creation grace window before destruction
+		// so a newly created or newly pinned session is never pruned.
+		cur, gErr := registry.GetSession(entry.SessionID)
+		if gErr != nil {
+			slog.Warn("skipping orphan prune: failed to recheck session in registry",
+				"component", "sandbox",
+				"session", entry.SessionID,
+				"error", gErr)
+			continue
+		}
+		if cur == nil || cur.Pinned {
+			continue
 		}
 
 		slog.Info("pruning orphaned sandbox session",
@@ -141,6 +160,9 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 	// the legacy PruneOrphans function (ListSessionContainers).
 	listFilter := SessionFilter{}
 	if filter != nil {
+		if (filter.OrgSlug == "" && filter.TeamSlug != "") || (filter.OrgSlug != "" && filter.TeamSlug == "") {
+			return pruned, fmt.Errorf("sandbox: incomplete tenant filter for orphan prune (org=%q team=%q)", filter.OrgSlug, filter.TeamSlug)
+		}
 		listFilter = *filter
 	}
 	allSessions, err := b.ListSessions(ctx, listFilter)
@@ -167,9 +189,21 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		if existingSessionIDs[s.SessionID] {
 			continue // session still alive in chat store
 		}
+		if filter != nil {
+			if (filter.OrgSlug != "" && s.OrgSlug != filter.OrgSlug) || (filter.TeamSlug != "" && s.TeamSlug != filter.TeamSlug) {
+				continue // never touch a session from another org or team
+			}
+		}
 		// Only prune unregistered sessions older than 1 hour to avoid
 		// racing with in-flight creation.
 		if time.Since(s.CreatedAt) < time.Hour {
+			continue
+		}
+		// Recheck the registry immediately before deleting an unregistered
+		// backend session: if the registry lookup fails or finds a registered
+		// (or pinned) record, abort deletion for this session.
+		cur, gErr := registry.GetSession(s.SessionID)
+		if gErr != nil || cur != nil {
 			continue
 		}
 

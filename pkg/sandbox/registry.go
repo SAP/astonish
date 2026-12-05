@@ -336,17 +336,30 @@ func (r *SessionRegistry) Remove(sessionID string) error {
 	return r.storeForSession(sessionID).Delete(context.Background(), sessionID)
 }
 
-// List returns all session entries.
-func (r *SessionRegistry) List() []*SessionEntry {
-	ctx := context.Background()
+// ListStrict returns all session entries, or an error if the underlying store
+// query fails. Destructive reconciliation paths MUST use ListStrict rather than
+// List so a transient store error is never misinterpreted as an empty registry.
+func (r *SessionRegistry) ListStrict(ctx context.Context) ([]*SessionEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rows, err := r.storeForSession("").List(ctx, store.SandboxSessionFilter{})
 	if err != nil {
-		slog.Warn("sandbox session registry: list failed", "component", "sandbox", "error", err)
-		return nil
+		return nil, err
 	}
 	out := make([]*SessionEntry, 0, len(rows))
 	for _, s := range rows {
 		out = append(out, sessionToEntry(s))
+	}
+	return out, nil
+}
+
+// List returns all session entries.
+func (r *SessionRegistry) List() []*SessionEntry {
+	out, err := r.ListStrict(context.Background())
+	if err != nil {
+		slog.Warn("sandbox session registry: list failed", "component", "sandbox", "error", err)
+		return nil
 	}
 	return out
 }

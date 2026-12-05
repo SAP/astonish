@@ -320,3 +320,130 @@ func TestReconcileLegacySQLiteSandboxSessionsCutover(t *testing.T) {
 		t.Fatalf("unexpected quarantine contents: %+v err=%v", qRows, err)
 	}
 }
+
+func TestReconcileLegacySQLiteSandboxSessionsQuarantineAndAmbiguityFailures(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+
+	_, backend, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	// Provision two orgs that BOTH have a "general" team.
+	for _, orgSlug := range []string{"org-a", "org-b"} {
+		orgID := uuid.NewString()
+		if err := backend.Organizations().Create(ctx, &store.Organization{
+			ID: orgID, Name: orgSlug, Slug: orgSlug, DBName: orgSlug, Status: "active",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := backend.ProvisionOrg(ctx, orgID, orgSlug); err != nil {
+			t.Fatal(err)
+		}
+		oStore, err := backend.ForOrg(orgSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := oStore.ProvisionTeam(ctx, "general"); err != nil {
+			t.Fatal(err)
+		}
+		if err := oStore.Teams().CreateTeam(ctx, &store.Team{
+			ID: uuid.NewString(), Name: "General", Slug: "general", SchemaName: "team_general",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Genuinely competing tenant match ("team-template-general" exists in both org-a and org-b).
+	// Plus a personal chat session ("personal-chat-1"): must NOT be guessed into a team store.
+	user1 := uuid.NewString()
+	orgA, _ := backend.ForOrg("org-a")
+	if _, err := orgA.ForUser(user1).Sessions().Create(ctx, &adksession.CreateRequest{
+		AppName:   "astonish",
+		UserID:    user1,
+		SessionID: "personal-chat-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonPath := filepath.Join(dir, "sandbox_sessions.json")
+	qPath := filepath.Join(dir, "sandbox_sessions.quarantine.json")
+
+	competingRows := []*store.SandboxSession{
+		{
+			SessionID:     "team-template-general",
+			ChatSessionID: "team-template-general",
+			Backend:       "docker",
+			ContainerName: "astonish-session-template-general",
+			State:         store.SandboxSessionStateRunning,
+		},
+		{
+			SessionID:     "personal-chat-1",
+			ChatSessionID: "personal-chat-1",
+			Backend:       "docker",
+			ContainerName: "astonish-session-personal-1",
+			State:         store.SandboxSessionStateRunning,
+			CreatedBy:     user1,
+		},
+	}
+	raw, _ := json.MarshalIndent(competingRows, "", "  ")
+	if err := os.WriteFile(jsonPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Make the quarantine path a directory so quarantine persistence fails:
+	// ReconcileLegacySQLiteSandboxSessions MUST fail and MUST NOT delete sandbox_sessions.json.
+	if err := os.MkdirAll(qPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.ReconcileLegacySQLiteSandboxSessions(ctx); err == nil {
+		t.Fatal("expected error when quarantine path is a directory")
+	}
+	if _, err := os.Stat(jsonPath); err != nil {
+		t.Fatalf("source sandbox_sessions.json was deleted despite quarantine failure: %v", err)
+	}
+
+	// 3. Replace quarantine directory with a corrupt JSON file:
+	// ReconcileLegacySQLiteSandboxSessions MUST fail and preserve both files.
+	if err := os.RemoveAll(qPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(qPath, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.ReconcileLegacySQLiteSandboxSessions(ctx); err == nil {
+		t.Fatal("expected error when existing quarantine file is corrupt")
+	}
+	if _, err := os.Stat(jsonPath); err != nil {
+		t.Fatalf("source sandbox_sessions.json was deleted despite corrupt quarantine file: %v", err)
+	}
+
+	// 4. Remove corrupt quarantine file and rerun: both competing "team-template-general"
+	// and "personal-chat-1" must be quarantined (neither imported into org-a or org-b).
+	if err := os.Remove(qPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
+		t.Fatalf("ReconcileLegacySQLiteSandboxSessions after fixing quarantine path: %v", err)
+	}
+	for _, orgSlug := range []string{"org-a", "org-b"} {
+		sb := backend.SandboxSessionsForTeam(ctx, orgSlug, "general")
+		if got, _ := sb.Get(ctx, "team-template-general"); got != nil {
+			t.Fatalf("competing team-template-general was assigned to %s/general", orgSlug)
+		}
+		if got, _ := sb.Get(ctx, "personal-chat-1"); got != nil {
+			t.Fatalf("personal-chat-1 was guessed into %s/general", orgSlug)
+		}
+	}
+	qBytes, err := os.ReadFile(qPath)
+	if err != nil {
+		t.Fatalf("read quarantine file: %v", err)
+	}
+	var qRows []*store.SandboxSession
+	if err := json.Unmarshal(qBytes, &qRows); err != nil || len(qRows) != 2 {
+		t.Fatalf("expected 2 quarantined rows, got %+v err=%v", qRows, err)
+	}
+}

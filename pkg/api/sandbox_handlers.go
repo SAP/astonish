@@ -482,12 +482,12 @@ func SandboxPruneHandler(w http.ResponseWriter, r *http.Request) {
 			AllChatSessionIDs(ctx context.Context) (map[string]bool, error)
 		}
 		var provider allChatSessionsProvider
-		if pb := getPlatformBackend(); pb != nil {
-			provider, _ = pb.(allChatSessionsProvider)
+		if svc := store.FromRequest(r); svc != nil && svc.Platform != nil {
+			provider, _ = svc.Platform.(allChatSessionsProvider)
 		}
 		if provider == nil {
-			if svc := store.FromRequest(r); svc != nil && svc.Platform != nil {
-				provider, _ = svc.Platform.(allChatSessionsProvider)
+			if pb := getPlatformBackend(); pb != nil {
+				provider, _ = pb.(allChatSessionsProvider)
 			}
 		}
 		if provider == nil {
@@ -994,17 +994,9 @@ func SandboxPinContainerHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Authorize the resolved session ID, not the raw URL segment, so a prefix
 	// cannot skip the owner check.
-	containerName := resolveContainerName(sessRegistry, id)
-	sessionID, found := sessRegistry.ResolveSessionID(id)
-	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
-	if containerName == "" || !found || sess == nil {
-		if sess != nil {
-			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
-		}
+	_, containerName, ok := resolveAndAuthorizeSandboxContainer(w, r, sessRegistry, id)
+	if !ok {
 		return
-	}
-	if sess.ContainerName != "" {
-		containerName = sess.ContainerName
 	}
 
 	if err := sessRegistry.SetPinned(containerName, req.Pinned); err != nil {
@@ -1033,26 +1025,12 @@ func SandboxListExposedPortsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	containerName := resolveContainerName(sessRegistry, id)
-	sessionID, found := sessRegistry.ResolveSessionID(id)
-	sess := authorizeSandboxSession(w, r, sessRegistry, sessionID)
-	if containerName == "" || !found || sess == nil {
-		if sess != nil {
-			respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
-		}
-		return
-	}
-	if sess.ContainerName != "" {
-		containerName = sess.ContainerName
-	}
-
-	entry := sessRegistry.GetByContainerName(containerName)
-	if entry == nil {
-		respondError(w, http.StatusNotFound, fmt.Sprintf("container %q not found", id))
+	sess, containerName, ok := resolveAndAuthorizeSandboxContainer(w, r, sessRegistry, id)
+	if !ok {
 		return
 	}
 
-	ports := entry.ExposedPorts
+	ports := sess.ExposedPorts
 	if ports == nil {
 		ports = []int{}
 	}
@@ -1102,20 +1080,6 @@ func resolveAndAuthorizeSandboxContainer(w http.ResponseWriter, r *http.Request,
 		return nil, "", false
 	}
 	return sess, sess.ContainerName, true
-}
-
-// resolveContainerName resolves a user-provided identifier to a container name.
-// Accepts: session ID, container name, session ID prefix, or container name prefix.
-// Ambiguous prefix matches across distinct sessions return "".
-func resolveContainerName(registry *sandbox.SessionRegistry, input string) string {
-	sessionID, found := registry.ResolveSessionID(input)
-	if !found || sessionID == "" {
-		return ""
-	}
-	if entry := registry.Get(sessionID); entry != nil {
-		return entry.ContainerName
-	}
-	return ""
 }
 
 // --- Helpers ---

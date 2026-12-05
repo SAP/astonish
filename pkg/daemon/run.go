@@ -2406,15 +2406,16 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 		}
 		totalPruned := 0
 		for _, target := range targets {
+			if target.OrgSlug == "" || target.TeamSlug == "" {
+				logger.Printf("[cleanup] Skipped orphan pruning for target with incomplete tenant scope (org=%q team=%q)", target.OrgSlug, target.TeamSlug)
+				continue
+			}
 			b, cleanup, bErr := backendFactory(appCfg, target.Registry)
 			if bErr != nil {
 				logger.Printf("[cleanup] Orphan pruning backend init failed for %s/%s: %v", target.OrgSlug, target.TeamSlug, bErr)
 				continue
 			}
-			var filter *sandbox.SessionFilter
-			if target.OrgSlug != "" || target.TeamSlug != "" {
-				filter = &sandbox.SessionFilter{OrgSlug: target.OrgSlug, TeamSlug: target.TeamSlug}
-			}
+			filter := &sandbox.SessionFilter{OrgSlug: target.OrgSlug, TeamSlug: target.TeamSlug}
 			pruned, pErr := sandbox.PruneOrphansForBackendFiltered(ctx, b, target.Registry, liveSessionIDs, filter)
 			if cleanup != nil {
 				cleanup()

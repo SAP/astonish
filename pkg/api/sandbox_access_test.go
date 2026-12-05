@@ -631,18 +631,67 @@ func TestSandboxCanonicalResolutionAndPrefixAmbiguity(t *testing.T) {
 	ownerReq := withSandboxRegistry(platformSandboxRequest(t, "user-owner", "member", sessions), reg)
 	mateReq := withSandboxRegistry(platformSandboxRequest(t, "user-mate", "member", sessions), reg)
 
-	// 1. Ambiguous prefix "astonish-session-" matches both sessions -> must fail closed (404) and mutate neither.
+	// 1. Ambiguous prefix "astonish-session-" matches both sessions -> must fail closed (404) and mutate neither
+	// across GET .../expose, POST .../expose, DELETE .../expose/{port}, POST .../pin, and DELETE /containers/{id}.
 	for _, caller := range []*http.Request{ownerReq, mateReq} {
-		rec := httptest.NewRecorder()
-		SandboxUnexposePortHandler(rec, portRouteRequest(caller, http.MethodDelete,
-			"/api/sandbox/containers/astonish-session-/expose/3000", "",
-			map[string]string{"id": "astonish-session-", "port": "3000"}))
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("ambiguous prefix status = %d, want 404; body %s", rec.Code, rec.Body.String())
+		for _, tc := range []struct {
+			name    string
+			method  string
+			target  string
+			body    string
+			vars    map[string]string
+			handler func(http.ResponseWriter, *http.Request)
+		}{
+			{
+				name:    "GET expose",
+				method:  http.MethodGet,
+				target:  "/api/sandbox/containers/astonish-session-/expose",
+				vars:    map[string]string{"id": "astonish-session-"},
+				handler: SandboxListExposedPortsHandler,
+			},
+			{
+				name:    "POST expose",
+				method:  http.MethodPost,
+				target:  "/api/sandbox/containers/astonish-session-/expose",
+				body:    `{"port":4000}`,
+				vars:    map[string]string{"id": "astonish-session-"},
+				handler: SandboxExposePortHandler,
+			},
+			{
+				name:    "DELETE expose",
+				method:  http.MethodDelete,
+				target:  "/api/sandbox/containers/astonish-session-/expose/3000",
+				vars:    map[string]string{"id": "astonish-session-", "port": "3000"},
+				handler: SandboxUnexposePortHandler,
+			},
+			{
+				name:    "POST pin",
+				method:  http.MethodPost,
+				target:  "/api/sandbox/containers/astonish-session-/pin",
+				body:    `{"pinned":true}`,
+				vars:    map[string]string{"id": "astonish-session-"},
+				handler: SandboxPinContainerHandler,
+			},
+			{
+				name:    "DELETE container",
+				method:  http.MethodDelete,
+				target:  "/api/sandbox/containers/astonish-session-",
+				vars:    map[string]string{"id": "astonish-session-"},
+				handler: SandboxContainerDeleteHandler,
+			},
+		} {
+			rec := httptest.NewRecorder()
+			tc.handler(rec, portRouteRequest(caller, tc.method, tc.target, tc.body, tc.vars))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("ambiguous prefix %s status = %d, want 404; body %s", tc.name, rec.Code, rec.Body.String())
+			}
 		}
 	}
 	if !reg.IsPortExposed("astonish-session-owner", 3000) || !reg.IsPortExposed("astonish-session-owner-2", 3000) {
 		t.Fatal("ambiguous prefix mutated an exposed port")
+	}
+	if e1, e2 := reg.GetByContainerName("astonish-session-owner"), reg.GetByContainerName("astonish-session-owner-2"); e1 == nil || e2 == nil || e1.Pinned || e2.Pinned {
+		t.Fatalf("ambiguous prefix mutated pin state: e1=%+v e2=%+v", e1, e2)
 	}
 
 	// 2. Exact match on "astonish-session-owner" (even though it is also a prefix of "astonish-session-owner-2")
@@ -656,6 +705,25 @@ func TestSandboxCanonicalResolutionAndPrefixAmbiguity(t *testing.T) {
 	}
 	if !reg.IsPortExposed("astonish-session-owner", 3000) {
 		t.Fatal("mate removed owner's port")
+	}
+
+	rec = httptest.NewRecorder()
+	SandboxListExposedPortsHandler(rec, portRouteRequest(ownerReq, http.MethodGet,
+		"/api/sandbox/containers/astonish-session-owner/expose", "",
+		map[string]string{"id": "astonish-session-owner"}))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"container":"astonish-session-owner"`) {
+		t.Fatalf("owner exact name GET expose = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	SandboxPinContainerHandler(rec, portRouteRequest(ownerReq, http.MethodPost,
+		"/api/sandbox/containers/astonish-session-owner/pin", `{"pinned":true}`,
+		map[string]string{"id": "astonish-session-owner"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner exact name pin status = %d, want 200", rec.Code)
+	}
+	if e1, e2 := reg.GetByContainerName("astonish-session-owner"), reg.GetByContainerName("astonish-session-owner-2"); e1 == nil || !e1.Pinned || e2 == nil || e2.Pinned {
+		t.Fatalf("exact name pin targeted wrong row: e1=%+v e2=%+v", e1, e2)
 	}
 
 	rec = httptest.NewRecorder()
@@ -894,6 +962,7 @@ func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
 		}
 	}
 
+	ownerA := uuid.NewSHA1(uuid.NameSpaceOID, []byte("owner-a")).String()
 	orgAGeneral := backend.SandboxSessionsForTeam(context.Background(), "org-a", "general")
 	if err := orgAGeneral.Put(context.Background(), &store.SandboxSession{
 		SessionID:     "sess-orga-general",
@@ -901,16 +970,18 @@ func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
 		Backend:       "docker",
 		ContainerName: "astonish-session-orga-general",
 		State:         store.SandboxSessionStateRunning,
-		CreatedBy:     uuid.NewSHA1(uuid.NameSpaceOID, []byte("owner-a")).String(),
+		CreatedBy:     ownerA,
 		ExposedPorts:  []int{3000},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Request from org-b/general (same team slug "general" in a different org) or org-a/delivery
+	// Request from org-b/general (same team slug "general" in a different org) or org-a/delivery,
+	// using the SAME user ID (ownerA) so that only tenant-scoped registry isolation (not CreatedBy mismatch)
+	// can produce 404.
 	for _, tc := range []store.TenantContext{
-		{OrgSlug: "org-a", TeamSlug: "delivery", UserID: uuid.NewString()},
-		{OrgSlug: "org-b", TeamSlug: "general", UserID: uuid.NewString()},
+		{OrgSlug: "org-a", TeamSlug: "delivery", UserID: ownerA},
+		{OrgSlug: "org-b", TeamSlug: "general", UserID: ownerA},
 	} {
 		rCtx := store.WithTenantContext(context.Background(), &tc)
 		rCtx = WithPlatformUser(rCtx, &PlatformUser{
@@ -918,6 +989,13 @@ func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
 		})
 		rCtx = store.WithServices(rCtx, sqlSvc)
 		delReq := httptest.NewRequest(http.MethodDelete, "/api/sandbox/containers/astonish/expose/3000", nil).WithContext(rCtx)
+		scopedReg, regErr := sandboxSessionRegistryForRequest(delReq)
+		if regErr != nil {
+			t.Fatalf("sandboxSessionRegistryForRequest(%s/%s): %v", tc.OrgSlug, tc.TeamSlug, regErr)
+		}
+		if sid, ok := scopedReg.ResolveSessionID("astonish"); ok || sid != "" {
+			t.Fatalf("scoped registry for %s/%s resolved org-a/general session %q", tc.OrgSlug, tc.TeamSlug, sid)
+		}
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, delReq)
 		if rec.Code != http.StatusNotFound {

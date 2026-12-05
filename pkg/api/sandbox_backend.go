@@ -58,11 +58,11 @@ func sandboxBackendForTeamTemplate(r *http.Request) (sandbox.Backend, func(), er
 // for the current request's team (PostgreSQL team schema or SQLite team DB).
 // Returns nil if no platform backend or tenant context is available.
 func buildTenantSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
-	var backend any = getPlatformBackend()
-	if backend == nil {
-		if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
-			backend = svc.Platform
-		}
+	var backend any
+	if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
+		backend = svc.Platform
+	} else {
+		backend = getPlatformBackend()
 	}
 	if backend == nil {
 		return nil

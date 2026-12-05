@@ -27,6 +27,8 @@ interface TemplateState {
   error: string | null
 }
 
+const EMPTY_FLEET_SETTINGS: FleetSettings = {}
+
 export default function TemplateDetail({ templateKey, templates, setupProfiles = [], onNavigateToSetupProfile, onCreatePlan, onCloned, onPlanCreated }: TemplateDetailProps) {
   const template = templates.find(t => t.key === templateKey)
   const [state, setState] = useState<TemplateState>({ config: null, key: null, source: null, error: null })
@@ -77,7 +79,7 @@ export default function TemplateDetail({ templateKey, templates, setupProfiles =
   }
 
   const agents: [string, FleetAgentDef][] = fullConfig?.agents ? Object.entries(fullConfig.agents) : []
-  const settings = fullConfig?.settings || {}
+  const settings = fullConfig?.settings || EMPTY_FLEET_SETTINGS
   const displayName = fullConfig?.name || template.name
   const setupProfileKey = fullConfig?.setup_profile?.trim() || 'generic'
   const setupProfile = setupProfiles.find(p => p.key === setupProfileKey)

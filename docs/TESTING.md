@@ -58,7 +58,7 @@ cd web && npm run test:coverage
 
 ## Untagged execution tiers
 
-Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes retain `go test -v -coverprofile=coverage.out ./...`; plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
+Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes retain `go test -v -timeout=20m -coverprofile=coverage.out ./...`; plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
 
 Fast is the exact complement of `tests/testtiers/manifest.json`, initially 105 package-qualified controlled roots across four packages. Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
 

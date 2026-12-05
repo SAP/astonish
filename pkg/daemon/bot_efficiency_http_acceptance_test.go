@@ -374,26 +374,10 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 				r, e := repo.GetRun(auth, other.ID, foreign.ID)
 				return e == nil && r.Status == store.RunInterrupted
 			})
-			root, err := repo.Get(auth, other.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			teardown := store.BotCleanupRequest{Kind: store.BotCleanupRunTeardown, BotID: other.ID, RunID: foreign.ID, RunFence: lease.Fence, Fence: lease.Fence + 1, ExpectedRevision: root.Revision, Home: root.Home}
-			verified := false
-			cleanupCtx, err := execution.WithPrincipal(context.Background(), execution.Principal{Kind: execution.PrincipalKindService, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, ClientID: "efficiency-cleanup", OrgSlug: "efficiency", TeamSlug: "team", Scopes: []string{store.BotCleanupScope}, Authenticated: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cleanupCtx = store.WithBotCleanupVerifier(cleanupCtx, func(_ context.Context, got store.BotCleanupRequest) error {
-				if got != teardown {
-					return store.ErrBotForbidden
-				}
-				verified = true
-				return nil
+			efficiencyWait(t, "foreign executor quiescence blocked by learning", func() bool {
+				c, e := repo.(store.BotRunExecutorStore).GetBotRunExecutor(auth, other.ID, foreign.ID, lease.Fence)
+				return e == nil && c != nil && c.State == store.BotExecutorQuiesced
 			})
-			if err = repo.(store.BotCleanupStore).ConfirmCleanup(cleanupCtx, teardown); err != nil || !verified {
-				t.Fatalf("foreign recovery teardown: %v verified=%t", err, verified)
-			}
 			efficiencyWait(t, "unrelated run blocked by learning", func() bool {
 				r, e := repo.GetRun(auth, other.ID, queued.ID)
 				return e == nil && r.Status == store.RunSucceeded

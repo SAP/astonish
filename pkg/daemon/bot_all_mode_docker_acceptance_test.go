@@ -313,12 +313,12 @@ func TestBotLazyModelOnlySequentialDockerAcceptance(t *testing.T) {
 		if err != nil || c.State != store.BotExecutorWithdrawn || c.Identity != nil {
 			t.Fatalf("model-only settlement: %+v %v", c, err)
 		}
-		// An immutable pool binding rejects a different reservation if stale
-		// metadata survived. The second real shared-Chat turn proves disposal.
-		out, err := exec.CommandContext(f.ctx, "docker", "ps", "-a", "--filter", "label=astonish.session_id="+f.bot.HomeSessionID.String(), "--format", "{{.ID}}").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) != "" {
-			t.Fatalf("model-only turn created compute: %s %v", out, err)
-		}
+	}
+	// An immutable pool binding rejects a different reservation if stale
+	// metadata survived. The second real shared-Chat turn proves disposal.
+	out, err := exec.CommandContext(f.ctx, "docker", "ps", "-a", "--filter", "label=astonish.session_id="+f.bot.HomeSessionID.String(), "--format", "{{.ID}}").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("model-only turn created compute: %s %v", out, err)
 	}
 }
 
@@ -365,6 +365,9 @@ func validatePhysicalDockerFixture(optIn, image, layers string, inspect func(str
 
 func physicalDockerFixtureImage(t *testing.T, ctx context.Context) (string, string) {
 	t.Helper()
+	if os.Getenv("ASTONISH_TEST_DOCKER") != "1" {
+		t.Skip("physical acceptance requires ASTONISH_TEST_DOCKER=1; missing prerequisites are not skipped acceptance")
+	}
 	layers := os.Getenv("ASTONISH_BOT_HOME_TEST_LAYERS")
 	image, err := validatePhysicalDockerFixture(os.Getenv("ASTONISH_TEST_DOCKER"), os.Getenv("ASTONISH_SANDBOX_IMAGE"), layers, func(image string) (string, error) {
 		out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput()

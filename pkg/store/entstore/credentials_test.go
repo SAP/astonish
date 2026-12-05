@@ -220,9 +220,9 @@ func TestPersonalCredential_SetGet_Encrypted(t *testing.T) {
 		t.Error("stored data is plain JSON — encryption not applied")
 	}
 
-	// Encrypted data should NOT start with '{'.
-	if len(raw.Encrypted) > 0 && raw.Encrypted[0] == '{' {
-		t.Error("stored data starts with '{' — looks like unencrypted JSON")
+	// Encrypted data should NOT be valid UTF-8 JSON.
+	if json.Valid(raw.Encrypted) {
+		t.Error("stored data is valid JSON — looks like unencrypted JSON")
 	}
 
 	// Get should decrypt and return the original credential.

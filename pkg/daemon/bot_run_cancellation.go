@@ -124,15 +124,16 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 			// The title-question runtime never provisions compute. Only its exact
 			// released checkpoint with no Home and no executor control is exempt.
 			return nil
-		}
-		if _, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend); supported {
-			return store.ErrBotUnsupported // immutable-capable backend cannot accept alias proof
-		}
-		// Missing executor control does not prove no compute. A non-executor
-		// backend may proceed only to the exact generic cleanup receipt path below,
-		// which rechecks typed control and physical proof under the root fence.
-		if run.Status != store.RunInterrupted && !run.Status.Terminal() {
-			return store.ErrBotConflict
+		} else {
+			if _, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend); supported {
+				return store.ErrBotUnsupported // immutable-capable backend cannot accept alias proof
+			}
+			// Missing executor control does not prove no compute. A non-executor
+			// backend may proceed only to the exact generic cleanup receipt path below,
+			// which rechecks typed control and physical proof under the root fence.
+			if run.Status != store.RunInterrupted && !run.Status.Terminal() {
+				return store.ErrBotConflict
+			}
 		}
 	}
 	if handoff {

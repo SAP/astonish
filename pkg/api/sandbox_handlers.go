@@ -476,6 +476,7 @@ func SandboxPruneHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Load existing session IDs from the authoritative platform store in
 	// platform mode, or from the local file store in personal mode.
+	snapshotAt := time.Now()
 	existingSessionIDs := make(map[string]bool)
 	if isPlatformMode(r) {
 		type allChatSessionsProvider interface {
@@ -518,7 +519,8 @@ func SandboxPruneHandler(w http.ResponseWriter, r *http.Request) {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	pruned, pErr := sandbox.PruneOrphansForBackendFiltered(r.Context(), b, sessRegistry, existingSessionIDs, sandboxPruneFilter(r))
+	pruneCtx := sandbox.WithOrphanSnapshotBoundary(r.Context(), snapshotAt)
+	pruned, pErr := sandbox.PruneOrphansForBackendFiltered(pruneCtx, b, sessRegistry, existingSessionIDs, sandboxPruneFilter(r))
 	if pErr != nil {
 		respondError(w, http.StatusInternalServerError, "prune failed: "+pErr.Error())
 		return

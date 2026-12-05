@@ -2371,6 +2371,7 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 
+	snapshotAt := time.Now()
 	var liveSessionIDs map[string]bool
 	var err error
 	switch {
@@ -2388,6 +2389,7 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 		logger.Printf("[cleanup] Skipped orphan pruning: authoritative live-session snapshot unavailable: %v", err)
 		return
 	}
+	ctx = sandbox.WithOrphanSnapshotBoundary(ctx, snapshotAt)
 
 	if deps.teamRegistries != nil {
 		targets, tErr := deps.teamRegistries(ctx)

@@ -377,6 +377,8 @@ type teamSchemaRef struct {
 
 // ListTeamSchemas returns all team schemas across all active orgs.
 // Used by sandbox audit and GC reconciler to iterate all sandbox sessions.
+// All-or-error: any failed org DSN derivation, DB open, query, row scan, or
+// iteration error fails closed so GC cannot delete pods from an omitted org.
 func (s *Store) ListTeamSchemas(ctx context.Context) ([]teamSchemaRef, error) {
 	if s.dialect != DialectPostgres {
 		return nil, fmt.Errorf("ListTeamSchemas only supported on PostgreSQL")
@@ -398,13 +400,11 @@ func (s *Store) ListTeamSchemas(ctx context.Context) ([]teamSchemaRef, error) {
 		// Connect to the org database and list team schemas.
 		dsn, err := s.deriveDSN(orgDB)
 		if err != nil {
-			slog.Debug("ListTeamSchemas: derive DSN failed", "org", org.Slug, "error", err)
-			continue
+			return nil, fmt.Errorf("ListTeamSchemas: derive DSN for org %q: %w", org.Slug, err)
 		}
 		db, err := sql.Open("pgx", dsn)
 		if err != nil {
-			slog.Debug("ListTeamSchemas: open failed", "org", org.Slug, "error", err)
-			continue
+			return nil, fmt.Errorf("ListTeamSchemas: open org %q: %w", org.Slug, err)
 		}
 
 		rows, err := db.QueryContext(ctx,
@@ -415,13 +415,14 @@ func (s *Store) ListTeamSchemas(ctx context.Context) ([]teamSchemaRef, error) {
 			 ORDER BY s.schema_name`)
 		if err != nil {
 			db.Close()
-			slog.Debug("ListTeamSchemas: query failed", "org", org.Slug, "error", err)
-			continue
+			return nil, fmt.Errorf("ListTeamSchemas: query org %q: %w", org.Slug, err)
 		}
 		for rows.Next() {
 			var schema, teamSlug string
 			if err := rows.Scan(&schema, &teamSlug); err != nil {
-				continue
+				rows.Close()
+				db.Close()
+				return nil, fmt.Errorf("ListTeamSchemas: scan org %q: %w", org.Slug, err)
 			}
 			if teamSlug == "" {
 				teamSlug = strings.TrimPrefix(schema, "team_")
@@ -433,6 +434,11 @@ func (s *Store) ListTeamSchemas(ctx context.Context) ([]teamSchemaRef, error) {
 				schemaName: schema,
 			})
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			db.Close()
+			return nil, fmt.Errorf("ListTeamSchemas: iterate org %q: %w", org.Slug, err)
+		}
 		rows.Close()
 		db.Close()
 	}
@@ -440,18 +446,29 @@ func (s *Store) ListTeamSchemas(ctx context.Context) ([]teamSchemaRef, error) {
 	return refs, nil
 }
 
+var errSandboxSessionsTableAbsent = errors.New("sandbox_sessions table absent in schema")
+
 // sandboxSessionsForSchema returns a cached SandboxSessionStore for the given
-// team schema within the given org database. The underlying *sql.DB is opened
-// once and reused across calls — preventing the connection leak that previously
-// occurred when background workers called this every 5 minutes.
-//
-// Returns nil if the connection fails or if sandbox_sessions table doesn't exist.
+// team schema within the given org database.
 func (s *Store) sandboxSessionsForSchema(orgDBName, schemaName string) store.SandboxSessionStore {
+	st, err := s.sandboxSessionsForSchemaStrict(orgDBName, schemaName)
+	if err != nil {
+		slog.Debug("sandboxSessionsForSchema: open failed",
+			"db", orgDBName, "schema", schemaName, "error", err)
+		return nil
+	}
+	return st
+}
+
+// sandboxSessionsForSchemaStrict opens or returns the cached SandboxSessionStore
+// for a PostgreSQL team schema, distinguishing errSandboxSessionsTableAbsent
+// (unmigrated schema) from operational connection/query errors.
+func (s *Store) sandboxSessionsForSchemaStrict(orgDBName, schemaName string) (store.SandboxSessionStore, error) {
 	cacheKey := orgDBName + "|" + schemaName
 
 	// Fast path: check cache.
 	if cached, ok := s.sandboxSessClients.Load(cacheKey); ok {
-		return cached.(*cachedSandboxSessionStore).store
+		return cached.(*cachedSandboxSessionStore).store, nil
 	}
 
 	// Serialize concurrent opens for the same key.
@@ -482,9 +499,13 @@ func (s *Store) sandboxSessionsForSchema(orgDBName, schemaName string) store.San
 			SELECT 1 FROM information_schema.tables
 			WHERE table_schema = $1 AND table_name = 'sandbox_sessions'
 		)`, schemaName).Scan(&exists)
-		if err != nil || !exists {
+		if err != nil {
 			db.Close()
-			return nil, fmt.Errorf("table not found")
+			return nil, fmt.Errorf("check table existence: %w", err)
+		}
+		if !exists {
+			db.Close()
+			return nil, errSandboxSessionsTableAbsent
 		}
 
 		drv := entsql.OpenDB(dialect.Postgres, db)
@@ -499,11 +520,9 @@ func (s *Store) sandboxSessionsForSchema(orgDBName, schemaName string) store.San
 		return entry, nil
 	})
 	if err != nil {
-		slog.Debug("sandboxSessionsForSchema: open failed",
-			"db", orgDBName, "schema", schemaName, "error", err)
-		return nil
+		return nil, err
 	}
-	return result.(*cachedSandboxSessionStore).store
+	return result.(*cachedSandboxSessionStore).store, nil
 }
 
 // PruneStaleSandboxSessions removes sandbox_sessions records whose
@@ -815,6 +834,9 @@ func (s *Store) reconcileLegacySQLiteSandboxFile(ctx context.Context, jsonPath s
 	if err := os.Remove(jsonPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove migrated sandbox_sessions.json (%s): %w", jsonPath, err)
 	}
+	if err := syncParentDir(jsonPath); err != nil {
+		return fmt.Errorf("sync directory after removing sandbox_sessions.json (%s): %w", jsonPath, err)
+	}
 	return nil
 }
 
@@ -837,6 +859,10 @@ func writeJSONFileAtomically(path string, v any, mode os.FileMode) error {
 		cleanupTmp()
 		return err
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		cleanupTmp()
+		return err
+	}
 	if err := tmp.Sync(); err != nil {
 		cleanupTmp()
 		return err
@@ -845,15 +871,24 @@ func writeJSONFileAtomically(path string, v any, mode os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return nil
+	return syncParentDir(path)
+}
+
+func syncParentDir(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }
 
 // resolveLegacySandboxSessionTenant determines the unique authoritative

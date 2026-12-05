@@ -446,4 +446,61 @@ func TestReconcileLegacySQLiteSandboxSessionsQuarantineAndAmbiguityFailures(t *t
 	if err := json.Unmarshal(qBytes, &qRows); err != nil || len(qRows) != 2 {
 		t.Fatalf("expected 2 quarantined rows, got %+v err=%v", qRows, err)
 	}
+
+	// 5. Partial-success pending-source rewrite and cancelled attribution scan:
+	// Seed a new sandbox_sessions.json and run with a cancelled context -> must return an error
+	// and preserve sandbox_sessions.json without quarantining.
+	if _, err := orgA.ForTeam("general").Sessions().Create(ctx, &adksession.CreateRequest{
+		AppName:   "astonish",
+		UserID:    user1,
+		SessionID: "chat-orga-retry",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retryRows := []*store.SandboxSession{
+		{
+			SessionID:     "chat-orga-retry",
+			ChatSessionID: "chat-orga-retry",
+			Backend:       "docker",
+			ContainerName: "astonish-session-retry",
+			State:         store.SandboxSessionStateRunning,
+			CreatedBy:     user1,
+		},
+	}
+	retryBytes, _ := json.MarshalIndent(retryRows, "", "  ")
+	if err := os.WriteFile(jsonPath, retryBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := backend.ReconcileLegacySQLiteSandboxSessions(cancelledCtx); err == nil {
+		t.Fatal("expected error when context is cancelled during cutover")
+	}
+	if _, err := os.Stat(jsonPath); err != nil {
+		t.Fatalf("expected %s to remain after cancelled cutover: %v", jsonPath, err)
+	}
+	// Retry with active context -> now migrates cleanly into org-a/general.
+	if err := backend.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
+		t.Fatalf("retry ReconcileLegacySQLiteSandboxSessions: %v", err)
+	}
+	if got, _ := backend.SandboxSessionsForTeam(ctx, "org-a", "general").Get(ctx, "chat-orga-retry"); got == nil {
+		t.Fatal("expected chat-orga-retry to be imported into org-a/general after retry")
+	}
+
+	// 6. Postgres ListTeamSchemas / AllSandboxSessions all-or-error when an org DB is unreachable:
+	// Simulate a Postgres dialect view on a separate Store with an invalid org DSN so that
+	// ListTeamSchemas / AllSandboxSessions / AllSandboxSessionIDs fail closed instead of returning
+	// an empty/partial map.
+	pgSim := &Store{
+		dialect:        DialectPostgres,
+		platformClient: backend.platformClient,
+		platformDB:     backend.platformDB,
+		platformDSN:    "://invalid-url-for-derive-dsn",
+	}
+	if _, err := pgSim.ListTeamSchemas(ctx); err == nil {
+		t.Fatal("expected ListTeamSchemas to fail closed when deriveDSN fails for an active org")
+	}
+	if _, err := pgSim.AllSandboxSessionIDs(ctx); err == nil {
+		t.Fatal("expected AllSandboxSessionIDs to fail closed when org schema enumeration fails")
+	}
 }

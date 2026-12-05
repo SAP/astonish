@@ -322,12 +322,31 @@ func TestCleanupCycleFailsClosedOnListErrorAndIncompleteOrgFilter(t *testing.T) 
 	})
 	mb2.SetSessionCreatedAt("org-b-pinned-pod", time.Now().Add(-3*time.Hour))
 
-	// Incomplete filter (missing OrgSlug) must fail closed.
+	// Incomplete filter (missing OrgSlug) must fail closed BEFORE any registered deletion happens.
+	if err := orgAStore.Put(ctx, &store.SandboxSession{
+		SessionID:     "registered-orphan",
+		ChatSessionID: "registered-orphan",
+		Backend:       "k8s",
+		ContainerName: "astn-sess-reg-orphan",
+		State:         store.SandboxSessionStateRunning,
+		CreatedAt:     time.Now().Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = mb2.CreateSession(ctx, sandbox.SessionSpec{
+		SessionID: "registered-orphan",
+		OrgSlug:   "org-a",
+		TeamSlug:  "general",
+	})
 	if _, err := sandbox.PruneOrphansForBackendFiltered(ctx, mb2, orgAReg, map[string]bool{}, &sandbox.SessionFilter{
 		TeamSlug: "general",
 	}); err == nil {
 		t.Fatal("expected incomplete tenant filter (empty OrgSlug) to be rejected")
 	}
+	if calls := mb2.DestroySessionCalls(); len(calls) != 0 {
+		t.Fatalf("incomplete filter allowed registered deletions before validation: %v", calls)
+	}
+	_ = orgAStore.Delete(ctx, "registered-orphan")
 
 	// Complete filter for org-a/general must not delete org-b/general's pod.
 	pruned, err := sandbox.PruneOrphansForBackendFiltered(ctx, mb2, orgAReg, map[string]bool{}, &sandbox.SessionFilter{
@@ -339,5 +358,48 @@ func TestCleanupCycleFailsClosedOnListErrorAndIncompleteOrgFilter(t *testing.T) 
 	}
 	if calls := mb2.DestroySessionCalls(); len(calls) != 0 {
 		t.Fatalf("reconciling org-a/general deleted pods %v (pruned=%d)", calls, pruned)
+	}
+}
+
+func TestCleanupCyclePreservesNewlyCreatedLiveSessionAfterSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st, err := sandbox.NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := sandbox.NewSessionRegistryFromStore(st)
+	mb := mock.New()
+
+	// Deterministically simulate:
+	// 1. Live-chat snapshot is captured at T0 (empty).
+	// 2. Immediately after T0, a new chat + unpinned sandbox "new-live-after-snapshot" is created.
+	// 3. Cleanup enumerates the sandbox registry and must NOT delete "new-live-after-snapshot".
+	deps := cleanupCycleDeps{
+		loadConfig: func() (*config.AppConfig, error) { return nil, errors.New("use supplied config") },
+		backend: func(*config.AppConfig) (sandbox.Backend, func(), error) {
+			return mb, nil, nil
+		},
+		registry: func() (*sandbox.SessionRegistry, error) { return reg, nil },
+	}
+	logger, _ := cleanupTestLogger(t)
+	runCleanupCycle(ctx, cleanupTestConfig(), func(context.Context) (map[string]bool, error) {
+		snapshot := map[string]bool{}
+		// Concurrent user creates a new unpinned session right after the snapshot is taken.
+		if err := st.Put(ctx, &store.SandboxSession{
+			SessionID:     "new-live-after-snapshot",
+			ChatSessionID: "new-live-after-snapshot",
+			Backend:       "docker",
+			ContainerName: "astonish-session-new-live",
+			State:         store.SandboxSessionStateRunning,
+			CreatedAt:     time.Now().Add(10 * time.Millisecond),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = mb.CreateSession(ctx, sandbox.SessionSpec{SessionID: "new-live-after-snapshot"})
+		return snapshot, nil
+	}, nil, logger, deps)
+
+	if calls := mb.DestroySessionCalls(); len(calls) != 0 {
+		t.Fatalf("DestroySession called on newly created session after snapshot: %v", calls)
 	}
 }

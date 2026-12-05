@@ -19,11 +19,12 @@ import (
 // A separate project journal survives both workspace tombstones and session indices.
 // It is trusted local coordination data, like owners.json, not a same-user sandbox.
 type codeSessionDeletionIntent struct {
-	Version        int                             `json:"version"`
-	Project        gitutil.ProjectIdentity         `json:"project"`
-	StorageDir     string                          `json:"storage_dir"`
-	OwnerDirectory string                          `json:"owner_directory"`
-	Metas          []persistentsession.SessionMeta `json:"sessions"`
+	Version           int                             `json:"version"`
+	Project           gitutil.ProjectIdentity         `json:"project"`
+	StorageDir        string                          `json:"storage_dir"`
+	OwnerDirectory    string                          `json:"owner_directory"`
+	Metas             []persistentsession.SessionMeta `json:"sessions"`
+	LegacyDelegations []codeDeletionLegacyDelegation  `json:"legacy_delegations,omitempty"`
 }
 
 var codeDeletionComponent = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -58,17 +59,39 @@ func (b *localAgentBackend) validateDeletionIntent(ctx context.Context, id strin
 	if !owned {
 		return gitutil.ErrWorkspaceOwnership
 	}
+	tree := map[string]persistentsession.SessionMeta{}
+	for _, meta := range intent.Metas {
+		tree[meta.ID] = meta
+	}
+	legacy := map[string]bool{}
+	for _, proof := range intent.LegacyDelegations {
+		if err := b.validateDeletionLegacy(ctx, proof, user, tree); err != nil {
+			return err
+		}
+		for _, meta := range proof.Metas {
+			if legacy[meta.ID] {
+				return gitutil.ErrWorkspaceOwnership
+			}
+			legacy[meta.ID] = true
+		}
+	}
 	seen := map[string]bool{}
 	for i, meta := range intent.Metas {
-		if !codeDeletionComponent.MatchString(meta.ID) || meta.AppName != codeAppName || meta.UserID != user || seen[meta.ID] || (i > 0 && !seen[meta.ParentID]) {
+		if !codeDeletionComponent.MatchString(meta.ID) || ((meta.AppName != codeAppName || meta.UserID != user) && !legacy[meta.ID]) || (i == 0 && (meta.AppName != codeAppName || meta.UserID != user)) || seen[meta.ID] || (i > 0 && !seen[meta.ParentID]) {
 			return gitutil.ErrWorkspaceOwnership
+		}
+		if i > 0 && !legacy[meta.ID] {
+			parent := tree[meta.ParentID]
+			if parent.AppName != codeAppName || parent.UserID != user {
+				return gitutil.ErrWorkspaceOwnership
+			}
 		}
 		seen[meta.ID] = true
 		live, err := b.fileStore.GetSessionMeta(meta.ID)
 		if err != nil && err.Error() != fmt.Sprintf("session %s not found", meta.ID) {
 			return err
 		}
-		if live != nil && (live.AppName != meta.AppName || live.UserID != meta.UserID || live.ParentID != meta.ParentID) {
+		if live != nil && !deletionMetaIdentityEqual(*live, meta) {
 			return gitutil.ErrWorkspaceOwnership
 		}
 	}
@@ -78,7 +101,7 @@ func (b *localAgentBackend) validateDeletionIntent(ctx context.Context, id strin
 			return err
 		}
 		for _, child := range children {
-			if !seen[child.ID] || child.AppName != codeAppName || child.UserID != user {
+			if !seen[child.ID] || !deletionMetaIdentityEqual(child, tree[child.ID]) {
 				return gitutil.ErrWorkspaceOwnership
 			}
 		}
@@ -138,6 +161,22 @@ func (b *localAgentBackend) readDeletionIntent(ctx context.Context, id string) (
 func (b *localAgentBackend) writeDeletionIntent(ctx context.Context, id string, metas []persistentsession.SessionMeta) error {
 	w := b.workspace
 	intent := codeSessionDeletionIntent{Version: 1, Project: w.project, StorageDir: b.fileStore.BaseDir(), Metas: metas}
+	// Capture only proven legacy attempt roots, including all their archives,
+	// before destructive cleanup. Never infer mixed identities during retry.
+	tree := map[string]persistentsession.SessionMeta{}
+	for _, meta := range metas {
+		tree[meta.ID] = meta
+	}
+	for _, meta := range metas {
+		parent := tree[meta.ParentID]
+		if meta.AppName == "astonish" && parent.AppName == codeAppName && parent.UserID == metas[0].UserID {
+			proof, err := b.captureDeletionLegacy(ctx, meta, parent.ID, metas[0].UserID)
+			if err != nil {
+				return err
+			}
+			intent.LegacyDelegations = append(intent.LegacyDelegations, proof)
+		}
+	}
 	owners, err := w.owners(ctx)
 	if err != nil {
 		return err
@@ -155,7 +194,8 @@ func (b *localAgentBackend) writeDeletionIntent(ctx context.Context, id string, 
 		}
 		for _, r := range records {
 			for _, s := range r.Sessions {
-				if s.SessionID == id && s.AppName == metas[0].AppName && s.UserID == metas[0].UserID {
+				member, owned := tree[s.SessionID]
+				if owned && s.AppName == member.AppName && s.UserID == member.UserID && s.UserID == metas[0].UserID {
 					intent.OwnerDirectory = r.InvocationDir
 				}
 			}

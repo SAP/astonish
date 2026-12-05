@@ -177,6 +177,7 @@ func (s *FileStore) Create(ctx context.Context, req *adksession.CreateRequest) (
 		MessageCount: 0,
 		ParentID:     parentID,
 	}
+	projectDelegationIdentity(&meta, mergedState)
 	if err := s.index.Add(meta); err != nil {
 		return nil, fmt.Errorf("failed to add session to index: %w", err)
 	}
@@ -391,6 +392,7 @@ func (s *FileStore) AppendEvent(ctx context.Context, curSession adksession.Sessi
 	if err := s.index.Update(sess.id, func(meta *SessionMeta) {
 		meta.UpdatedAt = event.Timestamp
 		meta.MessageCount++
+		projectDelegationIdentity(meta, storedSession.state)
 	}); err != nil {
 		slog.Warn("failed to update session index metadata", "session_id", sess.id, "error", err)
 	}
@@ -464,7 +466,11 @@ func (s *FileStore) TruncateEvents(appName, userID, sessionID string, keepCount 
 		}
 	}
 
+	// Rebuild retained session state too: a later append must not re-project
+	// delegation provenance that truncation removed from durable history.
+	sess.state = eventState(kept)
 	if err := s.index.Update(sessionID, func(meta *SessionMeta) {
+		projectDelegationIdentity(meta, sess.state)
 		meta.MessageCount = keepCount
 		meta.UpdatedAt = sess.updatedAt
 	}); err != nil {
@@ -556,6 +562,7 @@ func (s *FileStore) ArchiveAndReplaceEvents(appName, userID, sessionID string, c
 			archiveMeta.Title = meta.Title
 		}
 	}
+	projectDelegationIdentity(&archiveMeta, eventState(full))
 	if err := s.index.Add(archiveMeta); err != nil {
 		delete(s.sessions, archiveID)
 		return "", fmt.Errorf("failed to index archive session: %w", err)
@@ -584,6 +591,7 @@ func (s *FileStore) ArchiveAndReplaceEvents(appName, userID, sessionID string, c
 
 	// Active session becomes a child of the archive and holds only compacted events.
 	if err := s.index.Update(sessionID, func(meta *SessionMeta) {
+		projectDelegationIdentity(meta, eventState(newEvents))
 		meta.ParentID = archiveID
 		meta.MessageCount = len(newEvents)
 		meta.UpdatedAt = now
@@ -926,6 +934,14 @@ func (s *FileStore) loadFromDisk(appName, userID, sessionID string) (*fileSessio
 					state[k] = v
 				}
 			}
+		}
+	}
+
+	// Opportunistic legacy backfill occurs only when history is explicitly loaded,
+	// never from the session picker. Persist it so later discovery is metadata-only.
+	if !meta.DelegationIdentityKnown {
+		if err := s.index.Update(sessionID, func(m *SessionMeta) { projectDelegationIdentity(m, state) }); err != nil {
+			slog.Warn("failed to backfill session lineage metadata", "session_id", sessionID, "error", err)
 		}
 	}
 

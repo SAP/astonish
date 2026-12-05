@@ -617,6 +617,7 @@ func handleSandboxPrune() error {
 
 	// Load existing session IDs from the session store so we don't destroy
 	// containers that still belong to active sessions.
+	snapshotAt := time.Now()
 	existingSessionIDs := make(map[string]bool)
 	if sessDir, dirErr := config.GetSessionsDir(&appCfg.Sessions); dirErr == nil {
 		if store, fsErr := persistentsession.NewFileStore(sessDir); fsErr == nil {
@@ -635,7 +636,7 @@ func handleSandboxPrune() error {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(sandbox.WithOrphanSnapshotBoundary(context.Background(), snapshotAt), 2*time.Minute)
 	defer cancel()
 	pruned, pErr := sandbox.PruneOrphansForBackend(ctx, b, registry, existingSessionIDs)
 	if pErr != nil {

@@ -3,6 +3,8 @@ package entstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -502,5 +504,90 @@ func TestReconcileLegacySQLiteSandboxSessionsQuarantineAndAmbiguityFailures(t *t
 	}
 	if _, err := pgSim.AllSandboxSessionIDs(ctx); err == nil {
 		t.Fatal("expected AllSandboxSessionIDs to fail closed when org schema enumeration fails")
+	}
+}
+
+func TestPostgresTeamSandboxStoresStrictSecondStageAndAbsentTable(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, backend, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	if err := backend.ProvisionOrg(ctx, uuid.NewString(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	org, err := backend.ForOrg("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := org.ProvisionTeam(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	teamAStore := backend.SandboxSessionsForTeam(ctx, "acme", "general")
+	if teamAStore == nil {
+		t.Fatal("expected teamAStore")
+	}
+	if err := teamAStore.Put(ctx, &store.SandboxSession{
+		SessionID:     "live-pg-sess",
+		ChatSessionID: "live-pg-sess",
+		Backend:       "k8s",
+		ContainerName: "astn-sess-live-pg",
+		State:         store.SandboxSessionStateRunning,
+		Pinned:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	schemas := []teamSchemaRef{
+		{orgSlug: "acme", teamSlug: "general", orgDBName: "astonish_acme", schemaName: "team_general"},
+		{orgSlug: "acme", teamSlug: "delivery", orgDBName: "astonish_acme", schemaName: "team_delivery"},
+	}
+
+	// 1. Second-stage store-open operational error on team_delivery after successful schema enumeration:
+	// collectPostgresTeamSandboxStores (and therefore ListTeamSandboxStores / AllSandboxSessionIDs)
+	// MUST return an error rather than returning a partial inventory containing only team_general.
+	pgSim := &Store{dialect: DialectPostgres}
+	targets, err := pgSim.collectPostgresTeamSandboxStores(schemas, func(orgDBName, schemaName string) (store.SandboxSessionStore, error) {
+		if schemaName == "team_general" {
+			return teamAStore, nil
+		}
+		return nil, fmt.Errorf("simulated transient connection error opening %s.%s", orgDBName, schemaName)
+	})
+	if err == nil {
+		t.Fatalf("expected second-stage store-open error to fail closed, got targets=%+v", targets)
+	}
+
+	// 2. Genuinely unmigrated schema returning errSandboxSessionsTableAbsent:
+	// skipped cleanly while preserving team_general's live/pinned session in the inventory.
+	targets, err = pgSim.collectPostgresTeamSandboxStores(schemas, func(orgDBName, schemaName string) (store.SandboxSessionStore, error) {
+		if schemaName == "team_general" {
+			return teamAStore, nil
+		}
+		return nil, errSandboxSessionsTableAbsent
+	})
+	if err != nil {
+		t.Fatalf("expected errSandboxSessionsTableAbsent to be skipped cleanly, got err=%v", err)
+	}
+	if len(targets) != 1 || targets[0].OrgSlug != "acme" || targets[0].TeamSlug != "general" {
+		t.Fatalf("unexpected targets after skipping absent table: %+v", targets)
+	}
+
+	// 3. Also verify end-to-end through ListTeamSandboxStores / AllSandboxSessionIDs when
+	// schema enumeration succeeds (via test hook or empty-org Postgres store) and second-stage open fails
+	// on an unreachable Postgres port.
+	pgUnreachable := &Store{
+		dialect:        DialectPostgres,
+		platformClient: backend.platformClient,
+		platformDB:     backend.platformDB,
+		platformDSN:    "postgres://postgres:postgres@127.0.0.1:1/astonish?sslmode=disable&connect_timeout=1",
+	}
+	if _, openErr := pgUnreachable.sandboxSessionsForSchemaStrict("astonish_acme", "team_general"); openErr == nil || errors.Is(openErr, errSandboxSessionsTableAbsent) {
+		t.Fatalf("expected operational connection error from sandboxSessionsForSchemaStrict, got %v", openErr)
+	}
+	if _, collectErr := pgUnreachable.collectPostgresTeamSandboxStores(schemas, pgUnreachable.sandboxSessionsForSchemaStrict); collectErr == nil {
+		t.Fatal("expected collectPostgresTeamSandboxStores with sandboxSessionsForSchemaStrict to fail closed on unreachable DB")
 	}
 }

@@ -266,6 +266,36 @@ func (s *Store) ListTeamSandboxStores(ctx context.Context) ([]TeamSandboxStoreTa
 	}
 }
 
+func (s *Store) collectPostgresTeamSandboxStores(
+	teamSchemas []teamSchemaRef,
+	openSchemaStore func(orgDBName, schemaName string) (store.SandboxSessionStore, error),
+) ([]TeamSandboxStoreTarget, error) {
+	var targets []TeamSandboxStoreTarget
+	for _, ts := range teamSchemas {
+		if ts.orgSlug == "" || ts.teamSlug == "" {
+			return nil, fmt.Errorf("incomplete tenant metadata for schema %s.%s", ts.orgDBName, ts.schemaName)
+		}
+		sessStore, openErr := openSchemaStore(ts.orgDBName, ts.schemaName)
+		if errors.Is(openErr, errSandboxSessionsTableAbsent) {
+			continue // explicit policy for a genuinely unmigrated schema
+		}
+		if openErr != nil {
+			return nil, fmt.Errorf("open sandbox store %s.%s: %w", ts.orgDBName, ts.schemaName, openErr)
+		}
+		if sessStore == nil {
+			return nil, fmt.Errorf("open sandbox store %s.%s: returned nil store without absent-table sentinel", ts.orgDBName, ts.schemaName)
+		}
+		targets = append(targets, TeamSandboxStoreTarget{
+			OrgSlug:    ts.orgSlug,
+			TeamSlug:   ts.teamSlug,
+			OrgDBName:  ts.orgDBName,
+			TeamSchema: ts.schemaName,
+			Store:      sessStore,
+		})
+	}
+	return targets, nil
+}
+
 // AllSandboxSessions returns metadata for all sandbox sessions across all team
 // schemas/databases. This is a platform-admin/background-worker surface for GC
 // and audit; user request paths must continue to use tenant-scoped stores.

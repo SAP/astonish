@@ -278,7 +278,10 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 // Placeholder — in the Ent-based store, schema creation is handled by Ent's
 // Schema.Create() during provisioning. This is kept for interface compatibility.
 func (s *Store) MigrateAllSchemas(ctx context.Context) error {
-	// In Ent mode, schemas are auto-created during provisioning.
-	// Future: iterate existing org DBs and run Schema.Create.
+	if s.dialect == DialectSQLite {
+		if err := s.ReconcileLegacySQLiteSandboxSessions(ctx); err != nil {
+			return fmt.Errorf("reconcile legacy SQLite sandbox sessions: %w", err)
+		}
+	}
 	return nil
 }

@@ -241,13 +241,23 @@ See [Home retention](bots.md#retained-home-and-storage) for lifecycle boundaries
 >
 > **Sandbox access control.** A chat sandbox is authorized by the owning
 > chat session's user_id, not by team membership. Two users on the same
-> team cannot list, read, proxy, VNC, or delete each other's chat
-> sandboxes; a foreign ID is 404, not 403. Fleet sandboxes (a chat
-> session with a fleet key, or a live fleet session) are authorized by
-> team membership. Team-template editor sessions stay team-admin and use
-> a server-derived ID. Prune, init, refresh, and template
-> create/snapshot/promote/delete require a platform admin in platform
-> mode. Docker Exec, PullFile, and DestroySession fail closed unless the
+> team cannot list, read, proxy, VNC, expose/unexpose ports, pin, or
+> delete each other's chat sandboxes; a foreign ID is 404, not 403. Fleet
+> sandboxes (a chat session with a fleet key, or a live fleet session)
+> are authorized by team membership. Team-template editor sessions
+> (`team-template-<team>`) require team-admin permission on both
+> dedicated and generic sandbox routes and use a server-derived ID. Prune,
+> init, refresh, and template create/snapshot/promote/delete require a
+> platform admin in platform mode. Both PostgreSQL and SQLite platform
+> backends provide a team-scoped `SandboxSessionStore` via
+> `SandboxSessionsForTeam`, failing closed if tenant context or the team
+> store is unavailable rather than falling back to the unscoped local
+> `sandbox_sessions.json` file; existing SQLite `sandbox_sessions.json`
+> entries are ownership-validated and migrated into their owning team
+> database on cutover (with ambiguous entries quarantined to
+> `sandbox_sessions.quarantine.json`). Periodic and administrative orphan
+> cleanup enumerate all team sandbox stores across PostgreSQL and SQLite.
+> Docker Exec, PullFile, and DestroySession fail closed unless the
 > session is in the injected registry. List and details must not return
 > another user's containers as orphans.
 >

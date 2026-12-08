@@ -98,6 +98,27 @@ func PruneOrphansForBackend(ctx context.Context, b Backend, registry *SessionReg
 	return PruneOrphansForBackendFiltered(ctx, b, registry, existingSessionIDs, nil)
 }
 
+type orphanSnapshotBoundaryKey struct{}
+
+// WithOrphanSnapshotBoundary attaches the timestamp at which the authoritative
+// live-chat snapshot was started. PruneOrphansForBackendFiltered skips any
+// registered sandbox session whose CreatedAt is at or after this boundary so
+// a session created after the snapshot was captured is never falsely pruned.
+func WithOrphanSnapshotBoundary(ctx context.Context, snapshotAt time.Time) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, orphanSnapshotBoundaryKey{}, snapshotAt)
+}
+
+func orphanSnapshotBoundaryFromContext(ctx context.Context) (time.Time, bool) {
+	if ctx == nil {
+		return time.Time{}, false
+	}
+	t, ok := ctx.Value(orphanSnapshotBoundaryKey{}).(time.Time)
+	return t, ok && !t.IsZero()
+}
+
 // PruneOrphansForBackendFiltered is PruneOrphansForBackend with an optional
 // team filter on the unregistered pass. A nil filter keeps the daemon reaper's
 // current behavior. HTTP prune must pass the caller's org and team so a
@@ -106,7 +127,21 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 	if existingSessionIDs == nil {
 		return 0, ErrOrphanPruneAuthorityUnavailable
 	}
-	entries := registry.List()
+	if registry == nil {
+		return 0, fmt.Errorf("sandbox: session registry is required for orphan pruning")
+	}
+	listFilter := SessionFilter{}
+	if filter != nil {
+		if (filter.OrgSlug == "" && filter.TeamSlug != "") || (filter.OrgSlug != "" && filter.TeamSlug == "") {
+			return 0, fmt.Errorf("sandbox: incomplete tenant filter for orphan prune (org=%q team=%q)", filter.OrgSlug, filter.TeamSlug)
+		}
+		listFilter = *filter
+	}
+	snapshotAt, hasSnapshotBoundary := orphanSnapshotBoundaryFromContext(ctx)
+	entries, listErr := registry.ListStrict(ctx)
+	if listErr != nil {
+		return 0, fmt.Errorf("sandbox: enumerate registered sessions for prune: %w", listErr)
+	}
 	pruned := 0
 
 	for _, entry := range entries {
@@ -118,6 +153,26 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		}
 		if entry.Pinned {
 			continue // manually created, exempt from cleanup
+		}
+		if hasSnapshotBoundary && !entry.CreatedAt.IsZero() && !entry.CreatedAt.Before(snapshotAt) {
+			continue // created at or after the live-chat snapshot was captured
+		}
+		// Recheck live registry state and snapshot boundary before destruction
+		// so a session created after the snapshot or pinned since enumeration
+		// is skipped.
+		cur, gErr := registry.GetSession(entry.SessionID)
+		if gErr != nil {
+			slog.Warn("skipping orphan prune: failed to recheck session in registry",
+				"component", "sandbox",
+				"session", entry.SessionID,
+				"error", gErr)
+			continue
+		}
+		if cur == nil || cur.Pinned {
+			continue
+		}
+		if hasSnapshotBoundary && !cur.CreatedAt.IsZero() && !cur.CreatedAt.Before(snapshotAt) {
+			continue
 		}
 
 		slog.Info("pruning orphaned sandbox session",
@@ -139,10 +194,6 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 	// These can occur if a crash happened between pod creation and registry
 	// write. For K8s this queries pods by label; for Incus it's handled by
 	// the legacy PruneOrphans function (ListSessionContainers).
-	listFilter := SessionFilter{}
-	if filter != nil {
-		listFilter = *filter
-	}
 	allSessions, err := b.ListSessions(ctx, listFilter)
 	if err != nil {
 		// Non-fatal: we already pruned registered orphans above.
@@ -167,9 +218,21 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		if existingSessionIDs[s.SessionID] {
 			continue // session still alive in chat store
 		}
+		if filter != nil {
+			if (filter.OrgSlug != "" && s.OrgSlug != filter.OrgSlug) || (filter.TeamSlug != "" && s.TeamSlug != filter.TeamSlug) {
+				continue // never touch a session from another org or team
+			}
+		}
 		// Only prune unregistered sessions older than 1 hour to avoid
 		// racing with in-flight creation.
 		if time.Since(s.CreatedAt) < time.Hour {
+			continue
+		}
+		// Recheck the registry immediately before deleting an unregistered
+		// backend session: if the registry lookup fails or finds a registered
+		// (or pinned) record, abort deletion for this session.
+		cur, gErr := registry.GetSession(s.SessionID)
+		if gErr != nil || cur != nil {
 			continue
 		}
 

@@ -89,6 +89,48 @@ func NewSessionRegistryFromStore(st store.SandboxSessionStore) *SessionRegistry 
 	return &SessionRegistry{store: st, sessionScopes: make(map[string]store.SandboxSessionStore)}
 }
 
+type failClosedSessionStore struct {
+	err error
+}
+
+func (f failClosedSessionStore) Put(context.Context, *store.SandboxSession) error { return f.err }
+func (f failClosedSessionStore) Get(context.Context, string) (*store.SandboxSession, error) {
+	return nil, f.err
+}
+func (f failClosedSessionStore) GetByContainerName(context.Context, string) (*store.SandboxSession, error) {
+	return nil, f.err
+}
+func (f failClosedSessionStore) List(context.Context, store.SandboxSessionFilter) ([]*store.SandboxSession, error) {
+	return nil, f.err
+}
+func (f failClosedSessionStore) Delete(context.Context, string) error { return f.err }
+func (f failClosedSessionStore) UpdateState(context.Context, string, store.SandboxSessionState) error {
+	return f.err
+}
+func (f failClosedSessionStore) UpdatePorts(context.Context, string, []int) error { return f.err }
+func (f failClosedSessionStore) SetBaseDomain(context.Context, string, string) error {
+	return f.err
+}
+func (f failClosedSessionStore) SetPinned(context.Context, string, bool) error { return f.err }
+func (f failClosedSessionStore) SetUpperLayer(context.Context, string, string) error {
+	return f.err
+}
+func (f failClosedSessionStore) TouchActivity(context.Context, string) error { return f.err }
+
+// NewResolverSessionRegistry constructs a platform-mode SessionRegistry that
+// resolves per-session tenant stores through fn and has no unscoped default
+// store. Any operation without a resolved tenant store fails closed.
+func NewResolverSessionRegistry(defaultStore store.SandboxSessionStore, fn func(orgSlug, teamSlug string) store.SandboxSessionStore) *SessionRegistry {
+	if defaultStore == nil {
+		defaultStore = failClosedSessionStore{err: fmt.Errorf("sandbox session registry: tenant store not resolved")}
+	}
+	return &SessionRegistry{
+		store:         defaultStore,
+		sessionScopes: make(map[string]store.SandboxSessionStore),
+		storeResolver: fn,
+	}
+}
+
 // SetStoreResolver installs a resolver for per-session tenant stores. A session
 // is pinned to the first resolved store before it is created, so later reads,
 // rebinds, and lifecycle updates use the same tenant registry.
@@ -103,8 +145,11 @@ func (r *SessionRegistry) SetStoreResolver(fn func(orgSlug, teamSlug string) sto
 
 // SetSessionScope selects the tenant store for a session before provisioning.
 // Existing sessions keep their original store for lifecycle consistency.
+// When a storeResolver is installed and fails to resolve the requested tenant
+// store, the session is bound to a fail-closed store rather than falling back
+// to the default store.
 func (r *SessionRegistry) SetSessionScope(sessionID, orgSlug, teamSlug string) {
-	if r == nil || sessionID == "" || (orgSlug == "" && teamSlug == "") {
+	if r == nil || sessionID == "" {
 		return
 	}
 	r.mu.Lock()
@@ -112,23 +157,37 @@ func (r *SessionRegistry) SetSessionScope(sessionID, orgSlug, teamSlug string) {
 	if r.sessionScopes == nil {
 		r.sessionScopes = make(map[string]store.SandboxSessionStore)
 	}
-	if _, ok := r.sessionScopes[sessionID]; ok {
-		return
+	if existing, ok := r.sessionScopes[sessionID]; ok {
+		if _, failed := existing.(failClosedSessionStore); !failed {
+			return
+		}
 	}
 	if r.storeResolver != nil {
-		if st := r.storeResolver(orgSlug, teamSlug); st != nil {
-			r.sessionScopes[sessionID] = st
+		if orgSlug != "" && teamSlug != "" {
+			if st := r.storeResolver(orgSlug, teamSlug); st != nil {
+				r.sessionScopes[sessionID] = st
+				return
+			}
+		}
+		r.sessionScopes[sessionID] = failClosedSessionStore{
+			err: fmt.Errorf("sandbox session registry: tenant store unavailable for org=%q team=%q", orgSlug, teamSlug),
 		}
 	}
 }
 
 func (r *SessionRegistry) storeForSession(sessionID string) store.SandboxSessionStore {
+	if r == nil {
+		return failClosedSessionStore{err: fmt.Errorf("sandbox session registry: nil registry")}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if st := r.sessionScopes[sessionID]; st != nil {
 		return st
 	}
-	return r.store
+	if r.store != nil {
+		return r.store
+	}
+	return failClosedSessionStore{err: fmt.Errorf("sandbox session registry: store unavailable")}
 }
 
 // newDefaultSessionStore is the shim populated by registry_personal.go.
@@ -257,7 +316,7 @@ func (r *SessionRegistry) GetSession(sessionID string) (*store.SandboxSession, e
 // Get returns the session entry, or nil if not found.
 func (r *SessionRegistry) Get(sessionID string) *SessionEntry {
 	ctx := context.Background()
-	sess, err := r.store.Get(ctx, sessionID)
+	sess, err := r.storeForSession(sessionID).Get(ctx, sessionID)
 	if err != nil || sess == nil {
 		return nil
 	}
@@ -277,17 +336,30 @@ func (r *SessionRegistry) Remove(sessionID string) error {
 	return r.storeForSession(sessionID).Delete(context.Background(), sessionID)
 }
 
-// List returns all session entries.
-func (r *SessionRegistry) List() []*SessionEntry {
-	ctx := context.Background()
-	rows, err := r.store.List(ctx, store.SandboxSessionFilter{})
+// ListStrict returns all session entries, or an error if the underlying store
+// query fails. Destructive reconciliation paths MUST use ListStrict rather than
+// List so a transient store error is never misinterpreted as an empty registry.
+func (r *SessionRegistry) ListStrict(ctx context.Context) ([]*SessionEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := r.storeForSession("").List(ctx, store.SandboxSessionFilter{})
 	if err != nil {
-		slog.Warn("sandbox session registry: list failed", "component", "sandbox", "error", err)
-		return nil
+		return nil, err
 	}
 	out := make([]*SessionEntry, 0, len(rows))
 	for _, s := range rows {
 		out = append(out, sessionToEntry(s))
+	}
+	return out, nil
+}
+
+// List returns all session entries.
+func (r *SessionRegistry) List() []*SessionEntry {
+	out, err := r.ListStrict(context.Background())
+	if err != nil {
+		slog.Warn("sandbox session registry: list failed", "component", "sandbox", "error", err)
+		return nil
 	}
 	return out
 }
@@ -304,7 +376,8 @@ func (r *SessionRegistry) SessionIDs() []string {
 
 // ResolveSessionID resolves a user-provided identifier to a session ID.
 // Accepts: exact session ID, container name (via the store's reverse-lookup),
-// session ID prefix, or container name prefix.
+// session ID prefix, or container name prefix. Ambiguous prefix matches across
+// multiple distinct sessions return ("", false).
 func (r *SessionRegistry) ResolveSessionID(input string) (string, bool) {
 	if input == "" {
 		return "", false
@@ -316,18 +389,25 @@ func (r *SessionRegistry) ResolveSessionID(input string) (string, bool) {
 		return sess.SessionID, true
 	}
 	// Exact container name (indexed in the store)
-	if sess, _ := r.store.GetByContainerName(ctx, input); sess != nil {
+	if sess, _ := r.storeForSession("").GetByContainerName(ctx, input); sess != nil {
 		return sess.SessionID, true
 	}
-	// Prefix match — scan the list.
+	// Prefix match — scan the list; fail closed if ambiguous across distinct sessions.
 	entries := r.List()
+	matchedID := ""
 	for _, e := range entries {
-		if strings.HasPrefix(e.SessionID, input) {
-			return e.SessionID, true
+		if e == nil {
+			continue
 		}
-		if strings.HasPrefix(e.ContainerName, input) {
-			return e.SessionID, true
+		if strings.HasPrefix(e.SessionID, input) || strings.HasPrefix(e.ContainerName, input) {
+			if matchedID != "" && matchedID != e.SessionID {
+				return "", false
+			}
+			matchedID = e.SessionID
 		}
+	}
+	if matchedID != "" {
+		return matchedID, true
 	}
 	return "", false
 }
@@ -337,7 +417,7 @@ func (r *SessionRegistry) GetByContainerName(containerName string) *SessionEntry
 	if containerName == "" {
 		return nil
 	}
-	sess, err := r.store.GetByContainerName(context.Background(), containerName)
+	sess, err := r.storeForSession("").GetByContainerName(context.Background(), containerName)
 	if err != nil || sess == nil {
 		return nil
 	}
@@ -348,7 +428,8 @@ func (r *SessionRegistry) GetByContainerName(containerName string) *SessionEntry
 // Returns true if the port was newly added, false if already exposed.
 func (r *SessionRegistry) ExposePort(containerName string, port int) (bool, error) {
 	ctx := context.Background()
-	sess, err := r.store.GetByContainerName(ctx, containerName)
+	st := r.storeForSession("")
+	sess, err := st.GetByContainerName(ctx, containerName)
 	if err != nil {
 		return false, err
 	}
@@ -362,7 +443,7 @@ func (r *SessionRegistry) ExposePort(containerName string, port int) (bool, erro
 	}
 	newPorts := append([]int(nil), sess.ExposedPorts...)
 	newPorts = append(newPorts, port)
-	if err := r.store.UpdatePorts(ctx, sess.SessionID, newPorts); err != nil {
+	if err := r.storeForSession(sess.SessionID).UpdatePorts(ctx, sess.SessionID, newPorts); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -372,7 +453,8 @@ func (r *SessionRegistry) ExposePort(containerName string, port int) (bool, erro
 // Returns true if the port was found and removed, false if it was not exposed.
 func (r *SessionRegistry) UnexposePort(containerName string, port int) (bool, error) {
 	ctx := context.Background()
-	sess, err := r.store.GetByContainerName(ctx, containerName)
+	st := r.storeForSession("")
+	sess, err := st.GetByContainerName(ctx, containerName)
 	if err != nil {
 		return false, err
 	}
@@ -391,7 +473,7 @@ func (r *SessionRegistry) UnexposePort(containerName string, port int) (bool, er
 	if !found {
 		return false, nil
 	}
-	if err := r.store.UpdatePorts(ctx, sess.SessionID, newPorts); err != nil {
+	if err := r.storeForSession(sess.SessionID).UpdatePorts(ctx, sess.SessionID, newPorts); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -412,14 +494,15 @@ func (r *SessionRegistry) IsPortExposed(containerName string, port int) bool {
 // SetBaseDomain sets the base domain for a container's session entry.
 func (r *SessionRegistry) SetBaseDomain(containerName, baseDomain string) error {
 	ctx := context.Background()
-	sess, err := r.store.GetByContainerName(ctx, containerName)
+	st := r.storeForSession("")
+	sess, err := st.GetByContainerName(ctx, containerName)
 	if err != nil {
 		return err
 	}
 	if sess == nil {
 		return fmt.Errorf("container %q not found in registry", containerName)
 	}
-	return r.store.SetBaseDomain(ctx, sess.SessionID, baseDomain)
+	return r.storeForSession(sess.SessionID).SetBaseDomain(ctx, sess.SessionID, baseDomain)
 }
 
 // GetBaseDomain returns the stored base domain for a container.
@@ -433,21 +516,22 @@ func (r *SessionRegistry) GetBaseDomain(containerName string) string {
 // SetPinned marks a container as pinned (exempt from orphan cleanup).
 func (r *SessionRegistry) SetPinned(containerName string, pinned bool) error {
 	ctx := context.Background()
-	sess, err := r.store.GetByContainerName(ctx, containerName)
+	st := r.storeForSession("")
+	sess, err := st.GetByContainerName(ctx, containerName)
 	if err != nil {
 		return err
 	}
 	if sess == nil {
 		return fmt.Errorf("container %q not found in registry", containerName)
 	}
-	return r.store.SetPinned(ctx, sess.SessionID, pinned)
+	return r.storeForSession(sess.SessionID).SetPinned(ctx, sess.SessionID, pinned)
 }
 
 // TouchActivity bumps the LastActiveAt timestamp for the given session.
 // Called by the OpenShell backend on every exec/push/pull to drive the idle
 // timeout watchdog.
 func (r *SessionRegistry) TouchActivity(sessionID string) {
-	_ = r.store.TouchActivity(context.Background(), sessionID)
+	_ = r.storeForSession(sessionID).TouchActivity(context.Background(), sessionID)
 }
 
 // --------------------------------------------------------------------------

@@ -36,10 +36,10 @@ func sandboxBackendForRequest(r *http.Request) (sandbox.Backend, func(), error) 
 		return nil, nil, fmt.Errorf("sandbox is not enabled in configuration")
 	}
 
-	// In platform mode, use the PG-backed session registry for cross-replica
-	// consistency. Returns nil in personal mode (single-node), causing
-	// BackendFromAppConfigWithSessions to fall back to local file registry.
-	sessRegistry := buildPGSessionRegistry(r.Context())
+	sessRegistry, err := sandboxSessionRegistryForRequest(r)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sandbox unavailable: %w", err)
+	}
 	b, cleanup, err := sandbox.BackendFromAppConfigWithSessions(appCfg, sessRegistry)
 	if err != nil {
 		return nil, nil, fmt.Errorf("sandbox unavailable: %w", err)
@@ -48,44 +48,22 @@ func sandboxBackendForRequest(r *http.Request) (sandbox.Backend, func(), error) 
 }
 
 // sandboxBackendForTeamTemplate constructs a sandbox.Backend whose session
-// registry is backed by the team's PostgreSQL schema rather than the pod-
-// local JSON file. This is critical for multi-replica API deployments: all
-// replicas see the same session records, preventing the status-poll bug
-// where a request lands on a replica that never saw the CreateSession call.
-//
-// Falls back to sandboxBackendForRequest if the platform pgstore is not
-// available (personal mode) or if the tenant context cannot be resolved.
+// registry is backed by the team's tenant store (PostgreSQL schema or SQLite
+// team database) rather than the pod-local JSON file.
 func sandboxBackendForTeamTemplate(r *http.Request) (sandbox.Backend, func(), error) {
-	// Attempt to wire a pgstore-backed session registry for cross-replica
-	// consistency. If unavailable, fall back to the default (local JSON)
-	// via sandboxBackendForRequest.
-	sessRegistry := buildPGSessionRegistry(r.Context())
-	if sessRegistry == nil {
-		return sandboxBackendForRequest(r)
-	}
-
-	appCfg := effectiveAppConfig(r)
-	if appCfg == nil {
-		return nil, nil, fmt.Errorf("sandbox unavailable: unable to load application config")
-	}
-	if !sandbox.IsSandboxEnabled(&appCfg.Sandbox) {
-		return nil, nil, fmt.Errorf("sandbox is not enabled in configuration")
-	}
-
-	b, cleanup, err := sandbox.BackendFromAppConfigWithSessions(appCfg, sessRegistry)
-	if err != nil {
-		return nil, nil, fmt.Errorf("sandbox unavailable: %w", err)
-	}
-	return b, cleanup, nil
+	return sandboxBackendForRequest(r)
 }
 
-// buildPGSessionRegistry attempts to construct a DB-backed SessionRegistry
-// for the current request's team. Returns nil if the platform backend does not
-// support DB-backed sandbox sessions or tenant context is unavailable.
-// For SQLite deployments (single-node), the caller falls back to the local
-// file-based session registry which is adequate.
-func buildPGSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
-	backend := getPlatformBackend()
+// buildTenantSessionRegistry attempts to construct a DB-backed SessionRegistry
+// for the current request's team (PostgreSQL team schema or SQLite team DB).
+// Returns nil if no platform backend or tenant context is available.
+func buildTenantSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
+	var backend any
+	if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
+		backend = svc.Platform
+	} else {
+		backend = getPlatformBackend()
+	}
 	if backend == nil {
 		return nil
 	}
@@ -106,15 +84,23 @@ func buildPGSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
 	return sandbox.NewSessionRegistryFromStore(sessStore)
 }
 
+// buildPGSessionRegistry is retained as an alias for buildTenantSessionRegistry.
+func buildPGSessionRegistry(ctx context.Context) *sandbox.SessionRegistry {
+	return buildTenantSessionRegistry(ctx)
+}
+
 // sandboxSessionRegistryForRequest returns the sandbox SessionRegistry that
 // the caller is allowed to see, scoped to the request's tenant.
 //
-// In platform (multi-tenant / PostgreSQL) mode it returns the DB-backed
-// registry for the caller's org/team via buildPGSessionRegistry, so lookups
-// (List, ResolveSessionID, GetByContainerName, ...) only observe that team's
-// sandbox sessions. In personal / single-tenant (SQLite) mode
-// buildPGSessionRegistry returns nil and we fall back to the local
-// file-based registry, which is adequate because there is only one tenant.
+// In platform (multi-tenant / PostgreSQL or SQLite) mode it returns the
+// DB-backed registry for the caller's org/team via buildTenantSessionRegistry,
+// so lookups (List, ResolveSessionID, GetByContainerName, ...) only observe
+// that team's sandbox sessions. If the tenant context, provider, or team store
+// is unavailable in platform mode, it fails closed with an error rather than
+// falling back to the unscoped process-global file registry.
+//
+// In personal / single-tenant mode, it falls back to the local file-based
+// registry.
 //
 // SECURITY: sandbox container-management handlers MUST obtain their registry
 // through this helper rather than calling sandbox.NewSessionRegistry()
@@ -125,8 +111,17 @@ func sandboxSessionRegistryForRequest(r *http.Request) (*sandbox.SessionRegistry
 	if reg := sandboxRegistryFromRequest(r); reg != nil {
 		return reg, nil
 	}
-	if reg := buildPGSessionRegistry(r.Context()); reg != nil {
-		return reg, nil
+	if r != nil {
+		if reg := buildTenantSessionRegistry(r.Context()); reg != nil {
+			return reg, nil
+		}
+		if isPlatformMode(r) {
+			tc := store.TenantContextFrom(r.Context())
+			if tc == nil || tc.OrgSlug == "" || tc.TeamSlug == "" {
+				return nil, fmt.Errorf("tenant context required for sandbox session registry")
+			}
+			return nil, fmt.Errorf("tenant sandbox session store unavailable for %s/%s", tc.OrgSlug, tc.TeamSlug)
+		}
 	}
 	// Personal / single-tenant deployments: no team schema to scope to.
 	return sandbox.NewSessionRegistry()
@@ -219,7 +214,7 @@ func lookupSandboxSession(registry *sandbox.SessionRegistry, sessionID string) (
 	}
 	resolved, found := registry.ResolveSessionID(sessionID)
 	if !found || resolved == "" {
-		resolved = sessionID
+		return nil, false
 	}
 	sess, err := registry.GetSession(resolved)
 	if err != nil || sess == nil {
@@ -234,7 +229,7 @@ func lookupSandboxSession(registry *sandbox.SessionRegistry, sessionID string) (
 func syntheticSandboxVisible(r *http.Request, sessionID string) (allowed bool, synthetic bool) {
 	switch {
 	case strings.HasPrefix(sessionID, "team-template-"):
-		return strings.TrimPrefix(sessionID, "team-template-") == effectiveTeamSlug(r), true
+		return strings.TrimPrefix(sessionID, "team-template-") == effectiveTeamSlug(r) && IsTeamAdmin(r), true
 	case strings.HasPrefix(sessionID, "app-mcp-"):
 		return strings.TrimPrefix(sessionID, "app-mcp-") == effectiveUserID(r), true
 	case strings.HasPrefix(sessionID, "slides-pdf-"):

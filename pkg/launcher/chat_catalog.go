@@ -92,28 +92,30 @@ func NewSharedChatExecutionResources(ctx context.Context, cfg *config.AppConfig)
 	sandbox.SetSandboxConfig(&cfg.Sandbox)
 	var registry *sandbox.SessionRegistry
 	if svc := store.FromContext(ctx); svc != nil && svc.Platform != nil {
-		if provider, ok := svc.Platform.(store.SandboxSessionProvider); ok {
-			org, team := store.OrgSlugFromContext(ctx), store.TeamSlugFromContext(ctx)
-			if org == "" {
-				org = cfg.Storage.Auth.GetDefaultOrgSlug()
-			}
-			if team == "" {
-				team = "general"
-			}
-			if org != "" {
-				if ss := provider.SandboxSessionsForTeam(ctx, org, team); ss != nil {
-					registry = sandbox.NewSessionRegistryFromStore(ss)
-				}
-			}
-			if registry != nil {
-				registry.SetStoreResolver(func(org, team string) store.SandboxSessionStore {
-					if org == "" || team == "" {
-						return nil
-					}
-					return provider.SandboxSessionsForTeam(ctx, org, team)
-				})
-			}
+		provider, ok := svc.Platform.(store.SandboxSessionProvider)
+		if !ok {
+			o.Close()
+			return nil, fmt.Errorf("sandbox session provider unavailable in platform mode")
 		}
+		var defaultStore store.SandboxSessionStore
+		org, team := store.OrgSlugFromContext(ctx), store.TeamSlugFromContext(ctx)
+		if org == "" {
+			org = cfg.Storage.Auth.GetDefaultOrgSlug()
+		}
+		if team == "" {
+			team = "general"
+		}
+		if org != "" && team != "" {
+			defaultStore = provider.SandboxSessionsForTeam(ctx, org, team)
+		}
+		registry = sandbox.NewResolverSessionRegistry(defaultStore, func(org, team string) store.SandboxSessionStore {
+			if org == "" || team == "" {
+				return nil
+			}
+			return provider.SandboxSessionsForTeam(ctx, org, team)
+		})
+	} else if svc := store.FromContext(ctx); svc != nil && svc.Mode == store.ModePlatform {
+		registry = sandbox.NewResolverSessionRegistry(nil, nil)
 	}
 	if registry == nil {
 		var err error

@@ -1402,6 +1402,16 @@ func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (ou
 			}
 		}
 		q.Report.FinalizeEmployeeMessage(q.Status, saved.Work)
+		// Mint deterministic operational speech after original work, lease and file
+		// validation. Arbitrary fallback remains private and cannot attest effects.
+		if q.Status.Terminal() && q.Status != store.RunSucceeded && q.Report.Failure != nil && store.BotOperationalBlockerReason(q.Report.Failure.Reason) && q.Report.EmployeeMessage != nil && q.Report.EmployeeMessage.Origin == store.BotEmployeeMessageFallback {
+			message := store.NewBotEmployeeFallback(q.Status, q.Report, q.Report.Failure.Reason)
+			message.Origin = store.BotEmployeeMessageBlocker
+			q.Report.EmployeeMessage = &message
+			if err := q.Report.ValidateEmployeeMessage(q.Status, saved.Work); err != nil {
+				return err
+			}
+		}
 		// Additive service-owned receipts can rebind the source digest, not the
 		// reviewed text or review evidence. Carry only that validated attestation.
 		if m := q.Report.EmployeeMessage; m != nil && m.Origin == store.BotEmployeeMessageModel && validatedReport.EmployeeMessage != nil {
@@ -1450,7 +1460,7 @@ func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (ou
 		// Mint against validated in-process producer/work and finalized report,
 		// never against a public round-trip (which drops model attestation).
 		var speech *store.BotEmployeeSpeechProvenance
-		if m := outcomeRun.Report.EmployeeMessage; m != nil && (m.Origin == store.BotEmployeeMessageAgent || m.Origin == store.BotEmployeeMessageAssessed || m.Origin == store.BotEmployeeMessageModel) {
+		if m := outcomeRun.Report.EmployeeMessage; m != nil && (m.Origin == store.BotEmployeeMessageBlocker || m.Origin == store.BotEmployeeMessageAgent || m.Origin == store.BotEmployeeMessageAssessed || m.Origin == store.BotEmployeeMessageModel) {
 			speech, err = store.NewBotEmployeeSpeechProvenance(outcomeRun, saved.Work)
 			if err != nil {
 				return err
@@ -1496,7 +1506,7 @@ func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (ou
 				break
 			}
 		}
-		if immutableArtifacts && q.Status.Terminal() && rec.Bot.Home.ID != uuid.Nil && saved.Work != nil && saved.Work.Protocol == store.BotWorkProtocolAgentLedV1 && !saved.EmployeeScheduleCoordinator && saved.EmployeePresentation == nil && q.Report.EmployeeMessage != nil && q.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent && speech != nil {
+		if immutableArtifacts && q.Status.Terminal() && rec.Bot.Home.ID != uuid.Nil && saved.Work != nil && saved.Work.Protocol == store.BotWorkProtocolAgentLedV1 && !saved.EmployeeScheduleCoordinator && saved.EmployeePresentation == nil && q.Report.EmployeeMessage != nil && (q.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent || q.Report.EmployeeMessage.Origin == store.BotEmployeeMessageBlocker) && speech != nil {
 			_, err := r.publishReportTx(ctx, tx, store.BotPublicationRequest{BotID: q.Lease.BotID, RunID: q.Lease.RunID, ReportSequence: sequence, Now: now})
 			if err != nil {
 				return err

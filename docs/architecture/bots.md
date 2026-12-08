@@ -1,5 +1,51 @@
 # Bots Architecture
 
+## Accounting-only execution and scheduler boundaries
+
+Production Bot model dispatch uses actual-usage accounting: no token estimation,
+output-cap admission, model-cost allowance, whole-run runtime allowance, tool-call
+allowance or final-synthesis reserve is restored from historical budget fields.
+Saved raster inputs pass through Employee preparation and provider wrappers without
+consulting an estimator. Configured research and knowledge/distillation calls use
+this same accounting path; joined actual usage remains recorded, including unknown
+cost. Historical daily-run counts no longer reject run admission or cron validation.
+
+Cancellation, per-operation stall/timeouts, mandate expiry/revocation, exact scope,
+external-action spend authorization, retained resource-size bounds and single-Home
+writer/effect-lane fencing remain safety boundaries. Concurrent mandate occupancy,
+maximum schedule count and minimum schedule interval remain scheduler resource
+bounds, not model/token/tool allowances. Legacy finite budget helpers remain for
+compatibility tests and are not selected by the production Bot composition roots.
+Saved progress continuation restores occupancy and retained accounting without an
+exhausted-spend admission gate; new external spend still requires dispatch-time
+authorization under the unchanged mandate.
+
+`TestBotMandateQuotaBoundaries` retains personal/team concurrency, unauthorized
+spend, membership/revocation, exact-owner cleanup and overflow checks while asserting
+that historical daily ceilings do not reject a third same-day run and rollover
+preserves cumulative actual usage. `TestEmployeeSavedRasterNoBudgetHTTP`
+(`pkg/launcher/bot_no_budget_http_test.go`) and
+`TestEmployeeDialogCorrectionNoBudgetDocker`
+(`pkg/daemon/bot_employee_dialog_no_budget_docker_test.go`) are controlled-tier
+extensions: saved raster bytes traverse accounting-only model dispatch into Employee
+final/correction, and both legacy/control Docker journeys inspect actual PNG pixels
+and correct a DOM dialog. Exact identities are pinned in selector tests; physical
+Docker prerequisites and paid-provider acceptance remain separate from classification.
+
+## Retained follow-up settlement
+
+Employee follow-ups retain exact supersession binding without asserting that a replacement must be produced. The original immutable inspection receipt is preserved. Only a trusted producer commit of a new revision records the correction-result obligation; that revision must be inspected before acceptance. A settled no-change response therefore leaves the Employee free to accept the original result, request owner input, or report a blocker using existing controls. The runtime does not infer quality from conversational follow-up text.
+
+Operational producer failures retain saved bytes in the artifact registry, but do not attach unaccepted files as final report deliverables. This keeps failure reports compatible with existing completion validation without weakening candidate, authority, effect or publication checks. `TestEmployeeInspectedNoChangeFollowupDocker` covers legacy and control workers with real browser bytes, atomic final/state publication and zero post-final assignment dispatch. Its model decisions are controlled, not proof of paid-model judgment.
+
+## Concrete terminal blockers and retained outputs
+
+Trusted typed operational reasons preserve the specific blocker across runtime failure, Employee fallback, durable report and canonical final: unavailable media or cached-input estimation, unavailable required tool, unsupported provider output limits, and model timeout. Owner-facing wording identifies the blocked step and a safe next action without interpolating raw provider/tool diagnostics, credentials or rejected drafts. New owner answers never use the stock “I couldn't complete this request” sentence. Exact historical publications remain immutable; the old wording is accepted only by the compatibility codec's integrity validation, never minted for new answers.
+
+A terminal error uses deterministic closed-reason wording, not an extra LLM narration or synthesis attempt. The scoped transaction commits failed run state and its canonical final together; receipt/publication failure rolls both back. History restoration, reopen and SSE reconnect reuse the same final identity and text without another model decision or duplicate answer. Saved artifact readiness is independent of terminal success: already committed Home outputs remain retained and downloadable, but a saved file, observation or recorded artifact reference does not certify assignment completion or confirmed external effects.
+
+`TestBotConcreteBlockerWorkerHTTP`, `TestBotConcreteBlockerBrowserAcceptance` and `TestBotBlockerFinalPublicationAtomicCommit` are composed controlled-tier roots for scoped worker/HTTP, installed headed Studio browser and SQLite rollback/reopen behavior respectively. `TestEmployeeSavedRasterSAPBudgetFinalHTTP` is also controlled: it exercises saved PNG/JPEG bytes through the real SAP adapter and production budget estimator using fixture OAuth/deployment/inference HTTP, not an estimator hook or paid provider. Their exact package/test/source identities are independently pinned in the selector tests. Isolated typed-reason, fallback, adapter and estimator contracts remain fast-tier tests. Passing selector self-tests prove classification only, not fresh browser, provider or assignment-success acceptance.
+
 ## Strict Employee ownership acceptance
 
 `TestEmployeeOwnershipDockerAcceptance` is a controlled-provider production-factory journey, not live-model certification. Its required physical environment is supplied explicitly: existing Docker image, retained layer directory/base ID, and installed headed Studio browser. The actual executor overlay must expose executable `/usr/bin/chromium`, display :0, CDP 9222 and VNC 6901; no runtime download, headless substitute, layer mutation or user-daemon restart is permitted.
@@ -241,9 +287,11 @@ Ordinary read-only answers use the agent-led flow. They do not require a separat
 
 `SystemPromptBuilder.applyBotPrompt` includes `botEmployeeResponsibilitiesGuidance` exactly once for Employee execution: interactive Chat/Home turns, explicitly interactive runs and manual/scheduled background work. Initial, cloned and durable-work-refreshed prompts share this guidance. Private Chat workers, title-confirmation-only stages, control-only conversations, ordinary Chat and Code do not acquire this responsibility paragraph.
 
-The Employee owns the intended complete, useful, usable outcome: clarify only materially unresolved ambiguity, refine relevant context/constraints and anticipated defects from the request without inventing owner demands, and examine the actual deliverable and available evidence rather than accepting worker completion or metadata. Concrete corrections continue via `employee_chat` using the same exact `worker_id`, specific feedback and retained useful work; the Employee re-evaluates the corrected result. It may faithfully organize, trim or refine content within its capabilities and delegates modifications beyond them. Finalized work uses existing retention/delivery tools when applicable; saved intermediates and ready files establish availability, not acceptance. Owner-facing communication remains personality-driven, concise and truthful about completion, partial outcomes and limitations. Learning preserves adaptable preferences and useful approaches, with current evidence for current claims, not a universal checklist or authority inferred from past success.
+The Employee owns the intended complete, useful, usable outcome: clarify only materially unresolved ambiguity, refine relevant context/constraints and anticipated defects from the request without inventing owner demands, and examine the actual deliverable and available evidence rather than accepting worker completion or metadata. Concrete corrections continue via `employee_chat` using the same exact `worker_id`, specific feedback and retained useful work; the Employee re-evaluates the corrected result. Accurately describing a known defect does not resolve it or justify successful completion. The Employee requests an authorized, budget-bounded correction when a defect prevents the intended useful outcome, or reports the unmet outcome as partial/blocked when correction is genuinely unavailable. Recognizing such a defect requires refinement and re-evaluation before successful delivery. It may faithfully organize, trim or refine content within its capabilities and delegates modifications beyond them. Finalized work uses existing retention/delivery tools when applicable; saved intermediates and ready files establish availability, not acceptance. Owner-facing communication remains personality-driven, concise and truthful about completion, partial outcomes and limitations. Learning preserves adaptable preferences and useful approaches, with current evidence for current claims, not a universal checklist or authority inferred from past success.
 
 This is proportional prompt guidance, not a mandatory review call, research pass or fixed workflow. `botSavedArtifactGuidance` likewise requires assessing actual results against the requested outcome rather than making that responsibility conditional on an explicit inspection request; content inspection uses the same saved bytes when needed and available. Existing readiness, immutable-revision, retention, publication, approval, budget and unresolved-effect safeguards remain unchanged. Self-assessment never certifies an external effect or permits replay.
+
+`botEmployeeWorkedExamples` follows the responsibilities in that same Employee-only branch. Four compact request/result/finding/action examples cover image adequacy, content completeness, research support and data-format fidelity. They illustrate same-worker targeted correction and Employee re-evaluation, not task-specific requirements or a mandatory reviewer/tool sequence. Shared branches explicitly permit immediate acceptance of an already satisfactory result. Routine authorized correction is the Employee's decision, not an owner approval step. Escalation is reserved for material owner-only choices, missing owner-only information and explicit runtime authorization boundaries. A reasonable targeted research attempt that cannot confirm a specific fact ends with useful supported findings and precise disclosure of that gap, rather than an unnecessary owner question or fabricated certainty; a result made unusable by a genuine blocker remains partial/blocked. They grant no authority and introduce no runtime quality validation. `TestBotEmployeeWorkedExamples` and `TestBotEmployeeWorkedExamplesExcludedModes` cover initial, clone and refreshed prompts plus excluded roles; model generalization remains a separate live-evaluation requirement.
 
 **Capability boundary:** these prompt contracts prove rendered guidance, not model adherence or successful artifact examination/correction. They add no Employee tool, direct artifact reader, vision input, orchestration retry loop or file-delivery capability. Actual inspection and correction remain limited to evidence and capabilities exposed by the existing runtime; unsupported inspection must remain honestly unverified rather than inferred from a successful worker or ready receipt.
 
@@ -509,3 +557,9 @@ scripts/verify-bot-final-outcome.sh` builds Studio and runs the isolated product
 HTTP/SQLite headed-browser gate for personal/team. Missing executable, skipped
 cases or zero matched tests fail closed; no browser downloads or live daemon
 restarts occur. Controlled provider counts do not prove paid-provider latency.
+
+## Bot model usage is accounting-only
+
+Production Bot parent, worker, auxiliary search/knowledge and Employee narration calls use `provider.NewAccountingLLM` with the original shared ledger. Dispatch does not estimate media/text tokens, require a known model tariff, reserve estimated usage, clamp output, or construct a synthesis budget reserve. Historic token, tool, model-cost and whole-run runtime caps do not block execution or correction. Actual cumulative provider usage is reconciled once per call; unknown cost remains unknown. The dedicated knowledge extractor likewise creates a zero-valued accounting identity, not a maximum-output hold. Generic `NewRunBudget` and ordinary provider budget contracts remain available outside production Bot execution.
+
+Cancellation, live membership/mandate authorization, authority expiry, lease fencing, explicit operational call timeouts, effect uncertainty and durable receipts remain enforced. Mandate model settlement preserves the original local actual usage even when revocation prevents a durable write; it does not grant permission to dispatch again. External action-spend authority and scheduler daily/concurrent admission are not model operating budgets and remain unchanged. `TestEmployeeSavedRasterNoBudgetHTTP` proves saved PNG/JPEG through real SAP `gpt-6.1-sol` Responses HTTP and a same-ledger correction with zero historic caps and an estimator callback that must never execute.

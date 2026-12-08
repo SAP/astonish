@@ -864,7 +864,7 @@ func (r *botRepository) publishReportTx(ctx context.Context, tx botDB, q store.B
 			event.Actions.StateDelta = map[string]any{}
 		}
 		event.Actions.StateDelta[store.BotPublicationKey] = map[string]any{"bot_id": p.BotID, "run_id": p.RunID, "report_sequence": p.ReportSequence, "event_id": p.EventID}
-		if boundOutcome && rec.Bot.Home.ID != uuid.Nil && !outcome.ScheduleCoordinator && presentation == nil && saved.Run.Status.Terminal() && saved.Run.Report.EmployeeMessage != nil && saved.Run.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent {
+		if boundOutcome && rec.Bot.Home.ID != uuid.Nil && !outcome.ScheduleCoordinator && presentation == nil && saved.Run.Status.Terminal() && saved.Run.Report.EmployeeMessage != nil && (saved.Run.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent || saved.Run.Report.EmployeeMessage.Origin == store.BotEmployeeMessageBlocker) {
 			final, err := BuildBotFinalOutcome(rec.Bot, saved.Run, p)
 			if err != nil {
 				return err
@@ -1080,7 +1080,7 @@ func (r *botRepository) FinishNotification(ctx context.Context, q store.BotNotif
 // BuildBotFinalOutcome projects a verified immutable publication source. Callers
 // must read both source and receipt from the scoped committed store, not model data.
 func BuildBotFinalOutcome(b store.Bot, source store.BotRun, p *store.BotPublication) (*store.BotFinalOutcome, error) {
-	if p == nil || !p.EmployeeSpeech || p.Suppressed || !source.Status.Terminal() || source.Report.EmployeeMessage == nil || source.Report.EmployeeMessage.Origin != store.BotEmployeeMessageAgent || source.Work == nil || source.Work.Protocol != store.BotWorkProtocolAgentLedV1 || source.BotID != b.ID || source.ID != p.RunID || source.StateSequence != p.ReportSequence || source.StateCommittedAt.IsZero() || p.BotID != b.ID || p.HomeSessionID != b.HomeSessionID || p.SourceSessionID != source.SessionID || p.SourceUserEventID != source.UserEventID || p.ReportDigest != source.Report.EmployeeMessageSourceDigest(source.Status) || p.Text != source.Report.EmployeeMessage.Text || p.EventID != store.BotPublicationEventID(source.ID, source.StateSequence) {
+	if p == nil || !p.EmployeeSpeech || p.Suppressed || !source.Status.Terminal() || source.Report.EmployeeMessage == nil || (source.Report.EmployeeMessage.Origin != store.BotEmployeeMessageAgent && source.Report.EmployeeMessage.Origin != store.BotEmployeeMessageBlocker) || source.Work == nil || source.Work.Protocol != store.BotWorkProtocolAgentLedV1 || source.BotID != b.ID || source.ID != p.RunID || source.StateSequence != p.ReportSequence || source.StateCommittedAt.IsZero() || p.BotID != b.ID || p.HomeSessionID != b.HomeSessionID || p.SourceSessionID != source.SessionID || p.SourceUserEventID != source.UserEventID || p.ReportDigest != source.Report.EmployeeMessageSourceDigest(source.Status) || p.Text != source.Report.EmployeeMessage.Text || p.EventID != store.BotPublicationEventID(source.ID, source.StateSequence) {
 		return nil, store.ErrBotInvalid
 	}
 	publicationID, err := uuid.Parse(p.EventID)

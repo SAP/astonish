@@ -408,6 +408,25 @@ part of this local contract. Fake Kubernetes clients and frontend regression
 checks are source contracts, not live deployment proof. See
 [Bot acceptance boundaries](../TESTING.md#bot-lifecycle-and-learning-acceptance-boundaries).
 
+### Accounting-only Bot acceptance roots
+
+`TestEmployeeSavedRasterNoBudgetHTTP` (`./pkg/launcher`,
+`pkg/launcher/bot_no_budget_http_test.go`) and
+`TestEmployeeDialogCorrectionNoBudgetDocker` (`./pkg/daemon`,
+`pkg/daemon/bot_employee_dialog_no_budget_docker_test.go`) are explicitly registered
+`CONTROLLED_EXTENSIONS`, not additions to the immutable 105-root baseline. The HTTP
+root verifies saved PNG/JPEG bytes on the real SAP adapter wire, Employee final and
+correction, actual usage retention and zero estimator/synthesis-reserve calls despite
+historical zero/exhausted budgets. The Docker root exercises both legacy and control
+dispatch, actual PNG pixel inspection and ordinary DOM snapshot-ref dialog correction
+with retained output and canonical final. It requires explicit existing Docker
+image/layers/Chromium prerequisites; selector tests certify classification only,
+not a fresh physical run or paid-provider quality. Generic finite-budget helper
+tests remain compatibility contracts outside production Bot composition. Structural
+byte/page/worker bounds, maximum schedules, minimum schedule interval, concurrent
+occupancy, scope and external-action spend authorization remain safety contracts,
+not token/tool/model-cost/daily-run budget gates.
+
 ### Preparation and cache contract
 
 Coverage-enabled discovery uses `go test -json -list '^Test' -covermode=atomic` without a discovery profile, making compilation compatible with later atomic coverage execution. Non-coverage listing remains supported. Listing initializes test binaries but runs no test bodies; exact names are discovered every invocation, not persisted in a custom inventory. `--count 1` forwards `-count=1`, disabling test-result caching while preserving Go build-cache reuse.

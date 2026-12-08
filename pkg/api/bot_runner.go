@@ -100,7 +100,10 @@ type botEmployeeWorker struct {
 	approvalID   uuid.UUID
 	actionDigest string
 	resources    *BotChatResources
-	control      *botEmployeeWorkerControl
+	// Legacy Send retains correction binding without manufacturing control state.
+	correctionArtifact *store.BotArtifact
+	correctionCall     string
+	control            *botEmployeeWorkerControl
 }
 type botEmployeeChatService struct {
 	clock    *botEmployeeWorkerClock
@@ -231,6 +234,12 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 	if w.pending != "" {
 		return &bot.EmployeeChatResult{WorkerID: w.id, Status: bot.EmployeeChatPartial, Limitations: []string{"Previous private dispatch is unsettled; do not replay its effects."}}, nil
 	}
+	if request.WorkerID != "" && w.control == nil {
+		if a := s.latestInspectedArtifactLocked(); a != nil {
+			w.correctionArtifact = a
+			w.correctionCall = uuid.NewString()
+		}
+	}
 	s.mu.Unlock()
 	s.releaseParent()
 	defer s.mu.Lock() // preserve the compatibility wrapper's deferred unlock
@@ -258,6 +267,10 @@ func (s *botEmployeeChatService) executeWorkerTurn(ctx context.Context, w *botEm
 	ctx = agent.WithBotPrivateWorkerExecution(ctx)
 	s.mu.Lock()
 	var correction *store.BotArtifact
+	if w.correctionArtifact != nil {
+		a := *w.correctionArtifact
+		correction = &a
+	}
 	if w.control != nil && w.control.correctionArtifact != nil {
 		a := *w.control.correctionArtifact
 		correction = &a
@@ -634,11 +647,10 @@ func NewBotChatRuntimeAdapter(factory BotChatAgentFactory) (*BotChatRuntimeAdapt
 }
 
 func botChatFailure(class bot.RunErrorClass, cause error) (bot.RunResult, error) {
-	fmt.Printf("BOT FAILURE CAUSE: %v\n", cause)
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
 		class = bot.ErrorInterrupted
 	}
-	report := store.BotReport{Summary: "I couldn't complete the requested work.", Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, TechnicalDetails: "An operational failure stopped the requested work."}}
+	report := store.BotReport{Summary: "The execution stopped before a publishable result was available.", Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, TechnicalDetails: "An operational failure stopped the requested work."}}
 	if errors.Is(cause, bot.ErrProgressBoundaryUnsafe) {
 		// Fixed diagnostic categories preserve the actual stop without exposing
 		// arbitrary tool/provider bodies or tenant identifiers in report text.
@@ -682,6 +694,12 @@ func botChatFailure(class bot.RunErrorClass, cause error) (bot.RunResult, error)
 		report.Unverified = []string{"The action outcome is uncertain; reconcile it before any retry. Never replay the saved action."}
 	}
 	message := bot.EmployeeMessageFallback(status, report, cause)
+	// Persist the closed reason before work/report normalization loses the error.
+	report.Failure.Reason = message.Reason
+	if report.Failure.Kind == store.BotReportFailureOperational && store.BotOperationalBlockerReason(message.Reason) {
+		report.Summary = message.Text
+	}
+	message = bot.EmployeeMessageFallback(status, report, cause)
 	report.EmployeeMessage = &message
 	return bot.RunResult{Status: status, Failure: failure, Report: report}, failure
 }

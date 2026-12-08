@@ -49,7 +49,7 @@ func NewBotEmployeeSpeechProvenance(run BotRun, work *BotWorkState) (*BotEmploye
 		return nil, ErrBotInvalid
 	}
 	switch run.Report.EmployeeMessage.Origin {
-	case BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
+	case BotEmployeeMessageBlocker, BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
 		return &BotEmployeeSpeechProvenance{binding: employeeSpeechBinding(run)}, nil
 	default:
 		return nil, ErrBotInvalid
@@ -71,7 +71,7 @@ func (p *BotEmployeeSpeechProvenance) UnmarshalPrivateJSON(data []byte, run BotR
 		return ErrBotInvalid
 	}
 	switch run.Report.EmployeeMessage.Origin {
-	case BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
+	case BotEmployeeMessageBlocker, BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
 	default:
 		return ErrBotInvalid
 	}
@@ -93,7 +93,7 @@ func EmployeeSpeech(run BotRun, provenance *BotEmployeeSpeechProvenance, present
 		return "", false
 	}
 	switch run.Report.EmployeeMessage.Origin {
-	case BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
+	case BotEmployeeMessageBlocker, BotEmployeeMessageAgent, BotEmployeeMessageAssessed, BotEmployeeMessageModel:
 		return run.Report.EmployeeMessage.Text, true
 	default:
 		return "", false
@@ -179,6 +179,15 @@ func (r BotReport) ValidateEmployeeMessageIntegrity(status RunStatus) error {
 		}
 	case BotEmployeeMessageAssessed:
 		if m.CandidateDigest == "" || m.Text != r.Summary || m.FailureKind != "" || m.Reason != "" || (status != RunSucceeded && status != RunPartial) {
+			return ErrBotInvalid
+		}
+	case BotEmployeeMessageBlocker:
+		if !status.Terminal() || status == RunSucceeded || r.Failure == nil || !BotOperationalBlockerReason(r.Failure.Reason) {
+			return ErrBotInvalid
+		}
+		expected := NewBotEmployeeFallback(status, r, r.Failure.Reason)
+		expected.Origin = BotEmployeeMessageBlocker
+		if *m != expected {
 			return ErrBotInvalid
 		}
 	case BotEmployeeMessageFallback:
@@ -278,6 +287,11 @@ func BotEmployeeOutcomeReason(status RunStatus, r BotReport) BotEmployeeFailureR
 type BotEmployeeFailureReason string
 
 const (
+	BotEmployeeReasonMediaEstimator         BotEmployeeFailureReason = "media_estimator_unavailable"
+	BotEmployeeReasonCachedEstimator        BotEmployeeFailureReason = "cached_estimator_unavailable"
+	BotEmployeeReasonToolUnavailable        BotEmployeeFailureReason = "tool_unavailable"
+	BotEmployeeReasonProviderOutputLimit    BotEmployeeFailureReason = "provider_output_limit_unsupported"
+	BotEmployeeReasonTimeout                BotEmployeeFailureReason = "model_timeout"
 	BotEmployeeReasonResearchInadequate     BotEmployeeFailureReason = "research_inadequate"
 	BotEmployeeReasonAgentUnverifiedEffects BotEmployeeFailureReason = "agent_effects_unverified"
 	BotEmployeeReasonAgentNoResult          BotEmployeeFailureReason = "agent_result_unavailable"
@@ -304,8 +318,27 @@ const (
 	BotEmployeeReasonSuperseded             BotEmployeeFailureReason = "schedule_superseded"
 )
 
+func BotOperationalBlockerReason(reason BotEmployeeFailureReason) bool {
+	switch reason {
+	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
 func EmployeeReasonDetails(reason BotEmployeeFailureReason) (string, string) {
 	switch reason {
+	case BotEmployeeReasonMediaEstimator:
+		return "The next model decision is blocked because a media token estimator is unavailable for the selected model.", "Enable a supported media estimator or select a compatible model, then continue from the saved work; the assignment remains incomplete."
+	case BotEmployeeReasonCachedEstimator:
+		return "The next model decision is blocked because cached input cannot be accounted for safely.", "Configure a cached-input estimator or use uncached input; the assignment remains incomplete."
+	case BotEmployeeReasonToolUnavailable:
+		return "A required tool is unavailable in this run's authorized tool set.", "Enable the required tool in the Bot configuration or choose an available tool; the remaining step has not completed."
+	case BotEmployeeReasonProviderOutputLimit:
+		return "The selected provider cannot enforce the output limit required for the next model request.", "Select a provider with output-limit support or review the allowance; the next request was not sent."
+	case BotEmployeeReasonTimeout:
+		return "The model or execution step timed out before its outcome could be confirmed.", "Review saved outputs and any external destination before resuming to avoid duplicate actions; no retry has been started."
 	case BotEmployeeReasonResearchInadequate:
 		return "I don't have enough verified source coverage to provide the requested answer.", "The assignment remains incomplete."
 	case BotEmployeeReasonAgentUnverifiedEffects:
@@ -380,6 +413,10 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 			reason = BotEmployeeReasonUnverified
 		}
 		if report.Failure != nil {
+			reason = report.Failure.Reason
+			if reason == "" {
+				reason = BotEmployeeReasonUnknown
+			}
 			switch report.Failure.Kind {
 			case BotReportFailureSetup:
 				reason = BotEmployeeReasonSetup
@@ -394,6 +431,9 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 		if status == RunCancelled || status == RunInterrupted {
 			reason = BotEmployeeReasonInterrupted
 		}
+		if report.Failure != nil && BotOperationalBlockerReason(report.Failure.Reason) {
+			reason = report.Failure.Reason
+		}
 	}
 	switch reason {
 	case BotEmployeeReasonSetup:
@@ -404,12 +444,16 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 		kind = BotReportFailureExecutionFormat
 	case BotEmployeeReasonInterrupted, BotEmployeeReasonOwnerCancelled, BotEmployeeReasonSuperseded:
 		kind = BotReportFailureInterrupted
+	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout:
 	case BotEmployeeReasonResearchInadequate, BotEmployeeReasonAgentUnverifiedEffects, BotEmployeeReasonAgentNoResult, BotEmployeeReasonEmailTransport, BotEmployeeReasonMixedControl, BotEmployeeReasonUnknown, BotEmployeeReasonUnverified, BotEmployeeReasonForbidden, BotEmployeeReasonUnsupported, BotEmployeeReasonExpired, BotEmployeeReasonNotFound, BotEmployeeReasonInvalid, BotEmployeeReasonConflict:
 	default:
 		reason = BotEmployeeReasonUnknown
 	}
 	explanation, action := EmployeeReasonDetails(reason)
-	text := "I couldn't confirm completion of the requested work. " + explanation + " " + action
+	text := "I stopped here: " + explanation + " " + action
+	if wording == botEmployeeFallbackLegacyObservationCount {
+		text = "I couldn't confirm completion of the requested work. " + explanation + " " + action
+	}
 	if reason == BotEmployeeReasonSetup {
 		text = "I couldn't start the requested work because internal preparation failed. No result was produced. Please try again; if this continues, ask an administrator to check the run diagnostics."
 	}
@@ -481,7 +525,13 @@ func agentEmployeeFallbackText(status RunStatus, report BotReport, reason BotEmp
 	if reason == BotEmployeeReasonFormat {
 		action = "Try a smaller request; if this persists, ask an administrator to check the model connection."
 	}
-	text := "I couldn't complete this request " + stage + ". " + explanation
+	text := explanation + " The assignment stopped " + stage + "."
+	if wording == botEmployeeFallbackLegacyObservationCount {
+		text = "I couldn't complete this request " + stage + ". " + explanation
+	}
+	if report.EffectState == BotReportEffectsUncertain && reason != BotEmployeeReasonAgentUnverifiedEffects {
+		text += " Some tool outcomes remain unconfirmed; check the destination before retrying to avoid duplicate actions."
+	}
 	observations := 0
 	for _, evidence := range append(append([]BotEvidence(nil), report.Changed...), report.Unchanged...) {
 		if evidence.Kind == BotEvidenceObservation && evidence.ValidateCompletion() == nil {

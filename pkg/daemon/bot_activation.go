@@ -97,7 +97,7 @@ func (w *BotWorker) versionReady(ctx context.Context, b store.Bot, v store.BotVe
 	if err != nil {
 		return fmt.Errorf("%w: budget: %v", store.ErrBotUnsupported, err)
 	}
-	_, err = provider.NewBudgetLLM(resolved.LLM, budget, botModelBudgetOptions(resolved.LLM, w.config.ModelOptions))
+	_, err = provider.NewAccountingLLM(resolved.LLM, budget, botModelBudgetOptions(resolved.LLM, w.config.ModelOptions))
 	if err != nil {
 		return fmt.Errorf("%w: model budget: %v", store.ErrBotUnsupported, err)
 	}

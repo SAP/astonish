@@ -33,13 +33,17 @@ type BudgetLLMOptions struct {
 // BudgetLLM is a per-run decorator. Never store it in the shared provider Pool.
 // Parent and child decorators may wrap different models with the same budget.
 type BudgetLLM struct {
-	inner        model.LLM
-	budget       execution.RunBudget
-	options      BudgetLLMOptions
-	inputHistory budgetInputHistory
+	inner          model.LLM
+	budget         execution.RunBudget
+	options        BudgetLLMOptions
+	inputHistory   budgetInputHistory
+	accountingOnly bool
 }
 
 func NewBudgetLLM(inner model.LLM, budget execution.RunBudget, options BudgetLLMOptions) (*BudgetLLM, error) {
+	if mode, ok := budget.(interface{ AccountingOnly() bool }); ok && mode.AccountingOnly() {
+		return NewAccountingLLM(inner, budget, options)
+	}
 	if inner == nil || budget == nil || options.MaxOutputTokens <= 0 {
 		return nil, errors.New("budget model requires model, budget and positive output bound")
 	}
@@ -76,6 +80,10 @@ func (b *BudgetLLM) price(input, output int64) (*int64, error) {
 func (b *BudgetLLM) GenerateContent(parentCtx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		ctx := parentCtx
+		if b.accountingOnly {
+			b.generateAccounting(parentCtx, req, stream, yield)
+			return
+		}
 		if req == nil {
 			EndModelPreflight(ctx)
 			yield(nil, errors.New("nil budget model request"))

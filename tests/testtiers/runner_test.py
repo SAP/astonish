@@ -113,6 +113,13 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/daemon', 'TestEmployeeInspectedNoChangeFollowupDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
+    ('./pkg/launcher', 'TestEmployeeSavedRasterNoBudgetHTTP', 'pkg/launcher/bot_no_budget_http_test.go'),
+    ('./pkg/daemon', 'TestEmployeeDialogCorrectionNoBudgetDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
+    ('./pkg/api', 'TestBotConcreteBlockerWorkerHTTP', 'pkg/api/bot_concrete_blocker_http_test.go'),
+    ('./pkg/api', 'TestBotConcreteBlockerBrowserAcceptance', 'pkg/api/bot_concrete_blocker_browser_test.go'),
+    ('./pkg/store/entstore', 'TestBotBlockerFinalPublicationAtomicCommit', 'pkg/store/entstore/bot_blocker_publication_test.go'),
+    ('./pkg/launcher', 'TestEmployeeSavedRasterSAPBudgetFinalHTTP', 'pkg/launcher/bot_model_estimation_http_test.go'),
     ('./pkg/daemon', 'TestEmployeeLegacySendWaitScreenshotDocker', 'pkg/daemon/bot_employee_legacy_screenshot_docker_test.go'),
     ('./pkg/daemon', 'TestBotModelSubmissionMetadataLatency', 'pkg/daemon/bot_model_submission_latency_test.go'),
     ('./pkg/daemon', 'TestProductionBotMandateSingleMetadataDiscovery', 'pkg/daemon/bot_mandate_single_discovery_test.go'),
@@ -409,6 +416,27 @@ class TierSelectorTests(unittest.TestCase):
         self.assertNotIn('TestControlled', fast['selected_roots']['./pkg/a'])
         self.assertIn('TestControlled', fast['selected_roots']['./pkg/b'])
         self.assertEqual(self.selection('controlled')['selected_roots'], {'./pkg/a': ['TestControlled']})
+
+    def test_no_budget_docker_root_is_excluded_and_controlled_selectable(self):
+        entries = runner.load_manifest()
+        p = './pkg/daemon'
+        name = 'TestEmployeeDialogCorrectionNoBudgetDocker'
+        source = 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'
+        self.assertIn((p, name, source), CONTROLLED_EXTENSIONS)
+        # Discover this root independently of the manifest, so a missing entry
+        # cannot silently remove it from both sides of the fixture partition.
+        packages = {p: package(p, ['TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin', name])}
+        for e in entries:
+            info = packages.setdefault(e['package'], package(e['package']))
+            if e['test'] not in info['tests']:
+                info['tests'].append(e['test'])
+        fast = runner.build_selection(packages, entries, 'fast', package=p)
+        self.assertNotIn(name, fast['selected_roots'][p])
+        self.assertIn(name, fast['excluded_roots'][p])
+        argv = fast['commands'][0]['argv']
+        self.assertRegex(name, argv[argv.index('-skip') + 1])
+        controlled = runner.build_selection(packages, entries, 'controlled', package=p, run='^' + name + '$')
+        self.assertEqual(controlled['selected_roots'], {p: [name]})
 
     def test_pinned_manifest_and_fast_sentinels(self):
         entries = runner.load_manifest()

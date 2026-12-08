@@ -131,7 +131,7 @@ func NewBotWorker(c BotWorkerConfig) (*BotWorker, error) {
 	factory, err := launcher.NewBotChatAgentFactory(launcher.BotChatFactoryConfig{LoadScope: w.loadScope, Prepare: w.prepareAuthorizedSchedules, ContextWindow: c.ContextWindow, ResolveContextWindow: func(ctx context.Context, llm model.LLM) int {
 		return botModelContextWindow(ctx, llm)
 	}, WrapModel: func(ctx context.Context, llm model.LLM, b execution.RunBudget) (model.LLM, error) {
-		return provider.NewBudgetLLM(llm, b, botModelBudgetOptions(llm, c.ModelOptions))
+		return provider.NewAccountingLLM(llm, b, botModelBudgetOptions(llm, c.ModelOptions))
 	}})
 	if err != nil {
 		return nil, err

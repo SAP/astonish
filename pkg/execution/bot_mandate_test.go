@@ -195,6 +195,57 @@ func TestBotMandateBindingsAndResources(t *testing.T) {
 	}
 }
 
+func TestBotMandateDailyRunsAreHistoricalMetadata(t *testing.T) {
+	base := testMandate().Limits
+	zero := base
+	zero.MaxDailyRuns = 0
+	if err := zero.Validate(); err != nil {
+		t.Fatalf("zero historical daily runs rejected: %v", err)
+	}
+	negative := base
+	negative.MaxDailyRuns = -1
+	if negative.Validate() == nil || negative.ValidateWithin(zero) == nil || zero.ValidateWithin(negative) == nil {
+		t.Fatal("negative historical daily metadata accepted")
+	}
+	for _, pair := range [][2]BotMandateLimits{{base, zero}, {zero, base}} {
+		if err := pair[0].ValidateWithin(pair[1]); err != nil {
+			t.Fatalf("historical daily ceiling enforced: %v", err)
+		}
+		if err := pair[0].ValidateWithinRuntimePolicy(pair[1], nil, nil); err != nil {
+			t.Fatalf("historical daily ceiling enforced by runtime validation: %v", err)
+		}
+	}
+	for name, mutate := range map[string]func(*BotMandateLimits){
+		"schedule interval": func(l *BotMandateLimits) { l.MinScheduleIntervalSeconds = 0 },
+		"schedules":         func(l *BotMandateLimits) { l.MaxSchedules = 0 },
+		"concurrency":       func(l *BotMandateLimits) { l.MaxConcurrentRuns = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			limits := zero
+			mutate(&limits)
+			if limits.Validate() == nil {
+				t.Fatal("zero resource-safety limit accepted")
+			}
+		})
+	}
+	for name, mutate := range map[string]func(*BotMandateLimits){
+		"spend":             func(l *BotMandateLimits) { l.MaxSpendMicros++ },
+		"schedules":         func(l *BotMandateLimits) { l.MaxSchedules++ },
+		"concurrency":       func(l *BotMandateLimits) { l.MaxConcurrentRuns++ },
+		"schedule interval": func(l *BotMandateLimits) { l.MinScheduleIntervalSeconds-- },
+		"external delivery": func(l *BotMandateLimits) { l.AllowExternalDelivery = true },
+		"destructive":       func(l *BotMandateLimits) { l.AllowDestructiveActions = true },
+	} {
+		t.Run(name+" authority", func(t *testing.T) {
+			limits := base
+			mutate(&limits)
+			if limits.ValidateWithin(zero) == nil {
+				t.Fatal("operator authority bypassed")
+			}
+		})
+	}
+}
+
 func TestBotCallerCeilingDeepCopy(t *testing.T) {
 	c := BotCallerCeiling{Principal: Principal{Scopes: []string{"chat"}, Roles: []string{"user"}}}
 	d := c.Clone()

@@ -1417,6 +1417,11 @@ func runBotAgentWork(ctx context.Context, req bot.RunRequest, resources *BotChat
 		failed.Usage = result.Usage
 		failed.Report.Changed = result.Report.Changed
 		failed.Report.Unchanged = result.Report.Unchanged
+		// Registry receipts remain independently available, but an operational
+		// stop has no accepted candidate to authorize final artifact delivery.
+		if result.Report.EffectState == store.BotReportEffectsUncertain {
+			failed.Report.EffectState = store.BotReportEffectsUncertain
+		}
 		failed.Report.Unverified = append(failed.Report.Unverified, result.Report.Unverified...)
 		return failed, failure
 	}
@@ -1434,6 +1439,11 @@ func runBotAgentWork(ctx context.Context, req bot.RunRequest, resources *BotChat
 	req.Skill = w.Contract.Skill
 	var completion ChatCompletion
 	result, err = produce(req, &completion)
+	// Capture trusted receipts before any failure return; never publish model IDs.
+	result.Report.Artifacts = mergeBotArtifacts(result.Report.Artifacts, completion.Report.Artifacts)
+	if resources.PublishedFiles != nil {
+		result.Report.Artifacts = mergeBotArtifacts(result.Report.Artifacts, resources.PublishedFiles())
+	}
 	if result.ProgressCheckpoint != nil {
 		return
 	}
@@ -1467,7 +1477,8 @@ func runBotAgentWork(ctx context.Context, req bot.RunRequest, resources *BotChat
 	result.Report.Unchanged = append(append([]store.BotEvidence(nil), req.Run.Report.Unchanged...), result.Report.Unchanged...)
 	result.Report.Unverified = append(append([]string(nil), req.Run.Report.Unverified...), result.Report.Unverified...)
 	if err != nil || (result.Status != store.RunSucceeded && result.Status != store.RunPartial) {
-		// A checkpoint is not a final answer. The transcript retains observed work.
+		// A terminal result is not an accepted answer. Registry availability is
+		// independent of final report delivery and must not bypass its gates.
 		result.Report.Artifacts = nil
 		return
 	}

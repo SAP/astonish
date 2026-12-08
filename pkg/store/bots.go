@@ -447,8 +447,10 @@ const (
 )
 
 type BotReportFailure struct {
-	Kind             BotReportFailureKind `json:"kind"`
-	TechnicalDetails string               `json:"technical_details,omitempty"`
+	Kind BotReportFailureKind `json:"kind"`
+	// Reason is a closed server-selected blocker category, never diagnostic prose.
+	Reason           BotEmployeeFailureReason `json:"reason,omitempty"`
+	TechnicalDetails string                   `json:"technical_details,omitempty"`
 }
 type BotReportAcknowledgmentKind string
 
@@ -468,6 +470,7 @@ type BotReportAcknowledgment struct {
 type BotEmployeeMessageOrigin string
 
 const (
+	BotEmployeeMessageBlocker   BotEmployeeMessageOrigin = "blocker"
 	BotEmployeeMessageAgent     BotEmployeeMessageOrigin = "agent"
 	BotEmployeeMessageAssessed  BotEmployeeMessageOrigin = "assessed"
 	BotEmployeeMessageModel     BotEmployeeMessageOrigin = "model"
@@ -579,7 +582,7 @@ func (r BotReport) ValidateEmployeeMessage(status RunStatus, work *BotWorkState)
 			return ErrBotInvalid
 		}
 		return nil
-	case BotEmployeeMessageFallback:
+	case BotEmployeeMessageBlocker, BotEmployeeMessageFallback:
 		if m.CandidateDigest != "" {
 			return ErrBotInvalid
 		}

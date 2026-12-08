@@ -167,6 +167,9 @@ func employeeFacts(status store.RunStatus, report store.BotReport, cause error) 
 		f.Reason = employeeReasonUnverified
 	}
 	if report.Failure != nil {
+		if report.Failure.Reason != "" {
+			f.Reason = employeeFailureReason(report.Failure.Reason)
+		}
 		switch report.Failure.Kind {
 		case store.BotReportFailureSetup:
 			f.Reason, f.FailureKind = employeeReasonSetup, store.BotReportFailureSetup
@@ -220,6 +223,20 @@ func employeeFacts(status store.RunStatus, report store.BotReport, cause error) 
 	}
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || status == store.RunCancelled || status == store.RunInterrupted {
 		f.Reason, f.FailureKind = employeeReasonInterrupted, store.BotReportFailureInterrupted
+	}
+	if report.Failure != nil && store.BotOperationalBlockerReason(report.Failure.Reason) {
+		f.Reason = employeeFailureReason(report.Failure.Reason)
+	}
+	var blocker interface{ OperationalBlockerReason() string }
+	if errors.As(cause, &blocker) {
+		reason := store.BotEmployeeFailureReason(blocker.OperationalBlockerReason())
+		switch reason {
+		case store.BotEmployeeReasonMediaEstimator, store.BotEmployeeReasonCachedEstimator, store.BotEmployeeReasonToolUnavailable, store.BotEmployeeReasonProviderOutputLimit, store.BotEmployeeReasonTimeout:
+			f.Reason = employeeFailureReason(reason)
+		}
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		f.Reason = employeeFailureReason(store.BotEmployeeReasonTimeout)
 	}
 	f.Explanation, f.RequiredAction = employeeReasonDetails(f.Reason)
 	return f
@@ -318,6 +335,10 @@ func ComposeEmployeeMessage(ctx context.Context, status store.RunStatus, report 
 	// rejected candidate or spending more model capacity on generic narration.
 	if cause == nil && status == store.RunPartial && opts.Work.ConfirmedRequiredBlocker() != nil {
 		return store.NewBotEmployeeFallback(status, report, store.BotEmployeeReasonEmailTransport)
+	}
+	// Failures are deterministic outcomes, not a new model narration opportunity.
+	if cause != nil || report.Failure != nil || status == store.RunFailed || status == store.RunInterrupted || status == store.RunCancelled {
+		return fallback
 	}
 	if opts.LLM == nil || opts.Boundary == nil || ctx.Err() != nil || fallback.FailureKind == store.BotReportFailureBudget || fallback.FailureKind == store.BotReportFailureInterrupted || fallback.FailureKind == store.BotReportFailureSetup || (status != store.RunFailed && status != store.RunPartial) {
 		return fallback

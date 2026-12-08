@@ -220,7 +220,9 @@ func (e *KnowledgeExtractor) Extract(ctx context.Context, input store.BotKnowled
 	// Byte count conservatively bounds input token count; complete input is never
 	// truncated to fit budget. Output allowance is clamped by the shared meter.
 	reservation := execution.BudgetReservation{ID: record.AttemptID, InputTokens: int64(len(data) + len(knowledgeExtractionPrompt)), OutputTokens: knowledgeExtractionMaxOutputTokens}
-	if e.estimate != nil {
+	if e.budget.AccountingOnly() {
+		reservation = execution.BudgetReservation{ID: record.AttemptID}
+	} else if e.estimate != nil {
 		reservation.CostMicros = e.estimate(reservation.InputTokens, reservation.OutputTokens)
 	}
 	reservation, err = e.budget.ReserveModel(ctx, reservation)
@@ -232,6 +234,9 @@ func (e *KnowledgeExtractor) Extract(ctx context.Context, input store.BotKnowled
 	// replay, no refund, no secret-bearing provider error persisted in HoldReason.
 	if err != nil {
 		return e.hold(ctx, lease, record, "model_uncertain", err)
+	}
+	if e.budget.AccountingOnly() && e.estimate != nil {
+		response.Usage.CostMicros = e.estimate(response.Usage.InputTokens, response.Usage.OutputTokens)
 	}
 	if err = e.budget.SettleModel(ctx, reservation.ID, response.Usage); err != nil {
 		return e.hold(ctx, lease, record, "usage_uncertain", err)

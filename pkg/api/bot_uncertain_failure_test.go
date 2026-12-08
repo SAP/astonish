@@ -33,7 +33,7 @@ func TestBotChatFailurePreservesWrappedUncertainOutcome(t *testing.T) {
 			if original.Cause != diagnostic || original.Message != "Outcome requires reconciliation; never replay." || original.Class != bot.ErrorPermanent || !original.TerminalForAttempt || !original.UncertainEffect {
 				t.Fatal("original error mutated")
 			}
-			wantSummary := "I couldn't complete the requested work."
+			wantSummary := "The execution stopped before a publishable result was available."
 			wantDetails := "An operational failure stopped the requested work."
 			if errors.Is(diagnostic, store.ErrBotConflict) {
 				wantSummary = "I couldn't continue because the execution lease or work revision changed."

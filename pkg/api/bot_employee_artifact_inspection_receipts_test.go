@@ -8,10 +8,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
+
+func TestEmployeeLegacyCorrectionRequiresActiveDispatch(t *testing.T) {
+	ctx, req, _ := botChatTestRequest(t)
+	a := store.BotArtifact{ID: uuid.New(), SHA256: strings.Repeat("a", 64), MediaType: "image/png"}
+	w := &botEmployeeWorker{id: "legacy", correctionArtifact: &a, correctionCall: "correction"}
+	s := &botEmployeeChatService{req: req, workers: map[string]*botEmployeeWorker{w.id: w}}
+	ctx = execution.WithBotRunIdentity(ctx, req.Policy.Identity())
+	ctx = agent.WithBotPrivateWorkerExecution(bot.WithEmployeeWorkerControlService(ctx, s))
+	if _, err := EmployeeInspectedArtifactForCorrection(ctx); !errors.Is(err, store.ErrBotNotFound) {
+		t.Fatal("settled legacy dispatch exposed correction binding", err)
+	}
+	w.pending = "active-dispatch"
+	got, err := EmployeeInspectedArtifactForCorrection(ctx)
+	if err != nil || got == nil || got.ID != a.ID || got.SHA256 != a.SHA256 {
+		t.Fatal("active legacy dispatch lost exact correction receipt", got, err)
+	}
+}
 
 func TestEmployeeArtifactInspectionReceiptFinalization(t *testing.T) {
 	for _, mode := range []string{"fresh", "corrected", "stale-digest", "unconsumed-correction", "missing-revision-inspection", "explicit", "historical", "unknown-effects"} {

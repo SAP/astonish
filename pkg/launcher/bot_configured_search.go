@@ -511,7 +511,7 @@ func (t *botConfiguredResearchTool) search(c tool.Context, a botPublicResearchAr
 				case <-timer.C:
 				}
 			}
-			return provider.NewBudgetLLM(inner, t.request.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
+			return provider.NewAccountingLLM(inner, t.request.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 		})
 		if err != nil {
 			return tools.PerplexityWebSearchResult{}, fmt.Errorf("configured search failed: %s", redactor.Redact(err.Error()))

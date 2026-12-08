@@ -101,6 +101,10 @@ func EmployeeInspectedArtifactForCorrection(ctx context.Context) (*store.BotArti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, w := range s.workers {
+		if w.control == nil && w.pending != "" && w.correctionArtifact != nil {
+			a := *w.correctionArtifact
+			return &a, nil
+		}
 		if w.control != nil && w.control.correctionArtifact != nil && s.ledger.Workers[id].Lifecycle == store.BotWorkerRunning {
 			a := *w.control.correctionArtifact
 			return &a, nil
@@ -137,15 +141,26 @@ func RecordEmployeeArtifactCorrection(ctx context.Context, record *store.BotArti
 		return store.ErrBotForbidden
 	}
 	for id, w := range s.workers {
-		if w.control == nil || w.control.correctionArtifact == nil || s.ledger.Workers[id].Lifecycle != store.BotWorkerRunning {
+		prior, call := w.correctionArtifact, w.correctionCall
+		active := w.control == nil && w.pending != ""
+		if w.control != nil {
+			prior, call = w.control.correctionArtifact, w.control.correctionCall
+			active = s.ledger.Workers[id].Lifecycle == store.BotWorkerRunning
+		}
+		if !active || prior == nil {
 			continue
 		}
-		prior := w.control.correctionArtifact
 		if *record.SupersedesID != prior.ID || record.ID == prior.ID || record.HomeID != prior.HomeID {
 			return store.ErrBotForbidden
 		}
+		// A follow-up binds permitted supersession, not an obligation to create bytes.
+		// Require replacement inspection only after the trusted sink saved a revision.
+		if s.completion.reportBodies == nil {
+			s.completion.reportBodies = map[string]string{}
+		}
+		s.completion.reportBodies["employee-correction:"+call] = prior.ID.String() + ":" + prior.SHA256
 		raw, _ := json.Marshal(record.BotArtifact)
-		s.completion.reportBodies["employee-correction-result:"+w.control.correctionCall] = string(raw)
+		s.completion.reportBodies["employee-correction-result:"+call] = string(raw)
 		return nil
 	}
 	return store.ErrBotNotFound

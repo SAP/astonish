@@ -178,8 +178,8 @@ func TestBotAuthorizedScheduleRevokedAndDenied(t *testing.T) {
 func TestBotAuthorizedScheduleBounds(t *testing.T) {
 	p, _ := mandateTestPolicy(context.Background(), store.BotMandateRef{})
 	tr := store.TriggerSpec{Cron: "* * * * *", Timezone: "UTC"}
-	if err := boundedSchedule(tr, time.Now(), p.Limits); err == nil {
-		t.Fatal("daily cap")
+	if err := boundedSchedule(tr, time.Now(), p.Limits); err != nil {
+		t.Fatal("historical daily cap enforced:", err)
 	}
 	tr.Cron = "0 9 * * *"
 	if err := boundedSchedule(tr, time.Now(), p.Limits); err != nil {

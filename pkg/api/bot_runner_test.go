@@ -794,7 +794,11 @@ func testEmployeeWorkerHistoryAndScope(t *testing.T, inheritedOverride bool) {
 	if service.workers[first.WorkerID].resources.Agent.LLM != llm {
 		t.Fatal("worker model decorator was not restored")
 	}
+	retained := service.workers[first.WorkerID].resources
 	second, err := service.Send(ctx, bot.EmployeeChatRequest{WorkerID: first.WorkerID, Message: "Explain the same source"})
+	if second != nil && (second.WorkerID != first.WorkerID || service.workers[first.WorkerID].resources != retained) {
+		t.Fatal("legacy follow-up rebuilt the original Chat resources")
+	}
 	if err != nil || second.PrivateText != "PRIVATE_FOLLOWUP" || calls.Load() != 1 {
 		t.Fatalf("follow-up %+v %v calls=%d", second, err, calls.Load())
 	}

@@ -116,27 +116,14 @@ func TestEmployeeMessageNarrationBoundary(t *testing.T) {
 			}
 			report := store.BotReport{Summary: "SECRET reviewer", Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, TechnicalDetails: "SECRET"}}
 			message := ComposeEmployeeMessage(ctx, status, report, nil, EmployeeMessageOptions{LLM: m, Boundary: boundary, Usage: &usage})
-			if (message.Origin == store.BotEmployeeMessageModel) != (mode == "ok") {
+			if message.Origin != store.BotEmployeeMessageFallback {
 				t.Fatalf("wrong origin %+v", message)
 			}
 			if strings.Contains(message.Text, "SECRET") || strings.Contains(message.Text, "sent everything") {
 				t.Fatal(message.Text)
 			}
-			if mode == "budget" || mode == "canceled" || mode == "input" {
-				if m.calls != 0 {
-					t.Fatal("model called without capacity/need")
-				}
-			} else {
-				wantCalls := 1
-				if mode == "ok" || mode == "claim" || mode == "review-reject" || mode == "review-stale" {
-					wantCalls = 2
-				}
-				if m.calls != wantCalls {
-					t.Fatalf("calls=%d want=%d: narration retried or not reviewed", m.calls, wantCalls)
-				}
-			}
-			if mode == "ok" && (usage.InputTokens != 6 || usage.OutputTokens != 4) {
-				t.Fatal(usage)
+			if m.calls != 0 || usage != (store.BotUsage{}) {
+				t.Fatalf("operational failure consumed narration capacity: calls=%d usage=%+v", m.calls, usage)
 			}
 			report.EmployeeMessage = &message
 			if err := report.ValidateEmployeeMessage(status, nil); err != nil {
@@ -194,12 +181,8 @@ func TestEmployeeMessageLateBoundaryAndUnavailableModel(t *testing.T) {
 			if got != want {
 				t.Fatalf("fallback changed: %+v != %+v", got, want)
 			}
-			if mode == "no-model" || mode == "no-boundary" {
-				if m.calls != 0 {
-					t.Fatal("called model without boundary/model")
-				}
-			} else if m.calls != 1 || usage.InputTokens != 3 || usage.OutputTokens != 2 {
-				t.Fatalf("lost failed-call accounting: calls=%d usage=%+v", m.calls, usage)
+			if m.calls != 0 || checks != 0 || usage != (store.BotUsage{}) {
+				t.Fatalf("terminal failure allocated narration capacity: calls=%d checks=%d usage=%+v", m.calls, checks, usage)
 			}
 		})
 	}
@@ -271,18 +254,8 @@ func TestEmployeeMessageGroundedNarrationAndReviewBudget(t *testing.T) {
 			}
 			got := ComposeEmployeeMessage(context.Background(), status, report, cause, EmployeeMessageOptions{LLM: m, Boundary: boundary, Usage: &usage})
 			fallback := EmployeeMessageFallback(status, report, cause)
-			if mode == "ok" {
-				if got.Origin != store.BotEmployeeMessageModel || got.Text == fallback.Text || !strings.Contains(got.Text, "one request per response") || m.calls != 2 || usage.InputTokens != 6 || usage.OutputTokens != 4 {
-					t.Fatalf("not actual grounded reviewed prose: %+v calls=%d usage=%+v", got, m.calls, usage)
-				}
-			} else {
-				wantCalls := 0
-				if mode == "review-budget" {
-					wantCalls = 1
-				}
-				if got != fallback || m.calls != wantCalls || usage.InputTokens != int64(3*wantCalls) {
-					t.Fatalf("invented capacity, leaked unreviewed draft, or narrated success: %+v calls=%d usage=%+v", got, m.calls, usage)
-				}
+			if got != fallback || m.calls != 0 || usage != (store.BotUsage{}) {
+				t.Fatalf("failure narration must not allocate model capacity: %+v calls=%d usage=%+v", got, m.calls, usage)
 			}
 		})
 	}

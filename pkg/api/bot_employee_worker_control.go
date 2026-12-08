@@ -335,11 +335,6 @@ func (s *botEmployeeChatService) command(ctx context.Context, request any, id st
 		if a := s.latestInspectedArtifactLocked(); a != nil {
 			w.control.correctionArtifact = a
 			w.control.correctionCall = call
-			if s.completion.reportBodies == nil {
-				s.completion.reportBodies = map[string]string{}
-			}
-			s.completion.reportBodies["employee-correction:"+call] = a.ID.String() + ":" + a.SHA256
-			delete(s.completion.reportBodies, "employee-inspection:"+a.ID.String())
 		}
 	}
 	switch kind {

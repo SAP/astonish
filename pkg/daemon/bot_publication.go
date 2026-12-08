@@ -149,7 +149,7 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 		}
 		return w.config.ResolveModel(c, principal, b.Scope, name, modelName)
 	}, WrapModel: func(c context.Context, llm model.LLM, budget execution.RunBudget) (model.LLM, error) {
-		return provider.NewBudgetLLM(llm, budget, botModelBudgetOptions(llm, w.config.ModelOptions))
+		return provider.NewAccountingLLM(llm, budget, botModelBudgetOptions(llm, w.config.ModelOptions))
 	}})
 	if err != nil {
 		return err

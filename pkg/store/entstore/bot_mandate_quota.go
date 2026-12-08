@@ -287,7 +287,7 @@ func (s *botMandateRuntime) quota(ctx context.Context, ref store.BotMandateRef, 
 			} else if !errors.Is(err, store.ErrBotNotFound) {
 				return err
 			}
-			if usage.DailyRuns >= l.MaxDailyRuns || int64(len(usage.Active)) >= l.MaxConcurrentRuns {
+			if int64(len(usage.Active)) >= l.MaxConcurrentRuns {
 				return store.ErrBotForbidden
 			}
 			usage.DailyRuns++

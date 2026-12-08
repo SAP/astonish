@@ -84,7 +84,7 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 					return nil, store.ErrBotUnsupported
 				}
 				// Search is an auxiliary model call, not an unmetered tool escape.
-				return provider.NewBudgetLLM(llm, b.req.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
+				return provider.NewAccountingLLM(llm, b.req.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 			}
 		}
 		var selectors chatruntime.SandboxSelectors

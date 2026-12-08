@@ -70,7 +70,7 @@ func TestBotConfiguredSearchInitializationRetry(t *testing.T) {
 				deadline = b.Deadline()
 			}
 			if mode == "progress" {
-				b, err := bot.NewRunBudget(store.BudgetSpec{MaxRuntimeSeconds: 300, RuntimePolicy: execution.NewBotProgressRuntimePolicy()}, time.Now().Add(-6*time.Hour))
+				b, err := bot.NewRunAccounting(store.BudgetSpec{MaxRuntimeSeconds: 300, RuntimePolicy: execution.NewBotProgressRuntimePolicy()}, time.Now().Add(-6*time.Hour))
 				if err != nil {
 					t.Fatal(err)
 				}

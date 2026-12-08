@@ -49,7 +49,7 @@ func RecordToolInvocationCompletion(ctx context.Context, callID, target string, 
 	ledger, _ := ctx.Value(toolOutcomesKey{}).(*ToolOutcomes)
 	policy := execution.RunPolicyFromContext(ctx)
 	identity, valid := execution.BotRunIdentityFromContext(ctx)
-	if ledger == nil || !valid || policy == nil || policy.Identity() != identity || !policy.TrustsTool(target) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrBotConflict) || errors.Is(err, store.ErrBotForbidden) || errors.Is(err, store.ErrBotExpired) || errors.Is(err, ErrBudgetExceeded) {
+	if ledger == nil || !valid || policy == nil || policy.Identity() != identity || !policy.TrustsTool(target) || ctx.Err() != nil || errors.Is(err, common.ErrToolInvocationUnsettled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrBotConflict) || errors.Is(err, store.ErrBotForbidden) || errors.Is(err, store.ErrBotExpired) || errors.Is(err, ErrBudgetExceeded) {
 		return false
 	}
 	var runFailure *RunError

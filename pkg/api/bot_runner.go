@@ -238,7 +238,7 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 		return nil, err
 	}
 	defer s.releaseLane()
-	ctx = agent.WithBotWorkerBoundary(ctx, &agent.BotWorkerBoundary{PermitTool: func(c context.Context) error { return botWorkBoundary(c, s.req) }})
+	ctx = agent.WithBotWorkerBoundary(ctx, &agent.BotWorkerBoundary{WorkerOnly: true, PermitTool: func(c context.Context) error { return botWorkBoundary(c, s.req) }})
 	return s.executeWorkerTurn(ctx, w, request.Message)
 }
 func (s *botEmployeeChatService) executeWorkerTurn(ctx context.Context, w *botEmployeeWorker, message string) (*bot.EmployeeChatResult, error) {

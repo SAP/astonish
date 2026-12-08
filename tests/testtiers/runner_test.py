@@ -113,6 +113,7 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/daemon', 'TestEmployeeLegacySendWaitScreenshotDocker', 'pkg/daemon/bot_employee_legacy_screenshot_docker_test.go'),
     ('./pkg/daemon', 'TestBotModelSubmissionMetadataLatency', 'pkg/daemon/bot_model_submission_latency_test.go'),
     ('./pkg/daemon', 'TestProductionBotMandateSingleMetadataDiscovery', 'pkg/daemon/bot_mandate_single_discovery_test.go'),
     ('./pkg/daemon', 'TestEmployeeTitleHomePrerequisiteFailureDocker', 'pkg/daemon/bot_home_prerequisite_docker_test.go'),

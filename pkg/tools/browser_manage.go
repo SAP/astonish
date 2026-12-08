@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SAP/astonish/pkg/browser"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
-	"github.com/SAP/astonish/pkg/browser"
 	"google.golang.org/adk/tool"
 )
 
@@ -240,11 +240,11 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 			switch strings.ToLower(args.State) {
 			case "load":
 				if err := pg.WaitLoad(); err != nil {
-					return BrowserWaitForResult{}, fmt.Errorf("wait for load failed: %w", err)
+					return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for load failed: %w", err))
 				}
 			case "domcontentloaded":
 				if err := pg.WaitLoad(); err != nil {
-					return BrowserWaitForResult{}, fmt.Errorf("wait for DOMContentLoaded failed: %w", err)
+					return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for DOMContentLoaded failed: %w", err))
 				}
 			case "networkidle":
 				wait := pg.WaitRequestIdle(500*time.Millisecond, nil, nil, nil)
@@ -259,7 +259,7 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 			if err := pg.Wait(rod.Eval(fmt.Sprintf(
 				`() => document.body && document.body.innerText.includes(%q)`, args.Text,
 			))); err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for text %q failed: %w", args.Text, err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for text %q failed: %w", args.Text, err))
 			}
 		}
 
@@ -268,7 +268,7 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 			if err := pg.Wait(rod.Eval(fmt.Sprintf(
 				`() => !document.body || !document.body.innerText.includes(%q)`, args.TextGone,
 			))); err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for text gone %q failed: %w", args.TextGone, err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for text gone %q failed: %w", args.TextGone, err))
 			}
 		}
 
@@ -276,10 +276,10 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 		if args.Selector != "" {
 			el, err := pg.Element(args.Selector)
 			if err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for selector %q failed: %w", args.Selector, err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for selector %q failed: %w", args.Selector, err))
 			}
 			if err := el.WaitVisible(); err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for selector %q visible failed: %w", args.Selector, err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for selector %q visible failed: %w", args.Selector, err))
 			}
 		}
 
@@ -288,7 +288,7 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 			if err := pg.Wait(rod.Eval(fmt.Sprintf(
 				`() => window.location.href.includes(%q)`, args.URL,
 			))); err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for URL %q failed: %w", args.URL, err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for URL %q failed: %w", args.URL, err))
 			}
 		}
 
@@ -297,7 +297,7 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 			if err := pg.Wait(rod.Eval(fmt.Sprintf(
 				`() => !!(%s)`, args.Expression,
 			))); err != nil {
-				return BrowserWaitForResult{}, fmt.Errorf("wait for expression failed: %w", err)
+				return BrowserWaitForResult{}, browserWaitConditionError(fmt.Errorf("wait for expression failed: %w", err))
 			}
 		}
 

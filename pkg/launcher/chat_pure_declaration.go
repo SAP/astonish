@@ -47,6 +47,8 @@ func pureToolDeclarationObserved(t tool.Tool, depth int, observe func(string, bo
 		default:
 			return false
 		}
+	case *botBrowserWaitTool:
+		return concrete != nil && inner(concrete.botRunnableTool)
 	case *botKnowledgeRecallTool:
 		// This exact marker embeds the function processor unchanged; retrieval,
 		// fencing and retention accounting are confined to its Run handler.

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -60,7 +61,7 @@ func TestEmployeeArtifactInspectionText(t *testing.T) {
 	}
 }
 func TestEmployeeArtifactInspectionBinding(t *testing.T) {
-	for _, mode := range []string{"foreign-run", "foreign-home", "foreign-owner", "foreign-id", "corrupt", "revoked"} {
+	for _, mode := range []string{"foreign-run", "foreign-home", "foreign-home-session", "foreign-owner", "foreign-id", "stale-fence", "private-handle", "corrupt", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, s, registry, files, r := employeeInspectionFixture(t, []byte("real saved bytes"), "text/plain")
 			id := r.ID.String()
@@ -69,6 +70,12 @@ func TestEmployeeArtifactInspectionBinding(t *testing.T) {
 				r.RunID = uuid.New()
 			case "foreign-home":
 				r.HomeID = uuid.New()
+			case "foreign-home-session":
+				r.HomeSessionID = uuid.New()
+			case "stale-fence":
+				s.binding.req.Run.Lease.Fence++
+			case "private-handle":
+				id = "private-screenshot-handle"
 			case "foreign-owner":
 				ref := *r.ContentRef
 				ref.Scope.OwnerID = uuid.NewString()
@@ -88,6 +95,74 @@ func TestEmployeeArtifactInspectionBinding(t *testing.T) {
 				t.Fatal("untrusted artifact opened")
 			}
 		})
+	}
+}
+
+type failedInspectionWorker struct {
+	result bot.EmployeeChatResult
+}
+
+func (w *failedInspectionWorker) Send(context.Context, bot.EmployeeChatRequest) (*bot.EmployeeChatResult, error) {
+	return &w.result, nil
+}
+
+func TestEmployeeArtifactInspectionFailedWorkerRegistry(t *testing.T) {
+	body := generatedPNG(t)
+	ctx, s, registry, _, r := employeeInspectionFixture(t, body, "image/png")
+	worker := &failedInspectionWorker{result: bot.EmployeeChatResult{WorkerID: uuid.NewString(), Status: bot.EmployeeChatFailed}}
+	s.binding.owner = bot.WithEmployeeChatService(s.binding.owner, worker)
+	observed := 0
+	s.binding.owner = WithEmployeeArtifactInspectionObserver(s.binding.owner, func(_ context.Context, record store.BotArtifactRecord, status string, offset, end int) error {
+		if record.ID != r.ID || status != "image_model_input" || offset != 0 || end != len(body) {
+			t.Fatal("wrong saved-image inspection receipt")
+		}
+		observed++
+		return nil
+	})
+	result, err := worker.Send(ctx, bot.EmployeeChatRequest{})
+	if err != nil || result.Status != bot.EmployeeChatFailed || len(result.Artifacts) != 0 {
+		t.Fatal("fixture did not omit failed-worker completion artifacts")
+	}
+	sealed, err := s.tool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := employeeInteractiveToolContext{botFactoryHandoffContext{base: s.binding.owner, session: s.binding.req.Run.SessionID.String(), functionCallID: "inspect-failed-worker-image"}}
+	out, err := sealed.(botRunnableTool).Run(call, map[string]any{"artifact_id": r.ID.String(), "offset": float64(0), "limit": float64(1000)})
+	if err != nil || out == nil || len(s.pending) != 1 {
+		t.Fatalf("saved registry image not inspectable after failed worker: %+v %v", out, err)
+	}
+	m := &employeeInspectionModel{}
+	llm := &employeeArtifactInspectionLLM{LLM: m, inspection: s}
+	for _, err := range llm.GenerateContent(ctx, &model.LLMRequest{}, false) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.request == nil || observed != 1 || string(m.request.Contents[0].Parts[1].InlineData.Data) != string(body) {
+		t.Fatal("saved pixels not delivered")
+	}
+	if worker.result.Status != bot.EmployeeChatFailed || registry.records[r.ID.String()].ReviewState != store.BotArtifactReviewPending {
+		t.Fatal("read-only inspection certified worker success or artifact quality")
+	}
+}
+
+func TestEmployeeArtifactInspectionImagePagingContract(t *testing.T) {
+	for _, limit := range []int{0, 1000, employeeArtifactTextPage} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			ctx, s, _, _, r := employeeInspectionFixture(t, generatedPNG(t), "image/png")
+			out, err := s.inspect(ctx, employeeArtifactInspectionRequest{ArtifactID: r.ID.String(), Limit: limit})
+			if err != nil || out.Status != "image_queued" || (limit != 0 && out.Limitation == "") || out.Text != "" || out.NextOffset != 0 {
+				t.Fatalf("image paging contract: %+v %v", out, err)
+			}
+		})
+	}
+	for _, in := range []employeeArtifactInspectionRequest{{Offset: 1}, {Limit: -1}, {Limit: employeeArtifactTextPage + 1}} {
+		ctx, s, _, _, r := employeeInspectionFixture(t, generatedPNG(t), "image/png")
+		in.ArtifactID = r.ID.String()
+		if _, err := s.inspect(ctx, in); err == nil || len(s.pending) != 0 {
+			t.Fatalf("accepted invalid image paging: %+v", in)
+		}
 	}
 }
 
@@ -111,8 +186,8 @@ func TestEmployeeArtifactInspectionImageModelInput(t *testing.T) {
 		observed++
 		return nil
 	})
-	out, err := s.inspect(ctx, employeeArtifactInspectionRequest{ArtifactID: r.ID.String()})
-	if err != nil || out.Status != "image_queued" || observed != 0 {
+	out, err := s.inspect(ctx, employeeArtifactInspectionRequest{ArtifactID: r.ID.String(), Offset: 0, Limit: 1000})
+	if err != nil || out.Status != "image_queued" || out.Limitation == "" || observed != 0 {
 		t.Fatalf("%+v %v", out, err)
 	}
 	m := &employeeInspectionModel{}

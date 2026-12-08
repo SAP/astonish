@@ -358,6 +358,13 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		mgr.Cleanup()
 		return nil, err
 	}
+	for i, candidate := range browserTools {
+		if candidate.Name() == "browser_wait_for" {
+			if runnable, ok := candidate.(botRunnableTool); ok {
+				browserTools[i] = &botBrowserWaitTool{runnable}
+			}
+		}
+	}
 	r.BrowserManager, r.BrowserTools = mgr, browserTools
 	var once sync.Once
 	return func() {

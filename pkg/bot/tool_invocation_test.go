@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"errors"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -49,6 +50,7 @@ func TestToolInvocationJoinedFailure(t *testing.T) {
 		err       error
 		completed bool
 	}{
+		{"unjoined", nil, common.ErrToolInvocationUnsettled, false},
 		{"javascript", nil, errors.New("TypeError: node is null"), true},
 		{"negative-envelope", map[string]any{"error": "TypeError"}, nil, true},
 		{"cancel", nil, context.Canceled, false},

@@ -159,8 +159,13 @@ func (s *employeeArtifactInspection) inspect(ctx context.Context, in employeeArt
 			return nil, err
 		}
 	} else {
-		if in.Offset != 0 || in.Limit != 0 {
+		if in.Offset != 0 {
 			return nil, store.ErrBotInvalid
+		}
+		// Limit is a text-page option. A default text limit must not prevent
+		// inspection of the complete immutable raster on the next model turn.
+		if in.Limit != 0 {
+			out.Limitation = "Text page limit ignored for PNG/JPEG; the complete image is queued for private model inspection."
 		}
 		cfg, err := employeeInspectionRaster(body, a.MediaType)
 		if err != nil {
@@ -219,7 +224,7 @@ func (t *employeeArtifactInspectionTool) ProcessRequest(ctx tool.Context, req *m
 
 // This concrete, composition-owned adapter rejects all non-Employee modes.
 func (s *employeeArtifactInspection) tool() (tool.Tool, error) {
-	local, err := functiontool.New(functiontool.Config{Name: "employee_artifact_inspect", Description: "Read an exact saved current-assignment artifact ID. Text is bounded UTF-8; PNG/JPEG is attached privately to your next model decision. Unsupported binary is unverified. File readiness or reading is not quality assessment."}, func(c tool.Context, in employeeArtifactInspectionRequest) (*employeeArtifactInspectionReceipt, error) {
+	local, err := functiontool.New(functiontool.Config{Name: "employee_artifact_inspect", Description: "Read an exact saved current-assignment artifact ID. Text is bounded UTF-8; offset/limit page text only. For PNG/JPEG use offset 0; an optional text limit is ignored and the complete image is attached privately to your next model decision. Unsupported binary is unverified. File readiness or reading is not quality assessment."}, func(c tool.Context, in employeeArtifactInspectionRequest) (*employeeArtifactInspectionReceipt, error) {
 		b := s.binding
 		if c == nil || b.workerOnly || b.researchOnly || b.req.Run.ControlOnly() || c.SessionID() != b.req.Run.SessionID.String() || (b.req.Run.TitleConfirmation != nil && b.req.Run.TitleConfirmation.State == store.BotTitleConfirmationNeedsQuestion) || bot.EmployeeChatServiceFromContext(b.owner) == nil {
 			return nil, store.ErrBotForbidden

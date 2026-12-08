@@ -8,6 +8,7 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/tools"
 )
 
 // BotBrowserReadClassifier recognizes only observations from the run-local
@@ -35,7 +36,12 @@ func (c BotBrowserReadClassifier) DescribeAction(ctx context.Context, name strin
 		if browser.DefaultNavigationGuard().Check(a.URL) != nil {
 			return action, nil
 		}
-	case "browser_take_screenshot", "browser_snapshot", "browser_console_messages", "browser_network_requests", "browser_wait_for", "browser_pause", "browser_recording_status":
+	case "browser_wait_for":
+		var wait tools.BrowserWaitForArgs
+		if json.Unmarshal(args, &wait) != nil || (wait.Expression != "" && !browserReadPredicate(wait.Expression)) {
+			return action, nil
+		}
+	case "browser_take_screenshot", "browser_snapshot", "browser_console_messages", "browser_network_requests", "browser_pause", "browser_recording_status":
 	default:
 		return action, nil
 	}

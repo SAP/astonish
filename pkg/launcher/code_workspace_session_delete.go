@@ -97,14 +97,27 @@ func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string
 		}
 		metas[0] = *meta
 		seen := map[string]bool{id: true}
+		legacy := map[string]persistentsession.SessionMeta{}
 		for i := 0; i < len(metas); i++ {
 			children, err := b.fileStore.ListChildren(metas[i].ID)
 			if err != nil {
 				return err
 			}
 			for _, child := range children {
-				if child.AppName != codeAppName || child.UserID != meta.UserID {
-					return fmt.Errorf("child Code session ownership mismatch: %s", child.ID)
+				if child.AppName != codeAppName || child.UserID != meta.UserID || metas[i].AppName != codeAppName {
+					validated, ok := legacy[child.ID]
+					if !ok && metas[i].AppName == codeAppName && metas[i].UserID == meta.UserID {
+						proof, err := b.captureDeletionLegacy(ctx, child, metas[i].ID, meta.UserID)
+						if err == nil {
+							for _, member := range proof.Metas {
+								legacy[member.ID] = member
+							}
+							validated, ok = legacy[child.ID]
+						}
+					}
+					if !ok || !deletionMetaIdentityEqual(validated, child) {
+						return fmt.Errorf("child Code session ownership mismatch: %s", child.ID)
+					}
 				}
 				if !seen[child.ID] {
 					seen[child.ID] = true

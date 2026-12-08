@@ -2887,55 +2887,11 @@ func (b *localAgentBackend) ListSessions(ctx context.Context) ([]backend.Session
 		return []backend.SessionSummary{{ID: id, Title: "(current)"}}, nil
 	}
 
-	metas, err := b.projectSessionMetas(ctx)
+	snapshot, err := b.sessionListingSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list code sessions: %w", err)
 	}
-
-	// Resolve the effective UpdatedAt for each root session: after compaction,
-	// new messages go to the descendant tip whose UpdatedAt advances while the
-	// root's stays frozen. Walk the chain to find the most recent timestamp so
-	// a resumed-and-continued session sorts to the top.
-	type metaWithEffective struct {
-		meta       persistentsession.SessionMeta
-		effectiveT time.Time
-	}
-	enriched := make([]metaWithEffective, 0, len(metas))
-	for _, m := range metas {
-		effective := m.UpdatedAt
-		tipID := b.fileStore.LatestDescendant(m.ID)
-		if tipID != m.ID {
-			if tipMeta, tErr := b.fileStore.GetSessionMeta(tipID); tErr == nil && tipMeta != nil {
-				if tipMeta.UpdatedAt.After(effective) {
-					effective = tipMeta.UpdatedAt
-				}
-			}
-		}
-		enriched = append(enriched, metaWithEffective{meta: m, effectiveT: effective})
-	}
-
-	// Most-recently-updated first (using effective timestamp from tip).
-	sort.Slice(enriched, func(i, j int) bool {
-		return enriched[i].effectiveT.After(enriched[j].effectiveT)
-	})
-	out := make([]backend.SessionSummary, 0, len(enriched))
-	for _, e := range enriched {
-		title := e.meta.Title
-		if title == "" {
-			title = "(untitled)"
-		}
-		updated := ""
-		if !e.effectiveT.IsZero() {
-			updated = e.effectiveT.Format("2006-01-02 15:04")
-		}
-		out = append(out, b.enrichWorkspaceSession(ctx, backend.SessionSummary{
-			ID:           e.meta.ID,
-			Title:        title,
-			UpdatedAt:    updated,
-			MessageCount: e.meta.MessageCount,
-		}))
-	}
-	return out, nil
+	return b.metadataSessionSummaries(snapshot), nil
 }
 
 func (b *localAgentBackend) RecordPlanDecision(ctx context.Context, status events.PlanStatus) error {

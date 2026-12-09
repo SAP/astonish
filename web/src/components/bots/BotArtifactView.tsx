@@ -1,14 +1,17 @@
+import FilePanel from '@/components/chat/FilePanel'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { botFileAccess, BotFileTargetKind, invalidatesBotFiles, type BotArtifact, type BotArtifactReviewState } from '@/api/botFiles'
 import type { BotScope } from '@/api/bots'
+import type { FileAccessAdapter } from '@/components/chat/chatTypes'
 import { getActiveTeam } from '@/api/teamContext'
 
 /** Both surfaces resolve the same immutable ID; HTML/SVG never receive active media URLs. */
-export default function BotArtifactView({ artifact, botId, scope, reviewState = 'pending', reviewSummary, onInvalidated }: { artifact: BotArtifact; botId: string; scope: BotScope; reviewState?: BotArtifactReviewState; reviewSummary?: string; onInvalidated?: () => void }) {
+export default function BotArtifactView({ artifact, botId, scope, reviewState = 'pending', reviewSummary, onInvalidated, fileAccess, compact = false }: { artifact: BotArtifact; botId: string; scope: BotScope; reviewState?: BotArtifactReviewState; reviewSummary?: string; onInvalidated?: () => void; fileAccess?: FileAccessAdapter; compact?: boolean }) {
+  const [open, setOpen] = useState(false)
   const team = getActiveTeam()
   const raster = artifact.media_type === 'image/png' || artifact.media_type === 'image/jpeg'
   const text = artifact.media_type.startsWith('text/') || ['application/json', 'application/xml', 'image/svg+xml'].includes(artifact.media_type)
-  const access = useMemo(() => botFileAccess({ kind: BotFileTargetKind.Registry, botId, scope, path: artifact.relative_path, artifactId: artifact.id }, text ? 'text' : 'download', artifact.sha256), [botId, scope, artifact.id, artifact.relative_path, artifact.sha256, text, team])
+  const access = useMemo(() => fileAccess || botFileAccess({ kind: BotFileTargetKind.Registry, botId, scope, path: artifact.relative_path, artifactId: artifact.id }, text ? 'text' : 'download', artifact.sha256), [fileAccess, botId, scope, artifact.id, artifact.relative_path, artifact.sha256, text, team])
   const [preview, setPreview] = useState<{ identity: string; url?: string; content?: string; error?: string; unavailable?: boolean }>()
   const downloadController = useRef<AbortController | null>(null)
   useEffect(() => () => downloadController.current?.abort(), [access.identity])
@@ -17,7 +20,7 @@ export default function BotArtifactView({ artifact, botId, scope, reviewState = 
   useEffect(() => {
     const controller = new AbortController()
     let objectURL: string | undefined
-    setPreview(undefined); setDownloadError('')
+    setPreview(undefined); setDownloadError(''); setOpen(false)
     const load = async () => {
       try {
         if (raster) {
@@ -40,6 +43,12 @@ export default function BotArtifactView({ artifact, botId, scope, reviewState = 
     return () => { controller.abort(); if (objectURL) URL.revokeObjectURL(objectURL) }
   }, [access, raster, text, onInvalidated])
   const current = preview?.identity === access.identity ? preview : undefined
+  if (compact && raster) return <section data-artifact-id={artifact.id} data-artifact-sha256={artifact.sha256} aria-label={`File ready ${artifact.title || 'Screenshot'}`} className="min-w-0">
+    {current?.error ? <p role="alert" className="text-sm text-destructive">{current.error}</p> : current?.url ? <button type="button" aria-label={`Open image ${artifact.title || 'Screenshot'}`} onClick={() => setOpen(true)} className="block max-w-full overflow-hidden rounded-lg focus-visible:ring-2 focus-visible:ring-ring" style={{ border: 0, background: 'transparent', padding: 0, width: 'fit-content' }}>
+      <img src={current.url} alt={artifact.title || 'Screenshot'} className="block h-auto max-h-48 w-auto object-contain" style={{ width: 'auto', height: 'auto', maxWidth: '240px', maxHeight: '192px' }} />
+    </button> : <p role="status" className="text-sm text-muted-foreground">Loading preview…</p>}
+    {open && current?.url && <FilePanel overlayOnly artifacts={[{ path: artifact.relative_path, fileName: artifact.relative_path.split('/').pop() || 'Screenshot', fileType: 'Image', toolName: 'write_file' }]} initialPath={artifact.relative_path} fileAccess={access} previewUrl={current.url} onClose={() => setOpen(false)} />}
+  </section>
   return <section data-artifact-id={artifact.id} data-artifact-sha256={artifact.sha256} aria-label={`File ready ${artifact.title || artifact.relative_path}`} className="my-3 min-w-0 rounded-lg border border-border bg-card p-3 text-foreground">
     <p className="text-sm font-medium">{artifact.title || artifact.relative_path.split('/').pop()}</p>
     <p className="break-all text-xs text-muted-foreground">{artifact.relative_path} · {artifact.size_bytes || 0} bytes</p>

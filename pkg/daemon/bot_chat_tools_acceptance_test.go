@@ -19,6 +19,8 @@ import (
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +52,8 @@ const botChatBrowserAcceptanceSkill = "---\nname: inspect-live-surface\ndescript
 // Run with ASTONISH_TEST_DOCKER=1, ASTONISH_SANDBOX_IMAGE and
 // ASTONISH_BOT_HOME_TEST_LAYERS set to an already-installed image/layer directory.
 // The shared fixture refuses image pulls/builds and owns all cleanup.
+// ASTONISH_BOT_ACCEPTANCE_UI_URL optionally serves current source from an already
+// running local Vite server while every API still uses this owned production fixture.
 func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 	_ = os.Remove("/tmp/astonish-bot-save-first-docker-evidence.json")
 	if os.Getenv("ASTONISH_TEST_DOCKER") != "1" {
@@ -155,6 +159,9 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 	}
 	router.HandleFunc("/api/studio/bots/{botID}/read", api.BotMarkReadHandler).Methods("POST")
 	router.HandleFunc("/api/studio/bots/{botID}/artifacts/{artifactID}/download-ticket", api.BotFileDownloadTicketHandler).Methods("POST")
+	router.HandleFunc("/api/studio/bots/{botID}/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}/preview", api.BotFilePreviewHandler).Methods("GET")
+	router.HandleFunc("/api/studio/bots/{botID}/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}/download", api.BotFileDownloadHandler).Methods("GET")
+	router.HandleFunc("/api/studio/bots/{botID}/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}/download-ticket", api.BotFileDownloadTicketHandler).Methods("POST")
 	svc.PersonalCredentials = org.ForUser(f.owner).Credentials()
 	svc.Credentials = org.ForTeam("team").Credentials()
 	var pkg struct{ Version string }
@@ -169,12 +176,22 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = os.Stat(filepath.Join(dist, "index.html")); e != nil {
-		t.Fatal("build Studio first", e)
+	if sourceURL := os.Getenv("ASTONISH_BOT_ACCEPTANCE_UI_URL"); sourceURL == "" {
+		if _, e = os.Stat(filepath.Join(dist, "index.html")); e != nil {
+			t.Fatal("built Studio or ASTONISH_BOT_ACCEPTANCE_UI_URL required", e)
+		}
 	}
 	router.HandleFunc(root+"/artifacts", api.BotArtifactsHandler).Methods("GET")
 	router.HandleFunc(root+"/artifacts/{artifactID}/download", api.BotFileDownloadHandler).Methods("GET")
 	router.HandleFunc(root+"/sessions/{sessionID}/events", api.BotEventsHandler).Methods("GET")
+	var uiProxy *httputil.ReverseProxy
+	if sourceURL := os.Getenv("ASTONISH_BOT_ACCEPTANCE_UI_URL"); sourceURL != "" {
+		target, err := url.Parse(sourceURL)
+		if err != nil || target.Scheme != "http" || target.Host == "" || (target.Hostname() != "127.0.0.1" && target.Hostname() != "localhost") {
+			t.Fatal("invalid source UI URL")
+		}
+		uiProxy = httputil.NewSingleHostReverseProxy(target)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(r.Context(), cancel)
@@ -211,6 +228,10 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/bots/") {
+			if uiProxy != nil {
+				uiProxy.ServeHTTP(w, r)
+				return
+			}
 			http.FileServer(http.Dir(dist)).ServeHTTP(w, r)
 			return
 		}
@@ -281,12 +302,13 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 			page.MustReload()
 		}
 		page.MustElement(selector + " img").MustVisible()
+		page.MustElement(`[data-testid="agent-message-bubble"] ` + selector + " img").MustVisible()
 		page.MustWait(`()=>{const i=document.querySelector('` + selector + ` img');return i?.naturalWidth===1440&&i.naturalHeight===900}`)
 		if len(page.MustElements(selector)) != 1 {
 			t.Fatal("Chat duplicate capture")
 		}
-		if !reload && strings.Contains(page.MustElement("body").MustText(), "durable controlled result") {
-			t.Fatal("final answer visible before release")
+		if !strings.Contains(page.MustElement("body").MustText(), "durable controlled result") {
+			t.Fatal("accepted final answer missing beside image")
 		}
 		download := func(surface string) {
 			page.MustElement(surface).MustElementR("button", "^Download$").MustClick()
@@ -314,35 +336,122 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 		}
 		page.MustElement(`[aria-label="Close files"]`).MustClick()
 	}
-	ui(false)
-	live, e := server.Client().Get(server.URL + "/bots/" + f.bot.ID.String() + "/sessions/" + f.bot.HomeSessionID.String() + "/events?scope=personal")
+	// The worker has saved the original, but only Employee can deliver it.
+	page.MustWait(`()=>document.body.innerText.includes('Executor acceptance')`)
+	if len(page.MustElements(selector)) != 0 || strings.Contains(page.MustElement("body").MustText(), "durable controlled result") {
+		t.Fatal("worker capture leaked into Chat before Employee acceptance")
+	}
+	historyURL := server.URL + "/api/studio/bots/" + f.bot.ID.String() + "/sessions/" + f.bot.HomeSessionID.String() + "/stream?scope=personal"
+	history := func(accepted bool) {
+		t.Helper()
+		res, err := server.Client().Get(historyURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("Home history HTTP: %d %s %v", res.StatusCode, raw, err)
+		}
+		if !accepted && (bytes.Contains(raw, []byte(first.ID.String())) || bytes.Contains(raw, []byte(store.BotArtifactReadyKey)) || bytes.Contains(raw, []byte(store.BotFinalOutcomeKey))) {
+			t.Fatalf("Home history published worker image before acceptance: %s", raw)
+		}
+		if accepted && (bytes.Count(raw, []byte("event: "+store.BotFinalOutcomeKey)) != 1 || !bytes.Contains(raw, []byte(first.ID.String()))) {
+			t.Fatalf("Home history must deliver original in one canonical final: %s", raw)
+		}
+	}
+	history(false)
+	liveCtx, stopLive := context.WithTimeout(ctx, 40*time.Second)
+	defer stopLive()
+	liveRequest, e := http.NewRequestWithContext(liveCtx, http.MethodGet, server.URL+"/bots/"+f.bot.ID.String()+"/sessions/"+f.bot.HomeSessionID.String()+"/events?scope=personal", nil)
 	if e != nil {
 		t.Fatal(e)
 	}
+	live, e := server.Client().Do(liveRequest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer live.Body.Close()
 	scan := bufio.NewScanner(live.Body)
 	scan.Buffer(make([]byte, 4096), 2<<20)
-	found := false
 	for scan.Scan() {
-		if scan.Text() == "event: "+store.BotArtifactReadyKey {
-			found = true
-			break
+		line := scan.Text()
+		if strings.Contains(line, first.ID.String()) || line == "event: "+store.BotArtifactReadyKey || line == "event: "+store.BotFinalOutcomeKey {
+			t.Fatal("Home live SSE published worker image before acceptance", line)
 		}
-		if scan.Text() == "event: replay_complete" {
+		if line == "event: replay_complete" {
 			break
 		}
 	}
-	live.Body.Close()
-	if !found {
-		t.Fatal("committed ready SSE missing while next model withheld")
+	if e := scan.Err(); e != nil {
+		t.Fatal(e)
 	}
 	running, e := f.repo.GetRun(f.ctx, f.bot.ID, receipt.Run.ID)
 	if e != nil || running.Status.Terminal() {
-		t.Fatal("file not available before completion", e)
+		t.Fatal("artifact availability incorrectly finalized assignment", e)
 	}
 	releaseOnce.Do(func() { close(release) })
 	if e := <-done; e != nil {
 		t.Fatal(e)
 	}
+	kind := ""
+	var delivered store.BotFinalOutcome
+	for scan.Scan() {
+		line := scan.Text()
+		if strings.HasPrefix(line, "event: ") {
+			kind = strings.TrimPrefix(line, "event: ")
+		}
+		if kind == store.BotArtifactReadyKey {
+			t.Fatal("legacy readiness frame after Employee acceptance")
+		}
+		if kind == store.BotFinalOutcomeKey && strings.HasPrefix(line, "data: ") {
+			var payload map[string]json.RawMessage
+			if e := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &payload); e != nil {
+				t.Fatal(e)
+			}
+			delete(payload, "_projection")
+			delete(payload, "timestamp")
+			delete(payload, "invocationId")
+			raw, e := json.Marshal(payload)
+			if e != nil {
+				t.Fatal(e)
+			}
+			delivered, e = store.DecodeBotFinalOutcomeJSON(raw)
+			if e != nil {
+				t.Fatal(e)
+			}
+			break
+		}
+	}
+	if delivered.RunID != receipt.Run.ID || delivered.RunState.Status != store.RunSucceeded || delivered.FinalText != "durable controlled result" || delivered.FilePublication == nil || len(delivered.FilePublication.Artifacts) != 1 || delivered.FilePublication.Artifacts[0].ID != first.ID {
+		t.Fatalf("SSE must deliver accepted original and succeeded state atomically: %+v error=%v", delivered, scan.Err())
+	}
+	stored, e := f.repo.(interface {
+		ReadBotFinalOutcome(context.Context, store.BotID, store.RunID, int64) (*store.BotFinalOutcome, error)
+	}).ReadBotFinalOutcome(f.ctx, f.bot.ID, delivered.RunID, delivered.RunState.StateSequence)
+	if e != nil || stored == nil || stored.PublicationID != delivered.PublicationID {
+		t.Fatal("SSE final lacks canonical committed evidence", e)
+	}
+	t.Logf("EMPLOYEE_ATOMIC_FINAL artifact=%s sha256=%s pre_acceptance_chat_history_SSE_images=0 registry_download=true final_succeeded_together=true committed_at=%s", first.ID, first.SHA256, delivered.RunState.CommittedAt)
+	history(true)
+	reportPreviewURL := server.URL + "/api/studio/bots/" + f.bot.ID.String() + "/runs/" + delivered.RunID.String() + "/reports/" + fmt.Sprint(delivered.FilePublication.ReportSequence) + "/artifacts/" + first.ID.String() + "/preview?scope=personal"
+	previewResponse, previewErr := server.Client().Get(reportPreviewURL)
+	if previewErr != nil {
+		t.Fatal(previewErr)
+	}
+	previewData, previewErr := io.ReadAll(previewResponse.Body)
+	previewResponse.Body.Close()
+	if previewErr != nil || previewResponse.StatusCode != http.StatusOK || fmt.Sprintf("%x", sha256.Sum256(previewData)) != first.SHA256 {
+		t.Fatalf("accepted report preview: status=%d body=%q error=%v", previewResponse.StatusCode, previewData, previewErr)
+	}
+	callsAtFinal := mdl.modelCalls.Load()
+	if e := f.worker.Poll(f.ctx); e != nil {
+		t.Fatal(e)
+	}
+	if mdl.modelCalls.Load() != callsAtFinal {
+		t.Fatal("post-final model dispatch")
+	}
+	ui(false)
 	assertPhysicalHomeDetached(t, f.ctx, f.bot.Home.StorageKey)
 	reopened, e := f.db.ForOrg(f.org)
 	if e != nil {
@@ -359,7 +468,7 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 	if again.ID != first.ID || mdl.captureCount != 1 {
 		t.Fatal("restore changed identity or repeated capture")
 	}
-	t.Logf("SAVE_FIRST_LIVE artifact=%s sha256=%s dimensions=1440x900 captures=1 next_model_withheld=true SSE=true retained_after_executor_teardown=true", first.ID, first.SHA256)
+	t.Logf("EMPLOYEE_ACCEPTED_LIVE artifact=%s sha256=%s dimensions=1440x900 captures=1 employee_withheld=true pre_acceptance_chat_history_SSE_images=0 registry_download=true canonical_final_succeeded=true accepted_image_once=true after_final_model_dispatches=0 retained_after_executor_teardown=true", first.ID, first.SHA256)
 	run, err := f.repo.GetRun(f.ctx, f.bot.ID, receipt.Run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +495,7 @@ func TestBotChatNavigateScreenshotDockerAcceptance(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	evidence, _ := json.Marshal(map[string]any{"test": "TestBotChatNavigateScreenshotDockerAcceptance", "at": time.Now().UTC(), "source_sha256": fmt.Sprintf("%x", sha256.Sum256(source)), "artifact_id": first.ID, "sha256": first.SHA256, "width": 1440, "height": 900, "captures": mdl.captureCount, "headed": true, "passed": true, "next_model_withheld": true, "chat_library_native_download": true, "executor_teardown_restore": true})
+	evidence, _ := json.Marshal(map[string]any{"test": "TestBotChatNavigateScreenshotDockerAcceptance", "at": time.Now().UTC(), "source_sha256": fmt.Sprintf("%x", sha256.Sum256(source)), "artifact_id": first.ID, "sha256": first.SHA256, "width": 1440, "height": 900, "captures": mdl.captureCount, "headed": true, "passed": true, "next_model_withheld": true, "employee_withheld": true, "pre_acceptance_chat_history_sse_images": 0, "canonical_final_succeeded": true, "accepted_image_once": true, "after_final_model_dispatches": 0, "chat_library_native_download": true, "executor_teardown_restore": true})
 	// Publish the stable acceptance receipt atomically without following a preexisting symlink.
 	evidenceFile, e := os.CreateTemp("/tmp", "astonish-bot-save-first-docker-evidence.json-*")
 	if e != nil {
@@ -518,6 +627,22 @@ func browserAcceptanceEstimateInput(_ context.Context, r *model.LLMRequest) (int
 	return tokens + int64(len(raw)), err
 }
 
+func browserAcceptanceHasTool(r *model.LLMRequest, name string) bool {
+	if _, ok := r.Tools[name]; ok {
+		return true
+	}
+	if r.Config != nil {
+		for _, ts := range r.Config.Tools {
+			for _, d := range ts.FunctionDeclarations {
+				if d.Name == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (*botChatBrowserAcceptanceModel) Name() string { return "controlled-browser-acceptance" }
 func (m *botChatBrowserAcceptanceModel) GenerateContent(ctx context.Context, r *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.modelCalls.Add(1)
@@ -576,7 +701,7 @@ func (m *botChatBrowserAcceptanceModel) GenerateContent(ctx context.Context, r *
 	}
 	return func(yield func(*model.LLMResponse, error) bool) {
 		m.mu.Lock()
-		gate := m.step >= 5 && m.held != nil
+		gate := m.step >= 5 && m.held != nil && browserAcceptanceHasTool(r, "employee_chat")
 		m.mu.Unlock()
 		if gate {
 			m.gateOnce.Do(func() {
@@ -752,6 +877,47 @@ func (m *botChatBrowserAcceptanceModel) observe(response map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func TestBotChatBrowserAcceptanceEmployeeGate(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	m := &botChatBrowserAcceptanceModel{step: 5, held: held, release: release, imageCaptured: true, navigated: true}
+	// A completed worker must return its candidate; the gate belongs to Employee.
+	for _, err := range m.GenerateContent(t.Context(), &model.LLMRequest{Tools: map[string]any{"browser_take_screenshot": nil}}, false) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-held:
+		t.Fatal("worker incorrectly held Employee gate")
+	default:
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, err := range m.GenerateContent(t.Context(), &model.LLMRequest{Tools: map[string]any{"employee_chat": nil}}, false) {
+			if err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	select {
+	case <-held:
+	case <-time.After(time.Second):
+		t.Fatal("Employee gate not reached")
+	}
+	select {
+	case <-done:
+		t.Fatal("Employee answered before release")
+	default:
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Employee gate not released")
+	}
 }
 
 func TestBotChatBrowserAcceptanceTrustedWorkflowStart(t *testing.T) {

@@ -188,7 +188,7 @@ export interface FileAccessAdapter {
   readPreview(signal: AbortSignal): Promise<{ content: string; truncated: boolean }>
   download(signal: AbortSignal): Promise<void>
 }
-export interface BotFilePublicationMessage { type: 'bot_file_publication'; publication: import('@/api/botFiles').BotFilePublication }
+export interface BotFilePublicationMessage extends InvocationScopedMessage { timestamp?: string; type: 'bot_file_publication'; publication: import('@/api/botFiles').BotFilePublication }
 
 export interface ArtifactMessage {
   type: 'artifact'

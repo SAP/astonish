@@ -7,7 +7,7 @@ import (
 
 // browserReadPredicate is a deliberately small JavaScript expression parser, not
 // a JavaScript evaluator. Only DOM observation primitives and expression-bodied
-// image predicates are admitted. Unknown syntax retains exact-action approval.
+// element predicates are admitted. Unknown syntax retains exact-action approval.
 func browserReadPredicate(source string) bool {
 	if len(source) > 8192 {
 		return false
@@ -144,6 +144,11 @@ func (p *browserPredicateParser) atom(parameter string) bool {
 		if !p.take(parameter) || !p.take(".") {
 			return false
 		}
+		if p.take("innerText") {
+			// Admit only the fixed observation chain, not arbitrary string calls,
+			// method arguments, computed access, or another property traversal.
+			return p.take(".") && p.take("trim") && p.take("(") && p.take(")") && p.take(".") && p.take("length")
+		}
 		return p.take("complete") || p.take("naturalWidth") || p.take("naturalHeight")
 	}
 	if p.take("document") {
@@ -182,8 +187,8 @@ func (p *browserPredicateParser) atom(parameter string) bool {
 		return false
 	}
 	param := p.peek()
-	// A single local identifier cannot access globals, call methods, assign, or
-	// execute a statement body. Its only readable fields are image dimensions.
+	// A single local identifier cannot access globals, assign, or execute a
+	// statement body. Only image fields and innerText.trim().length are readable.
 	if param == "" || param == "document" || param == "Array" {
 		return false
 	}

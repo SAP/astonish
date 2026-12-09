@@ -1,9 +1,11 @@
+import { defaultUrlTransform, type Components, type UrlTransform } from 'react-markdown'
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import EmbeddedFileViewer from '@/components/chat/EmbeddedFileViewer'
 import ArtifactCard from '@/components/chat/ArtifactCard'
 import { fileTypeFromFileName } from '@/utils/artifactMedia'
 import { getActiveTeam } from '@/api/teamContext'
+import BotArtifactView from './BotArtifactView'
 import type { Bot, BotScope } from '@/api/bots'
 import { BotFileKind, BotFileTargetKind, botFileAccess, invalidatesBotFiles, listBotFiles, type BotFileEntry, type BotFilePage, type BotFilePublication, type BotFileTarget } from '@/api/botFiles'
 
@@ -16,13 +18,56 @@ function PublishedFile({ publication: p, artifact: a, scope }: { publication: Bo
   const [open, setOpen] = useState(false)
   const target = useMemo(() => ({ kind: BotFileTargetKind.Report, botId: p.bot_id, scope, path: a.relative_path, runId: p.run_id, reportSequence: p.report_sequence, artifactId: a.id }), [p.bot_id, scope, a.relative_path, p.run_id, p.report_sequence, a.id])
   const access = useMemo(() => botFileAccess(target, a.preview, a.sha256), [target, a.preview, a.sha256])
+  if (a.media_type === 'image/png' || a.media_type === 'image/jpeg') return <BotArtifactView artifact={a} botId={p.bot_id} scope={scope} reviewState="assessed" fileAccess={access} compact />
   return <div data-artifact-id={a.id} onKeyDown={e => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false) } }}>
     <ArtifactCard data={{ type: 'artifact', path: a.relative_path, toolName: 'write_file' }} fileAccess={access} sizeBytes={a.size_bytes} onOpenInPanel={a.preview === 'text' ? () => setOpen(v => !v) : undefined} />
     {open && <><Button onClick={() => setOpen(false)}>Close preview</Button><BotFileSelection target={target} entry={{ path: a.relative_path, kind: BotFileKind.File, size_bytes: a.size_bytes, preview: a.preview, freshness: a.sha256 }} /></>}
   </div>
 }
+function publicationArtifact(publication: BotFilePublication, reference?: string) {
+  if (!reference) return undefined
+  try {
+    const path = decodeURIComponent(reference).replace(/^\.\//, '')
+    const artifactId = /^artifact:(?:\/\/)?(.+)$/i.exec(path)?.[1]
+    return publication.artifacts.find(a => artifactId ? a.id === artifactId : a.relative_path === path)
+  } catch { return undefined }
+}
+
+/** Resolve only this accepted publication's references; all other URLs keep Markdown's sanitizer. */
+export function publicationMarkdownUrlTransform(publication: BotFilePublication): UrlTransform {
+  return url => {
+    const artifact = publicationArtifact(publication, url)
+    return artifact ? defaultUrlTransform(artifact.relative_path) : defaultUrlTransform(url)
+  }
+}
+
+export function publicationMarkdownComponents(publication: BotFilePublication, base: Components): Components {
+  const findArtifact = (href?: string) => publicationArtifact(publication, href)
+  const reveal = (id: string) => {
+    const card = document.getElementById(`${publication.event_id}/${id}`)
+    card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    card?.focus()
+  }
+  return {
+    ...base,
+    a: ({ href, children }) => {
+      const artifact = findArtifact(href)
+      if (artifact) return <button type="button" className="text-primary underline" onClick={() => reveal(artifact.id)}>{children}</button>
+      // Only external web links navigate. Unmatched saved paths must never use host files.
+      return href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>
+    },
+    img: ({ src, alt }) => {
+      const artifact = findArtifact(typeof src === 'string' ? src : undefined)
+      // The accepted card owns the sole authenticated image preview, with no duplicate label.
+      return artifact ? null : <span>{alt}</span>
+    },
+  }
+}
+export function imageOnlyPublication(publication: BotFilePublication): boolean {
+  return publication.artifacts.length > 0 && publication.artifacts.every(a => a.media_type === 'image/png' || a.media_type === 'image/jpeg')
+}
 export function BotPublicationDelivery({ publication, scope }: { publication: BotFilePublication; scope: BotScope }) {
-  return <section aria-label="Published files" data-publication-id={publication.event_id} className="my-3 space-y-2"><p className="whitespace-pre-wrap">{publication.summary}</p>{publication.artifacts.map(a => <PublishedFile key={a.id} publication={publication} artifact={a} scope={scope} />)}</section>
+  return <section aria-label="Published files" data-publication-id={publication.event_id} className="mt-3 space-y-2">{publication.artifacts.map(a => <div key={a.id} id={`${publication.event_id}/${a.id}`} tabIndex={-1}><PublishedFile publication={publication} artifact={a} scope={scope} /></div>)}</section>
 }
 export default function BotFilesPanel({ bot, enabled, revision = 0 }: { bot: Pick<Bot, 'id' | 'scope' | 'home' | 'status' | 'permanent_delete'>; enabled: boolean; revision?: number }) {
   return <Files key={`${getActiveTeam()}/${bot.scope}/${bot.id}/${bot.home?.id || ''}`} bot={bot} enabled={enabled} revision={revision} />

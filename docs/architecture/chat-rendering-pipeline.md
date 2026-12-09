@@ -1,22 +1,32 @@
 # Chat Rendering Pipeline
 
-## Save-first Bot artifact availability
+## Employee-owned Bot artifact delivery
 
-The current canonical HTTP event name is **`bot_artifact_ready_v1`** (the TUI
-normalizes it to `bot_artifact_ready`). Its public `BotArtifactReady` DTO has a
-nested `artifact`, matching artifact/Home IDs, stable `bot-artifact-ready:<id>`
-event ID, sequence and ready time, and review state. Private `ContentRef` is absent.
-`StudioChat.applyChatEvent` validates Bot/Home/session binding before appending a
-neutral hard boundary once per artifact ID; it only closes a text segment, never
-marks work or a model turn complete. Live and restore use this same reducer through
-`connectBotEvents`; private worker traces remain excluded by the server projection.
+Worker-produced artifacts are saved to the immutable registry for Employee inspection, not published into the Home conversation. Saving bytes does not authorize user-facing delivery. Legacy `bot_artifact_ready_v1` rows remain readable internally but project as cursor-only envelopes in Chat history, live SSE, reconnect and terminal transport. Their presence or review state cannot expose an intermediate image in Chat.
+
+Only the Employee-accepted canonical final outcome publishes selected artifacts with terminal assignment state. Studio presents accepted image-only PNG/JPEG publications as floating clickable thumbnails outside the assistant bubble, followed immediately by the Employee's `publication.summary` in a separate normal text bubble. Thumbnails have no enclosing border, background, metadata chrome or letterbox padding, preserve natural aspect ratio, and are bounded to 240 × 192 pixels. Copy/raw controls belong only to the separate text message. Independent Employee events retain their chronology and subsequent conversation stays after both publication surfaces. Text and mixed/nonimage publications retain Markdown commentary, timestamp, copy and raw-view controls. Saved-path references target the exact accepted artifact rather than duplicate its preview or navigate host paths. No assignment execution follows this final publication. The scoped Files library remains independently available for explicit browsing of retained files.
 
 `BotArtifactView` is shared by inline delivery and the title library. PNG/JPEG bytes
 are fetched via `teamFetch` from the immutable registry preview route into Blob URLs
 with abort/revoke cleanup. Text (including HTML/SVG) is inert preformatted content;
 other media are download cards, not active URLs. Download uses the existing native
-cookie/ticket contract. Revised outputs have separate IDs, and legacy report delivery
-suppresses files already delivered by ready identity without suppressing Employee text.
+cookie/ticket contract. Revised outputs have separate IDs, and final accepted report delivery
+owns each accepted file at its canonical publication position. Image-only PNG/JPEG delivery uses
+compact thumbnails bounded to 240 × 192 pixels and opens the existing `FilePanel`
+image dialog only on click, with Escape dismissal and its original-download selector.
+`FilePanel` accepts an optional `FileAccessAdapter` and already-loaded preview URL:
+Bot downloads retain report-scoped native cookie/ticket authority, while ordinary
+Chat image downloads keep their existing artifact/session fetch authority. The
+thumbnail owner revokes its Blob URL on replacement/unmount; preview loading and
+errors remain visible. Image-only publications render Employee summary prose in a
+separate following bubble; text and mixed/nonimage publications retain their existing
+combined delivery and commentary with copy/raw controls.
+Legacy early-ready rows remain in the raw transcript but do not suppress final
+accepted artifacts. PNG/JPEG delivery reuses `BotArtifactView` with the exact
+report-scoped file adapter; other files retain scoped artifact cards. Exact
+relative-path markdown references
+focus the canonical accepted card rather than navigating host paths or duplicating
+image previews. Unmatched local paths remain inert; external web links stay links.
 The existing Markdown three-signal and last-turn video harness gates are unchanged.
 The library uses paged `/artifacts`, not recursive working-file enumeration. Ready,
 review and scoped reconnect refreshes reload an open library; review status is not

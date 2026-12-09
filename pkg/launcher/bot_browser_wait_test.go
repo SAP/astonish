@@ -32,7 +32,7 @@ func (browserWaitReceiptContext) SessionID() string                             
 func (browserWaitReceiptContext) FunctionCallID() string                               { return "wait-call" }
 
 func TestBotBrowserWaitJoinedReceipt(t *testing.T) {
-	for _, mode := range []string{"unknown-deadline", "nil-context", "joined-condition", "captured-main", "captured-ready", "expression", "assignment", "callback-effect", "callback-throw", "outer-timeout", "canceled", "missing-identity", "non-bot-expression", "success"} {
+	for _, mode := range []string{"unknown-deadline", "nil-context", "joined-condition", "captured-main", "captured-ready", "captured-text", "expression", "assignment", "callback-effect", "callback-throw", "outer-timeout", "canceled", "missing-identity", "non-bot-expression", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			base := context.Background()
 			if mode != "missing-identity" && mode != "non-bot-expression" {
@@ -54,6 +54,8 @@ func TestBotBrowserWaitJoinedReceipt(t *testing.T) {
 				args["expression"] = `document.querySelector('main') && Array.from(document.querySelectorAll('main img')).some(i=>i.complete && i.naturalWidth>0) && !document.querySelector('[role="dialog"]')`
 			case "captured-ready":
 				args["expression"] = `document.readyState==='complete' && Array.from(document.images).filter(i=>i.complete && i.naturalWidth>100).length>3`
+			case "captured-text":
+				args = map[string]any{"expression": `Array.from(document.querySelectorAll('main a')).some(a => a.innerText.trim().length > 30)`, "timeout": 30000, "selector": "", "state": "", "text": "", "textGone": "", "url": ""}
 			case "assignment":
 				args["expression"] = `document.body.innerHTML = ''`
 			case "callback-effect":
@@ -90,7 +92,7 @@ func TestBotBrowserWaitJoinedReceipt(t *testing.T) {
 			}
 			result, runErr := wrapped.Run(runCtx, args)
 			outcome, ok := bot.TakeToolOutcome(base, tc.FunctionCallID())
-			if mode == "joined-condition" || mode == "captured-main" || mode == "captured-ready" {
+			if mode == "joined-condition" || mode == "captured-main" || mode == "captured-ready" || mode == "captured-text" {
 				if runErr != nil || result["error"] == nil || !ok || !outcome.Verified || len(outcome.Unchanged) != 1 || !bot.ValidObservation(outcome.Unchanged[0]) || len(outcome.Changed) != 0 || len(outcome.Artifacts) != 0 {
 					t.Fatalf("joined wait not attested exclusively: result=%v err=%v outcome=%+v", result, runErr, outcome)
 				}

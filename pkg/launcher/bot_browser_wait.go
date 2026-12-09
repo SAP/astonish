@@ -20,7 +20,8 @@ type botBrowserWaitTool struct{ botRunnableTool }
 
 func (t *botBrowserWaitTool) Run(ctx tool.Context, args any) (map[string]any, error) {
 	result, err := t.botRunnableTool.Run(ctx, args)
-	if ctx == nil || ctx.Err() != nil || !tools.IsJoinedBrowserWaitTimeout(err) {
+	protected := tools.IsJoinedProtectedBrowserWaitCondition(err)
+	if ctx == nil || ctx.Err() != nil || (!tools.IsJoinedBrowserWaitTimeout(err) && !protected) {
 		return result, err
 	}
 	identity, ok := execution.BotRunIdentityFromContext(ctx)
@@ -28,13 +29,15 @@ func (t *botBrowserWaitTool) Run(ctx tool.Context, args any) (map[string]any, er
 	if !ok || e != nil {
 		return result, err
 	}
-	raw, e := json.Marshal(args)
-	if e != nil {
-		return result, err
-	}
-	action, e := (BotBrowserReadClassifier{Fallback: BotCatalogueClassifier{}}).DescribeAction(ctx, t.Name(), raw)
-	if e != nil || action.Tool != "browser_wait_for" || action.Effect != execution.EffectRead || !action.ConstraintsVerified {
-		return result, err
+	if !protected {
+		raw, e := json.Marshal(args)
+		if e != nil {
+			return result, err
+		}
+		action, e := (BotBrowserReadClassifier{Fallback: BotCatalogueClassifier{}}).DescribeAction(ctx, t.Name(), raw)
+		if e != nil || action.Tool != "browser_wait_for" || action.Effect != execution.EffectRead || !action.ConstraintsVerified {
+			return result, err
+		}
 	}
 	// Only sealed condition provenance from safeBrowserFunc's received branch
 	// reaches here; detached deadlines and startup failures remain errors.

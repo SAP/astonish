@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import BotArtifactView from '../BotArtifactView'
 import { teamFetch } from '@/api/teamContext'
 vi.mock('@/api/teamContext', () => ({ teamFetch: vi.fn(), getActiveTeam: () => 'team' }))
@@ -23,4 +23,34 @@ it('keeps SVG inert text and failed review available, and invalidates on forbidd
  view.rerender(<BotArtifactView artifact={artifact} botId="bot" scope="team" />)
  expect(await screen.findByRole('alert')).toHaveTextContent('Forbidden')
  expect(screen.getByRole('button', { name: 'Download' })).toBeDisabled()
+})
+
+it('keeps accepted thumbnail compact, opens shared image dialog, escapes and downloads the original with scoped authority', async () => {
+ const access = { identity: 'personal/bot/report/1/image', freshness: artifact.sha256, preview: false, readBlob: vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' })), readPreview: vi.fn(), download: vi.fn().mockResolvedValue(undefined) }
+ const view = render(<BotArtifactView compact artifact={artifact} botId="bot" scope="personal" fileAccess={access} />)
+ expect(screen.getByRole('status')).toHaveTextContent('Loading preview')
+ const thumb = await screen.findByRole('img', { name: 'Capture' })
+ expect(thumb).toHaveClass('max-h-48')
+ const button = screen.getByRole('button', { name: 'Open image Capture' })
+ expect(button.getAttribute('style')).toContain('border: 0px')
+ expect(button.getAttribute('style')).toContain('background: transparent')
+ expect(button.getAttribute('style')).toContain('padding: 0px')
+ expect(button).not.toHaveClass('border', 'w-full')
+ expect(thumb).toHaveStyle({ width: 'auto', height: 'auto', maxWidth: '240px', maxHeight: '192px' })
+ expect(screen.queryByText(/bytes|Review|generated\//)).toBeNull()
+ fireEvent.click(screen.getByRole('button', { name: 'Open image Capture' }))
+ expect(await screen.findByRole('dialog', { name: 'Preview capture.png' })).toBeVisible()
+ fireEvent.change(screen.getByRole('combobox', { name: 'Download image' }), { target: { value: 'original' } })
+ await waitFor(() => expect(access.download).toHaveBeenCalledWith(expect.any(AbortSignal)))
+ expect(access.readBlob).toHaveBeenCalledTimes(1)
+ expect(teamFetch).not.toHaveBeenCalled()
+ fireEvent.keyDown(document, { key: 'Escape' })
+ expect(screen.queryByRole('dialog')).toBeNull()
+ view.unmount(); expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:safe')
+})
+it('retains compact preview denial without an active image or unscoped download', async () => {
+ const access = { identity: 'denied', freshness: 'sha', preview: false, readBlob: vi.fn().mockRejectedValue(new Error('Forbidden')), readPreview: vi.fn(), download: vi.fn() }
+ render(<BotArtifactView compact artifact={artifact} botId="bot" scope="team" fileAccess={access} />)
+ expect(await screen.findByRole('alert')).toHaveTextContent('Forbidden')
+ expect(screen.queryByRole('img')).toBeNull(); expect(screen.queryByRole('combobox')).toBeNull()
 })

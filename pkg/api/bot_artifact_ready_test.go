@@ -170,6 +170,46 @@ func TestBotArtifactReadyDeliveryAfterTeardown(t *testing.T) {
 	}
 }
 
+func TestBotReportArtifactImagePreview(t *testing.T) {
+	repo, files := newReadyDelivery(t)
+	repo.pub = store.BotPublication{BotID: repo.b.ID, RunID: repo.record.RunID, ReportSequence: 1, HomeSessionID: repo.b.HomeSessionID, EventID: uuid.NewString(), Artifacts: []store.BotArtifact{repo.record.BotArtifact}}
+	svc := &store.Services{PersonalBots: repo, BotFilesFactory: func(context.Context, *store.Services, store.BotScope) (store.BotFiles, error) { return files, nil }}
+	router := mux.NewRouter()
+	registerBotFileRoutes(router)
+	url := "/api/studio/bots/" + repo.b.ID.String() + "/runs/" + repo.record.RunID.String() + "/reports/1/artifacts/" + repo.record.ID.String() + "/preview?scope=personal"
+	for _, mode := range []string{"accepted", "wrong-user", "wrong-team", "suppressed", "wrong-digest", "unpublished"} {
+		t.Run(mode, func(t *testing.T) {
+			user, team := repo.b.OwnerID.String(), "team"
+			original := repo.pub
+			defer func() { repo.pub = original }()
+			repo.pub.Artifacts = append([]store.BotArtifact(nil), original.Artifacts...)
+			switch mode {
+			case "wrong-user":
+				user = uuid.NewString()
+			case "wrong-team":
+				team = "other-team"
+			case "suppressed":
+				repo.pub.Suppressed = true
+			case "wrong-digest":
+				repo.pub.Artifacts[0].SHA256 = strings.Repeat("0", 64)
+			case "unpublished":
+				repo.pub.Artifacts = nil
+			}
+			ctx, _ := execution.WithPrincipal(context.Background(), execution.Principal{Kind: execution.PrincipalKindUser, Subject: user, OrgSlug: "org", TeamSlug: team, Authenticated: true, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio})
+			ctx = store.WithTenantContext(ctx, &store.TenantContext{UserID: user, OrgSlug: "org", TeamSlug: team})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil).WithContext(store.WithServices(ctx, svc)))
+			if mode == "accepted" {
+				if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" || !bytes.Equal(w.Body.Bytes(), files.immutable) {
+					t.Fatalf("published PNG must preserve media type and exact bytes: status=%d type=%s body=%q", w.Code, w.Header().Get("Content-Type"), w.Body.Bytes())
+				}
+			} else if w.Code == http.StatusOK || strings.HasPrefix(w.Header().Get("Content-Type"), "image/") {
+				t.Fatalf("unauthorized/unpublished PNG exposed: status=%d type=%s", w.Code, w.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
 func TestBotArtifactReadyCommittedProjection(t *testing.T) {
 	repo, _ := newReadyDelivery(t)
 	ctx, _ := execution.WithPrincipal(context.Background(), execution.Principal{Kind: execution.PrincipalKindUser, Subject: repo.b.OwnerID.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio})
@@ -177,7 +217,7 @@ func TestBotArtifactReadyCommittedProjection(t *testing.T) {
 	e := &session.Event{ID: ready.EventID, InvocationID: ready.EventID, Author: "assistant", Timestamp: ready.ReadyAt, Actions: session.EventActions{StateDelta: map[string]any{store.BotArtifactReadyKey: ready, "private": "PRIVATE_SENTINEL"}}}
 	projector := &SessionEventProjector{BotID: repo.b.ID, HomeSessionID: repo.b.HomeSessionID, SessionID: repo.b.HomeSessionID, Repository: repo}
 	p, err := projector.ProjectBot(ctx, store.BotTranscriptEvent{Cursor: 1, Event: e}, nil)
-	if err != nil || len(p.Events) != 1 || p.Events[0].Type != store.BotArtifactReadyKey {
+	if err != nil || len(p.Events) != 0 || p.Cursor != 1 {
 		t.Fatal(p, err)
 	}
 	raw, _ := json.Marshal(p)
@@ -188,9 +228,12 @@ func TestBotArtifactReadyCommittedProjection(t *testing.T) {
 	if err != nil || len(duplicate.Events) != 0 {
 		t.Fatal(duplicate, err)
 	}
-	repo.record.ReviewState = store.BotArtifactReviewAssessed
-	if _, err := marshalCommittedBotTranscriptEvent(ctx, repo, e, repo.b.ID, repo.b.HomeSessionID); err != nil {
-		t.Fatal("review changed immutable availability", err)
+	for _, state := range []store.BotArtifactReviewState{store.BotArtifactReviewAssessed, store.BotArtifactReviewFailed, store.BotArtifactReviewUnverified} {
+		repo.record.ReviewState = state
+		projection, err := (&SessionEventProjector{BotID: repo.b.ID, HomeSessionID: repo.b.HomeSessionID, SessionID: repo.b.HomeSessionID, Repository: repo}).ProjectBot(ctx, store.BotTranscriptEvent{Cursor: 1, Event: e}, nil)
+		if err != nil || len(projection.Events) != 0 || strings.Contains(string(projection.Transcript), store.BotArtifactReadyKey) {
+			t.Fatalf("intermediate %s became chat publication: %+v %v", state, projection, err)
+		}
 	}
 	ready.Artifact.Title = "forged"
 	e.Actions.StateDelta[store.BotArtifactReadyKey] = ready
@@ -211,8 +254,8 @@ func (*readyStreamRepo) ListApprovals(context.Context, store.BotID, store.BotPag
 	return nil, nil
 }
 
-// The next model response is deliberately withheld. HTTP live/reload delivery
-// must depend solely on the already committed Home log, not final model prose.
+// The next model response is deliberately withheld. A legacy readiness row
+// must remain invisible in owner chat during live delivery and reconnect.
 func TestBotArtifactReadyWhileNextModelHeld(t *testing.T) {
 	registry, _ := newReadyDelivery(t)
 	b := registry.b
@@ -258,7 +301,7 @@ func TestBotArtifactReadyWhileNextModelHeld(t *testing.T) {
 	ss.raw = append(ss.raw, raw, raw)
 	ss.mu.Unlock()
 	first := readBotSSE(t, reader)
-	if first.event != store.BotArtifactReadyKey || strings.Contains(first.data, "PRIVATE_SENTINEL") || strings.Contains(first.data, "private-storage-key") {
+	if first.event != botCursorEvent || strings.Contains(first.data, "PRIVATE_SENTINEL") || strings.Contains(first.data, "private-storage-key") {
 		t.Fatal(first)
 	}
 	select {
@@ -273,7 +316,7 @@ func TestBotArtifactReadyWhileNextModelHeld(t *testing.T) {
 	}
 	rr := bufio.NewReader(replay.Body)
 	again := readBotSSE(t, rr)
-	if first.data != again.data || first.id != again.id {
+	if again.event != botCursorEvent || first.data != again.data || first.id != again.id {
 		t.Fatal("live/restore mismatch")
 	}
 	if f := readBotSSE(t, rr); f.event != botCursorEvent {
@@ -289,7 +332,7 @@ func TestBotArtifactReadyWhileNextModelHeld(t *testing.T) {
 	}
 	data, _ := io.ReadAll(history.Body)
 	history.Body.Close()
-	if !strings.Contains(string(data), store.BotArtifactReadyKey) || strings.Contains(string(data), "PRIVATE_SENTINEL") {
+	if strings.Contains(string(data), store.BotArtifactReadyKey) || strings.Contains(string(data), "PRIVATE_SENTINEL") || strings.Contains(string(data), "images/capture.png") {
 		t.Fatal(string(data))
 	}
 	if getChatRunnerRegistry().Get(b.HomeSessionID.String()) != nil {

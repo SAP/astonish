@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/jsonschema-go/jsonschema"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 	"io"
@@ -28,7 +30,17 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 		if !ok {
 			return store.ErrBotUnsupported
 		}
-		out = append(out, &botEmployeeChatTool{proposalCaptureRunnable: r, workerControl: true, bind: func(c tool.Context) (tool.Context, error) {
+		// Resolve the pinned functiontool schema once; use the existing schema
+		// validator before dispatch so type errors cannot be confused with service errors.
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(common.ExtractToolInputSchema(t), &schema); err != nil {
+			return err
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			return err
+		}
+		out = append(out, &botEmployeeChatTool{proposalCaptureRunnable: r, workerControl: true, workerArguments: resolved.Validate, bind: func(c tool.Context) (tool.Context, error) {
 			b, err := bind(c)
 			if err != nil {
 				return nil, err
@@ -49,7 +61,7 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	}
 	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_start", Description: "Start independent private Chat work and return its durable handle before completion. No assignment completion is implied."}, func(c tool.Context, r bot.EmployeeWorkerStartRequest) (*bot.EmployeeWorkerControlReceipt, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {
@@ -61,7 +73,7 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	}
 	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_observe", Description: "Read private worker state without provider polling. Use its sequence as the next command cursor."}, func(c tool.Context, r bot.EmployeeWorkerObserveRequest) (*bot.EmployeeWorkerSnapshot, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {
@@ -73,7 +85,7 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	}
 	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_steer", Description: "Queue a narrow correction for the same worker at a joined boundary. Accepted is not necessarily applied."}, func(c tool.Context, r bot.EmployeeWorkerSteerRequest) (*bot.EmployeeWorkerControlReceipt, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {
@@ -85,7 +97,7 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	}
 	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_stop", Description: "Request cancellation, join and settle private work before cleanup. Unknown effects remain fenced."}, func(c tool.Context, r bot.EmployeeWorkerStopRequest) (*bot.EmployeeWorkerControlReceipt, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {
@@ -97,7 +109,7 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	}
 	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_continue", Description: "Continue a joined worker with retained history and original authority. Never replay unknown effects."}, func(c tool.Context, r bot.EmployeeWorkerContinueRequest) (*bot.EmployeeWorkerControlReceipt, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {
@@ -107,9 +119,14 @@ func NewBotEmployeeWorkerControlTools(original *bot.RunRequest, bind func(tool.C
 	})); err != nil {
 		return nil, err
 	}
-	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_await", Description: "Wait on a meaningful runtime state change, boundary or terminal event without model polling."}, func(c tool.Context, r bot.EmployeeWorkerAwaitRequest) (*bot.EmployeeWorkerSnapshot, error) {
+	if err := seal(functiontool.New(functiontool.Config{Name: "employee_worker_await", Description: "Wait on a meaningful runtime state change, boundary or terminal event without model polling. wait_millis must be 1..30000 (maximum 30 seconds); correct an invalid call rather than restarting the worker.", InputSchema: &jsonschema.Schema{Type: "object", Required: []string{"worker_id", "expected_sequence", "condition", "wait_millis"}, Properties: map[string]*jsonschema.Schema{
+		"worker_id":         {Type: "string", MinLength: new(1), Description: "Existing durable worker handle, nonblank and at most 256 UTF-8 bytes."},
+		"expected_sequence": {Type: "integer", Minimum: new(float64(0)), Description: "Nonnegative sequence cursor from the last snapshot."},
+		"condition":         {Type: "string", Enum: []any{"progress", "boundary", "terminal"}},
+		"wait_millis":       {Type: "integer", Minimum: new(float64(1)), Maximum: new(float64(bot.EmployeeWorkerMaxWait.Milliseconds())), Description: "Bounded observation wait in milliseconds: 1 through 30000 inclusive."},
+	}}}, func(c tool.Context, r bot.EmployeeWorkerAwaitRequest) (*bot.EmployeeWorkerSnapshot, error) {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return nil, &bot.ToolArgumentError{Cause: err}
 		}
 		s, e := service(c)
 		if e != nil {

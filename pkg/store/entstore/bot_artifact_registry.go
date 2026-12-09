@@ -16,9 +16,6 @@ import (
 	teambot "github.com/SAP/astonish/ent/team/bot"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
-	"google.golang.org/adk/model"
-	adksession "google.golang.org/adk/session"
-	"google.golang.org/genai"
 )
 
 type botArtifactRegistry struct {
@@ -122,10 +119,6 @@ func (r *botRepository) CommitArtifact(ctx context.Context, q store.BotArtifactC
 		if !ok {
 			return store.ErrBotUnsupported
 		}
-		publication, ok := tx.(botPublicationDB)
-		if !ok {
-			return store.ErrBotUnsupported
-		}
 		var selection botContentHomeSelection
 		if decodeArtifactSelection(rec.Metadata[botContentHomeSelectionKey], &selection) != nil || selection.Home != rec.Bot.Home || selection.Binding.Validate() != nil || selection.Binding.Scope.OrgID != r.auth.orgSlug || string(selection.Binding.Backend) != rec.Bot.Home.Backend || selection.Binding.Ref != rec.Bot.Home.StorageKey || (rec.Bot.Scope == store.BotScopeTeam && selection.Binding.Scope.TeamID != r.auth.teamSlug) || q.Artifact.HomeID != rec.Bot.Home.ID || rec.Bot.Home.ID == uuid.Nil {
 			return store.ErrBotConflict
@@ -200,11 +193,8 @@ func (r *botRepository) CommitArtifact(ctx context.Context, q store.BotArtifactC
 		if err = tx.InsertActivity(ctx, store.BotActivity{BotID: rec.Bot.ID, RunID: &record.RunID, Sequence: record.Sequence, Kind: store.BotActivityReport, Payload: payload, CreatedAt: now}, ready.EventID); err != nil {
 			return err
 		}
-		event := &adksession.Event{ID: ready.EventID, InvocationID: ready.EventID, Author: "assistant", Timestamp: now, LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "File ready: " + record.Title}}}}}
-		event.Actions.StateDelta = map[string]any{store.BotArtifactReadyKey: ready}
-		if err = publication.AppendHomeReport(ctx, rec.Bot, event); err != nil {
-			return err
-		}
+		// Saving worker output establishes immutable availability for Employee
+		// inspection, not owner-chat delivery. Only accepted publication writes Home.
 		var callbacks *[]func()
 		switch d := tx.(type) {
 		case personalBotDB:

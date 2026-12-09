@@ -69,8 +69,11 @@ func (m *legacyScreenshotModel) GenerateContent(ctx context.Context, q *model.LL
 					if p.FunctionResponse != nil {
 						raw, _ := json.Marshal(p.FunctionResponse.Response)
 						if strings.Contains(string(raw), `"error"`) {
-							if m.worker == 4 || m.worker == 5 {
-								if p.FunctionResponse.Name != "browser_wait_for" { yield(nil, fmt.Errorf("unexpected fixture failure: %s", raw)); return }
+							if m.worker == 4 || m.worker == 5 || m.worker == 6 || m.worker == 7 {
+								if p.FunctionResponse.Name != "browser_wait_for" {
+									yield(nil, fmt.Errorf("unexpected fixture failure: %s", raw))
+									return
+								}
 								m.t.Logf("actual joined wait failure: %s", raw)
 							} else {
 								yield(nil, fmt.Errorf("unexpected worker tool failure: %s", raw))
@@ -80,7 +83,7 @@ func (m *legacyScreenshotModel) GenerateContent(ctx context.Context, q *model.LL
 					}
 				}
 			}
-			if m.worker == 4 || m.worker == 5 {
+			if m.worker == 4 || m.worker == 5 || m.worker == 6 || m.worker == 7 {
 				for _, content := range q.Contents {
 					for _, part := range content.Parts {
 						if part.FunctionResponse != nil {
@@ -89,13 +92,19 @@ func (m *legacyScreenshotModel) GenerateContent(ctx context.Context, q *model.LL
 					}
 				}
 			}
-			if m.worker == 4 || m.worker == 5 {
+			if m.worker == 4 || m.worker == 5 || m.worker == 6 || m.worker == 7 {
 				found := false
-				for _, content := range q.Contents {
+				// Only the newest joined tool observation can discharge this wait;
+				// earlier image-predicate errors must not stand in for the text wait.
+				if len(q.Contents) == 0 {
+					yield(nil, fmt.Errorf("missing joined browser wait observation at decision %d", m.worker))
+					return
+				}
+				for _, content := range q.Contents[len(q.Contents)-1:] {
 					for _, part := range content.Parts {
 						if part.FunctionResponse != nil && part.FunctionResponse.Name == "browser_wait_for" {
 							raw, _ := json.Marshal(part.FunctionResponse.Response)
-							if strings.Contains(string(raw), "wait for expression failed") && strings.Contains(string(raw), "context deadline exceeded") {
+							if strings.Contains(string(raw), "protected browser condition unavailable") && strings.Contains(string(raw), "context deadline exceeded") {
 								found = true
 							}
 						}
@@ -119,15 +128,22 @@ func (m *legacyScreenshotModel) GenerateContent(ctx context.Context, q *model.LL
 			case 4:
 				call("browser_wait_for", map[string]any{"expression": `document.readyState==='complete' && Array.from(document.images).filter(i=>i.complete && i.naturalWidth>100).length>3`, "timeout": 30000})
 			case 5:
-				call("browser_navigate", map[string]any{"url": "https://example.com"})
+				// The incident's exact text predicate is false on the controlled page
+				// (main has only an image), but must remain a recoverable observation.
+				call("browser_wait_for", map[string]any{"expression": `Array.from(document.querySelectorAll('main a')).some(a => a.innerText.trim().length > 30)`, "timeout": 2000})
 			case 6:
-				call("browser_resize", map[string]any{"width": 1440, "height": 900})
+				// The exact spread/geometry predicate is false on this heading-free page.
+				call("browser_wait_for", map[string]any{"expression": `document.readyState === 'complete' && [...document.querySelectorAll('h1,h2,h3')].some(e=>e.getBoundingClientRect().top < innerHeight && e.innerText.length>15)`, "timeout": 2000})
 			case 7:
-				call("browser_run_code", map[string]any{"code": ownershipPageCode(false)})
+				call("browser_navigate", map[string]any{"url": "https://example.com"})
 			case 8:
-				call("browser_take_screenshot", map[string]any{"format": "png", "fullPage": false})
+				call("browser_resize", map[string]any{"width": 1440, "height": 900})
 			case 9:
-				yield(configuredFixtureText("Saved the screenshot after two unavailable page waits."), nil)
+				call("browser_run_code", map[string]any{"code": ownershipPageCode(false)})
+			case 10:
+				call("browser_take_screenshot", map[string]any{"format": "png", "fullPage": false})
+			case 11:
+				yield(configuredFixtureText("Saved the screenshot after four unavailable page waits."), nil)
 			default:
 				yield(nil, fmt.Errorf("unexpected worker decision %d", m.worker))
 			}
@@ -136,7 +152,7 @@ func (m *legacyScreenshotModel) GenerateContent(ctx context.Context, q *model.LL
 		m.parent++
 		switch m.parent {
 		case 1:
-			call("employee_chat", map[string]any{"message": "Navigate to example.com, wait twice for the recorded image predicates with bounded timeouts, recover by navigating again, render violet and save one screenshot. Return the saved receipt."})
+			call("employee_chat", map[string]any{"message": "Navigate to example.com, wait for both recorded image predicates, the recorded main-link text predicate, and the recorded heading geometry predicate with bounded timeouts, recover by navigating again, render violet and save one screenshot. Return the saved receipt."})
 		case 2:
 			for _, c := range q.Contents {
 				for _, p := range c.Parts {
@@ -226,7 +242,7 @@ func TestEmployeeLegacySendWaitScreenshotDocker(t *testing.T) {
 	router.HandleFunc("/bots/{botID}/messages", api.BotMessageHandler).Methods("POST")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { router.ServeHTTP(w, r.WithContext(ctx)) }))
 	defer server.Close()
-	response, e := server.Client().Post(server.URL+"/bots/"+f.bot.ID.String()+"/messages?scope=personal", "application/json", strings.NewReader(fmt.Sprintf(`{"version":%d,"instructions":"Capture and inspect one violet screenshot after two failed page waits.","idempotency_key":"legacy-send"}`, f.bot.Version)))
+	response, e := server.Client().Post(server.URL+"/bots/"+f.bot.ID.String()+"/messages?scope=personal", "application/json", strings.NewReader(fmt.Sprintf(`{"version":%d,"instructions":"Capture and inspect one violet screenshot after four failed page waits.","idempotency_key":"legacy-send"}`, f.bot.Version)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -239,7 +255,7 @@ func TestEmployeeLegacySendWaitScreenshotDocker(t *testing.T) {
 		t.Fatal(e)
 	}
 	run, e := f.repo.GetRun(ctx, f.bot.ID, admitted.Run.ID)
-	if e != nil || run.Status != store.RunSucceeded || !m.inspected || m.waitFailures != 2 || !m.workerOnly {
+	if e != nil || run.Status != store.RunSucceeded || !m.inspected || m.waitFailures != 4 || !m.workerOnly {
 		t.Fatalf("legacy recovery failed: err=%v run=%+v parent=%d worker=%d waits=%d WorkerOnly=%v inspected=%v", e, run, m.parent, m.worker, m.waitFailures, m.workerOnly, m.inspected)
 	}
 	finalStore := f.repo.(interface {

@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -22,9 +23,10 @@ import (
 // Only trusted composition may seal its local functiontool and live owner binding.
 type botEmployeeChatTool struct {
 	proposalCaptureRunnable
-	bind          func(tool.Context) (tool.Context, error)
-	workerControl bool
-	inspection    bool
+	bind            func(tool.Context) (tool.Context, error)
+	workerControl   bool
+	workerArguments func(any) error
+	inspection      bool
 }
 
 // BotEmployeeArtifactInspectionReceipt is a local byte-read receipt, not a quality verdict.
@@ -90,11 +92,14 @@ func (t *botEmployeeChatTool) Run(ctx tool.Context, args any) (map[string]any, e
 		return nil, botPolicyDenied("Employee Chat requires scoped Bot authority")
 	}
 	input, ok := args.(map[string]any)
-	if !ok {
-		return nil, botPolicyDenied("Employee Chat requires structured arguments")
-	}
-	if err := common.ValidateToolArguments(t, input); err != nil {
-		return nil, err
+	// Control argument feedback must not bypass the live owner/lease binding.
+	if !t.workerControl {
+		if !ok {
+			return nil, botPolicyDenied("Employee Chat requires structured arguments")
+		}
+		if err := common.ValidateToolArguments(t, input); err != nil {
+			return nil, err
+		}
 	}
 	bound, err := t.bind(ctx)
 	if err != nil {
@@ -114,7 +119,26 @@ func (t *botEmployeeChatTool) Run(ctx tool.Context, args any) (map[string]any, e
 	if !ok || !reflect.DeepEqual(id, boundID) || ctx.SessionID() != bound.SessionID() || ctx.FunctionCallID() != bound.FunctionCallID() || !serviceAvailable {
 		return nil, botPolicyDenied("Employee Chat binding mismatch")
 	}
+	if t.workerControl {
+		if err := t.workerArguments(args); err != nil {
+			if hook := BotWorkerBoundaryFromContext(bound); hook != nil && !hook.WorkerOnly {
+				hook.ControlOnly = true
+			}
+			bot.RecordToolOutcome(bound, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(bound, ctx.FunctionCallID(), t.Name(), args, bot.ToolFeedbackCorrectCall))
+			return nil, &bot.ToolArgumentError{Cause: err}
+		}
+	}
 	out, err := t.proposalCaptureRunnable.Run(bound, args)
+	var argumentErr *bot.ToolArgumentError
+	if t.workerControl && errors.As(err, &argumentErr) {
+		// Only the pinned request Validate boundary mints this typed error.
+		// Service, lease, authorization and execution failures remain untouched.
+		if hook := BotWorkerBoundaryFromContext(bound); hook != nil && !hook.WorkerOnly {
+			hook.ControlOnly = true
+		}
+		bot.RecordToolOutcome(bound, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(bound, ctx.FunctionCallID(), t.Name(), args, bot.ToolFeedbackCorrectCall))
+		return out, err
+	}
 	// Attest only that the internal service returned, never that worker prose is
 	// true or an external effect succeeded. Worker outcomes are aggregated separately.
 	returned := employeeChatServiceReturned(out, err)

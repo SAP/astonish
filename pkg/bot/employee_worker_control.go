@@ -23,25 +23,25 @@ type EmployeeWorkerControlService interface {
 	Await(context.Context, EmployeeWorkerAwaitRequest) (*EmployeeWorkerSnapshot, error)
 }
 type EmployeeWorkerStartRequest struct {
-	Message string `json:"message"`
+	Message string `json:"message" jsonschema:"Nonblank valid UTF-8 private instruction, at most 32768 bytes."`
 }
 type EmployeeWorkerObserveRequest struct {
-	WorkerID         string `json:"worker_id"`
-	ExpectedSequence int64  `json:"expected_sequence"`
+	WorkerID         string `json:"worker_id" jsonschema:"Existing durable worker handle, nonblank valid UTF-8 and at most 256 bytes."`
+	ExpectedSequence int64  `json:"expected_sequence" jsonschema:"Nonnegative sequence from the last snapshot; cursor for reads and compare-and-swap for mutations."`
 }
 type EmployeeWorkerSteerRequest struct {
-	WorkerID         string `json:"worker_id"`
-	ExpectedSequence int64  `json:"expected_sequence"`
-	Message          string `json:"message"`
+	WorkerID         string `json:"worker_id" jsonschema:"Existing durable worker handle, nonblank valid UTF-8 and at most 256 bytes."`
+	ExpectedSequence int64  `json:"expected_sequence" jsonschema:"Nonnegative sequence from the last snapshot; cursor for reads and compare-and-swap for mutations."`
+	Message          string `json:"message" jsonschema:"Nonblank valid UTF-8 private instruction, at most 32768 bytes."`
 }
 type EmployeeWorkerStopRequest struct {
-	WorkerID         string `json:"worker_id"`
-	ExpectedSequence int64  `json:"expected_sequence"`
+	WorkerID         string `json:"worker_id" jsonschema:"Existing durable worker handle, nonblank valid UTF-8 and at most 256 bytes."`
+	ExpectedSequence int64  `json:"expected_sequence" jsonschema:"Nonnegative sequence from the last snapshot; cursor for reads and compare-and-swap for mutations."`
 }
 type EmployeeWorkerContinueRequest struct {
-	WorkerID         string `json:"worker_id"`
-	ExpectedSequence int64  `json:"expected_sequence"`
-	Message          string `json:"message"`
+	WorkerID         string `json:"worker_id" jsonschema:"Existing durable worker handle, nonblank valid UTF-8 and at most 256 bytes."`
+	ExpectedSequence int64  `json:"expected_sequence" jsonschema:"Nonnegative sequence from the last snapshot; cursor for reads and compare-and-swap for mutations."`
+	Message          string `json:"message" jsonschema:"Nonblank valid UTF-8 private instruction, at most 32768 bytes."`
 }
 type EmployeeWorkerWaitCondition string
 
@@ -53,8 +53,8 @@ const (
 )
 
 type EmployeeWorkerAwaitRequest struct {
-	WorkerID         string                      `json:"worker_id"`
-	ExpectedSequence int64                       `json:"expected_sequence"`
+	WorkerID         string                      `json:"worker_id" jsonschema:"Existing durable worker handle, nonblank valid UTF-8 and at most 256 bytes."`
+	ExpectedSequence int64                       `json:"expected_sequence" jsonschema:"Nonnegative sequence from the last snapshot; cursor for reads and compare-and-swap for mutations."`
 	Condition        EmployeeWorkerWaitCondition `json:"condition"`
 	WaitMillis       int64                       `json:"wait_millis"`
 }

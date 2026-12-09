@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"google.golang.org/adk/tool"
@@ -221,7 +222,7 @@ type BrowserWaitForResult struct {
 }
 
 func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs) (BrowserWaitForResult, error) {
-	return func(_ tool.Context, args BrowserWaitForArgs) (BrowserWaitForResult, error) {
+	return func(ctx tool.Context, args BrowserWaitForArgs) (BrowserWaitForResult, error) {
 		pg, err := mgr.CurrentPage()
 		if err != nil {
 			return BrowserWaitForResult{}, err
@@ -230,6 +231,10 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 		timeout := 30 * time.Second
 		if args.Timeout > 0 {
 			timeout = time.Duration(args.Timeout) * time.Millisecond
+		}
+		// Bot identity is supplied by trusted runtime composition, never arguments.
+		if _, botRun := execution.BotRunIdentityFromContext(ctx); botRun {
+			return protectedBrowserWait(ctx, pg, args, timeout)
 		}
 		pg = pg.Timeout(timeout)
 

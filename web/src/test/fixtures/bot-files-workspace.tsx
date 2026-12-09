@@ -29,6 +29,7 @@ async function installArtifactFixture() {
  Object.assign(artifact, contract.ready.artifact)
  artifact.sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), c => c.toString(16).padStart(2, '0')).join('')
  ready = contract.ready
+ const publication = { schema_version: 1, bot_id: ids.bot, run_id: ids.run, home_id: ids.home, home_session_id: ids.session, report_sequence: 1, event_id: 'accepted-fixture', summary: 'I captured the page so you can review its layout.', artifacts: [{ ...artifact, preview: 'download' }] }
  const register = () => { records = contract.page.artifacts.map((r: import('../../api/botFiles').BotArtifactRecord) => ({ ...r })) }
  restored = new URLSearchParams(location.search).get('restore') === '1'
  if (restored) register()
@@ -38,12 +39,14 @@ async function installArtifactFixture() {
   if (!url.includes('/api/')) return original(input, init)
   if (url.includes('/events')) return new Response(new ReadableStream<Uint8Array>({ start(controller) {
     output = controller; row = 0
-    if (restored) emit('bot_artifact_ready_v1', ready as unknown as Record<string, unknown>)
+    if (restored && new URLSearchParams(location.search).has('accepted')) { emit('text', { text: 'Independent Employee observation', invocationId: 'earlier' }); emit('bot_file_publication', publication); emit('user_message', { text: 'Next question', eventId: 'next-user' }) }
+    else if (restored) emit('bot_artifact_ready_v1', ready as unknown as Record<string, unknown>)
     const cursor = `${ids.session}:${row}`
     controller.enqueue(encode.encode(`id: ${cursor}\nevent: replay_complete\ndata: {"persisted":true}\n\n`))
     init?.signal?.addEventListener('abort', () => { try { controller.close() } catch {} })
   } }), { headers: { 'Content-Type': 'text/event-stream' } })
   if (url.includes('/artifacts/') && url.includes('/preview')) return new Response(bytes, { headers: { 'Content-Type': 'image/png' } })
+  if (url.includes('/download') && !url.includes('/download-ticket')) return new Response(bytes, { headers: { 'Content-Type': 'image/png', 'Content-Disposition': 'attachment; filename="capture.png"' } })
   if (url.includes('/download-ticket')) return new Response(JSON.stringify({ url: url.replace('/download-ticket', '/download') }))
   if (url.includes('/artifacts?')) return new Response(JSON.stringify({ artifacts: records }))
   return new Response(JSON.stringify(url.includes('/providers') ? [] : {}))
@@ -52,7 +55,8 @@ async function installArtifactFixture() {
   ready: () => { register(); emit('bot_artifact_ready_v1', ready as unknown as Record<string, unknown>); emit('bot_artifact_ready_v1', ready as unknown as Record<string, unknown>) },
   review: () => { records = records.map(r => ({ ...r, review_state: 'failed', review_revision: 2, review_summary: 'Inspection unavailable' })); window.dispatchEvent(new CustomEvent('astonish:bot-files-refresh', { detail: { botId: ids.bot } })) },
   revision: () => { const id = '66666666-6666-4666-8666-666666666666'; const a = { ...artifact, id, title: 'Capture revised', relative_path: 'generated/run-two/capture.png' }; const revised = { ...ready, artifact_id: id, event_id: `bot-artifact-ready:${id}`, sequence: 2, artifact: a }; records.push({ ...records[0], ...a, sequence: 2, supersedes_id: ids.artifact }); emit('bot_artifact_ready_v1', revised as unknown as Record<string, unknown>) },
-  final: () => emit('text', { text: 'Final Employee answer', invocationId: 'final' }),
+  final: () => { register(); emit('text', { text: 'Independent Employee observation', invocationId: 'earlier' }); emit('bot_file_publication', publication); emit('bot_file_publication', publication) },
+  next: () => emit('user_message', { text: 'Next question', eventId: 'next-user' }),
   expected: { id: ids.artifact, sha256: artifact.sha256, bytes: Array.from(bytes) }
  } })
 }

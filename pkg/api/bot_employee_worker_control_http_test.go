@@ -33,7 +33,7 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 		return
 	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-		for _, scenario := range []string{"correction", "stop", "approval", "watchdog", "stop-known"} {
+		for _, scenario := range []string{"correction", "argument-recovery", "stop", "approval", "watchdog", "stop-known"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
 				ctx := context.Background()
 				dir := t.TempDir()
@@ -213,7 +213,7 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 						return func(yield func(*model.LLMResponse, error) bool) { close(entered); <-c.Done(); yield(nil, c.Err()) }
 					}}
 				}
-				parent := &employeeControlHTTPModel{t: t, req: &req, entered: entered, release: release, stop: scenario == "stop" || scenario == "stop-known", knownStop: scenario == "stop-known", approval: scenario == "approval", watchdog: scenario == "watchdog", clockOffset: &clockOffset}
+				parent := &employeeControlHTTPModel{t: t, req: &req, entered: entered, release: release, argumentRecovery: scenario == "argument-recovery", stop: scenario == "stop" || scenario == "stop-known", knownStop: scenario == "stop-known", approval: scenario == "approval", watchdog: scenario == "watchdog", clockOffset: &clockOffset}
 				var service *botEmployeeChatService
 				factory := func(c context.Context, q bot.RunRequest) (*BotChatResources, error) {
 					service = bot.EmployeeWorkerControlServiceFromContext(c).(*botEmployeeChatService)
@@ -314,6 +314,19 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 					return
 				}
 				expectedCalls := int64(9)
+				if scenario == "argument-recovery" {
+					expectedCalls = 4
+					if result.Status != store.RunSucceeded {
+						t.Fatalf("corrected call not accepted: %+v", result)
+					}
+					if err := repo.CommitRun(workerCtx, store.BotRunCommit{Lease: lease, Status: result.Status, Checkpoint: result.Checkpoint, Report: result.Report, Usage: result.Usage}); err != nil {
+						t.Fatal(err)
+					}
+					persisted, err := repo.GetRun(ctx, b.ID, req.Run.ID)
+					if err != nil || persisted.Status != store.RunSucceeded {
+						t.Fatalf("atomic status lost: %+v %v", persisted, err)
+					}
+				}
 				if scenario == "stop" {
 					expectedCalls = 8 // Unknown effects retain the mandatory review path.
 				}
@@ -345,6 +358,9 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 					}
 				}
 				minimumEvents := 7
+				if scenario == "argument-recovery" {
+					minimumEvents = 3
+				}
 				if scenario == "stop" {
 					minimumEvents = 4
 				}
@@ -390,6 +406,9 @@ type employeeControlHTTPModel struct {
 	t                *testing.T
 	req              *bot.RunRequest
 	entered, release chan struct{}
+	argumentRecovery bool
+	recoveryWorker   string
+	recoverySequence int64
 	stop             bool
 	knownStop        bool
 	approval         bool
@@ -439,6 +458,46 @@ func (m *employeeControlHTTPModel) GenerateContent(ctx context.Context, request 
 			}
 		}
 		call := func(name string, args map[string]any) { yield(turnToResponse(ToolCallTurn(name, args)), nil) }
+		if m.argumentRecovery {
+			switch step {
+			case 1:
+				call("employee_worker_start", map[string]any{"message": "Inspect private source"})
+			case 2:
+				select {
+				case <-m.entered:
+				case <-ctx.Done():
+					yield(nil, ctx.Err())
+					return
+				}
+				m.recoveryWorker, m.recoverySequence = snapshot.WorkerID, snapshot.Sequence
+				if m.recoveryWorker == "" {
+					m.t.Fatal("missing live worker handle")
+				}
+				call("employee_worker_await", map[string]any{"worker_id": m.recoveryWorker, "expected_sequence": m.recoverySequence, "condition": "terminal", "wait_millis": 120000})
+			case 3:
+				last := request.Contents[len(request.Contents)-1]
+				feedback := false
+				for _, part := range last.Parts {
+					if part.FunctionResponse != nil && part.FunctionResponse.Response["error"] != nil {
+						feedback = true
+					}
+				}
+				if !feedback {
+					m.t.Error("missing corrective feedback")
+				}
+				close(m.release)
+				call("employee_worker_await", map[string]any{"worker_id": m.recoveryWorker, "expected_sequence": m.recoverySequence, "condition": "terminal", "wait_millis": 1000})
+			case 4:
+				if snapshot.WorkerID != m.recoveryWorker || snapshot.Lifecycle != store.BotWorkerCompleted || snapshot.Result == nil {
+					m.t.Errorf("corrected await lost worker: %+v", snapshot)
+				}
+				yield(turnToResponse(TextTurn("The scoped source was inspected.")), nil)
+			default:
+				m.t.Error("post-final parent dispatch")
+				yield(nil, store.ErrBotConflict)
+			}
+			return
+		}
 		switch step {
 		case 1:
 			call("employee_worker_start", map[string]any{"message": "Inspect private source"})

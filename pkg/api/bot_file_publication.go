@@ -42,8 +42,10 @@ func marshalCommittedBotTranscriptEvent(ctx context.Context, repo store.BotStore
 			if !reflect.DeepEqual(ready, expected) {
 				return nil, store.ErrBotInvalid
 			}
-			ready.Artifact.ContentRef = nil
-			clean := &session.Event{ID: ready.EventID, InvocationID: ready.EventID, Author: "bot_runtime", Timestamp: event.Timestamp, Actions: session.EventActions{StateDelta: map[string]any{store.BotArtifactReadyKey: ready}}}
+			// Legacy Home readiness rows are not Employee-accepted publications.
+			// Preserve transport identity but expose neither text nor artifacts, in
+			// both finite history and live/reconnect canonical projections.
+			clean := &session.Event{ID: ready.EventID, InvocationID: ready.EventID, Author: "bot_runtime", Timestamp: event.Timestamp}
 			return json.Marshal(clean)
 		}
 		if value, ok := event.Actions.StateDelta[store.BotFilePublicationKey]; ok {

@@ -301,10 +301,11 @@ func (s *botEmployeeChatService) executeWorkerTurn(ctx context.Context, w *botEm
 			return &bot.EmployeeChatResult{WorkerID: w.id, Status: bot.EmployeeChatNeedsInput, Limitations: []string{"Exact private action awaits owner approval."}}, nil
 		}
 	}
-	if completion.Err != nil && !botEmployeeWorkerEstablishedFinal(completion) {
-		// A policy error alone does not prove this dispatch was nonexecuted;
-		// earlier started effects or missing responses must remain unsettled.
-		if (botOnlyPolicyDenial(completion.Err) && completion.Report.EffectState == store.BotReportEffectsReadOnly || w.control != nil && completion.Usage.ToolCalls == 0) && completion.Usage.ToolCalls == completion.toolResponses {
+	if (completion.Err != nil || !completion.Final || completion.FinalEventID == "" || strings.TrimSpace(completion.FinalText) == "") && !botEmployeeWorkerEstablishedFinal(completion) {
+		// Settlement is separate from success: fully observed reads can fail to
+		// produce an answer without retaining a possibly effectful dispatch.
+		// The zero-call control cancellation case still joins through finishControl.
+		if botEmployeeWorkerSettledRead(completion) || (w.control != nil && completion.Usage.ToolCalls == 0 && completion.Usage.ToolCalls == completion.toolResponses && len(completion.pendingControls) == 0 && !errors.Is(completion.Err, bot.ErrProgressBoundaryUnsafe)) {
 			durable := ctx
 			if ctx.Err() != nil && s.owner != nil {
 				durable = s.owner
@@ -597,6 +598,12 @@ func runBotEmployeeWorkerTurn(ctx context.Context, req bot.RunRequest, resources
 	cr.InjectLLM(resources.Agent.LLM)
 	cr.Run(resources.Agent, resources.SessionService, resources.Agent.LLM, nil, genai.NewContentFromText(message, "user"), message, false, "", nil, false)
 	completion := cr.Completion()
+	// ChatAgent's stream-close fallback is not a persisted model answer. Keep
+	// no-data/no-final workers failed rather than forwarding synthetic success.
+	if completion.FinalEventID == "" {
+		completion.Final = false
+		completion.FinalText = ""
+	}
 	completion.Report.EffectState = journal.effectState()
 	if resources.PublishedFiles != nil {
 		completion.Report.Artifacts = resources.PublishedFiles()

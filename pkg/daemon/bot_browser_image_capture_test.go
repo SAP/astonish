@@ -50,21 +50,6 @@ func (t *browserAcceptanceCaptureTool) Run(ctx tool.Context, args any) (map[stri
 		t.model.mu.Unlock()
 		return nil, fmt.Errorf("browser-only acceptance unexpectedly invoked %s", t.Name())
 	}
-	if t.Name() == "browser_take_screenshot" && t.model.captureLiveSandbox != nil {
-		if err := t.model.captureLiveSandbox(); err != nil {
-			return nil, fmt.Errorf("live sandbox evidence: %w", err)
-		}
-		t.model.mu.Lock()
-		t.model.liveSandboxCaptured = true
-		t.model.mu.Unlock()
-	}
-	if t.Name() == "browser_take_screenshot" {
-		t.model.mu.Lock()
-		t.model.captureCount++
-		t.model.mu.Unlock()
-
-	}
-
 	result, err := t.browserAcceptanceRunnable.Run(ctx, args)
 	if err == nil {
 		t.model.mu.Lock()
@@ -103,6 +88,17 @@ type browserAcceptanceObserverContext struct {
 func (c browserAcceptanceObserverContext) Value(key any) any { return c.observed.Value(key) }
 
 func (t *browserAcceptanceProducerTool) Run(ctx tool.Context, args any) (map[string]any, error) {
+	if t.model.captureLiveSandbox != nil {
+		if err := t.model.captureLiveSandbox(); err != nil {
+			return nil, fmt.Errorf("live sandbox evidence: %w", err)
+		}
+		t.model.mu.Lock()
+		t.model.liveSandboxCaptured = true
+		t.model.mu.Unlock()
+	}
+	t.model.mu.Lock()
+	t.model.captureCount++
+	t.model.mu.Unlock()
 	observed := common.WithGeneratedImageObserver(ctx, func(data []byte, format string) {
 		// Chain the observer on the actual final producer context: this is the
 		// production agent image queue, not an inherited factory callback.
@@ -298,6 +294,9 @@ func testBotChatBrowserAcceptanceProducerObserver(t *testing.T) {
 	}
 	if !m.imageCaptured || m.originalSHA != fmt.Sprintf("%x", sha256.Sum256(data.Bytes())) || m.imageBytes != data.Len() || m.width != 2 || m.height != 3 {
 		t.Fatalf("original producer observation lost across owner rebinding: captured=%t sha=%q bytes=%d dimensions=%dx%d", m.imageCaptured, m.originalSHA, m.imageBytes, m.width, m.height)
+	}
+	if m.captureCount != 1 {
+		t.Fatalf("actual bound producer capture count=%d want=1", m.captureCount)
 	}
 	if productionCalls != 1 || !bytes.Equal(productionBytes, data.Bytes()) || ambientCalls != 0 {
 		t.Fatalf("observer chaining changed: production=%d ambient=%d exactBytes=%t", productionCalls, ambientCalls, bytes.Equal(productionBytes, data.Bytes()))

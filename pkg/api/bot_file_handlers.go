@@ -293,7 +293,7 @@ func botResolveFile(w http.ResponseWriter, r *http.Request) (*botFileObject, boo
 			}
 			exact := *ref
 			e := botSafeFileEntry(store.BotFileEntry{Path: a.RelativePath, Kind: store.BotFileRegular, SizeBytes: ref.SizeBytes, SHA256: ref.SHA256, Freshness: ref.SHA256})
-			return &botFileObject{entry: e, open: func(br store.BotFileRange) (*store.BotFileStream, error) {
+			return &botFileObject{entry: e, mediaType: a.MediaType, open: func(br store.BotFileRange) (*store.BotFileStream, error) {
 				return files.OpenContent(r.Context(), exact, br)
 			}}, true
 		}

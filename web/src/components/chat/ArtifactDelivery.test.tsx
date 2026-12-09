@@ -110,3 +110,16 @@ it('Bot adapter uses native download and disables unsupported PDF conversion', a
   const signal = access.readPreview.mock.calls[0][0]
   view.unmount(); expect(signal.aborted).toBe(true)
 })
+
+it('ordinary Chat images use the same original-download combobox and Escape dialog', async () => {
+ URL.createObjectURL = vi.fn(() => 'blob:image'); URL.revokeObjectURL = vi.fn()
+ const close = vi.fn()
+ const image = { path: '/tmp/capture.png', fileName: 'capture.png', fileType: 'Image', toolName: 'write_file' }
+ const view = render(<FilePanel artifacts={[image]} initialPath={image.path} sessionId="restored/session" onClose={close} />)
+ expect(await screen.findByRole('dialog', { name: 'Preview capture.png' })).toBeVisible()
+ fireEvent.change(screen.getByRole('combobox', { name: 'Download image' }), { target: { value: 'original' } })
+ await waitFor(() => expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), 'capture.png'))
+ expect(teamFetch).toHaveBeenCalledWith('/api/studio/artifacts?path=%2Ftmp%2Fcapture.png&session=restored%2Fsession')
+ fireEvent.keyDown(document, { key: 'Escape' }); expect(screen.queryByRole('dialog')).toBeNull()
+ view.unmount()
+})

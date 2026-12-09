@@ -79,6 +79,22 @@ func TestBotArtifactRegistryDurable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var sessions store.BotTranscriptReader
+			switch d := r.db.(type) {
+			case personalBotDB:
+				sessions = &personalSessionStore{client: d.client, content: d.content}
+			case teamBotDB:
+				sessions = &teamSessionStore{client: d.client, content: d.content}
+			}
+			rows, err := sessions.ReadBotTranscript(owner, a.HomeSessionID, 0, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Event.Actions.StateDelta[store.BotArtifactReadyKey] != nil {
+					t.Fatal("worker save published an unaccepted Home artifact")
+				}
+			}
 			if a.ReviewState != store.BotArtifactReviewPending || a.Ready().Validate() != nil {
 				t.Fatal("invalid availability", a)
 			}

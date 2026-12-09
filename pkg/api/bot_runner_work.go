@@ -35,6 +35,16 @@ Assess EVERY nonexcluded criterion against the original contract and ACTUAL capt
 
 type botWorkProducer func(bot.RunRequest, *ChatCompletion) (bot.RunResult, error)
 
+// A settled read attempt is not a successful worker answer. Its private source
+// diagnostics may be discarded by the Employee, but only invocation-bound reads
+// with every response observed and no pending effects qualify. Native/runtime
+// failures and real unverified effects remain assignment-level uncertainty.
+func botEmployeeWorkerSettledRead(c ChatCompletion) bool {
+	return !c.Blocked && c.Usage.ToolCalls > 0 && c.Usage.ToolCalls == c.toolResponses &&
+		len(c.pendingControls) == 0 && store.BotReportIsReadOnlyResult(c.Report) &&
+		(c.Err == nil || botEmployeeWorkerRecoverableError(c.Err, c.reportBodies[botEmployeePrivateDeniedSourceKey] != ""))
+}
+
 // Join actual private execution evidence, never worker prose.
 func mergeBotEmployeeCompletion(dst *ChatCompletion, src ChatCompletion) {
 	dst.Usage.ToolCalls += src.Usage.ToolCalls
@@ -56,7 +66,7 @@ func mergeBotEmployeeCompletion(dst *ChatCompletion, src ChatCompletion) {
 			dst.reportBodies[k] = v
 		}
 	}
-	if src.Report.EffectState == store.BotReportEffectsUncertain || src.Usage.ToolCalls > src.toolResponses || ((src.Err != nil || src.reportBodies[botEmployeePrivateDeniedSourceKey] != "") && !botEmployeeWorkerEstablishedFinal(src)) {
+	if src.Report.EffectState == store.BotReportEffectsUncertain || src.Usage.ToolCalls > src.toolResponses || ((src.Err != nil || src.reportBodies[botEmployeePrivateDeniedSourceKey] != "") && !botEmployeeWorkerEstablishedFinal(src) && !botEmployeeWorkerSettledRead(src)) {
 		dst.Report.EffectState = store.BotReportEffectsUncertain
 	} else if dst.Report.EffectState != store.BotReportEffectsUncertain {
 		if src.Report.EffectState == store.BotReportEffectsConfirmed {

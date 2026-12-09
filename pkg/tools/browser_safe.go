@@ -82,6 +82,10 @@ func safeBrowserFuncWithTimeout[TArgs, TResults any](fn func(tool.Context, TArgs
 			if errors.As(out.err, &condition) && errors.Is(out.err, context.DeadlineExceeded) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
 				out.err = &joinedBrowserWaitTimeout{cause: out.err}
 			}
+			var protected *protectedWaitCondition
+			if errors.As(out.err, &protected) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
+				out.err = &joinedProtectedWaitCondition{cause: out.err}
+			}
 			return out.result, out.err
 		case <-time.After(timeout):
 			var zero TResults

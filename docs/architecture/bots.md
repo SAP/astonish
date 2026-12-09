@@ -10,12 +10,24 @@ consulting an estimator. Configured research and knowledge/distillation calls us
 this same accounting path; joined actual usage remains recorded, including unknown
 cost. Observed cumulative token maxima survive error, interruption and early
 consumer exit, but are not a final bill: these calls settle with unknown cost.
-Post-call pricing requires clean iterator exhaustion and non-partial usage; streams
-also require terminal response evidence (including a completed tool handoff, which
-is not Employee answer completion). Non-nil metadata on Anthropic's input-only EOF
-error is not completion. Pricing failure also leaves cost unknown, without failing
-the generation. `TestAccountingLLMUsageProvenance` and
-`TestAccountingLLMAnthropicHTTPUsage` pin this distinction on fresh ledgers.
+Post-call pricing requires clean iterator exhaustion and complete billable usage,
+not Employee answer completion. `pkg/provider/usage` carries typed, invocation-local
+provenance and the inner decorator's one settlement through context; progress
+consumes those exact counts/cost without calling `Price` or overriding unknown cost.
+Wrappers need only forward context; no shared-model/global settlement state exists.
+Native Anthropic opts out of ADK compatibility inference: a stream needs explicit
+input usage in `message_start`, final output usage and a recognized stop reason in
+`message_delta`, and `message_stop`. A completed `pause_turn` is billable while
+remaining OTHER/non-TurnComplete; start-only usage, absent final counters/reason or
+missing stop cannot attest a bill. Errors, metadata errors, cancellation and early
+consumer exit retain tokens with unknown cost. Adapters without explicit provenance
+retain their existing non-streaming or terminal ADK/tool-handoff usage contract;
+legacy finite-budget helpers retain their final-snapshot fallback only when no
+explicit adapter attestation is required. Pricing failure leaves cost unknown,
+without failing generation. `TestAccountingLLMUsageProvenance`,
+`TestAccountingLLMAnthropicHTTPUsage` and
+`TestBotProgressAnthropicSharedSettlementHTTP` pin this distinction on fresh ledgers,
+including the actual native TLS/SSE → accounting → progress → drained boundary path.
 Historical daily-run counts no longer reject run admission or cron validation.
 
 Cancellation, per-operation stall/timeouts, mandate expiry/revocation, exact scope,
@@ -66,9 +78,9 @@ Operational producer failures retain saved bytes in the artifact registry, but d
 
 ## Private worker dispatch ownership and exact approval replay
 
-`bot_employee_worker_control.go` rejects Start without a configured WorkerFactory before persisting an accepted command. Each dispatch goroutine owns recovery: factory/model panics are sanitized, settlement writes use a five-second uncancelled owner deadline, and the lane and join channel are released on unwind. A panic before a private dispatch starts is failed/known; an unresolved private dispatch is fenced/unknown, never inferred to have no effects.
+`bot_employee_worker_control.go` rejects Start without a configured WorkerFactory before persisting an accepted command. Each dispatch goroutine owns recovery: factory/model panics are sanitized, settlement writes use a five-second uncancelled owner deadline, and the lane and join channel are released on unwind. Lifecycle callback critical sections use lock-scoped deferred unlocks so a transcript panic cannot deadlock lane release or recovery. A second persistence panic during recovery is contained without serializing its payload or inventing a durable transition. A factory panic before private execution is failed/known; a dispatch-start append panic leaves the last durable queued state with no model execution, while an unresolved private dispatch retains pending effects and conservative settlement.
 
-A parked steering boundary does not mean that its model iterator has joined. Continue requires the original done channel to be closed (or absent on restored joined history) before replacing its cancellation/join pair. Stop retains that pair and waits for actual unwind. Both live closed-channel and restored approval-waiting workers settle Stop idempotently to stopped/known and clear the private approval binding; uncertain dispatches remain fenced.
+A parked steering boundary does not mean that its model iterator has joined. Continue requires the original done channel to be closed (or absent on restored joined history) before replacing its cancellation/join pair. Stop retains that pair and waits for actual unwind. Both live closed-channel and restored approval-waiting workers settle Stop idempotently to stopped/known and clear the private approval binding. Known no-effect joined workers retain that legitimate stop behavior. Nonapproval pending execution instead retries `dispatch_fenced / unknown`; even if its first terminal append failed and the next known append would succeed, joining cannot certify known effects or clear pending. Stop returns the retained persistence error and an unapplied conservative snapshot, including after a successful fencing retry. Continue and legacy Send cannot replay that dispatch. `TestEmployeeWorkerStopFencingPersistenceFailure` exercises actual Start → cancellation → model panic → selective fenced-append failure → Stop/retry and both replay routes; `TestEmployeeWorkerTranscriptPanicContainedSubprocess` bounds dispatch-start and recovery callback panic probes and checks closed done, released lane and unchanged conservative state. These controlled model/process tests do not certify live-provider or Docker behavior.
 
 Authenticated approval replay records the old v1 exact-action `resuming` trace before control `continue_accepted`, settles that old trace, then starts the new v1 trace using the control dispatch ID. Exact server-side consumption remains immediately before the approved action; a record is not an effect grant. The strict persistence matcher is unchanged: both ledgers must agree on ordering, dispatch, approval and digest. Controlled HTTP/SQLite tests exercise A → exact resume → interrupted final explanation → joined continuation → B → exact resume in personal and team scope, including wrong-digest rejection, one execution per approval, consumed replay denial and private transcript isolation. A separate personal/team SQLite reopen regression exercises the mandate quota consumer over ordered A → resume → B history: pending approvals release occupancy, exact authenticated decisions reacquire the original cumulative charges without charging another daily run, and wrong digests or consumed actions do not grant replay. This does not authorize restarting an already completed assignment or demonstrate mandate quota occupancy against PostgreSQL.
 
@@ -508,7 +520,7 @@ The client reconciles snapshots and interaction state before enabling actions. S
 
 The current terminal Bot client consumes canonical Chat events with projection metadata, not a legacy transcript-event envelope. Before strict `BotFinalOutcome` DTO decoding, `botTranscriptEvents` removes only the documented transport keys `_projection`, `timestamp` and `invocationId`; unknown application fields still reject the frame. Both live follow and history replay pass through `Bots.Watch`, the same mapper and the sole transcript reducer, retaining one final report identity.
 
-The Studio saved-file library retains selected artifact identity while background Loading or transient Error suspends preview access. Ready restores that same selection when the artifact remains; successful disappearance, Home/owner change or authorization/deletion invalidation clears it. Loading never claims the library is empty; transient errors offer Retry and non-actionable last-known rows, while unavailable state exposes neither protected previews nor rows. Desktop and mobile panes share these transitions.
+The Studio saved-file library retains selected artifact identity while background Loading or transient Error suspends preview access. Ready restores that same selection when the artifact remains; successful disappearance, Home/owner change or authorization/deletion invalidation clears it. Loading never claims the library is empty; transient errors offer Retry and non-actionable last-known rows, while unavailable state exposes neither protected previews nor rows. Desktop and mobile panes share these transitions. Snapshot failures use typed transient/unavailable classification: snapshot-only 503 retains the scoped selection but suspends preview until recovery; 401/403/404/410 clears protected snapshot content. Registry refresh follows fresh cursors over only the previously loaded page range and publishes that range atomically, with deduplicated ordered rows and the final continuation cursor. First-page absence is not deletion evidence for a selected later-page artifact; a later-page transient failure retains the entire last-known range for retry. Home mismatches invalidate the range rather than retaining cross-Home rows. Refresh never performs an unbounded all-registry scan.
 
 Compact raster delivery exposes original Download independently of preview loading, preview-only 415/503 failures or unsupported preview size. Authorization/deletion 401/403/404/410 removes compact byte-access actions. Successful previews retain shared image-overlay controls; every original download uses the existing scoped adapter and same-origin exact-object ticket validation, not an unscoped URL. The controls for lifecycle, scheduling, model selection, policy and run state are database-backed control state, not ordinary retained files. Studio Details presents those controls alongside eligible files without conflating the two.
 

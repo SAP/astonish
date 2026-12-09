@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"iter"
+	"strings"
 	"testing"
 	"time"
 
@@ -264,5 +265,52 @@ func TestEmployeeArtifactInspectionMIMEAndUnsupported(t *testing.T) {
 	out, err := s.inspect(ctx, employeeArtifactInspectionRequest{ArtifactID: r.ID.String()})
 	if err != nil || out.Status != "unverified" || out.Limitation == "" || files.reads != 0 {
 		t.Fatalf("unsupported: %+v %v", out, err)
+	}
+}
+
+func TestEmployeeSavedArtifactRevisionIdentity(t *testing.T) {
+	ctx, inspection, _, _, a := employeeInspectionFixture(t, []byte("saved"), "text/plain")
+	ctx = inspection.binding.bind(ctx)
+	probe := &inspectionRevisionProbe{}
+	produce := func(record store.BotArtifactRecord, body string) common.GeneratedArtifactInput {
+		t.Helper()
+		bound := WithEmployeeArtifactRevisionSink(ctx, probe, record)
+		_, err := common.GeneratedArtifactSinkFromContext(bound).Produce(bound, common.GeneratedArtifactInput{Producer: "saved_file", CallID: "saved-path-digest", Basename: "result.txt", MediaType: "text/plain", SizeBytes: int64(len(body)), Body: strings.NewReader(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return probe.input
+	}
+	first := produce(a, "revision")
+	retry := produce(a, "revision")
+	if first.CallID != retry.CallID || first.SupersedesID != a.ID.String() {
+		t.Fatal("revision retry lost deterministic trusted identity")
+	}
+	b := a
+	b.ID = uuid.New()
+	b.CallID = first.CallID
+	b.SupersedesID = &a.ID
+	b.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("revision")))
+	b.SizeBytes = int64(len("revision"))
+	ref := *b.ContentRef
+	ref.SHA256, ref.SizeBytes = b.SHA256, b.SizeBytes
+	b.ContentRef = &ref
+	back := produce(b, "saved")
+	if back.CallID == first.CallID || back.CallID == "saved-path-digest" || back.SupersedesID != b.ID.String() {
+		t.Fatal("A -> B -> A reused old revision identity")
+	}
+	for _, record := range []store.BotArtifactRecord{a, b} {
+		body := "saved"
+		if record.ID == b.ID {
+			body = "revision"
+		}
+		unchanged := produce(record, body)
+		wantSupersedes := ""
+		if record.SupersedesID != nil {
+			wantSupersedes = record.SupersedesID.String()
+		}
+		if unchanged.Producer != record.Producer || unchanged.CallID != record.CallID || unchanged.OutputIndex != record.OutputIndex || unchanged.SupersedesID != wantSupersedes {
+			t.Fatal("unchanged receipt must recommit original identity, not self-supersede")
+		}
 	}
 }

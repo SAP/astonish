@@ -3,11 +3,13 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"iter"
 	"net/http"
 	"reflect"
@@ -434,6 +436,14 @@ func (s *employeeCorrectionArtifactSink) Produce(ctx context.Context, in common.
 	if err != nil {
 		return nil, err
 	}
+	// Reusing inspected immutable bytes is not a new revision and creates no
+	// replacement-inspection obligation. The original inspection still gates quality.
+	if current.ID == record.ID {
+		if !reflect.DeepEqual(current.BotArtifact, record.BotArtifact) {
+			return nil, store.ErrBotForbidden
+		}
+		return receipt, nil
+	}
 	if err := api.RecordEmployeeArtifactCorrection(ctx, current); err != nil {
 		return nil, err
 	}
@@ -464,6 +474,32 @@ func (s *employeeArtifactRevisionSink) Produce(ctx context.Context, in common.Ge
 	identity, ok := execution.BotRunIdentityFromContext(ctx)
 	if !ok || identity.RunID != s.artifact.RunID || identity.BotID != s.artifact.BotID || s.sink == nil || s.artifact.Validate() != nil || in.SupersedesID != "" {
 		return nil, store.ErrBotForbidden
+	}
+	if in.Producer == "saved_file" {
+		// The retained saved-path/digest identity is stable within a correction,
+		// but must not collide with an earlier A in an A -> B -> A sequence.
+		// Only this trusted inspected registry identity namespaces the revision.
+		if in.Body == nil || in.SizeBytes < 1 || in.SizeBytes > botGeneratedArtifactLimit {
+			return nil, store.ErrBotInvalid
+		}
+		data, err := io.ReadAll(io.LimitReader(in.Body, in.SizeBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) != in.SizeBytes {
+			return nil, store.ErrBotInvalid
+		}
+		in.Body = bytes.NewReader(data)
+		if in.SizeBytes == s.artifact.SizeBytes && in.MediaType == s.artifact.MediaType && fmt.Sprintf("%x", sha256.Sum256(data)) == s.artifact.SHA256 {
+			// Recommit the exact original identity to recheck lease/authorization;
+			// never try to make an immutable artifact supersede itself.
+			in.Producer, in.CallID, in.OutputIndex = s.artifact.Producer, s.artifact.CallID, s.artifact.OutputIndex
+			if s.artifact.SupersedesID != nil {
+				in.SupersedesID = s.artifact.SupersedesID.String()
+			}
+			return s.sink.Produce(ctx, in)
+		}
+		in.CallID = fmt.Sprintf("%x", sha256.Sum256([]byte(s.artifact.ID.String()+":"+in.CallID)))
 	}
 	in.SupersedesID = s.artifact.ID.String()
 	return s.sink.Produce(ctx, in)

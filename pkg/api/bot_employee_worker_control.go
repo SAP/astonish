@@ -396,26 +396,30 @@ func (s *botEmployeeChatService) Stop(ctx context.Context, r bot.EmployeeWorkerS
 		}
 	}
 	s.mu.Lock()
-	// A closed nonnil handle is already joined, just like a restored nil handle.
+	defer s.mu.Unlock()
+	// Joining proves execution ownership ended, not that its effects are known.
+	// A failed fencing append must never be replaced by a stronger known stop.
 	if s.ledger.Workers[w.id].Lifecycle == store.BotWorkerStopRequested {
-		if w.pending != "" && w.approvalID != uuid.Nil {
-			err = s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerSettled})
-		}
-		if err == nil {
-			err = s.controlEventLocked(ctx, w, store.BotWorkerStopJoined, store.BotWorkerEffectsKnown, nil, "", true)
-		}
-		if err == nil {
-			w.pending, w.actionDigest, w.approvalID = "", "", uuid.Nil
+		if w.pending != "" && w.approvalID == uuid.Nil {
+			err = s.controlEventLocked(ctx, w, store.BotWorkerDispatchFenced, store.BotWorkerEffectsUnknown, nil, "", true)
+		} else {
+			if w.pending != "" {
+				err = s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerSettled})
+			}
+			if err == nil {
+				err = s.controlEventLocked(ctx, w, store.BotWorkerStopJoined, store.BotWorkerEffectsKnown, nil, "", true)
+			}
+			if err == nil {
+				w.pending, w.actionDigest, w.approvalID = "", "", uuid.Nil
+			}
 		}
 	}
-	if err != nil {
-		s.mu.Unlock()
-		return receipt, err
+	if w.pending != "" && w.approvalID == uuid.Nil {
+		err = errors.Join(err, w.control.err)
 	}
 	receipt.Snapshot = s.snapshotLocked(w)
 	receipt.Applied = receipt.Snapshot.Lifecycle == store.BotWorkerStopped
-	s.mu.Unlock()
-	return receipt, nil
+	return receipt, err
 }
 func (s *botEmployeeChatService) Observe(ctx context.Context, r bot.EmployeeWorkerObserveRequest) (*bot.EmployeeWorkerSnapshot, error) {
 	if err := r.Validate(); err != nil {
@@ -579,6 +583,16 @@ func (s *botEmployeeChatService) launchLocked(ctx context.Context, w *botEmploye
 				// Do not serialize panic values: they may contain private tool inputs.
 				durable, finish := context.WithTimeout(context.WithoutCancel(owner), 5*time.Second)
 				defer finish()
+				// Recovery persistence is another trusted callback boundary. A second
+				// panic must neither escape nor retain the service lock; the durable
+				// ledger stays unchanged and pending effects remain un-attested.
+				defer func() {
+					if recover() != nil {
+						s.mu.Lock()
+						defer s.mu.Unlock()
+						w.control.err = errors.New("private worker recovery persistence panicked; effects are not attested")
+					}
+				}()
 				s.finishControl(durable, w, nil, errors.New("private worker execution panicked; effects are not attested"))
 			}
 		}()
@@ -587,17 +601,19 @@ func (s *botEmployeeChatService) launchLocked(ctx context.Context, w *botEmploye
 			return
 		}
 		defer s.releaseLane()
-		s.mu.Lock()
-		err := s.controlEventLocked(owner, w, store.BotWorkerDispatchStarted, store.BotWorkerEffectsUnsettled, nil, "", false)
-		s.mu.Unlock()
+		err := func() error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.controlEventLocked(owner, w, store.BotWorkerDispatchStarted, store.BotWorkerEffectsUnsettled, nil, "", false)
+		}()
 		if err != nil {
 			s.finishControl(owner, w, nil, err)
 			return
 		}
 		owner = agent.WithBotWorkerBoundary(owner, &agent.BotWorkerBoundary{WorkerOnly: true, DispatchOwner: w.id, Boundary: func(ctx context.Context, request *model.LLMRequest) error { return s.workerBoundary(ctx, w, request) }, PermitTool: func(ctx context.Context) error { return botWorkBoundary(ctx, s.req) }, Activity: func(_ context.Context, _ store.BotProgressDispatchKind, _ bool) {
 			s.mu.Lock()
+			defer s.mu.Unlock()
 			w.control.lastActivity = s.workerClock().Now()
-			s.mu.Unlock()
 		}})
 		result, err := s.executeWorkerTurn(agent.WithBotPrivateWorkerExecution(owner), w, message)
 		s.finishControl(owner, w, result, err)

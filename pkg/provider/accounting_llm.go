@@ -7,8 +7,8 @@ import (
 
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider/streaming"
+	billable "github.com/SAP/astonish/pkg/provider/usage"
 	"google.golang.org/adk/model"
-	"google.golang.org/genai"
 )
 
 // NewAccountingLLM records provider usage without token estimation, price admission,
@@ -28,7 +28,7 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 		yield(nil, errors.New("nil accounting model request"))
 		return
 	}
-	ctx := parent
+	ctx, attestation := billable.WithAttestation(parent)
 	if t, ok := b.budget.(interface{ ModelCallTimeout() time.Duration }); ok && t.ModelCallTimeout() > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, t.ModelCallTimeout())
@@ -56,6 +56,7 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 	}
 	usage := execution.BudgetUsage{}
 	finalUsage, failed := false, false
+	provenance := billable.Unknown
 	settled := false
 	settle := func() error {
 		if settled {
@@ -64,6 +65,7 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 		settled = true
 		// Settlement on early exit/panic retains tokens but cannot attest a bill.
 		// Pricing occurs only below, after clean iterator exhaustion.
+		billable.PublishSettlement(ctx, billable.Settlement{Usage: usage, Provenance: provenance})
 		return b.budget.SettleModel(context.WithoutCancel(ctx), r.ID, usage)
 	}
 	defer func() { _ = settle() }()
@@ -87,20 +89,7 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 	}
 	for response, callErr := range b.inner.GenerateContent(ctx, req, stream) {
 		if response != nil && response.UsageMetadata != nil {
-			// Metadata can be partial even on a non-partial error envelope.
-			// A stream needs terminal evidence; tool handoff ends a billable
-			// model response without completing the Employee's answer.
-			terminal := response.TurnComplete
-			switch response.FinishReason {
-			case genai.FinishReasonStop, genai.FinishReasonMaxTokens, genai.FinishReasonSafety:
-				terminal = true
-			}
-			if response.Content != nil {
-				for _, part := range response.Content.Parts {
-					terminal = terminal || part != nil && part.FunctionCall != nil
-				}
-			}
-			finalUsage = finalUsage || !response.Partial && (!stream || terminal)
+			finalUsage = finalUsage || billable.CompatibleFinal(response, stream)
 			m := response.UsageMetadata
 			in := max(int64(m.PromptTokenCount), 0) + max(int64(m.ToolUsePromptTokenCount), 0)
 			out := max(int64(m.CandidatesTokenCount), 0) + max(int64(m.ThoughtsTokenCount), 0)
@@ -119,7 +108,10 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 	if stop != nil {
 		contextErr = stop()
 	}
-	if finalUsage && !failed && contextErr == nil {
+	if !failed && contextErr == nil {
+		provenance = attestation.Final(finalUsage)
+	}
+	if provenance != billable.Unknown {
 		// Tariff failure leaves cost unknown, never fails generation.
 		usage.CostMicros, _ = b.price(usage.InputTokens, usage.OutputTokens)
 	}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listBotArtifacts, invalidatesBotFiles, type BotArtifactRecord } from '@/api/botFiles'
-import type { Bot } from '@/api/bots'
+import { BotAPIError, type Bot } from '@/api/bots'
 import { BotLibraryStatus } from './BotFileLibrary'
 
 export function useBotArtifactLibrary(bot: Bot, revision: number) {
@@ -11,28 +11,42 @@ export function useBotArtifactLibrary(bot: Bot, revision: number) {
   const open = useRef(false)
   const controller = useRef<AbortController | null>(null)
   const generation = useRef(0)
+  const loadedPages = useRef(1)
   const load = useCallback(async (cursor?: string) => {
     controller.current?.abort()
     const request = new AbortController(); controller.current = request
     const gen = ++generation.current
+    // Refresh only the range the viewer has loaded, following fresh cursors.
+    // Do not publish page one as Ready: absence there cannot delete page-two selection.
+    const pageLimit = cursor ? 1 : loadedPages.current
     setStatus(BotLibraryStatus.Loading); setError('')
     try {
-      const page = await listBotArtifacts(bot.id, bot.scope, request.signal, cursor)
-      if (request.signal.aborted || gen !== generation.current) return
-      if (page.artifacts.some(a => a.home_id !== bot.home?.id || a.home_session_id !== bot.home_session_id)) throw new Error('Artifact Home mismatch')
-      setArtifacts(previous => [...new Map([...(cursor ? previous : []), ...page.artifacts].map(a => [a.id, a])).values()].sort((a, b) => Date.parse(b.ready_at) - Date.parse(a.ready_at) || b.id.localeCompare(a.id)))
-      setNext(page.next); setStatus(BotLibraryStatus.Ready)
+      const rows: BotArtifactRecord[] = []
+      let pageCursor = cursor, pageNext: string | undefined, pages = 0
+      const seenCursors = new Set<string>()
+      do {
+        const page = await listBotArtifacts(bot.id, bot.scope, request.signal, pageCursor)
+        if (request.signal.aborted || gen !== generation.current) return
+        if (page.artifacts.some(a => a.home_id !== bot.home?.id || a.home_session_id !== bot.home_session_id)) throw new BotAPIError(403, 'Artifact Home mismatch')
+        rows.push(...page.artifacts); pages++; pageNext = page.next
+        if (pageNext && seenCursors.has(pageNext)) throw new Error('Invalid artifact registry cursor')
+        if (pageNext) seenCursors.add(pageNext)
+        pageCursor = pageNext
+      } while (pageNext && pages < pageLimit)
+      setArtifacts(previous => [...new Map([...(cursor ? previous : []), ...rows].map(a => [a.id, a])).values()].sort((a, b) => Date.parse(b.ready_at) - Date.parse(a.ready_at) || b.id.localeCompare(a.id)))
+      loadedPages.current = cursor ? loadedPages.current + pages : pages
+      setNext(pageNext); setStatus(BotLibraryStatus.Ready)
     } catch (e) {
       if (request.signal.aborted || gen !== generation.current) return
       setError(e instanceof Error ? e.message : 'Files unavailable')
-      if (invalidatesBotFiles(e)) { setArtifacts([]); setNext(undefined); setStatus(BotLibraryStatus.Unavailable) } else setStatus(BotLibraryStatus.Error)
+      if (invalidatesBotFiles(e)) { setArtifacts([]); setNext(undefined); loadedPages.current = 1; setStatus(BotLibraryStatus.Unavailable) } else setStatus(BotLibraryStatus.Error)
     }
   }, [bot.id, bot.scope, bot.home?.id, bot.home_session_id])
   const refresh = useCallback(() => { if (open.current) void load() }, [load])
   useEffect(() => {
     // Last-known rows are scoped to one immutable Home, never a new owner/Home.
     controller.current?.abort(); generation.current++
-    open.current = false
+    open.current = false; loadedPages.current = 1
     setArtifacts([]); setNext(undefined); setError(''); setStatus(BotLibraryStatus.Ready)
   }, [bot.id, bot.scope, bot.home?.id, bot.home_session_id])
   useEffect(() => {
@@ -42,5 +56,5 @@ export function useBotArtifactLibrary(bot: Bot, revision: number) {
     window.addEventListener('astonish:bot-files-refresh', scopedRefresh)
     return () => { window.removeEventListener('astonish:bots-updated', refresh); window.removeEventListener('astonish:bot-files-refresh', scopedRefresh); controller.current?.abort() }
   }, [refresh, revision])
-  return { artifacts, status, error, next, refresh, onOpen: () => { open.current = true; void load() }, onClose: () => { open.current = false; controller.current?.abort() }, retry: () => void load(), loadMore: () => void load(next) }
+  return { artifacts, status, error, next, refresh, onOpen: () => { open.current = true; void load() }, onClose: () => { open.current = false; controller.current?.abort() }, retry: () => void load(), loadMore: () => { if (next && status === BotLibraryStatus.Ready) void load(next) } }
 }

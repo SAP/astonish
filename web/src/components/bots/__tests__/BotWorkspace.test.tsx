@@ -104,10 +104,10 @@ it('does not let quality mask agent work or untrusted work projections', () => {
 
 const reconciledBot = vi.hoisted(() => ({ current: null as api.Bot | null }))
 // Panel tests retain resource fixtures; the real shared snapshot hook has its own suite.
-vi.mock('../useBotSnapshot', async () => {
+vi.mock('../useBotSnapshot', async original => {
   const { useWorkspaceResource } = await import('../workspaceResource')
   const { useState, useEffect } = await import('react')
-  return { useBotSnapshot: (id: string, scope: api.BotScope, viewer?: string) => {
+  return { ...await original<typeof import('../useBotSnapshot')>(), useBotSnapshot: (id: string, scope: api.BotScope, viewer?: string) => {
     const [revision, setRevision] = useState(0)
     useEffect(() => { const refresh = () => setRevision(v => v+1); window.addEventListener('astonish:bots-updated', refresh); return () => window.removeEventListener('astonish:bots-updated', refresh) }, [])
     const root = useWorkspaceResource(async signal => {

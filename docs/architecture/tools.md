@@ -266,7 +266,16 @@ The producer/run/call/output-index determines a stable snapshot and artifact ide
 Runtime reconstruction reuses the saved create-only bytes; existing registry records
 are lease-rechecked through idempotent commit, and receipt accumulation deduplicates
 by saved path and digest. Trusted revision adapters may supply `SupersedesID`; the
-registry validates that relationship. Registry failure returns an error without a
+registry validates that relationship. Retained `saved_file` corrections namespace
+the saved-path/digest call identity with the exact inspected registry artifact ID,
+not a model call UUID. Retries within that revision remain deterministic, while
+A → B → A creates three immutable receipts with exact consecutive supersession.
+If verified saved bytes equal the inspected artifact (digest, size and MIME), the
+adapter recommits the original producer/call/index and supersession relationship,
+rechecking current lease and authorization rather than self-superseding. This reuse
+creates no replacement-inspection obligation: the existing exact inspection and
+normal final quality gates remain required. Changed revisions still require exact
+replacement inspection before acceptance. Registry failure returns an error without a
 ready receipt, retaining working bytes for recovery rather than repeating capture.
 
 Only the pinned built-in NodeTool's independently verified `load_file` or

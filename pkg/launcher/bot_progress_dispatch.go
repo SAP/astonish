@@ -16,6 +16,7 @@ import (
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
+	billable "github.com/SAP/astonish/pkg/provider/usage"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"google.golang.org/adk/model"
@@ -299,19 +300,14 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 		var usage store.BotUsage
 		failed := false
 		joined := false
-		finalUsage := false
+		call = billable.ObserveSettlement(call, func(s billable.Settlement) {
+			usage.InputTokens = s.Usage.InputTokens
+			usage.OutputTokens = s.Usage.OutputTokens
+			usage.CostMicros = s.Usage.CostMicros
+		})
 		defer func() {
-			// No usage metadata is not proof that a dispatched model was free.
-			// Only a joined successful final snapshot supports an actual tariff.
-			if priced, ok := l.LLM.(interface {
-				Price(int64, int64) (*int64, error)
-			}); ok && joined && !failed && call.Err() == nil && finalUsage {
-				cost, priceErr := priced.Price(usage.InputTokens, usage.OutputTokens)
-				if priceErr == nil && cost != nil && *cost >= 0 {
-					value := *cost
-					usage.CostMicros = &value
-				}
-			}
+			// Inner accounting publishes the authoritative settlement, even unknown
+			// cost. Do not reconstruct provenance or invoke its tariff a second time.
 			finish(store.BotProgressDispatchSettled, usage, "")
 			if call.Err() == nil && !failed && joined {
 				entstore.BeginImmutableReadWindow(ctx)
@@ -323,7 +319,6 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 			failed = failed || e != nil || r != nil && (r.ErrorCode != "" || r.Interrupted)
 			if r != nil && r.UsageMetadata != nil {
 				input, output := bot.ModelUsageTokens(r.UsageMetadata)
-				finalUsage = finalUsage || (!r.Partial && input+output > 0)
 				// Usage snapshots are cumulative, including repeated trailers.
 				usage.InputTokens = max(usage.InputTokens, input)
 				usage.OutputTokens = max(usage.OutputTokens, output)

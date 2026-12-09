@@ -13,6 +13,7 @@ import (
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
@@ -158,7 +159,16 @@ func TestBotProgressModelKnownPriceAndUnknownCost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &progressDispatchProbe{}
 			b := progressBindingForTest(p)
-			llm := &botProgressLLM{LLM: &pricedProgressModel{response: tc.response, unknown: tc.unknown}, binding: b}
+			ledger, err := bot.NewRunAccounting(store.BudgetSpec{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			priced := &pricedProgressModel{response: tc.response, unknown: tc.unknown}
+			inner, err := provider.NewAccountingLLM(priced, ledger, provider.BudgetLLMOptions{Price: priced.Price})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := &botProgressLLM{LLM: inner, binding: b}
 			for _, err := range llm.GenerateContent(b.owner, &model.LLMRequest{}, false) {
 				if err != nil {
 					t.Fatal(err)

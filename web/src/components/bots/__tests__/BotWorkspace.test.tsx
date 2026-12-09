@@ -495,9 +495,17 @@ it('never loads mutable Home files through the generated-artifact shell', async 
 
 it('pages registry artifacts across runs, refreshes review, and does not fetch on close', async () => {
  const a = { schema_version: 1 as const, id: 'one', home_id: bot.home!.id, relative_path: 'generated/one/capture.png', sha256: 'a'.repeat(64), size_bytes: 10, media_type: 'application/octet-stream', title: 'Capture', bot_id: bot.id, run_id: 'one-run', home_session_id: bot.home_session_id, producer: 'browser', call_id: 'call', output_index: 0, sequence: 1, ready_at: '2026-12-01T00:00:00Z', review_state: 'pending' as const, review_revision: 1 }
- vi.mocked(filesApi.listBotArtifacts).mockResolvedValueOnce({ artifacts: [a], next: 'page-two' }).mockResolvedValueOnce({ artifacts: [{ ...a, id: 'two', run_id: 'two-run', relative_path: 'generated/two/capture.png' }] })
+ const second = { ...a, id: 'two', run_id: 'two-run', relative_path: 'generated/two/capture.png' }
+ let resolveFirst!: (page: Awaited<ReturnType<typeof filesApi.listBotArtifacts>>) => void
+ // Background refreshes may restart page one before the initial request settles.
+ // Pages are selected by cursor, not by how many requests happened to run.
+ vi.mocked(filesApi.listBotArtifacts).mockImplementation((_id, _scope, _signal, cursor) => Promise.resolve(cursor === 'page-two' ? { artifacts: [second] } : { artifacts: [a], next: 'page-two' }))
+ vi.mocked(filesApi.listBotArtifacts).mockImplementationOnce(() => new Promise(done => { resolveFirst = done }))
  render(<BotWorkspace route={{ botId: bot.id, scope: 'personal' }} theme="dark" userId="owner" />)
  fireEvent.click(await screen.findByRole('button', { name: 'Watcher files' }))
+ act(() => window.dispatchEvent(new CustomEvent('astonish:bot-files-refresh', { detail: { botId: bot.id } })))
+ expect(vi.mocked(filesApi.listBotArtifacts).mock.calls[0][2]?.aborted).toBe(true)
+ await act(async () => resolveFirst({ artifacts: [a], next: 'page-two' }))
  fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
  await waitFor(() => expect(screen.getByTitle('generated/two/capture.png')).toBeInTheDocument())
  expect(filesApi.listBotArtifacts).toHaveBeenLastCalledWith(bot.id, bot.scope, expect.any(AbortSignal), 'page-two')

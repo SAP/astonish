@@ -968,10 +968,35 @@ func TestMemoryHTTPAcceptance_DebugEquivalenceAndFailures(t *testing.T) {
 		env := setupMemoryHTTPAcceptance(t, NewMockLLM(TextTurn("Same."), TextTurn("Same.")), nil)
 		env.Retriever.Set("same", []agent.KnowledgeSearchResult{{Path: "same.md", Snippet: "MEMORY_SAME", Score: .99}}, nil)
 		env.Turn(t, "", "same", false)
+		// These are independent HTTP requests, each timestamped at admission.
+		// Force different seconds so equivalence never depends on wall-clock luck.
+		time.Sleep(1100 * time.Millisecond)
 		env.Turn(t, "", "same", true)
 		requests := env.LLM.Requests(t)
-		if len(requests) != 2 || !reflect.DeepEqual(requests[0], requests[1]) {
-			t.Fatal("Debug changed model input")
+		if len(requests) != 2 {
+			t.Fatalf("provider calls=%d want=2", len(requests))
+		}
+		for _, req := range requests {
+			if len(req.Contents) == 0 || req.Contents[0] == nil || req.Contents[0].Role != "user" || len(req.Contents[0].Parts) == 0 || req.Contents[0].Parts[0] == nil {
+				t.Fatal("missing timestamped user message")
+			}
+			part := req.Contents[0].Parts[0]
+			text := agent.StripTimestamp(part.Text)
+			if text != "same" || text == part.Text {
+				t.Fatalf("unexpected timestamped user text: %q", part.Text)
+			}
+			prefix := strings.TrimSuffix(part.Text, text)
+			if _, err := time.Parse("[2006-01-02 15:04:05 MST]\n", prefix); err != nil {
+				t.Fatalf("invalid admission timestamp: %q: %v", prefix, err)
+			}
+			// Requests returns deep copies. Normalize only the generated admission
+			// timestamp, not memory, context, roles, declarations or model config.
+			part.Text = text
+		}
+		if !reflect.DeepEqual(requests[0], requests[1]) {
+			before, _ := json.MarshalIndent(requests[0], "", "  ")
+			after, _ := json.MarshalIndent(requests[1], "", "  ")
+			t.Fatalf("Debug changed model input\nnormal: %s\ndebug: %s", before, after)
 		}
 	})
 }

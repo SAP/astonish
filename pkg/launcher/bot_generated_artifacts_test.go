@@ -230,8 +230,14 @@ func TestBotGeneratedArtifactBuiltinOutputEligibility(t *testing.T) {
 		t.Fatal("source file automatically registered")
 	}
 	out := map[string]any{"path": "/workspace/outputs/generated.md", "inspected_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("forged")))}
-	if err := registerBotBuiltinOutput(call, "load_file", map[string]any{"path": out["path"]}, out); !errors.Is(err, store.ErrBotConflict) {
-		t.Fatal("forged inspection accepted", err)
+	if err := registerBotBuiltinOutput(call, "load_file", map[string]any{"path": out["path"]}, out); err != nil || out["artifact"] != nil || len(adapter.receipts.Snapshot()) != 1 {
+		t.Fatal("forged inspection published or poisoned successful read", err)
+	}
+	for _, name := range []string{"write_file", "arbitrary_write"} {
+		untrusted := map[string]any{"path": "/workspace/outputs/generated.md", "readback_sha256": "forged", "content_changed": true}
+		if err := registerBotBuiltinOutput(call, name, map[string]any{"path": untrusted["path"], "content": "saved bytes"}, untrusted); !errors.Is(err, store.ErrBotConflict) || untrusted["artifact"] != nil || len(adapter.receipts.Snapshot()) != 1 {
+			t.Fatal("invalid consequential/unknown producer accepted", name, err)
+		}
 	}
 	out["inspected_sha256"] = adapter.receipts.Snapshot()[0].Ref.SHA256
 	if err := registerBotBuiltinOutput(call, "load_file", map[string]any{"path": out["path"]}, out); err != nil {

@@ -30,6 +30,12 @@ export function useBotArtifactLibrary(bot: Bot, revision: number) {
   }, [bot.id, bot.scope, bot.home?.id, bot.home_session_id])
   const refresh = useCallback(() => { if (open.current) void load() }, [load])
   useEffect(() => {
+    // Last-known rows are scoped to one immutable Home, never a new owner/Home.
+    controller.current?.abort(); generation.current++
+    open.current = false
+    setArtifacts([]); setNext(undefined); setError(''); setStatus(BotLibraryStatus.Ready)
+  }, [bot.id, bot.scope, bot.home?.id, bot.home_session_id])
+  useEffect(() => {
     refresh()
     window.addEventListener('astonish:bots-updated', refresh)
     const scopedRefresh = (e: Event) => { if ((e as CustomEvent).detail?.botId === bot.id) refresh() }

@@ -8,7 +8,15 @@ allowance or final-synthesis reserve is restored from historical budget fields.
 Saved raster inputs pass through Employee preparation and provider wrappers without
 consulting an estimator. Configured research and knowledge/distillation calls use
 this same accounting path; joined actual usage remains recorded, including unknown
-cost. Historical daily-run counts no longer reject run admission or cron validation.
+cost. Observed cumulative token maxima survive error, interruption and early
+consumer exit, but are not a final bill: these calls settle with unknown cost.
+Post-call pricing requires clean iterator exhaustion and non-partial usage; streams
+also require terminal response evidence (including a completed tool handoff, which
+is not Employee answer completion). Non-nil metadata on Anthropic's input-only EOF
+error is not completion. Pricing failure also leaves cost unknown, without failing
+the generation. `TestAccountingLLMUsageProvenance` and
+`TestAccountingLLMAnthropicHTTPUsage` pin this distinction on fresh ledgers.
+Historical daily-run counts no longer reject run admission or cron validation.
 
 Cancellation, per-operation stall/timeouts, mandate expiry/revocation, exact scope,
 external-action spend authorization, retained resource-size bounds and single-Home
@@ -34,13 +42,47 @@ Docker prerequisites and paid-provider acceptance remain separate from classific
 
 ## Retained follow-up settlement
 
+Retained worker resources use the original authorized Employee-run lifetime (and
+resource cleanup cancellation), not the first private dispatch's cancellation.
+Each model/tool/correction binding retains the live dispatch cancellation and
+deadline while resolving identity, stores, credentials and mode from the captured
+owner. Cooperative boundary/permit/activity callbacks come from the current
+worker dispatch; the joined progress drain remains worker-local. After the private
+runner joins its final model iterator and tools, `BotChatResources.DrainProgress`
+hands its remaining joined receipts to the service before completion is merged.
+This bounded bookkeeping preserves dispatch identity and live settlement authority;
+it does not invoke the Employee evaluator or drain another worker's live bridge.
+A failed settlement remains a completion error and cannot authorize replay. Ending a turn
+therefore cannot poison its continuation, and cancelling the run or cleaning up
+resources still rejects subsequent use. No cancellation-free execution context
+is introduced. PNG/JPEG inspection is recorded before a complete function-call
+response transfers control to ADK's tool dispatch, so that same decision can bind
+an exact inspected correction; partial/error responses and early text-stream exits
+retain retry pixels without certifying transport.
+
 Employee follow-ups retain exact supersession binding without asserting that a replacement must be produced. The original immutable inspection receipt is preserved. Only a trusted producer commit of a new revision records the correction-result obligation; that revision must be inspected before acceptance. A settled no-change response therefore leaves the Employee free to accept the original result, request owner input, or report a blocker using existing controls. The runtime does not infer quality from conversational follow-up text.
 
 Operational producer failures retain saved bytes in the artifact registry, but do not attach unaccepted files as final report deliverables. This keeps failure reports compatible with existing completion validation without weakening candidate, authority, effect or publication checks. `TestEmployeeInspectedNoChangeFollowupDocker` covers legacy and control workers with real browser bytes, atomic final/state publication and zero post-final assignment dispatch. Its model decisions are controlled, not proof of paid-model judgment.
 
+## Private worker dispatch ownership and exact approval replay
+
+`bot_employee_worker_control.go` rejects Start without a configured WorkerFactory before persisting an accepted command. Each dispatch goroutine owns recovery: factory/model panics are sanitized, settlement writes use a five-second uncancelled owner deadline, and the lane and join channel are released on unwind. A panic before a private dispatch starts is failed/known; an unresolved private dispatch is fenced/unknown, never inferred to have no effects.
+
+A parked steering boundary does not mean that its model iterator has joined. Continue requires the original done channel to be closed (or absent on restored joined history) before replacing its cancellation/join pair. Stop retains that pair and waits for actual unwind. Both live closed-channel and restored approval-waiting workers settle Stop idempotently to stopped/known and clear the private approval binding; uncertain dispatches remain fenced.
+
+Authenticated approval replay records the old v1 exact-action `resuming` trace before control `continue_accepted`, settles that old trace, then starts the new v1 trace using the control dispatch ID. Exact server-side consumption remains immediately before the approved action; a record is not an effect grant. The strict persistence matcher is unchanged: both ledgers must agree on ordering, dispatch, approval and digest. Controlled HTTP/SQLite tests exercise A → exact resume → interrupted final explanation → joined continuation → B → exact resume in personal and team scope, including wrong-digest rejection, one execution per approval, consumed replay denial and private transcript isolation. A separate personal/team SQLite reopen regression exercises the mandate quota consumer over ordered A → resume → B history: pending approvals release occupancy, exact authenticated decisions reacquire the original cumulative charges without charging another daily run, and wrong digests or consumed actions do not grant replay. This does not authorize restarting an already completed assignment or demonstrate mandate quota occupancy against PostgreSQL.
+
+## Exact saved-output registration and inspection
+
+Pinned successful NodeTool `write_file`/`load_file` registration uses a private registrar capability through trusted correction/revision sink decorators, rather than a concrete bare-sink assertion. Matching readback/inspection digests and retained Home bytes are checked before calling the composed producer. The producer retains original owner/run authorization and exact trusted supersession; model-selected paths or supersession IDs do not grant registry authority.
+
+UTF-8 inspection pages record only their returned byte intervals against the complete immutable artifact identity, including its content reference and digest. Adjacent/overlapping ranges merge; duplicate reads do not cover gaps. Whole-file inspection is recorded only for contiguous coverage from zero through the exact byte size. Requested limits and bytes opened but not returned are not coverage. Rune-boundary pagination remains byte-based. The final correction gate still requires the exact revision's inspection marker and binds it to the final candidate digest; readiness alone is not adequacy or confirmed effects.
+
+PNG/JPEG inspection queues original pixels privately, rechecks authorization and immutable identity immediately before transport, and clones the model request without persisting inline pixels. Receipt recording and dequeue occur only after clean iterator exhaustion, a non-partial content response and consumer acceptance. Budget preflight rejection, model/stream error, partial-only EOF, cancellation and early consumer exit retain the queued identity for an exact-pixel retry. This is conservative transport evidence, not independent model-quality certification. `TestEmployeeWorkerBuiltinOutputRegistration`, `TestEmployeeTextPagesMultibyteConsumedRanges`, `TestEmployeePaginatedCorrectionInspectionAcceptance` and the raster transport regressions pin these contracts with controlled models; they are not a live external-service acceptance journey.
+
 ## Concrete terminal blockers and retained outputs
 
-Trusted typed operational reasons preserve the specific blocker across runtime failure, Employee fallback, durable report and canonical final: unavailable media or cached-input estimation, unavailable required tool, unsupported provider output limits, and model timeout. Owner-facing wording identifies the blocked step and a safe next action without interpolating raw provider/tool diagnostics, credentials or rejected drafts. New owner answers never use the stock “I couldn't complete this request” sentence. Exact historical publications remain immutable; the old wording is accepted only by the compatibility codec's integrity validation, never minted for new answers.
+Trusted typed operational reasons preserve the specific blocker across runtime failure, Employee fallback, durable report and canonical final: unavailable media or cached-input estimation, unavailable required tool, unsupported provider output limits, and model timeout. Owner-facing wording identifies the blocked step and a safe next action without interpolating raw provider/tool diagnostics, credentials or rejected drafts. New owner answers never use the stock “I couldn't complete this request” sentence. Exact historical publications remain immutable; the old wording is accepted only by the compatibility codec's integrity validation, never minted for new answers. Both pre-PR agent-led observation variants (counted and generic) retain their exact old prefix and omit the newly added uncertain-effect warning. Current messages include that warning. Compatibility compares the complete envelope against exact canonical variants after verifying the unchanged source digest; it never strips warnings or normalizes arbitrary text. `TestEmployeeFallbackHistoricalUncertainRoundTrip` pins serialized base-derived interruption and authorization-denied variants and rejects altered text, reasons, failure kinds and evidence.
 
 A terminal error uses deterministic closed-reason wording, not an extra LLM narration or synthesis attempt. The scoped transaction commits failed run state and its canonical final together; receipt/publication failure rolls both back. History restoration, reopen and SSE reconnect reuse the same final identity and text without another model decision or duplicate answer. Saved artifact readiness is independent of terminal success: already committed Home outputs remain retained and downloadable, but a saved file, observation or recorded artifact reference does not certify assignment completion or confirmed external effects.
 
@@ -51,6 +93,10 @@ A terminal error uses deterministic closed-reason wording, not an extra LLM narr
 `TestEmployeeOwnershipDockerAcceptance` is a controlled-provider production-factory journey, not live-model certification. Its required physical environment is supplied explicitly: existing Docker image, retained layer directory/base ID, and installed headed Studio browser. The actual executor overlay must expose executable `/usr/bin/chromium`, display :0, CDP 9222 and VNC 6901; no runtime download, headless substitute, layer mutation or user-daemon restart is permitted.
 
 Normal and same-worker correction journeys bind exact original screenshot bytes to immutable receipts and Employee model inputs. The worker's misleading summary cannot substitute for inspection. Early artifact download does not end the assignment; a gated canonical final carries terminal authority to the client without polling. A reopened SQLite store and retained Docker Home serve the same identities/bytes without another provider dispatch or capture. The harness enforces one private construction and the three final production indexes; scoped HTTP gates retain stop/join, uncertainty, watchdog and exact approval-resume coverage without redundant physical setup. Fresh passing strict evidence, not source presence, is required to claim these guarantees. Synthetic purpose counts and timing observations do not establish paid-model quality or total latency.
+
+## Joined invocation recovery provenance
+
+An ordinary joined failed JavaScript, shell or MCP invocation does not settle consequential effects or permit recovery. Completion recovery requires a successful returned result or typed pinned read-only provenance supplied by the trusted concrete implementation/classifier; failure text, tool names and returned JSON cannot supply that provenance. Definitive exact nonexecution and independently verified settled outcomes retain their separate authority. The progress producer and API receipt consumer use the same invocation-bound receipt contract. Read-only joined failures remain correctable without certifying source facts, screenshot contents, successful effects or task completion; detached, canceled and unsafe operations remain fenced.
 
 ## Read-only browser condition timeout recovery
 
@@ -70,7 +116,7 @@ Missing responses, pending controls, blocked or unsafe progress boundaries, nati
 
 ## Resume preparation and private-worker boundaries
 
-Owner interaction continuation resumes the saved assignment under fresh authorization and lease; it is not lifecycle activation or replay of the original task. The production factory preserves the incoming `BotWorkerBoundary` when rebinding owner scope and constructing a private worker. Private execution keeps `WorkerOnly`, its own cooperative boundary and the shared progress-dispatch queue's drain hook: joined usage is settled without invoking the Employee's semantic progress evaluator during private bootstrap or model submission. Only the Employee evaluates assignment progress after its controller boundary.
+Owner interaction continuation resumes the saved assignment under fresh authorization and lease; it is not lifecycle activation or replay of the original task. The production factory preserves the incoming `BotWorkerBoundary` when rebinding owner scope and constructing a private worker. Private execution keeps `WorkerOnly`, its own cooperative boundary and a worker-local progress bridge/drain hook (never the parent's shallow-copied queue): joined usage is settled without invoking the Employee's semantic progress evaluator during private bootstrap or model submission. Only the Employee evaluates assignment progress after its controller boundary.
 
 `employee_worker_await` releases the parent's effect lane and observes runtime events with a bounded wait, not model polling. A terminal observation waits for the original dispatch to join, subject to cancellation and the wait budget. If a terminal-condition Await exhausts that budget and returns a snapshot before the dispatch joins, the next progress-enabled Employee turn drains the original worker joins **before** parent usage settlement, fresh work reads, progress evaluation/checkpointing or another model decision. Nonterminal progress/boundary waits and unsatisfied terminal waits awakened by the watchdog instead permit a responsive intervention-only model turn while owned private work remains live: only the sealed observe, await, steer and stop controls bypass the effect lane; start, continue, blocking `employee_chat` and artifact inspection do not. Pending receipts must belong to those live workers, and unknown effects or an unsafe progress ledger fence the boundary rather than granting intervention authority. A timeout or a saved file is not assignment completion. The sealed native adapter records the invocation-bound Await service return exactly once; the service must not mint a second outcome. Duplicate, missing or mismatched receipts remain fail-closed, and a read-only control observation is not proof that the private worker's effects succeeded.
 
@@ -83,7 +129,7 @@ Home setup, existing-Home recovery and interactive preclaim hydration use operat
 Home preparation failures are durably classified as `BotReportFailureHomePrerequisite` (`bot_home_prerequisite`) by the scoped queued CAS. Definitive protocol incompatibility fails immediately; transient failures receive at most three durable attempts. Terminal failure remains failed after repair: only a fresh owner request admits new work. Reconciliation recognizes the typed failed/finished state, not technical diagnostic strings (which may be absent on readback), and skips Employee narration, schedule coordination and historical question publication intents for that exact state. Existing failure activity remains visible; other failed runs still reconcile normally. The actual producer image must implement the Home file command: a mutable tag name is not compatibility evidence, and no runtime pull, retag or automatic replay repairs an incompatible image.
 
 
-Preparation caches only immutable first-party `(group, name)` declaration identities, keyed by the skills/sub-agent feature flags. It never caches executables, request scope, settings, disables, credentials, authority or dynamic MCP/A2A metadata. `newProductionBotMandatePolicy` obtains one fresh `DiscoverBotChatToolResources` result per resolution and reuses that invocation's disable filter after composing baseline and Bot extensions; catalog growth must not multiply scoped discovery reads. Missing cached integration metadata supplies no authority, and scoped-store/malformed-metadata errors fail closed.
+Preparation caches only immutable first-party `(group, name)` declaration identities, keyed by the skills/sub-agent feature flags. It never caches executables, request scope, settings, disables, credentials, authority or dynamic configured-search/MCP/A2A metadata. Configured Perplexity membership is added from each invocation’s current selection without constructing a provider; its exact `configured_search` group shares executable bare/qualified disable matching, including the bare mandate identity. `newProductionBotMandatePolicy` obtains one fresh `DiscoverBotChatToolResources` result per resolution and reuses that invocation's disable filter after composing baseline and Bot extensions; catalog growth must not multiply scoped discovery reads. Missing cached integration metadata supplies no authority, and scoped-store/malformed-metadata errors fail closed.
 
 Pure declaration packing performs **zero authority reads**. Only closed, exact concrete metadata-only tools/toolsets and recursively proven internal forwarding wrappers qualify; a public metadata-only claim, embedded recognized tool, name match or unknown wrapper is not proof. Schema packing is not dispatch permission. Actual model submission and tool execution still recheck fresh owner/membership, policy, live lease, isolation, cancellation, credential and budget authority at their existing boundaries.
 
@@ -460,7 +506,11 @@ Studio and terminal clients consume the same committed control model and canonic
 
 The client reconciles snapshots and interaction state before enabling actions. Scope/owner changes, revoked authority and failed loads clear protected state. Cursor, generation and identity checks reject stale updates. Client detach does not cancel daemon work; explicit stop/cancel is a separate operation.
 
-The current terminal Bot client consumes canonical Chat events with projection metadata, not a legacy transcript-event envelope. The controls for lifecycle, scheduling, model selection, policy and run state are database-backed control state, not ordinary retained files. Studio Details presents those controls alongside eligible files without conflating the two.
+The current terminal Bot client consumes canonical Chat events with projection metadata, not a legacy transcript-event envelope. Before strict `BotFinalOutcome` DTO decoding, `botTranscriptEvents` removes only the documented transport keys `_projection`, `timestamp` and `invocationId`; unknown application fields still reject the frame. Both live follow and history replay pass through `Bots.Watch`, the same mapper and the sole transcript reducer, retaining one final report identity.
+
+The Studio saved-file library retains selected artifact identity while background Loading or transient Error suspends preview access. Ready restores that same selection when the artifact remains; successful disappearance, Home/owner change or authorization/deletion invalidation clears it. Loading never claims the library is empty; transient errors offer Retry and non-actionable last-known rows, while unavailable state exposes neither protected previews nor rows. Desktop and mobile panes share these transitions.
+
+Compact raster delivery exposes original Download independently of preview loading, preview-only 415/503 failures or unsupported preview size. Authorization/deletion 401/403/404/410 removes compact byte-access actions. Successful previews retain shared image-overlay controls; every original download uses the existing scoped adapter and same-origin exact-object ticket validation, not an unscoped URL. The controls for lifecycle, scheduling, model selection, policy and run state are database-backed control state, not ordinary retained files. Studio Details presents those controls alongside eligible files without conflating the two.
 
 Clients must distinguish running, waiting, interrupted, error and completed states. A transport `done` event only closes that transport turn; it is not independent execution certification. Public exception text is bounded and redacted, while operational diagnostics remain separate from user-facing conclusions.
 

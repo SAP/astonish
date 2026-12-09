@@ -48,7 +48,7 @@ func TestBotTrustedInvocationDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := store.BotProgressDispatchUncertain
-				if mode == "trusted" || mode == "error" || mode == "exit" || mode == "nested-error" {
+				if mode == "trusted" {
 					want = store.BotProgressDispatchSettled
 				}
 				if p.outcome != want {

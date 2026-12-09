@@ -205,10 +205,20 @@ func botSavedFileMediaType(name string, prefix []byte) string {
 // registerBotBuiltinOutput is called only inside the successful, pinned NodeTool
 // continuation. Reads/edits and arbitrary MCP result paths never enter here.
 func registerBotBuiltinOutput(ctx tool.Context, name string, args any, result map[string]any) error {
-	sink, ok := common.GeneratedArtifactSinkFromContext(ctx).(*botGeneratedArtifactSink)
+	sink, ok := common.GeneratedArtifactSinkFromContext(ctx).(botBuiltinArtifactRegistrar)
 	if !ok {
 		return nil
 	}
+	return sink.registerBuiltinOutput(ctx, name, args, result, nil)
+}
+
+// This private capability preserves pinned NodeTool registration through trusted
+// producer decorators without exposing model-selected registry references.
+type botBuiltinArtifactRegistrar interface {
+	registerBuiltinOutput(tool.Context, string, any, map[string]any, common.GeneratedArtifactSink) error
+}
+
+func (sink *botGeneratedArtifactSink) registerBuiltinOutput(ctx tool.Context, name string, args any, result map[string]any, producer common.GeneratedArtifactSink) error {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return err
@@ -223,6 +233,11 @@ func registerBotBuiltinOutput(ctx tool.Context, name string, args any, result ma
 	}
 	filename, _, verified := tools.VerifiedBuiltinFileReceipt(name, values, result)
 	if !verified {
+		// Untrusted load metadata cannot publish bytes, but does not change the
+		// successful pinned read into a consequential effect failure.
+		if name == "load_file" {
+			return nil
+		}
 		return store.ErrBotConflict
 	}
 	// The retained volume is mounted at /workspace; other sandbox or host paths
@@ -244,7 +259,39 @@ func registerBotBuiltinOutput(ctx tool.Context, name string, args any, result ma
 		digest = result["inspected_sha256"]
 	}
 	if entry == nil || entry.Kind != store.BotFileRegular || entry.SHA256 != digest {
+		if name == "load_file" {
+			return nil
+		}
 		return store.ErrBotConflict
+	}
+	if producer != nil {
+		stream, e := files.Open(ctx, sink.adapter.request.Bot.ID, filename, store.BotFileRange{})
+		if e != nil {
+			return e
+		}
+		if stream == nil || stream.ReadCloser == nil {
+			return store.ErrBotConflict
+		}
+		data, e := io.ReadAll(io.LimitReader(stream, botGeneratedArtifactLimit+1))
+		closeErr := stream.Close()
+		if e != nil {
+			return e
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if int64(len(data)) != entry.SizeBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != entry.SHA256 {
+			return store.ErrBotConflict
+		}
+		receipt, e := producer.Produce(ctx, common.GeneratedArtifactInput{Producer: "saved_file", CallID: fmt.Sprintf("%x", sha256.Sum256([]byte(filename+":"+entry.SHA256))), Basename: path.Base(filename), MediaType: botSavedFileMediaType(filename, data), SizeBytes: entry.SizeBytes, Body: bytes.NewReader(data)})
+		if e != nil {
+			return e
+		}
+		if receipt == nil {
+			return store.ErrBotConflict
+		}
+		result["artifact"] = *receipt
+		return nil
 	}
 	receipt, err := sink.adapter.publish(ctx, BotPublishFileArgs{Path: filename, Title: path.Base(filename), Purpose: "Completed retained output", MemorySummary: "Saved output " + filename})
 	if err != nil {

@@ -192,7 +192,7 @@ func (r BotReport) ValidateEmployeeMessageIntegrity(status RunStatus) error {
 		}
 	case BotEmployeeMessageFallback:
 		expected := NewBotEmployeeFallback(status, r, m.Reason)
-		if *m != expected && *m != newBotEmployeeFallback(status, r, m.Reason, botEmployeeFallbackLegacyObservationCount) {
+		if *m != expected && *m != newBotEmployeeFallback(status, r, m.Reason, botEmployeeFallbackLegacyObservationCount) && *m != newBotEmployeeFallback(status, r, m.Reason, botEmployeeFallbackLegacyObservations) {
 			// Historical publications retain their exact canonical wording. This
 			// is a full-envelope comparison, not permission to accept arbitrary
 			// text or to omit any source facts from the digest above.
@@ -403,6 +403,7 @@ const (
 	botEmployeeFallbackCurrent botEmployeeFallbackWording = iota
 	// Used only to validate exact historical publications, never to mint new ones.
 	botEmployeeFallbackLegacyObservationCount
+	botEmployeeFallbackLegacyObservations
 )
 
 func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmployeeFailureReason, wording botEmployeeFallbackWording) BotEmployeeMessage {
@@ -451,7 +452,7 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 	}
 	explanation, action := EmployeeReasonDetails(reason)
 	text := "I stopped here: " + explanation + " " + action
-	if wording == botEmployeeFallbackLegacyObservationCount {
+	if wording != botEmployeeFallbackCurrent {
 		text = "I couldn't confirm completion of the requested work. " + explanation + " " + action
 	}
 	if reason == BotEmployeeReasonSetup {
@@ -526,10 +527,10 @@ func agentEmployeeFallbackText(status RunStatus, report BotReport, reason BotEmp
 		action = "Try a smaller request; if this persists, ask an administrator to check the model connection."
 	}
 	text := explanation + " The assignment stopped " + stage + "."
-	if wording == botEmployeeFallbackLegacyObservationCount {
+	if wording != botEmployeeFallbackCurrent {
 		text = "I couldn't complete this request " + stage + ". " + explanation
 	}
-	if report.EffectState == BotReportEffectsUncertain && reason != BotEmployeeReasonAgentUnverifiedEffects {
+	if wording == botEmployeeFallbackCurrent && report.EffectState == BotReportEffectsUncertain && reason != BotEmployeeReasonAgentUnverifiedEffects {
 		text += " Some tool outcomes remain unconfirmed; check the destination before retrying to avoid duplicate actions."
 	}
 	observations := 0

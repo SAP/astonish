@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,8 +32,26 @@ func bindEmployeeArtifactCorrection(ctx context.Context, a store.BotArtifact) (c
 
 // RecordEmployeeArtifactInspection is a trusted launcher hook, not a model tool.
 // Complete means the exact supported bytes reached the Employee model input;
-// a bounded text page or unsupported binary cannot attest whole-file inspection.
+// text pages are accumulated separately and unsupported binary cannot attest inspection.
 func RecordEmployeeArtifactInspection(ctx context.Context, a store.BotArtifact, complete bool) error {
+	return recordEmployeeArtifactInspection(ctx, a, complete, -1, -1)
+}
+
+// RecordEmployeeArtifactInspectionRange records returned UTF-8 page byte ranges,
+// never requested limits or bytes merely opened by storage.
+func RecordEmployeeArtifactInspectionRange(ctx context.Context, a store.BotArtifact, offset, next int) error {
+	if !botArtifactText(a) || offset < 0 || next < offset || int64(next) > a.SizeBytes {
+		return store.ErrBotInvalid
+	}
+	return recordEmployeeArtifactInspection(ctx, a, false, offset, next)
+}
+
+type employeeInspectionCoverage struct {
+	Artifact store.BotArtifact `json:"artifact"`
+	Ranges   [][2]int          `json:"ranges"`
+}
+
+func recordEmployeeArtifactInspection(ctx context.Context, a store.BotArtifact, complete bool, offset, next int) error {
 	s, ok := bot.EmployeeWorkerControlServiceFromContext(ctx).(*botEmployeeChatService)
 	if !ok || s == nil {
 		return store.ErrBotUnsupported
@@ -56,6 +75,32 @@ func RecordEmployeeArtifactInspection(ctx context.Context, a store.BotArtifact, 
 	}
 	if !found {
 		return store.ErrBotForbidden
+	}
+	if offset >= 0 {
+		if s.completion.reportBodies == nil {
+			s.completion.reportBodies = map[string]string{}
+		}
+		key := "employee-inspection-ranges:" + a.ID.String()
+		coverage := employeeInspectionCoverage{Artifact: a}
+		if raw := s.completion.reportBodies[key]; raw != "" {
+			if json.Unmarshal([]byte(raw), &coverage) != nil || !reflect.DeepEqual(coverage.Artifact, a) {
+				return store.ErrBotForbidden
+			}
+		}
+		coverage.Ranges = append(coverage.Ranges, [2]int{offset, next})
+		sort.Slice(coverage.Ranges, func(i, j int) bool { return coverage.Ranges[i][0] < coverage.Ranges[j][0] })
+		merged := make([][2]int, 0, len(coverage.Ranges))
+		for _, r := range coverage.Ranges {
+			if len(merged) == 0 || r[0] > merged[len(merged)-1][1] {
+				merged = append(merged, r)
+			} else if r[1] > merged[len(merged)-1][1] {
+				merged[len(merged)-1][1] = r[1]
+			}
+		}
+		coverage.Ranges = merged
+		raw, _ := json.Marshal(coverage)
+		s.completion.reportBodies[key] = string(raw)
+		complete = len(merged) == 1 && merged[0][0] == 0 && int64(merged[0][1]) == a.SizeBytes
 	}
 	if !complete {
 		return nil

@@ -113,12 +113,15 @@ func botTranscriptEvents(frame client.SSEEvent) ([]events.Event, error) {
 		}
 		return mapSSEToEvents(&frame, false), nil
 	case "bot_final_outcome_v1":
-		// Transport projection is metadata, not part of the strict public DTO.
+		// Only documented Chat transport keys are outside the strict public DTO.
+		// Unknown application fields must still fail its allowlist validation.
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(data, &fields); err != nil {
 			return nil, err
 		}
 		delete(fields, "_projection")
+		delete(fields, "timestamp")
+		delete(fields, "invocationId")
 		raw, err := json.Marshal(fields)
 		if err != nil {
 			return nil, err

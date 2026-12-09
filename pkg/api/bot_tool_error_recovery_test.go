@@ -43,7 +43,7 @@ func TestBotTrustedToolFailureModelCorrectionJourney(t *testing.T) {
 		if calls == 1 {
 			callErr = errors.New("TypeError: Cannot read properties of null")
 		}
-		if !bot.RecordToolInvocationCompletion(c, c.FunctionCallID(), "browser_evaluate", args, result, callErr) {
+		if !bot.RecordToolInvocationCompletion(c, c.FunctionCallID(), "browser_evaluate", args, result, callErr, bot.ToolInvocationPinnedRead) {
 			t.Fatal("missing bound completion")
 		}
 		return result, callErr

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -294,6 +295,9 @@ func (s *botEmployeeChatService) command(ctx context.Context, request any, id st
 	}
 	w := s.workers[id]
 	if kind == store.BotWorkerStartAccepted {
+		if s.resources == nil || s.resources.WorkerFactory == nil {
+			return nil, store.ErrBotUnsupported
+		}
 		for _, state := range s.ledger.Workers {
 			if state.Settlement == store.BotWorkerEffectsUnknown {
 				return nil, store.ErrBotConflict
@@ -308,6 +312,9 @@ func (s *botEmployeeChatService) command(ctx context.Context, request any, id st
 		return nil, store.ErrBotForbidden
 	}
 	state := s.ledger.Workers[w.id]
+	if kind == store.BotWorkerContinueAccepted && !workerDispatchJoined(w) {
+		return nil, store.ErrBotConflict
+	}
 	if kind == store.BotWorkerContinueAccepted || kind == store.BotWorkerSteerAccepted {
 		if err := employeeCorrectionBudget(ctx, s.req); err != nil {
 			return nil, err
@@ -387,15 +394,24 @@ func (s *botEmployeeChatService) Stop(ctx context.Context, r bot.EmployeeWorkerS
 		case <-ctx.Done():
 			return receipt, ctx.Err()
 		}
-	} else {
-		s.mu.Lock()
-		err = s.controlEventLocked(ctx, w, store.BotWorkerStopJoined, store.BotWorkerEffectsKnown, nil, "", true)
-		s.mu.Unlock()
-		if err != nil {
-			return receipt, err
-		}
 	}
 	s.mu.Lock()
+	// A closed nonnil handle is already joined, just like a restored nil handle.
+	if s.ledger.Workers[w.id].Lifecycle == store.BotWorkerStopRequested {
+		if w.pending != "" && w.approvalID != uuid.Nil {
+			err = s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerSettled})
+		}
+		if err == nil {
+			err = s.controlEventLocked(ctx, w, store.BotWorkerStopJoined, store.BotWorkerEffectsKnown, nil, "", true)
+		}
+		if err == nil {
+			w.pending, w.actionDigest, w.approvalID = "", "", uuid.Nil
+		}
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return receipt, err
+	}
 	receipt.Snapshot = s.snapshotLocked(w)
 	receipt.Applied = receipt.Snapshot.Lifecycle == store.BotWorkerStopped
 	s.mu.Unlock()
@@ -526,6 +542,21 @@ func (s *botEmployeeChatService) Await(ctx context.Context, r bot.EmployeeWorker
 		}
 	}
 }
+
+// workerDispatchJoined checks execution ownership, not a parked model boundary.
+// Call while holding s.mu; no command may replace a live cancellation/join pair.
+func workerDispatchJoined(w *botEmployeeWorker) bool {
+	if w.control.done == nil {
+		return true
+	}
+	select {
+	case <-w.control.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *botEmployeeChatService) launchLocked(ctx context.Context, w *botEmployeeWorker, message string) {
 	owner := s.owner
 	if owner == nil {
@@ -542,6 +573,15 @@ func (s *botEmployeeChatService) launchLocked(ctx context.Context, w *botEmploye
 	done := w.control.done
 	go func() {
 		defer close(done)
+		defer cancel()
+		defer func() {
+			if recover() != nil {
+				// Do not serialize panic values: they may contain private tool inputs.
+				durable, finish := context.WithTimeout(context.WithoutCancel(owner), 5*time.Second)
+				defer finish()
+				s.finishControl(durable, w, nil, errors.New("private worker execution panicked; effects are not attested"))
+			}
+		}()
 		if err := s.acquireLane(owner); err != nil {
 			s.finishControl(owner, w, nil, err)
 			return
@@ -665,6 +705,8 @@ func (s *botEmployeeChatService) finishControl(ctx context.Context, w *botEmploy
 	if durable == nil {
 		durable = context.WithoutCancel(ctx)
 	}
+	durable, cancel := context.WithTimeout(context.WithoutCancel(durable), 5*time.Second)
+	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w.control.result = result

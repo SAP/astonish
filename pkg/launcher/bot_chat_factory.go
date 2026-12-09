@@ -704,27 +704,29 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 			if err := binding.check(c); err != nil {
 				return nil, err
 			}
-			owner, cancel := context.WithCancel(agent.WithBotWorkerBoundaryFromContext(binding.bind(c), c))
+			// Resources outlive a dispatch: its cancellation must stop only that
+			// turn, not poison subsequent continuation/correction callbacks. Keep
+			// the parent's authorized lifetime and the captured owner values.
+			owner, cancel := context.WithCancel(botBoundContext{Context: binding.owner, owner: agent.WithBotWorkerBoundaryFromContext(binding.bind(c), c)})
 			owner = agent.WithBotPrivateWorkerExecution(owner)
 			freshBinding := *binding
 			freshBinding.owner, freshBinding.conversationID, freshBinding.workerOnly = owner, directed.ConversationID, true
-			// Keep the joined dispatch queue shared, but install the private drain
-			// on the API's incoming worker hooks rather than the Employee boundary.
+			// Allocate a worker-local joined dispatch queue; install its drain on
+			// the incoming worker hooks, never the Employee boundary.
 			freshBinding.installProgressBridge()
-			owner = freshBinding.owner
 			freshBinding.declarations = &botDeclarationReads{}
 			freshModel := &botFactoryLLM{LLM: &botProgressLLM{LLM: wrapped, binding: &freshBinding}, binding: &freshBinding}
 			freshScope, freshSafe := *scoped, *safe
 			// Scoped engines use the physical run store. The service installs the
 			// private conversation store on ChatAgent after construction.
 			freshScope.Sessions = scoped.Sessions
-			fresh, err := newBotScopedChatRuntime(owner, chatCfg, &botChatDependencies{scope: &freshScope, safe: &freshSafe, binding: &freshBinding, llm: freshModel, contextWindow: contextWindow, credentials: creds})
+			fresh, err := newBotScopedChatRuntime(freshBinding.bind(c), chatCfg, &botChatDependencies{scope: &freshScope, safe: &freshSafe, binding: &freshBinding, llm: freshModel, contextWindow: contextWindow, credentials: creds})
 			if err != nil {
 				freshBinding.declarations.close()
 				cancel()
 				return nil, err
 			}
-			return &api.BotChatResources{BindArtifactCorrection: newEmployeeArtifactInspection(&freshBinding, &freshScope).bindCorrection, Agent: fresh.ChatAgent, SessionService: directed.Sessions, AppName: "astonish", PolicyRuntime: &freshSafe.PolicyRuntime, PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, Cleanup: func() { fresh.Cleanup(); freshBinding.declarations.close(); cancel() }}, nil
+			return &api.BotChatResources{DrainProgress: func(call context.Context) error { return freshBinding.progress.drain(freshBinding.bind(call), nil) }, BindArtifactCorrection: newEmployeeArtifactInspection(&freshBinding, &freshScope).bindCorrection, Agent: fresh.ChatAgent, SessionService: directed.Sessions, AppName: "astonish", PolicyRuntime: &freshSafe.PolicyRuntime, PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, Cleanup: func() { fresh.Cleanup(); freshBinding.declarations.close(); cancel() }}, nil
 		}
 		return &api.BotChatResources{WorkerFactory: workerFactory, ArtifactBody: binding.artifactReviewReader(scoped, safe.FileReceipts), RepairFileDelivery: binding.fileDeliveryRepair(scoped, safe.FileReceipts), RecoverFileDelivery: binding.fileDeliveryRecovery(scoped, safe.FileReceipts), PublishedFiles: func() []store.BotArtifact { return safe.FileReceipts.Artifacts(req) }, ProgressDispatch: bot.ProgressDispatchFromContext(owner), ResearchFactory: researchFactory, ModelSelection: &store.SessionPin{Provider: resolved.Provider, Model: resolved.Model}, PriorRun: priorRun, ValidateWorkContinuation: continuation, EvidenceReader: evidenceReader, AssessmentContext: binding.assessmentContext, Skills: skills, Redact: redact, Work: work, Authorization: req.Authorization, Transcript: transcript, Agent: wired.ChatAgent, SessionService: scoped.Sessions, AppName: "astonish", Cleanup: cleanup, PolicyRuntime: &safe.PolicyRuntime}, nil
 	}, nil
@@ -1050,6 +1052,16 @@ func (b *botFactoryBinding) bind(ctx context.Context) context.Context {
 	}
 	owner = execution.WithRunPolicy(botBoundContext{Context: ctx, owner: owner}, policy)
 	if b.workerOnly {
+		// Cooperative callbacks belong to the live dispatch, while its joined
+		// progress queue belongs to the retained worker resources. Never inherit
+		// the Employee's drain or mutate either invocation's boundary in place.
+		if live := agent.BotWorkerBoundaryFromContext(ctx); live != nil && live.WorkerOnly {
+			local := *live
+			if retained := agent.BotWorkerBoundaryFromContext(b.owner); retained != nil {
+				local.Drain = retained.Drain
+			}
+			owner = agent.WithBotWorkerBoundary(owner, &local)
+		}
 		// Mode comes from the original durable request, never Employee prose or
 		// invocation overrides. Rebinding preserves it on initial and resume turns.
 		po := agent.NewBotWorkerPromptOverridesFromBase(agent.PromptOverridesFromContext(b.owner), b.req)

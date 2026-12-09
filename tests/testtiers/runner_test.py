@@ -113,6 +113,12 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/api', 'TestEmployeeWorkerPanicContainedSubprocess', 'pkg/api/bot_employee_worker_join_regression_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerContinueAfterSteerRetainsActualDispatch', 'pkg/api/bot_employee_worker_join_regression_test.go'),
+    ('./pkg/launcher', 'TestEmployeeWorkerBuiltinOutputRegistration', 'pkg/launcher/bot_generated_artifacts_worker_regression_test.go'),
+    ('./pkg/provider', 'TestAccountingLLMAnthropicHTTPUsage', 'pkg/provider/accounting_provenance_test.go'),
+    ('./pkg/launcher', 'TestBotFinalOutcomeWireOneEvent', 'pkg/launcher/tui_bots_wire_test.go'),
+    ('./pkg/launcher', 'TestBotProgressCopiedWorkerParentBeforeModelAfterBoundedAwait', 'pkg/launcher/bot_progress_worker_local_regression_test.go'),
     ('./pkg/launcher', 'TestBotProtectedBrowserWaitHeadedReceipt', 'pkg/launcher/bot_browser_wait_protected_test.go'),
     ('./pkg/tools', 'TestProtectedBrowserWaitHeadedAcceptance', 'pkg/tools/browser_wait_protected_test.go'),
     ('./pkg/api', 'TestEmployeeFailedReadWorkerThenSuccessfulWorker', 'pkg/api/bot_employee_discardable_worker_test.go'),
@@ -133,6 +139,7 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/api', 'TestBotFinalOutcomeBrowserAcceptance', 'pkg/api/bot_final_outcome_browser_test.go'),
     ('./pkg/api', 'TestEmployeeArtifactCorrectionHTTPAcceptance', 'pkg/api/bot_employee_artifact_correction_http_test.go'),
     ('./pkg/api', 'TestEmployeeConstructionHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
+    ('./pkg/store/entstore', 'TestMandateWorkerTwoApprovalQuotaContinuation', 'pkg/store/entstore/bot_worker_approval_quota_regression_test.go'),
     ('./pkg/api', 'TestEmployeeWorkerControlHTTPAcceptance', 'pkg/api/bot_employee_worker_control_http_test.go'),
     ('./pkg/api', 'TestEmployeeEfficiencyHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
     ('./pkg/api', 'TestBotFileWorkspaceBrowserAcceptance', 'pkg/api/bot_file_workspace_browser_test.go'),

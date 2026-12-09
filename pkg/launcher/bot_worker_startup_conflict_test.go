@@ -67,13 +67,20 @@ func TestEmployeeWorkerFactoryRetainsStartupBoundary(t *testing.T) {
 	if boundaryCalls != 1 || permitCalls != 1 || activityCalls != 1 || parentCalls != 0 {
 		t.Fatalf("worker hooks=%d/%d/%d parent=%d", boundaryCalls, permitCalls, activityCalls, parentCalls)
 	}
-	if binding.progress != botFactoryModelForTest(t, got.Agent.LLM).binding.progress {
-		t.Fatal("worker must share the durable joined dispatch queue")
+	if binding.progress == botFactoryModelForTest(t, got.Agent.LLM).binding.progress {
+		t.Fatal("worker must retain its own joined dispatch queue")
 	}
 	settled := 0
 	binding.progress.pending = append(binding.progress.pending, func(context.Context) error { settled++; return nil })
 	if err = hook.Drain(binding.owner); err != nil || settled != 1 {
 		t.Fatalf("drain settled=%d err=%v", settled, err)
+	}
+	if worker.DrainProgress == nil {
+		t.Fatal("actual WorkerFactory lost terminal settlement handoff")
+	}
+	binding.progress.pending = append(binding.progress.pending, func(context.Context) error { settled++; return nil })
+	if err = worker.DrainProgress(workerCtx); err != nil || settled != 2 {
+		t.Fatalf("terminal handoff settled=%d err=%v", settled, err)
 	}
 	revoked = true
 	if err = hook.Boundary(binding.owner, nil); !errors.Is(err, store.ErrBotForbidden) {

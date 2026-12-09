@@ -42,6 +42,10 @@ type BotChatResources struct {
 	// ProgressDispatch attests that the factory wired this exact capability to
 	// all models and executable tool views; nil keeps progress fail-closed.
 	ProgressDispatch bot.ProgressDispatch
+	// DrainProgress settles this retained private worker's joined dispatches at
+	// terminal handoff, when no next before-model callback will drain them.
+	// It never invokes the parent's semantic progress boundary.
+	DrainProgress func(context.Context) error
 	// ModelSelection records the successful scoped resolver result, never ambient defaults.
 	ModelSelection *store.SessionPin
 	// AssessmentContext is a trusted, owner-bound read, never a model tool.
@@ -333,6 +337,9 @@ func (s *botEmployeeChatService) prepareWorker(ctx context.Context, w *botEmploy
 	if w.resources != nil {
 		return nil
 	}
+	if s.resources == nil || s.resources.WorkerFactory == nil {
+		return store.ErrBotUnsupported
+	}
 	finish := entstore.ObserveBotExecutionStage(ctx, entstore.BotStageWorkerConstruction)
 	defer func() { finish(returnErr) }()
 	entstore.ObserveBotExecutionCount(ctx, entstore.BotCounterWorkerConstruction, 0, 1)
@@ -393,19 +400,52 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 			return botChatFailure(bot.ErrorPermission, store.ErrBotForbidden)
 		}
 	}
+	// Construction can fail without manufacturing a resumed dispatch. A live
+	// parked boundary is not a join and must retain its original stop handle.
 	if w.control != nil {
 		s.mu.Lock()
+		joined := workerDispatchJoined(w)
+		s.mu.Unlock()
+		if !joined {
+			return botChatFailure(bot.ErrorBlocked, store.ErrBotConflict)
+		}
+	}
+	ctx = agent.WithBotPrivateWorkerExecution(ctx)
+	if err := s.prepareWorker(ctx, w); err != nil {
+		return botChatFailure(bot.ErrorBlocked, err)
+	}
+	approvalID := w.approvalID
+	// Historical exact-action admission must precede control continuation.
+	if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerResuming, ApprovalID: approvalID, ActionDigest: digest}); err != nil {
+		return botChatFailure(bot.ErrorBlocked, err)
+	}
+	if w.control != nil {
+		if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerSettled}); err != nil {
+			return botChatFailure(bot.ErrorBlocked, err)
+		}
+		s.mu.Lock()
 		state := s.ledger.Workers[w.id]
-		command := store.BotWorkerCommandReceipt{CommandID: "approval-resume:" + w.approvalID.String(), ReceiptID: uuid.NewString(), Sequence: state.Sequence + 1}
+		command := store.BotWorkerCommandReceipt{CommandID: "approval-resume:" + approvalID.String(), ReceiptID: uuid.NewString(), Sequence: state.Sequence + 1}
 		command.RequestDigest, _ = store.BotWorkerRequestDigest(action)
 		err := s.controlEventLocked(ctx, w, store.BotWorkerContinueAccepted, store.BotWorkerEffectsKnown, &command, "", true)
 		if err == nil {
 			err = s.controlEventLocked(ctx, w, store.BotWorkerDispatchStarted, store.BotWorkerEffectsUnsettled, nil, "", false)
 		}
+		if err == nil {
+			w.pending = s.ledger.Workers[w.id].DispatchID
+		}
 		s.mu.Unlock()
 		if err != nil {
 			return botChatFailure(bot.ErrorBlocked, err)
 		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		s.mu.Lock()
+		w.control.done, w.control.cancel = make(chan struct{}), cancel
+		done := w.control.done
+		s.mu.Unlock()
+		defer close(done)
+		defer cancel()
 		defer func() {
 			status := bot.EmployeeChatCompleted
 			if returnErr != nil {
@@ -413,15 +453,10 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 			}
 			s.finishControl(ctx, w, &bot.EmployeeChatResult{WorkerID: w.id, Status: status, PrivateText: outcome.Report.Summary}, returnErr)
 		}()
+		if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerStarted}); err != nil {
+			return botChatFailure(bot.ErrorBlocked, err)
+		}
 	}
-	ctx = agent.WithBotPrivateWorkerExecution(ctx)
-	if err := s.prepareWorker(ctx, w); err != nil {
-		return botChatFailure(bot.ErrorBlocked, err)
-	}
-	if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerResuming, ApprovalID: w.approvalID, ActionDigest: digest}); err != nil {
-		return botChatFailure(bot.ErrorBlocked, err)
-	}
-	approvalID := w.approvalID
 	w.approvalID, w.actionDigest = uuid.Nil, ""
 	var result bot.RunResult
 	if prepared != nil {
@@ -598,6 +633,14 @@ func runBotEmployeeWorkerTurn(ctx context.Context, req bot.RunRequest, resources
 	cr.InjectLLM(resources.Agent.LLM)
 	cr.Run(resources.Agent, resources.SessionService, resources.Agent.LLM, nil, genai.NewContentFromText(message, "user"), message, false, "", nil, false)
 	completion := cr.Completion()
+	if resources.DrainProgress != nil {
+		// Run has joined the iterator and tools. Settle the retained worker queue
+		// before handing completion to the service, including on cancellation.
+		// Preserve its dispatch identity; settlement still checks live authority.
+		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		completion.Err = errors.Join(completion.Err, resources.DrainProgress(durable))
+		cancel()
+	}
 	// ChatAgent's stream-close fallback is not a persisted model answer. Keep
 	// no-data/no-final workers failed rather than forwarding synthetic success.
 	if completion.FinalEventID == "" {

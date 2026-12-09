@@ -12,9 +12,9 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 )
 
-// ToolInvocationReceipt attests only that authorized dispatch joined and returned.
-// Failed reports are completed invocations, never successful effect attestations.
-// It is not a source-read receipt or independent verification of external effects.
+// ToolInvocationReceipt attests that authorized dispatch joined and returned with
+// a positive result or trusted pinned read-only provenance. Ordinary failed
+// consequential invocations cannot mint it. It is never independent effect proof.
 // Its fields are private: result JSON cannot mint an invocation receipt.
 type ToolInvocationReceipt struct {
 	binding  *ToolNonexecutionReceipt
@@ -43,9 +43,19 @@ func ToolInvocationSucceeded(result map[string]any, err error) bool {
 	return true
 }
 
+// ToolInvocationProvenance is supplied by trusted runtime producers, never result JSON.
+// PinnedRead means the concrete implementation or verified classifier established
+// read-only semantics before settlement; a tool name or error string is not proof.
+type ToolInvocationProvenance uint8
+
+const (
+	ToolInvocationUnknown ToolInvocationProvenance = iota
+	ToolInvocationPinnedRead
+)
+
 // RecordToolInvocationCompletion is called only after the authorized continuation
 // joins and returns. A trusted policy is necessary but never dispatch authority.
-func RecordToolInvocationCompletion(ctx context.Context, callID, target string, args any, result map[string]any, err error) bool {
+func RecordToolInvocationCompletion(ctx context.Context, callID, target string, args any, result map[string]any, err error, provenance ...ToolInvocationProvenance) bool {
 	ledger, _ := ctx.Value(toolOutcomesKey{}).(*ToolOutcomes)
 	policy := execution.RunPolicyFromContext(ctx)
 	identity, valid := execution.BotRunIdentityFromContext(ctx)
@@ -61,6 +71,12 @@ func RecordToolInvocationCompletion(ctx context.Context, callID, target string, 
 	}
 	var policyFailure interface{ ApprovalRequired() bool }
 	if errors.As(err, &policyFailure) {
+		return false
+	}
+	// A joined failed consequential invocation has not settled its effects.
+	// Only pinned read-only provenance permits recovery without an independent outcome.
+	pinnedRead := len(provenance) == 1 && provenance[0] == ToolInvocationPinnedRead
+	if !ToolInvocationSucceeded(result, err) && !pinnedRead {
 		return false
 	}
 	binding := NewToolNonexecutionOutcome(ctx, callID, target, args, ToolFeedbackTerminal).Nonexecution

@@ -147,8 +147,9 @@ func TestBotBudgetComposedHTTP(t *testing.T) {
 					if run.Work == nil || run.Report.Work == nil || !reflect.DeepEqual(run.Report.Work, run.Work) {
 						t.Fatalf("budget stop projected stale work: work=%+v report=%+v", run.Work, run.Report.Work)
 					}
-					// Employee uses the shared accounting ledger rather than reinstating
-					// historic per-run caps. Both estimates must still be charged.
+					// Accounting-only runs ignore historic per-run admission estimates
+					// and charge only provider-reported usage. No tariff is configured
+					// for this controlled model, so cost must remain unknown.
 					if run.Status != store.RunSucceeded || run.Report.Failure != nil {
 						t.Fatalf("accounting-only run failed: %+v", run)
 					}
@@ -156,7 +157,7 @@ func TestBotBudgetComposedHTTP(t *testing.T) {
 					if f.pool.calls != expectedCalls || !f.model.called {
 						t.Fatalf("effects=%d model called=%t", f.pool.calls, f.model.called)
 					}
-					if run.Usage.InputTokens != 20 || run.Usage.OutputTokens != 12 || run.Usage.ToolCalls != 1 || len(run.Report.Unchanged) != 2 || estimates == 0 {
+					if run.Usage.InputTokens != 20 || run.Usage.OutputTokens != 12 || run.Usage.ToolCalls != 1 || run.Usage.CostMicros != nil || len(run.Report.Unchanged) != 2 || estimates != 0 {
 						t.Fatalf("Employee/private Chat accounting or evidence lost: %+v estimates=%d", run, estimates)
 					}
 					estimatesBeforeReconcile := estimates

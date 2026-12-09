@@ -3,8 +3,11 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/SAP/astonish/pkg/api"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
@@ -50,10 +53,14 @@ func TestBotFinalOutcomeWireOneEvent(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	payload["_projection"] = map[string]any{"event_id": "home/final/0"}
-	raw, _ = json.Marshal(payload)
+	payload["invocationId"] = "bot-report:" + run.String()
+	projection := api.SessionEventProjection{Cursor: 1, SessionID: home, RunID: run, Events: []api.ChatEvent{{ID: "home/final/0", Type: "bot_final_outcome_v1", Data: payload, Timestamp: time.Now()}}}
+	frames, err := projection.BotFrames(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := client.SSEEvent{Type: frames[0].Type, ID: fmt.Sprintf("%s:1", home), Data: string(frames[0].Data)}
 	mapper := &botTranscriptMapper{}
-	frame := client.SSEEvent{Type: "bot_final_outcome_v1", Data: string(raw)}
 	mapped, err := mapper.mapFrame(frame)
 	if err != nil || len(mapped) != 1 || mapped[0].Kind != events.KindBotFinalOutcome || mapped[0].BotFinalOutcome.FinalText != o.FinalText {
 		t.Fatalf("not single outcome: %+v %v", mapped, err)
@@ -67,6 +74,46 @@ func TestBotFinalOutcomeWireOneEvent(t *testing.T) {
 	mapped, err = mapper.mapFrame(frame)
 	if err != nil || len(mapped) != 0 {
 		t.Fatal("replay duplicated")
+	}
+	for _, follow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watch-follow-%t", follow), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if follow {
+					fmt.Fprintf(w, "id: %s:0\nevent: replay_complete\ndata: {}\n\n", home)
+				}
+				fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", frame.ID, frame.Type, frame.Data)
+				fmt.Fprintf(w, "id: %s:1\nevent: replay_complete\ndata: {}\n\n", home)
+				w.(http.Flusher).Flush()
+				if follow {
+					<-r.Context().Done()
+				}
+			}))
+			defer server.Close()
+			watchMapper := botTranscriptMapper{}
+			transcript := events.NewTranscript()
+			transcript.BotID, transcript.SessionID = bot.String(), home.String()
+			watched := 0
+			err := (client.Bots{Client: client.NewWithConfig(server.URL), Scope: store.BotScopePersonal}).Watch(ctx, bot.String(), home.String(), "", follow, func(ev client.SSEEvent) error {
+				mapped, err := watchMapper.mapFrame(ev)
+				if err != nil {
+					return err
+				}
+				for _, event := range mapped {
+					transcript.Apply(event)
+					watched++
+				}
+				if follow {
+					cancel()
+				}
+				return nil
+			})
+			if (!follow && err != nil) || (follow && !errors.Is(err, context.Canceled)) || watched != 1 || transcript.Streaming || len(transcript.Items) != 1 {
+				t.Fatalf("watch outcome: follow=%t count=%d transcript=%+v err=%v", follow, watched, transcript, err)
+			}
+		})
 	}
 	payload["private_trace"] = "reject"
 	raw, _ = json.Marshal(payload)

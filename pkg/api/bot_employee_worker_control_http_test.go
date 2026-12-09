@@ -188,8 +188,9 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 				entered, release := make(chan struct{}), make(chan struct{})
 				var constructions, dispatches, clockOffset atomic.Int64
 				read, e := functiontool.New(functiontool.Config{Name: "read_file", Description: "Scoped inspection"}, func(c tool.Context, _ map[string]any) (map[string]any, error) {
-					dispatches.Add(1)
-					close(entered)
+					if dispatches.Add(1) == 1 {
+						close(entered)
+					}
 					if scenario == "approval" {
 						return map[string]any{"content": "PRIVATE_HTTP_EVIDENCE"}, nil
 					}
@@ -281,7 +282,9 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 					req.Run.Lease, req.Run.Status = lease, store.RunRunning
 					guard = employeeInteractiveAllowGuard{}
 					finalModel := &agentCheckModel{run: func(c context.Context, q *model.LLMRequest) iter.Seq2[*model.LLMResponse, error] {
-						return NewMockLLM(TextTurn("The exact approved action completed.")).GenerateContent(c, q, false)
+						return func(yield func(*model.LLMResponse, error) bool) {
+							yield(nil, errors.New("final report interrupted after exact action"))
+						}
 					}}
 					resumeAdapter, err := NewBotChatRuntimeAdapter(func(c context.Context, q bot.RunRequest) (*BotChatResources, error) {
 						r, e := factory(c, q)
@@ -294,7 +297,7 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 						t.Fatal(err)
 					}
 					resumed, err := resumeAdapter.Resume(workerCtx, req, func(context.Context, bot.RuntimeEvent) error { return nil })
-					if err != nil || dispatches.Load() != 1 {
+					if err == nil || dispatches.Load() != 1 {
 						t.Fatalf("exact resume: %+v %v effects=%d", resumed, err, dispatches.Load())
 					}
 					if _, err := resumeAdapter.Resume(workerCtx, req, func(context.Context, bot.RuntimeEvent) error { return nil }); err == nil {
@@ -304,6 +307,77 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 						if state.Lifecycle != store.BotWorkerCompleted || state.Settlement != store.BotWorkerEffectsKnown {
 							t.Fatalf("approval control not settled: %+v", state)
 						}
+					}
+					// Reconstruct A's actual resume transcript, then obtain B through
+					// a fresh joined continuation and authenticate its DB replay.
+					rows, e := ss.(store.BotTranscriptReader).ReadBotTranscript(workerCtx, req.Run.SessionID, 0, 200)
+					if e != nil {
+						t.Fatal(e)
+					}
+					var history []*session.Event
+					for _, row := range rows {
+						history = append(history, row.Event)
+					}
+					workerLLM = NewMockLLM(ToolCallTurn("read_file", map[string]any{"path": "second-source"}), TextTurn("PRIVATE_SECOND_WORKER"))
+					captureB := &botApprovalCapture{store: repo, req: req}
+					ctxB := agent.WithBotPolicyRuntime(execution.WithBotTurnAuthorizer(workerCtx, auth), agent.BotPolicyRuntime{Classifier: botChatTestClassifier{}, Guard: employeeInteractiveUnitGuard{}, Approvals: captureB})
+					serviceB := &botEmployeeChatService{req: req, owner: ctxB, resources: service.resources, capture: captureB, workers: map[string]*botEmployeeWorker{}}
+					defer serviceB.close()
+					if e := serviceB.restore(botConversationAppendEvents{appended: history}); e != nil {
+						t.Fatal(e)
+					}
+					var workerID string
+					for id := range serviceB.workers {
+						workerID = id
+					}
+					state := serviceB.ledger.Workers[workerID]
+					continued, e := serviceB.Continue(bot.WithEmployeeWorkerInvocation(ctxB, bot.EmployeeWorkerInvocation{FunctionCallID: "second-approval", OriginalRun: &req}), bot.EmployeeWorkerContinueRequest{WorkerID: workerID, ExpectedSequence: state.Sequence, Message: "Inspect a different source"})
+					if e != nil {
+						t.Fatal(e)
+					}
+					boundary, e := serviceB.Await(ctxB, bot.EmployeeWorkerAwaitRequest{WorkerID: workerID, ExpectedSequence: continued.Snapshot.Sequence, Condition: bot.EmployeeWorkerWaitBoundary, WaitMillis: 1000})
+					if e != nil || boundary.Lifecycle != store.BotWorkerWaitingApproval {
+						t.Fatalf("B wait: %+v %v", boundary, e)
+					}
+					serviceB.joinWorkers()
+					waitingB, ok := captureB.checkpoint()
+					if !ok {
+						t.Fatal("missing B")
+					}
+					freshB, loadErr := repo.(store.BotWorkStore).LoadWork(workerCtx, lease)
+					if loadErr != nil {
+						t.Fatal(loadErr)
+					}
+					waitingB.Report.Work = store.BuildBotWorkProjection(freshB)
+					messageB := bot.EmployeeMessageFallback(waitingB.Status, waitingB.Report, nil)
+					waitingB.Report.EmployeeMessage = &messageB
+					if e := repo.CommitRun(workerCtx, store.BotRunCommit{Lease: lease, Status: waitingB.Status, Checkpoint: waitingB.Checkpoint, Report: waitingB.Report, Usage: waitingB.Usage}); e != nil {
+						t.Fatalf("B commit: %v work-validation=%v message=%v report=%+v", e, store.ValidateBotWorkCompletion(freshB, store.BotRunCommit{Lease: lease, Status: waitingB.Status, Report: waitingB.Report}), waitingB.Report.ValidateEmployeeMessage(waitingB.Status, freshB), waitingB.Report)
+					}
+					approvalB := captureB.approval
+					if approvalB.ID == approval.ID || approvalB.ActionDigest == approval.ActionDigest || dispatches.Load() != 1 {
+						t.Fatal("B lost distinct exact nonexecution")
+					}
+					request("POST", "/api/studio/bots/"+b.ID.String()+"/approvals/"+approvalB.ID.String()+"/approve-and-continue", `{"action_digest":"`+approvalB.ActionDigest+`"}`, 202)
+					input, e = repo.(store.BotRuntimeStore).LoadRunInput(ctx, b.ID, req.Run.ID)
+					if e != nil {
+						t.Fatal(e)
+					}
+					lease, e = repo.ClaimRun(workerCtx, store.BotClaimRequest{BotID: b.ID, RunID: req.Run.ID, WorkerID: "second-resume", ExpiresAt: time.Now().Add(time.Minute)})
+					if e != nil {
+						t.Fatal(e)
+					}
+					req.Run = input.Run
+					req.Run.Lease, req.Run.Status = lease, store.RunRunning
+					finalModel.run = func(c context.Context, q *model.LLMRequest) iter.Seq2[*model.LLMResponse, error] {
+						return NewMockLLM(TextTurn("The exact approved action completed.")).GenerateContent(c, q, false)
+					}
+					resumedB, e := resumeAdapter.Resume(workerCtx, req, func(context.Context, bot.RuntimeEvent) error { return nil })
+					if e != nil || resumedB.Status != store.RunSucceeded || dispatches.Load() != 2 {
+						t.Fatalf("B exact resume: %+v %v effects=%d", resumedB, e, dispatches.Load())
+					}
+					if _, e := resumeAdapter.Resume(workerCtx, req, func(context.Context, bot.RuntimeEvent) error { return nil }); e == nil {
+						t.Fatal("B consumed replay")
 					}
 					home := request("GET", "/api/studio/bots/"+b.ID.String()+"/sessions/"+b.HomeSessionID.String()+"/events", "", 200)
 					for _, private := range []string{"PRIVATE_HTTP_EVIDENCE", "PRIVATE_HTTP_WORKER", store.BotPrivateWorkerControlKey} {

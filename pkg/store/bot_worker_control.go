@@ -387,7 +387,7 @@ func ReduceBotWorkerControl(s BotWorkerControlState, e BotPrivateWorkerControlEn
 		s.ApprovalID = e.ApprovalID
 		s.ActionDigest = e.ActionDigest
 	}
-	if e.Event == BotWorkerContinueAccepted {
+	if e.Event == BotWorkerContinueAccepted || e.Event == BotWorkerStopJoined {
 		s.ApprovalID = uuid.Nil
 		s.ActionDigest = ""
 	}

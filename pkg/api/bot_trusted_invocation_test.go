@@ -96,7 +96,7 @@ func TestBotTrustedInvocationFailureBoundary(t *testing.T) {
 			}
 			observation := cr.observeBotToolOutcome("tool", response)
 			if mode == "error" || mode == "exit" {
-				if !observation.Recoverable || bot.ToolInvocationSucceeded(result, nil) || observation.SourceEligible || journal.effectState() != store.BotReportEffectsUnknown || len(cr.completion.Report.Changed) != 0 {
+				if observation.Recoverable || bot.ToolInvocationSucceeded(result, nil) || observation.SourceEligible || journal.effectState() != store.BotReportEffectsUncertain || len(cr.completion.Report.Changed) != 0 {
 					t.Fatal("failed completion promoted or blocked", observation, cr.completion.Report)
 				}
 				return

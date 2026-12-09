@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -45,6 +46,9 @@ func TestBotTrustedJoinedErrorScreenshotJourney(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.owner = execution.WithRunPolicy(execution.WithBotRunIdentity(b.owner, identity), policy)
+			// This positive journey has independently pinned read semantics, unlike
+			// arbitrary JavaScript in TestBotConsequentialJoinedFailureCannotRecover.
+			b.owner = agent.WithBotPolicyRuntime(b.owner, agent.BotPolicyRuntime{Classifier: botFactoryTestClassifier{}})
 			ctx := botBoundToolContext{Context: progressCallContext{base: b.owner}, owner: b.owner}
 			failure := errors.New("TypeError: Cannot read properties of null (reading 'textContent')")
 			result, err := b.progressTool(ctx, progressNamedTool{name: "browser_evaluate"}, map[string]any{"expression": "document.querySelector('#missing').textContent"}, func(c tool.Context, _ any) (map[string]any, error) {

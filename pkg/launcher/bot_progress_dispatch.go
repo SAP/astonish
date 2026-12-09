@@ -116,7 +116,11 @@ func (b *botFactoryBinding) beginProgress(ctx context.Context, kind store.BotPro
 func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableTool, args any, run func(tool.Context, any) (map[string]any, error)) (map[string]any, error) {
 	if !bot.ProgressExecutionEnabled(b.req) {
 		result, err := run(ctx, args)
-		bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, err)
+		provenance := bot.ToolInvocationUnknown
+		if botProgressReadOnly(ctx, t, args) {
+			provenance = bot.ToolInvocationPinnedRead
+		}
+		bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, err, provenance)
 		return result, err
 	}
 	finish, err := b.beginProgress(ctx, store.BotProgressDispatchTool, struct {
@@ -137,18 +141,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	callErr = errors.Join(callErr, call.Err())
 	outcome := store.BotProgressDispatchUncertain
-	if botProgressPinnedRead(t, args) {
+	if botProgressReadOnly(ctx, t, args) {
 		outcome = store.BotProgressDispatchSettled
-	}
-	// Native policy classification is trusted; unknown/MCP tools remain
-	// conservative. Reads may fail without creating an uncertain external write.
-	if classifier := agent.BotPolicyRuntimeFromContext(ctx).Classifier; classifier != nil {
-		raw, marshalErr := json.Marshal(args)
-		if marshalErr == nil {
-			if action, classifyErr := classifier.DescribeAction(ctx, t.Name(), raw); classifyErr == nil && action.ConstraintsVerified && action.Effect == execution.EffectRead {
-				outcome = store.BotProgressDispatchSettled
-			}
-		}
 	}
 	evidence := ""
 	if outcome == store.BotProgressDispatchSettled {
@@ -157,8 +151,12 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 		// controlled search adapter). This is not evidence of successful facts.
 		evidence = "trusted-read-dispatch:" + ctx.FunctionCallID()
 	}
-	// Completed trusted dispatch settles the invocation, not its external effects.
-	invocationCompleted := bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, callErr)
+	// A completed failed invocation is recoverable only with typed read provenance.
+	provenance := bot.ToolInvocationUnknown
+	if outcome == store.BotProgressDispatchSettled {
+		provenance = bot.ToolInvocationPinnedRead
+	}
+	invocationCompleted := bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, callErr, provenance)
 	if invocationCompleted {
 		outcome = store.BotProgressDispatchSettled
 		evidence = "tool invocation joined and returned; external effects not independently verified:" + ctx.FunctionCallID()
@@ -184,6 +182,34 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	finish(outcome, store.BotUsage{CostMicros: new(int64)}, evidence)
 	return result, callErr
+}
+
+// botProgressReadOnly uses only trusted concrete/classifier provenance. The same
+// proof is required for legacy and progress-enabled receipt consumers.
+func botProgressReadOnly(ctx context.Context, t botRunnableTool, args any) bool {
+	if botProgressPinnedRead(t, args) {
+		return true
+	}
+	classifier := agent.BotPolicyRuntimeFromContext(ctx).Classifier
+	if classifier == nil {
+		return false
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return false
+	}
+	action, err := classifier.DescribeAction(ctx, t.Name(), raw)
+	if err != nil || !action.ConstraintsVerified || action.Effect != execution.EffectRead {
+		return false
+	}
+	expected := execution.ActionDescriptor{Tool: t.Name(), Effect: execution.EffectUnknown, Arguments: raw}
+	actual := execution.ActionDescriptor{Tool: action.Tool, Effect: execution.EffectUnknown, Arguments: action.Arguments}
+	want, e1 := expected.Digest()
+	got, e2 := actual.Digest()
+	return e1 == nil && e2 == nil && want == got
 }
 
 // Only pinned built-in implementations qualify; an MCP name or annotation is

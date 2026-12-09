@@ -59,7 +59,13 @@ export function BotFilesWorkspaceShell({ name, identity, children, entries, stat
     else if (previousMode.current !== BotLibraryMode.Closed) titleRef.current?.focus()
     previousMode.current = mode
   }, [mode, mobile])
-  useEffect(() => { if (mode === BotLibraryMode.Preview && !selected) { setSelectedId(undefined); setMode(BotLibraryMode.List) } }, [mode, selected])
+  useEffect(() => {
+    // Loading and transient failures suspend access, not the selected identity.
+    // Only an authoritative disappearance or access invalidation ends preview.
+    if (mode === BotLibraryMode.Preview && (status === BotLibraryStatus.Unavailable || (status === BotLibraryStatus.Ready && !selected))) {
+      setSelectedId(undefined); setMode(BotLibraryMode.List)
+    }
+  }, [mode, selected, status])
   return <section ref={workspaceRef} aria-label="Bot workspace" className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-background text-foreground" onKeyDown={event => {
     if (event.key === 'Escape' && mode !== BotLibraryMode.Closed) { event.preventDefault(); event.stopPropagation(); mode === BotLibraryMode.Preview ? back() : close() }
   }}>

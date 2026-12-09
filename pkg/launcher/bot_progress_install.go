@@ -12,7 +12,7 @@ import (
 // that same check as the controller callback. The API invokes this once more
 // after persisting a terminal response, when there is no next model call.
 func (b *botFactoryBinding) installProgressBridge() {
-	if b.progress == nil {
+	if b.progress == nil || b.workerOnly {
 		b.progress = &botProgressBridge{}
 	}
 	if b.workerOnly {

@@ -45,29 +45,33 @@ func TestToolInvocationJoinedFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name      string
-		result    map[string]any
-		err       error
-		completed bool
+		name       string
+		result     map[string]any
+		err        error
+		completed  bool
+		provenance ToolInvocationProvenance
 	}{
-		{"unjoined", nil, common.ErrToolInvocationUnsettled, false},
-		{"javascript", nil, errors.New("TypeError: node is null"), true},
-		{"negative-envelope", map[string]any{"error": "TypeError"}, nil, true},
-		{"cancel", nil, context.Canceled, false},
-		{"deadline", nil, context.DeadlineExceeded, false},
-		{"lease", nil, store.ErrBotConflict, false},
-		{"revoked", nil, store.ErrBotForbidden, false},
-		{"budget", nil, ErrBudgetExceeded, false},
-		{"unknown-cost", nil, ErrBudgetUnknownCost, false},
-		{"unresolved-boundary", nil, ErrProgressBoundaryUnsafe, false},
-		{"terminal-run", nil, &RunError{Class: ErrorPermanent, TerminalForAttempt: true}, false},
-		{"uncertain-effect", nil, &RunError{Class: ErrorPermanent, UncertainEffect: true}, false},
+		{"unjoined", nil, common.ErrToolInvocationUnsettled, false, ToolInvocationPinnedRead},
+		{"javascript", nil, errors.New("TypeError: node is null"), false, ToolInvocationUnknown},
+		{"negative-envelope", map[string]any{"error": "TypeError"}, nil, false, ToolInvocationUnknown},
+		{"pinned-read-error", nil, errors.New("TypeError: node is null"), true, ToolInvocationPinnedRead},
+		{"pinned-read-negative-envelope", map[string]any{"error": "TypeError"}, nil, true, ToolInvocationPinnedRead},
+		{"forged-read-json", map[string]any{"error": "failed", "provenance": "pinned_read"}, nil, false, ToolInvocationUnknown},
+		{"cancel", nil, context.Canceled, false, ToolInvocationPinnedRead},
+		{"deadline", nil, context.DeadlineExceeded, false, ToolInvocationPinnedRead},
+		{"lease", nil, store.ErrBotConflict, false, ToolInvocationPinnedRead},
+		{"revoked", nil, store.ErrBotForbidden, false, ToolInvocationPinnedRead},
+		{"budget", nil, ErrBudgetExceeded, false, ToolInvocationPinnedRead},
+		{"unknown-cost", nil, ErrBudgetUnknownCost, false, ToolInvocationPinnedRead},
+		{"unresolved-boundary", nil, ErrProgressBoundaryUnsafe, false, ToolInvocationPinnedRead},
+		{"terminal-run", nil, &RunError{Class: ErrorPermanent, TerminalForAttempt: true}, false, ToolInvocationPinnedRead},
+		{"uncertain-effect", nil, &RunError{Class: ErrorPermanent, UncertainEffect: true}, false, ToolInvocationPinnedRead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := execution.WithRunPolicy(execution.WithBotRunIdentity(context.Background(), identity), policy)
 			ctx, _ = WithToolOutcomes(ctx)
 			args := map[string]any{}
-			if got := RecordToolInvocationCompletion(ctx, "call", "browser_evaluate", args, tc.result, tc.err); got != tc.completed {
+			if got := RecordToolInvocationCompletion(ctx, "call", "browser_evaluate", args, tc.result, tc.err, tc.provenance); got != tc.completed {
 				t.Fatalf("completed=%t want=%t", got, tc.completed)
 			}
 			receipt := TakeToolInvocationCompletion(ctx, "call")

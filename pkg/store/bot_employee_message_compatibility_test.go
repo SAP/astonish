@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -77,6 +79,85 @@ func TestEmployeeFallbackCurrentObservationWording(t *testing.T) {
 	}
 }
 
+// Literal fixtures derived from main base 545f32fa's formatter. They do not
+// call either current or compatibility formatters to construct expected text.
+func TestEmployeeFallbackHistoricalUncertainRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		status              RunStatus
+		reason              BotEmployeeFailureReason
+		kind                BotReportFailureKind
+		explanation, action string
+	}{
+		{"interrupted", RunInterrupted, BotEmployeeReasonInterrupted, BotReportFailureInterrupted, "The run stopped before completion could be confirmed.", "Review any recorded work before deciding whether to resume or start another run."},
+		{"authorization_denied", RunFailed, BotEmployeeReasonForbidden, BotReportFailureOperational, "Authorization did not allow the operation.", "Review the required authorization before trying again."},
+	} {
+		for _, counted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_counted_%t", tc.name, counted), func(t *testing.T) {
+				r := employeeFallbackObservationReport()
+				r.EffectState = BotReportEffectsUncertain
+				text := "I couldn't complete this request during execution. " + tc.explanation
+				if counted {
+					text += " The run recorded 1 tool observation(s); this does not confirm that all requested actions completed."
+				} else {
+					text += " The run recorded some observations; this does not confirm that all requested actions completed."
+				}
+				text += " " + tc.action
+				r.EmployeeMessage = &BotEmployeeMessage{Origin: BotEmployeeMessageFallback, Text: text, SourceDigest: r.EmployeeMessageSourceDigest(tc.status), FailureKind: tc.kind, Reason: tc.reason}
+				raw, err := json.Marshal(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var saved BotReport
+				if err := json.Unmarshal(raw, &saved); err != nil {
+					t.Fatal(err)
+				}
+				// Verify the saved source hash independently of the production digest helper.
+				source := saved
+				source.EmployeeMessage = nil
+				sourceJSON, _ := json.Marshal(struct {
+					Status RunStatus
+					Report BotReport
+				}{tc.status, source})
+				digest := sha256.Sum256(sourceJSON)
+				if saved.EmployeeMessage.SourceDigest != hex.EncodeToString(digest[:]) {
+					t.Fatal("source digest changed")
+				}
+				if err := saved.ValidateEmployeeMessageIntegrity(tc.status); err != nil {
+					t.Fatalf("exact base envelope rejected: %v", err)
+				}
+				if saved.EmployeeMessage.Text != text {
+					t.Fatal("historical text mutated")
+				}
+				for _, mutation := range []string{"text", "kind", "reason", "source", "evidence"} {
+					altered := saved
+					copy := *saved.EmployeeMessage
+					altered.EmployeeMessage = &copy
+					switch mutation {
+					case "text":
+						copy.Text += " "
+					case "kind":
+						copy.FailureKind = BotReportFailureSetup
+					case "reason":
+						copy.Reason = BotEmployeeReasonSetup
+					case "source":
+						copy.SourceDigest = strings.Repeat("a", 64)
+					case "evidence":
+						altered.Changed = nil
+						copy.SourceDigest = altered.EmployeeMessageSourceDigest(tc.status)
+					}
+					if altered.ValidateEmployeeMessageIntegrity(tc.status) == nil {
+						t.Fatalf("accepted mutation %s", mutation)
+					}
+				}
+				current := NewBotEmployeeFallback(tc.status, r, tc.reason)
+				if !strings.Contains(current.Text, "check the destination before retrying") || strings.HasPrefix(current.Text, "I couldn't complete") {
+					t.Fatalf("new warning missing: %s", current.Text)
+				}
+			})
+		}
+	}
+}
 func TestEmployeeFallbackLegacyRejectsTampering(t *testing.T) {
 	for _, mutation := range []string{"count", "suffix", "prefix", "warning", "kind", "reason", "candidate", "source", "status", "evidence", "evidence_rebound", "invalid_observation_rebound", "non_agent_rebound", "text_digest", "operation"} {
 		t.Run(mutation, func(t *testing.T) {

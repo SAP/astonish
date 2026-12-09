@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import BotArtifactView from '../BotArtifactView'
 import { teamFetch } from '@/api/teamContext'
+import { BotAPIError } from '@/api/bots'
 vi.mock('@/api/teamContext', () => ({ teamFetch: vi.fn(), getActiveTeam: () => 'team' }))
 const artifact = { id: 'artifact', home_id: 'home', relative_path: 'generated/capture.png', sha256: 'a'.repeat(64), size_bytes: 70, media_type: 'image/png', title: 'Capture' }
 beforeEach(() => { vi.clearAllMocks(); URL.createObjectURL = vi.fn(() => 'blob:safe'); URL.revokeObjectURL = vi.fn() })
@@ -47,6 +48,41 @@ it('keeps accepted thumbnail compact, opens shared image dialog, escapes and dow
  fireEvent.keyDown(document, { key: 'Escape' })
  expect(screen.queryByRole('dialog')).toBeNull()
  view.unmount(); expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:safe')
+})
+it.each([415, 503])('compact preview %i still downloads the same-origin scoped original', async status => {
+ vi.mocked(teamFetch).mockImplementation(async url => String(url).includes('download-ticket')
+  ? new Response(JSON.stringify({ url: '/api/studio/bots/bot/artifacts/artifact/download?scope=team&ticket=authorized' }))
+  : new Response('Preview unavailable', { status }))
+ const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+  expect(this.href).toContain('/api/studio/bots/bot/artifacts/artifact/download?scope=team&ticket=authorized')
+  expect(new URL(this.href).origin).toBe(window.location.origin)
+ })
+ const view = render(<BotArtifactView compact artifact={artifact} botId="bot" scope="team" />)
+ expect(screen.getByRole('button', { name: 'Download' })).not.toBeDisabled()
+ expect(await screen.findByRole('alert')).toHaveTextContent('Preview unavailable')
+ fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+ await waitFor(() => expect(click).toHaveBeenCalledOnce())
+ expect(teamFetch).toHaveBeenCalledWith('/api/studio/bots/bot/artifacts/artifact/download-ticket?scope=team', expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }))
+ view.unmount(); click.mockRestore()
+})
+it.each([401, 403, 404, 410])('compact preview %i removes byte-access actions', async status => {
+ const invalidated = vi.fn()
+ const access = { identity: 'denied', freshness: 'sha', preview: false, readBlob: vi.fn().mockRejectedValue(new BotAPIError(status, 'Unavailable')), readPreview: vi.fn(), download: vi.fn() }
+ render(<BotArtifactView compact artifact={artifact} botId="bot" scope="team" fileAccess={access} onInvalidated={invalidated} />)
+ expect(await screen.findByRole('alert')).toHaveTextContent('Unavailable')
+ expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+ expect(screen.queryByRole('img')).toBeNull()
+ expect(invalidated).toHaveBeenCalledOnce()
+})
+it('download invalidation fences a pending compact preview', async () => {
+ let resolve!: (blob: Blob) => void
+ const access = { identity: 'denied-download', freshness: 'sha', preview: false, readBlob: vi.fn(() => new Promise<Blob>(done => { resolve = done })), readPreview: vi.fn(), download: vi.fn().mockRejectedValue(new BotAPIError(403, 'Forbidden')) }
+ render(<BotArtifactView compact artifact={artifact} botId="bot" scope="team" fileAccess={access} />)
+ fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+ expect((await screen.findAllByRole('alert'))[0]).toHaveTextContent('Files unavailable')
+ await act(async () => resolve(new Blob(['png'], { type: 'image/png' })))
+ expect(screen.queryByRole('img')).toBeNull()
+ expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
 })
 it('retains compact preview denial without an active image or unscoped download', async () => {
  const access = { identity: 'denied', freshness: 'sha', preview: false, readBlob: vi.fn().mockRejectedValue(new Error('Forbidden')), readPreview: vi.fn(), download: vi.fn() }

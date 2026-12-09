@@ -114,6 +114,12 @@ func botChatToolResources(ctx context.Context, services *store.Services, cfg *co
 	if err != nil {
 		return nil, nil, err
 	}
+	// Configured search is invocation-local, not part of the static feature cache.
+	// Match scoped Chat's server selection without constructing a provider/tool.
+	selection := strings.SplitN(cfg.General.WebSearchTool, ":", 2)
+	if selection[0] == "perplexity" && len(selection) == 2 {
+		metadata = append(metadata, botChatToolMetadata{"configured_search", "perplexity_web_search"})
+	}
 	mcpConfig, err := chatruntime.LoadMCPConfigChecked(ctx, services, cfg, chatruntime.FallbackForbidden)
 	if err != nil {
 		return nil, nil, err
@@ -156,6 +162,9 @@ func botChatToolResources(ctx context.Context, services *store.Services, cfg *co
 		} else {
 			denied[identity] = true
 			denied[entry.group+"/"+entry.name] = true
+			if entry.group == "configured_search" {
+				denied[entry.name] = true
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

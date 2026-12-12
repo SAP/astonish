@@ -1,8 +1,13 @@
 package tools
 
 import (
+	"bytes"
+	"fmt"
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
+	"io"
+	"path"
 )
 
 // --- browser_start_recording ---
@@ -39,9 +44,10 @@ func BrowserStartRecording(mgr *browser.Manager) func(tool.Context, BrowserStart
 type BrowserStopRecordingArgs struct{}
 
 type BrowserStopRecordingResult struct {
-	Path            string  `json:"path"`
-	DurationSeconds float64 `json:"duration_seconds"`
-	SizeBytes       int64   `json:"size_bytes"`
+	Path            string                           `json:"path"`
+	DurationSeconds float64                          `json:"duration_seconds"`
+	SizeBytes       int64                            `json:"size_bytes"`
+	Artifact        *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
 }
 
 func BrowserStopRecording(mgr *browser.Manager) func(tool.Context, BrowserStopRecordingArgs) (BrowserStopRecordingResult, error) {
@@ -50,6 +56,32 @@ func BrowserStopRecording(mgr *browser.Manager) func(tool.Context, BrowserStopRe
 		res, err := mgr.StopRecording()
 		if err != nil {
 			return BrowserStopRecordingResult{}, err
+		}
+		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+			open := common.CompletedRecordingReaderFromContext(ctx)
+			if open == nil {
+				return BrowserStopRecordingResult{}, fmt.Errorf("scoped recording stream unavailable")
+			}
+			body, err := open(ctx, res.Path)
+			if err != nil {
+				return BrowserStopRecordingResult{}, err
+			}
+			data, readErr := io.ReadAll(io.LimitReader(body, (32<<20)+1))
+			closeErr := body.Close()
+			if readErr != nil {
+				return BrowserStopRecordingResult{}, readErr
+			}
+			if closeErr != nil {
+				return BrowserStopRecordingResult{}, closeErr
+			}
+			if int64(len(data)) != res.SizeBytes || len(data) > 32<<20 {
+				return BrowserStopRecordingResult{}, fmt.Errorf("recording size mismatch or exceeds 32 MiB")
+			}
+			receipt, produceErr := sink.Produce(ctx, common.GeneratedArtifactInput{Producer: "browser_stop_recording", CallID: ctx.FunctionCallID(), Basename: path.Base(res.Path), MediaType: "video/mp4", SizeBytes: res.SizeBytes, Body: bytes.NewReader(data)})
+			if produceErr != nil {
+				return BrowserStopRecordingResult{}, produceErr
+			}
+			return BrowserStopRecordingResult{Path: receipt.Path, SizeBytes: receipt.SizeBytes, DurationSeconds: res.DurationSeconds, Artifact: receipt}, nil
 		}
 		return BrowserStopRecordingResult{
 			Path:            res.Path,

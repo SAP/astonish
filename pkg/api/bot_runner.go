@@ -28,6 +28,9 @@ import (
 // must belong to this request. SessionService is the existing scoped store; the
 // adapter never creates/replaces sessions or changes their execution owner.
 type BotChatResources struct {
+	// BindArtifactCorrection composes the retained worker's authorized producer
+	// sink for one exact inspected immutable receipt, without rebuilding it.
+	BindArtifactCorrection func(context.Context, store.BotArtifact) (context.Context, error)
 	// RecoverFileDelivery saves existing complete text once, without model or tools.
 	RecoverFileDelivery func(context.Context, string) ([]store.BotArtifact, error)
 	// RepairFileDelivery creates a new immutable Markdown revision under the same grant.
@@ -39,6 +42,10 @@ type BotChatResources struct {
 	// ProgressDispatch attests that the factory wired this exact capability to
 	// all models and executable tool views; nil keeps progress fail-closed.
 	ProgressDispatch bot.ProgressDispatch
+	// DrainProgress settles this retained private worker's joined dispatches at
+	// terminal handoff, when no next before-model callback will drain them.
+	// It never invokes the parent's semantic progress boundary.
+	DrainProgress func(context.Context) error
 	// ModelSelection records the successful scoped resolver result, never ambient defaults.
 	ModelSelection *store.SessionPin
 	// AssessmentContext is a trusted, owner-bound read, never a model tool.
@@ -59,6 +66,10 @@ type BotChatResources struct {
 	SessionService           session.Service
 	AppName                  string
 	Cleanup                  func()
+	// CloseRun joins per-run transports and returns cleanup failures. It does not
+	// attest backend containment or authorize warm release; legacy Cleanup remains
+	// compatible but cannot provide release proof.
+	CloseRun func(context.Context) error
 	// PolicyRuntime is prepared by the trusted factory and must be the same
 	// runtime installed on its bound tools. Nil preserves explicit context wiring.
 	PolicyRuntime *agent.BotPolicyRuntime
@@ -97,15 +108,30 @@ type botEmployeeWorker struct {
 	approvalID   uuid.UUID
 	actionDigest string
 	resources    *BotChatResources
+	// Legacy Send retains correction binding without manufacturing control state.
+	correctionArtifact *store.BotArtifact
+	correctionCall     string
+	control            *botEmployeeWorkerControl
 }
 type botEmployeeChatService struct {
-	mu         sync.Mutex
-	req        bot.RunRequest
-	owner      context.Context
-	resources  *BotChatResources
-	capture    *botApprovalCapture
-	workers    map[string]*botEmployeeWorker
-	completion ChatCompletion
+	clock       *botEmployeeWorkerClock
+	lane        chan struct{}
+	laneHeld    bool
+	closed      bool
+	cleanupOnce sync.Once
+	cleanupErr  error
+	// Nonterminal waits resume sealed supervision; terminal waits join before
+	// the next parent's dispatch bookkeeping (the Await response stays bounded).
+	progressAwaited bool
+	terminalAwaited bool
+	ledger          store.BotWorkerControlLedger
+	mu              sync.Mutex
+	req             bot.RunRequest
+	owner           context.Context
+	resources       *BotChatResources
+	capture         *botApprovalCapture
+	workers         map[string]*botEmployeeWorker
+	completion      ChatCompletion
 }
 
 // The trace uses content-free runtime envelopes so private model/tool text never
@@ -184,11 +210,14 @@ func (s *botEmployeeChatService) restore(events session.Events) error {
 			return store.ErrBotInvalid
 		}
 	}
-	return nil
+	return s.restoreControl(events)
 }
 func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeChatRequest) (*bot.EmployeeChatResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, store.ErrBotConflict
+	}
 	if strings.TrimSpace(request.Message) == "" {
 		return nil, store.ErrBotInvalid
 	}
@@ -206,20 +235,70 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 		w = &botEmployeeWorker{id: uuid.NewString()}
 		s.workers[w.id] = w
 	}
+	if w.control != nil {
+		state := s.ledger.Workers[w.id]
+		if state.Lifecycle == store.BotWorkerQueued || state.Lifecycle == store.BotWorkerRunning || state.Lifecycle == store.BotWorkerParked || state.Lifecycle == store.BotWorkerStopRequested || len(w.control.steering) != 0 {
+			return &bot.EmployeeChatResult{WorkerID: w.id, Status: bot.EmployeeChatPartial, Limitations: []string{"This controlled worker must be joined through its durable control handle before another dispatch."}}, nil
+		}
+	}
 	if w.pending != "" {
 		return &bot.EmployeeChatResult{WorkerID: w.id, Status: bot.EmployeeChatPartial, Limitations: []string{"Previous private dispatch is unsettled; do not replay its effects."}}, nil
 	}
+	if request.WorkerID != "" && w.control == nil {
+		if a := s.latestInspectedArtifactLocked(); a != nil {
+			w.correctionArtifact = a
+			w.correctionCall = uuid.NewString()
+		}
+	}
+	s.mu.Unlock()
+	s.releaseParent()
+	defer s.mu.Lock() // preserve the compatibility wrapper's deferred unlock
+	if err := s.acquireLane(ctx); err != nil {
+		return nil, err
+	}
+	defer s.releaseLane()
+	ctx = agent.WithBotWorkerBoundary(ctx, &agent.BotWorkerBoundary{WorkerOnly: true, PermitTool: func(c context.Context) error { return botWorkBoundary(c, s.req) }})
+	return s.executeWorkerTurn(ctx, w, request.Message)
+}
+func (s *botEmployeeChatService) executeWorkerTurn(ctx context.Context, w *botEmployeeWorker, message string) (*bot.EmployeeChatResult, error) {
 	if err := s.prepareWorker(ctx, w); err != nil {
 		return nil, err
 	}
 	dispatch := uuid.NewString()
+	if w.control != nil {
+		s.mu.Lock()
+		dispatch = s.ledger.Workers[w.id].DispatchID
+		s.mu.Unlock()
+	}
 	if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: dispatch, Phase: botEmployeeWorkerStarted}); err != nil {
 		return nil, err
 	}
 	w.pending = dispatch
 	ctx = agent.WithBotPrivateWorkerExecution(ctx)
-	completion := runBotEmployeeWorkerTurn(ctx, s.req, w.resources, w.id, request.Message)
-	mergeBotEmployeeCompletion(&s.completion, completion)
+	s.mu.Lock()
+	var correction *store.BotArtifact
+	if w.correctionArtifact != nil {
+		a := *w.correctionArtifact
+		correction = &a
+	}
+	if w.control != nil && w.control.correctionArtifact != nil {
+		a := *w.control.correctionArtifact
+		correction = &a
+	}
+	s.mu.Unlock()
+	if correction != nil {
+		var err error
+		if w.resources.BindArtifactCorrection != nil {
+			ctx, err = w.resources.BindArtifactCorrection(ctx, *correction)
+		} else {
+			ctx, err = bindEmployeeArtifactCorrection(ctx, *correction)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	completion := runBotEmployeeWorkerTurn(ctx, s.req, w.resources, w.id, message)
+	s.mergeCompletion(completion)
 	if s.capture != nil {
 		s.capture.mu.Lock()
 		a := s.capture.approval
@@ -232,11 +311,16 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 			return &bot.EmployeeChatResult{WorkerID: w.id, Status: bot.EmployeeChatNeedsInput, Limitations: []string{"Exact private action awaits owner approval."}}, nil
 		}
 	}
-	if completion.Err != nil && !botEmployeeWorkerEstablishedFinal(completion) {
-		// A policy error alone does not prove this dispatch was nonexecuted;
-		// earlier started effects or missing responses must remain unsettled.
-		if botOnlyPolicyDenial(completion.Err) && completion.Report.EffectState == store.BotReportEffectsReadOnly && completion.Usage.ToolCalls == completion.toolResponses {
-			if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: dispatch, Phase: botEmployeeWorkerSettled}); err != nil {
+	if (completion.Err != nil || !completion.Final || completion.FinalEventID == "" || strings.TrimSpace(completion.FinalText) == "") && !botEmployeeWorkerEstablishedFinal(completion) {
+		// Settlement is separate from success: fully observed reads can fail to
+		// produce an answer without retaining a possibly effectful dispatch.
+		// The zero-call control cancellation case still joins through finishControl.
+		if botEmployeeWorkerSettledRead(completion) || (w.control != nil && completion.Usage.ToolCalls == 0 && completion.Usage.ToolCalls == completion.toolResponses && len(completion.pendingControls) == 0 && !errors.Is(completion.Err, bot.ErrProgressBoundaryUnsafe)) {
+			durable := ctx
+			if ctx.Err() != nil && s.owner != nil {
+				durable = s.owner
+			}
+			if err := s.record(durable, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: dispatch, Phase: botEmployeeWorkerSettled}); err != nil {
 				return nil, err
 			}
 			w.pending = ""
@@ -255,10 +339,16 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 	}
 	return &bot.EmployeeChatResult{WorkerID: w.id, Status: status, PrivateText: completion.FinalText, Artifacts: completion.Report.Artifacts, Limitations: limitations}, nil
 }
-func (s *botEmployeeChatService) prepareWorker(ctx context.Context, w *botEmployeeWorker) error {
+func (s *botEmployeeChatService) prepareWorker(ctx context.Context, w *botEmployeeWorker) (returnErr error) {
 	if w.resources != nil {
 		return nil
 	}
+	if s.resources == nil || s.resources.WorkerFactory == nil {
+		return store.ErrBotUnsupported
+	}
+	finish := entstore.ObserveBotExecutionStage(ctx, entstore.BotStageWorkerConstruction)
+	defer func() { finish(returnErr) }()
+	entstore.ObserveBotExecutionCount(ctx, entstore.BotCounterWorkerConstruction, 0, 1)
 	memory := session.InMemoryService()
 	created, err := memory.Create(ctx, &session.CreateRequest{AppName: s.resources.AppName, UserID: s.req.Bot.OwnerID.String(), SessionID: w.id})
 	if err != nil {
@@ -295,7 +385,7 @@ func (s *botEmployeeChatService) prepareWorker(ctx context.Context, w *botEmploy
 // resumeWorker is server-selected from the durable approval binding, never from
 // Employee input. The marker is persisted BEFORE dispatch, so restart cannot
 // replay a consumed action even when its final tool response was lost.
-func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmployeeWorker, action execution.ActionDescriptor, prepared *store.BotPreparedPlan) (bot.RunResult, error) {
+func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmployeeWorker, action execution.ActionDescriptor, prepared *store.BotPreparedPlan) (outcome bot.RunResult, returnErr error) {
 	if w == nil || s.workers[w.id] != w {
 		return botChatFailure(bot.ErrorPermission, store.ErrBotForbidden)
 	}
@@ -316,14 +406,63 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 			return botChatFailure(bot.ErrorPermission, store.ErrBotForbidden)
 		}
 	}
+	// Construction can fail without manufacturing a resumed dispatch. A live
+	// parked boundary is not a join and must retain its original stop handle.
+	if w.control != nil {
+		s.mu.Lock()
+		joined := workerDispatchJoined(w)
+		s.mu.Unlock()
+		if !joined {
+			return botChatFailure(bot.ErrorBlocked, store.ErrBotConflict)
+		}
+	}
 	ctx = agent.WithBotPrivateWorkerExecution(ctx)
 	if err := s.prepareWorker(ctx, w); err != nil {
 		return botChatFailure(bot.ErrorBlocked, err)
 	}
-	if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerResuming, ApprovalID: w.approvalID, ActionDigest: digest}); err != nil {
+	approvalID := w.approvalID
+	// Historical exact-action admission must precede control continuation.
+	if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerResuming, ApprovalID: approvalID, ActionDigest: digest}); err != nil {
 		return botChatFailure(bot.ErrorBlocked, err)
 	}
-	approvalID := w.approvalID
+	if w.control != nil {
+		if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerSettled}); err != nil {
+			return botChatFailure(bot.ErrorBlocked, err)
+		}
+		s.mu.Lock()
+		state := s.ledger.Workers[w.id]
+		command := store.BotWorkerCommandReceipt{CommandID: "approval-resume:" + approvalID.String(), ReceiptID: uuid.NewString(), Sequence: state.Sequence + 1}
+		command.RequestDigest, _ = store.BotWorkerRequestDigest(action)
+		err := s.controlEventLocked(ctx, w, store.BotWorkerContinueAccepted, store.BotWorkerEffectsKnown, &command, "", true)
+		if err == nil {
+			err = s.controlEventLocked(ctx, w, store.BotWorkerDispatchStarted, store.BotWorkerEffectsUnsettled, nil, "", false)
+		}
+		if err == nil {
+			w.pending = s.ledger.Workers[w.id].DispatchID
+		}
+		s.mu.Unlock()
+		if err != nil {
+			return botChatFailure(bot.ErrorBlocked, err)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		s.mu.Lock()
+		w.control.done, w.control.cancel = make(chan struct{}), cancel
+		done := w.control.done
+		s.mu.Unlock()
+		defer close(done)
+		defer cancel()
+		defer func() {
+			status := bot.EmployeeChatCompleted
+			if returnErr != nil {
+				status = bot.EmployeeChatFailed
+			}
+			s.finishControl(ctx, w, &bot.EmployeeChatResult{WorkerID: w.id, Status: status, PrivateText: outcome.Report.Summary}, returnErr)
+		}()
+		if err := s.record(ctx, botEmployeeWorkerTrace{WorkerID: w.id, DispatchID: w.pending, Phase: botEmployeeWorkerStarted}); err != nil {
+			return botChatFailure(bot.ErrorBlocked, err)
+		}
+	}
 	w.approvalID, w.actionDigest = uuid.Nil, ""
 	var result bot.RunResult
 	if prepared != nil {
@@ -354,7 +493,7 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 				// conversation; each subsequent effect must obtain fresh authority.
 				bridge.Resume = nil
 				completion := runBotEmployeeWorkerTurn(ctx, s.req, w.resources, w.id, "Continue the original approved plan from its saved progress. Do not repeat completed effects. Record verified progress and Results; consent is not an effect grant.")
-				mergeBotEmployeeCompletion(&s.completion, completion)
+				s.mergeCompletion(completion)
 				err = completion.Err
 				if waiting, ok := s.capture.checkpoint(); ok {
 					result, err = waiting, nil
@@ -383,7 +522,7 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 		w.resources.Agent.LLM = &botResumeModel{LLM: original, action: action, guard: guard}
 		completion := runBotEmployeeWorkerTurn(ctx, s.req, w.resources, w.id, "Continue only the saved approved private action once.")
 		w.resources.Agent.LLM = original
-		mergeBotEmployeeCompletion(&s.completion, completion)
+		s.mergeCompletion(completion)
 		err = completion.Err
 		if err == nil && guard.unconsumed() {
 			err = store.ErrBotForbidden
@@ -436,11 +575,20 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 }
 
 func (s *botEmployeeChatService) close() {
-	for _, w := range s.workers {
-		if w.resources != nil {
-			w.resources.Cleanup()
+	s.cleanupOnce.Do(func() {
+		s.joinWorkers()
+		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for _, w := range s.workers {
+			if w.resources != nil {
+				if w.resources.CloseRun != nil {
+					s.cleanupErr = errors.Join(s.cleanupErr, w.resources.CloseRun(c))
+				} else if w.resources.Cleanup != nil {
+					w.resources.Cleanup()
+				}
+			}
 		}
-	}
+	})
 }
 
 type botEmployeeWorkerSessions struct {
@@ -454,7 +602,9 @@ func (s botEmployeeWorkerSessions) AppendEvent(ctx context.Context, sess session
 		if err := s.service.record(ctx, botEmployeeWorkerTrace{WorkerID: s.worker.id, DispatchID: s.worker.pending, Phase: botEmployeeWorkerEvent, Event: e}); err != nil {
 			return err
 		}
+		s.service.mu.Lock()
 		s.worker.events = append(s.worker.events, e)
+		s.service.mu.Unlock()
 	}
 	return s.Service.AppendEvent(ctx, sess, e)
 }
@@ -491,6 +641,20 @@ func runBotEmployeeWorkerTurn(ctx context.Context, req bot.RunRequest, resources
 	cr.InjectLLM(resources.Agent.LLM)
 	cr.Run(resources.Agent, resources.SessionService, resources.Agent.LLM, nil, genai.NewContentFromText(message, "user"), message, false, "", nil, false)
 	completion := cr.Completion()
+	if resources.DrainProgress != nil {
+		// Run has joined the iterator and tools. Settle the retained worker queue
+		// before handing completion to the service, including on cancellation.
+		// Preserve its dispatch identity; settlement still checks live authority.
+		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		completion.Err = errors.Join(completion.Err, resources.DrainProgress(durable))
+		cancel()
+	}
+	// ChatAgent's stream-close fallback is not a persisted model answer. Keep
+	// no-data/no-final workers failed rather than forwarding synthetic success.
+	if completion.FinalEventID == "" {
+		completion.Final = false
+		completion.FinalText = ""
+	}
 	completion.Report.EffectState = journal.effectState()
 	if resources.PublishedFiles != nil {
 		completion.Report.Artifacts = resources.PublishedFiles()
@@ -517,9 +681,11 @@ func BotChatRunBudgetFromContext(ctx context.Context) execution.RunBudget {
 }
 
 type botChatActiveRun struct {
-	lease     store.BotLease
-	principal execution.Principal
-	cancel    context.CancelFunc
+	lease      store.BotLease
+	principal  execution.Principal
+	cancel     context.CancelFunc
+	done       chan struct{}
+	cleanupErr *error // published before done closes
 }
 
 // BotChatRuntimeAdapter implements Runtime using the production ChatRunner. It
@@ -529,6 +695,7 @@ type BotChatRuntimeAdapter struct {
 	factory BotChatAgentFactory
 	mu      sync.Mutex
 	active  map[store.RunID]botChatActiveRun
+	joined  map[store.BotID]botChatActiveRun // last joined invocation per owner
 }
 
 var _ bot.Runtime = (*BotChatRuntimeAdapter)(nil)
@@ -544,7 +711,21 @@ func botChatFailure(class bot.RunErrorClass, cause error) (bot.RunResult, error)
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
 		class = bot.ErrorInterrupted
 	}
-	report := store.BotReport{Summary: "I couldn't complete the requested work.", Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, TechnicalDetails: "An operational failure stopped the requested work."}}
+	report := store.BotReport{Summary: "The execution stopped before a publishable result was available.", Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, TechnicalDetails: "An operational failure stopped the requested work."}}
+	if errors.Is(cause, bot.ErrProgressBoundaryUnsafe) {
+		// Fixed diagnostic categories preserve the actual stop without exposing
+		// arbitrary tool/provider bodies or tenant identifiers in report text.
+		report.Summary = "I couldn't continue because a tool or model dispatch remains unsettled."
+		report.Failure.TechnicalDetails = "Progress stopped at an unsettled tool or model dispatch; reconcile the pending or explicitly unresolved execution before continuing."
+	}
+	if errors.Is(cause, store.ErrBotConflict) {
+		report.Summary = "I couldn't continue because the execution lease or work revision changed."
+		report.Failure.TechnicalDetails = "The execution lease or work revision changed; the stale attempt cannot continue."
+	}
+	if errors.Is(cause, store.ErrBotForbidden) {
+		report.Summary = "I couldn't continue because current execution authorization was denied or revoked."
+		report.Failure.TechnicalDetails = "Current scoped execution authorization was denied or revoked."
+	}
 	if message, ok := bot.BudgetFailureMessage(cause); ok && class != bot.ErrorInterrupted {
 		class = bot.ErrorBudget
 		report.Summary = message
@@ -574,6 +755,12 @@ func botChatFailure(class bot.RunErrorClass, cause error) (bot.RunResult, error)
 		report.Unverified = []string{"The action outcome is uncertain; reconcile it before any retry. Never replay the saved action."}
 	}
 	message := bot.EmployeeMessageFallback(status, report, cause)
+	// Persist the closed reason before work/report normalization loses the error.
+	report.Failure.Reason = message.Reason
+	if report.Failure.Kind == store.BotReportFailureOperational && store.BotOperationalBlockerReason(message.Reason) {
+		report.Summary = message.Text
+	}
+	message = bot.EmployeeMessageFallback(status, report, cause)
 	report.EmployeeMessage = &message
 	return bot.RunResult{Status: status, Failure: failure, Report: report}, failure
 }
@@ -723,9 +910,21 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 		a.mu.Unlock()
 		return botChatFailure(bot.ErrorBlocked, store.ErrBotConflict)
 	}
-	a.active[req.Run.ID] = botChatActiveRun{lease: req.Run.Lease, principal: req.Principal, cancel: cancel}
+	var cleanupErr error
+	done := make(chan struct{})
+	active := botChatActiveRun{lease: req.Run.Lease, principal: req.Principal, cancel: cancel, done: done, cleanupErr: &cleanupErr}
+	a.active[req.Run.ID] = active
 	a.mu.Unlock()
-	defer func() { a.mu.Lock(); delete(a.active, req.Run.ID); a.mu.Unlock() }()
+	defer func() {
+		a.mu.Lock()
+		delete(a.active, req.Run.ID)
+		if a.joined == nil {
+			a.joined = make(map[store.BotID]botChatActiveRun)
+		}
+		a.joined[req.Bot.ID] = active
+		close(done)
+		a.mu.Unlock()
+	}()
 	var modelSelection *store.SessionPin
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -788,6 +987,8 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 	workerService := &botEmployeeChatService{req: req, workers: make(map[string]*botEmployeeWorker)}
 	defer workerService.close()
 	ctx = bot.WithEmployeeChatService(ctx, workerService)
+	ctx = bot.WithEmployeeWorkerControlService(ctx, workerService)
+	ctx = agent.WithBotWorkerBoundary(ctx, workerService.parentBoundary())
 	factoryTiming := entstore.ObserveBotExecutionStage(ctx, entstore.BotStageFactory)
 	resources, err := a.factory(ctx, req)
 	factoryTiming(err)
@@ -798,13 +999,24 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 		selected := *resources.ModelSelection
 		modelSelection = &selected
 	}
-	if resources != nil && resources.Cleanup != nil {
-		defer resources.Cleanup()
+	if resources != nil {
+		defer func() {
+			workerService.close() // workers join before borrowed executor cleanup
+			c, release := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer release()
+			if resources.CloseRun != nil {
+				cleanupErr = resources.CloseRun(c)
+			} else if resources.Cleanup != nil {
+				resources.Cleanup()
+			}
+			cleanupErr = errors.Join(workerService.cleanupErr, cleanupErr)
+			err = errors.Join(err, cleanupErr)
+		}()
 	}
 	if err != nil {
 		return botChatFactoryFailure(ctx, err)
 	}
-	if resources == nil || resources.Agent == nil || resources.Agent.LLM == nil || resources.SessionService == nil || resources.AppName == "" || resources.Cleanup == nil {
+	if resources == nil || resources.Agent == nil || resources.Agent.LLM == nil || resources.SessionService == nil || resources.AppName == "" || (resources.Cleanup == nil && resources.CloseRun == nil) {
 		return botChatFailure(bot.ErrorPermanent, store.ErrBotUnsupported)
 	}
 	if req.Run.IsInteractiveChat() && req.Mandate == nil {
@@ -1140,9 +1352,19 @@ func runBotChatAttempt(ctx context.Context, req bot.RunRequest, resources *BotCh
 		completion.Report.EffectState = journal.effectState()
 	}
 	if employee, ok := bot.EmployeeChatServiceFromContext(ctx).(*botEmployeeChatService); ok {
+		employee.releaseParent()
 		employee.mu.Lock()
+		completion.Err = errors.Join(completion.Err, employee.finalizationErrorLocked())
 		mergeBotEmployeeCompletion(&completion, employee.completion)
-		employee.completion = ChatCompletion{}
+		// Drain execution usage once, but keep exact inspection/correction receipts
+		// through the subsequent Employee decision and finalization barrier.
+		retained := make(map[string]string)
+		for key, value := range employee.completion.reportBodies {
+			if strings.HasPrefix(key, "employee-inspection:") || strings.HasPrefix(key, "employee-correction:") || strings.HasPrefix(key, "employee-correction-result:") {
+				retained[key] = value
+			}
+		}
+		employee.completion = ChatCompletion{reportBodies: retained}
 		employee.mu.Unlock()
 	}
 	if controller := bot.ProgressControllerFromContext(ctx); controller != nil && controller.Boundary != nil {
@@ -1290,8 +1512,8 @@ func (a *BotChatRuntimeAdapter) Cancel(ctx context.Context, lease store.BotLease
 		return store.ErrBotForbidden
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	active, exists := a.active[lease.RunID]
+	a.mu.Unlock()
 	if !exists {
 		return nil
 	}
@@ -1300,6 +1522,40 @@ func (a *BotChatRuntimeAdapter) Cancel(ctx context.Context, lease store.BotLease
 	}
 	active.cancel()
 	return nil
+}
+
+// JoinRun waits for exact-run host cleanup outside the adapter lock. It is not a
+// physical-release verifier. Missing local state after restart cannot attest release.
+func (a *BotChatRuntimeAdapter) JoinRun(ctx context.Context, lease store.BotLease) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p, ok := execution.PrincipalFromContext(ctx)
+	if !ok || p.Validate() != nil {
+		return store.ErrBotForbidden
+	}
+	a.mu.Lock()
+	active, exists := a.active[lease.RunID]
+	if !exists {
+		active, exists = a.joined[lease.BotID]
+		exists = exists && active.lease.RunID == lease.RunID
+	}
+	a.mu.Unlock()
+	if !exists {
+		return nil
+	}
+	if !reflect.DeepEqual(p, active.principal) || lease.BotID != active.lease.BotID || lease.Fence != active.lease.Fence || lease.WorkerID != active.lease.WorkerID {
+		return store.ErrBotForbidden
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-active.done:
+		if active.cleanupErr != nil {
+			return *active.cleanupErr
+		}
+		return nil
+	}
 }
 
 // Uses Chat's actual ADK content, not report summaries or a second transcript format.

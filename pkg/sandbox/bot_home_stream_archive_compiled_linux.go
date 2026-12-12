@@ -24,7 +24,15 @@ import (
 // otherwise this operation acquires that same lock itself. It is not a request
 // field and this operation is never registered as a model tool.
 func RunBotHomeArchive(home, private *os.File, input io.Reader, output io.Writer, admissionHeld bool) error {
-	p := &compiledHomeArchive{home: home, private: private, in: bufio.NewReaderSize(input, 65536), out: output}
+	return runBotHomeArchiveWithPolicy(home, private, input, output, admissionHeld, RootIDMapV1)
+}
+func runBotHomeArchiveWithPolicy(home, private *os.File, input io.Reader, output io.Writer, admissionHeld bool, policy publicOwnershipPolicy) error {
+	p := &compiledHomeArchive{policy: policy, home: home, private: private, in: bufio.NewReaderSize(input, 65536), out: output}
+	if policy == NativeWorkloadV1 {
+		if err := validatePublicTree(home, policy, false); err != nil {
+			return err
+		}
+	}
 	// Permit a manifest plus its bounded request envelope, without buffering bodies.
 	var line []byte
 	for {
@@ -102,6 +110,7 @@ const (
 )
 
 type compiledHomeArchive struct {
+	policy        publicOwnershipPolicy
 	home, private *os.File
 	in            *bufio.Reader
 	out           io.Writer
@@ -267,6 +276,11 @@ func (p *compiledHomeArchive) export() error {
 	if err = p.emit(m); err != nil {
 		return err
 	}
+	if _, ok := p.out.(interface{ Ready() error }); ok {
+		if err = fileServiceEngineReady(p.out, nil); err != nil {
+			return err
+		}
+	}
 	if err = p.approved(); err != nil {
 		return err
 	}
@@ -358,6 +372,11 @@ func (p *compiledHomeArchive) restore() (err error) {
 	if err = p.emit(map[string]bool{"commit": true}); err != nil {
 		return err
 	}
+	if _, ok := p.out.(interface{ Ready() error }); ok {
+		if err = fileServiceEngineReady(p.out, nil); err != nil {
+			return err
+		}
+	}
 	if err = p.approved(); err != nil {
 		return err
 	}
@@ -366,11 +385,20 @@ func (p *compiledHomeArchive) restore() (err error) {
 		if !e.Directory {
 			continue
 		}
+		// Native public directories are published with their final 0700 mode.
+		// Do not chmod a mutable path after publication: compute may replace it.
+		if p.policy == NativeWorkloadV1 && e.Root == BotHomeArchiveHome {
+			continue
+		}
 		d, e2 := homeOpen(p.root(e.Root), e.Path, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 		if e2 != nil {
 			return e2
 		}
-		err = unix.Fchmod(int(d.Fd()), e.Mode)
+		mode := e.Mode
+		if p.policy == NativeWorkloadV1 || e.Root == BotHomeArchivePrivate {
+			mode = 0700
+		}
+		err = unix.Fchmod(int(d.Fd()), mode)
 		if err == nil {
 			err = d.Sync()
 		}
@@ -392,14 +420,33 @@ func (p *compiledHomeArchive) restoreEntry(e BotHomeArchiveEntry) (err error) {
 	if err != nil {
 		return err
 	}
-	d, err := homeDir(p.root(e.Root), parts[:len(parts)-1], false)
+	policy := RootIDMapV1
+	if e.Root == BotHomeArchiveHome {
+		policy = p.policy
+	}
+	d, err := publicDir(p.root(e.Root), parts[:len(parts)-1], false, policy)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, d.Close()) }()
 	name := parts[len(parts)-1]
 	if e.Directory {
+		if policy == NativeWorkloadV1 {
+			return createNativePublicDir(d, name, p.private)
+		}
 		if err = unix.Mkdirat(int(d.Fd()), name, 0700); err != nil {
+			return err
+		}
+		created, err := homeOpen(p.root(e.Root), e.Path, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		if err != nil {
+			return err
+		}
+		err = assignNewPublic(created, policy)
+		if err == nil {
+			err = created.Sync()
+		}
+		err = errors.Join(err, created.Close())
+		if err != nil {
 			return err
 		}
 		return d.Sync()
@@ -409,6 +456,9 @@ func (p *compiledHomeArchive) restoreEntry(e BotHomeArchiveEntry) (err error) {
 		return err
 	}
 	err = func() error {
+		if err := assignNewPublic(f, policy); err != nil {
+			return err
+		}
 		if _, err := homeStat(f, true); err != nil {
 			return err
 		}
@@ -419,7 +469,11 @@ func (p *compiledHomeArchive) restoreEntry(e BotHomeArchiveEntry) (err error) {
 		if hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
 			return errors.New("restore digest mismatch")
 		}
-		if err := unix.Fchmod(int(f.Fd()), e.Mode); err != nil {
+		mode := e.Mode
+		if p.policy == NativeWorkloadV1 || e.Root == BotHomeArchivePrivate {
+			mode = 0600
+		}
+		if err := unix.Fchmod(int(f.Fd()), mode); err != nil {
 			return err
 		}
 		return f.Sync()

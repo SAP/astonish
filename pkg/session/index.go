@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/pkg/store"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,22 +21,23 @@ type SessionIndex struct {
 
 // SessionMeta contains metadata about a single session.
 type SessionMeta struct {
-	DelegationIdentityKnown bool      `json:"delegationIdentityKnown,omitempty"`
-	DelegationIdentityHash  string    `json:"delegationIdentityHash,omitempty"`
-	ID                      string    `json:"id"`
-	AppName                 string    `json:"appName"`
-	UserID                  string    `json:"userId"`
-	CreatedAt               time.Time `json:"createdAt"`
-	UpdatedAt               time.Time `json:"updatedAt"`
-	Title                   string    `json:"title,omitempty"`
-	MessageCount            int       `json:"messageCount"`
-	RollbackParentID        string    `json:"rollbackParentId,omitempty"` // Original edge retained by validated rollback reparenting
-	ParentID                string    `json:"parentId,omitempty"`         // Non-empty for sub-agent sessions
-	FleetKey                string    `json:"fleetKey,omitempty"`         // Non-empty for fleet sessions
-	FleetName               string    `json:"fleetName,omitempty"`        // Human-readable fleet name
-	IssueNumber             int       `json:"issueNumber,omitempty"`      // GitHub issue number (if triggered by issue)
-	Repo                    string    `json:"repo,omitempty"`             // GitHub repo "owner/repo" (if triggered by issue)
-	WorkspaceDir            string    `json:"workspaceDir,omitempty"`     // Per-session workspace directory (for cleanup on delete)
+	FileStorage             *store.FileStorageBinding `json:"file_storage_v1,omitempty"`
+	DelegationIdentityKnown bool                      `json:"delegationIdentityKnown,omitempty"`
+	DelegationIdentityHash  string                    `json:"delegationIdentityHash,omitempty"`
+	ID                      string                    `json:"id"`
+	AppName                 string                    `json:"appName"`
+	UserID                  string                    `json:"userId"`
+	CreatedAt               time.Time                 `json:"createdAt"`
+	UpdatedAt               time.Time                 `json:"updatedAt"`
+	Title                   string                    `json:"title,omitempty"`
+	MessageCount            int                       `json:"messageCount"`
+	RollbackParentID        string                    `json:"rollbackParentId,omitempty"` // Original edge retained by validated rollback reparenting
+	ParentID                string                    `json:"parentId,omitempty"`         // Non-empty for sub-agent sessions
+	FleetKey                string                    `json:"fleetKey,omitempty"`         // Non-empty for fleet sessions
+	FleetName               string                    `json:"fleetName,omitempty"`        // Human-readable fleet name
+	IssueNumber             int                       `json:"issueNumber,omitempty"`      // GitHub issue number (if triggered by issue)
+	Repo                    string                    `json:"repo,omitempty"`             // GitHub repo "owner/repo" (if triggered by issue)
+	WorkspaceDir            string                    `json:"workspaceDir,omitempty"`     // Per-session workspace directory (for cleanup on delete)
 }
 
 // IndexData is the top-level structure of the index file.
@@ -106,7 +109,26 @@ func (idx *SessionIndex) withWriteLock(fn func() error) (err error) {
 // Save atomically replaces the whole index under the mutation locks. It does not
 // merge a previously loaded snapshot; use Add, Update or RemoveSelected for edits.
 func (idx *SessionIndex) Save(index *IndexData) error {
-	return idx.withWriteLock(func() error { return idx.saveUnsafe(index) })
+	return idx.withWriteLock(func() error {
+		live, err := idx.loadUnsafe()
+		if err != nil {
+			return err
+		}
+		for id, meta := range index.Sessions {
+			old := live.Sessions[id]
+			if !equalFileStorage(meta.FileStorage, old.FileStorage) {
+				return store.ErrBotForbidden
+			}
+		}
+		for id, meta := range live.Sessions {
+			if meta.FileStorage != nil {
+				if _, ok := index.Sessions[id]; !ok {
+					return store.ErrBotForbidden
+				}
+			}
+		}
+		return idx.saveUnsafe(index)
+	})
 }
 
 // saveUnsafe writes the index; caller must hold both mutation locks.
@@ -120,13 +142,24 @@ func (idx *SessionIndex) saveUnsafe(index *IndexData) error {
 }
 
 // Add adds a new session to the index.
-func (idx *SessionIndex) Add(meta SessionMeta) error {
+func (idx *SessionIndex) Add(meta SessionMeta) error { return idx.add(meta, false) }
+
+func (idx *SessionIndex) add(meta SessionMeta, trusted bool) error {
 	return idx.withWriteLock(func() error {
 		index, err := idx.loadUnsafe()
 		if err != nil {
 			return err
 		}
 
+		if meta.FileStorage != nil && !trusted {
+			return store.ErrBotForbidden
+		}
+		if old, ok := index.Sessions[meta.ID]; ok {
+			if old.FileStorage != nil && (meta.UserID != old.UserID || meta.AppName != old.AppName) {
+				return store.ErrBotForbidden
+			}
+			meta.FileStorage = old.FileStorage.Clone()
+		}
 		index.Sessions[meta.ID] = meta
 		return idx.saveUnsafe(index)
 	})
@@ -218,7 +251,12 @@ func (idx *SessionIndex) Update(id string, fn func(*SessionMeta)) error {
 			return fmt.Errorf("session %s not found in index", id)
 		}
 
+		original := meta
+		original.FileStorage = meta.FileStorage.Clone()
 		fn(&meta)
+		if !equalFileStorage(meta.FileStorage, original.FileStorage) || (original.FileStorage != nil && (meta.ID != original.ID || meta.UserID != original.UserID || meta.AppName != original.AppName)) {
+			return store.ErrBotForbidden
+		}
 		index.Sessions[id] = meta
 		return idx.saveUnsafe(index)
 	})
@@ -306,4 +344,66 @@ func (idx *SessionIndex) AllSessionIDs() (map[string]bool, error) {
 		ids[id] = true
 	}
 	return ids, nil
+}
+
+func equalFileStorage(a, b *store.FileStorageBinding) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// BindSessionFiles is the only mutation path for immutable server-owned storage.
+func (idx *SessionIndex) BindSessionFiles(ctx context.Context, id string, b store.FileStorageBinding) (*store.FileStorageBinding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if b.Validate() != nil {
+		return nil, store.ErrBotInvalid
+	}
+	var out *store.FileStorageBinding
+	err := idx.withWriteLock(func() error {
+		index, err := idx.loadUnsafe()
+		if err != nil {
+			return err
+		}
+		meta, ok := index.Sessions[id]
+		if !ok {
+			return fmt.Errorf("session %s not found in index", id)
+		}
+		org := store.OrgSlugFromContext(ctx)
+		if org == "" {
+			org = "local"
+		}
+		if b.OrgID != org || b.ResourceScope != store.FileResourceUser || b.OwnerID != meta.UserID || (b.Adapter == store.SharedFilesV1 && b.ResourceID != id) {
+			return store.ErrBotForbidden
+		}
+		if meta.FileStorage != nil {
+			if *meta.FileStorage != b {
+				return store.ErrBotConflict
+			}
+			out = meta.FileStorage.Clone()
+			return nil
+		}
+		meta.FileStorage = b.Clone()
+		index.Sessions[id] = meta
+		out = b.Clone()
+		return idx.saveUnsafe(index)
+	})
+	return out, err
+}
+func (idx *SessionIndex) GetSessionFileBinding(ctx context.Context, id string) (*store.FileStorageBinding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	meta, err := idx.Get(id)
+	if err != nil || meta == nil {
+		return nil, err
+	}
+	if meta.FileStorage != nil {
+		if err := meta.FileStorage.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	return meta.FileStorage.Clone(), nil
 }

@@ -32,6 +32,9 @@ func TestRestorePlatformBackupSQLiteFreshTarget(t *testing.T) {
 }
 
 func TestBotRestorePlatformBackupSQLiteRejectsSQLOnlyRecovery(t *testing.T) {
+	if backupFixtureLinuxRoot(t) {
+		return
+	}
 	for _, enable := range []bool{false, true} {
 		t.Run(fmt.Sprint(enable), func(t *testing.T) {
 			testRestorePlatformBackupSQLiteFreshTarget(t, PlatformRestoreOptions{EnableScheduledJobs: enable, IncludeTransient: enable}, true)
@@ -88,6 +91,7 @@ func testRestorePlatformBackupSQLiteFreshTarget(t *testing.T, opts PlatformResto
 		t.Fatal(err)
 	}
 	if includeBots {
+		archiveFileServiceSetup(t, source)
 		if err := os.MkdirAll(filepath.Join(sourceDir, "bot-content"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -253,6 +257,9 @@ func TestRestorePlatformBackupSQLiteMappedOrgAndTeam(t *testing.T) {
 }
 
 func TestBotRestorePlatformBackupSQLiteRejectsMappedSQLOnlyRecovery(t *testing.T) {
+	if backupFixtureLinuxRoot(t) {
+		return
+	}
 	testRestorePlatformBackupSQLiteMappedOrgAndTeam(t, true)
 }
 
@@ -299,6 +306,7 @@ func testRestorePlatformBackupSQLiteMappedOrgAndTeam(t *testing.T, includeBots b
 		t.Fatal(err)
 	}
 	if includeBots {
+		archiveFileServiceSetup(t, source)
 		if err := os.MkdirAll(filepath.Join(sourceDir, "bot-content"), 0700); err != nil {
 			t.Fatal(err)
 		}

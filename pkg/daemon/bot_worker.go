@@ -31,6 +31,9 @@ import (
 // no ordinary Chat factory or host-tool fallback is used. ChannelManager is
 // consulted only for delivery of already-authorized publication targets.
 type BotWorkerConfig struct {
+	// ToolExecutionMode is a TEST-ONLY policy override. Production leaves it nil
+	// and trusts exact enabled tools; approval harnesses explicitly select classified.
+	ToolExecutionMode *execution.ToolExecutionMode
 	ObserveExecution  func(entstore.BotExecutionTiming)
 	KnowledgeSafety   bot.KnowledgeExtractionSafety
 	KnowledgeRedactor func(context.Context, execution.Principal, store.BotScope) (*credentials.Redactor, error)
@@ -39,6 +42,7 @@ type BotWorkerConfig struct {
 	Backend           store.PlatformBackend
 	Sandbox           sandbox.Backend
 	Pool              sandbox.ToolNodePool
+	SandboxTemplates  store.SandboxTemplateStore // trusted recipe authority; nil only in custom composition
 	Prepare           func(context.Context, bot.RunRequest, *launcher.BotChatScope) (*launcher.BotChatSafeResources, error)
 	ResolveModel      func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error)
 	// Zero selects capabilities from the scoped model (or finite fallbacks).
@@ -87,6 +91,13 @@ type BotWorker struct {
 	mandateCleanup    map[execution.BotRunIdentity]*bot.MandateExecution
 }
 
+func (w *BotWorker) toolExecutionMode() execution.ToolExecutionMode {
+	if w.config.ToolExecutionMode != nil {
+		return *w.config.ToolExecutionMode
+	}
+	return execution.ToolExecutionTrusted
+}
+
 func NewBotWorker(c BotWorkerConfig) (*BotWorker, error) {
 	if c.Backend == nil || c.Sandbox == nil || c.Pool == nil || c.Prepare == nil || c.ResolveModel == nil || c.WorkerID == "" || c.ContextWindow < 0 || c.ModelOptions.MaxOutputTokens < 0 {
 		return nil, store.ErrBotUnsupported
@@ -120,7 +131,7 @@ func NewBotWorker(c BotWorkerConfig) (*BotWorker, error) {
 	factory, err := launcher.NewBotChatAgentFactory(launcher.BotChatFactoryConfig{LoadScope: w.loadScope, Prepare: w.prepareAuthorizedSchedules, ContextWindow: c.ContextWindow, ResolveContextWindow: func(ctx context.Context, llm model.LLM) int {
 		return botModelContextWindow(ctx, llm)
 	}, WrapModel: func(ctx context.Context, llm model.LLM, b execution.RunBudget) (model.LLM, error) {
-		return provider.NewBudgetLLM(llm, b, botModelBudgetOptions(llm, c.ModelOptions))
+		return provider.NewAccountingLLM(llm, b, botModelBudgetOptions(llm, c.ModelOptions))
 	}})
 	if err != nil {
 		return nil, err
@@ -229,6 +240,22 @@ func (w *BotWorker) currentInteractivePrincipal(ctx context.Context, original ex
 }
 
 type botMeteredRuntime struct{ bot.Runtime }
+
+// Preserve the optional join seam through both daemon runtime wrappers.
+func (r botMeteredRuntime) JoinRun(ctx context.Context, lease store.BotLease) error {
+	if joiner, ok := r.Runtime.(bot.RunJoiner); ok {
+		return joiner.JoinRun(ctx, lease)
+	}
+	return nil
+}
+func (r botStartupReadRuntime) JoinRun(ctx context.Context, lease store.BotLease) error {
+	r.end()
+	if joiner, ok := r.Runtime.(bot.RunJoiner); ok {
+		return joiner.JoinRun(ctx, lease)
+	}
+	return nil
+}
+
 type botControlGuard struct{}
 
 func (botControlGuard) Authorize(context.Context, execution.ActionDescriptor) (execution.PolicyDecision, error) {
@@ -629,10 +656,10 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 			// Reconcile committed intents even without queued work, including
 			// outcomes committed just before pause or worker restart.
 			if err := w.reconcileAuthorizedOperations(ctx, repo, b.ID); err != nil {
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("bots: reconcile authorized operations: %w", err))
 			}
 			if err := w.reconcilePublications(ctx, repo, b.ID); err != nil {
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("bots: reconcile publications: %w", err))
 			}
 			// Paused/stopped Bots still need expired attempts recovered; recovery
 			// records uncertainty and never requeues the run.
@@ -713,10 +740,10 @@ func (w *BotWorker) scanStore(ctx context.Context, repo store.BotStore, ss store
 
 			}
 			if err := w.synchronousLearning(ctx, repo, ss, b); err != nil {
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("bots: synchronous learning: %w", err))
 			}
 			if err := w.reconcileRetention(ctx, repo, b); err != nil {
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("bots: reconcile retention: %w", err))
 			}
 		}
 		if len(bots) < page.Limit {
@@ -753,18 +780,34 @@ func (w *BotWorker) execute(ctx context.Context, repo store.BotStore, ss store.S
 	ctx, endStartupReads := entstore.WithBotContentReadOperation(ctx)
 	defer endStartupReads() // includes every pre-runtime failure
 	ctx = w.knowledgeCommitContext(ctx, repo, ss)
+	queued, err := repo.GetRun(ctx, id, runID)
+	if err != nil {
+		return err
+	}
+	if queued.Status != store.RunQueued {
+		return store.ErrBotConflict
+	}
 	homeTiming := entstore.ObserveBotExecutionStage(ctx, entstore.BotStageHomeSession)
 	if err := w.prepareExistingBotHomeSession(ctx, repo, id); err != nil {
 		homeTiming(err)
-		return err
+		return w.recordHomePrerequisiteFailure(ctx, repo, *queued, err)
 	}
 	if err := w.prepareInteractiveHome(ctx, repo, id, runID); err != nil {
 		homeTiming(err)
+		var prerequisite *BotHomePrerequisiteError
+		if errors.As(err, &prerequisite) {
+			return w.recordHomePrerequisiteFailure(ctx, repo, *queued, err)
+		}
 		return err
 	}
 	homeTiming(nil)
 	recovery, _ := w.config.Sandbox.(sandbox.BotHomeRecoveryBackend)
 	homes := &launcher.BotHomeManager{Backend: w.config.Sandbox.(sandbox.BotHomeBackend), Recovery: recovery, Pool: w.config.Pool, Bots: repo}
+	if w.config.SandboxTemplates != nil {
+		homes.ResolveSandbox = func(ctx context.Context, template string) (launcher.BotSandboxRecipe, error) {
+			return launcher.ResolveBotSandboxRecipe(ctx, w.config.SandboxTemplates, template)
+		}
+	}
 	renewInterval := botWorkerRenewInterval
 	if renewInterval >= w.config.LeaseTTL {
 		renewInterval = w.config.LeaseTTL / 3
@@ -789,13 +832,13 @@ func (w *BotWorker) execute(ctx context.Context, repo store.BotStore, ss store.S
 				return bot.RunPreparation{}, err
 			}
 			budget, err := botRunBudget(in, time.Now())
-			return bot.RunPreparation{Authorization: auth, Budget: budget}, err
+			return bot.RunPreparation{ToolExecutionMode: w.toolExecutionMode(), Authorization: auth, Budget: budget}, err
 		}
 		allowed := in.Version.Autonomy.AllowedTools
 		if in.Run.ControlOnly() {
 			allowed = nil
 		}
-		policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: in.Version.Autonomy.Level, AllowedTools: allowed, DeniedTools: in.Version.Autonomy.DeniedTools})
+		policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, ToolExecutionMode: w.toolExecutionMode(), Level: in.Version.Autonomy.Level, AllowedTools: allowed, DeniedTools: in.Version.Autonomy.DeniedTools})
 		if err != nil {
 			return bot.RunPreparation{}, err
 		}
@@ -808,7 +851,21 @@ func (w *BotWorker) execute(ctx context.Context, repo store.BotStore, ss store.S
 	_, err = supervisor.Execute(entstore.WithEmployeeScheduleCoordinator(ctx), id, runID)
 	// Supervisor has joined private dispatch and stopped heartbeat before returning.
 	finalErr := w.completeEmployeeSchedule(ctx, repo, id, runID)
-	return errors.Join(err, finalErr, w.confirmCancelledRun(ctx, repo, id, runID), w.reconcileAuthorizedOperations(ctx, repo, id), w.reconcilePublications(ctx, repo, id))
+	return errors.Join(
+		botWorkerOperationError("supervisor execute", err),
+		botWorkerOperationError("complete employee schedule", finalErr),
+		botWorkerOperationError("confirm cancelled run", w.confirmCancelledRun(ctx, repo, id, runID)),
+		botWorkerOperationError("reconcile authorized operations", w.reconcileAuthorizedOperations(ctx, repo, id)),
+		botWorkerOperationError("reconcile publications", w.reconcilePublications(ctx, repo, id)),
+	)
+}
+
+// Keep the originating lifecycle operation visible without changing error identity.
+func botWorkerOperationError(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("bots: %s: %w", operation, err)
 }
 
 func (w *BotWorker) reconcilePublications(ctx context.Context, repo store.BotStore, id store.BotID) error {
@@ -818,7 +875,7 @@ func (w *BotWorker) reconcilePublications(ctx context.Context, repo store.BotSto
 		authority, _ := repo.(store.BotDeliveryAuthorizer)
 		notifier = botChannelNotifier{getManager: w.config.ChannelManager, authority: authority}
 	}
-	return errors.Join(terminalErr, ReconcileBotPublications(ctx, repo, id, notifier, func(c context.Context, p *store.BotPublication) error { return w.indexPublication(c, repo, p) }))
+	return errors.Join(botWorkerOperationError("employee presentations", terminalErr), botWorkerOperationError("publication intents", ReconcileBotPublications(ctx, repo, id, notifier, func(c context.Context, p *store.BotPublication) error { return w.indexPublication(c, repo, p) })))
 }
 
 // ChannelManager has no provider-receipt API. Never invent a provider ID from

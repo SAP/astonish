@@ -1,5 +1,66 @@
 # Configuration
 
+## Shared file-service operator configuration
+
+Top-level `file_service` is independent of `sandbox.enabled`. Enable it explicitly
+and supply a stable storage instance/audience matching the persistent service.
+Exactly one signing-key reference is required: `signing_key_env` or
+`signing_key_file`; resolved material must be at least 32 bytes and must survive
+restarts. References are excluded from public JSON snapshots; neither resolved
+keys nor TLS secrets belong under the shared files root or in workload mounts.
+
+Example for an **operator-provisioned HTTPS service** (names are illustrative,
+not a deployed certificate or automatic provisioning claim):
+
+```yaml
+file_service:
+  enabled: true
+  storage_instance_id: astonish-shared
+  audience: astonish-files
+  endpoint: https://astonish-files.example.internal:9394
+  signing_key_file: /run/secrets/astonish-files-signing-key
+  ca_file: /run/secrets/astonish-files-ca.pem
+  tls_server_name: astonish-files.example.internal
+  timeout_seconds: 60
+  kubernetes:
+    namespace: astonish-sandbox
+    pvc_name: astonish-shared-files
+```
+
+`InitializeFileService` validates TLS trust/server identity and probes unsigned
+request denial before installing the client. Plain HTTP is for the protected
+loopback deployment, not a remote trust bypass; there is no insecure TLS option.
+Docker daemon-managed settings are `docker.managed`, `binary`, `image`, `volume`,
+`container_name` and `port`. The named volume and compatible image must already
+exist; no host-driver directories, automatic image pull/replacement or volume
+removal is allowed. Compose owns its service independently and uses the API
+network namespace/loopback endpoint (`http://127.0.0.1:9394`), with the stable
+`ASTONISH_FILE_SERVICE_KEY` referenced via `signing_key_env` instead of the example
+file reference.
+
+**Local default (no `file_service` section).** When `file_service` is absent and the
+sandbox is enabled on the Docker backend, the daemon configures a managed local
+service itself: storage instance `local-files`, audience `astonish-files`, named
+volume `astonish-files`, the sandbox image's `/usr/local/bin/astonish-host`
+entrypoint, and a persistent 0600 signing key generated once at
+`<config dir>/file-service.key`. An explicit `file_service` section always wins.
+When `file_service` is enabled, the shared volume is mandatory for the selected
+compute backend (`docker.volume`, or `kubernetes.pvc_name`): startup fails with
+`file_service.docker.volume is required …` rather than creating sandboxes with an
+empty mount source. An endpoint-only section serves file reads but cannot mount
+Bot/Chat storage into compute.
+
+Helm `fileService.enabled` requires pre-existing signing, server TLS and CA Secrets,
+a retained shared claim in the compute namespace, suitable concurrent access
+(RWX for acceptance), and operator-managed certificate/DNS trust. API/workers get
+only signing authority/CA trust, not the shared root. Keep-policy PVC retention
+is not a backup; operators own capacity, backup and explicit adoption. Conflicting
+legacy home/shared-claim settings fail rather than creating separate new Bot claims.
+Managed warm execution additionally requires delegated writable cgroup v2 and
+idmapped public mounts for UID/GID 1000; unsupported hosts fail closed. Idle compute
+retention is not file retention, and Files access never renews that timer. See
+[backend deployment ownership](sandbox-backends.md#shared-file-service-deployment-ownership).
+
 ## Overview
 
 Astonish uses a YAML-based configuration system with two main config types: the application config (`config.yaml`) for global settings, and agent configs (flow YAML files) for workflow definitions. Configuration is loaded from `~/.config/astonish/` and supports provider credentials, channel settings, sandbox options, scheduler jobs, MCP servers, and more.

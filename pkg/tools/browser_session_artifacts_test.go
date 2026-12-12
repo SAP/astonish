@@ -1,10 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/SAP/astonish/pkg/common"
+	"image"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -463,5 +467,128 @@ func TestSessionBrowserResponseReadCancellation(t *testing.T) {
 	mgr.EnsureSessionID("other-session")
 	if mgr.ResponseCaptureFor(pg).IsActive() {
 		t.Fatal("capture crossed session")
+	}
+}
+
+type generatedCaptureSink struct {
+	calls int
+	data  []byte
+	fail  error
+}
+
+func (s *generatedCaptureSink) Produce(_ context.Context, in common.GeneratedArtifactInput) (*common.GeneratedArtifactReceipt, error) {
+	s.calls++
+	data, err := io.ReadAll(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	s.data = data
+	if s.fail != nil {
+		return nil, s.fail
+	}
+	return &common.GeneratedArtifactReceipt{ArtifactID: "saved", Path: "outputs/screenshot.png", MediaType: in.MediaType, SizeBytes: in.SizeBytes, SHA256: "digest"}, nil
+}
+func TestGeneratedArtifactScreenshotCompact(t *testing.T) {
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	sink := &generatedCaptureSink{}
+	var observed []byte
+	ctx := &toolContextStub{Context: common.WithGeneratedImageObserver(context.Background(), func(data []byte, _ string) { observed = data })}
+	got, err := saveBrowserScreenshot(ctx, sink, b.Bytes(), "png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(got)
+	if got.Artifact == nil || got.ImageBase64 != "" || strings.Contains(string(encoded), "image_base64") || !bytes.Equal(observed, b.Bytes()) || !bytes.Equal(sink.data, b.Bytes()) || sink.calls != 1 {
+		t.Fatal("binary leaked or screenshot was not saved exactly once", string(encoded))
+	}
+	sink.fail = errors.New("registration failed")
+	observed = nil
+	if _, err := saveBrowserScreenshot(ctx, sink, b.Bytes(), "png"); err == nil || observed != nil {
+		t.Fatal("failed producer became visible")
+	}
+	if _, err := saveBrowserScreenshot(ctx, sink, []byte("not png"), "png"); err == nil {
+		t.Fatal("invalid MIME accepted")
+	}
+}
+func TestGeneratedArtifactPDFBeforeReturn(t *testing.T) {
+	mgr, count := sessionArtifactBrowser(t, "")
+	mgr.WriteArtifactFunc = func(context.Context, string, string, []byte) error {
+		t.Fatal("ephemeral write instead of retained sink")
+		return nil
+	}
+	sink := &generatedCaptureSink{}
+	ctx := &toolContextStub{Context: common.WithGeneratedArtifactSink(context.Background(), sink), sessionID: "owner-session"}
+	got, err := BrowserPDF(mgr)(ctx, BrowserPDFArgs{Path: "capture.pdf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Artifact == nil || got.Path != "outputs/screenshot.png" || sink.calls != 1 || string(sink.data) != "%PDF-session" || count("Page.printToPDF") != 1 {
+		t.Fatal("PDF not saved before return", got)
+	}
+}
+
+func TestGeneratedArtifactFinalizedRecording(t *testing.T) {
+	mgr, _ := sessionArtifactBrowser(t, "")
+	stopped := false
+	mgr.ContainerStartRecordingFunc = func(_, _, _ string) (func() error, int, int, error) {
+		return func() error { stopped = true; return nil }, 100, 100, nil
+	}
+	mgr.StatArtifactFunc = func(context.Context, string, string) (int64, error) {
+		if !stopped {
+			t.Fatal("stat before finalization")
+		}
+		return 12, nil
+	}
+	sink := &generatedCaptureSink{}
+	reads := 0
+	bound := common.WithCompletedRecordingReader(common.WithGeneratedArtifactSink(context.Background(), sink), func(context.Context, string) (io.ReadCloser, error) {
+		reads++
+		if !stopped {
+			t.Fatal("read provisional recording")
+		}
+		return io.NopCloser(bytes.NewReader([]byte{0, 0, 0, 12, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})), nil
+	})
+	ctx := &toolContextStub{Context: bound, sessionID: "owner-session"}
+	if _, err := BrowserStartRecording(mgr)(ctx, BrowserStartRecordingArgs{Filename: "demo.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BrowserRecordingStatus(mgr)(ctx, BrowserRecordingStatusArgs{}); err != nil {
+		t.Fatal(err)
+	}
+	if sink.calls != 0 || reads != 0 {
+		t.Fatal("provisional output published")
+	}
+	got, err := BrowserStopRecording(mgr)(ctx, BrowserStopRecordingArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Artifact == nil || reads != 1 || sink.calls != 1 || !stopped {
+		t.Fatal("recording not finalized before save")
+	}
+}
+
+func TestGeneratedArtifactFailedRecordingDoesNotReadOrPublish(t *testing.T) {
+	mgr, _ := sessionArtifactBrowser(t, "")
+	mgr.ContainerStartRecordingFunc = func(_, _, _ string) (func() error, int, int, error) {
+		return func() error { return errors.New("finalization failed") }, 100, 100, nil
+	}
+	mgr.StatArtifactFunc = func(context.Context, string, string) (int64, error) {
+		t.Fatal("stat after failed finalization")
+		return 0, nil
+	}
+	sink := &generatedCaptureSink{}
+	bound := common.WithCompletedRecordingReader(common.WithGeneratedArtifactSink(context.Background(), sink), func(context.Context, string) (io.ReadCloser, error) {
+		t.Fatal("read failed recording")
+		return nil, nil
+	})
+	ctx := &toolContextStub{Context: bound, sessionID: "owner-session"}
+	if _, err := BrowserStartRecording(mgr)(ctx, BrowserStartRecordingArgs{Filename: "failed.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BrowserStopRecording(mgr)(ctx, BrowserStopRecordingArgs{}); err == nil || sink.calls != 0 {
+		t.Fatal("failed recording published")
 	}
 }

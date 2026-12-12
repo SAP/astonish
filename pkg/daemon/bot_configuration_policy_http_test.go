@@ -78,6 +78,7 @@ func TestBotConfigurationProductionPolicyHTTP(t *testing.T) {
 			}
 			v := store.DefaultBotVersion()
 			v.Charter = "Reviewed configuration"
+			installDaemonPrivateContentFixture(t, db)
 			b, err := repo.Create(auth, store.BotCreateRequest{Name: "Policy", OwnerID: owner, Version: v, IdempotencyKey: "draft"})
 			if err != nil {
 				t.Fatal(err)

@@ -57,3 +57,10 @@ func botFilePublicationEvents(row *adksession.Event) ([]events.Event, bool, erro
 	ev.BotFilePublication = &p
 	return []events.Event{ev}, true, nil
 }
+
+func (b *botPlatformBackend) ListBotArtifacts(ctx context.Context, ref client.BotFileRef, cursor string) (*store.BotArtifactPage, error) {
+	if err := b.checkBotFile(ref); err != nil {
+		return nil, err
+	}
+	return b.bots.ListBotArtifacts(ctx, ref.BotID, cursor)
+}

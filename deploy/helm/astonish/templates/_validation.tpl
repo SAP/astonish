@@ -18,6 +18,29 @@ Checks:
 */}}
 
 {{- define "astonish.validate" -}}
+{{- if .Values.fileService.enabled -}}
+{{- $f := .Values.fileService -}}
+{{- if or (not $f.signingKeySecret) (not $f.tlsSecret) (not $f.caSecret) -}}
+{{- fail "fileService requires signingKeySecret, tlsSecret and caSecret references" -}}
+{{- end -}}
+{{- if and $f.namespace (ne $f.namespace (include "astonish.namespace.sandbox" .)) -}}
+{{- fail "fileService.namespace must equal sandbox namespace: PVCs cannot cross namespaces" -}}
+{{- end -}}
+{{- if ne $f.storage.accessMode "ReadWriteMany" -}}
+{{- fail "fileService.storage.accessMode must be ReadWriteMany for concurrent compute" -}}
+{{- end -}}
+{{- $claim := default $f.storage.pvcName $f.storage.existingClaim -}}
+{{- if or (not $claim) (eq $claim .Values.sandbox.storage.layers.pvcName) (eq $claim .Values.sandbox.storage.uppers.pvcName) -}}
+{{- fail "fileService requires one independent PVC" -}}
+{{- end -}}
+{{- if and (not $f.storage.existingClaim) (not $f.storage.storageClassName) -}}
+{{- fail "fileService.storage.storageClassName is required when creating the PVC" -}}
+{{- end -}}
+{{- if .Values.sandbox.storage.homes.enabled -}}
+{{- $old := default .Values.sandbox.storage.homes.pvcName .Values.sandbox.storage.homes.existingClaim -}}
+{{- if ne $old $claim -}}{{- fail "homes and fileService claims conflict; use an explicit same-claim alias" -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $dns1123 := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
 
 {{- /* 1a. Control-plane namespace. */ -}}

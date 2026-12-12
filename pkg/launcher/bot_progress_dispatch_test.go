@@ -13,6 +13,7 @@ import (
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
@@ -53,6 +54,40 @@ func progressBindingForTest(p *progressDispatchProbe) *botFactoryBinding {
 	ctx, _ := bot.WithToolOutcomes(context.Background())
 	return &botFactoryBinding{owner: bot.WithProgressDispatch(ctx, p), progress: &botProgressBridge{}, req: bot.RunRequest{Version: store.BotVersion{Budget: store.BudgetSpec{RuntimePolicy: execution.NewBotProgressRuntimePolicy()}}}}
 }
+func TestBotProgressWorkerDispatchActivity(t *testing.T) {
+	p := &progressDispatchProbe{}
+	b := progressBindingForTest(p)
+	activity := []bool{}
+	b.owner = agent.WithBotWorkerBoundary(b.owner, &agent.BotWorkerBoundary{Activity: func(_ context.Context, kind store.BotProgressDispatchKind, active bool) {
+		if kind != store.BotProgressDispatchTool {
+			t.Fatal("wrong dispatch kind")
+		}
+		// Callbacks run outside bridge lock and may inspect the joined boundary.
+		b.progress.mu.Lock()
+		joinedActive := b.progress.active
+		pending := len(b.progress.pending)
+		b.progress.mu.Unlock()
+		if active && (joinedActive != 1 || pending != 0) || !active && (joinedActive != 0 || pending != 1) {
+			t.Fatalf("activity callback observed unjoined boundary: active=%t joined=%d pending=%d", active, joinedActive, pending)
+		}
+		activity = append(activity, active)
+	}})
+	finish, err := b.beginProgress(b.owner, store.BotProgressDispatchTool, "operation", store.BotUsage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activity) != 1 || !activity[0] || p.began != 1 {
+		t.Fatal("activity before durable begin")
+	}
+	finish(store.BotProgressDispatchSettled, store.BotUsage{}, "joined")
+	if len(activity) != 2 || activity[1] || p.settled != 0 {
+		t.Fatal("activity treated as durable settlement")
+	}
+	if err := b.progress.drain(b.owner, nil); err != nil || p.settled != 1 {
+		t.Fatal("missing joined settlement", err)
+	}
+}
+
 func TestBotProgressDispatchToolWaitsForPersistedBoundary(t *testing.T) {
 	p := &progressDispatchProbe{}
 	b := progressBindingForTest(p)
@@ -124,7 +159,16 @@ func TestBotProgressModelKnownPriceAndUnknownCost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &progressDispatchProbe{}
 			b := progressBindingForTest(p)
-			llm := &botProgressLLM{LLM: &pricedProgressModel{response: tc.response, unknown: tc.unknown}, binding: b}
+			ledger, err := bot.NewRunAccounting(store.BudgetSpec{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			priced := &pricedProgressModel{response: tc.response, unknown: tc.unknown}
+			inner, err := provider.NewAccountingLLM(priced, ledger, provider.BudgetLLMOptions{Price: priced.Price})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := &botProgressLLM{LLM: inner, binding: b}
 			for _, err := range llm.GenerateContent(b.owner, &model.LLMRequest{}, false) {
 				if err != nil {
 					t.Fatal(err)

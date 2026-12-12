@@ -187,7 +187,7 @@ func (h *botHomeContent) Open(ctx context.Context, ref store.BotContentRef, span
 		return nil, store.ErrBotInvalid
 	}
 	switch {
-	case strings.HasPrefix(ref.Key, "staged-v1/"):
+	case (strings.HasPrefix(ref.Key, "staged-v1/") || strings.HasPrefix(ref.Key, "service-staged-v1/")):
 		if ref.Scope != h.stagedScope {
 			return nil, store.ErrBotForbidden
 		}
@@ -215,7 +215,7 @@ func (h *botHomeContent) Open(ctx context.Context, ref store.BotContentRef, span
 // bindStaged changes only physical reference metadata. No logical content is
 // decoded/reencoded: immutable task/skill/action hashes remain unchanged.
 func (h *botHomeContent) bindStaged(ctx context.Context, ref store.BotContentRef, barrier func(func() error) error) (*store.BotContentRef, error) {
-	if ref.Scope != h.stagedScope || !strings.HasPrefix(ref.Key, "staged-v1/") {
+	if ref.Scope != h.stagedScope || !(strings.HasPrefix(ref.Key, "staged-v1/") || strings.HasPrefix(ref.Key, "service-staged-v1/")) {
 		return nil, store.ErrBotForbidden
 	}
 	stream, err := h.staging.Open(ctx, ref, store.BotFileRange{})

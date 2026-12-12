@@ -547,7 +547,7 @@ func knowledgeSearchSettings(f *botFactoryFixture) {
 func TestBotKnowledgeSearchScopedMeteredRedacted(t *testing.T) {
 	f := newBotFactoryFixture(t)
 	knowledgeSearchSettings(f)
-	budget, e := bot.NewRunBudget(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
+	budget, e := bot.NewRunAccounting(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -663,7 +663,7 @@ func TestBotKnowledgeDistillOwnerScopeAndFence(t *testing.T) {
 func TestBotKnowledgeSearchRejectsRevokedRun(t *testing.T) {
 	f := newBotFactoryFixture(t)
 	knowledgeSearchSettings(f)
-	budget, err := bot.NewRunBudget(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
+	budget, err := bot.NewRunAccounting(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

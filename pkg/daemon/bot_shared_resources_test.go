@@ -1,9 +1,15 @@
 package daemon
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -23,12 +29,40 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// Source-order guard complements the runtime pool join-error tests in launcher.
+// The retained service must outlive pool cleanup and Bot worker joins in Run.
+func TestBotSharedResourcesDaemonShutdownOrder(t *testing.T) {
+	data, err := os.ReadFile("run.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	start := strings.Index(source, "// Drain HTTP admissions")
+	if start < 0 {
+		t.Fatal("missing shutdown sequence")
+	}
+	tail := source[start:]
+	worker := strings.Index(tail, "botWorker.Stop()")
+	reset := strings.Index(tail, "api.GetChatManager().Reset()")
+	pool := strings.Index(tail, "executionOwner.ShutdownContext(shutdownCtx)")
+	if worker < 0 || reset < worker || pool < reset {
+		t.Fatal("compute shutdown precedes borrower joins")
+	}
+	filesDefer := strings.Index(source, "defer fileRuntime.Close()")
+	poolDefer := strings.Index(source, "defer executionOwner.Close()")
+	if filesDefer < 0 || poolDefer < filesDefer {
+		t.Fatal("file service closes before compute owner")
+	}
+}
 
 // Test-owned bootstrap mirrors Chat ownership; worker cleanup must not own it.
 func botTestChatResources(t *testing.T, cfg *config.AppConfig) *launcher.ChatCatalogResources {
@@ -127,8 +161,121 @@ func (m *resetHTTPModel) GenerateContent(ctx context.Context, req *model.LLMRequ
 	return (&workerTestModel{}).GenerateContent(ctx, req, stream)
 }
 
+// resetHTTPPrivateContent supplies only the private staging transport seam. The
+// ownership journey runs on Darwin too, where the confined Linux file service is
+// deliberately unsupported. This is not storage-confinement or sandbox evidence:
+// real codecs, scoped grants, commit barriers and terminal receipts remain wired.
+func resetHTTPPrivateContent(t *testing.T, db *entstore.Store, owner string) func() {
+	t.Helper()
+	key := bytes.Repeat([]byte("reset-content-key"), 2)
+	type object struct {
+		entry store.BotFileEntry
+		data  []byte
+	}
+	var mu sync.Mutex
+	initialized := make(map[store.FileStorageBinding]bool)
+	objects := make(map[string]object)
+	frame := func(w io.Writer, kind byte, data []byte) {
+		var header [5]byte
+		header[0] = kind
+		binary.BigEndian.PutUint32(header[1:], uint32(len(data)))
+		if _, err := w.Write(header[:]); err != nil {
+			t.Error(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Error(err)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		in := bufio.NewReader(r.Body)
+		line, err := in.ReadBytes('\n')
+		var request sandbox.FileServiceRequest
+		if err != nil || json.Unmarshal(line, &request) != nil {
+			t.Error("invalid private content request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		encoded, _, _ := strings.Cut(request.Capability, ".")
+		raw, err := base64.RawURLEncoding.DecodeString(encoded)
+		var grant sandbox.FileServiceGrant
+		if err != nil || json.Unmarshal(raw, &grant) != nil {
+			t.Error("invalid private content grant")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		expected, err := sandbox.SignFileServiceGrant(key, grant)
+		if err != nil || expected != request.Capability || grant.RequestDigest != sandbox.FileServiceRequestDigest(request.Request) || grant.Binding.OrgID != "reset-http" || grant.Binding.ResourceScope != store.FileResourceUser || grant.Binding.OwnerID != owner || grant.Namespace != sandbox.FileServiceSessions || grant.Domain != sandbox.FileServiceContent {
+			t.Error("unscoped private content request")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var q struct {
+			Op       string               `json:"op"`
+			Path     string               `json:"path"`
+			Kind     store.BotContentKind `json:"kind"`
+			Revision int64                `json:"revision"`
+			Size     int64                `json:"size"`
+		}
+		if json.Unmarshal(request.Request, &q) != nil || q.Op != grant.Operation {
+			t.Error("invalid private content operation")
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		objectKey := grant.Binding.ResourceID + "/" + grant.Binding.Generation + "/" + q.Path
+		switch q.Op {
+		case "ensure":
+			initialized[grant.Binding] = true
+			frame(w, 1, []byte("{\"ready\":true}\n"))
+		case "put":
+			if !initialized[grant.Binding] || q.Size < 0 || q.Size > 1<<20 {
+				t.Error("publication without exact initialized generation")
+				return
+			}
+			data := make([]byte, q.Size)
+			if _, err := io.ReadFull(in, data); err != nil {
+				t.Error(err)
+				return
+			}
+			frame(w, 2, nil)
+			_ = http.NewResponseController(w).Flush()
+			decision, err := in.ReadString('\n')
+			if err != nil || decision != "commit\n" {
+				t.Error("private publication not committed through barrier")
+				return
+			}
+			path := fmt.Sprintf("content-v1/%s-%d-%s", q.Kind, q.Revision, strings.ReplaceAll(uuid.NewString(), "-", ""))
+			entry := store.BotFileEntry{Path: path, SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+			objects[grant.Binding.ResourceID+"/"+grant.Binding.Generation+"/"+path] = object{entry, data}
+			metadata, _ := json.Marshal(entry)
+			frame(w, 1, append(metadata, '\n'))
+		case "open":
+			obj, ok := objects[objectKey]
+			if !ok {
+				t.Error("missing exact private object")
+				return
+			}
+			metadata, _ := json.Marshal(obj.entry)
+			frame(w, 1, append(metadata, '\n'))
+			frame(w, 1, obj.data)
+		default:
+			t.Errorf("unexpected private content operation %q", q.Op)
+			return
+		}
+		receipt, _ := json.Marshal(sandbox.FileServiceReceipt{OperationID: grant.OperationID, RequestDigest: grant.RequestDigest, State: sandbox.FileServiceDurable})
+		frame(w, 3, receipt)
+	}))
+	if err := db.InstallBotContentFileService(&sandbox.FileServiceClient{URL: server.URL, HTTP: server.Client()}, "reset-content", "reset-content", func(g sandbox.FileServiceGrant) (string, error) { return sandbox.SignFileServiceGrant(key, g) }); err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	return server.Close
+}
+
 // Actual loopback settings handler and ChatManager reset, SQLite and a started
-// production worker/Chat adapter. Only provider and tool transport are controlled.
+// production worker/Chat adapter. Provider, tool and private staging transports
+// are controlled; resource ownership and store authorization are production code.
 func TestBotSharedResourcesResetHTTP(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -141,6 +288,8 @@ func TestBotSharedResourcesResetHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, owner := setupChannelResolverFixture(t, "reset-http", "team", "telegram", "linked")
+	closeContent := resetHTTPPrivateContent(t, db.(*entstore.Store), owner)
+	defer closeContent() // owner closes private service after worker and Chat borrowers join
 	org, err := db.ForOrg("reset-http")
 	if err != nil {
 		t.Fatal(err)

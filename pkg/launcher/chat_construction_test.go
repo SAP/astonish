@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/SAP/astonish/pkg/cache"
+	"github.com/google/uuid"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -22,12 +24,15 @@ import (
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/chatruntime"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/sandbox/sessioncreds"
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
 	"golang.org/x/net/websocket"
 	adkagent "google.golang.org/adk/agent"
@@ -38,6 +43,177 @@ import (
 	"google.golang.org/adk/tool/toolconfirmation"
 	"google.golang.org/genai"
 )
+
+type chatTurnTestClient struct{}
+
+func (*chatTurnTestClient) BindSession(string)       {}
+func (*chatTurnTestClient) EnsureReady(string) error { return nil }
+func (*chatTurnTestClient) Call(string, string, map[string]interface{}) (json.RawMessage, error) {
+	return nil, nil
+}
+func (p *chatTurnTestPool) GetOrCreate(string) sandbox.ToolNodeClient { return &chatTurnTestClient{} }
+func (p *chatTurnTestPool) SetSessionScope(string, string, string)    {}
+
+type chatTurnTestPool struct {
+	sandbox.ToolNodePool
+	acquires, releases, cancels, shutdowns int
+	binds                                  int
+	joined                                 bool
+	shutdownErr                            error
+	lease                                  sandbox.ComputeLease
+	closer                                 func(context.Context) error
+}
+
+func (p *chatTurnTestPool) BindSessionWorkspace(string, store.FileStorageBinding) error {
+	p.binds++
+	return nil
+}
+func (p *chatTurnTestPool) AcquireRun(context.Context, string) (sandbox.ComputeLease, error) {
+	p.acquires++
+	return p.lease, nil
+}
+func (p *chatTurnTestPool) RunContext(ctx context.Context, _ string, _ sandbox.ComputeLease) (context.Context, func(), error) {
+	c, cancel := context.WithCancel(ctx)
+	return c, func() { p.joined = true; cancel() }, nil
+}
+func (p *chatTurnTestPool) ReleaseRun(ctx context.Context, _ string, _ sandbox.ComputeRunToken) error {
+	p.releases++
+	if !p.joined {
+		return errors.New("turn not joined")
+	}
+	if p.closer != nil {
+		return p.closer(ctx)
+	}
+	return nil
+}
+func (p *chatTurnTestPool) CancelRun(context.Context, string, sandbox.ComputeRunToken) error {
+	p.cancels++
+	return nil
+}
+func (p *chatTurnTestPool) RegisterRunCloser(_ string, _ sandbox.ComputeRunToken, closer func(context.Context) error) error {
+	p.closer = closer
+	return nil
+}
+func (p *chatTurnTestPool) Shutdown(context.Context) error { p.shutdowns++; return p.shutdownErr }
+
+type chatTurnSessionService struct {
+	session.Service
+	binding *store.FileStorageBinding
+}
+
+func (s *chatTurnSessionService) GetSessionFileBinding(context.Context, string) (*store.FileStorageBinding, error) {
+	return s.binding.Clone(), nil
+}
+func (s *chatTurnSessionService) BindSessionFiles(context.Context, string, store.FileStorageBinding) (*store.FileStorageBinding, error) {
+	return s.binding.Clone(), nil
+}
+
+func TestStudioChatRuntimeFactoryManagedTurnLifecycle(t *testing.T) {
+	for _, completed := range []bool{true, false} {
+		t.Run(fmt.Sprint(completed), func(t *testing.T) {
+			f := newBotFactoryFixture(t)
+			cfg := &config.AppConfig{}
+			inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inputs.Close()
+			pool := &chatTurnTestPool{ToolNodePool: &catalogTestPool{}}
+			id := uuid.NewString()
+			sessions := &chatTurnSessionService{Service: session.InMemoryService(), binding: &store.FileStorageBinding{Adapter: store.SharedFilesV1, ResourceID: id}}
+			factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, ChatCatalogResources{Pool: pool}, nil)
+			runtime, err := factory(t.Context(), api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: sessions, SessionID: id, UserID: f.req.Principal.Subject})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pool.acquires != 1 || pool.binds != 1 || pool.releases != 0 || pool.cancels != 0 {
+				t.Fatalf("construction lifecycle: %+v", pool)
+			}
+			if err := runtime.Finish(t.Context(), completed); err != nil {
+				t.Fatal(err)
+			}
+			runtime.Cleanup()
+			if completed && (pool.releases != 1 || pool.cancels != 0) {
+				t.Fatalf("completed lifecycle: %+v", pool)
+			}
+			if !completed && (pool.cancels != 1 || pool.releases != 0) {
+				t.Fatalf("cancel lifecycle: %+v", pool)
+			}
+			if !pool.joined {
+				t.Fatal("runtime operation not joined")
+			}
+		})
+	}
+}
+
+func TestChatComputeTurnModeAndFinalLifecycle(t *testing.T) {
+	for _, mode := range []string{"code", "unbound", "legacy", "shared-complete", "shared-cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			p := &chatTurnTestPool{ToolNodePool: &catalogTestPool{}}
+			cfg := &ChatFactoryConfig{CodeMode: mode == "code"}
+			if mode != "unbound" {
+				cfg.SessionWorkspaceBinding = &store.FileStorageBinding{Adapter: store.SharedFilesV1, ResourceID: "turn-owner"}
+				if mode == "legacy" {
+					cfg.SessionWorkspaceBinding.Adapter = "legacy"
+				}
+			}
+			turn, err := BeginChatComputeTurn(t.Context(), cfg, &ChatCatalogResources{Pool: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(mode, "shared-") {
+				if turn != nil || p.acquires != 0 || p.binds != 0 {
+					t.Fatal("legacy/Code admitted compute")
+				}
+				return
+			}
+			if turn == nil || p.acquires != 1 || p.binds != 1 {
+				t.Fatal("missing per-turn admission")
+			}
+			client := turn.Pool.GetOrCreate("turn-owner")
+			turn.Pool.Alias("child", "turn-owner")
+			if turn.Pool.GetOrCreate("child") != client || turn.Pool.GetOrCreate("foreign") != nil {
+				t.Fatal("turn pool not owner pinned")
+			}
+			closeErr := errors.New("MCP join failure")
+			if err := turn.RegisterCloser(func(context.Context) error { return closeErr }); err != nil {
+				t.Fatal(err)
+			}
+			completed := mode == "shared-complete"
+			err = turn.Finish(t.Context(), completed)
+			if completed && !errors.Is(err, closeErr) {
+				t.Fatal("lost close error")
+			}
+			_ = turn.Finish(t.Context(), !completed)
+			if p.releases+p.cancels != 1 || (p.releases == 1) != completed {
+				t.Fatal("duplicate/wrong final disposition")
+			}
+			if _, err := turn.Bind(t.Context()); err == nil {
+				t.Fatal("post-final context remained live")
+			}
+		})
+	}
+}
+
+func TestChatConstructionSharedShutdownJoinFailure(t *testing.T) {
+	joinErr := errors.New("join failed")
+	p := &chatTurnTestPool{shutdownErr: joinErr}
+	closed := 0
+	owner := &SharedChatExecutionResources{resources: ChatCatalogResources{Pool: p}, backendCleanup: func() { closed++ }}
+	if err := owner.ShutdownContext(t.Context()); !errors.Is(err, joinErr) || closed != 0 {
+		t.Fatal("closed backend after failed join")
+	}
+	p.shutdownErr = nil
+	if err := owner.ShutdownContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.ShutdownContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p.shutdowns != 2 || closed != 1 {
+		t.Fatal("retry/exact-once shutdown broken")
+	}
+}
 
 type scopedBrowserTestBackend struct {
 	sandbox.Backend
@@ -953,9 +1129,224 @@ func TestStudioChatRuntimeFactoryUsesSharedScopedConstructor(t *testing.T) {
 	first.Cleanup() // must never close borrowed pool/resources
 }
 
+// TestChatRuntimeCapabilityParity executes one future registration through the
+// same construction with and without policy; it does not claim physical parity.
+func TestChatRuntimeCapabilityParity(t *testing.T) {
+	t.Run("configured-three-mode-subset", testChatRuntimeConfiguredThreeModeSubset)
+	var calls atomic.Int32
+	fixture, err := functiontool.New(functiontool.Config{Name: "future_capability", Description: "fixture"}, func(ctx tool.Context, args struct {
+		Value string `json:"value"`
+	}) (map[string]any, error) {
+		calls.Add(1)
+		return map[string]any{"value": args.Value}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guarded := range []bool{false, true} {
+		hooks := ChatRuntimeHooks{}
+		policy := &runtimeTestPolicy{}
+		if guarded {
+			hooks.Authorization = policy
+			hooks.Accounting = policy
+		}
+		catalog := &ChatCatalog{MainThreadTools: []tool.Tool{fixture}, Groups: map[string]*agent.ToolGroup{"fixture": {Name: "fixture", Tools: []tool.Tool{fixture}}}}
+		runtime, err := NewScopedChatRuntime(t.Context(), ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}}, LLM: provider.NewPlaceholderLLM(), Catalog: catalog, Sessions: session.InMemoryService(), Prompt: &agent.SystemPromptBuilder{}}, hooks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(runtime.Cleanup)
+		direct := runtime.ChatAgent.Tools[0]
+		if direct != runtime.PromptBuilder.Catalog[0].Tools[0] {
+			t.Fatal("direct and catalog executable differ")
+		}
+		runnable := direct.(interface {
+			Run(tool.Context, any) (map[string]any, error)
+		})
+		got, err := runnable.Run(runtimeTestToolContext{lifetime: t.Context()}, map[string]any{"value": "executed"})
+		if err != nil || got["value"] != "executed" {
+			t.Fatalf("execution: %v %v", got, err)
+		}
+		if guarded {
+			if policy.observed != 1 {
+				t.Fatal("missing accounting")
+			}
+			policy.deny = true
+			if _, err := runnable.Run(runtimeTestToolContext{lifetime: t.Context()}, map[string]any{"value": "denied"}); !errors.Is(err, errRuntimeTestDenied) {
+				t.Fatalf("denial: %v", err)
+			}
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("denied capability executed: %d", calls.Load())
+	}
+}
+
 type runtimeCapabilityToolContext struct{ sharedBotToolContext }
 
 func (runtimeCapabilityToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+
+// TestChatRuntimeCapabilityParityConfiguredHTTPAndFlow exercises real HTTP and
+// flow implementations through all three factory recipes. The borrowed node
+// transport is the existing in-process fixture, not Docker/Kubernetes evidence.
+func TestChatRuntimeCapabilityParityConfiguredHTTPAndFlow(t *testing.T) {
+	tools.SetAllowPrivateNetworks(true) // local fixture endpoint only
+	defer tools.SetAllowPrivateNetworks(false)
+	const ordinary = "chat"
+	const interactive = "interactive-bot"
+	const autonomous = "autonomous-bot"
+	for _, scope := range []chatruntime.ResourceScope{chatruntime.ResourceScopePersonal, chatruntime.ResourceScopeTeam} {
+		for _, mode := range []string{ordinary, interactive, autonomous} {
+			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
+				f := newBotFactoryFixture(t)
+				if scope == chatruntime.ResourceScopeTeam {
+					f.req.Bot.Scope = store.BotScopeTeam
+				}
+				if mode == interactive {
+					setBotSharedInteractive(f)
+				} else if mode == autonomous {
+					var err error
+					f.req.Policy, err = execution.NewRunPolicy(execution.RunPolicySpec{Identity: f.req.Policy.Identity(), Level: execution.AutonomySupervised, AllowedTools: []string{"http_request", "run_flow"}})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				own := sessioncreds.NewStore(map[string]*store.Credential{"owner": {Type: store.CredBearer, Token: productionTestSecret}})
+				other := sessioncreds.NewStore(map[string]*store.Credential{"owner": {Type: store.CredBearer, Token: "wrong-scope-secret"}})
+				var calls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if r.Header.Get("Authorization") != "Bearer "+productionTestSecret {
+						t.Error("HTTP execution lost scoped credential")
+					}
+					fmt.Fprint(w, "configured HTTP response")
+				}))
+				defer srv.Close()
+				fs := &productionFlowStore{yaml: fmt.Sprintf(`description: configured HTTP flow
+nodes:
+  - name: request
+    type: tool
+    tools_selection: [http_request]
+    args:
+      url: %q
+      credential: owner
+  - name: done
+    type: output
+    user_message: [configured flow completed]
+flow:
+  - from: START
+    to: request
+  - from: request
+    to: done
+  - from: done
+    to: END
+`, srv.URL)}
+				foreignFlow := &productionFlowStore{yaml: "not the selected scope"}
+				if scope == chatruntime.ResourceScopePersonal {
+					f.services.PersonalCredentials, f.services.Credentials = own, other
+					f.services.PersonalFlows, f.services.Flows = fs, foreignFlow
+				} else {
+					f.services.Credentials, f.services.PersonalCredentials = own, other
+					f.services.Flows, f.services.PersonalFlows = fs, foreignFlow
+				}
+				cfg := &config.AppConfig{}
+				backend := &productionCapabilityBackend{}
+				client := &productionCapabilityClient{backend: backend}
+				resources := ChatCatalogResources{Pool: productionCapabilityPool{backend: backend, client: client}}
+				var chat *agent.ChatAgent
+				var cleanup func()
+				if mode == ordinary {
+					inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: scope, AppConfig: cfg, Pool: resources.Pool, FallbackPolicy: chatruntime.FallbackForbidden})
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = inputs.Close() })
+					factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, resources, nil)
+					runtime, err := factory(f.ctx, api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: f.sessions, SessionID: f.req.Run.SessionID.String(), UserID: f.req.Principal.Subject, AppName: "astonish"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					chat, cleanup = runtime.ChatAgent, runtime.Cleanup
+				} else {
+					prepare := f.cfg.Prepare
+					f.cfg.Prepare = func(ctx context.Context, req bot.RunRequest, scope *BotChatScope) (*BotChatSafeResources, error) {
+						safe, err := prepare(ctx, req, scope)
+						if err == nil {
+							safe.ChatConfig, safe.Catalog = cfg, &resources
+							if mode == interactive {
+								safe.PolicyRuntime.Guard = preparedFixtureGuard{repo: f.services.Bots, request: &f.req}
+							}
+						}
+						return safe, err
+					}
+					runtime, err := f.constructRunWorker(t)
+					if err != nil {
+						t.Fatal(err)
+					}
+					chat, cleanup = runtime.Agent, runtime.Cleanup
+				}
+				t.Cleanup(cleanup)
+				if client.calls != 0 || calls.Load() != 0 || len(backend.vault) != 0 {
+					t.Fatal("constructor eagerly accessed transport or credentials")
+				}
+				invoke := func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+					t.Helper()
+					entry := chat.ToolIndex.GetToolEntry(name)
+					if entry == nil {
+						t.Fatalf("missing configured capability %s", name)
+					}
+					if _, ok := entry.Tool.(*chatRuntimeTool); !ok {
+						t.Fatalf("%s bypassed shared wrapper: %T", name, entry.Tool)
+					}
+					return entry.Tool.(chatRuntimeRunnable).Run(runtimeCapabilityToolContext{sharedBotToolContext{proposalTestContext{botFactoryToolContext: botFactoryToolContext{base: ctx}, sid: f.req.Run.SessionID.String()}}}, args)
+				}
+				args := map[string]any{"url": srv.URL, "credential": "owner"}
+				out, err := invoke(f.ctx, "http_request", args)
+				encoded, _ := json.Marshal(out)
+				if err != nil || calls.Load() != 1 || !strings.Contains(string(encoded), "configured HTTP response") {
+					t.Fatalf("HTTP capability: %s %v calls=%d", encoded, err, calls.Load())
+				}
+				out, err = invoke(f.ctx, "run_flow", map[string]any{"flow_name": "configured-flow"})
+				if err != nil || out["status"] != "completed" || out["output"] != "configured flow completed" || calls.Load() != 2 || fs.calls != 1 || foreignFlow.calls != 0 {
+					t.Fatalf("flow capability: %v %v calls=%d selected=%d foreign=%d", out, err, calls.Load(), fs.calls, foreignFlow.calls)
+				}
+				if client.calls != 2 || backend.owner != f.req.Run.SessionID.String() || strings.Contains(string(backend.vault), "wrong-scope-secret") {
+					t.Fatal("nested execution escaped session/credential scope or replayed")
+				}
+				cancelled, cancel := context.WithCancel(f.ctx)
+				cancel()
+				foreign := f.req.Principal
+				foreign.TeamSlug = "foreign-team"
+				foreignCtx, err := execution.WithPrincipal(t.Context(), foreign)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ctx := range []context.Context{cancelled, foreignCtx} {
+					for _, name := range []string{"http_request", "run_flow"} {
+						arguments := args
+						if name == "run_flow" {
+							arguments = map[string]any{"flow_name": "configured-flow"}
+						}
+						if _, err := invoke(ctx, name, arguments); err == nil || calls.Load() != 2 || client.calls != 2 || fs.calls != 1 {
+							t.Fatalf("cancelled/foreign %s dispatched: %v", name, err)
+						}
+					}
+				}
+				if mode != ordinary {
+					f.req.Run.Lease.Fence++
+					if _, err := invoke(f.ctx, "http_request", args); err == nil || client.calls != 2 {
+						t.Fatalf("stale lease dispatched: %v", err)
+					}
+				}
+				cleanup()
+				cleanup()
+				if mode != ordinary && (f.safeCleaned != 1 || f.scopeCleaned != 1) {
+					t.Fatal("attempt cleanup was not exactly once")
+				}
+			})
+		}
+	}
+}
 
 type runtimeTestToolContext struct {
 	tool.Context
@@ -1380,6 +1771,59 @@ func TestSharedChatDelegationAndCompactionBehavior(t *testing.T) {
 			}
 			if calls != 2 || parentNotices != 1 {
 				t.Fatalf("parent failed independent compaction: calls=%d notices=%d", calls, parentNotices)
+			}
+		})
+	}
+}
+
+func TestChatRuntimeFinalToolViewNarrowing(t *testing.T) {
+	fixture, err := functiontool.New(functiontool.Config{Name: "fixture"}, func(tool.Context, struct{}) (map[string]any, error) { return map[string]any{"ok": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := functiontool.New(functiontool.Config{Name: "other"}, func(tool.Context, struct{}) (map[string]any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"nil", "narrow", "replace", "mutate-group", "error"} {
+		t.Run(mode, func(t *testing.T) {
+			cleaned, builds := 0, 0
+			ctx := WithChatConstructionObserver(t.Context(), func() { builds++ })
+			catalog := &ChatCatalog{MainThreadTools: []tool.Tool{fixture}, Groups: map[string]*agent.ToolGroup{"fixture": {Name: "fixture", Tools: []tool.Tool{fixture}}}}
+			hooks := ChatRuntimeHooks{}
+			if mode != "nil" {
+				hooks.FinalizeToolView = func(_ context.Context, v ChatToolView) (ChatToolView, error) {
+					switch mode {
+					case "narrow":
+						return ChatToolView{Tools: v.Tools, Direct: true}, nil
+					case "replace":
+						v.Tools = []tool.Tool{other}
+					case "mutate-group":
+						v.Groups["fixture"].Tools = []tool.Tool{other}
+					case "error":
+						return v, errors.New("finalization failed")
+					}
+					return v, nil
+				}
+			}
+			result, err := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}}, LLM: provider.NewPlaceholderLLM(), Sessions: session.InMemoryService(), Catalog: catalog, Cleanup: func() { cleaned++ }}, hooks)
+			if mode == "nil" || mode == "narrow" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if builds != 1 || result.ChatAgent.ToolIndex.GetToolEntry("fixture") == nil {
+					t.Fatal("final index missing")
+				}
+				if mode == "narrow" && (len(result.ChatAgent.Tools) != 1 || result.ChatAgent.Tools[0] != fixture) {
+					t.Fatal("direct view changed identity")
+				}
+				result.Cleanup()
+				result.Cleanup()
+			} else if err == nil || builds != 0 {
+				t.Fatal("broadening/failure reached index")
+			}
+			if cleaned != 1 || catalog.Groups["fixture"].Tools[0] != fixture {
+				t.Fatal("cleanup or borrowed catalog mutated")
 			}
 		})
 	}

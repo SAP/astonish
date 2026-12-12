@@ -210,6 +210,21 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 		}
 		out.Events = append(out.Events, ChatEvent{ID: fmt.Sprintf("%s/%s/%d", p.SessionID, clean.ID, len(out.Events)), Type: kind, Data: data, Timestamp: clean.Timestamp})
 	}
+	if value, ok := clean.Actions.StateDelta[store.BotFinalOutcomeKey]; ok {
+		raw, _ := json.Marshal(value)
+		o, err := store.DecodeBotFinalOutcomeJSON(raw)
+		if err != nil {
+			return out, err
+		}
+		out.RunID, out.TurnID, out.Sequence = o.RunID, clean.InvocationID, o.RunState.StateSequence
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return out, err
+		}
+		data["invocationId"] = clean.InvocationID
+		appendEvent("bot_final_outcome_v1", data)
+		return out, nil
+	}
 	if value, ok := clean.Actions.StateDelta["bot_runtime_event"]; ok {
 		raw, _ := json.Marshal(value)
 		var runtime bot.RuntimeEvent
@@ -227,7 +242,7 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 			}
 		}
 	}
-	for _, key := range []string{store.BotRunStateKey, store.BotOperationKey, store.BotFilePublicationKey, agent.PlanSnapshotStateKey} {
+	for _, key := range []string{store.BotRunStateKey, store.BotOperationKey, store.BotArtifactReadyKey, store.BotFilePublicationKey, agent.PlanSnapshotStateKey} {
 		if value, ok := clean.Actions.StateDelta[key]; ok {
 			if key == agent.PlanSnapshotStateKey {
 				if snapshot, valid := decodePlanSnapshot(value); valid {
@@ -319,6 +334,28 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 				}
 			}
 			if image := part.InlineData; image != nil {
+				if clean.Content.Role == "user" {
+					// User uploads are attachment metadata on their message, never
+					// standalone model images. Only raster bytes are needed for
+					// thumbnails; documents are shown as named file chips.
+					att := map[string]any{"filename": image.DisplayName, "mimeType": image.MIMEType, "size": len(image.Data)}
+					if strings.HasPrefix(image.MIMEType, "image/") {
+						att["data"] = base64.StdEncoding.EncodeToString(image.Data)
+					}
+					attached := false
+					for i := len(out.Events) - 1; i >= 0; i-- {
+						if out.Events[i].Type == "user_message" {
+							list, _ := out.Events[i].Data["attachments"].([]map[string]any)
+							out.Events[i].Data["attachments"] = append(list, att)
+							attached = true
+							break
+						}
+					}
+					if !attached {
+						appendEvent("user_message", map[string]any{"text": "", "invocationId": clean.InvocationID, "attachments": []map[string]any{att}})
+					}
+					continue
+				}
 				appendEvent("image", map[string]any{"data": base64.StdEncoding.EncodeToString(image.Data), "mimeType": image.MIMEType})
 			}
 		}
@@ -1299,6 +1336,12 @@ func fileTypeFromExt(ext string) string {
 func summarizeToolResult(resp map[string]any) interface{} {
 	if resp == nil {
 		return nil
+	}
+	// Keep failure provenance for Studio and terminal consumers. Flattening an
+	// error to text makes EOF look like a successful scalar result; partial output
+	// must not mask a failure either.
+	if failure, ok := resp["error"]; ok && failure != nil && failure != "" {
+		return resp
 	}
 	if v, ok := resp["result"]; ok {
 		if s, ok := v.(string); ok {

@@ -28,6 +28,7 @@ var currentCaller string
 // CacheEntry represents a single entry in the file read cache.
 type CacheEntry struct {
 	MtimeNs    int64  `json:"mtime_ns"`
+	SizeBytes  int64  `json:"size_bytes,omitempty"`
 	TotalLines int    `json:"total_lines"`
 	Offset     int    `json:"offset"`
 	Limit      int    `json:"limit"`

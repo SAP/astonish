@@ -139,7 +139,11 @@ func (b *browserToolExecutor) ensureInit() error {
 	cfg.Headless = b.headless
 	cfg.UserDataDir = "" // temp dir avoids SingletonLock conflict with other browser instances
 	b.mgr = browser.NewManager(cfg)
+	// Local drills run operator-authored suites on this host, typically against
+	// a local dev server. Like Code mode, allow literal loopback only; private
+	// networks and DNS names resolving to loopback stay blocked.
 	b.guard = browser.DefaultNavigationGuard()
+	b.guard.AllowLoopback = true
 	b.refs = browser.NewRefMap()
 	b.initialized = true
 	return nil

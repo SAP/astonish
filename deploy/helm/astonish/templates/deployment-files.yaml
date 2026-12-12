@@ -1,0 +1,105 @@
+{{- if .Values.fileService.enabled }}
+{{- $ns := include "astonish.namespace.sandbox" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "astonish.fullname" . }}-files
+  namespace: {{ $ns }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "astonish.fullname" . }}-files
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "astonish.fullname" . }}-files
+        app.kubernetes.io/component: files
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: files
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - file-service
+            - --root=/files
+            - --listen=0.0.0.0:9394
+            - --storage-instance={{ .Values.fileService.storageInstanceID }}
+            - --audience={{ .Values.fileService.audience }}
+            - --tls-cert=/etc/files-tls/tls.crt
+            - --tls-key=/etc/files-tls/tls.key
+          env:
+            - name: ASTONISH_FILE_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.fileService.signingKeySecret }}
+                  key: signing-key
+            {{- with .Values.fileService.protectedOwner }}
+            - name: ASTONISH_FILE_SERVICE_PROTECTED_OWNER
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: files
+              containerPort: 9394
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            tcpSocket: {port: files}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket: {port: files}
+          livenessProbe:
+            tcpSocket: {port: files}
+          resources:
+            {{- toYaml .Values.fileService.resources | nindent 12 }}
+          volumeMounts:
+            - name: files
+              mountPath: /files
+            - name: tls
+              mountPath: /etc/files-tls
+              readOnly: true
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        - name: files
+          persistentVolumeClaim:
+            claimName: {{ default .Values.fileService.storage.pvcName .Values.fileService.storage.existingClaim }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.fileService.tlsSecret }}
+            defaultMode: 0440
+        - name: scratch
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+{{- if not .Values.fileService.storage.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.fileService.storage.pvcName }}
+  namespace: {{ $ns }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ .Values.fileService.storage.accessMode }}]
+  storageClassName: {{ .Values.fileService.storage.storageClassName | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.fileService.storage.size }}
+{{- end }}
+{{- end }}

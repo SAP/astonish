@@ -89,7 +89,7 @@ func (w *BotWorker) versionReady(ctx context.Context, b store.Bot, v store.BotVe
 	}
 	// A throw-away identity validates policy construction without creating a run
 	// or granting any authority. It is never installed in a context or persisted.
-	_, err = execution.NewRunPolicy(execution.RunPolicySpec{Identity: execution.BotRunIdentity{BotID: b.ID, RunID: uuid.New(), Version: v.Version, ActorID: owner.Subject, OrgSlug: owner.OrgSlug, TeamSlug: owner.TeamSlug}, Level: v.Autonomy.Level, AllowedTools: v.Autonomy.AllowedTools, DeniedTools: v.Autonomy.DeniedTools})
+	_, err = execution.NewRunPolicy(execution.RunPolicySpec{Identity: execution.BotRunIdentity{BotID: b.ID, RunID: uuid.New(), Version: v.Version, ActorID: owner.Subject, OrgSlug: owner.OrgSlug, TeamSlug: owner.TeamSlug}, ToolExecutionMode: w.toolExecutionMode(), Level: v.Autonomy.Level, AllowedTools: v.Autonomy.AllowedTools, DeniedTools: v.Autonomy.DeniedTools})
 	if err != nil {
 		return fmt.Errorf("%w: policy: %v", store.ErrBotUnsupported, err)
 	}
@@ -97,7 +97,7 @@ func (w *BotWorker) versionReady(ctx context.Context, b store.Bot, v store.BotVe
 	if err != nil {
 		return fmt.Errorf("%w: budget: %v", store.ErrBotUnsupported, err)
 	}
-	_, err = provider.NewBudgetLLM(resolved.LLM, budget, botModelBudgetOptions(resolved.LLM, w.config.ModelOptions))
+	_, err = provider.NewAccountingLLM(resolved.LLM, budget, botModelBudgetOptions(resolved.LLM, w.config.ModelOptions))
 	if err != nil {
 		return fmt.Errorf("%w: model budget: %v", store.ErrBotUnsupported, err)
 	}

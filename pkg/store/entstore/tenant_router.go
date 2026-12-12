@@ -1398,7 +1398,7 @@ func (p *personalDataStore) Bots() store.BotStore {
 }
 
 func (t *teamDataStore) Sessions() store.SessionStore {
-	return &teamSessionStore{client: t.client, content: t.parentOrg.parentStore.scopedBotContentCodec(t.orgSlug, t.teamSlug)}
+	return &teamSessionStore{client: t.client, fileScope: &sessionFileScope{db: t.db, org: t.parentOrg, team: t.teamSlug}, content: t.parentOrg.parentStore.scopedBotContentCodec(t.orgSlug, t.teamSlug)}
 }
 func (t *teamDataStore) Memories() store.MemoryStore {
 	ms := &teamMemoryStore{
@@ -1521,7 +1521,7 @@ func (p *personalDataStore) Sessions() store.SessionStore {
 	if p.parentOrg != nil && p.parentOrg.parentStore != nil {
 		content = p.parentOrg.parentStore.scopedBotContentCodec(p.parentOrg.orgSlug, "")
 	}
-	return &personalSessionStore{client: p.client, content: content}
+	return &personalSessionStore{client: p.client, content: content, fileScope: &sessionFileScope{db: p.db, org: p.parentOrg, user: p.userID}}
 }
 func (p *personalDataStore) AppState() store.AppStateStore {
 	return &personalAppStateStore{client: p.client}

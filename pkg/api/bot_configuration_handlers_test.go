@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -41,6 +42,10 @@ func newReviewedHTTPFixture(t *testing.T, roles ...string) reviewedHTTPFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	privateFiles := botfiles.NewMemory(t, nil)
+	if err := privateFiles.Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "reviewed-http", Name: "Reviewed", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

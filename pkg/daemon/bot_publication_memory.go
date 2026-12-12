@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -39,8 +40,17 @@ func (w *BotWorker) indexPublication(ctx context.Context, repo store.BotStore, p
 		if readErr != nil {
 			return readErr
 		}
-		if run.Status == store.RunWaitingApproval && run.TitleConfirmation != nil && run.TitleConfirmation.State == store.BotTitleConfirmationWaiting && run.TitleConfirmation.ValidateBinding(*run, b.OwnerID) == nil {
-			return nil
+		if run.TitleConfirmation != nil && run.TitleConfirmation.ValidateBinding(*run, b.OwnerID) == nil {
+			// The answer has already queued this run, but its immutable waiting
+			// publication still predates physical Home provisioning. Check that
+			// exact committed receipt, not the mutable run's current status.
+			waiting, err := receipts.ReadMemoryPublication(ctx, p.BotID, p.RunID, p.ReportSequence)
+			if err != nil {
+				return fmt.Errorf("read title waiting publication sequence %d: %w", p.ReportSequence, err)
+			}
+			if waiting != nil && waiting.Status == store.RunWaitingApproval && waiting.Publication.BotID == p.BotID && waiting.Publication.RunID == p.RunID && waiting.Publication.ReportSequence == p.ReportSequence && len(waiting.Publication.Artifacts) == 0 {
+				return nil
+			}
 		}
 	}
 	files := &launcher.BotHomeManager{Backend: backend, Bots: repo, Scope: b.Scope}
@@ -54,5 +64,5 @@ func (w *BotWorker) indexPublication(ctx context.Context, repo store.BotStore, p
 			return err
 		}
 	}
-	return err
+	return fmt.Errorf("index publication sequence %d: %w", p.ReportSequence, err)
 }

@@ -188,9 +188,12 @@ func TestBackupFileFirstSessionMetadataGate(t *testing.T) {
 }
 
 func TestBotBackupSessionCollectorOwnership(t *testing.T) {
+	if backupFixtureLinuxRoot(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			repo, ctx, bot, _, _ := selectionFixture(t, scope)
+			repo, ctx, bot, _, _ := selectionFixtureWithSetup(t, scope, func(s *Store) { archiveFileServiceSetup(t, s) })
 			var scopes []store.BotContentScope
 			runtimeScope, err := repo.db.(botHomeConfigurationDB).contentCodec().RuntimeScope(ctx, bot.ID)
 			if err != nil {

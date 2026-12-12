@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -44,6 +45,63 @@ func TestBotProgressActivationGateHTTP(t *testing.T) {
 	}
 }
 
+func TestBotWorkerCleanupAfterAlreadyJoined(t *testing.T) {
+	closeErr := errors.New("worker close failed")
+	calls := 0
+	s := &botEmployeeChatService{closed: true, workers: map[string]*botEmployeeWorker{
+		"worker": {resources: &BotChatResources{CloseRun: func(context.Context) error { calls++; return closeErr }}},
+	}}
+	s.close()
+	s.close()
+	if calls != 1 || !errors.Is(s.cleanupErr, closeErr) {
+		t.Fatalf("joined worker cleanup missing: calls=%d err=%v", calls, s.cleanupErr)
+	}
+}
+
+func TestBotRunJoinWaitsForFactoryCleanup(t *testing.T) {
+	ctx, req, _ := botChatTestRequest(t)
+	entered, closing, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	cleanupErr := errors.New("transport join failed")
+	adapter, err := NewBotChatRuntimeAdapter(func(c context.Context, _ bot.RunRequest) (*BotChatResources, error) {
+		close(entered)
+		<-c.Done()
+		return &BotChatResources{CloseRun: func(context.Context) error {
+			close(closing)
+			<-finish
+			return cleanupErr
+		}}, c.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := make(chan error, 1)
+	go func() {
+		_, err := adapter.Start(ctx, req, func(context.Context, bot.RuntimeEvent) error { return nil })
+		returned <- err
+	}()
+	<-entered
+	if err := adapter.Cancel(ctx, req.Run.Lease); err != nil {
+		t.Fatal(err)
+	}
+	<-closing
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := adapter.JoinRun(short, req.Run.Lease); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("premature join: %v", err)
+	}
+	wrong := req.Run.Lease
+	wrong.Fence++
+	if err := adapter.JoinRun(ctx, wrong); !errors.Is(err, store.ErrBotForbidden) {
+		t.Fatalf("foreign fence joined: %v", err)
+	}
+	close(finish)
+	if err := <-returned; !errors.Is(err, cleanupErr) {
+		t.Fatalf("cleanup error lost: %v", err)
+	}
+	if err := adapter.JoinRun(ctx, req.Run.Lease); !errors.Is(err, cleanupErr) {
+		t.Fatalf("completed join error lost: %v", err)
+	}
+}
 func TestBotProgressResumeDiscriminator(t *testing.T) {
 	for _, raw := range []string{`{"kind":"bot_progress_v1"}`, `{"checkpoint":{"kind":"bot_progress_v1"}}`} {
 		ctx, req, _ := botChatTestRequest(t)

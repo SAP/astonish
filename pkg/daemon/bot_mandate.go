@@ -43,6 +43,27 @@ func newProductionBotMandatePolicy(backend store.PlatformBackend, cfg *config.Ap
 		team := org.ForTeam(ref.TeamSlug)
 		svc.PlatformSettings, svc.OrgSettings, svc.Settings = backend.PlatformSettings(), backend.OrgSettings(ref.OrgSlug), team.Settings()
 		svc.MCPServers, svc.TeamMCPServers = org.OrgMCPServers(), team.MCPServers()
+		svc.PlatformMCPServers = backend.PlatformMCPServers()
+		svc.A2AAgents, svc.TeamA2AAgents = org.OrgA2AAgents(), team.A2AAgents()
+		if agents, ok := backend.(interface{ PlatformA2AAgents() store.A2AAgentStore }); ok {
+			svc.PlatformA2AAgents = agents.PlatformA2AAgents()
+		}
+		chatConfig, err := launcher.BotScopedChatConfig(ctx, &launcher.BotChatScope{Services: svc})
+		if err != nil {
+			return store.BotMandatePolicy{}, err
+		}
+		// Share one current metadata/disable view only within this synchronous
+		// resolution. The next authorization boundary discovers afresh.
+		chatDiscovery, err := launcher.DiscoverBotChatToolResources(ctx, svc, chatConfig)
+		if err != nil {
+			return store.BotMandatePolicy{}, err
+		}
+		chatTools := chatDiscovery.Available()
+		for i := range policy.Constraints {
+			if policy.Constraints[i].Action == execution.CapabilityToolExecute {
+				policy.Constraints[i].Resources = append(policy.Constraints[i].Resources, chatTools...)
+			}
+		}
 		if route, searchErr := launcher.BotEffectiveConfiguredSearchRoute(ctx, svc); searchErr == nil {
 			policy.PublicResearch = &execution.BotPublicResearchScope{Version: 1, Route: route, Facets: []execution.BotResearchFacet{execution.BotResearchOverview, execution.BotResearchRecent, execution.BotResearchPrimary, execution.BotResearchContradictions}, MaxQueryBytes: 2048, MaxResults: 5, MaxCalls: 12}
 			for i := range policy.Constraints {
@@ -62,6 +83,15 @@ func newProductionBotMandatePolicy(backend store.PlatformBackend, cfg *config.Ap
 			if policy.Constraints[i].Action == execution.CapabilityToolExecute {
 				policy.Constraints[i].Resources = append(policy.Constraints[i].Resources,
 					"read_file", "write_file", "edit_file", "find_files", "file_tree", "publish_file")
+			}
+		}
+		// Apply current team disables last: baselines must not re-add disabled tools.
+		if err := ctx.Err(); err != nil {
+			return store.BotMandatePolicy{}, err
+		}
+		for i := range policy.Constraints {
+			if policy.Constraints[i].Action == execution.CapabilityToolExecute {
+				policy.Constraints[i].Resources = chatDiscovery.Filter(policy.Constraints[i].Resources)
 			}
 		}
 		var routine config.BotRoutinePolicyConfig
@@ -101,7 +131,7 @@ func (w *BotWorker) prepareMandate(ctx context.Context, repo store.BotStore, in 
 			tools = append(tools, c.Resources...)
 		}
 	}
-	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, AllowedTools: tools, DeniedTools: in.Version.Autonomy.DeniedTools})
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, ToolExecutionMode: w.toolExecutionMode(), Level: execution.AutonomyScoped, AllowedTools: tools, DeniedTools: in.Version.Autonomy.DeniedTools})
 	if err != nil {
 		return bot.RunPreparation{}, err
 	}

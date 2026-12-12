@@ -22,6 +22,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/schema"
 	personalmigrate "github.com/SAP/astonish/ent/personal/migrate"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -41,6 +42,7 @@ type skillStorageHTTPFixture struct {
 	org           *store.Organization
 	team          *store.Team
 	homeBackend   *skillRecoveryFiles
+	privateFiles  *botfiles.Harness
 	server        *httptest.Server
 }
 
@@ -50,7 +52,7 @@ func newSkillStorageHTTPFixture(t *testing.T, backing ...*skillStorageHTTPFixtur
 		// Reuse all scoped schemas and identities, but keep the request server and
 		// testing.T local to this serial case. Bots and runs have unique IDs.
 		shared := backing[0]
-		f := &skillStorageHTTPFixture{t: t, cfg: shared.cfg, db: shared.db, base: shared.base, owner: shared.owner, member: shared.member, org: shared.org, team: shared.team}
+		f := &skillStorageHTTPFixture{t: t, cfg: shared.cfg, db: shared.db, base: shared.base, owner: shared.owner, member: shared.member, org: shared.org, team: shared.team, homeBackend: shared.homeBackend, privateFiles: shared.privateFiles}
 		f.start()
 		t.Cleanup(f.server.Close)
 		return f
@@ -92,6 +94,14 @@ func (f *skillStorageHTTPFixture) open() {
 	var err error
 	f.base, f.db, err = entstore.NewPlatformServices(context.Background(), f.cfg)
 	if err != nil {
+		f.t.Fatal(err)
+	}
+	// Private staging is explicit and independent of the optional physical Home.
+	// Keep this test-owned authenticated endpoint and bytes across SQL/API reopen.
+	if f.privateFiles == nil {
+		f.privateFiles = botfiles.NewMemory(f.t, nil)
+	}
+	if err := f.privateFiles.Install(f.db); err != nil {
 		f.t.Fatal(err)
 	}
 	// Controlled readiness proves storage, not infrastructure availability.

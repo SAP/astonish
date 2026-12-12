@@ -99,19 +99,28 @@ func (r *botRepository) collectStagingOrphans(ctx context.Context, id store.BotI
 		if home, ok := content.(*botHomeContent); ok {
 			staging = home.staging
 		}
-		disk, ok := staging.(*botDiskContent)
-		if !ok {
+		disk, isDisk := staging.(*botDiskContent)
+		service, isService := staging.(*botServiceContent)
+		if !isDisk && !isService {
 			return store.ErrBotUnsupported
 		}
-		if disk.scope.BotID != id || disk.scope.OwnerID != row.Bot.OwnerID.String() || disk.scope.IntakeID != uuid.Nil {
+		var stagingScope store.BotContentScope
+		if isDisk {
+			stagingScope = disk.scope
+		} else {
+			stagingScope = service.scope
+		}
+		if stagingScope.BotID != id || stagingScope.OwnerID != row.Bot.OwnerID.String() || stagingScope.IntakeID != uuid.Nil {
 			return store.ErrBotForbidden
 		}
-		publication, err := disk.lockPublication(ctx)
-		if err != nil {
-			return err
+		if isDisk {
+			publication, err := disk.lockPublication(ctx)
+			if err != nil {
+				return err
+			}
+			defer publication.Close()
 		}
-		defer publication.Close()
-		scopes := []store.BotContentScope{disk.scope}
+		scopes := []store.BotContentScope{stagingScope}
 		if home, ok := content.(*botHomeContent); ok {
 			scopes = append(scopes, home.homeScope)
 		}
@@ -142,12 +151,16 @@ func (r *botRepository) collectStagingOrphans(ctx context.Context, id store.BotI
 			return err
 		}
 		home, isHome := content.(*botHomeContent)
-		stagedRefs, homeRefs, err := stagingGCClosure(ctx, content, disk.scope, home, inventory)
+		stagedRefs, homeRefs, err := stagingGCClosure(ctx, content, stagingScope, home, inventory)
 		if err != nil {
 			return err
 		}
 		cutoff := time.Now().Add(-grace)
-		report, err = disk.inspectStagingGC(ctx, stagedRefs, cutoff)
+		if isDisk {
+			report, err = disk.inspectStagingGC(ctx, stagedRefs, cutoff)
+		} else {
+			report, err = service.inspectStagingGC(ctx, stagedRefs, cutoff)
+		}
 		if err != nil || !isHome {
 			return err
 		}
@@ -201,6 +214,14 @@ func stagingGCClosure(ctx context.Context, content store.BotContentStaging, scop
 			return nil, nil, store.ErrBotConflict
 		}
 		switch {
+		case strings.HasPrefix(object.Ref.Key, "service-staged-v1/"):
+			if object.Ref.Scope != scope {
+				return nil, nil, store.ErrBotForbidden
+			}
+			if _, _, err := serviceContentKey(object.Ref); err != nil {
+				return nil, nil, err
+			}
+			stagedRefs[object.Ref.Key] = struct{}{}
 		case strings.HasPrefix(object.Ref.Key, "staged-v1/"):
 			if object.Ref.Scope != scope {
 				return nil, nil, store.ErrBotForbidden

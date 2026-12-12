@@ -33,6 +33,9 @@ func (db *DockerBackend) lockBotHomeAdmissionMode(ctx context.Context, b *sandbo
 	if b == nil {
 		return nil, nil
 	}
+	if _, e := db.botStorage.Binding(b); e == nil {
+		return nil, nil
+	}
 	if db.cfg.SandboxImage == "" || (mode != sandbox.BotHomeAdmissionWait && mode != sandbox.BotHomeAdmissionTry) {
 		return nil, errors.New("compiled admission runtime image and mode required")
 	}

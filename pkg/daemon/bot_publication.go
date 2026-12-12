@@ -61,6 +61,11 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 	if err != nil {
 		return err
 	}
+	if run.Status == store.RunFailed && run.FinishedAt != nil && run.Report.Failure != nil && run.Report.Failure.Kind == store.BotReportFailureHomePrerequisite {
+		// Preclaim failure is already durable operational feedback, not an
+		// Employee outcome requiring model narration or schedule coordination.
+		return nil
+	}
 	if run.MandateRef == nil || !run.Status.Terminal() || !run.UsesHomeHistory() {
 		return nil
 	}
@@ -144,7 +149,7 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 		}
 		return w.config.ResolveModel(c, principal, b.Scope, name, modelName)
 	}, WrapModel: func(c context.Context, llm model.LLM, budget execution.RunBudget) (model.LLM, error) {
-		return provider.NewBudgetLLM(llm, budget, botModelBudgetOptions(llm, w.config.ModelOptions))
+		return provider.NewAccountingLLM(llm, budget, botModelBudgetOptions(llm, w.config.ModelOptions))
 	}})
 	if err != nil {
 		return err
@@ -157,10 +162,28 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 		// ownership. A failed factory/reservation may have lost to a live final;
 		// never convert that winner to unavailable. Original authority expiry
 		// provides eventual abandonment without replay or a new execution grant.
+		// Exception: the reserved presentation turn already settled and produced
+		// a rejected answer. It cannot complete later, so record it now and let
+		// the canonical fallback speak instead of leaving the owner silent.
+		if current, readErr := presentations.ReadEmployeePresentation(ctx, claim); readErr == nil && current != nil && current.State == store.BotEmployeePresentationClaimed && len(current.Turns) != 0 && botPresentationTurnsSettled(current) {
+			completion.Text, completion.UnavailableReason = "", store.BotEmployeeReasonFormat
+			_, completeErr := presentations.CompleteEmployeePresentation(ctx, completion)
+			return errors.Join(applyErr, completeErr)
+		}
 		return errors.Join(applyErr, err)
 	}
 	_, completeErr := presentations.CompleteEmployeePresentation(ctx, completion)
 	return errors.Join(applyErr, err, completeErr)
+}
+
+// botPresentationTurnsSettled reports that no reserved model turn is in flight.
+func botPresentationTurnsSettled(p *store.BotEmployeePresentation) bool {
+	for _, turn := range p.Turns {
+		if turn.State != store.BotEmployeeModelTurnSettled {
+			return false
+		}
+	}
+	return true
 }
 
 // ReconcileBotPublications must run after committed outcomes and on subsequent
@@ -199,6 +222,17 @@ func ReconcileBotPublications(ctx context.Context, repo store.BotStore, id store
 				continue
 			}
 			if intent.Intent != store.BotOutboxPublish {
+				continue
+			}
+			// A queued continuation can fail Home preparation after its question
+			// intent was committed. That operational outcome is already visible in
+			// durable run activity; it must not re-enter Employee publication.
+			run, readErr := repo.GetRun(ctx, id, *activity.RunID)
+			if readErr != nil {
+				failures = append(failures, readErr)
+				continue
+			}
+			if run.Status == store.RunFailed && run.FinishedAt != nil && run.Report.Failure != nil && run.Report.Failure.Kind == store.BotReportFailureHomePrerequisite {
 				continue
 			}
 			publication, err := publisher.PublishOutcome(ctx, id, *activity.RunID, activity.Sequence)

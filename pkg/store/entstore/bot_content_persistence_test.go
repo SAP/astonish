@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -25,6 +26,10 @@ func TestBotContentPersistenceVersionGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
+	state := botfiles.NewMemoryState()
+	if err := botfiles.NewMemory(t, state).Install(backend); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "content-org", Name: "Content", Status: "active"}
 	if err := backend.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)
@@ -123,6 +128,9 @@ func TestBotContentPersistenceVersionGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
+	if err := botfiles.NewMemory(t, state).Install(reopened); err != nil {
+		t.Fatal(err)
+	}
 	ods, err = reopened.ForOrg(org.Slug)
 	if err != nil {
 		t.Fatal(err)

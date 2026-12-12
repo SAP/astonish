@@ -189,9 +189,13 @@ func (r *fileFirstOrderingReadback) Close() error {
 var errFileFirstReadbackClose = errors.New("test retained readback close failure")
 
 func TestBackupFileFirstRestoreFilesBeforeSQL(t *testing.T) {
+	if backupFixtureLinuxRoot(t) {
+		return
+	}
 	for _, kind := range []string{"personal", "team"} {
 		t.Run(kind, func(t *testing.T) {
 			src, _, sourceDB, source := fileFirstExportFixture(t, kind)
+			archiveFileServiceSetup(t, src)
 			// Seed a current-format retained reference (not an old-format migration).
 			// The fixture's SQL connection belongs only to its disposable scoped DB.
 			var definition string
@@ -360,6 +364,7 @@ func TestBackupFileFirstRestoreFilesBeforeSQL(t *testing.T) {
 					if err = target.InstallBotContentHomeBackend(backend); err != nil {
 						t.Fatal(err)
 					}
+					archiveFileServiceSetup(t, target)
 					org, err := target.ForOrg(ref.Scope.OrgID)
 					if err != nil {
 						t.Fatal(err)

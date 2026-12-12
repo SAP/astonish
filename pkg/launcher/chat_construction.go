@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"path"
@@ -25,6 +26,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/SAP/astonish/pkg/tools"
 	"github.com/google/uuid"
 	adkagent "google.golang.org/adk/agent"
@@ -110,7 +112,22 @@ type ChatToolDispatch interface {
 	Dispatch(tool.Context, tool.Tool, any, func(tool.Context, any) (map[string]any, error)) (map[string]any, error)
 }
 
+// ChatToolView narrows model-visible executables without changing engine authority.
+// NativeTools are composition-owned sealed controls, not external execution tools.
+type ChatToolView struct {
+	Tools       []tool.Tool
+	Groups      map[string]*agent.ToolGroup
+	NativeTools []tool.Tool
+	Direct      bool
+}
+
 type ChatRuntimeHooks struct {
+	// Finalizers run after guarding, before index/provider construction. Nil keeps Chat unchanged.
+	FinalizeToolView      func(context.Context, ChatToolView) (ChatToolView, error)
+	FinalizeChildToolView func(context.Context, ChatToolView) (ChatToolView, error)
+	NativeTools           []tool.Tool
+	FinalizeProviderTools func([]tool.Tool) ([]tool.Tool, error)
+
 	Dispatch         ChatToolDispatch
 	Context          ChatContextBinding
 	Authorization    ChatToolAuthorization
@@ -129,7 +146,7 @@ type ChatRuntimeHooks struct {
 // Every invocation creates a new agent, catalog, delegation manager and model-bound
 // callbacks; neither a tenant model nor a mutable agent is installed globally.
 func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogResources, onChild func(string, string)) api.StudioChatRuntimeFactory {
-	return func(ctx context.Context, req api.StudioChatRuntimeRequest) (*api.StudioChatRuntime, error) {
+	return func(ctx context.Context, req api.StudioChatRuntimeRequest) (_ *api.StudioChatRuntime, err error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -156,6 +173,48 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			}
 		}
 		r := resources
+		// Resolve server-owned storage only after authenticated binding. Never
+		// inherit a bootstrap session's workspace or infer shared storage on error.
+		cfg.SessionWorkspaceBinding = nil
+		if bindings, ok := req.SessionService.(store.SessionFileBindingStore); ok {
+			cfg.SessionWorkspaceBinding, err = bindings.GetSessionFileBinding(bound, req.SessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if cfg.SessionWorkspaceBinding != nil && cfg.SessionWorkspaceBinding.ResourceID != req.SessionID {
+			return nil, fmt.Errorf("Chat workspace session mismatch")
+		}
+		turn, err := BeginChatComputeTurn(bound, &cfg, &r)
+		if err != nil {
+			return nil, err
+		}
+		transferred := false
+		defer func() {
+			if turn != nil && !transferred {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(bound), 30*time.Second)
+				defer cancel()
+				err = errors.Join(err, turn.Finish(cleanupCtx, false))
+			}
+		}()
+		hooks := ChatRuntimeHooks{}
+		if turn != nil {
+			r.Pool, bound, hooks.Context = turn.Pool, turn.Context, turn
+			for _, group := range req.Inputs.RequestToolGroups() {
+				for _, ts := range group.Toolsets {
+					if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
+						lazy.SetSandboxPool(turn.Pool)
+					}
+					if closer, ok := ts.(interface {
+						CleanupSessionRun(context.Context, string) error
+					}); ok {
+						if err := turn.RegisterCloser(func(call context.Context) error { return closer.CleanupSessionRun(call, req.SessionID) }); err != nil {
+							return nil, err
+						}
+					}
+				}
+			}
+		}
 		r.Prepared, r.LLM = false, req.LLM
 		r.Groups = nil // request MCP/A2A groups come exclusively from Inputs
 		// Studio Chat is owner-personal (matching the API's ResourceScopePersonal
@@ -200,13 +259,13 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			flows = &scopedChatFlowContinuation{}
 		}
 		d.flowContinuation = flows
-		runtime, err := NewScopedChatRuntime(bound, d, ChatRuntimeHooks{})
+		runtime, err := NewScopedChatRuntime(bound, d, hooks)
 		if err != nil {
 			publish(flows)
 			return nil, err
 		}
 		var once sync.Once
-		return &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: func() {
+		cleanup := func() {
 			once.Do(func() {
 				runtime.Cleanup()
 				if len(flows.sessions) == 0 {
@@ -215,7 +274,24 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 					publish(flows)
 				}
 			})
-		}}, nil
+		}
+		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup}
+		if turn != nil {
+			api.BindStudioChatLifecycle(ctx, result, func(call context.Context, completed bool) error {
+				// Join runtime-owned delegates/flows before attested transport and
+				// descendant cleanup. Void cleanup itself grants no release proof.
+				cleanup()
+				return turn.Finish(call, completed)
+			})
+			result.Cleanup = func() {
+				call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				_ = result.Finish(call, false)
+				cleanup()
+			}
+		}
+		transferred = true
+		return result, nil
 	}
 }
 
@@ -342,6 +418,13 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		mgr.Cleanup()
 		return nil, err
 	}
+	for i, candidate := range browserTools {
+		if candidate.Name() == "browser_wait_for" {
+			if runnable, ok := candidate.(botRunnableTool); ok {
+				browserTools[i] = &botBrowserWaitTool{runnable}
+			}
+		}
+	}
 	r.BrowserManager, r.BrowserTools = mgr, browserTools
 	var once sync.Once
 	return func() {
@@ -416,6 +499,46 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		browserCleanup, err = prepareScopedChatBrowser(ctx, &cfg, d.SessionID, &r, d.Inputs)
 		if err != nil {
 			return nil, err
+		}
+		if turn, ok := hooks.Context.(*ChatComputeTurn); ok {
+			if err := r.BrowserManager.BindRun(turn.Context, d.SessionID); err != nil {
+				return nil, err
+			}
+			closeBrowser := r.BrowserManager.RunCloser(d.SessionID)
+			cleanupBrowser := browserCleanup
+			if err := turn.RegisterCloser(func(call context.Context) error {
+				err := closeBrowser(call)
+				cleanupBrowser()
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			// Do not erase transport/process handles through the void adapter
+			// before their error-returning joined closer has observed them.
+			browserCleanup = nil
+		} else if admitted, ok := r.Pool.(sandbox.BotComputeRunContextPool); ok {
+			// Bot runs are admitted by the durable executor bridge, not a Chat
+			// turn. Bind browser launches to that admitted run's context; an
+			// unadmitted (legacy) Bot keeps the managed-pool denial.
+			owner := sandbox.CanonicalSessionID(r.Pool.GetOrCreate(d.SessionID), d.SessionID)
+			runCtx, finish, runErr := admitted.BotComputeRunContext(ctx, owner)
+			if runErr == nil {
+				if err := r.BrowserManager.BindRun(runCtx, owner); err != nil {
+					finish()
+					return nil, err
+				}
+				closeBrowser := r.BrowserManager.RunCloser(owner)
+				cleanupBrowser := browserCleanup
+				browserCleanup = func() {
+					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					_ = closeBrowser(call)
+					finish()
+					cleanupBrowser()
+				}
+			} else if !errors.Is(runErr, sandbox.ErrComputeContainmentUnsupported) && !errors.Is(runErr, sandbox.ErrComputeLifecycleStale) {
+				return nil, runErr
+			}
 		}
 		delegates = &scopedChatDelegates{pool: r.Pool, browser: r.BrowserManager}
 		previousChild := d.OnChildSession
@@ -501,6 +624,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		groups["runtime_extensions"] = &agent.ToolGroup{Name: "runtime_extensions", Description: "Additional scoped capabilities", Tools: append([]tool.Tool(nil), hooks.AdditionalTools...)}
 	}
 	binding := &chatRuntimeBinding{inputs: d.Inputs, hooks: hooks, flowRunner: d.FlowRunnerAccess, delegates: delegates}
+	binding.declarationObserver, _ = ctx.Value(chatDeclarationObserverKey{}).(func(string, bool))
 	if d.DrillExecution != nil {
 		// Capture configuration, not the caller's mutable dependency container.
 		execution := *d.DrillExecution
@@ -544,6 +668,25 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	for _, g := range sorted {
 		toolsets = append(toolsets, g.Toolsets...)
 	}
+	engineTools, engineToolsets := all, append([]tool.Toolset(nil), toolsets...)
+	engineGroups := groups
+	view := ChatToolView{Tools: main, Groups: groups, NativeTools: hooks.NativeTools}
+	if hooks.FinalizeToolView != nil {
+		view, err = hooks.FinalizeToolView(ctx, cloneChatToolView(view))
+		if err != nil {
+			return nil, err
+		}
+		if err = validateChatToolView(main, groups, hooks.NativeTools, view); err != nil {
+			return nil, err
+		}
+	}
+	main, groups = view.Tools, view.Groups
+	sorted = agent.SortedGroups(groups)
+	all = append(directCodeTools(main, sorted), view.NativeTools...)
+	toolsets = nil
+	for _, g := range sorted {
+		toolsets = append(toolsets, g.Toolsets...)
+	}
 	prompt := &agent.SystemPromptBuilder{WorkspaceDir: cfg.WorkspaceDir}
 	if d.Prompt != nil {
 		copy := *d.Prompt
@@ -568,13 +711,29 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			return nil, err
 		}
 	}
-	index, err := newChatToolIndex(ctx, main, sorted, cfg.PlatformToolVectorStore, cfg.PlatformEmbedFunc)
+	indexMain := main
+	if view.Direct {
+		indexMain = append(append([]tool.Tool(nil), main...), view.NativeTools...)
+	}
+	index, err := newChatToolIndex(ctx, indexMain, sorted, cfg.PlatformToolVectorStore, cfg.PlatformEmbedFunc)
 	if err != nil {
 		return nil, err
 	}
-	providerTools, err := providerToolsForMode(cfg.CodeMode, index, main, sorted)
-	if err != nil {
-		return nil, err
+	var providerTools []tool.Tool
+	if view.Direct {
+		providerTools = append([]tool.Tool(nil), indexMain...)
+	} else {
+		providerTools, err = providerToolsForMode(cfg.CodeMode, index, main, sorted)
+		if err != nil {
+			return nil, err
+		}
+		providerTools = append(providerTools, view.NativeTools...)
+	}
+	if hooks.FinalizeProviderTools != nil {
+		providerTools, err = hooks.FinalizeProviderTools(providerTools)
+		if err != nil {
+			return nil, err
+		}
 	}
 	redactor := d.Redactor
 	if redactor == nil {
@@ -584,7 +743,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		if d.FlowRunnerAccess != nil || d.DrillExecution != nil || d.FlowRunner != nil {
 			return nil, fmt.Errorf("scoped engines cannot replace explicit execution adapters")
 		}
-		ownedFlow = newScopedChatFlowRunner(d.LLM, all, append(toolsets, directToolsets...), redactor)
+		ownedFlow = newScopedChatFlowRunner(d.LLM, engineTools, append(engineToolsets, directToolsets...), redactor)
 		if d.flowContinuation != nil {
 			for key, sess := range d.flowContinuation.sessions {
 				ownedFlow.engine.sessions.Store(key, sess)
@@ -685,8 +844,8 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	}
 	// Distillation sees the same guarded lazy capabilities as direct dispatch
 	// and scoped flows, including toolsets supplied outside named groups.
-	distillerToolsets := append(append([]tool.Toolset(nil), toolsets...), directToolsets...)
-	chat.FlowDistiller = buildChatFlowDistiller(d.LLM, all, distillerToolsets)
+	distillerToolsets := append(append([]tool.Toolset(nil), engineToolsets...), directToolsets...)
+	chat.FlowDistiller = buildChatFlowDistiller(d.LLM, engineTools, distillerToolsets)
 	chat.FlowSaveDir = cfg.AppConfig.Chat.FlowSaveDir
 	chat.KnowledgeRetrieval, chat.PlatformReflector = d.KnowledgeRetrieval, d.Reflector
 	if cfg.CodeMode && !cfg.AutoApprove {
@@ -715,10 +874,28 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		chat.RedactSessionFunc = fs.RedactSession
 	}
 	mgr := catalog.SubAgentManager
+	if view.Direct {
+		mgr = nil
+	}
+	childGroups, childIndex := groups, index
+	if mgr != nil && hooks.FinalizeChildToolView != nil {
+		child, e := hooks.FinalizeChildToolView(ctx, cloneChatToolView(ChatToolView{Tools: engineTools, Groups: engineGroups}))
+		if e != nil {
+			return nil, e
+		}
+		if e = validateChatToolView(engineTools, engineGroups, nil, child); e != nil {
+			return nil, e
+		}
+		childGroups = child.Groups
+		childIndex, err = newChatToolIndex(ctx, child.Tools, agent.SortedGroups(child.Groups), nil, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
 	wireChatDelegation(chat, mgr, d.LLM, d.Sessions)
 	if mgr != nil {
 		mgr.Config.CodeMode = cfg.CodeMode
-		mgr.ToolGroups, mgr.ToolIndex = groups, index
+		mgr.ToolGroups, mgr.ToolIndex = childGroups, childIndex
 		mgr.SearchToolsFactory = tools.NewScopedSearchToolsTool
 		mgr.AppName, mgr.UserID = "astonish", store.SystemUserID
 		if cfg.CodeMode {
@@ -927,6 +1104,10 @@ type scopedChatFlowTurn struct {
 	mu     sync.Mutex
 	err    error
 	cancel context.CancelFunc
+	// parent is the invoking tool context. Custom contexts propagate
+	// cancellation to derived children asynchronously, so each nested step
+	// checks it synchronously before any authorization or grant consumption.
+	parent context.Context
 }
 type scopedChatFlowTurnKey struct{}
 
@@ -940,7 +1121,31 @@ func (g *scopedChatFlowTurn) fail(err error) {
 		}
 	}
 }
-func (g *scopedChatFlowTurn) failure() error { g.mu.Lock(); defer g.mu.Unlock(); return g.err }
+
+// scopedChatFlowRunContext latches the invoking context's cancellation into Err
+// synchronously; Done still closes through the ordinary WithCancel link.
+type scopedChatFlowRunContext struct {
+	context.Context
+	parent context.Context
+}
+
+func (c scopedChatFlowRunContext) Err() error {
+	if err := c.parent.Err(); err != nil {
+		return err
+	}
+	return c.Context.Err()
+}
+
+func (g *scopedChatFlowTurn) failure() error {
+	if g.parent != nil {
+		if err := g.parent.Err(); err != nil {
+			g.fail(err)
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.err
+}
 
 type scopedChatFlowTool struct {
 	chatRuntimeRunnable
@@ -992,7 +1197,11 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 	runCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(f.lifetime, cancel)
 	defer func() { stop(); cancel() }()
-	guard := &scopedChatFlowTurn{cancel: cancel}
+	guard := &scopedChatFlowTurn{cancel: cancel, parent: ctx}
+	// Custom invocation contexts propagate cancellation to WithCancel children
+	// on a goroutine. Engine pre-dispatch guards consult runCtx.Err() before
+	// consuming exact grants, so check the invoking context synchronously.
+	runCtx = scopedChatFlowRunContext{Context: runCtx, parent: ctx}
 	runCtx = context.WithValue(runCtx, scopedChatFlowTurnKey{}, guard)
 	defer func() {
 		if failure := guard.failure(); failure != nil {
@@ -1195,16 +1404,17 @@ func (e *scopedChatDrillExecutor) Execute(ctx context.Context, name string, args
 }
 
 type chatRuntimeBinding struct {
-	delegates      *scopedChatDelegates
-	registryMu     sync.Mutex
-	executables    map[string]*chatRuntimeTool
-	toolsets       []*chatRuntimeToolset
-	groups         map[string]*agent.ToolGroup
-	inputs         *chatruntime.Inputs
-	hooks          ChatRuntimeHooks
-	flowRunner     tools.FlowRunnerAccess
-	drillExecution *tools.ScopedDrillExecution
-	plan           *scopedChatPlan
+	declarationObserver func(string, bool)
+	delegates           *scopedChatDelegates
+	registryMu          sync.Mutex
+	executables         map[string]*chatRuntimeTool
+	toolsets            []*chatRuntimeToolset
+	groups              map[string]*agent.ToolGroup
+	inputs              *chatruntime.Inputs
+	hooks               ChatRuntimeHooks
+	flowRunner          tools.FlowRunnerAccess
+	drillExecution      *tools.ScopedDrillExecution
+	plan                *scopedChatPlan
 }
 
 // scopedChatPlan owns only one attempt's execution dependencies. Durable state is
@@ -1634,12 +1844,25 @@ func (t *chatRuntimeTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest
 	if ctx == nil {
 		return fmt.Errorf("scoped tool requires declaration context")
 	}
+	pure := pureToolDeclarationObserved(t.chatRuntimeRunnable, 0, t.binding.declarationObserver)
+	if pure {
+		if pure, err := t.binding.pureDeclarationContext(ctx); pure {
+			if err != nil {
+				return err
+			}
+			return t.packRequest(ctx, req)
+		}
+	}
 	bound, release, err := t.binding.bind(ctx)
 	defer release()
 	if err != nil {
 		return err
 	}
-	if err = t.chatRuntimeRunnable.ProcessRequest(chatRuntimeToolContext{Context: ctx, bound: bound}, req); err != nil {
+	return t.packRequest(chatRuntimeToolContext{Context: ctx, bound: bound}, req)
+}
+
+func (t *chatRuntimeTool) packRequest(ctx tool.Context, req *model.LLMRequest) error {
+	if err := t.chatRuntimeRunnable.ProcessRequest(ctx, req); err != nil {
 		return err
 	}
 	if req != nil && req.Tools != nil {
@@ -1661,12 +1884,24 @@ func (s *chatRuntimeToolset) Tools(ctx adkagent.ReadonlyContext) ([]tool.Tool, e
 	if ctx == nil {
 		return nil, fmt.Errorf("scoped toolset requires discovery context")
 	}
-	bound, release, err := s.binding.bind(ctx)
-	defer release()
-	if err != nil {
-		return nil, err
+	var discovery adkagent.ReadonlyContext = ctx
+	pure := false
+	if pureToolsetDeclaration(s.Toolset) {
+		var err error
+		pure, err = s.binding.pureDeclarationContext(ctx)
+		if pure && err != nil {
+			return nil, err
+		}
 	}
-	ts, err := s.Toolset.Tools(chatRuntimeReadonlyContext{ReadonlyContext: ctx, bound: bound})
+	if !pure {
+		bound, release, err := s.binding.bind(ctx)
+		defer release()
+		if err != nil {
+			return nil, err
+		}
+		discovery = chatRuntimeReadonlyContext{ReadonlyContext: ctx, bound: bound}
+	}
+	ts, err := s.Toolset.Tools(discovery)
 	if err != nil {
 		return nil, err
 	}
@@ -1761,6 +1996,7 @@ func buildChatFlowDistiller(llm model.LLM, tools []tool.Tool, toolsets []tool.To
 // newChatToolIndex is shared by all recipes; callers supply already guarded
 // catalog entries. Semantic dependency failures never fall back to lexical.
 func newChatToolIndex(ctx context.Context, tools []tool.Tool, groups []*agent.ToolGroup, vectors agent.ToolVectorStore, embed agent.EmbedFunc) (*agent.ToolIndex, error) {
+	observeChatIndexBuild(ctx)
 	if (vectors == nil) != (embed == nil) {
 		return nil, fmt.Errorf("semantic tool retrieval requires both vector store and embedding function")
 	}
@@ -1779,4 +2015,101 @@ func newChatToolIndex(ctx context.Context, tools []tool.Tool, groups []*agent.To
 		return nil, fmt.Errorf("initialize tool catalog: %w", err)
 	}
 	return index, nil
+}
+
+// validateChatToolView forbids replacement or broadening; exact guarded identity
+// (including lazy sets and qualified groups) survives every narrowing operation.
+func validateChatToolView(main []tool.Tool, groups map[string]*agent.ToolGroup, native []tool.Tool, view ChatToolView) error {
+	contains := func(ts []tool.Tool, candidate tool.Tool) bool {
+		for _, t := range ts {
+			if t == candidate {
+				return true
+			}
+		}
+		return false
+	}
+	allowed := directCodeTools(main, agent.SortedGroups(groups))
+	for _, t := range view.Tools {
+		if !contains(allowed, t) {
+			return fmt.Errorf("final tool view broadens executable authority")
+		}
+	}
+	for _, t := range view.NativeTools {
+		if !contains(native, t) {
+			return fmt.Errorf("final tool view introduces native authority")
+		}
+	}
+	for name, g := range view.Groups {
+		original := groups[name]
+		if g == nil || original == nil || g.Name != original.Name {
+			return fmt.Errorf("final tool view changes group identity")
+		}
+		for _, t := range g.Tools {
+			if !contains(original.Tools, t) {
+				return fmt.Errorf("final tool view replaces group executable")
+			}
+		}
+		for _, set := range g.Toolsets {
+			found := false
+			for _, old := range original.Toolsets {
+				if set == old {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("final tool view replaces lazy toolset")
+			}
+		}
+	}
+	return nil
+}
+
+type chatDeclarationObserverKey struct{}
+
+// WithChatDeclarationObserver records only concrete processor type identities and
+// closed purity decisions. It is request-local and never observes tool payloads.
+func WithChatDeclarationObserver(ctx context.Context, observe func(string, bool)) context.Context {
+	return context.WithValue(ctx, chatDeclarationObserverKey{}, observe)
+}
+
+type chatConstructionObserverKey struct{}
+
+// WithChatConstructionObserver records physical index construction, not elapsed speed.
+func WithChatConstructionObserver(ctx context.Context, observe func()) context.Context {
+	return context.WithValue(ctx, chatConstructionObserverKey{}, observe)
+}
+func copyChatConstructionObserver(dst, src context.Context) context.Context {
+	if f, ok := src.Value(chatDeclarationObserverKey{}).(func(string, bool)); ok {
+		dst = WithChatDeclarationObserver(dst, f)
+	}
+	if f, ok := src.Value(chatConstructionObserverKey{}).(func()); ok {
+		return WithChatConstructionObserver(dst, f)
+	}
+	return dst
+}
+
+// ChatCounterIndexBuild reserves the construction adapter's payload-free counter.
+const ChatCounterIndexBuild entstore.BotExecutionCounter = 7
+
+func observeChatIndexBuild(ctx context.Context) {
+	entstore.ObserveBotExecutionCount(ctx, ChatCounterIndexBuild, 0, 1)
+	if f, ok := ctx.Value(chatConstructionObserverKey{}).(func()); ok {
+		f()
+	}
+}
+
+func cloneChatToolView(view ChatToolView) ChatToolView {
+	view.Tools = append([]tool.Tool(nil), view.Tools...)
+	view.NativeTools = append([]tool.Tool(nil), view.NativeTools...)
+	groups := make(map[string]*agent.ToolGroup, len(view.Groups))
+	for name, g := range view.Groups {
+		if g != nil {
+			copy := *g
+			copy.Tools = append([]tool.Tool(nil), g.Tools...)
+			copy.Toolsets = append([]tool.Toolset(nil), g.Toolsets...)
+			groups[name] = &copy
+		}
+	}
+	view.Groups = groups
+	return view
 }

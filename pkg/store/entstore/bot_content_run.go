@@ -44,6 +44,7 @@ func trustedRestoredHomeAdmission(root *botStoredRecord) bool {
 }
 
 type botRunControl struct {
+	Compute                    map[int64]botComputeSlot           `json:"compute,omitempty"`
 	RestoredExecutorAdmissions map[int64]botRestoredHomeAdmission `json:"restored_executor_admissions,omitempty"`
 	ExecutorControlVersion     int                                `json:"executor_control_version,omitempty"`
 	Executors                  map[int64]store.BotExecutorControl `json:"executors,omitempty"`
@@ -208,7 +209,7 @@ func (b botPreparedPlanBytes) plan() store.BotPreparedPlan {
 }
 func runContentControl(v botStoredRun) botRunControl {
 	r := v.Run
-	c := botRunControl{RestoredExecutorAdmissions: v.RestoredExecutorAdmissions, ExecutorControlVersion: v.ExecutorControlVersion, Executors: v.Executors, TeardownConfirmedFence: v.TeardownConfirmedFence, ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
+	c := botRunControl{Compute: v.Compute, RestoredExecutorAdmissions: v.RestoredExecutorAdmissions, ExecutorControlVersion: v.ExecutorControlVersion, Executors: v.Executors, TeardownConfirmedFence: v.TeardownConfirmedFence, ID: r.ID, BotID: r.BotID, Version: r.Version, SessionID: r.SessionID,
 		StateSequence: r.StateSequence, StateCommittedAt: r.StateCommittedAt, SkillID: r.SkillID, Task: r.Task,
 		MandateRef: r.MandateRef, CallerCeiling: r.CallerCeiling, RuntimeAccountingRecorded: r.RuntimeAccountingRecorded,
 		ExecutionMode: r.ExecutionMode, ContinuationReason: r.ContinuationReason, Presentation: r.Presentation,
@@ -271,6 +272,7 @@ func runContentDigest(v any) (string, error) {
 // applyRunControl reconstructs the public run from SQL coordination and only
 // copies the explicitly content-bearing fields from the authenticated object.
 func applyRunControl(v *botStoredRun, c botRunControl) {
+	v.Compute = c.Compute
 	v.RestoredExecutorAdmissions = c.RestoredExecutorAdmissions
 	v.ExecutorControlVersion, v.Executors = c.ExecutorControlVersion, c.Executors
 	v.TeardownConfirmedFence = c.TeardownConfirmedFence
@@ -300,6 +302,9 @@ func (c *botContentCodec) encodeRun(ctx context.Context, v botStoredRun) (map[st
 		return nil, err
 	}
 	control := runContentControl(v)
+	if err := validateBotExecutorControls(control); err != nil {
+		return nil, err
+	}
 	// No caller, mandate or admission authority is read back from runtime content.
 	body := v
 	body.Run.MandateRef, body.Run.CallerCeiling = nil, nil

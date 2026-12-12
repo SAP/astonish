@@ -42,6 +42,7 @@ type SharedRunBudget struct {
 	inputUsed, outputUsed, toolsUsed, costHeld int64
 	unknownCosts                               int64
 	overflow                                   bool
+	accountingOnly                             bool
 }
 
 // NewRunAccounting creates the production usage ledger without local execution
@@ -64,7 +65,7 @@ func RestoreRunAccounting(spec store.BudgetSpec, startedAt time.Time, usage stor
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBudgetReservation, err)
 	}
-	b := &SharedRunBudget{startedAt: startedAt, runtimeUsed: usage.RuntimeNanos, charges: make(map[uuid.UUID]modelCharge), inputUsed: usage.InputTokens, outputUsed: usage.OutputTokens, toolsUsed: usage.ToolCalls}
+	b := &SharedRunBudget{accountingOnly: true, startedAt: startedAt, runtimeUsed: usage.RuntimeNanos, charges: make(map[uuid.UUID]modelCharge), inputUsed: usage.InputTokens, outputUsed: usage.OutputTokens, toolsUsed: usage.ToolCalls}
 	if p.EffectiveMode() == execution.BotRuntimeModeProgressV1 {
 		b.modelTimeout = time.Duration(p.ModelCallTimeoutSeconds) * time.Second
 		b.generationHealth = p.GenerationHealth.Clone()
@@ -131,6 +132,8 @@ func (b *SharedRunBudget) ToolCallTimeout() time.Duration  { return b.toolTimeou
 func (b *SharedRunBudget) GenerationHealth() *execution.BotGenerationHealthPolicy {
 	return b.generationHealth.Clone()
 }
+
+func (b *SharedRunBudget) AccountingOnly() bool { return b.accountingOnly }
 
 // TokenLimit returns a snapshot of the effective run allowance, including mandate limits.
 func (b *SharedRunBudget) TokenLimit() *int64 {
@@ -219,7 +222,7 @@ func (b *SharedRunBudget) ReserveModel(ctx context.Context, r execution.BudgetRe
 	if err := b.live(ctx); err != nil {
 		return execution.BudgetReservation{}, err
 	}
-	if r.InputTokens < 0 || r.OutputTokens <= 0 || r.InputTokens > math.MaxInt64-r.OutputTokens || r.CostMicros != nil && *r.CostMicros < 0 {
+	if r.InputTokens < 0 || (r.OutputTokens < 0 || r.OutputTokens == 0 && !b.accountingOnly) || r.InputTokens > math.MaxInt64-r.OutputTokens || r.CostMicros != nil && *r.CostMicros < 0 {
 		return execution.BudgetReservation{}, ErrBudgetReservation
 	}
 	if r.ID == uuid.Nil {

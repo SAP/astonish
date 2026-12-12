@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -37,6 +41,15 @@ func TestRetainedHomeActivityExcludesValidatedCleanupReceipt(t *testing.T) {
 
 func selectionFixture(t *testing.T, scope store.BotScope) (*botRepository, context.Context, store.Bot, sandbox.BotHomeBinding, *contentHomeBackend) {
 	t.Helper()
+	return selectionFixtureWithSetup(t, scope, func(s *Store) {
+		if err := botfiles.NewMemory(t, nil).Install(s); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func selectionFixtureWithSetup(t *testing.T, scope store.BotScope, setup func(*Store)) (*botRepository, context.Context, store.Bot, sandbox.BotHomeBinding, *contentHomeBackend) {
+	t.Helper()
 	owner := uuid.New()
 	ctx, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true})
 	if err != nil {
@@ -57,6 +70,9 @@ func selectionFixture(t *testing.T, scope store.BotScope) (*botRepository, conte
 	}
 	if err = platform.InstallBotContentHomeBackend(backend); !errors.Is(err, store.ErrBotConflict) {
 		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(platform)
 	}
 	var db botDB
 	if scope == store.BotScopePersonal {
@@ -112,9 +128,12 @@ func (b *recoveringSelectionBackend) RecoverBotHome(_ context.Context, h *sandbo
 	return nil
 }
 func TestBotHomeRecoveryLegacyExistingOnly(t *testing.T) {
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprint(missing), func(t *testing.T) {
-			r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+			r, ctx, b, h, backend := selectionFixtureWithSetup(t, store.BotScopePersonal, func(s *Store) { installArchiveInventoryFileService(t, s) })
 			recovery := &recoveringSelectionBackend{contentHomeBackend: backend, exact: h, missing: missing}
 			codec := r.db.(personalBotDB).content
 			botHomeCodecBackends.Store(codec, func() sandbox.BotHomeFilesBackend { return recovery })
@@ -138,7 +157,10 @@ func TestBotHomeRecoveryLegacyExistingOnly(t *testing.T) {
 	}
 }
 func TestBotHomePersonalTeamSwitchSavedScope(t *testing.T) {
-	r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
+	r, ctx, b, h, backend := selectionFixtureWithSetup(t, store.BotScopePersonal, func(s *Store) { installArchiveInventoryFileService(t, s) })
 	if err := r.selectHomeConfiguration(ctx, h, backend); err != nil {
 		t.Fatal(err)
 	}
@@ -151,9 +173,12 @@ func TestBotHomePersonalTeamSwitchSavedScope(t *testing.T) {
 	}
 }
 func TestBotHomeRecoveryMalformedSelection(t *testing.T) {
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
 	for _, mode := range []string{"malformed", "stale-home", "foreign-org", "foreign-owner", "foreign-bot", "foreign-team", "foreign-ref", "foreign-backend", "unknown-field"} {
 		t.Run(mode, func(t *testing.T) {
-			r, ctx, b, h, backend := selectionFixture(t, store.BotScopeTeam)
+			r, ctx, b, h, backend := selectionFixtureWithSetup(t, store.BotScopeTeam, func(s *Store) { installArchiveInventoryFileService(t, s) })
 			if err := r.selectHomeConfiguration(ctx, h, backend); err != nil {
 				t.Fatal(err)
 			}
@@ -200,7 +225,10 @@ func TestBotHomeRecoveryMalformedSelection(t *testing.T) {
 	}
 }
 func TestBotHomeRestoredGenerationExactRecovery(t *testing.T) {
-	r, ctx, b, h, backend := selectionFixture(t, store.BotScopePersonal)
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
+	r, ctx, b, h, backend := selectionFixtureWithSetup(t, store.BotScopePersonal, func(s *Store) { installArchiveInventoryFileService(t, s) })
 	h.Ref = "restored-generation-7"
 	b.Home.StorageKey = h.Ref
 	b.Home.Revision = 7
@@ -226,10 +254,104 @@ func configurationRecords(t *testing.T, r *botRepository, ctx context.Context, i
 	}
 	return rows
 }
+func TestBotContentHomeConfigurationOwnership(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		for _, mode := range []string{"matching", "mismatched", "recorded-unmarked"} {
+			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
+				// Signed in-process private staging; no Docker/Linux helper required.
+				r, ctx, b, original, backend := selectionFixtureWithSetup(t, scope, func(s *Store) {
+					if err := botfiles.NewMemory(t, nil).Install(s); err != nil {
+						t.Fatal(err)
+					}
+				})
+				service := &sandbox.BotFileService{Client: &sandbox.FileServiceClient{}, StorageInstanceID: "selection-ownership", Backend: original.Backend}
+				ownership := scope
+				if mode == "mismatched" {
+					ownership = store.BotScopePersonal
+					if scope == store.BotScopePersonal {
+						ownership = store.BotScopeTeam
+					}
+				}
+				var exact *sandbox.BotHomeBinding
+				var err error
+				if mode == "recorded-unmarked" {
+					exact, err = service.NewSessionBinding(original.Scope, b.HomeSessionID.String(), "")
+				} else {
+					exact, err = service.NewOwnedSessionBinding(original.Scope, ownership, b.HomeSessionID.String(), "")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Even an exactly registered ref is not authority to contradict SQL scope.
+				b.Home.StorageKey = exact.Ref
+				data, err := botJSONMap(b.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch d := r.db.(type) {
+				case personalBotDB:
+					err = d.client.Bot.UpdateOneID(b.ID).SetHomeBinding(data).Exec(ctx)
+				case teamBotDB:
+					err = d.client.Bot.UpdateOneID(b.ID).SetHomeBinding(data).Exec(ctx)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := configurationRecords(t, r, ctx, b.ID)
+				codec := r.db.(botHomeConfigurationDB).contentCodec()
+				open := codec.Open
+				opens := 0
+				codec.Open = func(ctx context.Context, id store.BotID) (store.BotContentStaging, error) {
+					opens++
+					return open(ctx, id)
+				}
+				err = r.selectHomeConfiguration(ctx, *exact, backend)
+				if mode == "mismatched" {
+					if !errors.Is(err, store.ErrBotForbidden) {
+						t.Fatalf("registered ownership mismatch accepted: %v", err)
+					}
+					if opens != 0 || len(backend.objects) != 0 {
+						t.Fatalf("mismatch reached external storage: opens=%d objects=%d", opens, len(backend.objects))
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				row, err := r.db.GetBot(ctx, b.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, selected := row.Metadata[botContentHomeSelectionKey]
+				if selected != (mode != "mismatched") || row.Bot.Home != b.Home {
+					t.Fatalf("unexpected selection or rewritten recorded Home: selected=%v home=%+v", selected, row.Bot.Home)
+				}
+				if mode == "mismatched" {
+					if after := configurationRecords(t, r, ctx, b.ID); !reflect.DeepEqual(before, after) {
+						t.Fatal("ownership rejection changed SQL references")
+					}
+					return
+				}
+				if len(backend.objects) == 0 {
+					t.Fatal("selection did not copy content")
+				}
+				version, err := r.GetVersion(ctx, b.ID, 1)
+				if err != nil || version.Charter != "retained instructions sentinel" {
+					t.Fatalf("selected content lost: %+v %v", version, err)
+				}
+				if err := r.selectHomeConfiguration(ctx, *exact, backend); err != nil {
+					t.Fatal("exact recorded retry", err)
+				}
+			})
+		}
+	}
+}
+
 func TestBotContentHomeConfigurationSQL(t *testing.T) {
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			r, ctx, b, exact, backend := selectionFixture(t, scope)
+			r, ctx, b, exact, backend := selectionFixtureWithSetup(t, scope, func(s *Store) { installArchiveInventoryFileService(t, s) })
 			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			seedHomeSelectionCategories(t, r, ctx, b)
@@ -359,10 +481,13 @@ func (d failHomeSelectionTransaction) Transaction(ctx context.Context, fn func(b
 	return d.botDB.Transaction(ctx, func(tx botDB) error { return fn(failHomeSelectionDB{tx, tx.(botHomeConfigurationDB)}) })
 }
 func TestBotContentHomeConfigurationRollback(t *testing.T) {
+	if selectionFixtureLinuxRoot(t) {
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		for _, failure := range []string{"corrupt-copy", "sql-after-selection", "wrong-owner", "wrong-home", "cancelled", "missing-installer"} {
 			t.Run(string(scope)+"/"+failure, func(t *testing.T) {
-				r, ctx, b, exact, backend := selectionFixture(t, scope)
+				r, ctx, b, exact, backend := selectionFixtureWithSetup(t, scope, func(s *Store) { installArchiveInventoryFileService(t, s) })
 				seedHomeSelectionCategories(t, r, ctx, b)
 				before := configurationRecords(t, r, ctx, b.ID)
 				original := r.db
@@ -526,4 +651,34 @@ func seedHomeSelectionCategories(t *testing.T, r *botRepository, ctx context.Con
 	for _, row := range configurationRecords(t, r, ctx, b.ID) {
 		must(validateHomeRecord(ctx, codec, b.ID, row))
 	}
+}
+
+// installArchiveInventoryFileService opts these roots into real Linux private
+// staging without replacing the controlled Home backend under test.
+func installArchiveInventoryFileService(t *testing.T, s *Store) {
+	t.Helper()
+	archiveFileServiceSetup(t, s)
+}
+
+// selectionFixtureLinuxRoot is called only at root entry. Linux executes the
+// original assertions; non-Linux requires every fixed root and child in the leaf.
+func selectionFixtureLinuxRoot(t *testing.T) bool {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		return false
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("selection fixture source location unavailable")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../.."))
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", filepath.Join(root, "tests/e2eboot/bots_acceptance_driver.py"),
+		"--stage", "selection-fixture", "--report", filepath.Join(t.TempDir(), "selection-fixture.json"))
+	cmd.Dir = root
+	output, err := cmd.CombinedOutput()
+	t.Log(string(output))
+	if err != nil {
+		t.Fatalf("real Linux selection fixture required (explicit Docker/image prerequisites): %v", err)
+	}
+	return true
 }

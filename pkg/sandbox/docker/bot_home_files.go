@@ -446,15 +446,7 @@ func (p *homeFileProcess) response(out any) error {
 	return nil
 }
 func (db *DockerBackend) homeFileJSON(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any, out any) (err error) {
-	p, e := db.startHomeFiles(ctx, b, q)
-	if e != nil {
-		return e
-	}
-	defer func() { err = errors.Join(err, p.Close()) }()
-	if e = p.response(out); e != nil {
-		return e
-	}
-	return p.finish(false)
+	return db.botStorage.JSON(ctx, b, sandbox.FileServicePublic, q, nil, out, nil)
 }
 func (db *DockerBackend) ListBotHomeFiles(ctx context.Context, b *sandbox.BotHomeBinding, path, after string, n int) (*store.BotFilePage, error) {
 	if n == 0 {
@@ -477,88 +469,13 @@ func (db *DockerBackend) StatBotHomeFile(ctx context.Context, b *sandbox.BotHome
 	return &result, nil
 }
 func (db *DockerBackend) openHomeFile(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any, r store.BotFileRange) (*store.BotFileStream, error) {
-	if e := r.Validate(); e != nil {
-		return nil, e
-	}
-	q["op"] = "open"
-	q["offset"] = r.Offset
-	q["length"] = r.Length
-	p, e := db.startHomeFiles(ctx, b, q)
-	if e != nil {
-		return nil, e
-	}
-	var entry store.BotFileEntry
-	if e = p.response(&entry); e != nil {
-		_ = p.Close()
-		return nil, e
-	}
-	_ = p.input.Close()
-	return &store.BotFileStream{ReadCloser: p, Entry: entry}, nil
+	return db.botStorage.Open(ctx, b, q, r)
 }
 func (db *DockerBackend) OpenBotHomeFile(ctx context.Context, b *sandbox.BotHomeBinding, path string, r store.BotFileRange) (*store.BotFileStream, error) {
 	return db.openHomeFile(ctx, b, map[string]any{"path": path}, r)
 }
 func (db *DockerBackend) mutateHomeFile(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any, body io.Reader, size int64, barrier func(func() error) error, readback ...*[]byte) (entry *store.BotFileEntry, err error) {
-	if barrier == nil {
-		return nil, store.ErrBotForbidden
-	}
-	p, e := db.startHomeFiles(ctx, b, q)
-	if e != nil {
-		return nil, e
-	}
-	defer func() { err = errors.Join(err, p.Close()) }()
-	if closer, ok := body.(io.Closer); ok {
-		// A blocked source Read cannot be interrupted by closing helper stdin.
-		stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
-		defer stop()
-	}
-	if body != nil {
-		if _, e = io.CopyN(p.input, body, size); e != nil {
-			return nil, e
-		}
-	}
-	var ready struct{ Commit bool }
-	if e = p.response(&ready); e != nil {
-		return nil, e
-	}
-	if !ready.Commit {
-		return nil, errors.New("missing commit barrier")
-	}
-	var result store.BotFileEntry
-	called := false
-	var commitErr error
-	e = barrier(func() (err error) {
-		defer func() { commitErr = errors.Join(commitErr, err) }()
-		if called {
-			return store.ErrBotConflict
-		}
-		called = true
-		if e := ctx.Err(); e != nil {
-			return e
-		}
-		if _, e := io.WriteString(p.input, "commit\n"); e != nil {
-			return e
-		}
-		if e := p.response(&result); e != nil {
-			return e
-		}
-		if len(readback) == 1 {
-			raw, e := sandbox.ReadBotHomeContentReadback(p.reader, size, result.SHA256)
-			if e != nil {
-				return e
-			}
-			*readback[0] = raw
-		}
-		return p.finish(false)
-	})
-	e = errors.Join(e, commitErr)
-	if e != nil {
-		return nil, e
-	}
-	if !called {
-		return nil, store.ErrBotForbidden
-	}
-	return &result, nil
+	return db.botStorage.Mutate(ctx, b, q, body, size, barrier, readback...)
 }
 func (db *DockerBackend) WriteBotHomeFile(ctx context.Context, b *sandbox.BotHomeBinding, w store.BotFileWrite) (*store.BotFileEntry, error) {
 	if w.SizeBytes < 0 || w.Body == nil || w.CreateOnly == (w.ExpectedSHA256 != "") {
@@ -657,80 +574,12 @@ var _ sandbox.BotHomeContentGCBackend = (*DockerBackend)(nil)
 // verified reference closure and cutoff, and the compiled helper validates the
 // whole namespace before removing anything under the barrier. A Home without
 // private storage has nothing to reclaim and never provisions a volume.
-func (db *DockerBackend) CollectBotHomeContentOrphans(ctx context.Context, b *sandbox.BotHomeBinding, referenced map[string]struct{}, cutoff time.Time, barrier func(func() error) error) (result *sandbox.BotHomeContentGCReport, err error) {
-	if barrier == nil {
-		return nil, store.ErrBotForbidden
-	}
+func (db *DockerBackend) CollectBotHomeContentOrphans(ctx context.Context, b *sandbox.BotHomeBinding, referenced map[string]struct{}, cutoff time.Time, barrier func(func() error) error) (*sandbox.BotHomeContentGCReport, error) {
 	keys, err := sandbox.BotHomeContentGCReferenceKeys(referenced)
 	if err != nil {
 		return nil, err
 	}
-	if err = validateBotHomeReference(b); err != nil {
-		return nil, err
-	}
-	if err = db.validateBotHome(ctx, b); err != nil {
-		return nil, err
-	}
-	if e := db.validateExistingPrivate(ctx, b); e != nil {
-		if !isDockerNotFoundError(e) && !strings.Contains(strings.ToLower(e.Error()), "no such volume") {
-			return nil, e
-		}
-		// Cross the barrier exactly once so the caller's commit accounting stays
-		// bounded even when there is provably nothing to collect.
-		if err = barrier(func() error { return nil }); err != nil {
-			return nil, err
-		}
-		return &sandbox.BotHomeContentGCReport{}, nil
-	}
-	batches, err := sandbox.BotHomeContentGCReferenceBatches(keys)
-	if err != nil {
-		return nil, err
-	}
-	p, err := db.startHomeFiles(ctx, b, map[string]any{"op": "gc_content_begin", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, p.Close()) }()
-	for i, batch := range batches {
-		if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_batch", "version": 1, "batches": len(batches), "batch": i, "private": true, "referenced": batch}); err != nil {
-			return nil, err
-		}
-	}
-	if err = json.NewEncoder(p.input).Encode(map[string]any{"op": "gc_content_complete", "version": 1, "batches": len(batches), "private": true, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)}); err != nil {
-		return nil, err
-	}
-	var ready struct{ Commit bool }
-	if err = p.response(&ready); err != nil {
-		return nil, err
-	}
-	if !ready.Commit {
-		return nil, errors.New("missing content gc commit barrier")
-	}
 	var report sandbox.BotHomeContentGCReport
-	called := false
-	var commitErr error
-	err = barrier(func() (e error) {
-		defer func() { commitErr = errors.Join(commitErr, e) }()
-		if called {
-			return store.ErrBotConflict
-		}
-		called = true
-		if e := ctx.Err(); e != nil {
-			return e
-		}
-		if _, e := io.WriteString(p.input, "commit\n"); e != nil {
-			return e
-		}
-		if e := p.response(&report); e != nil {
-			return e
-		}
-		return p.finish(false)
-	})
-	if err = errors.Join(err, commitErr); err != nil {
-		return nil, err
-	}
-	if !called {
-		return nil, store.ErrBotForbidden
-	}
-	return &report, nil
+	err = db.botStorage.JSON(ctx, b, sandbox.FileServiceContent, map[string]any{"op": "gc_content", "private": true, "referenced": keys, "cutoff": cutoff.UTC().Format(time.RFC3339Nano)}, nil, &report, barrier)
+	return &report, err
 }

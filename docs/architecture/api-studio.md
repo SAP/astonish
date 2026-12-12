@@ -290,3 +290,25 @@ The unpacked Chrome extension (`extension/`) is another client of existing Studi
 
 - OAuth Authorization Code + PKCE flow via `/oauth/authorize` and `/oauth/token` — the extension uses the built-in `astonish-chrome-extension` public client with a `chrome-extension://` redirect URI. Cookies (`astonish_access`) cannot be sent from `chrome-extension://`.
 - `POST /api/studio/chat` SSE with `Authorization: Bearer` and optional `systemContext` (current page URL/title/body). See `docs/architecture/chrome-extension.md`.
+
+### Save-first artifact registry
+
+`GET /api/studio/bots/{botID}/artifacts?cursor=...&limit=100` returns
+`{artifacts: BotArtifactRecord[], next?: string}` in committed availability order
+(page size 1–100). Availability does not require report completion or Employee
+review. Public records omit `content_ref`; callers never receive storage keys.
+The current scoped repository reauthorizes Bot ownership, tenant, retained Home
+and deletion on every read.
+
+`/artifacts/{artifactID}/stat`, `/preview`, `/download` (GET/HEAD), and
+`/download-ticket` (POST) resolve that exact registry ID independently of report
+sequence. The old working-path and report-publication routes remain supported.
+No access endpoint starts compute or reads a model/private worker transcript.
+PNG/JPEG registry previews are authenticated binary responses after bounded full
+image decoding, MIME matching, size and SHA-256 validation (16 MiB and 64 million
+pixels maximum). Other preview modes retain inert text/download behavior; SVG
+and HTML never become executable image/document responses. All file responses
+use `nosniff`, private no-store and sandboxed CSP. Full downloads validate the
+stream digest before releasing the final byte; ranged streams use retained
+content backend integrity and close validation. Artifact tickets bind the exact
+ID route and tenant and are reauthorized on consumption, including deletion.

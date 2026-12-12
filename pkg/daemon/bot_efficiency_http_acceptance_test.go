@@ -148,6 +148,7 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 			clock := newFakeClock(time.Now().UTC())
 			defer entstore.SetBotRepositoryClockForTest(clock.Now)()
 			db, owner := setupChannelResolverFixture(t, "efficiency", "team", "telegram", "linked")
+			installDaemonPrivateContentFixture(t, db)
 			org, err := db.ForOrg("efficiency")
 			if err != nil {
 				t.Fatal(err)

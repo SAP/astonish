@@ -1,0 +1,220 @@
+# Reusable native drill bundle: split at --- and install the suite and drill.
+# Source YAML is not registration or live evidence. The strict driver must set
+# UNIFIED_FILES_URL, UNIFIED_FILES_NAME, UNIFIED_FILES_TEXT,
+# UNIFIED_FILES_DOWNLOAD_URL, UNIFIED_FILES_SHA256 and provide a read-only
+# backend observation command in UNIFIED_FILES_OBSERVE_COMMAND. That command must
+# report independently observed service identity and resource-create counters as
+# JSON: service_id, service_running, compute_creates, helper_creates.
+# Counters cover the entire fixture lifetime, including transient helpers. Never
+# substitute current resource counts for creates. Missing observations fail.
+type: drill_suite
+description: Shared files remain available without execution startup
+suite_config:
+  run_instructions: |
+    Use only the isolated production acceptance HTTP/SQLite fixture. The file
+    service must already be running on its dedicated named volume or PVC, with
+    compute stopped or absent and one known text file. Authenticate the browser
+    as the fixture owner. Supply actual backend observations, not seeded counters.
+    Do not start services or compute, write cluster resources, delete PVCs or
+    attach to the user daemon. Missing backend/browser infrastructure blocks proof.
+  environment: {}
+nodes: []
+flow: []
+---
+type: drill
+suite: unified-files-live
+description: Refresh and preview retained files in live and restored Studio
+drill_config:
+  timeout: 180
+  step_timeout: 30
+  on_fail: stop
+  max_retries: 0
+nodes:
+  - name: baseline
+    type: tool
+    args:
+      tool: shell_command
+      command: |
+        set -eu
+        : "${UNIFIED_FILES_OBSERVE_COMMAND:?missing independent backend observer}"
+        eval "$UNIFIED_FILES_OBSERVE_COMMAND" > /tmp/astonish-unified-files-before.json
+        python3 -c 'import json; d=json.load(open("/tmp/astonish-unified-files-before.json")); assert d["service_id"] and d["service_running"] is True; assert d["compute_creates"] == 0 and d["helper_creates"] == 0'
+    assert:
+      type: exit_code
+      source: exit_code
+      expected: "0"
+  - name: open_files
+    type: tool
+    args:
+      tool: browser_navigate
+      url: "{{UNIFIED_FILES_URL}}"
+    assert:
+      type: not_contains
+      expected: "net::ERR_"
+  - name: refresh_and_preview
+    type: tool
+    args:
+      tool: browser_evaluate
+      expression: |
+        (async () => {
+          const wait = async fn => {
+            for (let i = 0; i < 100; i++) {
+              const value = fn(); if (value) return value;
+              await new Promise(r => setTimeout(r, 100));
+            }
+            throw new Error('Files loading/empty/error timeout');
+          };
+          if (location.href !== '{{UNIFIED_FILES_RESTORE_URL}}') throw new Error('Session route not restored');
+          const toolbar = await wait(() => document.querySelector('button[title="1 file(s) generated"]'));
+          const fileButton = () => [...document.querySelectorAll('button')].find(b =>
+            b.querySelector('span')?.textContent === '{{UNIFIED_FILES_NAME}}' && !b.closest('[role="dialog"]'));
+          if (!fileButton()) toolbar.click();
+          await wait(fileButton);
+          const base = '{{UNIFIED_FILES_DOWNLOAD_URL}}'.split('/files/')[0] + '/files/';
+          for (let cycle = 0; cycle < 5; cycle++) {
+            const listed = await fetch(base.slice(0, -1), {credentials:'same-origin', cache:'no-store'});
+            if (!listed.ok || !(await listed.text()).includes('{{UNIFIED_FILES_NAME}}')) throw new Error('Fresh authorized listing failed');
+            const fresh = await fetch(base + 'preview?path={{UNIFIED_FILES_NAME}}', {credentials:'same-origin', cache:'no-store'});
+            if (!fresh.ok) throw new Error('Fresh authorized preview denied');
+            const read = await fresh.json();
+            if (read.content !== '{{UNIFIED_FILES_TEXT}}' || read.truncated !== false) throw new Error('Fresh authorized preview changed');
+            const button = await wait(fileButton); button.click();
+            const dialog = await wait(() => document.querySelector('[role="dialog"][aria-label="Preview {{UNIFIED_FILES_NAME}}"]'));
+            await wait(() => {
+              if (dialog.textContent.includes('Failed to load file:') || dialog.querySelector('[role="alert"]')) throw new Error('Files preview error');
+              const pre = dialog.querySelector('pre');
+              if (pre && pre.textContent !== '{{UNIFIED_FILES_TEXT}}') throw new Error('Exact preview bytes changed');
+              return pre;
+            });
+            const close = dialog.querySelector('button[aria-label="Close preview"]');
+            if (!close) throw new Error('Close preview absent'); close.click();
+            await wait(() => !document.querySelector('[role="dialog"][aria-label="Preview {{UNIFIED_FILES_NAME}}"]'));
+          }
+          return 'SHARED_FILES_PREVIEW_OK';
+        })()
+    assert:
+      type: contains
+      expected: SHARED_FILES_PREVIEW_OK
+  - name: restore_files
+    type: tool
+    args:
+      tool: browser_navigate
+      url: "{{UNIFIED_FILES_RESTORE_URL}}"
+    assert:
+      type: not_contains
+      expected: "net::ERR_"
+  - name: restored_listing
+    type: tool
+    args:
+      tool: browser_evaluate
+      expression: |
+        (async () => {
+          if (location.href !== '{{UNIFIED_FILES_RESTORE_URL}}') throw new Error('Restored session route mismatch');
+          for (let i = 0; i < 100; i++) {
+            const toolbar = document.querySelector('button[title="1 file(s) generated"]');
+            if (toolbar) {
+              toolbar.click();
+              for (let j = 0; j < 100; j++) {
+                if ([...document.querySelectorAll('button span')].some(s => s.textContent === '{{UNIFIED_FILES_NAME}}')) return 'SHARED_FILES_RESTORED_LISTING';
+                await new Promise(r => setTimeout(r, 100));
+              }
+              throw new Error('Restored file listing empty/error');
+            }
+            await new Promise(r => setTimeout(r, 100));
+          }
+          throw new Error('Restored Files toolbar absent');
+        })()
+    assert:
+      type: contains
+      expected: SHARED_FILES_RESTORED_LISTING
+  - name: restored_preview
+    type: tool
+    args:
+      tool: browser_evaluate
+      expression: |
+        (async () => {
+          const wait = async fn => {
+            for (let i = 0; i < 100; i++) {
+              const value = fn(); if (value) return value;
+              await new Promise(r => setTimeout(r, 100));
+            }
+            throw new Error('Files loading/empty/error timeout');
+          };
+          if (location.href !== '{{UNIFIED_FILES_RESTORE_URL}}') throw new Error('Session route not restored');
+          const toolbar = await wait(() => document.querySelector('button[title="1 file(s) generated"]'));
+          const fileButton = () => [...document.querySelectorAll('button')].find(b =>
+            b.querySelector('span')?.textContent === '{{UNIFIED_FILES_NAME}}' && !b.closest('[role="dialog"]'));
+          if (!fileButton()) toolbar.click();
+          await wait(fileButton);
+          const base = '{{UNIFIED_FILES_DOWNLOAD_URL}}'.split('/files/')[0] + '/files/';
+          for (let cycle = 0; cycle < 5; cycle++) {
+            const listed = await fetch(base.slice(0, -1), {credentials:'same-origin', cache:'no-store'});
+            if (!listed.ok || !(await listed.text()).includes('{{UNIFIED_FILES_NAME}}')) throw new Error('Fresh authorized listing failed');
+            const fresh = await fetch(base + 'preview?path={{UNIFIED_FILES_NAME}}', {credentials:'same-origin', cache:'no-store'});
+            if (!fresh.ok) throw new Error('Fresh authorized preview denied');
+            const read = await fresh.json();
+            if (read.content !== '{{UNIFIED_FILES_TEXT}}' || read.truncated !== false) throw new Error('Fresh authorized preview changed');
+            const button = await wait(fileButton); button.click();
+            const dialog = await wait(() => document.querySelector('[role="dialog"][aria-label="Preview {{UNIFIED_FILES_NAME}}"]'));
+            await wait(() => {
+              if (dialog.textContent.includes('Failed to load file:') || dialog.querySelector('[role="alert"]')) throw new Error('Files preview error');
+              const pre = dialog.querySelector('pre');
+              if (pre && pre.textContent !== '{{UNIFIED_FILES_TEXT}}') throw new Error('Exact preview bytes changed');
+              return pre;
+            });
+            const close = dialog.querySelector('button[aria-label="Close preview"]');
+            if (!close) throw new Error('Close preview absent'); close.click();
+            await wait(() => !document.querySelector('[role="dialog"][aria-label="Preview {{UNIFIED_FILES_NAME}}"]'));
+          }
+          return 'SHARED_FILES_PREVIEW_OK';
+        })()
+    assert:
+      type: contains
+      expected: SHARED_FILES_PREVIEW_OK
+  - name: exact_download
+    type: tool
+    args:
+      tool: browser_evaluate
+      expression: |
+        (async () => {
+          const response = await fetch('{{UNIFIED_FILES_DOWNLOAD_URL}}', { credentials: 'same-origin', cache: 'no-store' });
+          if (!response.ok) throw new Error('Download denied: ' + response.status);
+          const bytes = await response.arrayBuffer();
+          const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('');
+          if (digest !== '{{UNIFIED_FILES_SHA256}}') throw new Error('Download bytes changed');
+          return 'SHARED_FILES_EXACT_DOWNLOAD';
+        })()
+    assert:
+      type: contains
+      expected: SHARED_FILES_EXACT_DOWNLOAD
+  - name: no_startup
+    type: tool
+    args:
+      tool: shell_command
+      command: |
+        set -eu
+        : "${UNIFIED_FILES_OBSERVE_COMMAND:?missing independent backend observer}"
+        eval "$UNIFIED_FILES_OBSERVE_COMMAND" > /tmp/astonish-unified-files-after.json
+        python3 -c 'import json; a=json.load(open("/tmp/astonish-unified-files-before.json")); b=json.load(open("/tmp/astonish-unified-files-after.json")); assert b["service_running"] is True and b["service_id"] == a["service_id"]; assert b["compute_creates"] == 0 and b["helper_creates"] == 0; print("SHARED_FILES_ZERO_STARTUP")'
+    assert:
+      type: contains
+      expected: SHARED_FILES_ZERO_STARTUP
+flow:
+  - from: START
+    to: baseline
+  - from: baseline
+    to: open_files
+  - from: open_files
+    to: refresh_and_preview
+  - from: refresh_and_preview
+    to: restore_files
+  - from: restore_files
+    to: restored_listing
+  - from: restored_listing
+    to: restored_preview
+  - from: restored_preview
+    to: exact_download
+  - from: exact_download
+    to: no_startup
+  - from: no_startup
+    to: END

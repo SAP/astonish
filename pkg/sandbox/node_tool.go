@@ -100,25 +100,9 @@ func (nt *NodeTool) Declaration() *genai.FunctionDeclaration {
 // This replicates ADK's internal toolutils.PackTool logic since that
 // package is internal and cannot be imported directly.
 //
-// Additionally, it eagerly triggers container creation via BindSession.
-// ProcessRequest is called before the LLM call, so the container starts
-// cloning in the background while the LLM generates its response. By the
-// time the first tool call arrives, the container is likely already running.
-// When NetworkPolicyStores are on the context, allow endpoints are stashed
-// on the client before BindSession so OpenShell CreateSandbox can bake them in.
-func (nt *NodeTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) error {
-	// Eagerly bind the session — starts container creation in background.
-	// Idempotent: only the first call per session triggers init.
-	if ctx != nil {
-		if sessionID := ctx.SessionID(); sessionID != "" {
-			client := nt.getClientFromContext(ctx, sessionID)
-			if client != nil {
-				nt.applyNetworkAllowEndpoints(ctx, client)
-				client.BindSession(sessionID)
-			}
-		}
-	}
-
+// Container acquisition and network provisioning are deferred until RunWithTransport.
+// Packing a declaration must not start or prepare a sandbox before the model call.
+func (nt *NodeTool) ProcessRequest(_ tool.Context, req *model.LLMRequest) error {
 	if req.Tools == nil {
 		req.Tools = make(map[string]any)
 	}

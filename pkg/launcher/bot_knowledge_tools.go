@@ -136,7 +136,7 @@ func BotKnowledgeTools(r bot.RunRequest, scope *BotChatScope, factory tools.LLMF
 			if err != nil {
 				return nil, store.ErrBotUnsupported
 			}
-			return provider.NewBudgetLLM(inner, r.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
+			return provider.NewAccountingLLM(inner, r.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 		})
 		if err != nil {
 			return tools.PerplexityWebSearchResult{}, fmt.Errorf("Bot web search failed: %s", redactor.Redact(err.Error()))

@@ -19,6 +19,7 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/gorilla/mux"
@@ -239,10 +240,148 @@ type chatAdmissionRevokingUsers struct {
 }
 
 func (s *chatAdmissionRevokingUsers) GetByID(ctx context.Context, id string) (*store.User, error) {
-	if s.calls.Add(1) > 1 {
+	// Preflight and Build each perform an independent directory read; fail Bind.
+	if s.calls.Add(1) > 2 {
 		return nil, errors.New("directory became unavailable after input construction")
 	}
 	return s.UserStore.GetByID(ctx, id)
+}
+
+type chatWorkspaceDeniedSessions struct {
+	store.SessionStore
+}
+
+func (s *chatWorkspaceDeniedSessions) GetSessionFileBinding(context.Context, string) (*store.FileStorageBinding, error) {
+	return nil, errors.New("private workspace failure detail")
+}
+
+func (s *chatWorkspaceDeniedSessions) BindSessionFiles(context.Context, string, store.FileStorageBinding) (*store.FileStorageBinding, error) {
+	return nil, errors.New("must not fall back to a replacement binding")
+}
+
+type chatBuildBindingSkills struct {
+	store.SkillStore
+	observe func(context.Context)
+}
+
+func (s *chatBuildBindingSkills) LoadAll(ctx context.Context) ([]store.Skill, error) {
+	s.observe(ctx)
+	return nil, nil
+}
+
+type chatAdmissionWorkspacePool struct {
+	sandbox.ToolNodePool
+	binding *store.FileStorageBinding
+}
+
+func (p *chatAdmissionWorkspacePool) BindSessionWorkspace(id string, b store.FileStorageBinding) error {
+	if id != b.ResourceID {
+		return store.ErrBotConflict
+	}
+	p.binding = b.Clone()
+	return nil
+}
+
+func TestStudioChatHTTPBuildObservesImmutableBindingBeforeFactory(t *testing.T) {
+	env := setupScopedChatHTTPAcceptance(t, NewMockLLM(TextTurn("must not run")), nil)
+	cm := GetChatManager()
+	if err := cm.ensureReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pool := &chatAdmissionWorkspacePool{ToolNodePool: cm.components.SandboxPool}
+	cm.components.SandboxPool = pool
+	env.Services.SessionFilesFactory = func(context.Context, *store.Services) (store.SessionFiles, error) {
+		return &sessionHTTPFiles{}, nil
+	}
+	var builds, factories atomic.Int32
+	env.Services.PlatformSkills = &chatBuildBindingSkills{observe: func(ctx context.Context) {
+		builds.Add(1)
+		if pool.binding == nil {
+			t.Error("runtime Build prepared skills before immutable storage admission/mount")
+			return
+		}
+		bs := env.Services.PersonalSessions.(store.SessionFileBindingStore)
+		fileCtx := store.WithTeamSlug(store.WithOrgSlug(ctx, env.OrgSlug), env.TeamSlug)
+		got, err := bs.GetSessionFileBinding(fileCtx, pool.binding.ResourceID)
+		if err != nil || got == nil || *got != *pool.binding || got.Adapter != store.SharedFilesV1 {
+			t.Errorf("Build did not observe immutable admitted binding: got=%+v err=%v", got, err)
+			return
+		}
+		replacement := *got
+		replacement.StorageInstanceID = "other-service"
+		if _, err := bs.BindSessionFiles(fileCtx, got.ResourceID, replacement); !errors.Is(err, store.ErrBotConflict) {
+			t.Errorf("binding was replaceable during Build: %v", err)
+		}
+	}}
+	cm.components.RuntimeFactory = func(context.Context, StudioChatRuntimeRequest) (*StudioChatRuntime, error) {
+		factories.Add(1)
+		if builds.Load() == 0 || pool.binding == nil {
+			t.Error("factory ran before Build observed mounted binding")
+		}
+		return nil, errors.New("fixture factory stops before model")
+	}
+	events := consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{Message: "fresh shared workspace"}, memoryIdentityAdmin))
+	assertHasEvent(t, events, "error")
+	assertHasEvent(t, events, "done")
+	if builds.Load() == 0 || factories.Load() != 1 || len(env.LLM.Script.Calls) != 0 {
+		t.Fatalf("unexpected preparation/factory/model calls: builds=%d factories=%d model=%d", builds.Load(), factories.Load(), len(env.LLM.Script.Calls))
+	}
+}
+
+func TestStudioChatHTTPWorkspaceDenialTerminatesSSE(t *testing.T) {
+	for _, admission := range []bool{false, true} {
+		t.Run(fmt.Sprintf("admission=%t", admission), func(t *testing.T) {
+			env := setupScopedChatHTTPAcceptance(t, NewMockLLM(TextTurn("must not run")), nil)
+			env.Router.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					svc := *store.FromRequest(r)
+					svc.PersonalSessions = &chatWorkspaceDeniedSessions{SessionStore: svc.PersonalSessions}
+					next.ServeHTTP(w, r.WithContext(store.WithServices(r.Context(), &svc)))
+				})
+			})
+			if admission {
+				env.Services.SessionFilesFactory = func(context.Context, *store.Services) (store.SessionFiles, error) {
+					t.Fatal("denied binding lookup reached files factory")
+					return nil, errors.New("must not run")
+				}
+			}
+			cm := GetChatManager()
+			if err := cm.ensureReady(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			env.Services.PlatformSkills = &chatBuildBindingSkills{observe: func(context.Context) {
+				t.Error("workspace denial reached runtime Build preparation")
+			}}
+			cm.components.RuntimeFactory = func(context.Context, StudioChatRuntimeRequest) (*StudioChatRuntime, error) {
+				calls.Add(1)
+				return nil, errors.New("must not reach factory")
+			}
+			resp := env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{Message: "workspace denied"}, memoryIdentityAdmin)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := "Session workspace resolution failed"
+			if admission {
+				message = "Session file storage admission failed"
+			}
+			want := fmt.Sprintf("event: error\ndata: {\"error\":%q}\n\nevent: done\ndata: {\"done\":true}\n\n", message)
+			if resp.StatusCode != http.StatusOK || string(body) != want {
+				t.Fatalf("workspace denial must be sanitized and terminate: HTTP %d: %s", resp.StatusCode, body)
+			}
+			if calls.Load() != 0 || len(env.LLM.Script.Calls) != 0 {
+				t.Fatal("workspace denial reached runtime factory or model")
+			}
+			registry := getChatRunnerRegistry()
+			registry.mu.RLock()
+			defer registry.mu.RUnlock()
+			if len(registry.runners) != 0 {
+				t.Fatal("workspace denial registered a runner")
+			}
+		})
+	}
 }
 
 func TestStudioChatHTTPScopedAuthorityAdmission(t *testing.T) {

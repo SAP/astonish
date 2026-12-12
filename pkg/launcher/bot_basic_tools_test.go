@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -82,6 +83,25 @@ func (f *botFactoryFixture) constructWorker(t *testing.T) (*api.BotChatResources
 		}
 	}
 	worker, err := employee.WorkerFactory(f.ctx, api.BotEmployeeWorkerRequest{Request: f.req, ConversationID: id, Sessions: f.sessions})
+	if err != nil {
+		employee.Cleanup()
+		return nil, err
+	}
+	cleanup := worker.Cleanup
+	worker.Cleanup = func() { cleanup(); employee.Cleanup() }
+	return worker, nil
+}
+
+// constructRunWorker is the private worker whose conversation is the durable
+// run session, as the production adapter installs for direct worker turns
+// (see outcomeWorkerFactory). Execution remains on the private worker only.
+func (f *botFactoryFixture) constructRunWorker(t *testing.T) (*api.BotChatResources, error) {
+	t.Helper()
+	employee, err := f.construct(t)
+	if err != nil {
+		return nil, err
+	}
+	worker, err := employee.WorkerFactory(f.ctx, api.BotEmployeeWorkerRequest{Request: f.req, ConversationID: f.req.Run.SessionID.String(), Sessions: employee.SessionService})
 	if err != nil {
 		employee.Cleanup()
 		return nil, err
@@ -205,6 +225,9 @@ func TestBotBasicMemoryFactorySQLite(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+				t.Fatal(err)
+			}
 			p := f.req.Principal
 			org := &store.Organization{ID: uuid.NewString(), Slug: p.OrgSlug, Name: "Basic tools", Status: "active"}
 			if err := db.Organizations().Create(f.ctx, org); err != nil {

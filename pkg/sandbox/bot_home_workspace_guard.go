@@ -24,6 +24,7 @@ type WorkspaceCommitStream struct {
 	Approve   io.WriteCloser
 	RunScript func([]byte) ([]byte, error)
 	pending   []byte
+	approved  bool
 }
 
 func (s *WorkspaceCommitStream) Write(p []byte) (int, error) {
@@ -54,8 +55,9 @@ func (s *WorkspaceCommitStream) Write(p []byte) (int, error) {
 				_ = s.Approve.Close()
 				return 0, err
 			}
+			s.approved = true
 			if _, err = io.WriteString(s.Approve, "commit\n"); err != nil {
-				return 0, err
+				return 0, errors.Join(ErrFileServiceUncertain, err)
 			}
 		} else if bytes.HasPrefix(line, []byte("WORKSPACE_SCRIPT ")) {
 			if s.RunScript == nil {
@@ -78,7 +80,16 @@ func (s *WorkspaceCommitStream) Write(p []byte) (int, error) {
 }
 func (s *WorkspaceCommitStream) Finish() error {
 	if len(s.pending) != 0 {
-		return errors.New("sandbox: incomplete workspace protocol")
+		err := errors.New("sandbox: incomplete workspace protocol")
+		if s.approved {
+			return errors.Join(ErrFileServiceUncertain, err)
+		}
+		return err
+	}
+	if s.approved {
+		if err := s.Context.Err(); err != nil {
+			return errors.Join(ErrFileServiceUncertain, err)
+		}
 	}
 	return nil
 }

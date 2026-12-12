@@ -43,12 +43,12 @@ func TestBoundedScheduleParsedCursorPreservesLimits(t *testing.T) {
 		want             error
 	}{
 		{"two_minutes", "*/2 * * * *", "UTC", 120, 720, nil},
-		{"daily_cap", "*/2 * * * *", "UTC", 60, 719, store.ErrBotForbidden},
+		{"daily_count_is_metadata", "*/2 * * * *", "UTC", 60, 719, nil},
 		{"interval_cap", "*/2 * * * *", "UTC", 121, 1440, store.ErrBotForbidden},
 		{"union_short_gap", "0,59 * * * *", "UTC", 120, 1440, store.ErrBotForbidden},
 		{"spring_forward_interval", "0 9 * * *", "America/New_York", 86400, 2, store.ErrBotForbidden},
 		{"fall_back_daily_cap", "* * * * *", "America/New_York", 60, 1440, nil},
-		{"fall_back_repeated_hour", "0 1 * * *", "America/New_York", 60, 1, store.ErrBotForbidden},
+		{"fall_back_repeated_hour", "0 1 * * *", "America/New_York", 60, 1, nil},
 		{"leap_day", "0 9 29 2 *", "UTC", 60, 1, nil},
 		{"impossible_day", "0 9 31 2 *", "UTC", 60, 1, store.ErrBotInvalid},
 		{"embedded_timezone", "CRON_TZ=UTC 0 9 * * *", "UTC", 60, 1, store.ErrBotInvalid},

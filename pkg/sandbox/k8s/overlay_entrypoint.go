@@ -281,6 +281,53 @@ fi
 : "${ASTONISH_SESSION_ID:?ASTONISH_SESSION_ID must be set}"
 : "${ASTONISH_LAYER_CHAIN:?ASTONISH_LAYER_CHAIN must be set}"
 
+# Managed runs never adopt surviving supervisor state after a crash.
+SUPERVISOR_MANAGED=0
+if [ -n "${ASTONISH_RUN_SUPERVISOR_INCARNATION:-}" ]; then
+  SUPERVISOR_MANAGED=1
+  SUPERVISOR_UID="${ASTONISH_RUN_SUPERVISOR_UID:-1000}"
+  SUPERVISOR_GID="${ASTONISH_RUN_SUPERVISOR_GID:-1000}"
+  for _id in "$SUPERVISOR_UID" "$SUPERVISOR_GID"; do
+    case "$_id" in ''|*[!0-9]*) echo "astonish-entrypoint: invalid workload uid/gid" >&2; exit 1;; esac
+    [ "$_id" -gt 0 ] && [ "$_id" -le 4294967295 ] || {
+      echo "astonish-entrypoint: workload uid/gid must be nonzero uint32" >&2; exit 1;
+    }
+  done
+  [ "$(id -u)" = 0 ] || { echo "astonish-entrypoint: supervisor requires outer root" >&2; exit 1; }
+  [ "$(stat -f -c %T /sys/fs/cgroup)" = cgroup2fs ] || {
+    echo "astonish-entrypoint: writable cgroup2 required" >&2; exit 1;
+  }
+  # Privileged pods on some runtimes share the node cgroup namespace. Enter a
+  # private one rooted at this container's own cgroup and mount a cgroup2 view
+  # of only that subtree; never create run cgroups among node cgroups. PID 1 is
+  # re-executed in place (no fork) so kubelet exec joins the same namespaces.
+  if [ "$(cat /proc/self/cgroup)" != "0::/" ] && [ -z "${ASTONISH_PRIVATE_CGROUPNS:-}" ]; then
+    export ASTONISH_PRIVATE_CGROUPNS=1
+    # A private mount namespace replaces the node-rooted cgroup2 view; exec
+    # joins PID 1's current namespaces, so later execs see this view too.
+    exec unshare --cgroup --mount /bin/sh -c 'umount -l /sys/fs/cgroup && mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup && exec "$0" "$@"' "$0" "$@"
+  fi
+  # mkdir (not mkdir -p) deliberately rejects uncertain previous boots.
+  (umask 077; mkdir /run/astonish-supervisor) || {
+    echo "astonish-entrypoint: supervisor state exists; physical teardown required" >&2; exit 1;
+  }
+  # A private cgroup namespace exposes this container at its root. Refuse a
+  # host hierarchy instead of creating a run directory among node cgroups.
+  [ "$(cat /proc/self/cgroup)" = "0::/" ] || {
+    echo "astonish-entrypoint: private pod-local cgroup namespace required" >&2; exit 1;
+  }
+  # This hierarchy belongs only to the pod cgroup namespace. Never remount a
+  # node hierarchy or alter ancestor controllers; uncertain roots fail closed.
+  (umask 077; mkdir /sys/fs/cgroup/astonish-runs) || {
+    echo "astonish-entrypoint: dedicated writable cgroup2 unavailable or preexisting; physical teardown required" >&2; exit 1;
+  }
+  mkdir /sys/fs/cgroup/astonish-runs/containment-probe
+  [ -w /sys/fs/cgroup/astonish-runs/containment-probe/cgroup.kill ] || {
+    echo "astonish-entrypoint: writable cgroup.kill required" >&2; exit 1;
+  }
+  rmdir /sys/fs/cgroup/astonish-runs/containment-probe
+fi
+
 `)
 	// Emit path vars up top so the script reads top-down and the
 	// later commands are obvious.
@@ -497,8 +544,15 @@ mount_overlay_fuse() {
   # daemon rejects cross-uid file operations via its default_permissions
   # policy. squash_to_root eliminates this restriction while preserving
   # actual ownership in the upper layer for tar capture.
+  # Managed FUSE uses a presentation-only ownership mapping: root-owned
+  # template/workspace files are usable without chowning persistent data.
+  # Public bind mounts retain their own service-established permissions.
+  _fuse_ownership=squash_to_root
+  if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+    _fuse_ownership="allow_other,squash_to_uid=$SUPERVISOR_UID,squash_to_gid=$SUPERVISOR_GID"
+  fi
   fuse-overlayfs \
-    -o "lowerdir=$LOWER,upperdir=$UPPER_DIR,workdir=$WORK_DIR,squash_to_root" \
+    -o "lowerdir=$LOWER,upperdir=$UPPER_DIR,workdir=$WORK_DIR,$_fuse_ownership" \
     "$MOUNT_POINT" || return $?
   i=0
   while [ "$i" -lt 100 ]; do
@@ -541,10 +595,32 @@ else
 fi
 `)
 	default: // OverlayModeFuse
-		b.WriteString(`mount_overlay_fuse || {
+		// The image bakes the default script; the backend surfaces its configured
+		// mode as ASTONISH_OVERLAY_MODE. Honor it at runtime (unset keeps fuse).
+		b.WriteString(`case "${ASTONISH_OVERLAY_MODE:-fuse}" in
+kernel)
+  mount_overlay_kernel || {
+    echo "astonish-entrypoint: kernel overlayfs mount failed (ASTONISH_OVERLAY_MODE=kernel)" 1>&2
+    exit 1
+  }
+  ;;
+auto)
+  if mount_overlay_kernel 2>&1; then
+    echo "astonish-entrypoint: overlay composed via kernel overlayfs" 1>&2
+  elif mount_overlay_fuse; then
+    echo "astonish-entrypoint: overlay composed via fuse-overlayfs (kernel path failed)" 1>&2
+  else
+    echo "astonish-entrypoint: no overlay strategy succeeded (ASTONISH_OVERLAY_MODE=auto)" 1>&2
+    exit 1
+  fi
+  ;;
+*)
+mount_overlay_fuse || {
   echo "astonish-entrypoint: fuse-overlayfs mount failed (OVERLAY_MODE=fuse)" 1>&2
   exit 1
 }
+  ;;
+esac
 `)
 	}
 
@@ -570,6 +646,15 @@ fi
 		writeSingleQuoted(&b, opts.HostBinaryPath)
 		b.WriteByte('\n')
 		b.WriteString(`OVERLAY_BIN="$MOUNT_POINT/usr/local/bin/astonish"
+if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+  [ "$HOST_BIN" = /usr/local/bin/astonish-host ] && [ -x "$HOST_BIN" ] || {
+    echo "astonish-entrypoint: managed run requires immutable astonish-host" >&2; exit 1;
+  }
+  mkdir -p "$MOUNT_POINT/usr/local/bin"
+  [ "$(readlink -f "$MOUNT_POINT/usr/local/bin")" = "$MOUNT_POINT/usr/local/bin" ] && [ ! -L "$OVERLAY_BIN" ] || {
+    echo "astonish-entrypoint: aliased workload binary path" >&2; exit 1;
+  }
+fi
 if [ -x "$HOST_BIN" ]; then
   # Ensure the destination exists; on a minimal @base layer the
   # directory may be missing entirely.
@@ -584,6 +669,9 @@ if [ -x "$HOST_BIN" ]; then
     chmod 0755 "$OVERLAY_BIN"
   fi
   mount --bind "$HOST_BIN" "$OVERLAY_BIN"
+  if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+    mount -o remount,bind,ro,nosuid,nodev "$OVERLAY_BIN"
+  fi
 else
   echo "astonish-entrypoint: HOST_BIN=$HOST_BIN missing or not executable; " \
        "skipping bind-mount (PID-1 handoff will use overlay's binary)" 1>&2
@@ -606,6 +694,12 @@ fi
 		writeSingleQuoted(&b, opts.HostTreeSitterLibPath)
 		b.WriteByte('\n')
 		b.WriteString(`OVERLAY_TS_LIB="$MOUNT_POINT/usr/lib/astonish/libastonish-treesitter.so"
+if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+  mkdir -p "$MOUNT_POINT/usr/lib/astonish"
+  [ "$(readlink -f "$MOUNT_POINT/usr/lib/astonish")" = "$MOUNT_POINT/usr/lib/astonish" ] && [ ! -L "$OVERLAY_TS_LIB" ] || {
+    echo "astonish-entrypoint: aliased workload library path" >&2; exit 1;
+  }
+fi
 if [ -f "$HOST_TS_LIB" ]; then
   mkdir -p "$MOUNT_POINT/usr/lib/astonish"
   if [ ! -e "$OVERLAY_TS_LIB" ]; then
@@ -613,6 +707,9 @@ if [ -f "$HOST_TS_LIB" ]; then
     chmod 0644 "$OVERLAY_TS_LIB"
   fi
   mount --bind "$HOST_TS_LIB" "$OVERLAY_TS_LIB"
+  if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+    mount -o remount,bind,ro,nosuid,nodev "$OVERLAY_TS_LIB"
+  fi
 else
   echo "astonish-entrypoint: HOST_TS_LIB=$HOST_TS_LIB missing; " \
        "skipping tree-sitter library bind-mount (codeintel tools will degrade)" 1>&2
@@ -641,6 +738,8 @@ fi
 # the overlay mount) so they are guaranteed visible here.
 #
 # Idempotent: skips sources that are already mounted at the target.
+# Managed workers create fresh proc/dev and hide sys in private namespaces.
+if [ "$SUPERVISOR_MANAGED" != 1 ]; then
 for _src in /dev /proc /sys; do
   _dst="$MOUNT_POINT$_src"
   if ! grep -qE " $_dst " /proc/self/mountinfo 2>/dev/null; then
@@ -651,6 +750,7 @@ for _src in /dev /proc /sys; do
     fi
   fi
 done
+fi
 
 # Bind the pod's /etc/resolv.conf into the overlay so DNS inside the
 # chroot always uses the cluster's nameserver, regardless of what the
@@ -668,8 +768,98 @@ fi
 	}
 
 	b.WriteString(botHomeMountScript)
+	b.WriteString(`# Managed views are scoped to the already-mounted public subtree only.
+# Unsupported idmapped filesystems fail closed, leaving persisted identity intact.
+if [ "$SUPERVISOR_MANAGED" = 1 ] && [ "${ASTONISH_BOT_HOME:-}" = 1 ]; then
+  /usr/local/bin/astonish-host run-supervisor mount-public \
+    --source=/mnt/astonish-bot-home --target="$MOUNT_POINT/root" \
+    --uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"
+fi
+`)
 
-	b.WriteString(`# --- 3. Hand off to workload ------------------------------------------
+	b.WriteString(`
+# Bind only the service-initialized public subtree into the composed rootfs.
+if [ -n "${ASTONISH_SESSION_WORKSPACE:-}" ]; then
+    WORKSPACE_TARGET="$MOUNT_POINT$ASTONISH_SESSION_WORKSPACE"
+    mkdir -p "$WORKSPACE_TARGET"
+    [ "$(readlink -f "$WORKSPACE_TARGET")" = "$WORKSPACE_TARGET" ] || exit 1
+    if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+      /usr/local/bin/astonish-host run-supervisor mount-public \
+        --source=/astonish/session-workspace --target="$WORKSPACE_TARGET" \
+        --uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"
+    else
+      mount --bind /astonish/session-workspace "$WORKSPACE_TARGET"
+    fi
+fi
+`)
+
+	b.WriteString(`# --- 3managed. Protected outer supervisor ----------------------------
+if [ "$SUPERVISOR_MANAGED" = 1 ]; then
+  # Kernel overlayfs has no FUSE presentation mapping, so the composed home is
+  # still the image's root-owned 0700 /root. Give the workload identity its own
+  # Chat home directory only: a single non-recursive owner change that copies
+  # up just that inode into this session's upper layer. Bot Homes are public
+  # mounts with service-established ownership and are never modified here.
+  if [ "${ASTONISH_BOT_HOME:-}" != 1 ] && [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
+    chown "$SUPERVISOR_UID:$SUPERVISOR_GID" "$MOUNT_POINT/root" && chmod 0700 "$MOUNT_POINT/root" || {
+      echo "astonish-entrypoint: workload home ownership could not be established" >&2; exit 1;
+    }
+  fi
+  # Trusted base-image test(1), not an overlay executable, checks permissions.
+  # No root fallback and no recursive ownership changes to existing data.
+  for _workspace in /root "${ASTONISH_SESSION_WORKSPACE:-/root}"; do
+    for _access in -r -w -x; do
+      if ! setpriv --reuid="$SUPERVISOR_UID" --regid="$SUPERVISOR_GID" --clear-groups --no-new-privs /usr/bin/test "$_access" "$MOUNT_POINT$_workspace"; then
+        echo "astonish-entrypoint: workload uid/gid cannot access $_workspace; configure public workspace permissions or mapped FUSE; existing data unchanged" >&2
+        exit 1
+      fi
+    done
+  done
+  [ "${HOST_BIN:-}" = /usr/local/bin/astonish-host ] && [ -x "$MOUNT_POINT/usr/local/bin/astonish" ] || {
+    echo "astonish-entrypoint: managed workload binary missing" >&2; exit 1;
+  }
+  if ! setpriv --reuid="$SUPERVISOR_UID" --regid="$SUPERVISOR_GID" --clear-groups --no-new-privs /usr/bin/test -x "$MOUNT_POINT/usr/local/bin/astonish"; then
+    echo "astonish-entrypoint: workload cannot execute canonical tooling; existing data unchanged" >&2
+    exit 1
+  fi
+  mkdir -p "$MOUNT_POINT/dev" "$MOUNT_POINT/proc" "$MOUNT_POINT/sys"
+  /usr/local/bin/astonish-host run-supervisor serve \
+    --socket=/run/astonish-supervisor/control.sock --rootfs="$MOUNT_POINT" \
+    --cgroup-root=/sys/fs/cgroup/astonish-runs \
+    --worker-binary=/usr/local/bin/astonish-host \
+    --incarnation="$ASTONISH_RUN_SUPERVISOR_INCARNATION" \
+    --uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID" &
+  SUPERVISOR_PID=$!
+  trap 'kill -TERM "$SUPERVISOR_PID" 2>/dev/null || true; wait "$SUPERVISOR_PID" || true; exit 1' TERM INT
+  _ready=0
+  _attempt=0
+  while [ "$_attempt" -lt 100 ]; do
+    kill -0 "$SUPERVISOR_PID" 2>/dev/null || break
+    if /usr/local/bin/astonish-host run-supervisor hello \
+      --socket=/run/astonish-supervisor/control.sock > /run/astonish-supervisor/ready.json.tmp 2>/dev/null; then
+      chmod 0600 /run/astonish-supervisor/ready.json.tmp
+      mv /run/astonish-supervisor/ready.json.tmp /run/astonish-supervisor/ready.json
+      _ready=1
+      break
+    fi
+    sleep 0.05
+    _attempt=$((_attempt + 1))
+  done
+  if [ "$_ready" != 1 ]; then
+    echo "astonish-entrypoint: supervisor did not become boot-ready; physical teardown required" >&2
+    kill -TERM "$SUPERVISOR_PID" 2>/dev/null || true
+    wait "$SUPERVISOR_PID" || true
+    exit 1
+  fi
+  echo "astonish-entrypoint: protected supervisor boot-ready" >&2
+  # Hold overlay FD9 for the lifetime of the trusted outer supervisor. A dead
+  # supervisor is never replaced or adopted in place, even after a clean exit.
+  wait "$SUPERVISOR_PID" || true
+  echo "astonish-entrypoint: supervisor exited; physical teardown required" >&2
+  exit 1
+fi
+
+# --- 3. Hand off to workload ------------------------------------------
 # ASTONISH_HANDOFF / ASTONISH_HANDOFF_ARGS allow the pod manifest to
 # override the PID-1 process after overlay composition WITHOUT
 # requiring an image rebuild. The baked-in defaults below keep the

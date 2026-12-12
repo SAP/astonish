@@ -9,10 +9,26 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
+
+// installDaemonPrivateContentFixture explicitly composes authenticated private
+// staging for a fixture. Its memory endpoint does not prove filesystem durability.
+func installDaemonPrivateContentFixture(t *testing.T, db store.PlatformBackend) {
+	t.Helper()
+	installer, ok := db.(interface {
+		InstallBotContentFileService(*sandbox.FileServiceClient, string, string, func(sandbox.FileServiceGrant) (string, error)) error
+	})
+	if !ok {
+		t.Fatal("fixture store lacks private content file service installer")
+	}
+	if err := botfiles.NewMemory(t, nil).Install(installer); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // regressionHomeBackend uses temporary retained files for HTTP workflow fixtures.
 // It does not claim physical sandbox/remount coverage.

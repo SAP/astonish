@@ -6,7 +6,9 @@ import { getActiveTeam } from '@/api/teamContext'
 import { mergeBotRunState, type BotRunStates } from '@/api/botRunState'
 import { isBotOperation, OperationStatus, type BotOperationView } from '@/api/botOperationResult'
 
-export interface SnapshotState { data?: BotSnapshot; activity: BotActivity[]; loading: boolean; error?: string; deletionPending?: boolean }
+export const SnapshotErrorKind = { Transient: 'transient', Unavailable: 'unavailable' } as const
+export type SnapshotErrorKind = typeof SnapshotErrorKind[keyof typeof SnapshotErrorKind]
+export interface SnapshotState { data?: BotSnapshot; activity: BotActivity[]; loading: boolean; error?: string; errorKind?: SnapshotErrorKind; deletionPending?: boolean }
 const empty: SnapshotState = { activity: [], loading: true }
 const entries = new Map<string, SnapshotEntry>()
 
@@ -73,7 +75,10 @@ class SnapshotEntry {
         }
         if (active()) this.publish({ data: snapshot, activity, loading: false })
       } catch (error) {
-        if (active()) this.publish({ ...(error instanceof BotAPIError && [401, 403, 404, 410].includes(error.status) ? empty : this.state), loading: false, error: botLocalFailure(error).message, deletionPending: error instanceof BotAPIError && error.status === 410 && error.code === BotErrorCode.DeletionPending })
+        if (active()) {
+          const unavailable = error instanceof BotAPIError && [401, 403, 404, 410].includes(error.status)
+          this.publish({ ...(unavailable ? empty : this.state), loading: false, error: botLocalFailure(error).message, errorKind: unavailable ? SnapshotErrorKind.Unavailable : SnapshotErrorKind.Transient, deletionPending: error instanceof BotAPIError && error.status === 410 && error.code === BotErrorCode.DeletionPending })
+        }
       } finally { if (active()) this.inflight = undefined }
     })()
     return this.inflight

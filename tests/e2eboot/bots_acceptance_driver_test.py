@@ -23,6 +23,1248 @@ from bot_api_isolated_workflow_acceptance_test import (
 )
 
 
+class ArchiveFixtureTests(unittest.TestCase):
+    def invoke(self, root):
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = driver.main(['--stage', 'archive-fixture', '--report', str(root / 'report.json')])
+        return code, json.loads((root / 'report.json').read_text())
+
+    def test_fixed_leaf_requires_explicit_prerequisites_without_execution(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                patch.object(driver.subprocess, 'run') as probe, patch.object(driver, 'run') as execute:
+            code, report = self.invoke(Path(directory))
+            self.assertEqual(code, 2)
+            self.assertEqual(report['status'], 'BLOCKED')
+            self.assertIn('ASTONISH_TEST_DOCKER=1', str(report['errors']))
+            self.assertIn('ASTONISH_BOT_FILES_TEST_IMAGE', str(report['errors']))
+            probe.assert_not_called()
+            execute.assert_not_called()
+
+    def test_fixed_root_children_strict_evidence_and_no_ambient_service(self):
+        package = 'github.com/SAP/astonish/pkg/store/entstore'
+        roots = ('TestBotFileInventoryScopedSQL', 'TestBotFileInventoryAllEnvelopeCategories')
+        required = tuple(name for root in roots for name in (root, root + '/personal', root + '/team'))
+        self.assertEqual(driver.ARCHIVE_FIXTURE_ROOTS, roots)
+        self.assertEqual(driver.ARCHIVE_FIXTURE_REQUIRED, required)
+        for defect in (None, 'skip', 'missing-team', 'missing-envelope', 'missing-envelope-personal',
+                       'missing-envelope-team', 'zero', 'malformed', 'nonzero', 'wrong-package'):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                def execute(tier, target, names, runner, env, artifacts, evidence):
+                    self.assertEqual((tier, target, names), ('archive-fixture', './pkg/store/entstore', list(roots)))
+                    self.assertNotIn('ASTONISH_FILE_SERVICE_URL', env)
+                    self.assertNotIn('KUBECONFIG', env)
+                    if defect == 'malformed':
+                        evidence.feed('not json')
+                    if defect != 'zero':
+                        for name in required:
+                            if defect == 'missing-team' and name.endswith('/team'):
+                                continue
+                            if defect == 'missing-envelope' and name.startswith(roots[1]):
+                                continue
+                            if defect == 'missing-envelope-personal' and name == roots[1] + '/personal':
+                                continue
+                            if defect == 'missing-envelope-team' and name == roots[1] + '/team':
+                                continue
+                            for action in ('run', 'skip' if defect == 'skip' else 'pass'):
+                                evidence.feed(json.dumps(dict(Package='foreign' if defect == 'wrong-package' else package,
+                                                             Test=name, Action=action)))
+                        evidence.feed(json.dumps(dict(Package=package, Action='pass')))
+                    return defect != 'nonzero'
+                with patch.dict(os.environ, {'ASTONISH_FILE_SERVICE_URL': 'http://ambient', 'KUBECONFIG': '/foreign'}), \
+                        patch.object(driver, 'consolidation_linux_fixture_prerequisites', return_value=({'image': 'fixed'}, [])), \
+                        patch.object(driver, 'consolidation_linux_fixture_run', side_effect=execute):
+                    code, report = self.invoke(Path(directory))
+                self.assertEqual(code, 0 if defect is None else 1)
+                self.assertEqual(report['status'], 'PASS' if defect is None else 'FAIL')
+                if defect is None:
+                    self.assertEqual(report['passed'], sorted(required))
+
+    def test_leaf_rejects_partial_or_arbitrary_selection(self):
+        for extra in (['--backend', 'docker'], ['--case', 'bot-storage'], ['--local-only'],
+                      ['--preflight'], ['--phase', 'storage'], ['--defer-kubernetes-postgresql']):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                driver.main(['--stage', 'archive-fixture'] + extra)
+
+    def test_owned_cleanup_on_execution_failure_and_cleanup_failure_blocks(self):
+        for cleanup_fails in (False, True):
+            with self.subTest(cleanup_fails=cleanup_fails), tempfile.TemporaryDirectory() as directory:
+                runner = dict(image='sha256:' + 'a' * 64, architecture='arm64')
+                def execute(command, env, evidence):
+                    if command[:3] == ['go', 'test', '-c']:
+                        Path(command[command.index('-o') + 1]).write_bytes(b'fresh-tests')
+                        return True
+                    self.assertEqual(command[-4:-1], ['docker', 'start', '--attach'])
+                    raise subprocess.TimeoutExpired(command, 1)
+                def docker(command, **kwargs):
+                    if command[:2] == ['docker', 'rm']:
+                        self.assertEqual(command, ['docker', 'rm', '-f', '-v', runner['container']])
+                        return subprocess.CompletedProcess(command, 1 if cleanup_fails else 0, '', 'cleanup denied' if cleanup_fails else '')
+                    return subprocess.CompletedProcess(command, 0, '', '')
+                with patch.object(driver, 'run', side_effect=execute), patch.object(driver.subprocess, 'run', side_effect=docker) as transport:
+                    with self.assertRaises(OSError if cleanup_fails else subprocess.TimeoutExpired):
+                        driver.consolidation_linux_fixture_run('archive-fixture', './pkg/store/entstore',
+                            list(driver.ARCHIVE_FIXTURE_ROOTS), runner, {}, Path(directory), object())
+                self.assertEqual(transport.call_count, 3)
+                create = runner['create_command']
+                self.assertIn('--network=none', create)
+                self.assertIn('--pull=never', create)
+                self.assertIn('-test.run=^(TestBotFileInventoryScopedSQL|TestBotFileInventoryAllEnvelopeCategories)$', create)
+                self.assertFalse(any('socket' in arg or 'http://' in arg for arg in create))
+
+
+class BackupFixtureTests(unittest.TestCase):
+    roots = (
+        'TestBotBackupSessionCollectorOwnership',
+        'TestBotRestorePlatformBackupSQLiteRejectsSQLOnlyRecovery',
+        'TestBotRestorePlatformBackupSQLiteRejectsMappedSQLOnlyRecovery',
+        'TestBackupFileFirstRestoreFilesBeforeSQL',
+    )
+    required = roots + tuple(
+        'TestBotBackupSessionCollectorOwnership' + '/' + scope + suffix for scope in ('personal', 'team')
+        for suffix in ('', '/valid', '/unknown-metadata', '/foreign-owner')
+    ) + tuple('TestBotRestorePlatformBackupSQLiteRejectsSQLOnlyRecovery' + '/' + mode for mode in ('false', 'true')) + tuple(
+        'TestBackupFileFirstRestoreFilesBeforeSQL' + '/' + scope + suffix for scope in ('personal', 'team')
+        for suffix in ('', '/exact', '/corrupt', '/truncated', '/trailing', '/close-error', '/interrupt-sql')
+    )
+
+    def invoke(self, root):
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = driver.main(['--stage', 'backup-fixture', '--report', str(root / 'report.json')])
+        return code, json.loads((root / 'report.json').read_text())
+
+    def test_fixed_leaf_requires_explicit_prerequisites_without_execution(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                patch.object(driver.subprocess, 'run') as probe, patch.object(driver, 'run') as execute:
+            code, report = self.invoke(Path(directory))
+            self.assertEqual(code, 2)
+            self.assertEqual(report['status'], 'BLOCKED')
+            self.assertIn('ASTONISH_TEST_DOCKER=1', str(report['errors']))
+            self.assertIn('ASTONISH_BOT_FILES_TEST_IMAGE', str(report['errors']))
+            probe.assert_not_called()
+            execute.assert_not_called()
+        for image in ([], [dict(Os='darwin', Architecture='arm64', Id='sha256:' + 'a' * 64)],
+                      [dict(Os='linux', Architecture='arm64', Id='mutable-tag')]):
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, {'ASTONISH_TEST_DOCKER': '1', 'ASTONISH_BOT_FILES_TEST_IMAGE': 'local-only'}, clear=True), \
+                    patch.object(driver.shutil, 'which', return_value='/fixed/tool'), \
+                    patch.object(driver.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(image), '')) as probe, \
+                    patch.object(driver, 'run') as execute:
+                code, report = self.invoke(Path(directory))
+                self.assertEqual((code, report['status']), (2, 'BLOCKED'))
+                self.assertEqual(probe.call_args.args[0], ['docker', 'image', 'inspect', 'local-only'])
+                execute.assert_not_called()
+
+    def test_fixed_root_children_strict_evidence_and_no_ambient_service(self):
+        package = 'github.com/SAP/astonish/pkg/store/entstore'
+        self.assertEqual(driver.BACKUP_FIXTURE_PACKAGE, './pkg/store/entstore')
+        self.assertEqual(driver.BACKUP_FIXTURE_ROOTS, self.roots)
+        self.assertEqual(driver.BACKUP_FIXTURE_REQUIRED, self.required)
+        defects = (None, 'skip', 'zero', 'malformed', 'nonzero', 'wrong-package', 'missing-package', 'pass-without-run')
+        for defect in defects + self.required:
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                def execute(tier, target, names, runner, env, artifacts, evidence):
+                    self.assertEqual((tier, target, names), ('backup-fixture', './pkg/store/entstore', list(self.roots)))
+                    self.assertFalse(any(k.startswith('ASTONISH_') for k in env))
+                    self.assertNotIn('KUBECONFIG', env)
+                    if defect == 'malformed':
+                        evidence.feed('not json')
+                    if defect != 'zero':
+                        for name in self.required:
+                            if name == defect:
+                                continue
+                            actions = ('pass',) if defect == 'pass-without-run' else ('run', 'skip' if defect == 'skip' else 'pass')
+                            for action in actions:
+                                evidence.feed(json.dumps(dict(Package='foreign' if defect == 'wrong-package' else package,
+                                                             Test=name, Action=action)))
+                        if defect != 'missing-package':
+                            evidence.feed(json.dumps(dict(Package=package, Action='pass')))
+                    return defect != 'nonzero'
+                with patch.dict(os.environ, {'ASTONISH_FILE_SERVICE_URL': 'http://ambient',
+                                             'ASTONISH_BOT_FILES_TEST_BINARY': '/ambient/node', 'KUBECONFIG': '/foreign'}), \
+                        patch.object(driver, 'consolidation_linux_fixture_prerequisites', return_value=({'image': 'fixed'}, [])), \
+                        patch.object(driver, 'consolidation_linux_fixture_run', side_effect=execute):
+                    code, report = self.invoke(Path(directory))
+                self.assertEqual(code, 0 if defect is None else 1)
+                self.assertEqual(report['status'], 'PASS' if defect is None else 'FAIL')
+                if defect is None:
+                    self.assertEqual(report['passed'], sorted(self.required))
+
+    def test_leaf_rejects_partial_or_arbitrary_selection(self):
+        for extra in (['--backend', 'docker'], ['--case', 'bot-storage'], ['--local-only'],
+                      ['--preflight'], ['--phase', 'storage'], ['--defer-kubernetes-postgresql'],
+                      ['--checks-only'], ['--soak'], ['--real-provider'], ['--postgres'],
+                      ['--config', '/foreign'], ['--employee-phase', 'all'], ['--run', 'TestAnything'],
+                      ['--skills-stage', 'all'], ['--agent-stage', 'all']):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                driver.main(['--stage', 'backup-fixture'] + extra)
+
+    def test_owned_cleanup_on_execution_failure_and_cleanup_failure_blocks(self):
+        for execution_fails, cleanup_fails in ((True, False), (True, True), (False, True), (False, False)):
+            with self.subTest(execution_fails=execution_fails, cleanup_fails=cleanup_fails), tempfile.TemporaryDirectory() as directory:
+                runner = dict(image='sha256:' + 'a' * 64, architecture='arm64')
+                def execute(command, env, evidence):
+                    if command[:3] == ['go', 'test', '-c']:
+                        self.assertEqual((env['GOOS'], env['GOARCH'], env['CGO_ENABLED']), ('linux', 'arm64', '0'))
+                        Path(command[command.index('-o') + 1]).write_bytes(b'fresh-backup-tests')
+                        return True
+                    self.assertEqual(command[-4:-1], ['docker', 'start', '--attach'])
+                    if execution_fails:
+                        raise subprocess.TimeoutExpired(command, 1)
+                    package = 'github.com/SAP/astonish/pkg/store/entstore'
+                    for name in self.required:
+                        for action in ('run', 'pass'):
+                            evidence.feed(json.dumps(dict(Package=package, Test=name, Action=action)))
+                    evidence.feed(json.dumps(dict(Package=package, Action='pass')))
+                    return True
+                def docker(command, **kwargs):
+                    if command[:2] == ['docker', 'rm']:
+                        self.assertEqual(command, ['docker', 'rm', '-f', '-v', runner['container']])
+                        return subprocess.CompletedProcess(command, 1 if cleanup_fails else 0, '', 'cleanup denied' if cleanup_fails else '')
+                    return subprocess.CompletedProcess(command, 0, '', '')
+                with patch.dict(os.environ, {}, clear=True), \
+                        patch.object(driver, 'consolidation_linux_fixture_prerequisites', return_value=(runner, [])), \
+                        patch.object(driver, 'run', side_effect=execute), \
+                        patch.object(driver.subprocess, 'run', side_effect=docker) as transport:
+                    code, report = self.invoke(Path(directory))
+                self.assertEqual((code, report['status']), (1, 'FAIL') if execution_fails or cleanup_fails else (0, 'PASS'))
+                self.assertEqual(transport.call_count, 3)
+                create = runner['create_command']
+                self.assertIn('--network=none', create)
+                self.assertIn('--pull=never', create)
+                self.assertIn(runner['image'], create)
+                self.assertIn('-test.run=^(' + '|'.join(self.roots) + ')$', create)
+                self.assertEqual(create[create.index('--volume') + 1], '/fixtures')
+                self.assertFalse(any('socket' in arg or 'http://' in arg or str(driver.ROOT) in arg for arg in create))
+                self.assertEqual(runner['test_sha256'], driver.hashlib.sha256(b'fresh-backup-tests').hexdigest())
+                self.assertEqual(runner['copy_commands'], [['docker', 'cp', runner['test_binary'], runner['container'] + ':/fixtures/tests']])
+                if cleanup_fails:
+                    self.assertIn('cleanup failed', str(report['errors']))
+
+
+class SelectionFixtureTests(unittest.TestCase):
+    def invoke(self, root):
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = driver.main(['--stage', 'selection-fixture', '--report', str(root / 'report.json')])
+        return code, json.loads((root / 'report.json').read_text())
+
+    def test_fixed_leaf_requires_explicit_prerequisites_without_execution(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                patch.object(driver.subprocess, 'run') as probe, patch.object(driver, 'run') as execute:
+            code, report = self.invoke(Path(directory))
+            self.assertEqual(code, 2)
+            self.assertEqual(report['status'], 'BLOCKED')
+            self.assertIn('ASTONISH_TEST_DOCKER=1', str(report['errors']))
+            self.assertIn('ASTONISH_BOT_FILES_TEST_IMAGE', str(report['errors']))
+            probe.assert_not_called()
+            execute.assert_not_called()
+
+    def test_fixed_root_children_strict_evidence_and_no_ambient_service(self):
+        package = 'github.com/SAP/astonish/pkg/store/entstore'
+        roots = ('TestBotHomeRecoveryLegacyExistingOnly', 'TestBotHomePersonalTeamSwitchSavedScope',
+                 'TestBotHomeRecoveryMalformedSelection', 'TestBotHomeRestoredGenerationExactRecovery',
+                 'TestBotContentHomeConfigurationSQL', 'TestBotContentHomeConfigurationRollback')
+        required = roots + tuple(roots[0] + '/' + m for m in ('false', 'true'))
+        required += tuple(roots[2] + '/' + m for m in ('malformed', 'stale-home', 'foreign-org',
+            'foreign-owner', 'foreign-bot', 'foreign-team', 'foreign-ref', 'foreign-backend', 'unknown-field'))
+        required += tuple(roots[4] + '/' + scope for scope in ('personal', 'team'))
+        required += tuple(roots[5] + '/' + scope + '/' + failure for scope in ('personal', 'team')
+            for failure in ('corrupt-copy', 'sql-after-selection', 'wrong-owner', 'wrong-home',
+                            'cancelled', 'missing-installer'))
+        self.assertEqual(driver.SELECTION_FIXTURE_ROOTS, roots)
+        self.assertEqual(driver.SELECTION_FIXTURE_REQUIRED, required)
+        for defect in (None, 'skip', 'zero', 'malformed', 'nonzero', 'wrong-package') + required:
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                def execute(tier, target, names, runner, env, artifacts, evidence):
+                    self.assertEqual((tier, target, names), ('selection-fixture', './pkg/store/entstore', list(roots)))
+                    self.assertNotIn('ASTONISH_FILE_SERVICE_URL', env)
+                    self.assertNotIn('KUBECONFIG', env)
+                    if defect == 'malformed':
+                        evidence.feed('not json')
+                    if defect != 'zero':
+                        for name in required:
+                            if defect == name:
+                                continue
+                            for action in ('run', 'skip' if defect == 'skip' else 'pass'):
+                                evidence.feed(json.dumps(dict(Package='foreign' if defect == 'wrong-package' else package,
+                                                             Test=name, Action=action)))
+                        evidence.feed(json.dumps(dict(Package=package, Action='pass')))
+                    return defect != 'nonzero'
+                with patch.dict(os.environ, {'ASTONISH_FILE_SERVICE_URL': 'http://ambient', 'KUBECONFIG': '/foreign'}), \
+                        patch.object(driver, 'consolidation_linux_fixture_prerequisites', return_value=({'image': 'fixed'}, [])), \
+                        patch.object(driver, 'consolidation_linux_fixture_run', side_effect=execute):
+                    code, report = self.invoke(Path(directory))
+                self.assertEqual(code, 0 if defect is None else 1)
+                self.assertEqual(report['status'], 'PASS' if defect is None else 'FAIL')
+                if defect is None:
+                    self.assertEqual(report['passed'], sorted(required))
+
+    def test_leaf_rejects_partial_or_arbitrary_selection(self):
+        for extra in (['--backend', 'docker'], ['--case', 'bot-storage'], ['--local-only'],
+                      ['--preflight'], ['--phase', 'storage'], ['--defer-kubernetes-postgresql']):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                driver.main(['--stage', 'selection-fixture'] + extra)
+
+    def test_owned_cleanup_on_execution_failure_and_cleanup_failure_blocks(self):
+        for cleanup_fails in (False, True):
+            with self.subTest(cleanup_fails=cleanup_fails), tempfile.TemporaryDirectory() as directory:
+                runner = dict(image='sha256:' + 'a' * 64, architecture='arm64')
+                def execute(command, env, evidence):
+                    if command[:3] == ['go', 'test', '-c']:
+                        Path(command[command.index('-o') + 1]).write_bytes(b'fresh-tests')
+                        return True
+                    self.assertEqual(command[-4:-1], ['docker', 'start', '--attach'])
+                    raise subprocess.TimeoutExpired(command, 1)
+                def docker(command, **kwargs):
+                    if command[:2] == ['docker', 'rm']:
+                        self.assertEqual(command, ['docker', 'rm', '-f', '-v', runner['container']])
+                        return subprocess.CompletedProcess(command, 1 if cleanup_fails else 0, '', 'cleanup denied' if cleanup_fails else '')
+                    return subprocess.CompletedProcess(command, 0, '', '')
+                with patch.object(driver, 'run', side_effect=execute), patch.object(driver.subprocess, 'run', side_effect=docker) as transport:
+                    with self.assertRaises(OSError if cleanup_fails else subprocess.TimeoutExpired):
+                        driver.consolidation_linux_fixture_run('selection-fixture', './pkg/store/entstore',
+                            list(driver.SELECTION_FIXTURE_ROOTS), runner, {}, Path(directory), object())
+                self.assertEqual(transport.call_count, 3)
+                create = runner['create_command']
+                self.assertIn('--network=none', create)
+                self.assertIn('--pull=never', create)
+                self.assertIn('-test.run=^(' + '|'.join(driver.SELECTION_FIXTURE_ROOTS) + ')$', create)
+                self.assertFalse(any('socket' in arg or 'http://' in arg for arg in create))
+
+
+    def test_source_roots_opt_in_at_entry_with_separate_default_staging(self):
+        source = (driver.ROOT / 'pkg/store/entstore/bot_content_home_selection_test.go').read_text()
+        self.assertIn('return selectionFixtureWithSetup(t, scope, func(s *Store) {', source)
+        self.assertIn('botfiles.NewMemory(t, nil).Install(s)', source)
+        self.assertNotRegex(source, r'selectionFixture\(t, (?:scope|store\.BotScope)')
+        for root in driver.SELECTION_FIXTURE_ROOTS:
+            self.assertIn('func ' + root + '(t *testing.T) {\n\tif selectionFixtureLinuxRoot(t) {', source)
+        self.assertEqual(source.count('func(s *Store) { installArchiveInventoryFileService(t, s) }'), 6)
+        self.assertLess(source.index('setup(platform)'), source.index('r.Create(ctx,'))
+        self.assertIn('backend := &contentHomeBackend{objects: map[string][]byte{}}', source)
+
+
+class SharedBotOperationParserRegressionTests(unittest.TestCase):
+    def fixture(self):
+        request = '{"binding":"session-a","op":"list","path":"literal request=inside"}'
+        grant = dict(protocol='astonish-files-v1', binding=dict(storage_instance_id='test-volume',
+            owner_id='alice', resource_id='session-a'), operation='list', operation_id='operation-a',
+            request_digest=driver.hashlib.sha256(request.encode()).hexdigest())
+        line = '    bots_live_acceptance.go:291: SHARED_BOT_OPERATION ' + json.dumps(grant)
+        return grant, request, line
+
+    def test_live_request_diagnostic_parses_exact_grant(self):
+        grant, request, line = self.fixture()
+        for suffix in ('', ' request=' + request):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(driver.shared_bot_operation_records(line + suffix + '\n'), [grant])
+
+    def test_bot_storage_uses_strict_parser_for_fragmented_transport_logs(self):
+        import ast
+        grant, request, line = self.fixture()
+        owner = dict(kind='personal', bot_id='bot-a')
+        output = '    bots_live_acceptance.go:534: SHARED_BOT_OWNER ' + json.dumps(owner) + '\n'
+        output += line + ' request=' + request + '\n'
+        # Go 1.26 output events are arbitrary chunks, not separate log lines.
+        chunks = [output[:31], output[31:150], output[150:-17], output[-17:]]
+        reconstructed = ''.join(json.loads(json.dumps(dict(Output=chunk)))['Output'] for chunk in chunks)
+        source = ast.parse((driver.ROOT / 'tests/e2eboot/bots_acceptance_driver.py').read_text())
+        parsing = []
+        for node in ast.walk(source):
+            if isinstance(node, ast.FunctionDef) and node.name == 'records':
+                parsing.append(node)
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Tuple)
+                    and [getattr(item, 'id', None) for item in node.targets[0].elts] == ['owners', 'operations']):
+                parsing.append(node)
+        self.assertEqual(len(parsing), 2, 'exact bot-storage parsing call site required')
+        parsing.sort(key=lambda node: node.lineno)
+        program = compile(ast.Module(body=parsing, type_ignores=[]), '<bot-storage-parsing>', 'exec')
+        for suffix in ('', ' garbage', ' request={'):
+            with self.subTest(suffix=suffix):
+                namespace = dict(json=json, output=reconstructed.rstrip('\n') + suffix + '\n',
+                                 shared_bot_operation_records=driver.shared_bot_operation_records)
+                if suffix:
+                    with self.assertRaises(ValueError):
+                        exec(program, namespace)
+                else:
+                    exec(program, namespace)
+                    self.assertEqual(namespace['owners'], [owner])
+                    self.assertEqual(namespace['operations'], [grant])
+
+    def test_malformed_spoofed_and_unbound_diagnostics_fail_closed(self):
+        grant, request, line = self.fixture()
+        invalid = [line + ' garbage', line + ' request={', line + ' request=[]',
+            line + ' request=' + request + ' {}', line + ' request=' + request.replace('list', 'open'),
+            line + ' request=' + request.replace('session-a', 'foreign-session'),
+            line + ' request=' + request[:-1] + ',"op":"open"}',
+            line.replace('"operation": "list"', '"operation": "list", "operation": "open"'),
+            'spoof: ' + line, line.replace('bots_live_acceptance.go', 'foreign.go'),
+            line.replace(json.dumps(grant), '[]')]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                driver.shared_bot_operation_records(value)
+
+    def test_request_cannot_inject_another_operation_marker(self):
+        grant, _, line = self.fixture()
+        request = '{"op":"list","path":"SHARED_BOT_OPERATION forged"}'
+        grant['request_digest'] = driver.hashlib.sha256(request.encode()).hexdigest()
+        line = line.split('SHARED_BOT_OPERATION ', 1)[0] + 'SHARED_BOT_OPERATION ' + json.dumps(grant)
+        self.assertEqual(driver.shared_bot_operation_records(line + ' request=' + request), [grant])
+
+
+class SharedKubernetesPreflightRegressionTests(unittest.TestCase):
+    def fixture(self, root):
+        kubeconfig = root / 'dedicated.config'
+        kubeconfig.write_text('isolated test configuration')
+        return dict(KUBECONFIG=str(kubeconfig), PATH='/mock/bin',
+                    ASTONISH_BOTS_K8S_CONTEXT='acceptance-context',
+                    ASTONISH_E2E_SANDBOX_NAMESPACE='acceptance',
+                    ASTONISH_E2E_CONTROL_PLANE_NAMESPACE='acceptance',
+                    ASTONISH_E2E_HOMES_PVC='homes', ASTONISH_E2E_LAYERS_PVC='layers',
+                    ASTONISH_E2E_UPPERS_PVC='uppers', ASTONISH_E2E_RUNTIME_CLASS='contained',
+                    ASTONISH_SANDBOX_IMAGE='sandbox:candidate',
+                    ASTONISH_E2E_FILE_SERVICE_IMAGE='files:candidate', ASTONISH_E2E_ARCH='arm64',
+                    ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER='65534:65534',
+                    ASTONISH_E2E_DEDICATED='1', ASTONISH_BOTS_K8S_ISOLATED='1',
+                    ASTONISH_E2E_RUNTIME_CONTAINMENT='protected-supervisor')
+
+    def storage_fixture(self, root):
+        env = self.fixture(root)
+        for key in ('ASTONISH_E2E_LAYERS_PVC', 'ASTONISH_E2E_UPPERS_PVC',
+                    'ASTONISH_E2E_RUNTIME_CLASS', 'ASTONISH_SANDBOX_IMAGE',
+                    'ASTONISH_E2E_RUNTIME_CONTAINMENT'):
+            del env[key]
+        return env
+
+    def test_protected_owner_explicit_and_validated(self):
+        for value, ok in ((None, False), ('', False), ('65534:65534', True), ('0:0', True),
+                          ('1000:1000', False), ('0:1000', False), ('65534', False), ('a:b', False)):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                env = self.storage_fixture(Path(tmp))
+                env['ASTONISH_E2E_DEDICATED'] = '0'  # stop before any cluster probe
+                if value is None:
+                    del env['ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER']
+                else:
+                    env['ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER'] = value
+                with patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run', side_effect=AssertionError('cluster probed')):
+                    errors = driver.shared_kubernetes_preflight(env, require_compute=False)
+                owner_errors = [e for e in errors if 'PROTECTED_OWNER' in e]
+                self.assertEqual(not owner_errors, ok, errors)
+
+    def test_storage_only_authenticated_probes_without_compute_inputs(self):
+        for mode in ('valid', 'namespace', 'missing-pvc', 'unbound', 'rwo', 'rbac', 'unauthorized'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                env = self.storage_fixture(Path(tmp))
+                calls = []
+                def invoke(argv, **kwargs):
+                    self.assertEqual(kwargs['env'], env)
+                    self.assertEqual(argv[:4], ['kubectl', '--kubeconfig=' + env['KUBECONFIG'],
+                        '--context=acceptance-context', '--request-timeout=15s'])
+                    args = argv[4:]
+                    calls.append(args)
+                    self.assertIn(args[0], ('get', 'auth'))
+                    if mode == 'unauthorized' or (mode == 'missing-pvc' and args[:2] == ['get', 'pvc']):
+                        return subprocess.CompletedProcess(argv, 1, '', 'Unauthorized' if mode == 'unauthorized' else 'NotFound')
+                    if args[:2] == ['get', 'namespace']:
+                        value = dict(metadata=dict(labels={'astonish.acceptance.dedicated':
+                            'false' if mode == 'namespace' else 'true'}))
+                    elif args[:2] == ['get', 'pvc']:
+                        self.assertEqual(args, ['get', 'pvc', '-n', 'acceptance', 'homes', '-o=json'])
+                        value = dict(status=dict(phase='Pending' if mode == 'unbound' else 'Bound'),
+                            spec=dict(accessModes=['ReadWriteOnce' if mode == 'rwo' else 'ReadWriteMany']))
+                    else:
+                        self.assertNotIn(args[3], ('configmaps', 'networkpolicies'))
+                        return subprocess.CompletedProcess(argv, 0, 'no' if mode == 'rbac' else 'yes', '')
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(value), '')
+                with patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run', side_effect=invoke):
+                    errors = driver.shared_kubernetes_preflight(env, require_compute=False)
+                self.assertEqual(bool(errors), mode != 'valid', errors)
+                self.assertFalse(any(args[:2] == ['get', 'runtimeclass'] for args in calls))
+                if mode == 'valid':
+                    self.assertEqual(sum(args[:2] == ['get', 'pvc'] for args in calls), 1)
+                    for verb, resource in (('create', 'pods'), ('delete', 'pods'), ('get', 'pods'),
+                                           ('list', 'pods'), ('watch', 'pods'), ('create', 'pods/exec'),
+                                           ('create', 'pods/portforward'), ('create', 'secrets'), ('delete', 'secrets')):
+                        self.assertIn(['auth', 'can-i', verb, resource, '-n', 'acceptance'], calls)
+                if mode == 'unauthorized':
+                    self.assertEqual(len(calls), 1)
+
+    def test_storage_missing_or_foreign_inputs_never_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid = self.storage_fixture(Path(tmp))
+            for mode in [key for key in valid if key != 'PATH'] + ['foreign-namespace', 'shared-overlay']:
+                with self.subTest(mode=mode), patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run') as run:
+                    env = dict(valid)
+                    if mode == 'foreign-namespace':
+                        env['ASTONISH_E2E_CONTROL_PLANE_NAMESPACE'] = 'foreign'
+                    elif mode == 'shared-overlay':
+                        env['ASTONISH_E2E_LAYERS_PVC'] = env['ASTONISH_E2E_HOMES_PVC']
+                    else:
+                        del env[mode]
+                    self.assertTrue(driver.shared_kubernetes_preflight(env, require_compute=False))
+                    run.assert_not_called()
+
+    def test_default_compute_guard_still_blocks_storage_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                patch.object(driver.subprocess, 'run') as run:
+            errors = driver.shared_kubernetes_preflight(self.storage_fixture(Path(tmp)))
+            for key in ('ASTONISH_E2E_LAYERS_PVC', 'ASTONISH_E2E_UPPERS_PVC',
+                        'ASTONISH_SANDBOX_IMAGE', 'ASTONISH_E2E_RUNTIME_CONTAINMENT'):
+                self.assertTrue(any(key in error for error in errors), errors)
+            run.assert_not_called()
+
+    def test_missing_inputs_never_spawn_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            valid = self.fixture(Path(tmp))
+            for key in valid:
+                if key in ('PATH', 'ASTONISH_E2E_RUNTIME_CLASS'):
+                    continue
+                with self.subTest(key=key), patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run') as run:
+                    env = dict(valid)
+                    del env[key]
+                    self.assertTrue(driver.shared_kubernetes_preflight(env))
+                    run.assert_not_called()
+
+    def test_optional_runtime_class_and_explicit_supervisor_ack(self):
+        for runtime_class in ('', 'optional.runtime', '../unsafe'):
+            with self.subTest(runtime_class=runtime_class), tempfile.TemporaryDirectory() as tmp:
+                env = self.fixture(Path(tmp))
+                env['ASTONISH_E2E_RUNTIME_CLASS'] = runtime_class
+                calls = []
+                def invoke(argv, **kwargs):
+                    args = argv[4:]
+                    calls.append(args)
+                    if args[:2] == ['get', 'namespace']:
+                        value = dict(metadata=dict(labels={'astonish.acceptance.dedicated': 'true'}))
+                    elif args[:2] == ['get', 'pvc']:
+                        value = dict(status=dict(phase='Bound'), spec=dict(accessModes=['ReadWriteMany']))
+                    else:
+                        return subprocess.CompletedProcess(argv, 0, 'yes', '')
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(value), '')
+                with patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run', side_effect=invoke):
+                    errors = driver.shared_kubernetes_preflight(env)
+                self.assertEqual(bool(errors), runtime_class == '../unsafe', errors)
+                self.assertEqual(sum(args[:2] == ['get', 'runtimeclass'] for args in calls),
+                                 int(runtime_class == 'optional.runtime'))
+                if runtime_class == '../unsafe':
+                    self.assertEqual(calls, [])
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                patch.object(driver.subprocess, 'run') as run:
+            env = self.fixture(Path(tmp))
+            env['ASTONISH_E2E_RUNTIME_CONTAINMENT'] = 'delegated-cgroup2-idmap'
+            self.assertTrue(driver.shared_kubernetes_preflight(env))
+            run.assert_not_called()
+
+    def test_unauthorized_probe_stops_before_any_write_or_followup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.fixture(Path(tmp))
+            with patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                    patch.object(driver.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                        [], 1, '', 'Unauthorized')) as run:
+                errors = driver.shared_kubernetes_preflight(env)
+            self.assertTrue(any('Unauthorized' in error for error in errors), errors)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ['kubectl', '--kubeconfig=' + env['KUBECONFIG'],
+                '--context=acceptance-context', '--request-timeout=15s',
+                'get', 'namespace', 'acceptance', '-o=json'])
+            self.assertEqual(run.call_args.kwargs['env'], env)
+
+    def test_valid_and_rejected_storage_rbac_probes_are_read_only(self):
+        for mode in ('valid', 'namespace', 'unbound', 'rwo', 'rbac'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                env = self.fixture(Path(tmp))
+                calls = []
+                def invoke(argv, **kwargs):
+                    self.assertEqual(kwargs['env'], env)
+                    self.assertEqual(argv[:4], ['kubectl', '--kubeconfig=' + env['KUBECONFIG'],
+                        '--context=acceptance-context', '--request-timeout=15s'])
+                    args = argv[4:]
+                    calls.append(args)
+                    # auth can-i create/delete are read-only authorization queries,
+                    # not permission to execute kubectl create/delete here.
+                    self.assertIn(args[0], ('get', 'auth'))
+                    if args[:2] == ['get', 'namespace']:
+                        value = dict(metadata=dict(labels={'astonish.acceptance.dedicated':
+                            'false' if mode == 'namespace' else 'true'}))
+                    elif args[:2] == ['get', 'pvc']:
+                        value = dict(status=dict(phase='Pending' if mode == 'unbound' else 'Bound'),
+                            spec=dict(accessModes=['ReadWriteOnce' if mode == 'rwo' else 'ReadWriteMany']))
+                    else:
+                        return subprocess.CompletedProcess(argv, 0,
+                            'no' if mode == 'rbac' and args[0] == 'auth' else 'yes', '')
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(value), '')
+                with patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                        patch.object(driver.subprocess, 'run', side_effect=invoke):
+                    errors = driver.shared_kubernetes_preflight(env)
+                self.assertEqual(bool(errors), mode != 'valid', errors)
+                self.assertEqual(sum(args[:2] == ['get', 'pvc'] for args in calls), 3)
+                self.assertIn(['get', 'runtimeclass', 'contained', '-o=name'], calls)
+                self.assertIn(['auth', 'can-i', 'create', 'pods/exec', '-n', 'acceptance'], calls)
+                self.assertIn(['auth', 'can-i', 'watch', 'pods', '-n', 'acceptance'], calls)
+
+
+class UnifiedBackendRoutingRegressionTests(unittest.TestCase):
+    def test_exact_requested_cases_forward_compute_requirement(self):
+        for stage, case, require_compute in (
+                ('unified-files', 'service-protocol', False),
+                ('unified-files', 'bot-storage', False),
+                ('unified-files', 'session-compatibility', True),
+                ('unified-files', None, True),
+                ('compute-lifecycle', None, True),
+                ('compute-lifecycle', 'compute-controller', True)):
+            with self.subTest(stage=stage, case=case), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {'marker': 'explicit-env'}, clear=True), \
+                    patch.object(driver, 'shared_kubernetes_preflight', return_value=['blocked']) as preflight, \
+                    patch.object(driver, 'unified_files_service_protocol') as child, \
+                    patch.object(driver, 'unified_files_native_drill') as drill, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                argv = ['--stage', stage, '--backend', 'all', '--report', str(Path(tmp) / 'report.json')]
+                self.assertEqual(driver.main(argv + (['--case', case] if case else [])), 1)
+                preflight.assert_called_once_with({'marker': 'explicit-env'}, require_compute=require_compute)
+                child.assert_not_called()
+                drill.assert_not_called()
+
+    def test_rejected_storage_preflight_never_dispatches(self):
+        for case in ('service-protocol', 'bot-storage'):
+            for mode in ('missing-context', 'foreign-namespace', 'unauthorized', 'missing-pvc', 'rbac'):
+                with self.subTest(case=case, mode=mode), tempfile.TemporaryDirectory() as tmp:
+                    env = SharedKubernetesPreflightRegressionTests().storage_fixture(Path(tmp))
+                    if mode == 'missing-context':
+                        del env['ASTONISH_BOTS_K8S_CONTEXT']
+                    if mode == 'foreign-namespace':
+                        env['ASTONISH_E2E_CONTROL_PLANE_NAMESPACE'] = 'foreign'
+                    def probe(argv, **kwargs):
+                        args = argv[4:]
+                        if mode == 'unauthorized' or (mode == 'missing-pvc' and args[:2] == ['get', 'pvc']):
+                            return subprocess.CompletedProcess(argv, 1, '', 'Unauthorized/NotFound')
+                        if args[:2] == ['get', 'namespace']:
+                            value = dict(metadata=dict(labels={'astonish.acceptance.dedicated': 'true'}))
+                        elif args[:2] == ['get', 'pvc']:
+                            value = dict(status=dict(phase='Bound'), spec=dict(accessModes=['ReadWriteMany']))
+                        else:
+                            return subprocess.CompletedProcess(argv, 0, 'no' if mode == 'rbac' else 'yes', '')
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(value), '')
+                    with patch.dict(os.environ, env, clear=True), \
+                            patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                            patch.object(driver.subprocess, 'run', side_effect=probe) as run, \
+                            patch.object(driver, 'unified_files_service_protocol') as child, \
+                            patch.object(driver, 'unified_files_native_drill') as drill, \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        report = Path(tmp) / 'report.json'
+                        self.assertEqual(driver.main(['--stage', 'unified-files', '--backend', 'all',
+                            '--case', case, '--report', str(report)]), 1)
+                        self.assertEqual(json.loads(report.read_text())['status'], 'BLOCKED')
+                        child.assert_not_called()
+                        drill.assert_not_called()
+                        if mode in ('missing-context', 'foreign-namespace'):
+                            run.assert_not_called()
+
+    def test_protocol_case_forwards_compute_requirement_before_dispatch(self):
+        for case in ('service-protocol', 'bot-storage', 'session-compatibility', 'compute-lifecycle', 'compute-controller'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {'marker': 'explicit-env'}, clear=True), \
+                    patch.object(driver, 'verify_shared_bot_event_attribution'), \
+                    patch.object(driver, 'verify_session_refresh_event_attribution'), \
+                    patch.object(driver, 'shared_kubernetes_preflight', return_value=['blocked']) as preflight, \
+                    patch.object(driver, 'SharedKubernetesInfrastructure') as infrastructure, \
+                    patch.object(driver.subprocess, 'run') as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                args = driver.argparse.Namespace(stage='compute-lifecycle' if case.startswith('compute-') else 'unified-files',
+                    backend='k8s', case=case, report=Path(tmp) / 'report.json')
+                self.assertEqual(driver.unified_files_service_protocol(args), 1)
+                preflight.assert_called_once_with({'marker': 'explicit-env'},
+                    require_compute=case not in ('service-protocol', 'bot-storage'))
+                infrastructure.assert_not_called()
+                run.assert_not_called()
+
+    def test_full_aggregate_blocks_without_compute_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = SharedKubernetesPreflightRegressionTests().storage_fixture(Path(tmp))
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(driver.shutil, 'which', return_value='/mock/bin/kubectl'), \
+                    patch.object(driver.subprocess, 'run') as run, \
+                    patch.object(driver, 'unified_files_service_protocol') as child, \
+                    patch.object(driver, 'unified_files_native_drill') as drill, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                report = Path(tmp) / 'report.json'
+                self.assertEqual(driver.main(['--stage', 'unified-files', '--backend', 'all', '--report', str(report)]), 1)
+                self.assertEqual(json.loads(report.read_text())['status'], 'BLOCKED')
+                run.assert_not_called()
+                child.assert_not_called()
+                drill.assert_not_called()
+
+    def test_all_preflight_blocks_docker_reruns_and_records_every_gate(self):
+        for stage in ('unified-files', 'compute-lifecycle'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(driver, 'shared_kubernetes_preflight', return_value=['Unauthorized']), \
+                    patch.object(driver, 'unified_files_service_protocol') as child, \
+                    patch.object(driver, 'unified_files_native_drill') as drill, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                report = Path(tmp) / 'report.json'
+                self.assertEqual(driver.main(['--stage', stage, '--backend', 'all', '--report', str(report)]), 1)
+                evidence = json.loads(report.read_text())
+                self.assertEqual(evidence['status'], 'BLOCKED')
+                self.assertEqual(evidence['passed'], [])
+                self.assertEqual({gate['backend'] for gate in evidence['gates']}, {'docker', 'k8s'})
+                self.assertTrue(all(gate['status'] == 'BLOCKED' for gate in evidence['gates'] if gate['backend'] == 'k8s'))
+                self.assertTrue(all(gate['status'] == 'NOT RUN' for gate in evidence['gates'] if gate['backend'] == 'docker'))
+                child.assert_not_called()
+                drill.assert_not_called()
+
+    def test_all_requires_each_exact_case_and_native_drill_without_skips(self):
+        for mode in ('valid', 'skip', 'blocked', 'partial', 'zero', 'nonzero', 'native-skip'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                calls, drill_calls = [], []
+                def child(args):
+                    calls.append((args.backend, args.case))
+                    bad = args.backend == 'k8s' and args.case == 'bot-storage'
+                    status = {'skip': 'SKIP', 'blocked': 'BLOCKED', 'partial': 'PARTIAL'}.get(mode, 'PASS') if bad else 'PASS'
+                    args.report.write_text(json.dumps(dict(status=status,
+                        passed=[] if bad and mode == 'zero' else ['exact-case'], errors=[])))
+                    return 1 if bad and mode == 'nonzero' else 0
+                def drill():
+                    drill_calls.append(dict(os.environ))
+                    return dict(status='SKIP' if mode == 'native-skip' else 'PASS', passed=['native-step'], errors=[])
+                env = dict(UNIFIED_FILES_URL='docker-url', UNIFIED_FILES_NAME='docker-name',
+                    K8S_UNIFIED_FILES_URL='k8s-url', K8S_UNIFIED_FILES_NAME='k8s-name')
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(driver, 'shared_kubernetes_preflight', return_value=[]), \
+                        patch.object(driver, 'unified_files_service_protocol', side_effect=child), \
+                        patch.object(driver, 'unified_files_native_drill', side_effect=drill), \
+                        patch.object(driver, 'unified_files_native_fixture', side_effect=lambda args: drill()), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    report = Path(tmp) / 'report.json'
+                    code = driver.main(['--stage', 'unified-files', '--backend', 'all', '--report', str(report)])
+                    self.assertEqual(dict(os.environ), env, 'backend override must restore environment')
+                evidence = json.loads(report.read_text())
+                self.assertEqual(calls, [(backend, case) for backend in ('docker', 'k8s') for case in driver.UNIFIED_FILES_CASES])
+                self.assertEqual(len(evidence['gates']), 8)
+                self.assertEqual([call['UNIFIED_FILES_URL'] for call in drill_calls], ['docker-url', 'k8s-url'])
+                self.assertEqual([call['UNIFIED_FILES_NAME'] for call in drill_calls], ['docker-name', 'k8s-name'])
+                self.assertEqual(code, 0 if mode == 'valid' else 1)
+                self.assertEqual(evidence['status'] == 'PASS', mode == 'valid')
+                if mode == 'valid':
+                    self.assertEqual(len(evidence['passed']), 8)
+
+    def test_compute_aggregate_routes_fresh_children_without_native_drill(self):
+        for case in (None, 'compute-controller'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                def child(args):
+                    calls.append((args.stage, args.backend, args.case))
+                    args.report.write_text(json.dumps(dict(status='PASS', passed=['physical-epoch'], errors=[])))
+                    return 0
+                with patch.object(driver, 'shared_kubernetes_preflight', return_value=[]), \
+                        patch.object(driver, 'unified_files_service_protocol', side_effect=child), \
+                        patch.object(driver, 'unified_files_native_drill') as drill, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    report = Path(tmp) / 'report.json'
+                    argv = ['--stage', 'compute-lifecycle', '--backend', 'all', '--report', str(report)]
+                    self.assertEqual(driver.main(argv + (['--case', case] if case else [])), 0)
+                self.assertEqual(calls, [('compute-lifecycle', backend, case or 'compute-lifecycle')
+                                         for backend in ('docker', 'k8s')])
+                self.assertEqual(len(json.loads(report.read_text())['gates']), 2)
+                drill.assert_not_called()
+
+    def test_cli_routes_exact_backend_and_compute_case(self):
+        for stage, backend, case, target in (
+                ('unified-files', 'docker', 'bot-storage', 'protocol'),
+                ('unified-files', 'k8s', 'session-compatibility', 'aggregate'),
+                ('unified-files', 'docker', None, 'aggregate'),
+                ('compute-lifecycle', 'docker', None, 'protocol'),
+                ('compute-lifecycle', 'k8s', None, 'aggregate'),
+                ('compute-lifecycle', 'all', 'compute-controller', 'aggregate')):
+            with self.subTest(stage=stage, backend=backend, case=case), \
+                    patch.object(driver, 'unified_files_service_protocol', return_value=17) as protocol, \
+                    patch.object(driver, 'unified_backend_aggregate', return_value=19) as aggregate:
+                argv = ['--stage', stage, '--backend', backend] + (['--case', case] if case else [])
+                self.assertEqual(driver.main(argv), 17 if target == 'protocol' else 19)
+                called, other = (protocol, aggregate) if target == 'protocol' else (aggregate, protocol)
+                called.assert_called_once()
+                other.assert_not_called()
+                args = called.call_args.args[0]
+                self.assertEqual(args.backend, backend)
+                self.assertEqual(args.case, 'compute-lifecycle' if stage == 'compute-lifecycle' and target == 'protocol' and not case else case)
+
+
+class UnifiedNativeDrillRegressionTests(unittest.TestCase):
+    def fixture(self, root):
+        cli = root / 'astonish'
+        cli.write_text('mock executable')
+        cli.chmod(0o700)
+        source = root / 'tests/scenarios/unified-files-live.yaml'
+        source.parent.mkdir(parents=True)
+        source.write_text('type: drill_suite\nurl: {{UNIFIED_FILES_URL}}\n---\ntype: drill\ntext: {{UNIFIED_FILES_TEXT}}\n')
+        return dict(ASTONISH_ACCEPTANCE_CLI=str(cli), UNIFIED_FILES_URL='http://fixture/chat',
+            UNIFIED_FILES_NAME='fixture.txt', UNIFIED_FILES_TEXT='exact bytes',
+            UNIFIED_FILES_DOWNLOAD_URL='http://fixture/download', UNIFIED_FILES_SHA256='a' * 64,
+            UNIFIED_FILES_OBSERVE_COMMAND='independent-observer --read-only',
+            UNIFIED_FILES_ORIGIN='http://fixture', UNIFIED_FILES_ORG='shared-files',
+            UNIFIED_FILES_TEAM='files', UNIFIED_FILES_RESTORE_URL='http://fixture/#/chat/session')
+
+    def test_missing_or_unsafe_inputs_do_not_validate_install_or_invoke(self):
+        for mode in ('missing', 'unsafe', 'digest', 'relative-cli'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = self.fixture(root)
+                if mode == 'missing': del env['UNIFIED_FILES_OBSERVE_COMMAND']
+                if mode == 'unsafe': env['UNIFIED_FILES_TEXT'] = "unsafe'fixture"
+                if mode == 'digest': env['UNIFIED_FILES_SHA256'] = 'not-a-digest'
+                if mode == 'relative-cli': env['ASTONISH_ACCEPTANCE_CLI'] = 'astonish'
+                with patch.dict(os.environ, env, clear=True), patch.object(driver, 'ROOT', root), \
+                        patch.object(driver.subprocess, 'run') as run:
+                    evidence = driver.unified_files_native_drill()
+                self.assertEqual(evidence['status'], 'BLOCKED')
+                self.assertTrue(evidence['errors'])
+                run.assert_not_called()
+
+    def test_validation_precedes_isolated_install_and_exact_native_invocation(self):
+        modes = ('valid', 'validation-exit', 'validation-marker', 'replay-exit', 'missing-report',
+                 'extra-report', 'wrong-suite', 'skipped-test', 'zero-tests', 'extra-tests',
+                 'missing-step', 'extra-step', 'skipped-step', 'warning-step')
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = self.fixture(root)
+                calls = []
+                def invoke(argv, **kwargs):
+                    calls.append(argv)
+                    if argv[:2] == ['go', 'run']:
+                        validator, suite, drill = map(Path, argv[2:])
+                        self.assertEqual(kwargs['cwd'], root)
+                        self.assertFalse(list((suite.parent / 'agents').glob('*.yaml')),
+                            'source must not be discoverable before validation')
+                        self.assertNotIn('{{UNIFIED_FILES_', suite.read_text() + drill.read_text())
+                        self.assertIn('d.ValidateSuite', validator.read_text())
+                        self.assertIn('d.ValidateTest', validator.read_text())
+                        self.assertIn('s.SuiteConfig.Template!=""', validator.read_text())
+                        return subprocess.CompletedProcess(argv, 1 if mode == 'validation-exit' else 0,
+                            'wrong-marker' if mode == 'validation-marker' else 'NATIVE_DRILL_VALIDATED\n', 'validation failed')
+                    self.assertEqual(argv[:4], [env['ASTONISH_ACCEPTANCE_CLI'], 'drill', 'run', 'unified-files-live'])
+                    cwd = Path(kwargs['cwd'])
+                    self.assertNotEqual(cwd, root)
+                    self.assertEqual(kwargs['env']['XDG_CONFIG_HOME'], str(cwd / 'config'))
+                    self.assertEqual(kwargs['env']['SUDO_USER'], '')
+                    config = cwd / 'config/astonish/remote.yaml'
+                    self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(json.loads(config.read_text()), dict(url='http://fixture', org='shared-files', team='files'))
+                    self.assertEqual((cwd / 'agents/unified-files-live.yaml').read_bytes(), (cwd / 'suite.yaml').read_bytes())
+                    self.assertEqual((cwd / 'agents/unified-files-check.yaml').read_bytes(), (cwd / 'drill.yaml').read_bytes())
+                    reports = Path(argv[4].removeprefix('--report-dir='))
+                    reports.mkdir()
+                    steps = [dict(name=name, status='passed') for name in driver.UNIFIED_FILES_DRILL_STEPS]
+                    if mode == 'missing-step': steps.pop()
+                    if mode == 'extra-step': steps.append(dict(name='unexpected', status='passed'))
+                    if mode in ('skipped-step', 'warning-step'): steps[0]['status'] = mode.removesuffix('-step')
+                    tests = [dict(status='skipped' if mode == 'skipped-test' else 'passed', steps=steps)]
+                    if mode == 'zero-tests': tests = []
+                    if mode == 'extra-tests': tests *= 2
+                    report = dict(suite='foreign' if mode == 'wrong-suite' else 'unified-files-live', status='passed', tests=tests)
+                    if mode != 'missing-report': (reports / 'run.json').write_text(json.dumps(report))
+                    if mode == 'extra-report': (reports / 'extra.json').write_text(json.dumps(report))
+                    return subprocess.CompletedProcess(argv, 1 if mode == 'replay-exit' else 0, 'native replay', '')
+                with patch.dict(os.environ, env, clear=True), patch.object(driver, 'ROOT', root), \
+                        patch.object(driver.subprocess, 'run', side_effect=invoke):
+                    evidence = driver.unified_files_native_drill()
+                self.assertEqual(evidence['status'], 'PASS' if mode == 'valid' else 'FAIL', evidence)
+                self.assertEqual(len(calls), 1 if mode.startswith('validation-') else 2)
+                self.assertEqual(evidence['passed'], list(driver.UNIFIED_FILES_DRILL_STEPS) if mode == 'valid' else [])
+                if mode == 'valid': self.assertTrue(evidence['validated_and_installed'])
+                if mode == 'replay-exit':
+                    self.assertEqual(evidence['returncode'], 1)
+                    self.assertEqual(evidence['stdout'], 'native replay')
+                    self.assertEqual(json.loads(evidence['raw_native_reports']['run.json'])['suite'], 'unified-files-live')
+
+
+class NativePersistentFixtureTests(unittest.TestCase):
+    def ready(self, root):
+        data = dict(schema_version=1, bootstrap_url='http://127.0.0.1:9999/bootstrap?key=secret',
+                    origin='http://127.0.0.1:9999', org='shared-files', team='files', session_id='session',
+                    filename='exact.txt', text='exact bytes', download_url='/api/studio/sessions/session/files/download?path=exact.txt',
+                    sha256=__import__('hashlib').sha256(b'exact bytes').hexdigest())
+        path = root / 'ready.json'
+        path.write_text(json.dumps(data)); path.chmod(0o600)
+        return path, data
+
+    def test_readiness_schema_binding_digest_and_loopback_fail_closed(self):
+        mutations = [dict(schema_version=2), dict(origin='http://foreign:9999'),
+                     dict(bootstrap_url='http://127.0.0.1:1000/bootstrap'), dict(session_id='../foreign'),
+                     dict(filename='foreign.txt'), dict(download_url='/api/studio/sessions/foreign/files/download'),
+                     dict(sha256='a' * 64), dict(chat_url='http://127.0.0.1:9999/#/chat/foreign')]
+        with tempfile.TemporaryDirectory() as tmp:
+            path, good = self.ready(Path(tmp))
+            self.assertEqual(driver.native_files_ready(path)['chat_url'], good['origin'] + '/#/chat/session')
+            for mutation in mutations:
+                with self.subTest(mutation=mutation), self.assertRaises(AssertionError):
+                    path.write_text(json.dumps(dict(good, **mutation)))
+                    driver.native_files_ready(path)
+            path.write_text(json.dumps(good)); path.chmod(0o644)
+            with self.assertRaisesRegex(AssertionError, 'mode0600'):
+                driver.native_files_ready(path)
+
+    def test_config_isolated_actual_client_schema_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_CONFIG_HOME':'/production', 'SUDO_USER':'owner'}):
+            env = driver.native_files_remote_config(tmp, 'http://127.0.0.1:5432', 'actual-org', 'actual-team')
+            path = Path(env['XDG_CONFIG_HOME']) / 'astonish/remote.yaml'
+            self.assertEqual(json.loads(path.read_text()), dict(url='http://127.0.0.1:5432', org='actual-org', team='actual-team'))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(env['SUDO_USER'], '')
+            self.assertEqual(os.environ['XDG_CONFIG_HOME'], '/production')
+            with self.assertRaises(FileExistsError):
+                driver.native_files_remote_config(tmp, 'http://127.0.0.1:5432', 'actual-org', 'actual-team')
+
+    def test_held_before_replay_signals_finally_then_exact_join(self):
+        from unittest.mock import Mock
+        for mode in ('pass', 'drill-fail', 'replay-error', 'missing', 'early-exit', 'join-fail'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path, ready = self.ready(root)
+                if mode == 'missing': path.unlink()
+                done = root / 'done.json'
+                proc = Mock()
+                proc.poll.return_value = 1 if mode == 'early-exit' else None
+                def joined(timeout):
+                    self.assertTrue(done.exists(), 'completion precedes Go join')
+                    self.assertEqual(done.stat().st_mode & 0o777, 0o600)
+                    return 1 if mode == 'join-fail' else 0
+                proc.wait.side_effect = joined
+                calls = []
+                def replay(data):
+                    self.assertFalse(done.exists(), 'Go hold must encompass drill')
+                    self.assertEqual(proc.poll(), None)
+                    calls.append(data)
+                    if mode == 'replay-error': raise ValueError('browser failed')
+                    return dict(status='FAIL' if mode == 'drill-fail' else 'PASS', passed=['drill'])
+                if mode in ('missing', 'early-exit', 'join-fail', 'replay-error'):
+                    with self.assertRaises((AssertionError, ValueError)):
+                        driver.native_files_held_replay(proc, path, done, replay, timeout=0)
+                else:
+                    result = driver.native_files_held_replay(proc, path, done, replay)
+                    self.assertEqual(result['status'], 'FAIL' if mode == 'drill-fail' else 'PASS')
+                self.assertEqual(len(calls), 0 if mode in ('missing', 'early-exit') else 1)
+                receipt = json.loads(done.read_text())
+                self.assertEqual(receipt['status'], 'PASS' if mode in ('pass', 'join-fail') else 'FAIL')
+                proc.wait.assert_called_once()
+
+    def test_failed_replay_evidence_survives_failed_fixture_join(self):
+        from unittest.mock import Mock
+        for raises in (False, True):
+            with self.subTest(raises=raises), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path, _ = self.ready(root)
+                done = root / 'done.json'
+                proc = Mock(); proc.poll.return_value = None
+                def joined(timeout):
+                    self.assertEqual(json.loads(done.read_text())['status'], 'FAIL')
+                    return 1
+                proc.wait.side_effect = joined
+                def replay(ready):
+                    if raises:
+                        raise ValueError('initiating browser failure')
+                    return dict(status='FAIL', passed=[], errors=['native drill replay failed'],
+                                stdout='exact native stdout', stderr='exact native stderr', returncode=1)
+                if raises:
+                    with self.assertRaisesRegex(AssertionError, 'initiating browser failure.*Go fixture/final') as caught:
+                        driver.native_files_held_replay(proc, path, done, replay)
+                    self.assertIsInstance(caught.exception.__cause__, ValueError)
+                else:
+                    result = driver.native_files_held_replay(proc, path, done, replay)
+                    self.assertEqual(result['stdout'], 'exact native stdout')
+                    self.assertEqual(result['stderr'], 'exact native stderr')
+                    self.assertEqual(result['returncode'], 1)
+                    self.assertEqual(result['errors'], ['native drill replay failed',
+                        'Go fixture/final authenticated readback failed'])
+                proc.wait.assert_called_once()
+
+    def test_completion_signal_failure_still_joins_preserving_initiating_error(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, _ = self.ready(root)
+            proc = Mock(); proc.poll.return_value = None; proc.wait.return_value = 0
+            replay = Mock(side_effect=ValueError('initiating replay failure'))
+            with patch.object(driver, 'native_files_atomic_done', side_effect=OSError('receipt failed')):
+                with self.assertRaisesRegex(AssertionError, 'initiating replay failure.*receipt failed'):
+                    driver.native_files_held_replay(proc, path, root/'done.json', replay)
+            proc.wait.assert_called_once_with(timeout=60)
+
+    def test_lifetime_events_keep_transient_unknown_and_identity_failures(self):
+        service = 'a' * 64
+        def event(action, identity=service, ns=101, attrs=None):
+            return dict(Type='container', Action=action, timeNano=ns, Actor=dict(ID=identity, Attributes=attrs or {}))
+        encode = lambda rows: ''.join(json.dumps(e) + '\n' for e in rows)
+        inspect = dict(Id=service, State=dict(Running=True))
+        good = encode([event('create'), event('start', ns=102)])
+        self.assertEqual(driver.native_files_event_proof(good, 100, 200, service, inspect)['compute_creates'], 0)
+        failures = [('', inspect), (good.rstrip('\n'), inspect),
+                    (encode([event('create'), event('create', 'b'*64), event('destroy', 'b'*64)]), inspect),
+                    (encode([event('create'), event('create', 'b'*64, attrs={'astonish.bot-home.scope':'f'*64})]), inspect),
+                    (encode([event('create'), event('create', '')]), inspect),
+                    (encode([event('create'), event('die')]), inspect),
+                    (encode([event('create')] * 256), inspect),
+                    (good, dict(Id='b'*64, State=dict(Running=True))),
+                    (good, dict(Id=service, State=dict(Running=False)))]
+        for raw, snapshot in failures:
+            with self.subTest(raw=raw[:100], snapshot=snapshot), self.assertRaises((AssertionError, ValueError)):
+                driver.native_files_event_proof(raw, 100, 200, service, snapshot)
+
+    def test_observer_rejects_changed_mount_identity_and_incomplete_stream(self):
+        service = 'a' * 64
+        event = dict(Type='container', Action='create', timeNano=101, Actor=dict(ID=service))
+        raw = json.dumps(event) + '\n'
+        for mode in ('valid', 'identity', 'mount', 'capture-error', 'truncated', 'stream-missing'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root/'raw').write_text('' if mode=='stream-missing' else raw.rstrip('\n') if mode=='truncated' else raw)
+                (root/'errors').write_text('EOF' if mode=='capture-error' else '')
+                state = dict(begin_ns=100, service_id=service, container='service', capture_pid=123,
+                             capture_raw=str(root/'raw'), capture_errors=str(root/'errors'), run_id='run', volume='volume')
+                (root/'state').write_text(json.dumps(state))
+                snapshot = dict(Id='b'*64 if mode=='identity' else service, Name='/service', State=dict(Running=True),
+                    Config=dict(Labels={'astonish.acceptance.run':'run'}),
+                    Mounts=[dict(Name='other' if mode=='mount' else 'volume',Destination='/files',Type='volume',RW=True)])
+                def capture(argv, **kwargs):
+                    return subprocess.CompletedProcess(argv,0,raw if argv[1]=='events' else json.dumps([snapshot]),'')
+                with patch.object(driver.os, 'kill'), patch.object(driver.time,'time_ns',return_value=200), \
+                        patch.object(driver.subprocess,'run',side_effect=capture):
+                    if mode=='valid':
+                        self.assertEqual(driver.native_files_observe(root/'state')['service_id'], service)
+                    else:
+                        with self.assertRaises(AssertionError): driver.native_files_observe(root/'state')
+
+    def test_readiness_timeout_joins_and_bounded_kill_on_stuck_fixture(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Mock(); proc.poll.return_value = None
+            proc.wait.side_effect = [subprocess.TimeoutExpired('go', 60), subprocess.TimeoutExpired('go', 10), 1]
+            done = Path(tmp) / 'done.json'
+            with self.assertRaisesRegex(AssertionError, 'did not join'):
+                driver.native_files_held_replay(proc, Path(tmp)/'missing.json', done, Mock(), timeout=0)
+            self.assertEqual(json.loads(done.read_text())['status'], 'FAIL')
+            proc.terminate.assert_called_once(); proc.kill.assert_called_once()
+
+    def test_preflight_failure_preserves_environment_and_no_resource_deletes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / 'astonish'; cli.write_text('candidate'); cli.chmod(0o700)
+            with patch.dict(os.environ, {'ASTONISH_ACCEPTANCE_CLI':str(cli)}), \
+                    patch.object(driver.tempfile, 'mkdtemp', return_value=str(root)), \
+                    patch.object(driver.subprocess, 'run', return_value=subprocess.CompletedProcess([],1,'','image unavailable')) as run:
+                before = dict(os.environ)
+                evidence = driver.unified_files_native_fixture(None)
+                self.assertEqual(dict(os.environ), before)
+            self.assertEqual(evidence['status'], 'FAIL')
+            self.assertIn('image unavailable', ';'.join(evidence['errors']))
+            self.assertEqual(len(run.call_args_list), 1)
+            self.assertEqual(run.call_args.args[0][:3], ['docker','image','inspect'])
+            self.assertTrue((root/'report.json').exists())
+
+    def test_scoped_native_routes_to_fixture_not_compute_protocol(self):
+        with patch.object(driver, 'unified_files_native_fixture', return_value=dict(status='PASS', passed=['native'], errors=[])) as fixture, \
+                patch.object(driver, 'unified_files_service_protocol') as protocol, \
+                patch('builtins.print'):
+            self.assertEqual(driver.main(['--stage','unified-files','--backend','docker','--case','native-drill']), 0)
+            fixture.assert_called_once(); protocol.assert_not_called()
+
+    def test_k8s_native_without_external_fixture_owns_isolated_fixture(self):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(driver, 'shared_kubernetes_preflight', return_value=[]), \
+                patch.object(driver, 'unified_files_native_fixture_k8s', return_value=dict(status='PASS', passed=['native'], errors=[])) as fixture, \
+                patch.object(driver, 'unified_files_native_drill') as external, \
+                patch('builtins.print'):
+            self.assertEqual(driver.main(['--stage','unified-files','--backend','k8s','--case','native-drill']), 0)
+            fixture.assert_called_once(); external.assert_not_called()
+
+    def test_k8s_native_observer_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw, errors = root / 'creates.jsonl', root / 'errors.log'
+            raw.write_text(json.dumps(dict(uid='svc', name='service')) + '\n'); errors.write_text('')
+            state = dict(driver_pid=os.getpid(), capture_raw=str(raw), capture_errors=str(errors), kubeconfig='k', context='c',
+                         namespace='n', service_id='svc', service_name='service', restart_count=0,
+                         begin_ns=1, begin_rfc3339='2026-01-01T00:00:00Z')
+            path = root / 'state.json'; path.write_text(json.dumps(state))
+            service = dict(metadata=dict(uid='svc', name='service', creationTimestamp='2025-12-31T00:00:00Z'),
+                           status=dict(phase='Running', containerStatuses=[dict(ready=True, restartCount=0)]))
+            def listing(*pods):
+                return subprocess.CompletedProcess([], 0, json.dumps(dict(items=list(pods))), '')
+            with patch.object(driver.subprocess, 'run', return_value=listing(service)):
+                proof = driver.native_files_observe_k8s(str(path))
+            self.assertEqual((proof['compute_creates'], proof['helper_creates'], proof['service_running']), (0, 0, True))
+            late = dict(metadata=dict(uid='pod', name='astn-sess-x', creationTimestamp='2026-02-01T00:00:00Z'), status={})
+            for case, pods, log, err in (('late', (service, late), '', ''), ('transient', (service,), json.dumps(dict(uid='gone', name='helper')) + '\n', ''),
+                                          ('restart', (dict(service, status=dict(phase='Running', containerStatuses=[dict(ready=True, restartCount=1)])),), '', ''),
+                                          ('watch-lost', (service,), '', 'Pod watch reached EOF')):
+                with self.subTest(case=case):
+                    raw.write_text(log); errors.write_text(err)
+                    with patch.object(driver.subprocess, 'run', return_value=listing(*pods)), self.assertRaises(AssertionError):
+                        driver.native_files_observe_k8s(str(path))
+
+    def test_baseline_asserts_shell_exit_code_not_empty_stdout(self):
+        source = (driver.ROOT / 'tests/scenarios/unified-files-live.yaml').read_text()
+        baseline = source.split('  - name: baseline\n')[1].split('  - name: open_files\n')[0]
+        assertion = baseline.split('    assert:\n')[1]
+        self.assertIn('      type: exit_code\n', assertion)
+        self.assertIn('      source: exit_code\n', assertion)
+        self.assertIn('UNIFIED_FILES_OBSERVE_COMMAND', baseline)
+        self.assertIn('compute_creates', baseline)
+        self.assertIn('helper_creates', baseline)
+
+    def test_native_failed_restore_and_digest_are_not_passing(self):
+        # Execute the actual drill JS in Node with a browser-shaped API; no fake
+        # production tool results are involved in these parser/negative unit tests.
+        import shutil
+        if not shutil.which('node'):
+            self.fail('Node required for native drill selector/digest regression')
+        source = (driver.ROOT / 'tests/scenarios/unified-files-live.yaml').read_text()
+        def expression(step):
+            part = source.split('  - name: ' + step + '\n')[1].split('    assert:')[0]
+            return '\n'.join(line[8:] for line in part.split('      expression: |\n')[1].splitlines())
+        for step, setup in (
+            ('restored_listing', "global.location={href:'http://fixture/#/chat/foreign'};"),
+            ('refresh_and_preview', "global.location={href:'http://fixture/#/chat/foreign'};"),
+            ('restored_preview', "global.location={href:'http://fixture/#/chat/foreign'};"),
+            ('exact_download', "global.fetch=async()=>({ok:true,arrayBuffer:async()=>new Uint8Array([1,2]).buffer});global.crypto=require('crypto').webcrypto;")):
+            js = expression(step).replace('{{UNIFIED_FILES_RESTORE_URL}}','http://fixture/#/chat/session').replace('{{UNIFIED_FILES_SHA256}}','a'*64)
+            with self.subTest(step=step):
+                command = setup + '\nPromise.resolve(' + js + ').then(()=>process.exit(3), e=>{console.log(e.message);process.exit(0)});'
+                result = subprocess.run(['node','-e',command], text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('changed' if step=='exact_download' else 'route', result.stdout)
+
+
+class SharedBotLinuxRegressionTests(unittest.TestCase):
+    def test_exact_evidence_rejects_zero_skip_missing_and_duplicates(self):
+        good = [dict(Action='run', Test='TestExact'), dict(Action='pass', Test='TestExact')]
+        encode = lambda rows: '\n'.join(json.dumps(row) for row in rows)
+        self.assertEqual(driver.shared_bot_exact_test_evidence(encode(good), ['TestExact']), ['TestExact'])
+        for rows in ([], good[:1], good[1:], good + [good[1]],
+                     good + [dict(Action='skip', Test='TestExact/sub')],
+                     good + [dict(Action='fail')]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                driver.shared_bot_exact_test_evidence(encode(rows), ['TestExact'])
+
+    def test_linux_runner_scopes_and_records_exact_execution(self):
+        calls = []
+        def command(argv, **kwargs):
+            calls.append((argv, kwargs))
+            if argv[:3] == ['go', 'test', '-c']:
+                Path(argv[argv.index('-o') + 1]).write_bytes(b'executable')
+                return ''
+            if argv[:3] == ['docker', 'start', '--attach']:
+                return '\n'.join('=== RUN   ' + name + '\n--- PASS: ' + name + ' (0.00s)'
+                                 for name in driver.SHARED_BOT_K8S_FILES_TESTS) + '\nPASS'
+            if argv[:2] == ['docker', 'inspect']:
+                return json.dumps([dict(State=dict(Running=False, ExitCode=0))])
+            if argv[0] == 'docker':
+                return ''
+            return '\n'.join(json.dumps(dict(Action=action, Test='TestBotHomeHelmOptIn'))
+                             for action in ('run', 'pass'))
+        original = subprocess.run
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME']}, clear=True), \
+                patch.object(driver.subprocess, 'run', wraps=original) as run:
+            # Only cleanup is mocked; the real Go test2json parses the fixture.
+            def invoke(argv, **kwargs):
+                if argv[:3] == ['docker', 'rm', '-f']:
+                    return subprocess.CompletedProcess(argv, 0, '', '')
+                return original(argv, **kwargs)
+            run.side_effect = invoke
+            result = driver.shared_bot_linux_k8s_tests(command, 'image', 'arm64', tmp, 'test-run')
+        self.assertEqual(result['passed'], list(driver.SHARED_BOT_K8S_FILES_TESTS))
+        self.assertEqual(result['host_helm']['passed'], ['TestBotHomeHelmOptIn'])
+        self.assertFalse(result['measured_files_requests'])
+        self.assertEqual(calls[0][1]['env']['GOOS'], 'linux')
+        docker = calls[1][0]
+        self.assertIn('--network=none', docker)
+        self.assertIn('--entrypoint=/k8s.test', docker)
+        self.assertFalse(any('docker.sock' in arg or '--mount' in arg for arg in docker))
+        self.assertIn('^(' + '|'.join(driver.SHARED_BOT_K8S_FILES_TESTS) + ')$', docker[-1])
+        self.assertIn('TestBotHomeFilesFilesystem', result['passed'])
+        self.assertIn('TestBotHomeFilesRootIdentity', result['passed'])
+
+    def test_linux_helm_opt_in_runs_exactly_and_rejects_skips(self):
+        for skip in (False, True):
+            with self.subTest(skip=skip), tempfile.TemporaryDirectory() as tmp:
+                helm = Path(tmp) / 'helm'
+                helm.write_bytes(b'linux-helm')
+                calls = []
+                names = list(driver.SHARED_BOT_K8S_FILES_TESTS) + ['TestBotHomeHelmOptIn']
+                def command(argv, **kwargs):
+                    calls.append(argv)
+                    if argv[:3] == ['go', 'test', '-c']:
+                        Path(argv[argv.index('-o') + 1]).write_bytes(b'executable')
+                    if argv[:2] == ['docker', 'inspect']:
+                        return json.dumps([dict(State=dict(Running=False, ExitCode=0))])
+                    if argv[:3] == ['docker', 'start', '--attach']:
+                        return '\n'.join('=== RUN   ' + name + '\n--- ' +
+                                         ('SKIP' if skip and name == names[-1] else 'PASS') +
+                                         ': ' + name + ' (0.00s)' for name in names) + '\nPASS'
+                    return ''
+                original = subprocess.run
+                def invoke(argv, **kwargs):
+                    if argv[:3] == ['docker', 'rm', '-f']:
+                        return subprocess.CompletedProcess(argv, 0, '', '')
+                    return original(argv, **kwargs)
+                with patch.dict(os.environ, {'ASTONISH_LINUX_HELM': str(helm)}), \
+                        patch.object(driver.subprocess, 'run', side_effect=invoke):
+                    if skip:
+                        with self.assertRaisesRegex(AssertionError, 'skip/failure forbidden'):
+                            driver.shared_bot_linux_k8s_tests(command, 'image', 'arm64', tmp, 'test-run')
+                    else:
+                        result = driver.shared_bot_linux_k8s_tests(command, 'image', 'arm64', tmp, 'test-run')
+                        self.assertEqual(result['passed'], names)
+                        self.assertNotIn('host_helm', result)
+                self.assertIn(['docker', 'cp', str(helm.resolve()), 'test-run-k8s-tests:/helm'], calls)
+                self.assertFalse(any(argv[:2] == ['go', 'test'] and '-json' in argv for argv in calls))
+
+    def test_linux_runner_occurs_after_event_window_and_ownership_assertions(self):
+        import inspect
+        source = inspect.getsource(driver.unified_files_service_protocol)
+        self.assertLess(source.index("'docker', 'events'"), source.index('shared_bot_linux_k8s_tests('))
+        self.assertLess(source.index("'own file journey created compute/helper resources'"),
+                        source.index('shared_bot_linux_k8s_tests('))
+
+
+class ScopedContractsFixtureTests(unittest.TestCase):
+    def test_bot_fixture_requires_actual_mode_children(self):
+        tier, package, names, required, pattern = driver.SCOPED_CONTRACTS_GATES[1]
+        root = 'TestEmployeeInspectedNoChangeFollowupDocker'
+        self.assertEqual((tier, package, names, pattern),
+                         ('bot-legacy-default', './pkg/daemon', [root], None))
+        self.assertEqual(required, [root, root + '/legacy', root + '/control'])
+        self.assertEqual(driver.go_command(package, names)[-1], '^(' + root + ')$')
+        # This correction is early compatibility only, not a replacement for the
+        # final both-scope no-start lifecycle gate.
+        self.assertEqual(driver.CONSOLIDATION_CONTROLLER['controller-docker-allmode'],
+                         ('./pkg/daemon', ['TestBotAllModeRetainedSessionDocker']))
+
+    def test_bot_fixture_rejects_missing_skipped_or_wrong_scope_children(self):
+        _, package, _, required, _ = driver.SCOPED_CONTRACTS_GATES[1]
+        pkg = 'github.com/SAP/astonish/pkg/daemon'
+        root = required[0]
+        for mode in ('valid', 'missing', 'skip', 'wrong-scopes', 'zero'):
+            with self.subTest(mode=mode):
+                evidence = driver.ConsolidationEvidence(required, io.StringIO(), {})
+                names = required
+                if mode == 'missing': names = required[:-1]
+                if mode == 'wrong-scopes': names = [root, root + '/personal', root + '/team']
+                if mode == 'zero': names = []
+                for name in names:
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=name, Action='run')))
+                    action = 'skip' if mode == 'skip' and name.endswith('/control') else 'pass'
+                    evidence.feed(json.dumps(dict(Package=pkg, Test=name, Action=action)))
+                evidence.feed(json.dumps(dict(Package=pkg, Action='pass')))
+                self.assertEqual(bool(driver.consolidation_exact_errors(evidence, package, required)),
+                                 mode != 'valid')
+
+
 class ActiveBotAcceptanceTests(unittest.TestCase):
     def test_manifest_has_exact_scopes_and_no_migration(self):
         self.assertEqual(set(driver.ACTIVE_BOT_GATES), {'creation', 'http', 'schedules', 'resume', 'cli-pty', 'browser'})
@@ -202,8 +1444,9 @@ class EmployeeAcceptanceTests(unittest.TestCase):
                             ('presentation', 'TestBotHistoryStreamHTTPAcceptance')):
             self.assertIn(test, driver.EMPLOYEE_GATES[phase]['./pkg/api'])
         for (package, test), markers in driver.EMPLOYEE_MARKERS.items():
-            phase = 'contracts' if package == './pkg/launcher' else 'delivery'
-            self.assertIn(test, driver.employee_required(package, driver.EMPLOYEE_GATES[phase][package]))
+            phases = [phase for phase, gates in driver.EMPLOYEE_GATES.items()
+                      if package in gates and test in driver.employee_required(package, gates[package])]
+            self.assertTrue(phases, (package, test))
             self.assertTrue(markers)
 
     def test_original_authority_expiry_requires_both_scopes_and_negative_control(self):
@@ -928,6 +2171,20 @@ class AcceptanceDriverTests(unittest.TestCase):
                 probe.reset_mock()
                 self.assertTrue(driver.consolidation_linux_fixture_prerequisites({}, 'storage-compiled-linux', {})[1])
                 probe.assert_not_called()
+
+    def test_storage_adapter_requires_real_archive_restore_root(self):
+        tier = 'storage-kubernetes-adapter-fixture'
+        package, names = driver.CONSOLIDATION_STORAGE[tier]
+        root = 'TestK8sRestoreGenerationArchiveAdmission'
+        self.assertEqual(package, './pkg/sandbox/k8s')
+        self.assertEqual(names.count(root), 1)
+        self.assertIn(root, driver.consolidation_required_tests(tier, names))
+        runner = {'container': 'owned-fixture', 'image': 'sha256:' + 'a' * 64,
+                  'node_binary': '/absolute/node'}
+        command = driver.consolidation_linux_fixture_create_command(names, runner)
+        self.assertIn(root, command[-1])
+        self.assertIn('--pull=never', command)
+        self.assertIn('ASTONISH_BOT_FILES_TEST_BINARY=/fixtures/node', command)
 
     def test_storage_linux_runner_exact_transport_and_owned_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:

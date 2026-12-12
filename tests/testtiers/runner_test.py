@@ -113,6 +113,52 @@ ORIGINAL_CONTROLLED_BASELINE = frozenset(
 # Register additions explicitly; never grow the campaign by reading the manifest
 # into this set. Later composed roots belong here, not in the pinned baseline.
 CONTROLLED_EXTENSIONS = frozenset({
+    ('./pkg/launcher', 'TestCodePlanNoAssistantPrefillRunTurnAcceptance', 'pkg/launcher/code_plan_prefill_test.go'),
+    ('./pkg/store/entstore', 'TestBotExecutorAdmissionBootstrap', 'pkg/store/entstore/bot_executor_test.go'),
+    ('./pkg/store/entstore', 'TestComputeOwnershipHTTPAcceptance', 'pkg/store/entstore/bot_executor_test.go'),
+    ('./pkg/launcher', 'TestBotComputeDurableManagerSQLiteAdmission', 'pkg/launcher/bot_home_manager_test.go'),
+    ('./pkg/launcher', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'pkg/launcher/chat_construction_test.go'),
+    ('./pkg/launcher', 'TestChatComputeTurnModeAndFinalLifecycle', 'pkg/launcher/chat_construction_test.go'),
+    ('./pkg/api', 'TestSessionFileStorageHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
+    ('./pkg/api', 'TestLegacySessionStorageCompatibilityHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
+    ('./pkg/api', 'TestSharedSessionFilesServiceContract', 'pkg/api/session_file_storage_test.go'),
+    ('./pkg/sandbox', 'TestFileServiceHTTPAcceptance', 'pkg/sandbox/file_service_test.go'),
+    ('./pkg/daemon', 'TestBotRetentionK8sReleasedComputeRetirement', 'pkg/daemon/bot_retention_k8s_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerPanicContainedSubprocess', 'pkg/api/bot_employee_worker_join_regression_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerContinueAfterSteerRetainsActualDispatch', 'pkg/api/bot_employee_worker_join_regression_test.go'),
+    ('./pkg/launcher', 'TestEmployeeWorkerBuiltinOutputRegistration', 'pkg/launcher/bot_generated_artifacts_worker_regression_test.go'),
+    ('./pkg/launcher', 'TestBotProgressAnthropicSharedSettlementHTTP', 'pkg/launcher/bot_progress_billing_http_test.go'),
+    ('./pkg/provider', 'TestAccountingLLMAnthropicHTTPUsage', 'pkg/provider/accounting_provenance_test.go'),
+    ('./pkg/launcher', 'TestBotFinalOutcomeWireOneEvent', 'pkg/launcher/tui_bots_wire_test.go'),
+    ('./pkg/launcher', 'TestBotProgressCopiedWorkerParentBeforeModelAfterBoundedAwait', 'pkg/launcher/bot_progress_worker_local_regression_test.go'),
+    ('./pkg/launcher', 'TestBotProtectedBrowserWaitHeadedReceipt', 'pkg/launcher/bot_browser_wait_protected_test.go'),
+    ('./pkg/tools', 'TestProtectedBrowserWaitHeadedAcceptance', 'pkg/tools/browser_wait_protected_test.go'),
+    ('./pkg/api', 'TestEmployeeFailedReadWorkerThenSuccessfulWorker', 'pkg/api/bot_employee_discardable_worker_test.go'),
+    ('./pkg/daemon', 'TestEmployeeInspectedNoChangeFollowupDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
+    ('./pkg/launcher', 'TestEmployeeSavedRasterNoBudgetHTTP', 'pkg/launcher/bot_no_budget_http_test.go'),
+    ('./pkg/daemon', 'TestEmployeeDialogCorrectionNoBudgetDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
+    ('./pkg/api', 'TestBotConcreteBlockerWorkerHTTP', 'pkg/api/bot_concrete_blocker_http_test.go'),
+    ('./pkg/api', 'TestBotConcreteBlockerBrowserAcceptance', 'pkg/api/bot_concrete_blocker_browser_test.go'),
+    ('./pkg/store/entstore', 'TestBotBlockerFinalPublicationAtomicCommit', 'pkg/store/entstore/bot_blocker_publication_test.go'),
+    ('./pkg/launcher', 'TestEmployeeSavedRasterSAPBudgetFinalHTTP', 'pkg/launcher/bot_model_estimation_http_test.go'),
+    ('./pkg/daemon', 'TestEmployeeLegacySendWaitScreenshotDocker', 'pkg/daemon/bot_employee_legacy_screenshot_docker_test.go'),
+    ('./pkg/daemon', 'TestBotModelSubmissionMetadataLatency', 'pkg/daemon/bot_model_submission_latency_test.go'),
+    ('./pkg/daemon', 'TestProductionBotMandateSingleMetadataDiscovery', 'pkg/daemon/bot_mandate_single_discovery_test.go'),
+    ('./pkg/daemon', 'TestEmployeeTitleHomePrerequisiteFailureDocker', 'pkg/daemon/bot_home_prerequisite_docker_test.go'),
+    ('./pkg/daemon', 'TestEmployeeTitleResumeWorkerStartupDocker', 'pkg/daemon/bot_worker_startup_conflict_docker_test.go'),
+    ('./pkg/daemon', 'TestBotHomeResumePreparationDocker', 'pkg/daemon/bot_home_resume_docker_test.go'),
+    ('./pkg/daemon', 'TestEmployeeOwnershipDockerAcceptance', 'pkg/daemon/bot_employee_ownership_docker_test.go'),
+    ('./pkg/api', 'TestBotFinalOutcomeBrowserAcceptance', 'pkg/api/bot_final_outcome_browser_test.go'),
+    ('./pkg/api', 'TestEmployeeSavedArtifactFollowupHTTP', 'pkg/api/bot_employee_artifact_followup_http_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerStopFencingPersistenceFailure', 'pkg/api/bot_employee_worker_stop_persistence_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerTranscriptPanicContainedSubprocess', 'pkg/api/bot_employee_worker_stop_persistence_test.go'),
+    ('./pkg/api', 'TestEmployeeArtifactCorrectionHTTPAcceptance', 'pkg/api/bot_employee_artifact_correction_http_test.go'),
+    ('./pkg/api', 'TestEmployeeConstructionHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
+    ('./pkg/store/entstore', 'TestMandateWorkerTwoApprovalQuotaContinuation', 'pkg/store/entstore/bot_worker_approval_quota_regression_test.go'),
+    ('./pkg/api', 'TestEmployeeWorkerControlHTTPAcceptance', 'pkg/api/bot_employee_worker_control_http_test.go'),
+    ('./pkg/api', 'TestEmployeeEfficiencyHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
+    ('./pkg/api', 'TestBotFileWorkspaceBrowserAcceptance', 'pkg/api/bot_file_workspace_browser_test.go'),
+    ('./pkg/daemon', 'TestBotChatNavigateScreenshotDockerAcceptance', 'pkg/daemon/bot_chat_tools_acceptance_test.go'),
     ('./pkg/daemon', 'TestBotKnowledgeRotationHTTPAcceptance', 'pkg/daemon/bot_knowledge_input_http_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
@@ -180,6 +226,7 @@ FAST_SENTINELS = {
         'TestBotConfiguredProtocolPolicyBoundaries',
         'TestIsolatedBotWorkflowEvidence',
         'TestBotIntentLiveGuardNeverElevatesConversation',
+        'TestSubmissionRequiredReadAttribution',
     ),
     './pkg/store/entstore': (
         'TestBotContentVersionCodec',
@@ -378,6 +425,50 @@ class TierSelectorTests(unittest.TestCase):
     def selection(self, tier='fast', **kwargs):
         return runner.build_selection(self.packages, self.entries, tier, **kwargs)
 
+    def test_archive_roots_remain_pr_selected_not_reclassified(self):
+        entries = runner.load_manifest()
+        p = './pkg/store/entstore'
+        names = ['TestBotFileInventoryScopedSQL', 'TestBotFileInventoryAllEnvelopeCategories']
+        registered = {(e['package'], e['test']) for e in entries}
+        for name in names:
+            self.assertNotIn((p, name), registered)
+        packages = {}
+        for e in entries:
+            packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
+        packages.setdefault(p, package(p))['tests'].extend(names)
+        fast = runner.build_selection(packages, entries, 'fast', package=p,
+                                      run='^(' + '|'.join(names) + ')$')
+        self.assertEqual(fast['selected_roots'], {p: sorted(names)})
+        for name in names:
+            self.assertNotIn(name, fast['excluded_roots'].get(p, []))
+            for command in fast['commands']:
+                argv = command['argv']
+                if '-skip' in argv:
+                    self.assertNotRegex(name, argv[argv.index('-skip') + 1])
+
+    def test_selection_fixture_roots_remain_pr_selected_not_reclassified(self):
+        entries = runner.load_manifest()
+        p = './pkg/store/entstore'
+        names = ['TestBotHomeRecoveryLegacyExistingOnly', 'TestBotHomePersonalTeamSwitchSavedScope',
+                 'TestBotHomeRecoveryMalformedSelection', 'TestBotHomeRestoredGenerationExactRecovery',
+                 'TestBotContentHomeConfigurationSQL', 'TestBotContentHomeConfigurationRollback']
+        registered = {(e['package'], e['test']) for e in entries}
+        for name in names:
+            self.assertNotIn((p, name), registered)
+        packages = {}
+        for e in entries:
+            packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
+        packages.setdefault(p, package(p))['tests'].extend(names)
+        fast = runner.build_selection(packages, entries, 'fast', package=p,
+                                      run='^(' + '|'.join(names) + ')$')
+        self.assertEqual(fast['selected_roots'], {p: sorted(names)})
+        for name in names:
+            self.assertNotIn(name, fast['excluded_roots'].get(p, []))
+            for command in fast['commands']:
+                argv = command['argv']
+                if '-skip' in argv:
+                    self.assertNotRegex(name, argv[argv.index('-skip') + 1])
+
     def test_fast_and_controlled_partition(self):
         fast, controlled = self.selection(), self.selection('controlled')
         for p, info in self.packages.items():
@@ -394,6 +485,73 @@ class TierSelectorTests(unittest.TestCase):
         self.assertNotIn('TestControlled', fast['selected_roots']['./pkg/a'])
         self.assertIn('TestControlled', fast['selected_roots']['./pkg/b'])
         self.assertEqual(self.selection('controlled')['selected_roots'], {'./pkg/a': ['TestControlled']})
+
+    def test_no_budget_docker_root_is_excluded_and_controlled_selectable(self):
+        entries = runner.load_manifest()
+        p = './pkg/daemon'
+        name = 'TestEmployeeDialogCorrectionNoBudgetDocker'
+        source = 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'
+        self.assertIn((p, name, source), CONTROLLED_EXTENSIONS)
+        # Discover this root independently of the manifest, so a missing entry
+        # cannot silently remove it from both sides of the fixture partition.
+        packages = {p: package(p, ['TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin', name])}
+        for e in entries:
+            info = packages.setdefault(e['package'], package(e['package']))
+            if e['test'] not in info['tests']:
+                info['tests'].append(e['test'])
+        fast = runner.build_selection(packages, entries, 'fast', package=p)
+        self.assertNotIn(name, fast['selected_roots'][p])
+        self.assertIn(name, fast['excluded_roots'][p])
+        argv = fast['commands'][0]['argv']
+        self.assertRegex(name, argv[argv.index('-skip') + 1])
+        controlled = runner.build_selection(packages, entries, 'controlled', package=p, run='^' + name + '$')
+        self.assertEqual(controlled['selected_roots'], {p: [name]})
+
+    def test_unified_composed_roots_are_controlled_and_guards_stay_fast(self):
+        entries = runner.load_manifest()
+        roots = {
+            './pkg/store/entstore': ['TestBotExecutorAdmissionBootstrap', 'TestComputeOwnershipHTTPAcceptance'],
+            './pkg/launcher': ['TestBotComputeDurableManagerSQLiteAdmission', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'TestChatComputeTurnModeAndFinalLifecycle'],
+            './pkg/api': ['TestSessionFileStorageHTTPAcceptance', 'TestLegacySessionStorageCompatibilityHTTPAcceptance', 'TestSharedSessionFilesServiceContract'],
+            './pkg/sandbox': ['TestFileServiceHTTPAcceptance'],
+        }
+        guards = {
+            './pkg/api': ['TestSessionFilesFreshAdmissionBeforeRuntime'],
+            './pkg/sandbox': ['TestComputeRunTokenValidation', 'TestFileServiceFrameBound', 'TestFileServiceEnvelopeBounds', 'TestFileServicePrivateNamespace'],
+        }
+        packages = {}
+        for e in entries:
+            packages.setdefault(e['package'], package(e['package']))['tests'].append(e['test'])
+        for p, names in roots.items():
+            for name in names:
+                self.assertIn(name, packages[p]['tests'], 'composed root missing registration')
+        for p, names in guards.items():
+            packages.setdefault(p, package(p))['tests'].extend(names)
+        fast = runner.build_selection(packages, entries, 'fast')
+        for p, names in guards.items():
+            self.assertTrue(set(names) <= set(fast['selected_roots'][p]))
+        for p, names in roots.items():
+            self.assertTrue(set(names) <= set(fast['excluded_roots'][p]))
+            for name in names:
+                controlled = runner.build_selection(packages, entries, 'controlled', package=p, run='^' + name + '$')
+                self.assertEqual(controlled['selected_roots'], {p: [name]})
+
+    def test_unified_live_gate_defaults_and_drill_fail_closed_contract(self):
+        makefile = (runner.ROOT / 'Makefile').read_text()
+        self.assertIn('UNIFIED_FILES_BACKEND ?= all', makefile)
+        for stage in ('unified-files', 'compute-lifecycle'):
+            self.assertIn('--stage ' + stage + ' --backend $(UNIFIED_FILES_BACKEND)', makefile)
+        drill = (runner.ROOT / 'tests/scenarios/unified-files-live.yaml').read_text()
+        self.assertIn('type: drill_suite', drill)
+        self.assertIn('type: drill\nsuite: unified-files-live', drill)
+        for node in ('baseline', 'refresh_and_preview', 'restored_preview', 'exact_download', 'no_startup'):
+            self.assertIn('name: ' + node, drill)
+        self.assertIn('on_fail: stop', drill)
+        self.assertIn('max_retries: 0', drill)
+        self.assertIn('b["service_id"] == a["service_id"]', drill)
+        self.assertIn('b["compute_creates"] == 0 and b["helper_creates"] == 0', drill)
+        self.assertIn("digest !== '{{UNIFIED_FILES_SHA256}}'", drill)
+        self.assertNotIn('tool: start_services', drill)
 
     def test_pinned_manifest_and_fast_sentinels(self):
         entries = runner.load_manifest()
@@ -416,10 +574,12 @@ class TierSelectorTests(unittest.TestCase):
         for mutation in ('missing-baseline', 'missing-extension', 'renamed-root',
                          'moved-source', 'duplicate', 'unregistered'):
             bad = copy.deepcopy(entries)
-            if mutation == 'missing-baseline':
-                bad.pop(0)
-            elif mutation == 'missing-extension':
-                bad.pop()
+            if mutation in ('missing-baseline', 'missing-extension'):
+                roots = (ORIGINAL_CONTROLLED_BASELINE if mutation == 'missing-baseline'
+                         else CONTROLLED_EXTENSIONS)
+                index = next(i for i, e in enumerate(bad)
+                             if (e['package'], e['test'], e['source']) in roots)
+                bad.pop(index)
             elif mutation == 'renamed-root':
                 bad[0]['test'] += 'Replacement'
             elif mutation == 'moved-source':
@@ -1184,8 +1344,17 @@ class ReviewBuildWiringTests(unittest.TestCase):
         self.assertIn('test: test-unit', self.makefile)
         self.assertIn('\tgo test ./...\n', self.recipe('test-unit'))
         self.assertIn('cd $(WEB_DIR) && npm test -- --run', self.recipe('test-unit'))
-        self.assertIn('.PHONY: test-pr test-controlled', self.makefile)
-        self.assertEqual(self.recipe('test-pr'),
+        self.assertIn('.PHONY: test-pr test-pr-native test-pr-linux test-controlled', self.makefile)
+        # macOS delegates the identical selection to a Linux container.
+        self.assertIn('ifeq ($(shell uname -s),Darwin)\ntest-pr: test-pr-linux\nelse\ntest-pr: test-pr-native\nendif',
+                      self.makefile)
+        self.assertEqual(self.recipe('test-pr-linux'), '\t./scripts/test-pr-linux.sh\n')
+        script = (self.root / 'scripts/test-pr-linux.sh').read_text()
+        for line in ('python3 -m unittest discover -s tests/testtiers -p "*_test.py"',
+                     'python3 tests/testtiers/runner.py fast --count 1', 'npm test -- --run', '--privileged',
+                     'COPYFILE_DISABLE=1'):
+            self.assertIn(line, script)
+        self.assertEqual(self.recipe('test-pr-native'),
                          "\tpython3 -m unittest discover -s tests/testtiers -p '*_test.py'\n"
                          '\tpython3 tests/testtiers/runner.py fast --count 1\n'
                          '\tcd $(WEB_DIR) && npm test -- --run\n')
@@ -1228,3 +1397,46 @@ class ReviewBuildWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class SaveFirstLiveEvidenceTests(unittest.TestCase):
+    def test_live_evidence_requires_all_live_roots(self):
+        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
+        result = subprocess.run(['node', str(script), '--live-evidence'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('reject skipped tests', result.stderr)
+
+    def test_missing_live_evidence_is_not_a_pass(self):
+        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(['node', str(script), '--live-evidence', '--require-all-live-tests', '--docker-evidence', directory + '/missing.json'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ENOENT', result.stderr)
+
+
+class SaveFirstLiveEvidenceGateTests(unittest.TestCase):
+    """Receipt failures must stop before launching a browser or generating fixtures."""
+    def invoke(self, receipt, require=True):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory) / 'docker.json'
+            evidence.write_text(json.dumps(receipt))
+            command = ['node', str(root / 'tests/scenarios/bot-files-ui.mjs'), '--live-evidence', '--docker-evidence', str(evidence)]
+            if require:
+                command.append('--require-all-live-tests')
+            return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
+
+    def test_missing_required_live_flag_rejected(self):
+        result = self.invoke({}, require=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Live acceptance must reject skipped tests', result.stderr)
+
+    def test_stale_receipt_rejected(self):
+        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': '2000-01-01T00:00:00Z'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Stale live evidence', result.stderr)
+
+    def test_current_wrong_source_receipt_rejected(self):
+        import datetime
+        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'source_sha256': 'stale'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Evidence source changed', result.stderr)

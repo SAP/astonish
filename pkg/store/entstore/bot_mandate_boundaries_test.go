@@ -104,13 +104,23 @@ func TestBotMandateQuotaBoundaries(t *testing.T) {
 				t.Fatal("revoked cleanup", err)
 			}
 			rt.repo.auth.check = membership
-			rt.policy = mandateTestPolicy
-			if err = rt.ReserveBotMandateRun(c, *third.Run.MandateRef, third.Run.ID); err == nil {
-				t.Fatal("daily run limit ignored")
+			// Historical positive and current zero daily ceilings are accounting metadata,
+			// not admission gates. Concurrent occupancy and spend authority still apply.
+			rt.policy = func(c context.Context, ref store.BotMandateRef) (store.BotMandatePolicy, error) {
+				p, e := mandateTestPolicy(c, ref)
+				p.Limits.MaxDailyRuns = 0
+				return p, e
+			}
+			if err = rt.ReserveBotMandateRun(c, *third.Run.MandateRef, third.Run.ID); err != nil {
+				t.Fatal("historical daily ceiling enforced", err)
+			}
+			usage := questionQuotaUsage(t, repo, c, legacy.BotID)
+			if usage.DailyRuns != 3 || usage.Tools != 1 || usage.Tokens != 16 || usage.Spend != 0 || len(usage.Active) != 1 || len(usage.Released) != 2 {
+				t.Fatalf("same-day retained accounting: %+v", usage)
 			}
 			now = now.Add(24 * time.Hour)
 			if err = rt.ReserveBotMandateRun(c, *third.Run.MandateRef, third.Run.ID); err != nil {
-				t.Fatal("daily rollover", err)
+				t.Fatal("idempotent reservation after daily rollover", err)
 			}
 			if err = rt.ConsumeBotMandateQuota(c, *third.Run.MandateRef, third.Run.ID, 0, 10, 0); err != nil {
 				t.Fatal("historical aggregate token metadata enforced after rollover")
@@ -120,6 +130,10 @@ func TestBotMandateQuotaBoundaries(t *testing.T) {
 			}
 			if err = rt.ConsumeBotMandateQuota(c, *third.Run.MandateRef, third.Run.ID, 0, math.MaxInt64, 0); err == nil {
 				t.Fatal("token accounting overflow accepted")
+			}
+			usage = questionQuotaUsage(t, repo, c, legacy.BotID)
+			if usage.DailyRuns != 0 || usage.Tools != 1 || usage.Tokens != 26 || usage.Spend != 0 || len(usage.Active) != 1 || len(usage.Released) != 2 {
+				t.Fatalf("rollover or rejected charge changed retained totals: %+v", usage)
 			}
 		})
 	}

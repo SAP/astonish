@@ -16,6 +16,7 @@ import (
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
+	billable "github.com/SAP/astonish/pkg/provider/usage"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"google.golang.org/adk/model"
@@ -95,11 +96,18 @@ func (b *botFactoryBinding) beginProgress(ctx context.Context, kind store.BotPro
 		}
 		return nil, store.ErrBotInvalid
 	}
+	activity := func(active bool) {
+		if hook := agent.BotWorkerBoundaryFromContext(b.owner); hook != nil && hook.Activity != nil {
+			hook.Activity(ctx, kind, active)
+		}
+	}
+	activity(true)
 	return func(outcome store.BotProgressDispatchOutcome, actual store.BotUsage, evidence string) {
 		b.progress.mu.Lock()
-		defer b.progress.mu.Unlock()
 		b.progress.active--
 		b.progress.pending = append(b.progress.pending, func(c context.Context) error { return d.Settle(c, receipt.DispatchID, outcome, actual, evidence) })
+		b.progress.mu.Unlock()
+		activity(false)
 	}, nil
 }
 
@@ -108,7 +116,15 @@ func (b *botFactoryBinding) beginProgress(ctx context.Context, kind store.BotPro
 // early from a goroutine would permit evaluation while an effect is still live.
 func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableTool, args any, run func(tool.Context, any) (map[string]any, error)) (map[string]any, error) {
 	if !bot.ProgressExecutionEnabled(b.req) {
-		return run(ctx, args)
+		result, err := run(ctx, args)
+		provenance := bot.ToolInvocationUnknown
+		if botProgressReadOnly(ctx, t, args) {
+			provenance = bot.ToolInvocationPinnedRead
+		} else if botShellProcessExited(t, args, result, err) {
+			provenance = bot.ToolInvocationExitedProcess
+		}
+		bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, err, provenance)
+		return result, err
 	}
 	finish, err := b.beginProgress(ctx, store.BotProgressDispatchTool, struct {
 		Name string
@@ -128,18 +144,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	callErr = errors.Join(callErr, call.Err())
 	outcome := store.BotProgressDispatchUncertain
-	if botProgressPinnedRead(t, args) {
+	if botProgressReadOnly(ctx, t, args) {
 		outcome = store.BotProgressDispatchSettled
-	}
-	// Native policy classification is trusted; unknown/MCP tools remain
-	// conservative. Reads may fail without creating an uncertain external write.
-	if classifier := agent.BotPolicyRuntimeFromContext(ctx).Classifier; classifier != nil {
-		raw, marshalErr := json.Marshal(args)
-		if marshalErr == nil {
-			if action, classifyErr := classifier.DescribeAction(ctx, t.Name(), raw); classifyErr == nil && action.ConstraintsVerified && action.Effect == execution.EffectRead {
-				outcome = store.BotProgressDispatchSettled
-			}
-		}
 	}
 	evidence := ""
 	if outcome == store.BotProgressDispatchSettled {
@@ -148,10 +154,32 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 		// controlled search adapter). This is not evidence of successful facts.
 		evidence = "trusted-read-dispatch:" + ctx.FunctionCallID()
 	}
+	// A completed failed invocation is recoverable only with typed read provenance.
+	provenance := bot.ToolInvocationUnknown
+	if outcome == store.BotProgressDispatchSettled {
+		provenance = bot.ToolInvocationPinnedRead
+	} else if botShellProcessExited(t, args, result, callErr) {
+		// A one-shot sandbox shell whose process exited (or was killed at its
+		// timeout) is joined; the agent sees the exit status and output and
+		// must diagnose, fix and run again. Effects remain unverified.
+		provenance = bot.ToolInvocationExitedProcess
+	}
+	invocationCompleted := bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, callErr, provenance)
+	if invocationCompleted {
+		outcome = store.BotProgressDispatchSettled
+		evidence = "tool invocation joined and returned; external effects not independently verified:" + ctx.FunctionCallID()
+		if !bot.ToolInvocationSucceeded(result, callErr) {
+			evidence = "tool invocation joined and returned a failure; external effects not independently verified:" + ctx.FunctionCallID()
+		}
+	}
 	// Only an out-of-band exact trusted receipt can prove a write settled. Do
 	// not infer nonexecution from an error or a response's status/success fields.
 	if receipt, ok := bot.TakeToolOutcome(ctx, ctx.FunctionCallID()); ok {
 		bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), receipt)
+		if invocationCompleted && (receipt.ReceiptConflict || !receipt.Verified || len(receipt.Unverified) != 0) {
+			outcome = store.BotProgressDispatchUncertain
+			evidence = ""
+		}
 		if receipt.NonexecutionFor(ctx, ctx.FunctionCallID(), t.Name(), args) {
 			outcome = store.BotProgressDispatchNotExecuted
 			evidence = "tool-receipt:" + ctx.FunctionCallID()
@@ -162,6 +190,34 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	finish(outcome, store.BotUsage{CostMicros: new(int64)}, evidence)
 	return result, callErr
+}
+
+// botProgressReadOnly uses only trusted concrete/classifier provenance. The same
+// proof is required for legacy and progress-enabled receipt consumers.
+func botProgressReadOnly(ctx context.Context, t botRunnableTool, args any) bool {
+	if botProgressPinnedRead(t, args) {
+		return true
+	}
+	classifier := agent.BotPolicyRuntimeFromContext(ctx).Classifier
+	if classifier == nil {
+		return false
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return false
+	}
+	action, err := classifier.DescribeAction(ctx, t.Name(), raw)
+	if err != nil || !action.ConstraintsVerified || action.Effect != execution.EffectRead {
+		return false
+	}
+	expected := execution.ActionDescriptor{Tool: t.Name(), Effect: execution.EffectUnknown, Arguments: raw}
+	actual := execution.ActionDescriptor{Tool: action.Tool, Effect: execution.EffectUnknown, Arguments: action.Arguments}
+	want, e1 := expected.Digest()
+	got, e2 := actual.Digest()
+	return e1 == nil && e2 == nil && want == got
 }
 
 // Only pinned built-in implementations qualify; an MCP name or annotation is
@@ -202,6 +258,50 @@ func botProgressPinnedRead(t botRunnableTool, args any) bool {
 		return method == "" || method == "GET" || method == "HEAD"
 	}
 	return false
+}
+
+// botShellProcessExited proves only that the trusted sandbox shell transport
+// joined a one-shot process: an observed exit code, or a timeout kill. Background
+// sessions, interactive waits, transport errors and remote tools never qualify.
+func botShellProcessExited(t botRunnableTool, args any, result map[string]any, err error) bool {
+	if err != nil || result == nil || t.Name() != "shell_command" {
+		return false
+	}
+	switch t.(type) {
+	case *botSandboxTool, *sandbox.NodeTool:
+	default:
+		return false
+	}
+	raw, e := json.Marshal(args)
+	if e != nil {
+		return false
+	}
+	var values struct {
+		Background bool `json:"background"`
+	}
+	if json.Unmarshal(raw, &values) != nil || values.Background {
+		return false
+	}
+	if waiting, _ := result["waiting_for_input"].(bool); waiting {
+		return false
+	}
+	if _, ok := result["stdout"].(string); !ok {
+		return false
+	}
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		return true
+	}
+	code, ok := result["exit_code"].(float64)
+	if !ok {
+		switch v := result["exit_code"].(type) {
+		case int:
+			code, ok = float64(v), true
+		case json.Number:
+			f, e := v.Float64()
+			code, ok = f, e == nil
+		}
+	}
+	return ok && code == float64(int(code))
 }
 
 type botProgressToolContext struct {
@@ -251,19 +351,14 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 		var usage store.BotUsage
 		failed := false
 		joined := false
-		finalUsage := false
+		call = billable.ObserveSettlement(call, func(s billable.Settlement) {
+			usage.InputTokens = s.Usage.InputTokens
+			usage.OutputTokens = s.Usage.OutputTokens
+			usage.CostMicros = s.Usage.CostMicros
+		})
 		defer func() {
-			// No usage metadata is not proof that a dispatched model was free.
-			// Only a joined successful final snapshot supports an actual tariff.
-			if priced, ok := l.LLM.(interface {
-				Price(int64, int64) (*int64, error)
-			}); ok && joined && !failed && call.Err() == nil && finalUsage {
-				cost, priceErr := priced.Price(usage.InputTokens, usage.OutputTokens)
-				if priceErr == nil && cost != nil && *cost >= 0 {
-					value := *cost
-					usage.CostMicros = &value
-				}
-			}
+			// Inner accounting publishes the authoritative settlement, even unknown
+			// cost. Do not reconstruct provenance or invoke its tariff a second time.
 			finish(store.BotProgressDispatchSettled, usage, "")
 			if call.Err() == nil && !failed && joined {
 				entstore.BeginImmutableReadWindow(ctx)
@@ -275,7 +370,6 @@ func (l *botProgressLLM) GenerateContent(ctx context.Context, request *model.LLM
 			failed = failed || e != nil || r != nil && (r.ErrorCode != "" || r.Interrupted)
 			if r != nil && r.UsageMetadata != nil {
 				input, output := bot.ModelUsageTokens(r.UsageMetadata)
-				finalUsage = finalUsage || (!r.Partial && input+output > 0)
 				// Usage snapshots are cumulative, including repeated trailers.
 				usage.InputTokens = max(usage.InputTokens, input)
 				usage.OutputTokens = max(usage.OutputTokens, output)

@@ -20,6 +20,7 @@ import (
 
 	entsql "entgo.io/ent/dialect/sql"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -38,8 +39,9 @@ import (
 	"google.golang.org/genai"
 )
 
-// canonicalHTTPText is the public Chat text payload, not the persisted ADK event.
-// Projection metadata may repeat invocationId; it must never count as delivery.
+// canonicalHTTPText is a public answer delivery: legacy Chat text or the final
+// text in an atomic Bot outcome, never the persisted ADK event. Projection
+// metadata may repeat invocationId; it must never count as delivery.
 type canonicalHTTPText struct {
 	InvocationID string `json:"invocationId"`
 	Text         string `json:"text"`
@@ -56,12 +58,43 @@ func canonicalHTTPTextEvents(t *testing.T, body string) []canonicalHTTPText {
 			t.Fatal(err)
 		}
 		frame := readBlockedPublicationFrame(t, r)
-		if frame.kind != "text" {
-			continue
-		}
 		var text canonicalHTTPText
-		if err := json.Unmarshal([]byte(frame.data), &text); err != nil {
-			t.Fatalf("invalid canonical text payload: %v", err)
+		switch frame.kind {
+		case "text":
+			if err := json.Unmarshal([]byte(frame.data), &text); err != nil {
+				t.Fatalf("invalid canonical text payload: %v", err)
+			}
+		case store.BotFinalOutcomeKey:
+			// The HTTP projection adds transport metadata outside the strict
+			// outcome codec. Remove only those documented fields before decoding.
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(frame.data), &payload); err != nil {
+				t.Fatalf("invalid canonical final outcome frame: %v", err)
+			}
+			var invocationID string
+			if value, ok := payload["invocationId"]; ok {
+				if err := json.Unmarshal(value, &invocationID); err != nil {
+					t.Fatalf("invalid final outcome invocation: %v", err)
+				}
+			}
+			delete(payload, "invocationId")
+			delete(payload, "timestamp")
+			delete(payload, "_projection")
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outcome, err := store.DecodeBotFinalOutcomeJSON(raw)
+			if err != nil {
+				t.Fatalf("invalid canonical final outcome payload: %v", err)
+			}
+			wantInvocation := "bot-report:" + outcome.RunID.String()
+			if invocationID != "" && invocationID != wantInvocation {
+				t.Fatalf("final outcome invocation %q does not match %q", invocationID, wantInvocation)
+			}
+			text = canonicalHTTPText{InvocationID: wantInvocation, Text: outcome.FinalText}
+		default:
+			continue
 		}
 		texts = append(texts, text)
 	}
@@ -103,6 +136,38 @@ func TestCanonicalHTTPPublicationCounts(t *testing.T) {
 	}
 	if got := canonicalHTTPReportCount(t, body, "bot-report:other"); got != 0 {
 		t.Fatalf("another run counted as delivery: %d", got)
+	}
+
+	runID, botID, homeID, sessionID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	outcome := store.BotFinalOutcome{
+		SchemaVersion: store.BotFinalOutcomeSchemaVersion, PublicationID: uuid.New(),
+		EventID: store.BotPublicationEventID(runID, 1), BotID: botID, HomeID: homeID,
+		HomeSessionID: sessionID, RunID: runID, FinalText: "Atomic answer",
+		RunState: store.BotRunState{SchemaVersion: store.BotRunStateSchemaVersion,
+			BotID: botID, RunID: runID, SessionID: uuid.New(), HomeSessionID: sessionID,
+			Status: store.RunSucceeded, StateSequence: 1, CommittedAt: time.Now()},
+	}
+	raw, err := store.EncodeBotFinalOutcome(outcome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atomic := "event: " + store.BotFinalOutcomeKey + "\ndata: " + string(raw) + "\n\n"
+	invocationID := "bot-report:" + runID.String()
+	if got := canonicalHTTPReportCount(t, atomic, invocationID); got != 1 {
+		t.Fatalf("atomic final answer not counted: %d", got)
+	}
+	if got := canonicalHTTPTextCount(t, atomic, outcome.FinalText); got != 1 {
+		t.Fatalf("atomic final text not counted: %d", got)
+	}
+	if got := canonicalHTTPReportCount(t, atomic+atomic, invocationID); got != 2 {
+		t.Fatalf("duplicate atomic delivery hidden: %d", got)
+	}
+	legacy := "event: text\ndata: {\"invocationId\":\"" + invocationID + "\",\"text\":\"Atomic answer\"}\n\n"
+	if got := canonicalHTTPReportCount(t, atomic+legacy, invocationID); got != 2 {
+		t.Fatalf("duplicate legacy/atomic delivery hidden: %d", got)
+	}
+	if got := canonicalHTTPReportCount(t, atomic, "bot-report:"+uuid.NewString()); got != 0 {
+		t.Fatalf("another atomic run counted as delivery: %d", got)
 	}
 }
 
@@ -280,6 +345,10 @@ func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// Private immutable staging is explicit and independent of the Home/tool mock.
+	if err = botfiles.NewMemory(t, botfiles.NewMemoryState()).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
 		t.Fatal(err)
 	}

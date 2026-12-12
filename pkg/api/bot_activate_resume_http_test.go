@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -18,8 +19,9 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// Real HTTP, production routes, tenant middleware and SQLite. Only identity and
-// activation readiness are controlled; no worker or model runs in this test.
+// Real HTTP, production routes, tenant middleware and SQLite. Identity, activation
+// readiness and private-content transport are controlled; this is lifecycle and
+// authorization coverage, not physical file-service durability or worker/model proof.
 func TestBotActivateResumeHTTP(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -28,6 +30,9 @@ func TestBotActivateResumeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "phase2-http", Name: "Phase Two", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

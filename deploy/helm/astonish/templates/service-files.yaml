@@ -1,0 +1,15 @@
+{{- if .Values.fileService.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "astonish.fullname" . }}-files
+  namespace: {{ include "astonish.namespace.sandbox" . }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ include "astonish.fullname" . }}-files
+  ports:
+    - name: files
+      port: 9394
+      targetPort: files
+{{- end }}

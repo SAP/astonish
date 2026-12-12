@@ -36,6 +36,9 @@ type BotPolicyRuntime struct {
 	Guard      execution.PolicyGuard
 	Classifier BotActionClassifier
 	Approvals  execution.ApprovalRequester
+	// ToolExecutionMode applies only to registry-authorized interactive tools.
+	// A RunPolicy, when present, remains the exact-tool authority.
+	ToolExecutionMode execution.ToolExecutionMode
 }
 type botPolicyRuntimeKey struct{}
 type botPrivateWorkerKey struct{}
@@ -115,6 +118,55 @@ func botRejectedCause(ctx tool.Context, target string, args any, cause error) {
 	botRejectedInvocation(ctx, target, args, disposition)
 }
 
+// ErrBotActionUnclassified marks only unavailable effect evidence, never failed
+// argument, credential, schema or target validation. Adapters can return a valid
+// descriptor with this error; trusted dispatch retains its target binding.
+var ErrBotActionUnclassified = errors.New("bot action effect unclassified")
+
+func trustedBotTool(ctx context.Context, name string) bool {
+	if policy := execution.RunPolicyFromContext(ctx); policy != nil {
+		return policy.TrustsTool(name)
+	}
+	_, interactive := execution.BotTurnAuthorizerFromContext(ctx)
+	return interactive && BotPolicyRuntimeFromContext(ctx).ToolExecutionMode == execution.ToolExecutionTrusted
+}
+
+// describeBotAction preserves executable and target evidence independently of
+// effect authority. Only explicitly unavailable effect evidence can fall back;
+// arbitrary adapter errors remain fail-closed.
+func describeBotAction(ctx context.Context, name string, raw json.RawMessage) (execution.ActionDescriptor, error) {
+	action := execution.ActionDescriptor{Tool: name, Arguments: bytes.Clone(raw), Effect: execution.EffectUnknown}
+	classifier := BotPolicyRuntimeFromContext(ctx).Classifier
+	if classifier == nil {
+		return action, nil
+	}
+	classified, err := classifier.DescribeAction(ctx, name, bytes.Clone(raw))
+	if err != nil {
+		var invalid *bot.ToolArgumentError
+		if errors.As(err, &invalid) {
+			return action, invalid
+		}
+		if !trustedBotTool(ctx, name) || !errors.Is(err, ErrBotActionUnclassified) {
+			return action, botPolicyDenied("action classification failed")
+		}
+		// No effect guess is required. A metadata-bearing descriptor must still
+		// describe the original invocation and retain its actual target binding.
+		if classified.Tool == "" && len(classified.Arguments) == 0 && classified.TargetFingerprint == "" && len(classified.TargetSnapshot) == 0 && classified.Recipient == "" && classified.Merchant == "" && classified.Currency == "" && classified.SpendMinor == 0 {
+			classified = action
+		}
+		classified.Effect = execution.EffectUnknown
+		classified.ConstraintsVerified = false
+	}
+	candidate := action
+	candidate.Tool, candidate.Arguments = classified.Tool, classified.Arguments
+	want, e1 := action.Digest()
+	got, e2 := candidate.Digest()
+	if e1 != nil || e2 != nil || want != got {
+		return action, botPolicyDenied("classifier changed executable identity or arguments")
+	}
+	return classified, nil
+}
+
 func authorizeBotTool(ctx context.Context, identity string, args any, capture *execution.ActionDescriptor) error {
 	_, isBot := execution.BotRunIdentityFromContext(ctx)
 	auth, interactive := execution.BotTurnAuthorizerFromContext(ctx)
@@ -132,20 +184,9 @@ func authorizeBotTool(ctx context.Context, identity string, args any, capture *e
 		if err != nil {
 			return botPolicyDenied("invalid action arguments")
 		}
-		action := execution.ActionDescriptor{Tool: identity, Arguments: raw, Effect: execution.EffectUnknown}
-		if classifier := BotPolicyRuntimeFromContext(ctx).Classifier; classifier != nil {
-			classified, err := classifier.DescribeAction(ctx, identity, bytes.Clone(raw))
-			if err != nil {
-				return botPolicyDenied("action classification failed")
-			}
-			candidate := action
-			candidate.Tool, candidate.Arguments = classified.Tool, classified.Arguments
-			want, e1 := action.Digest()
-			got, e2 := candidate.Digest()
-			if e1 != nil || e2 != nil || want != got {
-				return botPolicyDenied("classifier changed executable identity or arguments")
-			}
-			action = classified
+		action, err := describeBotAction(ctx, identity, raw)
+		if err != nil {
+			return err
 		}
 		if worker, ok := ctx.Value(botPrivateWorkerKey{}).(execution.BotRunIdentity); ok {
 			id, _ := execution.BotRunIdentityFromContext(ctx)
@@ -153,7 +194,7 @@ func authorizeBotTool(ctx context.Context, identity string, args any, capture *e
 				return botPolicyDenied("invalid private worker binding")
 			}
 			runtime := BotPolicyRuntimeFromContext(ctx)
-			if runtime.Guard == nil || runtime.Classifier == nil {
+			if runtime.Guard == nil || (runtime.Classifier == nil && !trustedBotTool(ctx, identity)) {
 				return botPolicyDenied("missing private worker execution guard")
 			}
 			digest, err := action.Digest()
@@ -206,25 +247,9 @@ func authorizeBotTool(ctx context.Context, identity string, args any, capture *e
 		return &BotPolicyError{Decision: initial}
 	}
 	runtime, _ := ctx.Value(botPolicyRuntimeKey{}).(BotPolicyRuntime)
-	if runtime.Classifier != nil {
-		classified, err := runtime.Classifier.DescribeAction(ctx, identity, bytes.Clone(raw))
-		if err != nil {
-			var invalid *bot.ToolArgumentError
-			if errors.As(err, &invalid) {
-				return invalid
-			}
-			return botPolicyDenied("action classification failed")
-		}
-		// A classifier may add verified effect metadata, not replace the invocation.
-		original := action
-		candidate := action
-		candidate.Tool, candidate.Arguments = classified.Tool, classified.Arguments
-		want, err := original.Digest()
-		got, candidateErr := candidate.Digest()
-		if err != nil || candidateErr != nil || want != got {
-			return botPolicyDenied("classifier changed executable identity or arguments")
-		}
-		action = classified
+	action, err = describeBotAction(ctx, identity, raw)
+	if err != nil {
+		return err
 	}
 	decision := execution.EvaluateRunPolicy(ctx, action, time.Now())
 	if runtime.Mandate != nil {
@@ -365,13 +390,9 @@ func (h *botLazyHandoff) validateTarget(ctx context.Context) error {
 			return err
 		}
 	}
-	action := execution.ActionDescriptor{Tool: h.action.Tool, Arguments: bytes.Clone(h.action.Arguments), Effect: execution.EffectUnknown}
-	if classifier := BotPolicyRuntimeFromContext(ctx).Classifier; classifier != nil {
-		var err error
-		action, err = classifier.DescribeAction(ctx, action.Tool, action.Arguments)
-		if err != nil {
-			return botPolicyDenied("execution target classification failed")
-		}
+	action, err := describeBotAction(ctx, h.action.Tool, h.action.Arguments)
+	if err != nil {
+		return err
 	}
 	digest, err := action.Digest()
 	if err != nil || digest != h.actionDigest || action.ConstraintsVerified != h.action.ConstraintsVerified {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/channels"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -32,6 +33,9 @@ func TestBotTriggersHTTPAdmission(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer db.Close()
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "trigger-http", Name: "Trigger HTTP", Status: "active"}
 	if e := db.Organizations().Create(ctx, org); e != nil {
 		t.Fatal(e)

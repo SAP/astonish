@@ -207,6 +207,7 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 	storedRepo := ods.ForTeam(team.Slug).Bots()
 	storedVersion := store.DefaultBotVersion()
 	storedVersion.Charter = "Report the controlled observation."
+	installDaemonPrivateContentFixture(t, backend)
 	storedBot, err := storedRepo.Create(auth, store.BotCreateRequest{Name: "Event fixture", OwnerID: owner, Version: storedVersion, IdempotencyKey: "events"})
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +234,9 @@ func TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin(t *testing.T) {
 	}
 	version := storedVersion
 	version.BotID = botID
-	budget, err := bot.NewRunBudget(version.Budget, time.Now())
+	// Match the production accounting-only wrapper: a finite legacy budget
+	// rejects its zero-estimate reservation before the controlled model runs.
+	budget, err := bot.NewRunAccounting(version.Budget, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

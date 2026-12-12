@@ -11,13 +11,17 @@ package docker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/creack/pty"
+	"syscall"
 )
 
 // Exec runs a command non-interactively inside the container and returns the
@@ -30,16 +34,30 @@ func (db *DockerBackend) Exec(ctx context.Context, sessionID string, opts sandbo
 	if err := db.requireRegisteredSession(sessionID); err != nil {
 		return nil, err
 	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+	opctx, finish, physical, managedCommand, err := db.beginComputeExec(ctx, sessionID, opts.Command, opts.WorkDir, opts.Env, false)
+	if err != nil {
 		return nil, err
+	}
+	ctx = opctx
+	defer finish()
+	if physical == "" {
+		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+			return nil, err
+		}
 	}
 	cname := containerName(sessionID)
 
-	command, workDir, err := db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	command, workDir := managedCommand, ""
+	if physical == "" {
+		command, workDir, err = db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	}
 	if err != nil {
 		return nil, err
 	}
 	args := buildDockerExecArgs(cname, workDir, opts.Env, false, command)
+	if physical != "" {
+		args = buildDockerExecArgs(physical, "", nil, false, managedCommand)
+	}
 	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, args...)
 
 	var stdout, stderr bytes.Buffer
@@ -75,14 +93,30 @@ func (db *DockerBackend) ExecInteractive(ctx context.Context, sessionID string, 
 	if err := db.requireRegisteredSession(sessionID); err != nil {
 		return nil, err
 	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+	opctx, finish, physical, managedCommand, err := db.beginComputeExec(ctx, sessionID, opts.Command, opts.WorkDir, opts.Env, true)
+	if err != nil {
 		return nil, err
+	}
+	ctx = opctx
+	transferred := false
+	defer func() {
+		if !transferred {
+			finish()
+		}
+	}()
+	if physical == "" {
+		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+			return nil, err
+		}
 	}
 	cname := containerName(sessionID)
 
 	// -i -t allocates a PTY and attaches stdin.
 	args := []string{"exec", "-i", "-t"}
-	command, workDir, err := db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	command, workDir := managedCommand, ""
+	if physical == "" {
+		command, workDir, err = db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +129,27 @@ func (db *DockerBackend) ExecInteractive(ctx context.Context, sessionID string, 
 	args = append(args, cname)
 	args = append(args, command...)
 
+	if physical != "" {
+		rows, cols := opts.Rows, opts.Cols
+		if rows == 0 {
+			rows = 24
+		}
+		if cols == 0 {
+			cols = 80
+		}
+		if rows < 1 || cols < 1 || rows > 65535 || cols > 65535 {
+			return nil, errors.New("sandbox/docker: invalid PTY size")
+		}
+		managedCommand = append(managedCommand[:3], append([]string{"--rows", fmt.Sprint(rows), "--cols", fmt.Sprint(cols)}, managedCommand[3:]...)...)
+		args = append([]string{"exec", "-i", "-t", physical}, managedCommand...)
+	}
 	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, args...)
-	return newExecStream(ctx, cmd, opts.SeparateStderr, true)
+	stream, err := newDockerPTYStream(cmd, opts.Rows, opts.Cols)
+	if err != nil {
+		return nil, err
+	}
+	transferred = true
+	return newScopedDockerExecStream(ctx, stream, finish), nil
 }
 
 // ExecStreaming starts a non-interactive bidirectional streaming exec (no PTY).
@@ -108,14 +161,30 @@ func (db *DockerBackend) ExecStreaming(ctx context.Context, sessionID string, op
 	if err := db.requireRegisteredSession(sessionID); err != nil {
 		return nil, err
 	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+	opctx, finish, physical, managedCommand, err := db.beginComputeExec(ctx, sessionID, opts.Command, opts.WorkDir, opts.Env, false)
+	if err != nil {
 		return nil, err
+	}
+	ctx = opctx
+	transferred := false
+	defer func() {
+		if !transferred {
+			finish()
+		}
+	}()
+	if physical == "" {
+		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
+			return nil, err
+		}
 	}
 	cname := containerName(sessionID)
 
 	// -i without -t: interactive stdin but no PTY.
 	args := []string{"exec", "-i"}
-	command, workDir, err := db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	command, workDir := managedCommand, ""
+	if physical == "" {
+		command, workDir, err = db.homeExecCommand(sessionID, opts.Command, opts.WorkDir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -128,14 +197,34 @@ func (db *DockerBackend) ExecStreaming(ctx context.Context, sessionID string, op
 	args = append(args, cname)
 	args = append(args, command...)
 
+	if physical != "" {
+		args = append([]string{"exec", "-i", physical}, managedCommand...)
+	}
 	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, args...)
-	return newExecStream(ctx, cmd, opts.SeparateStderr, false)
+	stream, err := newExecStream(ctx, cmd, opts.SeparateStderr, false)
+	if err != nil {
+		return nil, err
+	}
+	transferred = true
+	return newScopedDockerExecStream(ctx, stream, finish), nil
 }
 
 // PushFile writes content to a path inside the container.
 // Uses `docker exec` with an in-container `sh -c 'cat > path'` pipeline to
 // avoid the tar-file limitation of `docker cp` for non-root callers.
 func (db *DockerBackend) PushFile(ctx context.Context, sessionID, path string, content io.Reader, mode os.FileMode) error {
+	if db.computeRun(sessionID) != nil {
+		result, err := db.Exec(ctx, sessionID, sandbox.ExecSpec{
+			Command: []string{"/bin/sh", "-c", `mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && chmod "$2" -- "$1"`, "push-file", path, fmt.Sprintf("%04o", mode.Perm())}, Stdin: content,
+		})
+		if err != nil {
+			return err
+		}
+		if result.ExitCode != 0 {
+			return fmt.Errorf("sandbox/docker: managed PushFile failed (%d): %s", result.ExitCode, result.Stderr)
+		}
+		return nil
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -176,6 +265,16 @@ func (db *DockerBackend) PushFile(ctx context.Context, sessionID, path string, c
 // PullFile reads a file from inside the container. Returns the raw bytes as an
 // io.ReadCloser. The caller MUST close the returned reader.
 func (db *DockerBackend) PullFile(ctx context.Context, sessionID, path string) (io.ReadCloser, error) {
+	if db.computeRun(sessionID) != nil {
+		result, err := db.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"/bin/cat", "--", path}})
+		if err != nil {
+			return nil, err
+		}
+		if result.ExitCode != 0 {
+			return nil, fmt.Errorf("sandbox/docker: managed PullFile failed (%d): %s", result.ExitCode, result.Stderr)
+		}
+		return io.NopCloser(bytes.NewReader(result.Stdout)), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -200,6 +299,9 @@ func (db *DockerBackend) PullFile(ctx context.Context, sessionID, path string) (
 // container identified by the session label. It intentionally does not trust a
 // derived container name when the registry row is missing.
 func (db *DockerBackend) PullArtifact(ctx context.Context, sessionID, path string) (io.ReadCloser, error) {
+	if db.computeRun(sessionID) != nil {
+		return db.PullFile(ctx, sessionID, path)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -258,6 +360,9 @@ func (db *DockerBackend) requireRegisteredSession(sessionID string) error {
 // homeExecCommand leaves ordinary sessions byte-for-byte compatible. Retained
 // sessions apply cwd inside chroot, not Docker's outer container namespace.
 func (db *DockerBackend) homeExecCommand(id string, command []string, workDir string) ([]string, string, error) {
+	if r := db.computeRun(id); r != nil {
+		return nil, "", errors.New("sandbox/docker: managed execution requires exact run supervisor")
+	}
 	m, err := db.readSessionMetadata(id)
 	if err != nil {
 		return nil, "", err
@@ -300,14 +405,16 @@ func buildDockerExecArgs(cname, workDir string, env map[string]string, pty bool,
 
 // execStream wraps a docker exec subprocess and satisfies sandbox.ExecStream.
 type execStream struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser // non-nil only when SeparateStderr != nil
+	terminal *os.File
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   io.ReadCloser // non-nil only when SeparateStderr != nil
 
-	doneCh chan struct{}
-	exit   int
-	err    error
+	stderrDone chan struct{}
+	doneCh     chan struct{}
+	exit       int
+	err        error
 }
 
 // newExecStream starts cmd and wires up stdin/stdout/stderr pipes.
@@ -337,10 +444,7 @@ func newExecStream(ctx context.Context, cmd *exec.Cmd, separateStderr io.Writer,
 			return nil, fmt.Errorf("sandbox/docker: exec stderr pipe: %w", err)
 		}
 		es.stderr = stderrPipe
-		// Drain stderr into the caller-provided writer.
-		go func() {
-			_, _ = io.Copy(separateStderr, stderrPipe)
-		}()
+		es.stderrDone = make(chan struct{})
 	} else if !pty {
 		// Merge stderr into stdout for non-PTY non-separated case.
 		cmd.Stderr = cmd.Stdout
@@ -350,10 +454,16 @@ func newExecStream(ctx context.Context, cmd *exec.Cmd, separateStderr io.Writer,
 		return nil, fmt.Errorf("sandbox/docker: start exec subprocess: %w", err)
 	}
 
-	// Wait in background; signal via doneCh.
+	if es.stderr != nil {
+		go func() { defer close(es.stderrDone); _, _ = io.Copy(separateStderr, es.stderr) }()
+	}
+	// Wait in background; signal only after the owned stderr worker joins.
 	go func() {
 		defer close(es.doneCh)
 		exitErr := cmd.Wait()
+		if es.stderrDone != nil {
+			<-es.stderrDone
+		}
 		var exitE *exec.ExitError
 		if exitErr != nil {
 			if isExitError(exitErr, &exitE) {
@@ -367,9 +477,44 @@ func newExecStream(ctx context.Context, cmd *exec.Cmd, separateStderr io.Writer,
 	return es, nil
 }
 
+// newDockerPTYStream gives docker exec -t a genuine local terminal, rather
+// than a pipe (which the Docker CLI refuses). No unjoined copy pumps are used;
+// the caller reads/writes the master directly, and Close interrupts all I/O.
+func newDockerPTYStream(cmd *exec.Cmd, rows, cols int) (*execStream, error) {
+	if rows == 0 {
+		rows = 24
+	}
+	if cols == 0 {
+		cols = 80
+	}
+	if rows < 1 || cols < 1 || rows > 65535 || cols > 65535 {
+		return nil, errors.New("sandbox/docker: invalid PTY size")
+	}
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	if err != nil {
+		return nil, fmt.Errorf("sandbox/docker: start PTY subprocess: %w", err)
+	}
+	es := &execStream{cmd: cmd, terminal: terminal, stdin: terminal, stdout: terminal, doneCh: make(chan struct{})}
+	go func() {
+		defer close(es.doneCh)
+		err := cmd.Wait()
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			es.exit = exitErr.ExitCode()
+		} else {
+			es.err = err
+		}
+	}()
+	return es, nil
+}
+
 // Read reads from the exec's stdout.
 func (es *execStream) Read(p []byte) (int, error) {
-	return es.stdout.Read(p)
+	n, err := es.stdout.Read(p)
+	if es.terminal != nil && errors.Is(err, syscall.EIO) {
+		err = io.EOF
+	}
+	return n, err
 }
 
 // Write writes to the exec's stdin.
@@ -377,9 +522,15 @@ func (es *execStream) Write(p []byte) (int, error) {
 	return es.stdin.Write(p)
 }
 
-// Resize is a no-op for Docker exec. PTY resize requires a docker exec resize
-// API call; implement as an enhancement if needed.
+// Resize updates the host terminal; Docker forwards the window change to the
+// attached outer PTY and the native supervisor CLI forwards it to the workload.
 func (es *execStream) Resize(rows, cols int) error {
+	if rows < 1 || cols < 1 || rows > 65535 || cols > 65535 {
+		return errors.New("sandbox/docker: invalid PTY size")
+	}
+	if es.terminal != nil {
+		return pty.Setsize(es.terminal, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	}
 	return nil
 }
 
@@ -396,6 +547,55 @@ func (es *execStream) Close() error {
 		_ = es.cmd.Process.Kill()
 	}
 	<-es.doneCh
+	return nil
+}
+
+// scopedDockerExecStream retains the host operation until explicit stream
+// closure, including stdout consumers and the stderr copy worker. Cancellation
+// closes it independently of callers, so CancelAndJoin cannot deadlock on an
+// abandoned transport. No successor can use the token captured by this stream.
+type scopedDockerExecStream struct {
+	*execStream
+	once    sync.Once
+	readMu  sync.Mutex
+	writeMu sync.Mutex
+	finish  func()
+	closed  chan struct{}
+}
+
+func newScopedDockerExecStream(ctx context.Context, stream *execStream, finish func()) *scopedDockerExecStream {
+	s := &scopedDockerExecStream{execStream: stream, finish: finish, closed: make(chan struct{})}
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = s.Close()
+		case <-s.closed:
+		}
+	}()
+	return s
+}
+func (s *scopedDockerExecStream) Read(p []byte) (int, error) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	return s.execStream.Read(p)
+}
+func (s *scopedDockerExecStream) Write(p []byte) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.execStream.Write(p)
+}
+func (s *scopedDockerExecStream) Close() error {
+	s.once.Do(func() {
+		_ = s.stdout.Close()
+		_ = s.execStream.Close()
+		// Join in-flight Read/Write calls before finishing the operation.
+		s.readMu.Lock()
+		s.writeMu.Lock()
+		s.writeMu.Unlock() //nolint:staticcheck // SA2001: barrier, not a critical section.
+		s.readMu.Unlock()
+		s.finish()
+		close(s.closed)
+	})
 	return nil
 }
 

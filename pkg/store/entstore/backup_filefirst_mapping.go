@@ -202,6 +202,9 @@ func mapFileFirstContent(ctx context.Context, archive, root, spool string, state
 				return err
 			}
 			updated, err := mapFileFirstBody(o, raw, mapping.refs)
+			if err == nil {
+				updated, err = remapReadyBody(o.Codec, updated, state.homes)
+			}
 			if err != nil {
 				return err
 			}
@@ -225,7 +228,35 @@ func mapFileFirstContent(ctx context.Context, archive, root, spool string, state
 			return err
 		}
 		defer f.Close()
-		if strings.HasPrefix(old.Key, "staged-v1/") {
+		if strings.HasPrefix(old.Key, "service-staged-v1/") {
+			if state.stagingOpen == nil {
+				return store.ErrBotUnsupported
+			}
+			staging, err := state.stagingOpen(ctx, next.Scope)
+			if err != nil {
+				return err
+			}
+			ref, putErr := staging.Put(ctx, next.Kind, next.Revision, next.SizeBytes, f, func(commit func() error) error { return commit() })
+			if putErr == nil && ref != nil {
+				if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+					putErr = seekErr
+				} else {
+					stream, openErr := staging.Open(ctx, *ref, store.BotFileRange{})
+					putErr = openErr
+					if openErr == nil {
+						putErr = errors.Join(compareFileFirstStreams(ctx, stream, f, next.SizeBytes), stream.Close())
+					}
+				}
+			}
+			err = errors.Join(putErr, staging.Close())
+			if err != nil {
+				return err
+			}
+			if ref == nil || ref.Validate() != nil || ref.Scope != next.Scope || ref.Kind != next.Kind || ref.Revision != next.Revision || ref.SHA256 != next.SHA256 || ref.SizeBytes != next.SizeBytes {
+				return store.ErrBotConflict
+			}
+			next = *ref
+		} else if strings.HasPrefix(old.Key, "staged-v1/") {
 			disk, err := newBotDiskContent(root, next.Scope)
 			if err != nil {
 				return err
@@ -330,6 +361,29 @@ func mapFileFirstBody(o botBackupObject, raw []byte, refs map[store.BotContentRe
 			}
 		}
 		return json.Marshal(body)
+	case botBackupSession:
+		var body botSessionEventContent
+		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
+			return nil, err
+		}
+		if body.Event == nil {
+			return nil, store.ErrBotInvalid
+		}
+		value, ok := body.Event.Actions.StateDelta[store.BotArtifactReadyKey]
+		if !ok {
+			return raw, nil
+		}
+		var ready store.BotArtifactReady
+		if err := botBackupDecodeValue(value, &ready); err != nil {
+			return nil, err
+		}
+		artifacts := []store.BotArtifact{ready.Artifact}
+		if err := mapFileFirstArtifacts(artifacts, refs); err != nil {
+			return nil, err
+		}
+		ready.Artifact = artifacts[0]
+		body.Event.Actions.StateDelta[store.BotArtifactReadyKey] = ready
+		return json.Marshal(body)
 	case botBackupActivity:
 		var body botActivityContent
 		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
@@ -343,6 +397,18 @@ func mapFileFirstBody(o botBackupObject, raw []byte, refs map[store.BotContentRe
 			return nil, err
 		}
 		changed := false
+		if data, ok := payload["artifact"]; ok {
+			var artifact store.BotArtifact
+			if err := json.Unmarshal(data, &artifact); err != nil {
+				return nil, err
+			}
+			items := []store.BotArtifact{artifact}
+			if err := mapFileFirstArtifacts(items, refs); err != nil {
+				return nil, err
+			}
+			payload["artifact"], _ = json.Marshal(items[0])
+			changed = true
+		}
 		if data, ok := payload["artifacts"]; ok {
 			var a []store.BotArtifact
 			if err := json.Unmarshal(data, &a); err != nil {
@@ -401,6 +467,35 @@ func mapFileFirstRow(table string, row map[string]any, state *fileFirstRestoreSt
 			return err
 		}
 		delete(data, botRestoredHomeAdmissionKey)
+		if _, ok := data[store.BotArtifactRegistryKey]; ok {
+			registry, err := readBotArtifacts(backupUUID(row, "id"), data)
+			if err != nil {
+				return err
+			}
+			for key, a := range registry.Entries {
+				next, ok := m.refs[*a.ContentRef]
+				if !ok {
+					return store.ErrBotInvalid
+				}
+				a.ContentRef = &next
+				target, ok := state.homes[a.BotID]
+				if !ok || target.Bot.Home.ID == uuid.Nil || target.Bot.HomeSessionID == uuid.Nil {
+					return store.ErrBotInvalid
+				}
+				a.HomeID = target.Bot.Home.ID
+				a.HomeSessionID = target.Bot.HomeSessionID
+				a.ReviewState = store.BotArtifactReviewUnverified
+				a.ReviewSummary = "Restored artifact; review not re-exercised"
+				a.ReviewedAt = nil
+				a.ReviewRevision++
+				registry.Entries[key] = a
+			}
+			raw, err := json.Marshal(registry)
+			if err != nil {
+				return err
+			}
+			data[store.BotArtifactRegistryKey] = string(raw)
+		}
 		if v, ok := data[botMemoryHeadKey]; ok {
 			var ref store.BotContentRef
 			if err = botBackupDecodeValue(v, &ref); err != nil {
@@ -515,6 +610,9 @@ func mapFileFirstRow(table string, row map[string]any, state *fileFirstRestoreSt
 		if err := mapFileFirstInline(record, m); err != nil {
 			return err
 		}
+		if err := remapReadyHome(record, state); err != nil {
+			return err
+		}
 		mapped, err := encodeRuntimeRecord(record)
 		if err != nil {
 			return err
@@ -548,6 +646,155 @@ func mapFileFirstRow(table string, row map[string]any, state *fileFirstRestoreSt
 	return nil
 }
 
+// Ready envelopes are data-only restore projections. Update their selected Home
+// alongside the registry, in both inline SQL and retained-content containers.
+func remapReadyBody(codec botBackupCodec, raw []byte, homes map[store.BotID]fileFirstBot) ([]byte, error) {
+	remap := func(r *store.BotArtifactReady) error {
+		target, ok := homes[r.BotID]
+		if !ok || target.Bot.Home.ID == uuid.Nil || target.Bot.HomeSessionID == uuid.Nil {
+			return store.ErrBotInvalid
+		}
+		r.HomeID, r.Artifact.HomeID = target.Bot.Home.ID, target.Bot.Home.ID
+		r.HomeSessionID = target.Bot.HomeSessionID
+		r.ReviewState = store.BotArtifactReviewUnverified
+		return r.Validate()
+	}
+	switch codec {
+	case botBackupSession:
+		var body botSessionEventContent
+		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
+			return nil, err
+		}
+		if body.Event == nil {
+			return nil, store.ErrBotInvalid
+		}
+		value, ok := body.Event.Actions.StateDelta[store.BotArtifactReadyKey]
+		if !ok {
+			return raw, nil
+		}
+		var ready store.BotArtifactReady
+		if err := botBackupDecodeValue(value, &ready); err != nil {
+			return nil, err
+		}
+		if err := remap(&ready); err != nil {
+			return nil, err
+		}
+		body.Event.Actions.StateDelta[store.BotArtifactReadyKey] = ready
+		return json.Marshal(body)
+	case botBackupActivity:
+		var body botActivityContent
+		if err := botBackupDecode(bytes.NewReader(raw), &body); err != nil {
+			return nil, err
+		}
+		var ready store.BotArtifactReady
+		if body.Activity.Kind != store.BotActivityReport || json.Unmarshal(body.Activity.Payload, &ready) != nil || !strings.HasPrefix(ready.EventID, "bot-artifact-ready:") {
+			return raw, nil
+		}
+		if err := remap(&ready); err != nil {
+			return nil, err
+		}
+		var err error
+		body.Activity.Payload, err = json.Marshal(ready)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(body)
+	default:
+		return raw, nil
+	}
+}
+
+// mapInlineSessionReady preserves the Chat map and opaque private fields. Only
+// the exact typed ready envelope is interpreted; non-ready events keep their bytes.
+func mapInlineSessionReady(raw []byte, rewrite func(*store.BotArtifactReady) error) ([]byte, error) {
+	var event map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return nil, err
+	}
+	actionsRaw, ok := event["Actions"]
+	if !ok {
+		return raw, nil
+	}
+	var actions map[string]json.RawMessage
+	if err := json.Unmarshal(actionsRaw, &actions); err != nil {
+		return nil, err
+	}
+	deltaRaw, ok := actions["StateDelta"]
+	if !ok {
+		return raw, nil
+	}
+	var delta map[string]json.RawMessage
+	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
+		return nil, err
+	}
+	value, ok := delta[store.BotArtifactReadyKey]
+	if !ok {
+		return raw, nil
+	}
+	var ready store.BotArtifactReady
+	if err := botBackupDecode(bytes.NewReader(value), &ready); err != nil {
+		return nil, err
+	}
+	if err := rewrite(&ready); err != nil {
+		return nil, err
+	}
+	var err error
+	delta[store.BotArtifactReadyKey], err = json.Marshal(ready)
+	if err != nil {
+		return nil, err
+	}
+	actions["StateDelta"], err = json.Marshal(delta)
+	if err != nil {
+		return nil, err
+	}
+	event["Actions"], err = json.Marshal(actions)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(event)
+}
+
+func remapReadyHome(record any, state *fileFirstRestoreState) error {
+	var inline *botRuntimeInline
+	var codec botBackupCodec
+	switch r := record.(type) {
+	case *botSessionEventRecord:
+		raw, err := mapInlineSessionReady(r.Inline, func(ready *store.BotArtifactReady) error {
+			target, ok := state.homes[ready.BotID]
+			if !ok || target.Bot.Home.ID == uuid.Nil || target.Bot.HomeSessionID == uuid.Nil {
+				return store.ErrBotInvalid
+			}
+			ready.HomeID, ready.Artifact.HomeID = target.Bot.Home.ID, target.Bot.Home.ID
+			ready.HomeSessionID = target.Bot.HomeSessionID
+			ready.ReviewState = store.BotArtifactReviewUnverified
+			return ready.Validate()
+		})
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, r.Inline) {
+			scope := r.Scope
+			r.botRuntimeInline = runtimeInline(raw)
+			r.Scope = scope
+		}
+		return nil
+	case *botActivityRecord:
+		inline, codec = &r.botRuntimeInline, botBackupActivity
+	default:
+		return nil
+	}
+	raw, err := remapReadyBody(codec, inline.Inline, state.homes)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(raw, inline.Inline) {
+		scope := inline.Scope
+		*inline = runtimeInline(raw)
+		inline.Scope = scope
+	}
+	return nil
+}
+
 func mapFileFirstInline(record any, m *fileFirstMapping) error {
 	var in *botRuntimeInline
 	var id store.BotID
@@ -560,6 +807,7 @@ func mapFileFirstInline(record any, m *fileFirstMapping) error {
 	case *botApprovalRecord:
 		in, id = &v.botRuntimeInline, v.BotID
 	case *botSessionEventRecord:
+		// Inline events use Chat's map codec, not the retained session container.
 		in, id = &v.botRuntimeInline, v.BotID
 	default:
 		return store.ErrBotUnsupported
@@ -574,6 +822,25 @@ func mapFileFirstInline(record any, m *fileFirstMapping) error {
 			return err
 		}
 		*in = runtimeInline(raw)
+	}
+	if session, ok := record.(*botSessionEventRecord); ok {
+		raw, err := mapInlineSessionReady(in.Inline, func(ready *store.BotArtifactReady) error {
+			if ready.BotID != session.BotID {
+				return store.ErrBotInvalid
+			}
+			artifacts := []store.BotArtifact{ready.Artifact}
+			if err := mapFileFirstArtifacts(artifacts, m.refs); err != nil {
+				return err
+			}
+			ready.Artifact = artifacts[0]
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, in.Inline) {
+			*in = runtimeInline(raw)
+		}
 	}
 	in.Scope = next
 	if run, ok := record.(*botRunRecord); ok {

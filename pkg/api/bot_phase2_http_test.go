@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	botdomain "github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -74,6 +75,10 @@ func TestBotPhase2HTTPAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	privateFiles := botfiles.NewMemory(t, nil)
+	if err := privateFiles.Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "phase2-http", Name: "Phase Two", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

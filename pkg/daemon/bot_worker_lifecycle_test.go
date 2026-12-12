@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/config"
@@ -168,6 +169,10 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 				t.Fatal(err)
 			}
 			defer func() { _ = backend.Close() }()
+			privateContent := botfiles.NewMemory(t, botfiles.NewMemoryState())
+			if err = privateContent.Install(backend); err != nil {
+				t.Fatal(err)
+			}
 			org := &store.Organization{ID: uuid.NewString(), Slug: "recovery", Name: "Recovery", Status: "active"}
 			if err := backend.Organizations().Create(ctx, org); err != nil {
 				t.Fatal(err)
@@ -247,6 +252,9 @@ func testBotWorkerRecoveryAfterReopen(t *testing.T, paused bool) {
 			}
 			_, backend, err = entstore.NewPlatformServices(ctx, cfg)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err = privateContent.Install(backend); err != nil {
 				t.Fatal(err)
 			}
 			if err := backend.InstallBotContentHomeBackend(homeBackend); err != nil {
@@ -416,6 +424,7 @@ func TestBotPromptDispatchMaintenanceBlocked(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			backend, owner := setupChannelResolverFixture(t, "prompt-dispatch", "team", "telegram", "linked")
+			installDaemonPrivateContentFixture(t, backend)
 			physical := testRetainedContentBackend(t, backend)
 			directory := &promptDispatchDirectory{OrganizationStore: backend.Organizations(), entered: make(chan struct{}), release: make(chan struct{})}
 			routed := promptDispatchBackend{PlatformBackend: backend, directory: directory}

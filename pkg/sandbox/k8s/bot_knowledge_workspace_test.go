@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,17 +71,41 @@ func knowledgeBackend(t *testing.T, personal bool) (*K8sBackend, *sandbox.BotHom
 	return b, h, client
 }
 
+// knowledgeServiceBackend exercises signed HTTP only, without creating or binding compute.
+func knowledgeServiceBackend(t *testing.T, handler func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant)) (*K8sBackend, *sandbox.BotHomeBinding, *fake.Clientset) {
+	t.Helper()
+	b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, handler)
+	return b, h, b.client.(*fake.Clientset)
+}
+
 func TestBotKnowledgeRotationOldHelperRefused(t *testing.T) {
-	b,h,_:=knowledgeBackend(t,false)
-	for _,protocol:=range []string{"", "old",sandbox.BotKnowledgeRotationProtocol}{
-		b.execExecutorFactory=func(*rest.Config,string,*url.URL)(remoteExecutor,error){return homeReadExecutor(func(_ context.Context,o remotecommand.StreamOptions)error{line,e:=bufio.NewReader(o.Stdin).ReadBytes('\n');if e!=nil{return e};var request map[string]any;if e=json.Unmarshal(line,&request);e!=nil{return e};if request["op"]!="knowledge-capabilities"{t.Fatal("wrong handshake")};return json.NewEncoder(o.Stdout).Encode(map[string]string{"protocol":protocol})}),nil}
-		err:=b.CheckBotKnowledgeRotation(t.Context(),h)
-		if protocol==sandbox.BotKnowledgeRotationProtocol&&err!=nil||protocol!=sandbox.BotKnowledgeRotationProtocol&&!errors.Is(err,store.ErrBotUnsupported){t.Fatal(protocol,err)}
+	// Retain the historical name: this now rejects an old service protocol,
+	// not a physical helper or Kubernetes transport.
+	for _, protocol := range []string{"", "old", sandbox.BotKnowledgeRotationProtocol} {
+		t.Run(protocol, func(t *testing.T) {
+			b, h, _ := knowledgeServiceBackend(t, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				if g.Operation != "knowledge-capabilities" {
+					t.Error("wrong handshake")
+					return
+				}
+				raw, _ := json.Marshal(map[string]string{"protocol": protocol})
+				sharedHomeFrame(w, 1, raw)
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+			})
+			err := b.CheckBotKnowledgeRotation(t.Context(), h)
+			if protocol == sandbox.BotKnowledgeRotationProtocol && err != nil || protocol != sandbox.BotKnowledgeRotationProtocol && !errors.Is(err, store.ErrBotUnsupported) {
+				t.Fatal(protocol, err)
+			}
+		})
 	}
 }
 
 func TestBotKnowledgeRotationValidation(t *testing.T) {
-	_, h, client := knowledgeBackend(t, false)
+	var dispatches atomic.Int32
+	_, h, client := knowledgeServiceBackend(t, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+		dispatches.Add(1)
+		t.Error("validation dispatched HTTP")
+	})
 	l, r := knowledgeFixture(h)
 	p := store.BotKnowledgePublicationPlan{Version: 1, PolicyRevision: 1, Policy: store.DefaultBotKnowledgeRetentionPolicy(), DecisionDigest: r.DecisionDigest, PreTree: []store.BotKnowledgeEntryIdentity{}, Retirements: []store.BotKnowledgePlannedRetirement{}}
 	r.PublicationPlan = &p
@@ -111,14 +137,21 @@ func TestBotKnowledgeRotationValidation(t *testing.T) {
 			}
 		})
 	}
-	if len(client.Actions()) != 0 {
-		t.Fatal("validation touched Kubernetes")
+	if dispatches.Load() != 0 || len(client.Actions()) != 0 {
+		t.Fatal("validation touched HTTP or Kubernetes")
 	}
 }
 
 func TestBotKnowledgeValidation(t *testing.T) {
-	b, h, client := knowledgeBackend(t, false)
+	var dispatches atomic.Int32
+	b, h, client := knowledgeServiceBackend(t, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+		dispatches.Add(1)
+		t.Error("validation dispatched HTTP")
+	})
 	l, r := knowledgeFixture(h)
+	if err := validateKnowledgePublication(h, l, r); err != nil {
+		t.Fatal("invalid baseline fixture", err)
+	}
 	check := func(context.Context) error { return nil }
 	if _, err := b.PublishBotKnowledge(t.Context(), h, l, r, check); !errors.Is(err, store.ErrBotUnsupported) {
 		t.Fatalf("missing barrier: %v", err)
@@ -160,24 +193,24 @@ func TestBotKnowledgeValidation(t *testing.T) {
 			}
 		})
 	}
-	if len(client.Actions()) != 0 {
-		t.Fatal("invalid publication touched Kubernetes")
+	if dispatches.Load() != 0 || len(client.Actions()) != 0 {
+		t.Fatal("invalid publication touched HTTP or Kubernetes")
 	}
 }
 
 func TestBotKnowledgeK8sClassification(t *testing.T) {
 	for _, code := range []string{sandbox.BotKnowledgeWorkspaceStaleCASCode, "unknown", ""} {
 		t.Run(code, func(t *testing.T) {
-			b, h, _ := knowledgeBackend(t, false)
+			b, h, _ := knowledgeServiceBackend(t, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				if g.Operation != "knowledge-publish" {
+					t.Error("wrong classification operation")
+					return
+				}
+				raw, _ := json.Marshal(map[string]string{"error_code": code})
+				sharedHomeFrame(w, 1, raw)
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+			})
 			l, r := knowledgeFixture(h)
-			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
-				return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
-					if _, e := bufio.NewReader(o.Stdin).ReadBytes('\n'); e != nil {
-						return e
-					}
-					return json.NewEncoder(o.Stdout).Encode(map[string]string{"error_code": code})
-				}), nil
-			}
 			ctx := sandbox.WithBotKnowledgeCommitBarrier(t.Context(), func(f func() error) error { return f() })
 			_, e := b.PublishBotKnowledge(ctx, h, l, r, func(context.Context) error { return nil })
 			if errors.Is(e, store.ErrBotKnowledgeStaleCAS) != (code == sandbox.BotKnowledgeWorkspaceStaleCASCode) || e == nil {
@@ -187,79 +220,154 @@ func TestBotKnowledgeK8sClassification(t *testing.T) {
 	}
 }
 
-func TestBotKnowledgeWarmCommitTransport(t *testing.T) {
-	b, h, client := knowledgeBackend(t, false)
-	l, r := knowledgeFixture(h)
-	rows := []store.BotKnowledgeFileReadback{{Path: r.Decision.Proposals[0].Path, Digest: strings.Repeat("a", 64)}}
-	held, checks := false, 0
-	ctx := sandbox.WithBotKnowledgeCommitBarrier(t.Context(), func(f func() error) error { held = true; defer func() { held = false }(); return f() })
-	b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-		command := strings.Join(u.Query()["command"], " ")
-		if !strings.Contains(u.Path, podNameForSession("canonical")) || !strings.Contains(command, "--internal-scoped-home-workspace") || !strings.Contains(command, h.Ref) || !strings.Contains(command, "physical-session") || strings.Contains(command, "python") {
-			t.Fatal(u)
-		}
-		return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
-			in := bufio.NewReader(o.Stdin)
-			line, err := in.ReadBytes('\n')
-			if err != nil {
-				return err
-			}
-			var q map[string]any
-			if err = json.Unmarshal(line, &q); err != nil {
-				return err
-			}
-			if q["binding"] != h.Scope.Key() || q["owner"] != h.Ref {
-				t.Fatal("wrong scope")
-			}
-			if q["op"] == "knowledge-publish" {
-				if !strings.HasSuffix(command, "private mutate") {
-					t.Fatal("publish cannot initialize private root")
-				}
-				ready := make(chan error, 1)
-				go func() {
-					_, e := io.WriteString(o.Stdout, "WORKSPACE_READY\n")
-					ready <- e
-				}()
-				line, err = in.ReadBytes('\n')
-				readyErr := <-ready
-				if readyErr != nil {
-					return readyErr
-				}
-				if err != nil {
-					return err
-				}
-				if string(line) != "commit\n" {
-					return errors.New("commit denied")
-				}
-			} else if !strings.HasSuffix(command, "private read") {
-				t.Fatal("read mutated root")
-			}
-			return json.NewEncoder(o.Stdout).Encode(rows)
-		}), nil
+// This wrapper observes the real HTTP response; it does not synthesize framing.
+type knowledgeBarrierTransport struct {
+	base              http.RoundTripper
+	t                 *testing.T
+	held, publication *atomic.Bool
+	eofs, closes      *atomic.Int32
+}
+
+func (tr *knowledgeBarrierTransport) RoundTrip(q *http.Request) (*http.Response, error) {
+	response, err := tr.base.RoundTrip(q)
+	if err == nil && tr.publication.Load() {
+		response.Body = &knowledgeBarrierBody{ReadCloser: response.Body, transport: tr}
 	}
+	return response, err
+}
+
+type knowledgeBarrierBody struct {
+	io.ReadCloser
+	transport *knowledgeBarrierTransport
+	closed    bool
+	eof       bool
+}
+
+func (b *knowledgeBarrierBody) Read(p []byte) (int, error) {
+	if !b.transport.held.Load() {
+		b.transport.t.Error("publication barrier released before response/terminal read")
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && !b.eof {
+		b.eof = true
+		b.transport.eofs.Add(1)
+	}
+	return n, err
+}
+
+func (b *knowledgeBarrierBody) Close() error {
+	if !b.closed {
+		b.closed = true
+		if !b.transport.held.Load() {
+			b.transport.t.Error("publication barrier released before response Close")
+		}
+		b.transport.closes.Add(1)
+	}
+	return b.ReadCloser.Close()
+}
+
+func TestBotKnowledgeWarmCommitTransport(t *testing.T) {
+	var h *sandbox.BotHomeBinding
+	var r store.BotKnowledgeExtraction
+	var rows []store.BotKnowledgeFileReadback
+	var binding *store.FileStorageBinding
+	var held, publication atomic.Bool
+	var dispatches, commits, eofs, closes atomic.Int32
+	finished := make(chan struct{}, 4)
+	seen := make(map[string]bool) // accessed only by sequential, joined handlers
+	b, home, client := knowledgeServiceBackend(t, func(w http.ResponseWriter, _ *http.Request, in *bufio.Reader, g sandbox.FileServiceGrant) {
+		defer func() { finished <- struct{}{} }()
+		dispatches.Add(1)
+		if seen[g.OperationID] {
+			t.Error("operation replayed")
+			return
+		}
+		seen[g.OperationID] = true
+		if g.Operation != "knowledge-publish" && g.Operation != "knowledge-verify" {
+			t.Error("wrong knowledge operation")
+			return
+		}
+		canonical, err := json.Marshal(map[string]any{"binding": h.Scope.Key(), "op": g.Operation, "record": r})
+		if err != nil || g.Binding != *binding || g.Domain != sandbox.FileServiceWorkspace || g.RequestDigest != sandbox.FileServiceRequestDigest(canonical) {
+			t.Error("wrong signed knowledge scope/request", err)
+			return
+		}
+		if g.Operation == "knowledge-publish" {
+			if !held.Load() {
+				t.Error("publish outside repository barrier")
+				return
+			}
+			sharedHomeFrame(w, 2, nil)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Error(err)
+				return
+			}
+			approval, err := in.ReadString('\n')
+			if err != nil {
+				if approval != "" {
+					t.Error("partial denied commit", approval)
+				}
+				return // Revocation cancels the body without sending commit.
+			}
+			if approval != "commit\n" || !held.Load() {
+				t.Error("commit denied or barrier released", approval)
+				return
+			}
+			commits.Add(1)
+		}
+		raw, _ := json.Marshal(rows)
+		sharedHomeFrame(w, 1, raw)
+		sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+	})
+	h = home
+	l, record := knowledgeFixture(h)
+	r = record
+	var err error
+	binding, err = b.botStorage.Binding(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = []store.BotKnowledgeFileReadback{{Path: r.Decision.Proposals[0].Path, Digest: strings.Repeat("a", 64)}}
+	b.botStorage.Client.HTTP = &http.Client{Transport: &knowledgeBarrierTransport{base: http.DefaultTransport, t: t, held: &held, publication: &publication, eofs: &eofs, closes: &closes}}
+	checks := 0
+	ctx := sandbox.WithBotKnowledgeCommitBarrier(t.Context(), func(f func() error) error {
+		held.Store(true)
+		defer held.Store(false)
+		return f()
+	})
+	publication.Store(true)
 	got, err := b.PublishBotKnowledge(ctx, h, l, r, func(context.Context) error {
-		if !held {
+		if !held.Load() {
 			return errors.New("barrier not held")
 		}
 		checks++
 		return nil
 	})
-	if err != nil || !reflect.DeepEqual(got, rows) || checks != 1 {
-		t.Fatalf("publish %v %+v checks=%d", err, got, checks)
+	<-finished
+	publication.Store(false)
+	if err != nil || !reflect.DeepEqual(got, rows) || checks != 1 || commits.Load() != 1 || eofs.Load() != 1 || closes.Load() != 1 || held.Load() {
+		t.Fatalf("publish %v %+v checks=%d commits=%d EOF=%d Close=%d held=%v", err, got, checks, commits.Load(), eofs.Load(), closes.Load(), held.Load())
 	}
 	if err = b.VerifyBotKnowledge(t.Context(), h, l, r, rows); err != nil {
 		t.Fatal(err)
 	}
+	<-finished
 	if err = b.VerifyBotKnowledge(t.Context(), h, l, r, nil); !errors.Is(err, store.ErrBotConflict) {
 		t.Fatalf("readback mismatch %v", err)
 	}
-	if _, err = b.PublishBotKnowledge(ctx, h, l, r, func(context.Context) error { return errors.New("revoked") }); err == nil {
-		t.Fatal("denied commit accepted")
+	<-finished
+	publication.Store(true)
+	revoked := errors.New("revoked")
+	if _, err = b.PublishBotKnowledge(ctx, h, l, r, func(context.Context) error { return revoked }); !errors.Is(err, revoked) {
+		t.Fatalf("denied commit accepted: %v", err)
 	}
-	for _, a := range client.Actions() {
-		if a.GetVerb() != "get" {
-			t.Fatalf("warm mutation %s %s", a.GetVerb(), a.GetResource().Resource)
-		}
+	<-finished
+	publication.Store(false)
+	if checks != 1 || commits.Load() != 1 || dispatches.Load() != 4 || eofs.Load() != 1 || closes.Load() != 2 || held.Load() {
+		t.Fatalf("revoked commit/replay: checks=%d commits=%d dispatches=%d EOF=%d Close=%d held=%v", checks, commits.Load(), dispatches.Load(), eofs.Load(), closes.Load(), held.Load())
+	}
+	if len(client.Actions()) != 0 {
+		t.Fatalf("knowledge used Kubernetes API: %+v", client.Actions())
 	}
 }
 

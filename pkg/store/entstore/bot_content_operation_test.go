@@ -278,3 +278,29 @@ func TestBotContentReadOperationLifetime(t *testing.T) {
 		})
 	}
 }
+
+func TestBotExecutionCounterCopyAndIntervalUnion(t *testing.T) {
+	var counts []BotExecutionCount
+	source := WithBotExecutionCounterObserver(t.Context(), func(v BotExecutionCount) { counts = append(counts, v) })
+	bound := CopyBotExecutionObserver(context.Background(), source)
+	ObserveBotExecutionCount(bound, BotCounterModelAttempt, BotPurposeRepair, 1)
+	ObserveBotExecutionCount(bound, BotCounterModelAttempt, BotPurposeRepair, -1)
+	if len(counts) != 1 || counts[0].Purpose != BotPurposeRepair {
+		t.Fatalf("counter transfer=%v", counts)
+	}
+	start := time.Now()
+	events := []BotExecutionTiming{
+		{Stage: BotStageAssessment, StartedAt: start, EndedAt: start.Add(3 * time.Second)},
+		{Stage: BotStageProvider, StartedAt: start.Add(time.Second), EndedAt: start.Add(2 * time.Second)},
+		{Stage: BotStageApproval, StartedAt: start.Add(3 * time.Second), EndedAt: start.Add(time.Hour)},
+		{Stage: BotStageEvidenceHydration, StartedAt: start.Add(4 * time.Second), EndedAt: start.Add(5 * time.Second)},
+	}
+	if got := BotExecutionIntervalUnion(events); got != 4*time.Second {
+		t.Fatalf("active union=%s", got)
+	}
+	for _, stage := range []BotExecutionStage{BotStageWorkerConstruction, BotStageEvidenceHydration, BotStageEmployeeDecision, BotStageAssessment, BotStagePublication} {
+		if stage.String() == "unknown" || stage <= BotStageLearningPublication {
+			t.Fatal("stage compatibility lost")
+		}
+	}
+}

@@ -68,7 +68,19 @@ spec:
                   name: {{ include "astonish.secretName" . }}
                   key: platform-dsn
             {{- end }}
+            {{- if .Values.fileService.enabled }}
+            - name: ASTONISH_FILE_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.fileService.signingKeySecret }}
+                  key: signing-key
+            {{- end }}
           volumeMounts:
+            {{- if .Values.fileService.enabled }}
+            - name: files-ca
+              mountPath: /etc/astonish-files-ca
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /root/.config/astonish/config.yaml
               subPath: config.yaml
@@ -95,6 +107,11 @@ spec:
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
       volumes:
+        {{- if .Values.fileService.enabled }}
+        - name: files-ca
+          secret:
+            secretName: {{ .Values.fileService.caSecret }}
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "astonish.fullname" . }}-config

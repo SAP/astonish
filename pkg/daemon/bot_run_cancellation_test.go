@@ -6,11 +6,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
+
+type cancellationJoinRuntime struct {
+	bot.Runtime
+	lease store.BotLease
+	err   error
+}
+
+func (r *cancellationJoinRuntime) JoinRun(_ context.Context, lease store.BotLease) error {
+	r.lease = lease
+	return r.err
+}
+
+func TestBotRunCancellationJoinsThroughWrappersAndStillDestroys(t *testing.T) {
+	id, rid, owner := uuid.New(), uuid.New(), uuid.New()
+	ctx, err := execution.WithPrincipal(t.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, Subject: owner.String(), OrgSlug: "org", TeamSlug: "team", Authenticated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := store.BotLease{BotID: id, RunID: rid, Fence: 3, WorkerID: "fixture"}
+	repo := &cancellationReceiptStore{bot: store.Bot{ID: id, OwnerID: owner, Revision: 2}, run: store.BotRun{BotID: id, ID: rid, SessionID: uuid.New(), Status: store.RunInterrupted, Lease: lease}}
+	joinErr := errors.New("host transport join failed")
+	runtime := &cancellationJoinRuntime{err: joinErr}
+	ended := false
+	wrapped := botStartupReadRuntime{Runtime: botMeteredRuntime{Runtime: runtime}, end: func() { ended = true }}
+	physical := &cancellationReceiptBackend{}
+	worker := &BotWorker{runtime: wrapped, config: BotWorkerConfig{WorkerID: "fixture", Sandbox: physical}}
+	if err := worker.confirmCancelledRun(ctx, repo, id, rid); !errors.Is(err, joinErr) {
+		t.Fatalf("join failure lost: %v", err)
+	}
+	if runtime.lease != lease || !ended || !repo.confirmed || physical.session != repo.run.SessionID.String() {
+		t.Fatal("exact join or destructive receipt missing")
+	}
+}
 
 type cancellationReceiptBackend struct {
 	sandbox.Backend

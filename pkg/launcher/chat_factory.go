@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -37,6 +38,13 @@ import (
 
 // ChatFactoryConfig holds all inputs needed to build a fully-wired ChatAgent.
 type ChatFactoryConfig struct {
+	// SessionWorkspaceBinding is supplied only by authenticated session admission,
+	// never decoded from model state. Nil preserves released/Code sessions.
+	SessionWorkspaceBinding *store.FileStorageBinding
+	// SessionWorkspaceMountPath is trusted configuration, not model state.
+	// Empty uses /workspace.
+	SessionWorkspaceMountPath string
+
 	// CatalogResources supplies explicitly scoped executable dependencies; no host bootstrap.
 	CatalogResources *ChatCatalogResources
 
@@ -199,6 +207,150 @@ type ChatFactoryResult struct {
 	// SandboxPool.Remove after DestroySandbox so the next tick rebinds.
 	SandboxPool sandbox.ToolNodePool
 }
+
+// ChatComputeTurn is one admitted shared-files Chat attempt. Admission must happen
+// before runtime construction/model waiting. The transport must join its workers
+// and publish the final answer before Finish; Cleanup alone is never release proof.
+// Legacy released sessions and local Code do not use this seam.
+type ChatComputeTurn struct {
+	Pool            sandbox.ToolNodePool
+	Context         context.Context
+	pool            sandbox.ComputeRunPool
+	id              string
+	lease           sandbox.ComputeLease
+	finishOperation func()
+	once            sync.Once
+	finishErr       error
+}
+
+// BeginChatComputeTurn binds immutable storage and pins the executor view to this
+// epoch. A nil/legacy binding preserves the explicit legacy path without admission.
+func BeginChatComputeTurn(ctx context.Context, cfg *ChatFactoryConfig, resources *ChatCatalogResources) (*ChatComputeTurn, error) {
+	if cfg == nil || resources == nil {
+		return nil, fmt.Errorf("Chat compute configuration/resources required")
+	}
+	if cfg.CodeMode || cfg.SessionWorkspaceBinding == nil || cfg.SessionWorkspaceBinding.Adapter != store.SharedFilesV1 {
+		return nil, nil
+	}
+	binding := *cfg.SessionWorkspaceBinding
+	if err := bindChatWorkspace(resources.Pool, binding, cfg.SessionWorkspaceMountPath); err != nil {
+		return nil, err
+	}
+	pool, ok := resources.Pool.(sandbox.ComputeRunPool)
+	if !ok {
+		return nil, sandbox.ErrComputeContainmentUnsupported
+	}
+	// Capture recipe metadata before admission, but never use the pre-admission view.
+	sandbox.GetPoolClientFromContext(ctx, resources.Pool, binding.ResourceID)
+	lease, err := pool.AcquireRun(ctx, binding.ResourceID)
+	if err != nil {
+		return nil, err
+	}
+	runCtx, finish, err := pool.RunContext(ctx, binding.ResourceID, lease)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return nil, errors.Join(err, pool.CancelRun(cleanupCtx, binding.ResourceID, lease.Token))
+	}
+	client := resources.Pool.GetOrCreate(binding.ResourceID)
+	return &ChatComputeTurn{Pool: &chatTurnPool{ToolNodePool: resources.Pool, client: client, owner: binding.ResourceID, aliases: map[string]bool{binding.ResourceID: true}}, Context: runCtx, pool: pool, id: binding.ResourceID, lease: lease, finishOperation: finish}, nil
+}
+
+func bindChatWorkspace(pool sandbox.ToolNodePool, binding store.FileStorageBinding, mountPath string) error {
+	if mountPath != "" {
+		at, ok := pool.(interface {
+			BindSessionWorkspaceAt(string, store.FileStorageBinding, string) error
+		})
+		if !ok {
+			return fmt.Errorf("configured shared workspace path unsupported")
+		}
+		return at.BindSessionWorkspaceAt(binding.ResourceID, binding, mountPath)
+	}
+	binder, ok := pool.(sandbox.SessionWorkspaceBinder)
+	if !ok {
+		return fmt.Errorf("shared session workspace unsupported by sandbox pool")
+	}
+	return binder.BindSessionWorkspace(binding.ResourceID, binding)
+}
+
+// Bind implements ChatContextBinding. The runtime intersects this pinned context
+// with invocation cancellation; it must not fetch successor authority from the pool.
+func (t *ChatComputeTurn) Bind(ctx context.Context) (context.Context, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := t.Context.Err(); err != nil {
+		return nil, err
+	}
+	return t.Context, nil
+}
+
+// RegisterMCP registers the error-returning join contract, not legacy Cleanup.
+// Scoped per-attempt toolsets use CloseRun, so late discovery cannot restart them.
+func (t *ChatComputeTurn) RegisterMCP(toolset *agent.LazyMCPToolset) error {
+	if toolset == nil {
+		return fmt.Errorf("nil MCP run toolset")
+	}
+	return t.RegisterCloser(toolset.CloseRun)
+}
+
+func (t *ChatComputeTurn) RegisterCloser(closer func(context.Context) error) error {
+	return t.pool.RegisterRunCloser(t.id, t.lease.Token, closer)
+}
+
+// Finish receives true ONLY after successful final persistence/publication and
+// joined workers. Cancellation, construction errors and uncertain effects pass false.
+// Closers must use LazyMCPToolset.CloseRun/CleanupSessionRun and joined browser
+// cleanup, never a void legacy Cleanup callback. Pool release verifies revocation.
+func (t *ChatComputeTurn) Finish(ctx context.Context, completed bool) error {
+	t.once.Do(func() {
+		t.finishOperation()
+		if completed {
+			t.finishErr = t.pool.ReleaseRun(ctx, t.id, t.lease.Token)
+		} else {
+			t.finishErr = t.pool.CancelRun(ctx, t.id, t.lease.Token)
+		}
+	})
+	return t.finishErr
+}
+
+// The per-attempt pool keeps delayed Node/MCP/delegate callbacks on the captured
+// client. No new physical client/epoch may be fetched after final publication.
+type chatTurnPool struct {
+	sandbox.ToolNodePool
+	mu      sync.Mutex
+	client  sandbox.ToolNodeClient
+	owner   string
+	aliases map[string]bool
+}
+
+func (p *chatTurnPool) GetOrCreate(id string) sandbox.ToolNodeClient {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aliases[id] {
+		return p.client
+	}
+	return nil
+}
+func (p *chatTurnPool) GetOrCreateWithTemplate(id, _ string) sandbox.ToolNodeClient {
+	return p.GetOrCreate(id)
+}
+func (p *chatTurnPool) GetOrCreateWithChain(id, _ string, _ []string) sandbox.ToolNodeClient {
+	return p.GetOrCreate(id)
+}
+func (p *chatTurnPool) GetOrCreateWithImage(id, _ string, _ []string, _ string) sandbox.ToolNodeClient {
+	return p.GetOrCreate(id)
+}
+func (p *chatTurnPool) Alias(child, parent string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.aliases[parent] {
+		p.aliases[child] = true
+	}
+}
+func (p *chatTurnPool) Remove(string)                          {}
+func (p *chatTurnPool) Cleanup()                               {}
+func (p *chatTurnPool) SetSessionScope(string, string, string) {}
 
 // fixedProviderTools returns the cache-stable tool contract used outside Code
 // mode. Code mode exposes its concrete tools directly instead.
@@ -795,6 +947,11 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 			if !ok || identity.GetBackend() != r.Backend {
 				return nil, fmt.Errorf("borrowed pool/backend mismatch")
 			}
+			if cfg.SessionWorkspaceBinding != nil {
+				if err := bindChatWorkspace(r.Pool, *cfg.SessionWorkspaceBinding, cfg.SessionWorkspaceMountPath); err != nil {
+					return nil, err
+				}
+			}
 			coreTools = sandbox.WrapToolsWithPool(coreTools, r.Pool)
 			credToolsSlice = sandbox.WrapToolsWithPool(credToolsSlice, r.Pool)
 			schedToolsSlice = sandbox.WrapToolsWithPool(schedToolsSlice, r.Pool)
@@ -1000,6 +1157,27 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 
 			// Hoist pool, backend, and registries for sub-agent aliasing
 			// and save/use/list_sandbox_template tools.
+			if cfg.SessionWorkspaceBinding != nil {
+				binder, ok := pool.(sandbox.SessionWorkspaceBinder)
+				if !ok {
+					return nil, fmt.Errorf("shared session workspace unsupported by sandbox pool")
+				}
+				var bindErr error
+				if cfg.SessionWorkspaceMountPath != "" {
+					at, supported := pool.(interface {
+						BindSessionWorkspaceAt(string, store.FileStorageBinding, string) error
+					})
+					if !supported {
+						return nil, fmt.Errorf("configured shared workspace path unsupported")
+					}
+					bindErr = at.BindSessionWorkspaceAt(cfg.SessionWorkspaceBinding.ResourceID, *cfg.SessionWorkspaceBinding, cfg.SessionWorkspaceMountPath)
+				} else {
+					bindErr = binder.BindSessionWorkspace(cfg.SessionWorkspaceBinding.ResourceID, *cfg.SessionWorkspaceBinding)
+				}
+				if err := bindErr; err != nil {
+					return nil, err
+				}
+			}
 			backendSandboxPool = pool
 			backendSessRegistry = sessRegistry
 			backendSandbox = b

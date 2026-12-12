@@ -158,6 +158,11 @@ func TestBotEmployeeExplicitFileHTTP(t *testing.T) {
 			if run.Report.Artifacts[0].ContentRef == nil || run.Report.Artifacts[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(body))) || run.Report.Artifacts[0].SizeBytes != int64(len(body)) {
 				t.Fatal("artifact receipt does not describe the employee-created bytes")
 			}
+			artifact := run.Report.Artifacts[0]
+			registered, err := f.repo.(store.BotArtifactStore).GetArtifact(f.ctx, f.b.ID, artifact.ID)
+			if err != nil || registered == nil || registered.RunID != run.ID || registered.ContentRef == nil || registered.ContentRef.Scope.OwnerID != f.b.OwnerID.String() || registered.SHA256 != artifact.SHA256 || registered.SizeBytes != artifact.SizeBytes {
+				t.Fatalf("immutable owner-bound registry receipt missing: artifact=%+v registered=%+v err=%v", artifact, registered, err)
+			}
 			pub, err := f.repo.(store.BotPublicationStore).PublishReport(f.ctx, store.BotPublicationRequest{BotID: f.b.ID, RunID: run.ID})
 			if err != nil {
 				t.Fatal(err)
@@ -277,7 +282,7 @@ func (b journeyFilesBackend) OpenBotContent(ctx context.Context, binding *sandbo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if ref.Validate() != nil || r.Validate() != nil || ref.Kind != store.BotContentArtifact || !strings.HasPrefix(ref.Key, "snapshots/") || ref.Scope.BotID.String() != binding.Scope.BotID || ref.Scope.OwnerID != binding.Scope.UserID || ref.Scope.OrgID != binding.Scope.OrgID || ref.Scope.TeamID != binding.Scope.TeamID {
+	if ref.Validate() != nil || r.Validate() != nil || ref.Kind != store.BotContentArtifact || (!strings.HasPrefix(ref.Key, "snapshots/") && !strings.HasPrefix(ref.Key, "content-v1/")) || ref.Scope.BotID.String() != binding.Scope.BotID || ref.Scope.OwnerID != binding.Scope.UserID || ref.Scope.OrgID != binding.Scope.OrgID || ref.Scope.TeamID != binding.Scope.TeamID {
 		return nil, store.ErrBotForbidden
 	}
 	p := filepath.Join(b.files.root, ref.Key)
@@ -317,6 +322,20 @@ type journeyReceiptFiles struct {
 	req bot.RunRequest
 }
 
+func (f *journeyReceiptFiles) Stat(ctx context.Context, id store.BotID, path string) (*store.BotFileEntry, error) {
+	if id != f.req.Bot.ID || path != "outputs/receipt.md" {
+		return nil, store.ErrBotForbidden
+	}
+	if _, err := f.repo.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	body, err := os.ReadFile(filepath.Join(f.disk.root, "home", "reports", "receipt.md"))
+	if err != nil {
+		return nil, err
+	}
+	return &store.BotFileEntry{Path: path, Kind: store.BotFileRegular, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), SizeBytes: int64(len(body))}, nil
+}
+
 func (f *journeyReceiptFiles) PublishSnapshot(ctx context.Context, id store.BotID, path, _ string, _ func(func() error) error) (*store.BotContentRef, error) {
 	if id != f.req.Bot.ID || path != "outputs/receipt.md" {
 		return nil, store.ErrBotForbidden
@@ -325,8 +344,8 @@ func (f *journeyReceiptFiles) PublishSnapshot(ctx context.Context, id store.BotI
 	if err != nil || string(body) != "Exact approved action receipt observed." {
 		return nil, fmt.Errorf("receipt snapshot source: %v", err)
 	}
-	key := "snapshots/" + uuid.NewString() + ".md"
-	if err := os.MkdirAll(filepath.Join(f.disk.root, "snapshots"), 0700); err != nil {
+	key := "content-v1/" + uuid.NewString() + ".md"
+	if err := os.MkdirAll(filepath.Join(f.disk.root, "content-v1"), 0700); err != nil {
 		return nil, err
 	}
 	if err := f.repo.(store.BotFileCommitStore).WithBotFileCommit(ctx, f.req.Bot.Home, f.req.Run.Lease, func() error {

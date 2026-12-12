@@ -1782,9 +1782,10 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 					break // break inner for-range → continue outer retry loop
 				}
 
-				// Also treat raw "context deadline exceeded" from HTTP client as retryable
-				// (SAP AI Core gateway timeouts surface as non-wrapped context errors)
-				if isRawContextDeadlineExceeded(runErr) && attemptIdx < maxRetries-1 {
+				// Also treat raw transport failures (no response headers, reset
+				// connections, per-request deadlines) as retryable while the task
+				// context is live. SAP AI Core gateway timeouts surface unwrapped.
+				if isTransientProviderError(taskCtx, runErr) && attemptIdx < maxRetries-1 {
 					wait := retryBackoff(attemptIdx, runErr)
 					liveState.Store(TaskRetrying)
 					emitProgress(SubTaskProgressEvent{

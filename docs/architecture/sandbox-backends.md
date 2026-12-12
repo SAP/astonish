@@ -1,5 +1,352 @@
 # Sandbox Backends (Docker OverlayFS, Kubernetes, OpenShell)
 
+## Current shared storage and managed compute boundary
+
+New Bots and managed Chats use one always-running Linux file service and one
+shared Docker named volume or one same-namespace Kubernetes PVC. The service and
+protocol are the same; the mount source differs. File requests go through the
+main API's current owner/membership authorization and a narrowly signed internal
+capability, never through compute exec or a temporary attachment. Repeated Files
+refresh/preview/download with compute stopped or absent starts no compute/helper
+and does not extend compute idle retention. New Bot storage has no per-Bot volume,
+host-directory fallback, adoption or migration of existing development Bot data.
+
+The exact session hierarchy is
+`v1/orgs/<org>/{users,teams}/<owner>/sessions/<session-uuid>/<generation-uuid>/`.
+`public/` contains workload-visible files; `private/` contains protected immutable
+content, knowledge/workspace state and receipts; `control/` is service-only durable
+operation/tombstone state. The service opens these roots separately. Compute gets
+only its selected `public/` subpath, not the shared root, siblings, private content
+or signing authority. Docker requires named-volume subpath support; Kubernetes
+requires the retained shared claim in the compute namespace with access modes and
+placement supporting concurrent service/compute access (RWX for the live gate).
+Missing support fails explicitly rather than broadening mounts.
+
+### Docker Bot compute-only retirement
+
+`ReconcileBotHomeSessions` copies the authorized canonical binding and validates
+only trusted file-service metadata; it performs no Ensure, service request,
+shared-file purge, volume recreation or legacy-reference fallback. Durable exact
+Bot recovery sidecars are primary candidate authority. The shared-volume plus
+Bot-scope Docker label query is a discovery hint, not permission to delete.
+Canonical sibling resources/generations, other Bots, Chats and the persistent file
+service remain attached; success means no remaining target candidate, not an
+empty shared volume. Unattributed target intersections, roots, aliases and private
+mounts fail closed. This scoped query does not attest arbitrary unlabeled Docker
+administrator attachments elsewhere on the shared volume.
+
+Retirement verifies four exact resolved mounts and their typed HostConfig requests
+from the same immutable-ID inspect record, including the independently derived
+public subpath. All targets are preflighted under deterministic lifecycle locks;
+physical ID and any managed pointer/full ComputeRunToken are frozen at discovery
+and compared again after live reauthorization. These existing locks serialize
+backend instances within one process, **not across daemon processes**. A new epoch
+on the same warm physical compute invalidates the snapshot.
+
+Managed retirement permanently seals exact host authority, removes only immutable
+compute, proves exact absence and joins host transports before local teardown.
+The sealed/destroyed tombstone is retained, never converted to warm release.
+Failure retains durable retry attribution. Existing ordering remains compute gone
+→ overlay removed → CleanupPending persisted → local payload removed with sidecar
+retained → registry removed → sidecar directory removed. A registry-committed crash
+receipt permits only final local cleanup after both named compute and overlay are
+proven absent; it cannot authorize removing replacements. Reconstructed backends
+use durable recovery/registry authority, not a fabricated recovered run epoch.
+Public/private shared files and the shared volume are untouched; signed purge is
+the manager's separate, subsequently authorized operation. Local fake-runtime
+coverage does not certify live Engine subpaths, distributed exclusion, PVC or
+Linux purge/confinement behavior.
+
+### Kubernetes exact-generation Home retirement
+
+SQL **Released** is clean authority release, not proof of physical pod absence.
+Warm/released compute can still mount the retained Home. The manager therefore
+runs `ReconcileBotHomeSessions` under fresh service authorization before its
+separate signed file purge; compute reconciliation neither provisions replacement
+storage nor changes the original scoped hierarchy:
+`v1/orgs/<org>/{users,teams}/<owner>/sessions/<session-uuid>/<generation-uuid>/`
+with distinct `public/`, `private/` and `control/` roots and immutable refs.
+Public/private files and the shared PVC remain intact throughout compute teardown.
+
+The generation's attachment ConfigMap transitions Active → Deleting before
+candidate discovery; that admission closure is permanent, including on errors or
+restart, and purge retains the closed/deleted tombstone. Pending creators block
+retirement. Exact immutable Home/session metadata plus registry ownership identify
+candidates; mounts are scanned across ordinary, init and ephemeral containers and
+volume aliases. Root/ambiguous mounts, volume devices or unattributed target
+intersections block cleanup rather than permitting a broad label-based deletion.
+
+Discovery freezes pod UID/resourceVersion, metadata UID and the complete
+`ComputeRunToken`. Deterministic lifecycle locks and repeated authorization/binding
+checks precede deletion with UID and current revalidated resourceVersion
+preconditions. Managed local authority is sealed, host work is cancelled/joined,
+and a positive NotFound is required before attachment accounting, exact immutable
+session metadata and registry entries are retired. Saved cleanup evidence survives
+failures; replacements, successor epochs and changed tokens fail closed. This is
+exact destructive retirement, never a conversion to warm release. Purge additionally
+requires a closed ledger, no reservations, no unfinished cleanup and no remaining
+target candidate; sibling Homes, Chats and generations are preserved.
+
+If the original attachment/recovery ledger is missing, closure records
+`retirement_history=missing`; purge remains permanently blocked even when a scan
+finds no pod. Absence cannot reconstruct lost recovery history. Operators must
+not clear that marker, adopt old attachments, migrate existing Bot data or infer
+safe deletion from a SQL Released row.
+
+The persistent file service's legitimate shared-root mount is exempt only when
+positively tied to the configured Service endpoint's pod UID, exact authenticated
+file-service command/storage/audience/key and single writable `/files` root mount.
+A label or similar pod name supplies no exemption. Its identity and the PVC are
+not retirement targets.
+
+After exact Home authorization and binding validation, `BotHomeManager.Delete`
+projects SQL `home.Scope` using `WithBotHomeCleanupScope`, bound to the entire
+backend binding. Personal cleanup expects UserID with `FileResourceUser`, retaining
+authenticated OrgID/TeamID; team cleanup expects TeamID with `FileResourceTeam`.
+Invalid scope or a different binding is rejected. Empty historical scope supplies
+no projection; trusted direct callers fall back to canonical storage scope/owner,
+not token-derived inference. No token is rewritten or personal owner converted to
+team.
+
+New managed Docker/Kubernetes provisioning uses the optional
+`BotHomeOwnedSessionBackend.EnsureBotHomeOwnedSession` capability with the
+just-authorized Bot scope and canonical HomeSessionID. Shared storage requires
+that capability; there is no error-driven fallback to the historical constructor.
+`BotFileService.NewOwnedSessionBinding` chooses `FileResourceUser`/UserID for
+personal storage even with authenticated TeamID, and `FileResourceTeam`/TeamID
+for team storage. Paths remain
+`v1/orgs/<org>/{users,teams}/<owner>/sessions/<home-session>/<generation>/`;
+only an empty personal OrgID uses `local`. The opaque reference carries a canonical
+personal/team ownership marker, and generated identity includes that discriminator.
+Ent selection checks it against the authoritative Bot scope before content I/O or
+persisting selection, in addition to existing owner/backend/exact-ref checks.
+
+Registered Homes recover their exact reference before any allocation. Unmarked
+shared references validate using the unchanged historical `NewSessionBinding`
+format and retain their recorded location, not a recomputed personal/team path.
+Source-based restore preserves ownership, session and marker presence, selecting
+only a new generation. This is neither a migration nor adoption of old development
+trees; existing local/legacy constructor entry points retain explicit compatibility.
+Local constructor, SQL and fake-client coverage is not live Docker/cluster, NFS or
+final acceptance proof.
+
+### Protected admission, release and idle retention
+
+Managed Linux execution uses the outer root-owned `RunSupervisor`, its immutable
+worker binary and protected socket, a writable delegated **cgroup v2** hierarchy,
+and a confined public mount for workload UID/GID **1000** (local root-owned
+trees use idmapping; fresh NFS generations use native ownership). Socket, cgroups,
+worker executable and ephemeral authority remain outside the workload root.
+All admitted descendants run inside the exact run cgroup; tokens are identities,
+not bearer credentials. Unsupported containment or idmapping is not warm proof.
+
+For managed direct Kubernetes compute, **outer privilege is not workload
+privilege**. The trusted outer may run privileged as UID/GID 0 in the pod's
+identity user namespace (`hostUsers: true`, or an identity default). Explicit
+`hostUsers: false`, host PID/IPC/network and shared process namespaces are
+rejected. Managed pod creation pins identity/root and disables service-account
+token automount; ordinary unbound legacy pod behavior is unchanged. No node
+`hostPath` or global cgroup remount/controller mutation is used: the entrypoint
+creates only a mode-0700 `astonish-runs` hierarchy in the pod-local cgroup v2
+namespace, rejecting preexisting or unwritable state before readiness.
+
+`RuntimeClass` is optional placement (a DNS subdomain when supplied), not proof
+of enforcement; the default runtime is permitted. The protected supervisor's
+first contained launch must still prove mount/PID/IPC/UTS isolation, capability
+drop, no-new-privileges and seccomp for the **nonzero UID/GID 1000 workload**.
+The workload cannot access outer control sockets, cgroups, credentials or worker
+binary. Boot/epoch/Pod-UID checks and empty/joined revocation receipts remain
+mandatory. A supervisor boot/launch/release failure fences dispatch and requires
+exact destructive teardown, never warm handoff or legacy adoption. The general
+legacy overlay privilege matrix below does not certify managed containment.
+
+Fresh file-service generations on kernel-detected NFS/NFS4 persist a private,
+exclusive durable `NativeWorkloadV1` public-ownership policy. Newly created public
+roots, directories and files receive UID/GID 1000 through their confined descriptors
+(directories 0700, files 0600); public archive Home restore uses the same identity.
+Local generations persist `RootIDMapV1` and retain the root-backed idmap path.
+Hierarchy, generation, private and control directories stay root-owned 0700;
+protected files and immutable snapshots stay root-owned 0600. Existing missing-policy
+root generations retain compatibility, not automatic migration or adoption. Mixed,
+foreign, linked, mounted or interrupted provisioning trees fail closed; EEXIST
+objects are never chowned/chmodded to adopt them.
+
+The protected owner ("root-owned" above) is the explicit deployment identity
+`--protected-owner` / `ASTONISH_FILE_SERVICE_PROTECTED_OWNER` (Helm
+`fileService.protectedOwner`), numeric `uid:gid`, default `0:0`. Root-squashed
+NFS exports stamp every service-created object with the export's anonymous
+identity (commonly `65534:65534`) while still allowing `chown` to the workload;
+such deployments must configure that identity explicitly. The checks accept
+exactly the configured owner (never "0:0 or squashed"), it may not equal the
+workload identity 1000, and every other confinement rule (no-follow descriptors,
+single link, 0700/0600 modes, workload denial of protected roots) is unchanged.
+Exports that cannot create protected roots or assign new public inode ownership
+remain unsupported.
+
+Linux NFS clients reject every `renameat2` flag with `EINVAL`. Atomic placement
+therefore tries `RENAME_NOREPLACE`/`RENAME_EXCHANGE` first and, only on `EINVAL`,
+falls back to flag-free equivalents: a no-follow absence check plus plain rename
+(no-replace), or a three-step hold/swap/restore sequence (exchange) whose crash
+window leaves the previous tree under a hold name rather than deleting it.
+`linkat`+`unlink` is deliberately not used because NFS silly-renames open staged
+files and would break the single-link invariant. Receipt queries that reconcile a
+lost terminal reply wait (bounded, ~10 s) for the original operation's exclusive
+resource lock instead of failing as contended.
+
+**Managed launches and the legacy wrapper.** Commands dispatched through the
+protected run supervisor already execute inside the composed overlay. The legacy
+outer `/usr/local/bin/astonish-shell` chroot wrapper is stripped
+(`sandbox.ManagedOverlayCommand`) for those launches on Docker and Kubernetes;
+running it inside the overlay finds no nested `/sandbox/rootfs`, falls back to an
+interactive `bash -l` and blocks browser launch/CDP tunnel/recording on stdin until
+timeout. Mount-authority certification decodes mountinfo octal escapes in the
+mountpoint before comparing it with the rootfs (malformed escapes still fail
+closed); the root/source field is not a reason to reject, so host bind sources
+containing spaces (e.g. macOS `~/Library/Application Support`) are accepted.
+
+**Kubernetes cgroup namespace and overlay mode.** Privileged pods on some
+runtimes share the node cgroup namespace. For managed runs the entrypoint
+re-executes PID 1 under `unshare --cgroup --mount`, lazily unmounts the inherited
+node-rooted cgroup2 view and mounts a cgroup2 view of only the container's own
+subtree before the existing `0::/` check; it never creates run cgroups among node
+cgroups. The baked entrypoint honors the backend's `ASTONISH_OVERLAY_MODE`
+(`kernel`, `auto`, default `fuse`) at runtime; acceptance uses `auto` because
+fuse-overlayfs cannot copy up from root-squashed NFS lower layers.
+
+The trusted supervisor selects a native NOSUID/NODEV bind only from actual kernel
+NFS detection plus exact canonical versioned public-subtree mount evidence and a
+bounded confined traversal verifying every inode's UID/GID 1000, type and links.
+Nested mounts and private/shared roots are denied. An IDMAP error never selects
+native fallback. No workload-root execution, ownership repair, ephemeral copy,
+Bot migration or Chat migration is introduced. Linux unit fixtures may supply a
+filesystem detector directly in test code; these fixtures do **not** certify live
+NFS. Live NFS byte/confinement acceptance passed for the file-service protocol
+case on the isolated `astonishdev` namespace (root-squashed Manila NFS, protected
+owner `65534:65534`, 16 checks); the remaining Kubernetes compute/session/Bot
+storage cases are pending a reachable cluster.
+
+`ComputeRunToken` binds owner, recipe digest, physical incarnation, monotonically
+fresh epoch and run UUID. `Absent/Stopped → Acquiring → Active` admits work;
+`Active → Sealing` rejects further admission and cancels/joins host operations,
+streams, browser callbacks and children. Only trusted backend termination proving
+`cgroup.events populated=0`, joined workers, removed ephemeral grants and revoked
+named run-scoped authorities permits `Sealing → WarmIdle`. Cancellation never
+certifies warm handoff. Clean reuse preserves physical identity but admits a fresh
+epoch/run authority; it does not adopt another owner's compute or a different
+recipe. Generic quiescence and a successful host join are insufficient.
+
+Bot SQL controls durably record exact admission/release intent and immutable
+Docker container ID or Kubernetes pod UID before release can be confirmed.
+Successor admission requires that exact release proof, not a reusable canonical
+name. Stale callbacks/timers cannot revoke or destroy a successor. Missing proof,
+transport loss, failed joins or restart uncertainty fences the run and requires
+exact physical destruction; a failed destruction remains Uncertain and blocks
+handoff. Uncertain effects/submissions are not replayed. Restart must reconcile
+old authority before constructing a new controller, not silently reset epochs
+and adopt surviving compute.
+
+Only verified `WarmIdle` is eligible for `Evicting → Stopped` after inactivity;
+active operations are never idle-evicted. Stop/destruction concerns compute, not
+retained public/private files or the shared volume/PVC. Daemon-owned
+`SharedChatExecutionResources` and its lifecycle pool outlive Studio model/catalog
+Reset. Borrowers cancel/join before the owner shuts down once. Atomic canonical
+final/status publication and zero post-final assignment dispatch remain unchanged.
+
+Released Chat adapters retain recorded legacy storage/recipe, including the
+explicit historical compute-dependent arbitrary-rootfs exception. They never
+receive an empty shared replacement because a read failed. OpenShell and local
+Code host workspaces are unchanged. Older attachment/per-Bot-volume descriptions
+below document legacy/source capabilities, not the production shared-file path.
+See [current acceptance ledger](testing.md#shared-files-and-compute-acceptance--2026-12-09);
+Docker proof is not live Kubernetes deployment certification.
+
+## Persistent internal file-service protocol
+
+`astonish file-service` is a Linux-only storage process; it initializes no providers,
+compute or per-operation helpers. The internal POST `/v1/operation` verifies an
+HMAC-signed, at-most-five-minute capability binding protocol/audience, storage
+instance, canonical owner/resource/generation, typed namespace/domain, exact JSON
+request digest (including CAS and ranges), and unique operation UUID. Public
+requests cannot select private roots. Intake/template namespaces accept only
+protected content/receipt operations. Local Code workspaces and released legacy
+adapters are unchanged.
+
+The volume hierarchy is `v1/orgs/<org>/{users,teams}/<owner>/sessions/<resource>/<generation>/`
+with separately opened `public`, `private`, and service-only `control` descriptors.
+The Linux engines retain openat2 no-follow/no-cross-mount resolution, single-link
+regular-file checks, bounded quotas and digest/readback/fsync requirements. Only
+explicit `ensure` provisions directories. Resource admission uses shared locks for
+ordinary streams and an exclusive nonblocking lock for archive/restore/purge.
+Interrupted restores remain unselectable; generation purge first durably tombstones
+the exact resource and never deletes control receipts, siblings or the volume.
+
+HTTP is full duplex: bounded JSON metadata precedes streamed bodies; response
+frames distinguish DATA, READY and TERMINAL so binary content cannot forge control.
+`FileServiceClient.Do` never retries. Its synchronous `BeforeCommit` callback must
+hold the SQL authorization/CAS transaction from READY approval through exact durable
+terminal validation and EOF/closure; output callbacks must not reenter SQL.
+Additional READY exchanges stay within that same interval. After approval, transport
+loss or terminal failure is uncertain, not a replay signal. Service-only durable
+operation receipts pin UUID/request digest and `Reconcile` reads that exact receipt;
+missing, started, approved or uncertain receipts never authorize replay.
+
+Bot generation purge derives a stable versioned operation UUID from its canonical
+storage binding/namespace and exact request digest. Every facade archive/purge
+call probes that original receipt before submitting: a durable exact receipt
+completes cleanup without another mutation request, including after API or service
+restart. Only `ProbePurge` accepts an explicit `not_submitted` response, and only
+for an authenticated canonical purge query whose exact receipt **and** permanent
+operation claim are both descriptor-confined absent. Ordinary `Reconcile` keeps
+missing receipts uncertain. Purge creates its claim with `O_EXCL` and syncs both
+claim and control directory before started receipt or effects. Claims are never
+removed; a crash leaving a claim without a receipt strands cleanup uncertain.
+Concurrent first callers race only for this exclusive durable claim, never a new
+operation identity. Cleanup authorization/commit guards, protected roots and
+sibling/generation isolation remain mandatory.
+
+Physical protocol acceptance: `python3 -B tests/e2eboot/bots_acceptance_driver.py
+--stage unified-files --backend docker --case service-protocol --report /tmp/astonish-files-protocol.json`.
+The isolated harness copies the candidate Linux binary into one test-owned service,
+uses a named volume and real network streams, and removes only its own resources.
+This does not certify main-API SQL wiring, Kubernetes deployment or power-loss behavior.
+
+
+Home file preparation requires the actual producer image to implement the Home file command and its versioned protocol; generic node readiness is not Home readiness. Mutable `latest`/`dev` labels do not establish compatibility. An incompatible immutable image fails closed before execution, retains Home data, and requires explicit compatible-image composition plus a fresh request rather than replay of a terminal assignment.
+
+## Shared file-service deployment ownership
+
+`AppConfig.FileService` is operator-owned and independent of sandbox enablement.
+`daemon.InitializeFileService(ctx, cfg)` resolves exactly one persistent signing
+key reference (`signing_key_env` or `signing_key_file`), builds a TLS-validated
+HTTP/1.1 client, and verifies unsigned requests are denied before returning a
+`FileServiceRuntime`. `Sign` only accepts this runtime's storage instance and
+audience. No resolved key is serialized into public configuration. Close drains
+idle HTTP connections, not shared storage or its persistent service.
+
+Docker managed mode requires an existing production image, a local named volume
+without host-directory driver options, and exact version/storage/audience labels.
+It creates/adopts one canonical container, validates its immutable image, command,
+secret digest, loopback publication, volume mount and security settings, and starts
+only that validated identity. Incompatible objects fail for operator intervention;
+there is no image pull, replacement, helper, volume removal or socket mount.
+The key is an operator-persisted secret passed only to the service process, never
+stored below `/files` or mounted into workloads.
+
+Helm `fileService.enabled` deploys independently of `sandbox.enabled`, with one
+Recreate Deployment and retained RWX PVC in the compute namespace, using the same
+production image/subcommand. Pre-existing signing/TLS/CA Secrets are mandatory.
+API and worker receive signing authority and CA trust, never the shared root.
+Files pods disable service-account automount, privilege escalation and all added
+capabilities, use non-root UID/GID 10001, read-only root and bounded memory scratch.
+NetworkPolicy allows only release API/worker pods in the control-plane namespace.
+A legacy homes setting may alias the exact same claim; conflicting claims fail.
+Compose owns its persistent service rather than the Docker daemon manager and
+shares API network namespace so its endpoint remains loopback-only. Operators
+must set `file_service.enabled`, storage identity `astonish-shared`, audience
+`astonish-files`, endpoint `http://127.0.0.1:9394`, and
+`signing_key_env: ASTONISH_FILE_SERVICE_KEY` in the daemon config. The signing key
+must remain stable across restarts. Neither deployment migrates existing Bot data.
+
 ## Knowledge rotation publication
 
 Docker and direct Kubernetes expose optional `BotKnowledgeRotationHome`, not a
@@ -61,6 +408,30 @@ retained session record — **before** entering the durable SQL `Submitted` comm
 callback, and re-validates inside it. A deterministic incompatibility therefore
 fails while the reservation is still `Reserved`, instead of leaving an
 identityless `Submitted`/`Revoking` record that blocks later generations.
+
+Production Bot recipe wiring resolves the immutable Bot version's template through
+`launcher.ResolveBotSandboxRecipe` and the explicitly injected platform
+`SandboxTemplateStore` before `BotHomeManager.BindRun` acquires its first canonical
+lazy client. The ordered overlay is seed `@base`, configured platform delta, then
+oldest-first template ancestors. Store/DAG errors fail closed rather than becoming
+seed-only defaults. Home/executor staging and aliasing remain metadata-only; the
+first authorized tool still performs exact-generation readiness. The shared Bot
+Chat/email adapter binds the same recipe using explicit selectors and
+`GetPoolClientFromContext`, not a viewer's template setting or API singleton.
+Existing retained recipe incompatibility still rejects without automatic rebase.
+`NodeTool.ProcessRequest` is metadata-only and never eagerly launches this
+executor during model-request declaration packing; its actual authorized `Run`
+retains client acquisition and exact-generation readiness. Pure declarations
+perform no authority reads, but actual model/tool dispatch still checks fresh
+policy, membership, lease, isolation and cancellation.
+
+Prompt bootstrap overlaps only the five bounded Home document opens when
+`BotHomeManager.BotBootstrapReadsConcurrent` opts in. Other adapters keep serial
+reads; each open retains current registered-scope resolution, confinement and
+backend-owned stream closure/cancel/join. Request-local streams preserve existing
+ordered document validation, SHA-256 identity and 16 KiB critical/12 KiB memory
+limits. This is storage-only concurrency, not cached authority, unbounded fan-out,
+parallel writes or executor startup. See [prompt preparation](bots.md#prompt-submission-preparation-contract).
 
 Private executor controls and compiled helper exchanges are versioned. Unknown
 versions/capabilities fail closed; compatible rewrites preserve controls, and
@@ -2044,3 +2415,15 @@ When this option is `true`, `http_request` can reach private/loopback IPs from t
 - CephFS CSI driver: https://github.com/ceph/ceph-csi
 - OpenStack Manila CSI driver: https://github.com/kubernetes/cloud-provider-openstack/tree/master/pkg/csi/manila
 - Rook: https://rook.io
+
+### Home file mutation framing
+
+`BotHomeFileCommitReady` is an exclusive `{"commit":true}` frame, not a
+zero-valued decode of arbitrary metadata. Docker and Kubernetes share the decoder;
+`{"ready":true}` identifies the generic node protocol and fails explicitly with
+`ErrBotHomeFileProtocol` before the caller's commit authorization is invoked.
+A compatible shipped `node --internal-home-files` command has no node-ready frame.
+Create-only existing targets and stale expected digests emit the bounded `conflict`
+error code (`store.ErrBotConflict`), never commit readiness or success metadata.
+Absent create-only targets invoke the authorization callback exactly once and
+retain the helper's pre/post-authorization path, stage, and target checks.

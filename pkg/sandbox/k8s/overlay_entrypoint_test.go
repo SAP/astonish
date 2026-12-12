@@ -236,14 +236,14 @@ func TestEntrypointScript_Defaults(t *testing.T) {
 		}
 	}
 
-	// Default mode is fuse; kernel dispatcher line MUST be absent,
-	// otherwise we'd be emitting dead code and the pod logs would
-	// read misleadingly.
-	if strings.Contains(s, "mount_overlay_kernel || {") {
-		t.Errorf("default mode is fuse, but kernel dispatcher present:\n%s", s)
+	// Default mode is fuse. The baked image honors the backend's
+	// ASTONISH_OVERLAY_MODE at runtime, so kernel/auto dispatch exists only
+	// behind that env switch; unset must still select fuse.
+	if !strings.Contains(s, `case "${ASTONISH_OVERLAY_MODE:-fuse}" in`) {
+		t.Errorf("default mode must dispatch on ASTONISH_OVERLAY_MODE with fuse default:\n%s", s)
 	}
-	if strings.Contains(s, "if mount_overlay_kernel 2>&1; then") {
-		t.Errorf("default mode is fuse, but auto dispatcher present:\n%s", s)
+	if strings.Contains(s, "\nmount_overlay_kernel || {") || strings.Contains(s, "\nif mount_overlay_kernel 2>&1; then") {
+		t.Errorf("default mode is fuse, but an unconditional kernel/auto dispatcher is present:\n%s", s)
 	}
 
 	// Resume-tar extraction MUST precede the overlay mount, else the
@@ -614,6 +614,23 @@ func TestEntrypointScript_HostTreeSitterLibBindMount(t *testing.T) {
 // contract between this generator and the cluster. A silent regression
 // (e.g. emitting the fuse dispatcher for a kernel-mode deployment)
 // would result in pods that only work on one kind of cluster.
+func TestEntrypointScript_KernelOverlayManagedHome(t *testing.T) {
+	s := EntrypointScript(EntrypointScriptOptions{Mode: OverlayModeAuto})
+	// Kernel overlay keeps the image's root-owned /root; only that single
+	// Chat home inode is reassigned, never recursively and never a Bot Home.
+	want := `if [ "${ASTONISH_BOT_HOME:-}" != 1 ] && [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
+    chown "$SUPERVISOR_UID:$SUPERVISOR_GID" "$MOUNT_POINT/root" && chmod 0700 "$MOUNT_POINT/root"`
+	if !strings.Contains(s, want) {
+		t.Fatalf("managed kernel-overlay home ownership missing:\n%s", s)
+	}
+	if strings.Index(s, want) > strings.Index(s, `for _workspace in /root`) {
+		t.Fatal("home ownership must precede the workload access check")
+	}
+	if strings.Contains(s, "chown -R") {
+		t.Fatal("recursive ownership change")
+	}
+}
+
 func TestEntrypointScript_OverlayModes(t *testing.T) {
 	t.Run("fuse mode (explicit)", func(t *testing.T) {
 		s := EntrypointScript(EntrypointScriptOptions{Mode: OverlayModeFuse})
@@ -623,10 +640,10 @@ func TestEntrypointScript_OverlayModes(t *testing.T) {
 		if !strings.Contains(s, "mount_overlay_fuse || {") {
 			t.Errorf("fuse dispatcher missing; got:\n%s", s)
 		}
-		if strings.Contains(s, "mount_overlay_kernel || {") {
+		if strings.Contains(s, "\nmount_overlay_kernel || {") {
 			t.Errorf("kernel-only dispatcher leaked; got:\n%s", s)
 		}
-		if strings.Contains(s, "if mount_overlay_kernel 2>&1; then") {
+		if strings.Contains(s, "\nif mount_overlay_kernel 2>&1; then") {
 			t.Errorf("auto dispatcher leaked; got:\n%s", s)
 		}
 	})

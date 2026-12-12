@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
@@ -28,7 +29,8 @@ func botBrowserExtra(name string) bool {
 		"browser_set_offline", "browser_set_headers", "browser_set_credentials",
 		"browser_set_geolocation", "browser_set_media", "browser_set_timezone",
 		"browser_set_locale", "browser_set_device", "browser_start_action_capture",
-		"browser_stop_action_capture", "browser_get_action_log", "browser_clear_action_log":
+		"browser_stop_action_capture", "browser_get_action_log", "browser_clear_action_log",
+		"browser_start_recording", "browser_stop_recording", "browser_recording_status":
 		return true
 	}
 	return false
@@ -42,8 +44,6 @@ func botBrowserUnsupported(name string) string {
 		return "response interception replays HTTP on the daemon; a sandbox CDP response-stage adapter is required"
 	case "browser_request_human":
 		return "native browser takeover is blocked awaiting an explicit owner-bound handoff capability; no durable resumable browser continuation or takeover surface is available (no host listener was opened and no human wait was started)"
-	case "browser_start_recording", "browser_stop_recording", "browser_recording_status":
-		return "recording requires a scoped artifact/stat adapter; daemon filesystem fallback is disabled"
 	}
 	return ""
 }
@@ -125,6 +125,13 @@ func newBotBrowserPDFTool(mgr *browser.Manager, backend sandbox.Backend, session
 		}
 		if err := ctx.Err(); err != nil {
 			return empty, err
+		}
+		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+			receipt, err := sink.Produce(ctx, common.GeneratedArtifactInput{Producer: "browser_pdf", CallID: ctx.FunctionCallID(), Basename: filename, MediaType: "application/pdf", SizeBytes: int64(len(data)), Body: bytes.NewReader(data)})
+			if err != nil {
+				return empty, err
+			}
+			return tools.BrowserPDFResult{Path: receipt.Path, SizeBytes: len(data), Artifact: receipt}, nil
 		}
 		output := "/workspace/" + filename
 		if err := backend.PushFile(ctx, sessionID, output, bytes.NewReader(data), 0600); err != nil {

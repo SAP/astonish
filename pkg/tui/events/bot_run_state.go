@@ -105,6 +105,9 @@ func (t *Transcript) restoreBotRunState() {
 	}
 	if label := latest.NeutralTerminalLabel(); label != "" {
 		t.Status, t.Streaming = label, false
+		if latest.TerminalMessage != "" {
+			t.Status = label + " — " + latest.TerminalMessage
+		}
 	}
 	if latest.Reason == store.BotContinuationRequired {
 		t.Status = "Continuation required"

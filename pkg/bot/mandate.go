@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -169,6 +170,10 @@ func (b *MandateBudget) SettleModel(ctx context.Context, id uuid.UUID, usage exe
 		return ErrBudgetReservation
 	}
 	if err := b.Mandate.Runtime.SettleBotMandateModel(context.WithoutCancel(ctx), b.Mandate.Authorization.Ref(), b.Mandate.Identity.RunID, id, usage.InputTokens+usage.OutputTokens); err != nil {
+		// Refused durable writes cannot erase provider usage already incurred.
+		if b.AccountingOnly() {
+			return errors.Join(err, b.SharedRunBudget.SettleModel(ctx, id, usage))
+		}
 		return err
 	}
 	if b.modelSettled == nil {

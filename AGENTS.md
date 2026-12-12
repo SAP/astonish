@@ -69,6 +69,7 @@ Run the narrowest relevant checks while iterating, then broaden before finishing
 make test                         # go test ./... + frontend Vitest
 make test-unit                    # compatibility alias for the same full suite
 make test-pr                      # selector self-tests + fast Go selection + Vitest
+make test-pr-linux                # same, inside the Linux test-runner container (macOS default for test-pr)
 make test-controlled              # complementary controlled integration selection
 
 # Go

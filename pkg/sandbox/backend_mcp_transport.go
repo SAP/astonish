@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -35,9 +36,13 @@ type BackendMCPTransport struct {
 	// filter. Valid JSON-RPC messages are never captured here.
 	StdoutDiagnostics *bytes.Buffer
 
-	mu     sync.Mutex
-	stream *backendStreamRWC
-	closed atomic.Bool
+	mu            sync.Mutex
+	stream        *backendStreamRWC
+	closed        atomic.Bool
+	startupCancel context.CancelFunc
+	startupDone   chan struct{}
+	closeDone     chan struct{}
+	closeErr      error
 }
 
 // NewBackendMCPTransport creates a transport that will run the given MCP
@@ -66,16 +71,31 @@ func NewBackendMCPTransport(backend Backend, sessionID string, cfg config.MCPSer
 // Connection that communicates with it over stdin/stdout. Implements mcp.Transport.
 func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.closed.Load() {
+		t.mu.Unlock()
 		return nil, fmt.Errorf("MCP transport is closed")
 	}
-	if t.stream != nil {
+	if t.stream != nil || t.startupDone != nil {
+		t.mu.Unlock()
 		return nil, fmt.Errorf("MCP transport is already connected")
 	}
 	if t.backend == nil || t.sessionID == "" || len(t.command) == 0 || strings.TrimSpace(t.command[0]) == "" {
 		t.closed.Store(true)
+		t.mu.Unlock()
 		return nil, fmt.Errorf("MCP transport requires backend, sandbox session identity and command")
+	}
+
+	// Register startup before any backend call, so closure can cancel it without
+	// waiting for the startup mutex. Successful streams retain this lifetime.
+	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t.startupCancel = cancel
+	t.startupDone = make(chan struct{})
+	done := t.startupDone
+	t.mu.Unlock()
+	stopCancel := context.AfterFunc(ctx, cancel)
+	defer func() { stopCancel(); close(done) }()
+	if ctx.Err() != nil {
+		cancel()
 	}
 
 	// Ensure PATH includes common tool locations (npx, uv, etc.)
@@ -91,7 +111,7 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 	// already installed in the sandbox. This avoids network round-trips to
 	// package registries (npm, PyPI) that may be blocked or slow through
 	// the supervisor's transparent proxy.
-	resolved := resolvePackageManagerCommand(ctx, t.backend, t.sessionID, t.command)
+	resolved := resolvePackageManagerCommand(streamCtx, t.backend, t.sessionID, t.command)
 
 	// Determine the exec command based on backend kind:
 	//
@@ -113,14 +133,15 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 	// The exec stream belongs to the transport, not to the startup request.
 	// Honor cancellation while opening it, but keep successful connections alive
 	// across tool calls; Close releases this lifetime explicitly.
-	streamCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stopCancel := context.AfterFunc(ctx, cancel)
+	if err := streamCtx.Err(); err != nil {
+		t.closed.Store(true)
+		return nil, err
+	}
 	stream, err := t.backend.ExecStreaming(streamCtx, t.sessionID, ExecStreamSpec{
 		Command:        execCmd,
 		Env:            env,
 		SeparateStderr: t.Stderr, // Keep stderr separate from JSON-RPC stdout
 	})
-	stopCancel()
 	if err != nil {
 		cancel()
 		t.closed.Store(true)
@@ -135,7 +156,13 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 	// do not hide npm/node/package-manager failures printed on stdout.
 	// Every line is checked — only lines starting with '{"' pass through.
 	rwc := &backendStreamRWC{stream: stream, terminal: &t.closed, cancel: cancel}
+	t.mu.Lock()
 	t.stream = rwc
+	closing := t.closed.Load()
+	t.mu.Unlock()
+	if closing {
+		return nil, errors.Join(fmt.Errorf("MCP transport closed during startup"), rwc.Close())
+	}
 	filteredReader := newJSONLineFilterReaderWithDiagnostics(rwc, t.StdoutDiagnostics)
 
 	inner := &mcp.IOTransport{
@@ -144,7 +171,7 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 	}
 	conn, err := inner.Connect(ctx)
 	if err != nil {
-		_ = rwc.Close()
+		err = errors.Join(err, rwc.Close())
 	}
 	return conn, err
 }
@@ -153,19 +180,48 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 // goroutine. A fresh, not-yet-connected transport is not closed.
 func (t *BackendMCPTransport) IsClosed() bool { return t.closed.Load() }
 
-// Close terminates the MCP server process.
-func (t *BackendMCPTransport) Close() error {
-	t.closed.Store(true)
-	t.mu.Lock()
-	defer t.mu.Unlock()
+// Close cancels and joins startup and the backend stream. This is host-side
+// quiescence only, not proof that sandbox descendants are contained or empty.
+func (t *BackendMCPTransport) Close() error { return t.CloseRun(context.Background()) }
 
-	if t.stream != nil {
-		if err := t.stream.Close(); err != nil {
-			slog.Warn("failed to close MCP backend stream", "component", "sandbox", "session", t.sessionID, "error", err)
+// CloseRun bounds the caller's wait. A timeout is an unproven join; cleanup
+// continues and later callers can wait for its actual result.
+func (t *BackendMCPTransport) CloseRun(ctx context.Context) error {
+	t.mu.Lock()
+	t.closed.Store(true)
+	if t.closeDone == nil {
+		t.closeDone = make(chan struct{})
+		if t.startupCancel != nil {
+			t.startupCancel()
 		}
-		t.stream = nil
+		startupDone := t.startupDone
+		go func() {
+			if startupDone != nil {
+				<-startupDone
+			}
+			t.mu.Lock()
+			stream := t.stream
+			t.mu.Unlock()
+			var err error
+			if stream != nil {
+				err = stream.Close()
+			}
+			t.mu.Lock()
+			t.closeErr = err
+			close(t.closeDone)
+			t.mu.Unlock()
+		}()
 	}
-	return nil
+	done := t.closeDone
+	t.mu.Unlock()
+	select {
+	case <-done:
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return t.closeErr
+	case <-ctx.Done():
+		return fmt.Errorf("MCP transport shutdown not joined: %w", ctx.Err())
+	}
 }
 
 // backendStreamRWC adapts an ExecStream to io.ReadWriteCloser for mcp.IOTransport.
@@ -207,7 +263,12 @@ func (s *backendStreamRWC) Close() error {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		s.closeErr = s.stream.Close()
+		closeErr := s.stream.Close()
+		code, waitErr := s.stream.Wait()
+		if code != 0 {
+			waitErr = errors.Join(waitErr, fmt.Errorf("MCP backend stream exited with code %d", code))
+		}
+		s.closeErr = errors.Join(closeErr, waitErr)
 	})
 	return s.closeErr
 }

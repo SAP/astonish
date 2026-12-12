@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -94,6 +95,10 @@ func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity, maintenance boo
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	privateContent := botfiles.NewMemory(t, botfiles.NewMemoryState())
+	if err = privateContent.Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "candidates", Name: "Candidates", Status: "active"}
 	if err = db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)
@@ -360,6 +365,9 @@ func testBotExecutorIdentityHTTP(t *testing.T, executorIdentity, maintenance boo
 					}
 					_, db, err = entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
 					if err != nil {
+						t.Fatal(err)
+					}
+					if err = privateContent.Install(db); err != nil {
 						t.Fatal(err)
 					}
 					if err = db.InstallBotContentHomeBackend(backend); err != nil {

@@ -117,6 +117,7 @@ func (c *Config) applyDefaults() {
 // DockerBackend is the Backend implementation backed by plain Docker containers
 // with OverlayFS rootfs composition. Zero value is not usable; construct via New.
 type DockerBackend struct {
+	botStorage      *sandbox.BotFileService
 	botFileSessions sync.Map // BotHomeBinding -> immutable session ID; scoped to this backend.
 	cfg             Config
 

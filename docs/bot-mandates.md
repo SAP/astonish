@@ -26,56 +26,68 @@ modified identities, expired mandates and scope escalation are rejected. A
 mandate principal is **not** covered by the non-OAuth legacy-user scope bypass.
 No bearer or secrets are persisted. Snapshots deep-copy all nested slices.
 
-## Finite operator ceilings
+## Operator resource controls and historical execution fields
 
 `pkg/config/app_config.go:DefaultBotMandateConfig` is the canonical source.
 `AppConfig.BotMandates == nil` selects defaults. An explicitly supplied
 `bot_mandates` object replaces the **entire** default object, not individual
-fields. All nine capacity fields must be positive; zero/negative capacities,
-partial objects and per-run values exceeding aggregate values fail closed at
-configuration/mandate validation. `ValidateWithin` compares against the current
-operator config (including aggregate and permission values). Explicit lower or
-higher operator ceilings remain exact, including historical-default values.
-**Validation is not execution enforcement.** Runtime, token, tool-call and
-model-cost settings are retained for compatibility/accounting, not production
-execution caps. The table describes stored defaults, not a bounded cost guarantee.
+fields. Minimum schedule interval, maximum schedules and maximum concurrent runs
+must be positive. Historical daily-run/runtime/token/tool-call fields and external
+spend must be nonnegative; omitted historical fields may be zero. Historical
+per-run values need not fit aggregate values because neither is an execution cap.
+`ValidateWithin` compares current schedule/concurrency bounds, minimum interval,
+external-spend ceiling and delivery/destructive permissions. It does not compare
+historical daily-run/runtime/token/tool-call values as permission ceilings.
 
-| Limit | Default |
-| --- | ---: |
-| Minimum schedule interval | 60 seconds |
-| Schedules | 8 |
-| Daily runs | 1440 |
-| Concurrent runs | 1 |
-| Runtime per run | 300 seconds |
-| Tool calls per run | 100 |
-| Tokens per run | 1,000,000 |
-| Aggregate tool calls | 144000 |
-| Aggregate tokens | 1,440,000,000 |
-| Spend (integer micros) | 0 |
-| External delivery | false |
-| Destructive actions | false |
+Production Bot execution is **accounting-only** for model usage, tool calls and
+elapsed runtime. Historical daily-run counts do not reject run admission or cron
+validation. Runtime, token, tool-call and model-cost settings remain readable for
+CLI/configuration and persisted-data compatibility, not active execution budgets.
+They do not provide a bounded operating-cost guarantee.
 
-A complete application `config.yaml` override matching the built-in defaults:
+| Setting | Default | Current role |
+| --- | ---: | --- |
+| Minimum schedule interval | 60 seconds | Scheduler resource bound |
+| Schedules | 8 | Scheduler resource bound |
+| Daily runs | 1440 | Historical metadata; no daily admission cap |
+| Concurrent runs | 1 | Mandate occupancy resource bound |
+| Runtime per run | 0 | Inactive compatibility field |
+| Tool calls per run | 0 | Inactive compatibility field |
+| Tokens per run | 0 | Inactive compatibility field |
+| Aggregate tool calls | 0 | Inactive compatibility field |
+| Aggregate tokens | 0 | Inactive compatibility field |
+| External action spend (integer micros) | 0 | Retained spend authorization ceiling |
+| External delivery | false | Retained permission ceiling |
+| Destructive actions | false | Retained permission ceiling |
+
+A complete application `config.yaml` override retaining the built-in resource
+bounds and explicitly zeroing inactive historical execution fields (including
+`max_daily_runs`, whose built-in metadata default is 1440):
 
 ```yaml
 bot_mandates:
   min_schedule_interval_seconds: 60
   max_schedules: 8
-  max_daily_runs: 1440
   max_concurrent_runs: 1
-  max_runtime_seconds: 300
-  max_tool_calls: 100
-  max_tokens: 1000000
-  max_total_tool_calls: 144000
-  max_total_tokens: 1440000000
+  # Historical compatibility metadata only; not execution/admission caps.
+  max_daily_runs: 0
+  max_runtime_seconds: 0
+  max_tool_calls: 0
+  max_tokens: 0
+  max_total_tool_calls: 0
+  max_total_tokens: 0
+  # Retained external-action authority controls; not model operating budgets.
+  max_spend_micros: 0
+  allow_external_delivery: false
+  allow_destructive_actions: false
 ```
 
-Omitted spend and authority fields retain zero/false. These operator settings
-are not permission grants and do not change provider context/output limits.
-Integers avoid NaN/infinity and floating spend ambiguity. Aggregate token/tool
-values remain independently validated finite fields, but are not execution gates.
-External action spend is distinct from model operating cost and retains its
-separate authorization/enforcement boundary.
+These operator settings are not permission grants and do not change provider
+context/output limits. Integer fields avoid NaN/infinity and floating spend
+ambiguity. External action spend is distinct from model operating cost and retains
+its separate authorization/enforcement boundary. Exhausted external-spend
+allowance does not by itself refuse budget-free continuation; a new external-spend
+action still requires dispatch-time authorization under the unchanged mandate.
 
 ### Existing Bots and pinned grants
 
@@ -96,18 +108,21 @@ mandate. Resumes restore cumulative usage rather than reset it; neither pinning
 nor structural comparison turns accounting-only values into execution caps.
 
 Aggregate tokens/tool calls are **lifetime cumulative accounting on the Bot
-ledger, not daily allowances** (`pkg/store/entstore/bot_mandate_quota.go`). Only
-daily-run counts reset at the day boundary. Fresh mandates/default changes do not
-clear usage. Historical explicit values are not inferred to be defaults or migrated.
-Known model costs and unknown costs remain distinguishable; unknown is not zero.
-There is **no bounded cumulative model-cost guarantee** from these records.
+ledger, not daily allowances** (`pkg/store/entstore/bot_mandate_quota.go`). Daily-run
+counts retain day-boundary rollover for accounting only, not admission. Fresh
+mandates/default changes do not clear cumulative usage. Historical explicit values
+are not inferred to be defaults or migrated. Known model costs and unknown costs
+remain distinguishable; unknown is not zero. There is **no bounded cumulative
+model-cost guarantee** from these records.
 
-Cancellation, concurrency exclusion, daily-run/schedule admission, mandate expiry,
-revocation, membership and lease/fence checks remain distinct live controls.
-Operational setup/tool/model-call deadlines and generation-health stall detection
-are not whole-assignment runtime or spending caps. The user's removal of execution
-budget gates is preserved; this document does not restore them or declare the
-remaining team resource-policy decisions accepted.
+Cancellation, concurrency exclusion, schedule-count/minimum-interval admission,
+mandate expiry, revocation, membership, exact scope and lease/fence checks remain
+distinct live controls. Resource-size bounds, single-Home writer/effect-lane
+fencing, external delivery/destructive-action permissions and external-action
+spend authorization also remain in force. Operational setup/tool/model-call
+deadlines and generation-health stall detection are not whole-assignment runtime
+or spending caps. Removing execution budget gates does not remove these security
+and resource controls.
 
 ## Operations and receipts
 

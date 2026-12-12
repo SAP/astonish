@@ -19,7 +19,7 @@ func TestBotWorkSchemaCorrectionDiagnostic(t *testing.T) {
 		truncated         bool
 	}{
 		{"unknown-field", `{"criteria":[{"verdict_note":"private-secret"}]}`, `json: unknown field "verdict_note"`, false},
-		{"nested-type", `{"criteria":[{"verdict":42}]}`, "criteria.verdict", false},
+		{"nested-type", `{"criteria":[{"verdict":42}]}`, "criteria", false},
 		{"escaped-field", "{" + string(fieldJSON) + ":1}", fmt.Sprintf("json: unknown field %q", malicious), false},
 		{"bounded-field", "{" + string(hugeJSON) + ":1}", "json: unknown field", true},
 	} {
@@ -69,8 +69,9 @@ func TestBotWorkSchemaCorrectionDiagnostic(t *testing.T) {
 					if tc.name == "escaped-field" && (strings.Contains(payload, "\n") || strings.Contains(payload, "<system>")) {
 						t.Fatal("malicious field not JSON escaped")
 					}
-					if tc.name == "nested-type" && !strings.Contains(d.DecoderError, "number") {
-						t.Fatal("missing type error")
+					if tc.name == "nested-type" && (!strings.Contains(d.DecoderError, "number") || !strings.Contains(d.DecoderError, "verdict")) {
+						// Go decoder versions differ on array indexes in field paths.
+						t.Fatal("missing field or type error")
 					}
 				}
 				out := store.BotWorkReview{CandidateDigest: "unchanged"}

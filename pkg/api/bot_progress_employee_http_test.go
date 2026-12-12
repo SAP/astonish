@@ -18,8 +18,8 @@ import (
 	"google.golang.org/genai"
 )
 
-// assertProgressReportText counts public text frames, not occurrences of the
-// report identity (which also appears in canonical projection metadata).
+// assertProgressReportText counts canonical outcomes and legacy text frames,
+// not identity occurrences in projection metadata. Mixed/duplicate finals fail.
 func assertProgressReportText(t *testing.T, history, invocationID, wantText string) {
 	t.Helper()
 	scan := bufio.NewScanner(strings.NewReader(history))
@@ -28,15 +28,19 @@ func assertProgressReportText(t *testing.T, history, invocationID, wantText stri
 	var data []string
 	count := 0
 	consume := func() {
-		if event != "text" {
+		if event != "text" && event != store.BotFinalOutcomeKey {
 			return
 		}
 		var payload struct {
 			InvocationID string `json:"invocationId"`
 			Text         string `json:"text"`
+			FinalText    string `json:"final_text"`
 		}
 		if err := json.Unmarshal([]byte(strings.Join(data, "\n")), &payload); err != nil {
 			t.Fatal(err)
+		}
+		if event == store.BotFinalOutcomeKey {
+			payload.Text = payload.FinalText
 		}
 		if payload.InvocationID == invocationID {
 			count++

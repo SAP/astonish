@@ -3,6 +3,7 @@
 package e2eboot
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,10 +24,12 @@ func SandboxNamespace() string {
 	return defaultSandboxNamespace
 }
 
-// DerivePodName converts a session ID into the expected K8s pod name.
+// DerivePodName converts a session ID into the expected K8s pod name. It
+// mirrors pkg/sandbox/k8s podNameForSession: a DNS-safe readable prefix plus a
+// short hash suffix that keeps sanitized/truncated IDs collision-free.
 func DerivePodName(sessionID string) string {
 	const prefix = "astn-sess-"
-	const maxIDLen = 27
+	const maxNameLen = 63
 	clean := strings.ToLower(sessionID)
 	var out []byte
 	for i := range clean {
@@ -37,12 +40,17 @@ func DerivePodName(sessionID string) string {
 			out = append(out, '-')
 		}
 	}
+	sum := sha256.Sum256([]byte(sessionID))
+	suffix := fmt.Sprintf("-%x", sum[:6])
 	s := strings.Trim(string(out), "-")
-	if len(s) > maxIDLen {
-		s = s[:maxIDLen]
+	if s == "" {
+		s = fmt.Sprintf("h%x", sum[:8])
+	}
+	if max := maxNameLen - len(prefix) - len(suffix); len(s) > max {
+		s = s[:max]
 	}
 	s = strings.TrimRight(s, "-")
-	return prefix + s
+	return prefix + s + suffix
 }
 
 // WaitForPodRunning polls kubectl until the named pod reaches Running phase.

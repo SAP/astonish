@@ -39,7 +39,7 @@ func LoadBundledConfigs() (map[string]*FleetConfig, error) {
 				continue
 			}
 			name := entry.Name()
-			if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
+			if !isBundledYAMLName(name) {
 				continue
 			}
 
@@ -63,6 +63,18 @@ func LoadBundledConfigs() (map[string]*FleetConfig, error) {
 	})
 
 	return bundledConfigs, bundledConfigsErr
+}
+
+// isBundledYAMLName reports whether an embedded entry is a real bundled YAML
+// document. The explicit `*.yaml` embed glob also matches hidden files such as
+// macOS AppleDouble sidecars ("._software-dev.yaml") that appear when a tree is
+// copied with bsdtar; those are binary metadata, not templates, and must not
+// break loading of every bundled template.
+func isBundledYAMLName(name string) bool {
+	if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return false
+	}
+	return strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml")
 }
 
 // IsBundledKey reports whether key is an Astonish-shipped (embedded) fleet template.
@@ -108,7 +120,7 @@ func EnsureBundled(dir string) (int, error) {
 
 	written := 0
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || !isBundledYAMLName(entry.Name()) {
 			continue
 		}
 

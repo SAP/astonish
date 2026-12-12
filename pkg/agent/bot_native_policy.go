@@ -47,7 +47,18 @@ func botNativeCallbacks(callbacks []llmagent.BeforeToolCallback, resolve botCall
 			return nil, nil
 		}
 		if employee, ok := called.(*botEmployeeChatTool); ok {
+			// Native dispatch also serves child/node callers without Chat's outer
+			// callback. Check cancellation, but never wait on the worker effect lane.
+			if err := permitBotWorkerTool(ctx, employee); err != nil {
+				return nil, err
+			}
 			return employee.Run(ctx, args)
+		}
+		if inspection, ok := called.(*botEmployeeArtifactInspectionTool); ok {
+			if err := permitBotWorkerTool(ctx, inspection); err != nil {
+				return nil, err
+			}
+			return inspection.Run(ctx, args)
 		}
 		if discovery, ok := called.(*botDiscoveryTool); ok {
 			return discovery.Run(ctx, args)

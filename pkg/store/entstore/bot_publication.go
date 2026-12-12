@@ -707,11 +707,22 @@ func appendEmployeeTerminalPublication(ctx context.Context, tx botDB, rec *botSt
 }
 
 func (r *botRepository) PublishReport(ctx context.Context, q store.BotPublicationRequest) (*store.BotPublication, error) {
+	var result *store.BotPublication
+	err := r.db.Transaction(ctx, func(tx botDB) error {
+		var err error
+		result, err = r.publishReportTx(ctx, tx, q)
+		return err
+	})
+	return result, err
+}
+
+// publishReportTx keeps all legacy/coordinator gates in the caller's transaction.
+func (r *botRepository) publishReportTx(ctx context.Context, tx botDB, q store.BotPublicationRequest) (*store.BotPublication, error) {
 	if q.BotID == uuid.Nil || q.RunID == uuid.Nil {
 		return nil, store.ErrBotInvalid
 	}
 	var result *store.BotPublication
-	err := r.db.Transaction(ctx, func(tx botDB) error {
+	err := func() error {
 		rec, err := r.publicationOwner(ctx, tx, q.BotID)
 		if err != nil {
 			return err
@@ -853,6 +864,13 @@ func (r *botRepository) PublishReport(ctx context.Context, q store.BotPublicatio
 			event.Actions.StateDelta = map[string]any{}
 		}
 		event.Actions.StateDelta[store.BotPublicationKey] = map[string]any{"bot_id": p.BotID, "run_id": p.RunID, "report_sequence": p.ReportSequence, "event_id": p.EventID}
+		if boundOutcome && rec.Bot.Home.ID != uuid.Nil && !outcome.ScheduleCoordinator && presentation == nil && saved.Run.Status.Terminal() && saved.Run.Report.EmployeeMessage != nil && (saved.Run.Report.EmployeeMessage.Origin == store.BotEmployeeMessageAgent || saved.Run.Report.EmployeeMessage.Origin == store.BotEmployeeMessageBlocker) {
+			final, err := BuildBotFinalOutcome(rec.Bot, saved.Run, p)
+			if err != nil {
+				return err
+			}
+			event.Actions.StateDelta[store.BotFinalOutcomeKey] = final
+		}
 		if err := adapter.AppendHomeReport(ctx, rec.Bot, event); err != nil {
 			return err
 		}
@@ -866,7 +884,8 @@ func (r *botRepository) PublishReport(ctx context.Context, q store.BotPublicatio
 		}
 		result = p
 		return nil
-	})
+
+	}()
 	return result, err
 }
 
@@ -1056,4 +1075,61 @@ func (r *botRepository) FinishNotification(ctx context.Context, q store.BotNotif
 		n.Reason = "transport confirmed delivery"
 		return insertPublicationActivity(ctx, tx, rec, q.RunID, store.BotActivityNotification, notificationKey(q.RunID, q.BindingID, p.ReportSequence, "delivered"), n, publicationTime(q.Now, r))
 	})
+}
+
+// BuildBotFinalOutcome projects a verified immutable publication source. Callers
+// must read both source and receipt from the scoped committed store, not model data.
+func BuildBotFinalOutcome(b store.Bot, source store.BotRun, p *store.BotPublication) (*store.BotFinalOutcome, error) {
+	if p == nil || !p.EmployeeSpeech || p.Suppressed || !source.Status.Terminal() || source.Report.EmployeeMessage == nil || (source.Report.EmployeeMessage.Origin != store.BotEmployeeMessageAgent && source.Report.EmployeeMessage.Origin != store.BotEmployeeMessageBlocker) || source.Work == nil || source.Work.Protocol != store.BotWorkProtocolAgentLedV1 || source.BotID != b.ID || source.ID != p.RunID || source.StateSequence != p.ReportSequence || source.StateCommittedAt.IsZero() || p.BotID != b.ID || p.HomeSessionID != b.HomeSessionID || p.SourceSessionID != source.SessionID || p.SourceUserEventID != source.UserEventID || p.ReportDigest != source.Report.EmployeeMessageSourceDigest(source.Status) || p.Text != source.Report.EmployeeMessage.Text || p.EventID != store.BotPublicationEventID(source.ID, source.StateSequence) {
+		return nil, store.ErrBotInvalid
+	}
+	publicationID, err := uuid.Parse(p.EventID)
+	if err != nil {
+		return nil, store.ErrBotInvalid
+	}
+	file, err := p.FilePublication()
+	if err != nil {
+		return nil, err
+	}
+	expected := *p
+	expected.Artifacts = source.Report.Artifacts
+	expectedFile, err := expected.FilePublication()
+	if err != nil || !reflect.DeepEqual(file, expectedFile) {
+		return nil, store.ErrBotInvalid
+	}
+	o := &store.BotFinalOutcome{SchemaVersion: store.BotFinalOutcomeSchemaVersion, PublicationID: publicationID, EventID: p.EventID, BotID: b.ID, HomeID: b.Home.ID, HomeSessionID: b.HomeSessionID, RunID: source.ID, RunState: store.BuildBotRunState(b, source), FinalText: p.Text, FilePublication: file}
+	if err := o.Validate(); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+func (s *personalBotStore) ReadBotFinalOutcome(ctx context.Context, bot store.BotID, run store.RunID, sequence int64) (*store.BotFinalOutcome, error) {
+	return s.repository().ReadBotFinalOutcome(ctx, bot, run, sequence)
+}
+func (s *teamBotStore) ReadBotFinalOutcome(ctx context.Context, bot store.BotID, run store.RunID, sequence int64) (*store.BotFinalOutcome, error) {
+	return s.repository().ReadBotFinalOutcome(ctx, bot, run, sequence)
+}
+func (r *botRepository) ReadBotFinalOutcome(ctx context.Context, bot store.BotID, run store.RunID, sequence int64) (*store.BotFinalOutcome, error) {
+	p, err := r.ReadBotPublication(ctx, bot, run, sequence)
+	if err != nil {
+		return nil, err
+	}
+	b, err := r.Get(ctx, bot)
+	if err != nil {
+		return nil, err
+	}
+	source, exact, err := committedPublicationReport(ctx, r.db, bot, run, sequence)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := r.db.ReadRun(ctx, bot, run)
+	if err != nil {
+		return nil, err
+	}
+	outcome, ok := stored.EmployeeOutcomes[exact]
+	if !ok || outcome.ScheduleCoordinator {
+		return nil, store.ErrBotInvalid
+	}
+	return BuildBotFinalOutcome(*b, source, p)
 }

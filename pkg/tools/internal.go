@@ -229,7 +229,9 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 				info, err := os.Stat(args.Path)
 				if err == nil {
 					currentMtime := info.ModTime().UnixNano()
-					if currentMtime == entry.MtimeNs {
+					// Coarse filesystem timestamps can keep mtime equal across a
+					// rewrite; a size change always invalidates the entry.
+					if currentMtime == entry.MtimeNs && info.Size() == entry.SizeBytes {
 						// Cache hit — file unchanged
 						slog.Info("file_read_cache", "hit", true, "path", args.Path, "offset", offset, "limit", limit)
 						rangeStr := ""
@@ -322,6 +324,7 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 			cacheKey := buildCacheKey(args.Path, offset, limit)
 			cache.Set(cacheKey, CacheEntry{
 				MtimeNs:    info.ModTime().UnixNano(),
+				SizeBytes:  info.Size(),
 				TotalLines: totalLines,
 				Offset:     offset,
 				Limit:      limit,

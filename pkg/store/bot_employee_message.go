@@ -304,6 +304,7 @@ const (
 	BotEmployeeReasonToolUnavailable        BotEmployeeFailureReason = "tool_unavailable"
 	BotEmployeeReasonProviderOutputLimit    BotEmployeeFailureReason = "provider_output_limit_unsupported"
 	BotEmployeeReasonTimeout                BotEmployeeFailureReason = "model_timeout"
+	BotEmployeeReasonAttachment             BotEmployeeFailureReason = "attachment_unsupported"
 	BotEmployeeReasonResearchInadequate     BotEmployeeFailureReason = "research_inadequate"
 	BotEmployeeReasonAgentUnverifiedEffects BotEmployeeFailureReason = "agent_effects_unverified"
 	BotEmployeeReasonAgentNoResult          BotEmployeeFailureReason = "agent_result_unavailable"
@@ -332,7 +333,7 @@ const (
 
 func BotOperationalBlockerReason(reason BotEmployeeFailureReason) bool {
 	switch reason {
-	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout:
+	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout, BotEmployeeReasonAttachment:
 		return true
 	default:
 		return false
@@ -351,6 +352,8 @@ func EmployeeReasonDetails(reason BotEmployeeFailureReason) (string, string) {
 		return "The selected provider cannot enforce the output limit required for the next model request.", "Select a provider with output-limit support or review the allowance; the next request was not sent."
 	case BotEmployeeReasonTimeout:
 		return "The model or execution step timed out before its outcome could be confirmed.", "Review saved outputs and any external destination before resuming to avoid duplicate actions; no retry has been started."
+	case BotEmployeeReasonAttachment:
+		return "I couldn't start because an attached file can't be read as UTF-8 text (for example a PDF, binary or empty file).", "Attach the content as a text or Markdown file, or paste it into the message, then send it again; no work was started."
 	case BotEmployeeReasonResearchInadequate:
 		return "I don't have enough verified source coverage to provide the requested answer.", "The assignment remains incomplete."
 	case BotEmployeeReasonAgentUnverifiedEffects:
@@ -457,7 +460,7 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 		kind = BotReportFailureExecutionFormat
 	case BotEmployeeReasonInterrupted, BotEmployeeReasonOwnerCancelled, BotEmployeeReasonSuperseded:
 		kind = BotReportFailureInterrupted
-	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout:
+	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout, BotEmployeeReasonAttachment:
 	case BotEmployeeReasonResearchInadequate, BotEmployeeReasonAgentUnverifiedEffects, BotEmployeeReasonAgentNoResult, BotEmployeeReasonEmailTransport, BotEmployeeReasonMixedControl, BotEmployeeReasonUnknown, BotEmployeeReasonUnverified, BotEmployeeReasonForbidden, BotEmployeeReasonUnsupported, BotEmployeeReasonExpired, BotEmployeeReasonNotFound, BotEmployeeReasonInvalid, BotEmployeeReasonConflict:
 	default:
 		reason = BotEmployeeReasonUnknown

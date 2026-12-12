@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -376,10 +377,13 @@ func botSpendRetry(ctx context.Context, fn func() error) error {
 		if !botSpendTransient(err) {
 			return err
 		}
-		if attempt >= 15 {
+		// Contended SQLite writers on a loaded host can need well over the
+		// old ~140ms window. Bound by attempts, with jittered capped backoff.
+		if attempt >= 63 {
 			return store.ErrBotConflict
 		}
-		timer := time.NewTimer(time.Duration(attempt+1) * time.Millisecond)
+		backoff := time.Duration(min(attempt+1, 20)) * time.Millisecond
+		timer := time.NewTimer(backoff + time.Duration(rand.Int64N(int64(backoff))))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

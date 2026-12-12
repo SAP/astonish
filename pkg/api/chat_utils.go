@@ -334,6 +334,28 @@ func (p *SessionEventProjector) ProjectBot(ctx context.Context, row store.BotTra
 				}
 			}
 			if image := part.InlineData; image != nil {
+				if clean.Content.Role == "user" {
+					// User uploads are attachment metadata on their message, never
+					// standalone model images. Only raster bytes are needed for
+					// thumbnails; documents are shown as named file chips.
+					att := map[string]any{"filename": image.DisplayName, "mimeType": image.MIMEType, "size": len(image.Data)}
+					if strings.HasPrefix(image.MIMEType, "image/") {
+						att["data"] = base64.StdEncoding.EncodeToString(image.Data)
+					}
+					attached := false
+					for i := len(out.Events) - 1; i >= 0; i-- {
+						if out.Events[i].Type == "user_message" {
+							list, _ := out.Events[i].Data["attachments"].([]map[string]any)
+							out.Events[i].Data["attachments"] = append(list, att)
+							attached = true
+							break
+						}
+					}
+					if !attached {
+						appendEvent("user_message", map[string]any{"text": "", "invocationId": clean.InvocationID, "attachments": []map[string]any{att}})
+					}
+					continue
+				}
 				appendEvent("image", map[string]any{"data": base64.StdEncoding.EncodeToString(image.Data), "mimeType": image.MIMEType})
 			}
 		}

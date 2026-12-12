@@ -1260,7 +1260,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
     // Bot ADK envelopes feed this same reducer, never a second transcript store.
     if (botThreadRef.current && eventType === 'user_message') {
-      setMessages(prev => [...finalizeStreamingAgentText(prev), { type: 'user', content: String(data.text || ''), eventId: String(data.eventId || '') }])
+      const attachments = Array.isArray(data.attachments) ? (data.attachments as AttachmentInfo[]).filter(a => a && typeof a.mimeType === 'string') : undefined
+      setMessages(prev => [...finalizeStreamingAgentText(prev), { type: 'user', content: String(data.text || ''), eventId: String(data.eventId || ''), ...(attachments?.length ? { attachments } : {}) }])
       return
     }
     if (botThreadRef.current && eventType === 'turn_complete') { setMessages(finalizeStreamingAgentText); return }

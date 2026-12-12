@@ -1516,6 +1516,19 @@ it.each(['dark', 'light'])('renders trusted mixed speech and canonical file deli
   }
 })
 
+it('renders Bot user attachments as file chips, not broken images, on live and restore', async () => {
+  for (const replay of [false, true]) {
+    const view = render(<StudioChat theme="dark" initialSessionId="bot-home" hideSidebar botThread={{ botId: 'bot', scope: 'personal', readOnly: true, onSend: vi.fn() }} />)
+    await waitFor(() => expect(connectBotEvents).toHaveBeenCalled())
+    const stream = vi.mocked(connectBotEvents).mock.calls.at(-1)![0]
+    await act(async () => { stream.onEvent('user_message', { text: 'Use the attached skill', eventId: 'u', attachments: [{ filename: 'SKILL.md', mimeType: 'text/markdown', size: 335872 }, { filename: 'shot.png', mimeType: 'image/png', size: 4, data: 'dXNlcg==' }] }); if (replay) stream.onReplayComplete?.() })
+    expect(screen.getByText('SKILL.md')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Screenshot' })).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'data:image/png;base64,dXNlcg==')
+    view.unmount()
+  }
+})
+
 it('renders immutable ready as a deduplicated neutral boundary before final Employee text on live and restore', async () => {
   const artifact = { id: 'a', home_id: 'h', relative_path: 'generated/image.bin', sha256: 'a'.repeat(64), size_bytes: 1, media_type: 'application/octet-stream', title: 'Saved image' }
   const ready = { schema_version: 1, bot_id: 'bot', run_id: 'run', home_id: 'h', home_session_id: 'bot-home', artifact_id: 'a', event_id: 'bot-artifact-ready:a', sequence: 1, ready_at: '2026-12-01T00:00:00Z', artifact, review_state: 'pending' }

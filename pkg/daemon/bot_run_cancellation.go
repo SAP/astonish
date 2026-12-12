@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/SAP/astonish/pkg/bot"
@@ -54,7 +55,7 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	}
 	p, ok := execution.PrincipalFromContext(c)
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser || p.Subject != b.OwnerID.String() {
-		return store.ErrBotForbidden
+		return fmt.Errorf("owner principal: %w", store.ErrBotForbidden)
 	}
 	// Join local host work before physical teardown; failure still takes the
 	// destructive path and is never promoted to a retained-release receipt.
@@ -84,6 +85,9 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	}
 	if executors, ok := repo.(store.BotRunExecutorStore); ok {
 		control, lookupErr := executors.GetBotRunExecutor(c, id, rid, run.Lease.Fence)
+		if lookupErr != nil && !errors.Is(lookupErr, store.ErrBotNotFound) {
+			lookupErr = fmt.Errorf("executor lookup: %w", lookupErr)
+		}
 		if lookupErr == nil {
 			physical, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend)
 			if control == nil || control.State == store.BotExecutorRestoredHeld {
@@ -148,11 +152,11 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 					err = physical.RevokeBotRunExecutor(c, identity)
 				}
 				if err != nil {
-					return err
+					return fmt.Errorf("release executor: %w", err)
 				}
 				internal = store.WithBotExecutorQuiescenceVerifier(internal, physical.VerifyBotRunExecutor)
 				if err = executors.ConfirmBotRunExecutorQuiesced(internal, identity); err != nil {
-					return err
+					return fmt.Errorf("confirm quiesced: %w", err)
 				}
 				if run.Status.Terminal() || handoff {
 					// FinishRun durably cleared the active lease and advanced the root

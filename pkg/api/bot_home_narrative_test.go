@@ -51,7 +51,10 @@ func TestBotHomeNarrativeUserAttachmentsLiveRestore(t *testing.T) {
 				t.Fatal("private content leaked")
 			}
 			if role == "user" {
-				if len(projection.Events) != 2 || projection.Events[0].Type != "user_message" || projection.Events[1].Type != "image" {
+				// User uploads are attachment metadata on their message; only
+				// raster bytes are carried, for thumbnails.
+				atts, _ := projection.Events[0].Data["attachments"].([]map[string]any)
+				if len(projection.Events) != 1 || projection.Events[0].Type != "user_message" || len(atts) != 1 || atts[0]["mimeType"] != "image/png" || atts[0]["data"] == nil {
 					t.Errorf("user image not serialized once: %+v", projection.Events)
 				}
 				var restored session.Event

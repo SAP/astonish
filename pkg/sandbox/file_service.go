@@ -81,6 +81,7 @@ func (s *FileService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	roots, err := openFileServiceRoots(s.root, g, g.Operation == "ensure")
 	if err != nil {
+		slog.Warn("file service resource unavailable", "operation", g.Operation, "domain", g.Domain, "error", err)
 		http.Error(w, "resource unavailable", 403)
 		return
 	}

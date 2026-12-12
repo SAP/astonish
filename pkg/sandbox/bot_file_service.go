@@ -331,6 +331,7 @@ func (s *BotFileService) Open(ctx context.Context, h *BotHomeBinding, q map[stri
 	if q["private"] == true {
 		domain = FileServiceContent
 	}
+	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
@@ -347,7 +348,7 @@ func (s *BotFileService) Open(ctx context.Context, h *BotHomeBinding, q map[stri
 		<-done
 		return nil, err
 	}
-	return &store.BotFileStream{Entry: entry, ReadCloser: &botServiceStream{Reader: reader, pipe: pr, cancel: cancel, done: done}}, nil
+	return &store.BotFileStream{Entry: entry, ReadCloser: &botServiceStream{Reader: reader, pipe: pr, cancel: cancel, done: done, parent: parent}}, nil
 }
 
 type botServiceStream struct {
@@ -357,6 +358,9 @@ type botServiceStream struct {
 	done   chan error
 	once   sync.Once
 	err    error
+	// parent is the caller's context. Its cancellation is a real terminal
+	// failure; only the stream's own Close-triggered cancellation is benign.
+	parent context.Context
 }
 
 func (s *botServiceStream) Read(p []byte) (int, error) {
@@ -371,12 +375,16 @@ func (s *botServiceStream) Read(p []byte) (int, error) {
 }
 func (s *botServiceStream) Close() error {
 	s.once.Do(func() {
+		callerErr := s.parent.Err()
 		s.cancel()
 		s.pipe.Close()
 		s.err = <-s.done
 		// Closing before EOF is a caller decision (for example a bounded
-		// media-type prefix read). The cancellation it causes is not a failure.
-		if errors.Is(s.err, context.Canceled) || errors.Is(s.err, io.ErrClosedPipe) {
+		// media-type prefix read). The cancellation it causes is not a failure,
+		// but a cancelled caller context remains a terminal failure.
+		if callerErr != nil {
+			s.err = errors.Join(s.err, callerErr)
+		} else if errors.Is(s.err, context.Canceled) || errors.Is(s.err, io.ErrClosedPipe) {
 			s.err = nil
 		}
 	})

@@ -220,10 +220,48 @@ type BotWorkAttachment struct {
 	Size           int    `json:"size"`
 	Text           string `json:"text,omitempty"`
 	Blocker        string `json:"blocker,omitempty"`
+	// Referenced marks complete UTF-8 text that exceeds the pinned contract
+	// budget. Its full original bytes remain in the admitted user message the
+	// agent receives; only the identity is pinned here, never a truncation.
+	Referenced bool `json:"referenced,omitempty"`
+	// Excerpt is a bounded leading prefix of a referenced attachment, only
+	// for reviewers; it never replaces the complete text the agent received.
+	Excerpt string `json:"excerpt,omitempty"`
+}
+
+// BotWorkMaxAttachmentExcerpt bounds a referenced attachment's reviewer excerpt.
+const BotWorkMaxAttachmentExcerpt = 4 << 10
+
+// ReviewText is what an assessor may see for an attachment: complete pinned
+// text, or for a referenced attachment an explicit notice plus its excerpt,
+// so review never mistakes "not reproduced here" for "empty".
+func (a BotWorkAttachment) ReviewText() string {
+	if !a.Referenced {
+		return a.Text
+	}
+	notice := fmt.Sprintf("[Attachment %q (%s, %d bytes, sha256 %s): the complete text was delivered verbatim to the agent in the owner's message. It is too large to reproduce here; only its leading excerpt follows. Do not treat it as empty or unreadable, and do not flag requirements that may come from its unshown remainder as unsupported.]", a.Filename, a.MimeType, a.Size, a.SHA256)
+	if a.Excerpt == "" {
+		return notice
+	}
+	return notice + "\n" + a.Excerpt
+}
+
+// HasAttachmentBlocker reports a pinned attachment that prevents execution.
+func (w *BotWorkState) HasAttachmentBlocker() bool {
+	if w == nil {
+		return false
+	}
+	for _, a := range w.Contract.Attachments {
+		if a.Blocker != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // PinBotWorkAttachments only supports complete UTF-8 textual sources. Unknown
-// binary/multimodal sources and oversized text explicitly prevent assessment.
+// binary/multimodal sources explicitly prevent assessment. Oversized complete
+// text is pinned by identity and delivered whole in the admitted message.
 func PinBotWorkAttachments(files []ChatFile) []BotWorkAttachment {
 	var out []BotWorkAttachment
 	remaining := BotWorkMaxContractBytes / 2
@@ -260,7 +298,21 @@ func PinBotWorkAttachments(files []ChatFile) []BotWorkAttachment {
 				}
 			}
 			if a.Text == "" {
-				a.Blocker = "Complete attachment text exceeds the assessment limit; original bytes remain saved."
+				// Complete text is delivered to the agent in the admitted
+				// message; the contract pins its identity plus a bounded,
+				// rune-aligned leading excerpt for reviewers. Never a substitute.
+				a.Referenced = true
+				n := min(len(f.Data), BotWorkMaxAttachmentExcerpt, max(remaining/2, 0))
+				for n > 0 && !utf8.Valid(f.Data[:n]) {
+					n--
+				}
+				if n > 0 {
+					excerpt, _ := json.Marshal(string(f.Data[:n]))
+					if len(excerpt) <= remaining {
+						a.Excerpt = string(f.Data[:n])
+						remaining -= len(excerpt)
+					}
+				}
 			}
 		}
 		out = append(out, a)
@@ -770,7 +822,7 @@ func NewBotWorkState(contract BotWorkContract) *BotWorkState {
 		w.Unresolved = []string{"The complete requirement sources exceed the assessment limit; no requirements were discarded."}
 	}
 	for _, a := range w.Contract.Attachments {
-		if a.Blocker != "" || a.Text == "" {
+		if a.Blocker != "" || (a.Text == "" && !a.Referenced) {
 			w.Phase = BotWorkBlocked
 			w.Unresolved = append(w.Unresolved, a.SourceID+": attachment requirements cannot be inspected. "+a.Blocker)
 		}
@@ -841,7 +893,11 @@ func (w *BotWorkState) Validate() error {
 			return ErrBotInvalid
 		}
 		attachmentIDs[a.SourceID] = true
-		if a.Blocker != "" || a.Text == "" {
+		if a.Referenced {
+			if a.Blocker != "" || a.Text != "" || a.Size <= 0 {
+				return ErrBotInvalid
+			}
+		} else if a.Blocker != "" || a.Text == "" {
 			if w.Phase != BotWorkBlocked && w.Phase != BotWorkInterrupted {
 				return ErrBotInvalid
 			}

@@ -234,7 +234,7 @@ func employeeFacts(status store.RunStatus, report store.BotReport, cause error) 
 	if errors.As(cause, &blocker) {
 		reason := store.BotEmployeeFailureReason(blocker.OperationalBlockerReason())
 		switch reason {
-		case store.BotEmployeeReasonMediaEstimator, store.BotEmployeeReasonCachedEstimator, store.BotEmployeeReasonToolUnavailable, store.BotEmployeeReasonProviderOutputLimit, store.BotEmployeeReasonTimeout:
+		case store.BotEmployeeReasonMediaEstimator, store.BotEmployeeReasonCachedEstimator, store.BotEmployeeReasonToolUnavailable, store.BotEmployeeReasonProviderOutputLimit, store.BotEmployeeReasonTimeout, store.BotEmployeeReasonAttachment:
 			f.Reason = employeeFailureReason(reason)
 		}
 	}

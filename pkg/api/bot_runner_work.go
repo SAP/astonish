@@ -1415,7 +1415,13 @@ func runBotAgentWork(ctx context.Context, req bot.RunRequest, resources *BotChat
 		}
 	}()
 	if w.Phase != store.BotWorkWorking || (w.EmployeeReviewPolicy != "" && (w.Candidate != nil || w.EmployeeReviewPending || w.EmployeeRepairPending)) {
-		result, err = botChatFailure(bot.ErrorBlocked, errors.New("work is not executable; use an authorized continuation"))
+		cause := errors.New("work is not executable; use an authorized continuation")
+		if w.Phase == store.BotWorkBlocked && w.HasAttachmentBlocker() {
+			// Closed owner-facing reason: the admitted attachment itself
+			// prevented work, not an unexplained operational failure.
+			cause = &execution.OperationalBlocker{Reason: string(store.BotEmployeeReasonAttachment), Cause: cause}
+		}
+		result, err = botChatFailure(bot.ErrorBlocked, cause)
 		return
 	}
 	stop := func(cause error) (bot.RunResult, error) {

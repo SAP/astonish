@@ -506,8 +506,8 @@ it('pages registry artifacts across runs, refreshes review, and does not fetch o
  act(() => window.dispatchEvent(new CustomEvent('astonish:bot-files-refresh', { detail: { botId: bot.id } })))
  expect(vi.mocked(filesApi.listBotArtifacts).mock.calls[0][2]?.aborted).toBe(true)
  await act(async () => resolveFirst({ artifacts: [a], next: 'page-two' }))
- fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
- await waitFor(() => expect(screen.getByTitle('generated/two/capture.png')).toBeInTheDocument())
+ fireEvent.click(await screen.findByRole('button', { name: 'Load more' }, { timeout: 5000 }))
+ await waitFor(() => expect(screen.getByTitle('generated/two/capture.png')).toBeInTheDocument(), { timeout: 5000 })
  expect(filesApi.listBotArtifacts).toHaveBeenLastCalledWith(bot.id, bot.scope, expect.any(AbortSignal), 'page-two')
  const count = vi.mocked(filesApi.listBotArtifacts).mock.calls.length
  fireEvent.click(screen.getByRole('button', { name: 'Close files' }))

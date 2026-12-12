@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -176,6 +177,8 @@ func botHTTPError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrBotUnsupported):
 		http.Error(w, "Bot operation unavailable", http.StatusServiceUnavailable)
 	default:
+		// Internal causes never reach the client body; log them for operators.
+		slog.Warn("bot request failed", "error", err)
 		http.Error(w, "Bot storage operation failed", http.StatusInternalServerError)
 	}
 }

@@ -3,6 +3,7 @@ package launcher
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/SAP/astonish/pkg/client"
 	"github.com/SAP/astonish/pkg/store"
@@ -84,13 +85,24 @@ func botTranscriptEvents(frame client.SSEEvent) ([]events.Event, error) {
 		return []events.Event{events.NewSystem("Bot requested an answer. Use /bots approvals for the current durable interaction.")}, nil
 	case "user_message":
 		var p struct {
-			Text string `json:"text"`
+			Text        string `json:"text"`
+			Attachments []struct {
+				Filename string `json:"filename"`
+			} `json:"attachments"`
 		}
 		if err := json.Unmarshal(data, &p); err != nil {
 			return nil, err
 		}
-		if p.Text != "" {
-			return []events.Event{events.NewUser(p.Text)}, nil
+		text := p.Text
+		for _, a := range p.Attachments {
+			name := a.Filename
+			if name == "" {
+				name = "file"
+			}
+			text = strings.TrimSpace(text + "\n[attached " + name + "]")
+		}
+		if text != "" {
+			return []events.Event{events.NewUser(text)}, nil
 		}
 		return nil, nil
 	case "text":

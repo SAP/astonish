@@ -113,6 +113,12 @@ func openFileServiceRootsWithDetector(root *os.File, g FileServiceGrant, create 
 		r.control, err = publicDir(gen, []string{"control"}, false, RootIDMapV1)
 	}
 	if err == nil {
+		// Bound control growth before its entry-budget validation: every
+		// operation leaves a lock and a receipt, so without retention a
+		// long-lived resource eventually exceeds the budget and is denied.
+		err = pruneFileServiceControl(r.control, time.Now())
+	}
+	if err == nil {
 		err = validatePublicTree(r.private, RootIDMapV1, true)
 	}
 	if err == nil {
@@ -228,6 +234,86 @@ func openFileServiceRootsWithDetector(root *os.File, g FileServiceGrant, create 
 	}
 	return r, nil
 }
+
+// fileServiceReceiptRetention exceeds the maximum grant lifetime (5 minutes),
+// so no capability can still reconcile a pruned terminal receipt.
+const fileServiceReceiptRetention = 15 * time.Minute
+
+// pruneFileServiceControl removes only provably idle per-operation state:
+// lock files no live operation holds, and terminal (durable/failed) receipts
+// older than the retention window. Started/approved/uncertain receipts, purge
+// claims, staging files and markers are always kept. Entries are unlinked by
+// confined name after a no-follow regular-file check; nothing is followed.
+func pruneFileServiceControl(control *os.File, now time.Time) error {
+	if err := unix.Flock(int(control.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(control.Fd()), unix.LOCK_UN)
+	d, err := homeOpen(control, ".", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	removed := false
+	for scanned := 0; scanned < 1<<16; {
+		entries, e := d.ReadDir(256)
+		for _, entry := range entries {
+			scanned++
+			name := entry.Name()
+			var st unix.Stat_t
+			if unix.Fstatat(int(control.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+				continue
+			}
+			if id, ok := strings.CutPrefix(name, "lock-"); ok {
+				// Purge identities are deterministic and reconciled forever.
+				if !store.CanonicalFileStorageUUID(id) || unix.Fstatat(int(control.Fd()), "claim-"+id, &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
+					continue
+				}
+				lock, oe := homeOpen(control, name, unix.O_RDWR, 0)
+				if oe != nil {
+					continue
+				}
+				if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
+					if unix.Unlinkat(int(control.Fd()), name, 0) == nil {
+						removed = true
+					}
+					_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+				}
+				lock.Close()
+				continue
+			}
+			if !store.CanonicalFileStorageUUID(name) || now.Sub(time.Unix(st.Mtim.Sec, st.Mtim.Nsec)) < fileServiceReceiptRetention || unix.Fstatat(int(control.Fd()), "claim-"+name, &unix.Stat_t{}, unix.AT_SYMLINK_NOFOLLOW) == nil {
+				continue
+			}
+			f, oe := homeFile(control, name)
+			if oe != nil {
+				continue
+			}
+			raw, re := io.ReadAll(io.LimitReader(f, 4097))
+			f.Close()
+			var receipt FileServiceReceipt
+			if re != nil || len(raw) > 4096 || json.Unmarshal(raw, &receipt) != nil || receipt.OperationID != name {
+				continue
+			}
+			if receipt.State == FileServiceDurable || receipt.State == FileServiceFailed {
+				if unix.Unlinkat(int(control.Fd()), name, 0) == nil {
+					removed = true
+				}
+			}
+		}
+		if e != nil {
+			if e == io.EOF {
+				break
+			}
+			return e
+		}
+	}
+	if removed {
+		return control.Sync()
+	}
+	return nil
+}
+
 func (r *fileServiceRoots) begin(g FileServiceGrant) error {
 	lock, err := homeOpen(r.control, "lock-"+g.OperationID, unix.O_RDWR|unix.O_CREAT, 0600)
 	if err != nil {

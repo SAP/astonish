@@ -45,7 +45,6 @@ func TestBotWorkAttachedSpecificationCoverage(t *testing.T) {
 func TestBotWorkUninspectableAttachmentsBlock(t *testing.T) {
 	for _, f := range []ChatFile{
 		{Filename: "spec.pdf", MimeType: "application/pdf", Data: []byte("binary")},
-		{Filename: "spec.txt", MimeType: "text/plain", Data: []byte(strings.Repeat("x", BotWorkMaxContractBytes+1))},
 		{Filename: "missing.txt", MimeType: "text/plain"},
 		{Filename: "binary.txt", MimeType: "text/plain", Data: []byte{0xff, 0, 1}},
 	} {
@@ -72,6 +71,52 @@ func TestBotWorkUninspectableAttachmentsBlock(t *testing.T) {
 				t.Fatal("blocker bypassed")
 			}
 		})
+	}
+}
+
+func TestBotWorkLargeTextAttachmentIsReferencedNotBlocked(t *testing.T) {
+	skill := "---\nname: big-skill\n---\n" + strings.Repeat("Use the documented production steps.\n", 9000)
+	c := attachmentWorkContract()
+	c.Attachments = PinBotWorkAttachments([]ChatFile{{Filename: "SKILL.md", MimeType: "text/markdown", Data: []byte(skill)}})
+	a := c.Attachments[0]
+	if !a.Referenced || a.Text != "" || a.Blocker != "" || a.Size != len(skill) || a.SHA256 == "" {
+		t.Fatalf("large text was not pinned by identity: %+v", a)
+	}
+	w := NewBotAgentWorkState(c)
+	if w.Phase != BotWorkWorking || len(w.Unresolved) != 0 || w.HasAttachmentBlocker() {
+		t.Fatalf("large text attachment blocked work: phase=%s unresolved=%v", w.Phase, w.Unresolved)
+	}
+	if err := w.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(w.Contract)
+	if len(raw) > BotWorkMaxContractBytes {
+		t.Fatal("large attachment copied into contract metadata")
+	}
+	if a.Excerpt == "" || !strings.HasPrefix(skill, a.Excerpt) || len(a.Excerpt) > BotWorkMaxAttachmentExcerpt {
+		t.Fatalf("referenced attachment lacks bounded reviewer excerpt: %d", len(a.Excerpt))
+	}
+	if review := a.ReviewText(); !strings.Contains(review, "delivered verbatim to the agent") || !strings.Contains(review, "name: big-skill") || strings.Contains(review, skill) {
+		t.Fatal("reviewer text must state the attachment is not empty and carry only an excerpt")
+	}
+	forged := w.Clone()
+	forged.Contract.Attachments[0].Blocker = "x"
+	forged.RequirementsDigest = botWorkDigest(forged.Contract)
+	if forged.Validate() == nil {
+		t.Fatal("referenced attachment accepted a blocker")
+	}
+	pdf := attachmentWorkContract()
+	pdf.Attachments = PinBotWorkAttachments([]ChatFile{{Filename: "spec.pdf", MimeType: "application/pdf", Data: []byte("binary")}})
+	if blocked := NewBotAgentWorkState(pdf); blocked.Phase != BotWorkBlocked || !blocked.HasAttachmentBlocker() {
+		t.Fatal("unsupported attachment no longer blocks")
+	}
+}
+
+func TestBotWorkAttachmentBlockerExplainsReason(t *testing.T) {
+	report := BotReport{Failure: &BotReportFailure{Kind: BotReportFailureOperational, Reason: BotEmployeeReasonAttachment}, Work: &BotWorkProjection{Protocol: BotWorkProtocolAgentLedV1, Phase: BotWorkBlocked}}
+	m := NewBotEmployeeFallback(RunFailed, report, BotEmployeeReasonAttachment)
+	if m.Reason != BotEmployeeReasonAttachment || !strings.Contains(m.Text, "attached file") || strings.Contains(m.Text, "No publishable final answer") {
+		t.Fatalf("attachment blocker not explained: %+v", m)
 	}
 }
 

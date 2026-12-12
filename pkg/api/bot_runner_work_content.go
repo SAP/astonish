@@ -106,7 +106,7 @@ func botContentInput(w *store.BotWorkState) botWorkContentInput {
 	}
 	for _, a := range w.Contract.Attachments {
 		if a.Blocker == "" {
-			in.OwnerScope[a.SourceID] = a.Text
+			in.OwnerScope[a.SourceID] = a.ReviewText()
 		}
 	}
 	for i, o := range w.Candidate.Observations {

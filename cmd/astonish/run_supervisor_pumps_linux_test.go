@@ -61,11 +61,13 @@ func supervisorPumpServer(t *testing.T, modes ...string) (string, <-chan struct{
 
 type supervisorTrackedInput struct {
 	*io.PipeReader
-	active atomic.Int32
-	joined chan struct{}
+	active  atomic.Int32
+	started atomic.Bool
+	joined  chan struct{}
 }
 
 func (r *supervisorTrackedInput) Read(p []byte) (int, error) {
+	r.started.Store(true)
 	r.active.Add(1)
 	defer func() {
 		r.active.Add(-1)
@@ -139,10 +141,14 @@ func TestRunSupervisorFramedInputJoined(t *testing.T) {
 	if tracked.active.Load() != 0 {
 		t.Fatal("result published with input read active")
 	}
+	// The pump may be cancelled before its first read when the result arrives
+	// immediately; any read that did start must have been joined.
 	select {
 	case <-tracked.joined:
 	default:
-		t.Fatal("input was not joined")
+		if tracked.started.Load() {
+			t.Fatal("input was not joined")
+		}
 	}
 	if !strings.Contains(out.String(), `"exit_code":37`) {
 		t.Fatal(out.String())

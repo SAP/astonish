@@ -6,6 +6,8 @@ export const RunStatus = { Queued: 'queued', Running: 'running', Waiting: 'waiti
 export const BotTerminalReason = { NoAnswer: 'no_eligible_answer' } as const
 export interface BotRunState {
   terminal_reason?: typeof BotTerminalReason[keyof typeof BotTerminalReason]
+  /** Canonical server-built explanation and next step for a no-answer terminal state. */
+  terminal_message?: string
   progress?: BotProgressProjection; committed_at?: string
   work?: BotRun['work']
   schema_version: number; bot_id: string; run_id: string; session_id: string; home_session_id: string

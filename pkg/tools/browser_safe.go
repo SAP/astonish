@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
@@ -27,6 +28,17 @@ func ensureBrowserSessionAndContext(mgr *browser.Manager, ctx tool.Context) {
 	if reqCtx, ok := any(ctx).(context.Context); ok {
 		mgr.SetRequestContext(reqCtx)
 	}
+}
+
+// recordBrowserGuardRejection attests that the navigation guard refused the
+// exact invocation before any browser operation started. Bot progress then
+// settles the call as not executed instead of uncertain, so a blocked URL is
+// ordinary tool feedback rather than a run-stopping unsettled dispatch.
+func recordBrowserGuardRejection(ctx tool.Context, name string, args any) {
+	if ctx == nil || !bot.ToolOutcomesEnabled(ctx) || ctx.FunctionCallID() == "" {
+		return
+	}
+	bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(ctx, ctx.FunctionCallID(), name, args, bot.ToolFeedbackCorrectCall))
 }
 
 // browserToolTimeout is the maximum time any single browser tool call can take.

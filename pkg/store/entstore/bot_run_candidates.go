@@ -57,12 +57,22 @@ func botRunCandidatePredicate(s *sql.Selector, kind store.BotRunCandidateKind, n
 	})
 	unknownExecutorVersion := sql.P(func(b *sql.Builder) {
 		if s.Dialect() == dialect.Postgres {
-			b.WriteString("COALESCE(((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->>'executor_control_version')::bigint, 0) NOT IN (0, 1)")
+			b.WriteString("COALESCE(((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->>'executor_control_version')::bigint, 0) NOT IN (0, 1, 2)")
 		} else {
-			b.WriteString("COALESCE(json_extract(json_extract(").Ident(s.C("data")).WriteString(", '$.bot_record_v2'), '$.control.executor_control_version'), 0) NOT IN (0, 1)")
+			b.WriteString("COALESCE(json_extract(json_extract(").Ident(s.C("data")).WriteString(", '$.bot_record_v2'), '$.control.executor_control_version'), 0) NOT IN (0, 1, 2)")
 		}
 	})
-	unresolvedExecutor := sql.Or(unknownExecutorVersion, sql.P(func(b *sql.Builder) {
+	// V2 is deliberately selected conservatively: Go validates the complete
+	// receipt/owner/epoch tuple before admission. Never exclude a row solely by
+	// adding released to a NOT IN list (malformed release must remain blocking).
+	v2Executor := sql.P(func(b *sql.Builder) {
+		if s.Dialect() == dialect.Postgres {
+			b.WriteString("COALESCE(((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->>'executor_control_version')::bigint, 0) = 2")
+		} else {
+			b.WriteString("COALESCE(json_extract(json_extract(").Ident(s.C("data")).WriteString(", '$.bot_record_v2'), '$.control.executor_control_version'), 0) = 2")
+		}
+	})
+	unresolvedExecutor := sql.Or(unknownExecutorVersion, v2Executor, sql.P(func(b *sql.Builder) {
 		if s.Dialect() == dialect.Postgres {
 			b.WriteString("EXISTS (SELECT 1 FROM jsonb_each(COALESCE((").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->'executors', '{}'::jsonb)) AS executor WHERE COALESCE(executor.value->>'State', '') NOT IN ('quiesced', 'withdrawn') AND NOT COALESCE((executor.value->>'State' = 'restored_held' AND EXISTS (SELECT 1 FROM bots AS root WHERE root.id = ").Ident(s.C("bot_id")).WriteString(" AND root.data->'bot_restored_home_admission'->>'Version' = '1' AND root.data->'bot_restored_home_admission'->'Target' = root.home_binding::jsonb AND executor.value->'Reservation'->'Home'->>'id' = root.home_binding::jsonb->>'id' AND executor.value->'Reservation'->'Home'->>'bot_id' = root.home_binding::jsonb->>'bot_id' AND executor.value->'Reservation'->'Home'->>'scope' = root.home_binding::jsonb->>'scope' AND executor.value->'Reservation'->'Home'->>'backend' = root.home_binding::jsonb->>'backend' AND executor.value->'Reservation'->'Home'->>'storage_key' <> '' AND executor.value->'Reservation'->'Home'->>'storage_key' <> root.home_binding::jsonb->>'storage_key' AND (executor.value->'Reservation'->'Home'->>'revision')::bigint > 0 AND (executor.value->'Reservation'->'Home'->>'revision')::bigint < (root.home_binding::jsonb->>'revision')::bigint AND (").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->'restored_executor_admissions'->executor.key->>'Version' = '1' AND (").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->'restored_executor_admissions'->executor.key->'Source' = executor.value->'Reservation'->'Home' AND (").Ident(s.C("data")).WriteString("->>'bot_record_v2')::jsonb->'control'->'restored_executor_admissions'->executor.key->'Target' = root.home_binding::jsonb)), false))")
 		} else {
@@ -83,43 +93,103 @@ func botRunCandidatePredicate(s *sql.Selector, kind store.BotRunCandidateKind, n
 		s.Where(sql.Or(running, interrupted, unresolvedExecutor))
 	}
 }
+
+// botRunCandidateControl keeps SQL selection conservative while excluding only
+// fully validated historical release evidence before content hydration. SQL may
+// over-select v2 rows; readers scan onward so those rows cannot consume a page.
+func botRunCandidateControl(data map[string]any, kind store.BotRunCandidateKind, now time.Time) (bool, error) {
+	if _, ok := data["bot_record_v2"]; !ok {
+		return true, nil // Preserve the explicit legacy decoder path.
+	}
+	var rec botRunRecord
+	if err := decodeBotRecord(data, &rec); err != nil {
+		return false, err
+	}
+	c := rec.Control
+	if err := validateBotExecutorControls(c); err != nil {
+		return false, err
+	}
+	if c.ExecutorControlVersion != 2 || kind == store.BotRunCandidateDispatch {
+		return true, nil
+	}
+	if kind == store.BotRunCandidatePoll && (c.Status == store.RunQueued || c.Status == store.RunWaitingApproval) {
+		return true, nil
+	}
+	if c.Status == store.RunRunning && (kind == store.BotRunCandidatePredecessors || c.Lease.ExpiresAt.IsZero() || !c.Lease.ExpiresAt.After(now)) {
+		return true, nil
+	}
+	return executorPredecessorRecord(rec, uuid.Nil, 0) != nil, nil
+}
+
 func (d personalBotDB) ReadRunCandidates(ctx context.Context, id uuid.UUID, kind store.BotRunCandidateKind, now time.Time, limit int, after uuid.UUID) ([]store.BotRun, error) {
-	q := d.client.BotRun.Query().Where(personalrun.BotIDEQ(id), func(s *sql.Selector) { botRunCandidatePredicate(s, kind, now) }).Order(personalent.Asc(personalrun.FieldID)).Limit(limit)
-	if after != uuid.Nil {
-		q.Where(personalrun.IDGT(after))
-	}
-	rows, err := q.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]store.BotRun, 0, len(rows))
+	out := make([]store.BotRun, 0, limit)
 	codec := pageBotContentCodec(d.contentCodec(), id)
-	for _, row := range rows {
-		r, err := decodePersonalBotRun(ctx, codec, row)
+	for len(out) < limit {
+		q := d.client.BotRun.Query().Where(personalrun.BotIDEQ(id), func(s *sql.Selector) { botRunCandidatePredicate(s, kind, now) }).Order(personalent.Asc(personalrun.FieldID)).Limit(limit)
+		if after != uuid.Nil {
+			q.Where(personalrun.IDGT(after))
+		}
+		rows, err := q.All(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r.Run)
+		for _, row := range rows {
+			after = row.ID
+			actionable, err := botRunCandidateControl(row.Data, kind, now)
+			if err != nil {
+				return nil, err
+			}
+			if !actionable {
+				continue
+			}
+			r, err := decodePersonalBotRun(ctx, codec, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r.Run)
+			if len(out) == limit {
+				return out, nil
+			}
+		}
+		if len(rows) < limit {
+			break
+		}
 	}
 	return out, nil
 }
 func (d teamBotDB) ReadRunCandidates(ctx context.Context, id uuid.UUID, kind store.BotRunCandidateKind, now time.Time, limit int, after uuid.UUID) ([]store.BotRun, error) {
-	q := d.client.BotRun.Query().Where(teamrun.BotIDEQ(id), func(s *sql.Selector) { botRunCandidatePredicate(s, kind, now) }).Order(teament.Asc(teamrun.FieldID)).Limit(limit)
-	if after != uuid.Nil {
-		q.Where(teamrun.IDGT(after))
-	}
-	rows, err := q.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]store.BotRun, 0, len(rows))
+	out := make([]store.BotRun, 0, limit)
 	codec := pageBotContentCodec(d.contentCodec(), id)
-	for _, row := range rows {
-		r, err := decodeTeamBotRun(ctx, codec, row)
+	for len(out) < limit {
+		q := d.client.BotRun.Query().Where(teamrun.BotIDEQ(id), func(s *sql.Selector) { botRunCandidatePredicate(s, kind, now) }).Order(teament.Asc(teamrun.FieldID)).Limit(limit)
+		if after != uuid.Nil {
+			q.Where(teamrun.IDGT(after))
+		}
+		rows, err := q.All(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, r.Run)
+		for _, row := range rows {
+			after = row.ID
+			actionable, err := botRunCandidateControl(row.Data, kind, now)
+			if err != nil {
+				return nil, err
+			}
+			if !actionable {
+				continue
+			}
+			r, err := decodeTeamBotRun(ctx, codec, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r.Run)
+			if len(out) == limit {
+				return out, nil
+			}
+		}
+		if len(rows) < limit {
+			break
+		}
 	}
 	return out, nil
 }

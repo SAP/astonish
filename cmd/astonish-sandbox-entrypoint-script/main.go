@@ -21,6 +21,11 @@
 // the pod manifest produced by buildPodManifest, so a divergence here
 // would break the runtime contract).
 //
+// Managed new runs opt in at runtime with ASTONISH_RUN_SUPERVISOR_INCARNATION.
+// They start the protected outer supervisor instead of the legacy chroot handoff;
+// optional ASTONISH_RUN_SUPERVISOR_UID/GID default to nonzero 1000. Native PTY
+// transport is not implemented by that supervisor; never imply legacy fallback.
+//
 // See docs/architecture/sandbox-backends.md §5.3 step 3.
 package main
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"io"
@@ -253,6 +254,8 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 				t.Fatal(err)
 			}
 			defer func() { db.Close() }()
+			// Retained test memory models private content across Store reopen only.
+			privateFiles := botfiles.NewMemoryState()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "recall", Name: "Recall", Status: "active"}
 			if err = db.Organizations().Create(c, org); err != nil {
 				t.Fatal(err)
@@ -279,6 +282,9 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 				t.Fatal(err)
 			}
 			home := &pendingHTTPHome{regressionHomeBackend: newRegressionHomeBackend(t), files: map[string]string{}}
+			if err = botfiles.NewMemory(t, privateFiles).Install(db); err != nil {
+				t.Fatal(err)
+			}
 			if err = db.InstallBotContentHomeBackend(home); err != nil {
 				t.Fatal(err)
 			}
@@ -385,6 +391,9 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err = botfiles.NewMemory(t, privateFiles).Install(db); err != nil {
+				t.Fatal(err)
+			}
 			if err = db.InstallBotContentHomeBackend(home); err != nil {
 				t.Fatal(err)
 			}
@@ -437,7 +446,9 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			budget, err := bot.NewRunBudget(version.Budget, time.Now())
+			// Match the daemon's accounting-only model wrapper; legacy capped
+			// meters reject its zero-valued (non-estimated) reservation.
+			budget, err := bot.NewRunAccounting(version.Budget, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -446,6 +457,20 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			auth = agent.WithBotPolicyRuntime(auth, agent.BotPolicyRuntime{Guard: recallAnswerGuard{}, Classifier: recallAnswerClassifier{}})
 			result, err := w.runtime.Start(auth, req, func(context.Context, bot.RuntimeEvent) error { return nil })
 			if err != nil {
+				var failure *bot.RunError
+				if errors.As(err, &failure) {
+					cause := failure.Cause
+					for depth := 0; cause != nil && depth < 10; depth++ {
+						t.Logf("runtime cause[%d] (%T): %v", depth, cause, cause)
+						var nested *bot.RunError
+						if errors.As(cause, &nested) && nested.Cause != nil {
+							cause = nested.Cause
+						} else {
+							cause = errors.Unwrap(cause)
+						}
+					}
+					t.Fatalf("%v cause=%v retrievals=%d response=%s", err, failure.Cause, answer.retrievalCalls, answer.retrievalResponse)
+				}
 				t.Fatalf("%v retrievals=%d response=%s", err, answer.retrievalCalls, answer.retrievalResponse)
 			}
 			expectedTools := 1
@@ -463,6 +488,9 @@ func testBotKnowledgeReopenedChat(t *testing.T, paged bool) {
 			db.Close()
 			_, db, err = entstore.NewPlatformServices(c, cfg)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if err = botfiles.NewMemory(t, privateFiles).Install(db); err != nil {
 				t.Fatal(err)
 			}
 			if err = db.InstallBotContentHomeBackend(home); err != nil {
@@ -508,6 +536,11 @@ func rotationHTTPReopenFixture(t *testing.T) (store.PlatformBackend, string, fun
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// The reopened SQLite store gets a fresh endpoint over the same test memory.
+	privateFiles := botfiles.NewMemoryState()
+	if err = botfiles.NewMemory(t, privateFiles).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	owner := uuid.NewString()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "knowledge-http", Name: "Rotation", Status: "active"}
 	if err := db.Users().Create(t.Context(), &store.User{ID: owner, Email: owner + "@test.invalid", DisplayName: "Owner", Status: "active"}); err != nil {
@@ -540,6 +573,9 @@ func rotationHTTPReopenFixture(t *testing.T) (store.PlatformBackend, string, fun
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err = botfiles.NewMemory(t, privateFiles).Install(db); err != nil {
+			t.Fatal(err)
+		}
 		return db
 	}
 	return db, owner, reopen
@@ -556,6 +592,8 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer func() { db.Close() }()
+			// Retained test memory models private content across Store reopen only.
+			privateFiles := botfiles.NewMemoryState()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "pending", Name: "Pending", Status: "active"}
 			if e = db.Organizations().Create(c, org); e != nil {
 				t.Fatal(e)
@@ -582,6 +620,9 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 				t.Fatal(e)
 			}
 			home := &pendingHTTPHome{regressionHomeBackend: newRegressionHomeBackend(t), files: map[string]string{}}
+			if e = botfiles.NewMemory(t, privateFiles).Install(db); e != nil {
+				t.Fatal(e)
+			}
 			if e = db.InstallBotContentHomeBackend(home); e != nil {
 				t.Fatal(e)
 			}
@@ -773,6 +814,9 @@ func TestBotKnowledgePendingReopenHTTP(t *testing.T) {
 			db.Close()
 			_, db, e = entstore.NewPlatformServices(c, cfg)
 			if e != nil {
+				t.Fatal(e)
+			}
+			if e = botfiles.NewMemory(t, privateFiles).Install(db); e != nil {
 				t.Fatal(e)
 			}
 			if e = db.InstallBotContentHomeBackend(home); e != nil {

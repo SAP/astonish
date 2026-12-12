@@ -137,14 +137,7 @@ func (m *BotHomeManager) fileBinding(ctx context.Context, id store.BotID) (*stor
 	if b.Scope != m.Scope {
 		return nil, nil, nil, store.ErrBotForbidden
 	}
-	if binder, ok := backend.(sandbox.BotHomeSessionBinder); ok {
-		if b.HomeSessionID == uuid.Nil {
-			return nil, nil, nil, store.ErrBotConflict
-		}
-		if err := binder.BindBotHomeSession(binding, b.HomeSessionID.String()); err != nil {
-			return nil, nil, nil, err
-		}
-	}
+
 	return b, binding, backend, nil
 }
 
@@ -411,7 +404,15 @@ func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) erro
 		if !ok || r.ExecutorCommit == nil || r.Executor.BotID != b.ID || r.Executor.RunID != r.Lease.RunID || r.Executor.Fence != r.Lease.Fence || r.Executor.WorkerID != r.Lease.WorkerID || r.Executor.Home != r.Home || r.Executor.CanonicalSessionID != b.HomeSessionID.String() {
 			return store.ErrBotUnsupported
 		}
-		if err := executors.BindBotRunExecutor(b.HomeSessionID.String(), *r.Executor, r.ExecutorCommit); err != nil {
+		if bridge, ok := m.Pool.(sandbox.BotComputeAdmissionPool); ok && strings.HasPrefix(binding.Ref, "shared-files-v1:") {
+			repo, ok := m.Bots.(store.BotExecutorAdmissionStore)
+			if !ok {
+				return store.ErrBotUnsupported
+			}
+			if err := bridge.BindBotComputeAdmission(ctx, b.HomeSessionID.String(), *r.Executor, repo); err != nil {
+				return err
+			}
+		} else if err := executors.BindBotRunExecutor(b.HomeSessionID.String(), *r.Executor, r.ExecutorCommit); err != nil {
 			return err
 		}
 	} else if _, ok := m.Backend.(sandbox.BotRunExecutorBackend); ok {
@@ -437,6 +438,12 @@ func (m *BotHomeManager) BindRun(ctx context.Context, r bot.HomeRunBinding) erro
 		}
 		sandbox.GetPoolClientFromContext(clientCtx, m.Pool, b.HomeSessionID.String()) // metadata-only lazy client
 		m.Pool.Alias(r.PhysicalSessionID.String(), b.HomeSessionID.String())
+		if r.Executor != nil && strings.HasPrefix(binding.Ref, "shared-files-v1:") {
+			if _, ok := m.Pool.(sandbox.BotComputeAdmissionPool); ok {
+				_, err := m.Pool.(sandbox.ComputeRunPool).AcquireRun(ctx, b.HomeSessionID.String())
+				return err
+			}
+		}
 		return nil
 	}
 	return sandbox.BindBotHome(m.Pool, r.PhysicalSessionID.String(), binding)
@@ -509,6 +516,12 @@ func (m *BotHomeManager) Delete(ctx context.Context, home store.BotHomeBinding) 
 	// Capture a value, not the authorizer's mutable pointer. Every recheck must
 	// return the same server-derived owner/tenant as the original reservation.
 	exact := *binding
+	if home.Scope != "" {
+		ctx, err = sandbox.WithBotHomeCleanupScope(ctx, &exact, home.Scope)
+		if err != nil {
+			return err
+		}
+	}
 	recheck := func(c context.Context) error {
 		if err := c.Err(); err != nil {
 			return err

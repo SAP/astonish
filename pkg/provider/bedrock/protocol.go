@@ -426,6 +426,7 @@ func ParseStreamWithProgress(reader io.Reader, onProgress func(streaming.Progres
 		var tool *genai.FunctionCall
 		var arguments strings.Builder
 		argumentsStarted := false
+		invalidArguments := false
 		toolIndex := -1
 		var phase streaming.Phase
 		setPhase := func(next streaming.Phase) {
@@ -582,13 +583,17 @@ func ParseStreamWithProgress(reader io.Reader, onProgress func(streaming.Progres
 							yield(nil, fmt.Errorf("bedrock tool stop index mismatch"))
 							return
 						}
-						if argumentsStarted {
+						// Anthropic streams a single empty partial_json for a no-argument
+						// call; its SDKs treat the empty buffer as {} (the start placeholder).
+						if raw := strings.TrimSpace(arguments.String()); argumentsStarted && raw != "" {
 							var args map[string]interface{}
-							if err := json.Unmarshal([]byte(arguments.String()), &args); err != nil || args == nil {
-								yield(nil, fmt.Errorf("invalid bedrock tool arguments: expected complete JSON object"))
-								return
+							if err := json.Unmarshal([]byte(raw), &args); err != nil || args == nil {
+								// Defer: a max_tokens stop truncates JSON mid-block and must be
+								// reported as truncation once message_delta supplies the reason.
+								invalidArguments = true
+							} else {
+								tool.Args = args
 							}
-							tool.Args = args
 						}
 						parts = append(parts, &genai.Part{FunctionCall: tool})
 						tool = nil
@@ -608,6 +613,10 @@ func ParseStreamWithProgress(reader io.Reader, onProgress func(streaming.Progres
 					}
 					if tool != nil {
 						yield(nil, fmt.Errorf("unfinished bedrock tool at message_stop"))
+						return
+					}
+					if invalidArguments {
+						yield(nil, fmt.Errorf("invalid bedrock tool arguments: expected complete JSON object"))
 						return
 					}
 					flushText()

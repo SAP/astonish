@@ -298,6 +298,51 @@ func TestPullFile_StreamsFileContent(t *testing.T) {
 	}
 }
 
+// A real SPDY stream may still be finishing (archive padding, exit status)
+// when the caller closes after reading the complete entry. Close's own
+// cancellation of that in-flight stream is not a read failure.
+func TestPullFile_CloseAfterCompleteEntryIgnoresOwnCancellation(t *testing.T) {
+	b, _ := newBackendWithFakeClient(t)
+	seedSession(t, b, "s1", "astn-sess-s1")
+	payload := []byte("released-rootfs")
+	stubFactory(t, b, func(ctx context.Context, opts remotecommand.StreamOptions) error {
+		archive, err := buildSingleFileTar("released.txt", 0o644, payload)
+		if err != nil {
+			return err
+		}
+		// Deliver header+body, then keep the stream open like a remote exec
+		// that has not yet reported its exit status.
+		_, _ = opts.Stdout.Write(archive[:512+512])
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	rc, err := b.PullFile(context.Background(), "s1", "/root/released.txt")
+	if err != nil {
+		t.Fatalf("PullFile: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("ReadAll = %q, %v", got, err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatalf("Close after complete entry: %v", err)
+	}
+
+	// A caller cancellation is still a failure even with a complete entry.
+	parent, cancel := context.WithCancel(context.Background())
+	rc, err = b.PullFile(parent, "s1", "/root/released.txt")
+	if err != nil {
+		t.Fatalf("PullFile: %v", err)
+	}
+	if got, err = io.ReadAll(rc); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("ReadAll = %q, %v", got, err)
+	}
+	cancel()
+	if err := rc.Close(); err == nil {
+		t.Fatal("caller cancellation was swallowed")
+	}
+}
+
 func TestPullFile_NonZeroExitViaClose(t *testing.T) {
 	b, _ := newBackendWithFakeClient(t)
 	seedSession(t, b, "s1", "astn-sess-s1")

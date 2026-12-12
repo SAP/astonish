@@ -1410,6 +1410,61 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := chatruntime.PreflightAuthority(r.Context(), runtimeOptions); err != nil {
+		slog.Error("scoped chat authority preflight failed", "error", err)
+		runner.Stop()
+		SendErrorSSE(w, flusher, "Failed to resolve scoped Chat runtime")
+		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+		return
+	}
+	// Storage stores consume the admitted scope keys, not ambient viewer values.
+	r = r.WithContext(store.WithTeamSlug(store.WithOrgSlug(r.Context(), principal.OrgSlug), principal.TeamSlug))
+	// Admit immutable storage and mount its public subtree before runtime preparation.
+	// Preflight above preserves authority-first errors without preparing tools/compute.
+	// No failed read may select another adapter.
+	if ss, ok := sessionService.(store.SessionStore); ok {
+		if err := admitSessionFiles(r, ss, sessionID, isNew); err != nil {
+			slog.Error("session file storage admission failed", "session_id", sessionID, "error", err)
+			SendErrorSSE(w, flusher, "Session file storage admission failed")
+			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+			runner.Stop()
+			return
+		}
+	}
+	if fs, ok := sessionService.(*persistentsession.FileStore); ok && !isNew {
+		if err := admitLegacyLocalSessionFiles(r, fs, sessionID); err != nil {
+			SendErrorSSE(w, flusher, "Legacy local storage admission failed")
+			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+			runner.Stop()
+			return
+		}
+	}
+	if ss, ok := sessionService.(store.SessionFileBindingStore); ok {
+		binding, err := ss.GetSessionFileBinding(r.Context(), sessionID)
+		if err != nil {
+			SendErrorSSE(w, flusher, "Session workspace resolution failed")
+			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+			runner.Stop()
+			return
+		}
+		runtimeOptions.SessionWorkspaceBinding = binding.Clone()
+		if binding != nil && binding.Adapter == store.SharedFilesV1 {
+			binder, ok := comp.SandboxPool.(sandbox.SessionWorkspaceBinder)
+			if !ok {
+				SendErrorSSE(w, flusher, "Session workspace mounting unavailable")
+				SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+				runner.Stop()
+				return
+			}
+			if err := binder.BindSessionWorkspace(sessionID, *binding); err != nil {
+				SendErrorSSE(w, flusher, "Session workspace mounting failed")
+				SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+				runner.Stop()
+				return
+			}
+		}
+	}
+
 	runtimeInputs, runtimeErr := chatruntime.Build(r.Context(), runtimeOptions)
 	if runtimeErr != nil {
 		slog.Error("scoped chat runtime build failed", "error", runtimeErr)
@@ -1446,6 +1501,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 		return
 	}
+
 	if appCfg := runtimeOptions.AppConfig; appCfg != nil && appCfg.Sandbox.OpenShell.GatewayAddr != "" {
 		runner.InjectGatewayConfig(openshell.GRPCClientConfig{Addr: appCfg.Sandbox.OpenShell.GatewayAddr, TLS: appCfg.Sandbox.OpenShell.OpenShellGatewayTLS()})
 	}

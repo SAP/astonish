@@ -904,6 +904,7 @@ CONSOLIDATION_STORAGE = {
         'TestCompiledWorkspaceRecoveryNestedWriter', 'TestCompiledWorkspaceRecoveryPreservesActiveWriter']),
     'storage-kubernetes-adapter-fixture': ('./pkg/sandbox/k8s', [
         'TestBotHomeFilesFilesystem', 'TestBotHomeFilesConfinement',
+        'TestK8sRestoreGenerationArchiveAdmission',
         'TestCompiledWorkspaceUnicodeReceipt', 'TestCompiledWorkspaceJoinsRequestWriter',
         'TestCompiledWorkspaceWarmNoHelper']),
 }
@@ -1777,6 +1778,173 @@ def consolidation_command(tier, package, names):
     if tier == 'controller-kubernetes-home':
         command[command.index('-timeout=15m')] = '-timeout=20m'
     return command
+
+
+ARCHIVE_FIXTURE_PACKAGE = './pkg/store/entstore'
+ARCHIVE_FIXTURE_ROOTS = ('TestBotFileInventoryScopedSQL', 'TestBotFileInventoryAllEnvelopeCategories')
+ARCHIVE_FIXTURE_REQUIRED = tuple(name for root in ARCHIVE_FIXTURE_ROOTS
+                                 for name in (root, root + '/personal', root + '/team'))
+
+
+def archive_fixture(args):
+    """Fixed Linux leaf: real temp-root service; no host recursion or ambient URL."""
+    source = dict(os.environ)
+    env = {k: v for k, v in file_first_env(source).items() if not k.startswith('ASTONISH_')}
+    directory = Path(tempfile.mkdtemp(prefix='astonish-archive-fixture-'))
+    path = args.report or directory / 'report.json'
+    report = dict(schema_version=1, stage='archive-fixture', status='BLOCKED',
+                  package=ARCHIVE_FIXTURE_PACKAGE, required=list(ARCHIVE_FIXTURE_REQUIRED),
+                  passed=[], errors=[], fresh=False, artifact_directory=str(directory),
+                  log=None, prerequisites_verified=False)
+    started = time.monotonic()
+    try:
+        runner, issues = consolidation_linux_fixture_prerequisites(source, 'archive-fixture', env)
+        report['errors'] = issues
+        if issues:
+            return 2
+        report.update(runner=runner, prerequisites_verified=True)
+        log_path = directory / 'archive-fixture.jsonl'
+        report['log'] = str(log_path)
+        with log_path.open('w') as log:
+            evidence = ConsolidationEvidence(ARCHIVE_FIXTURE_REQUIRED, log, env)
+            ok = consolidation_linux_fixture_run('archive-fixture', ARCHIVE_FIXTURE_PACKAGE,
+                list(ARCHIVE_FIXTURE_ROOTS), runner, env, directory, evidence)
+        issues = consolidation_exact_errors(evidence, ARCHIVE_FIXTURE_PACKAGE, ARCHIVE_FIXTURE_REQUIRED)
+        if not ok:
+            issues.append('test subprocess or evidence validation failed')
+        package_id = 'github.com/SAP/astonish/' + ARCHIVE_FIXTURE_PACKAGE.removeprefix('./')
+        report.update(status='FAIL' if issues else 'PASS', errors=issues, fresh=True,
+                      passed=sorted(name for pkg, name in evidence.qualified_passes if pkg == package_id))
+        return 1 if issues else 0
+    except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        report.update(status='FAIL', errors=[redact(str(error), env)])
+        return 1
+    finally:
+        report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        path.write_text(json.dumps(report, indent=2) + '\n')
+        print('ARCHIVE_FIXTURE_REPORT ' + str(path), flush=True)
+        print('archive-fixture: ' + report['status'], flush=True)
+
+
+BACKUP_FIXTURE_PACKAGE = './pkg/store/entstore'
+BACKUP_FIXTURE_ROOTS = (
+    'TestBotBackupSessionCollectorOwnership',
+    'TestBotRestorePlatformBackupSQLiteRejectsSQLOnlyRecovery',
+    'TestBotRestorePlatformBackupSQLiteRejectsMappedSQLOnlyRecovery',
+    'TestBackupFileFirstRestoreFilesBeforeSQL',
+)
+BACKUP_FIXTURE_REQUIRED = BACKUP_FIXTURE_ROOTS + tuple(
+    BACKUP_FIXTURE_ROOTS[0] + '/' + scope + suffix
+    for scope in ('personal', 'team')
+    for suffix in ('', '/valid', '/unknown-metadata', '/foreign-owner')
+) + tuple(BACKUP_FIXTURE_ROOTS[1] + '/' + mode for mode in ('false', 'true')) + tuple(
+    BACKUP_FIXTURE_ROOTS[3] + '/' + scope + suffix
+    for scope in ('personal', 'team')
+    for suffix in ('', '/exact', '/corrupt', '/truncated', '/trailing', '/close-error', '/interrupt-sql')
+)
+
+
+def backup_fixture(args):
+    """Fixed Linux backup leaf with real, independently owned file services."""
+    source = dict(os.environ)
+    env = {k: v for k, v in file_first_env(source).items() if not k.startswith('ASTONISH_')}
+    directory = Path(tempfile.mkdtemp(prefix='astonish-backup-fixture-'))
+    path = args.report or directory / 'report.json'
+    report = dict(schema_version=1, stage='backup-fixture', status='BLOCKED',
+                  package=BACKUP_FIXTURE_PACKAGE, required=list(BACKUP_FIXTURE_REQUIRED),
+                  passed=[], errors=[], fresh=False, artifact_directory=str(directory),
+                  log=None, prerequisites_verified=False)
+    started = time.monotonic()
+    try:
+        runner, issues = consolidation_linux_fixture_prerequisites(source, 'backup-fixture', env)
+        report['errors'] = issues
+        if issues:
+            return 2
+        report.update(runner=runner, prerequisites_verified=True)
+        log_path = directory / 'backup-fixture.jsonl'
+        report['log'] = str(log_path)
+        with log_path.open('w') as log:
+            evidence = ConsolidationEvidence(BACKUP_FIXTURE_REQUIRED, log, env)
+            ok = consolidation_linux_fixture_run('backup-fixture', BACKUP_FIXTURE_PACKAGE,
+                list(BACKUP_FIXTURE_ROOTS), runner, env, directory, evidence)
+        issues = consolidation_exact_errors(evidence, BACKUP_FIXTURE_PACKAGE, BACKUP_FIXTURE_REQUIRED)
+        if not ok:
+            issues.append('test subprocess or evidence validation failed')
+        package_id = 'github.com/SAP/astonish/' + BACKUP_FIXTURE_PACKAGE.removeprefix('./')
+        report.update(status='FAIL' if issues else 'PASS', errors=issues, fresh=True,
+                      passed=sorted(name for pkg, name in evidence.qualified_passes if pkg == package_id))
+        return 1 if issues else 0
+    except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        report.update(status='FAIL', errors=[redact(str(error), env)])
+        return 1
+    finally:
+        report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        path.write_text(json.dumps(report, indent=2) + '\n')
+        print('BACKUP_FIXTURE_REPORT ' + str(path), flush=True)
+        print('backup-fixture: ' + report['status'], flush=True)
+
+
+SELECTION_FIXTURE_PACKAGE = './pkg/store/entstore'
+SELECTION_FIXTURE_ROOTS = (
+    'TestBotHomeRecoveryLegacyExistingOnly',
+    'TestBotHomePersonalTeamSwitchSavedScope',
+    'TestBotHomeRecoveryMalformedSelection',
+    'TestBotHomeRestoredGenerationExactRecovery',
+    'TestBotContentHomeConfigurationSQL',
+    'TestBotContentHomeConfigurationRollback',
+)
+SELECTION_FIXTURE_REQUIRED = (
+    SELECTION_FIXTURE_ROOTS
+    + tuple('TestBotHomeRecoveryLegacyExistingOnly/' + mode for mode in ('false', 'true'))
+    + tuple('TestBotHomeRecoveryMalformedSelection/' + mode for mode in (
+        'malformed', 'stale-home', 'foreign-org', 'foreign-owner', 'foreign-bot',
+        'foreign-team', 'foreign-ref', 'foreign-backend', 'unknown-field'))
+    + tuple('TestBotContentHomeConfigurationSQL/' + scope for scope in ('personal', 'team'))
+    + tuple('TestBotContentHomeConfigurationRollback/' + scope + '/' + failure
+            for scope in ('personal', 'team') for failure in (
+                'corrupt-copy', 'sql-after-selection', 'wrong-owner', 'wrong-home',
+                'cancelled', 'missing-installer'))
+)
+
+
+def selection_fixture(args):
+    """Fixed Linux leaf: real temp-root service; no host recursion or ambient URL."""
+    source = dict(os.environ)
+    env = {k: v for k, v in file_first_env(source).items() if not k.startswith('ASTONISH_')}
+    directory = Path(tempfile.mkdtemp(prefix='astonish-selection-fixture-'))
+    path = args.report or directory / 'report.json'
+    report = dict(schema_version=1, stage='selection-fixture', status='BLOCKED',
+                  package=SELECTION_FIXTURE_PACKAGE, required=list(SELECTION_FIXTURE_REQUIRED),
+                  passed=[], errors=[], fresh=False, artifact_directory=str(directory),
+                  log=None, prerequisites_verified=False)
+    started = time.monotonic()
+    try:
+        runner, issues = consolidation_linux_fixture_prerequisites(source, 'selection-fixture', env)
+        report['errors'] = issues
+        if issues:
+            return 2
+        report.update(runner=runner, prerequisites_verified=True)
+        log_path = directory / 'selection-fixture.jsonl'
+        report['log'] = str(log_path)
+        with log_path.open('w') as log:
+            evidence = ConsolidationEvidence(SELECTION_FIXTURE_REQUIRED, log, env)
+            ok = consolidation_linux_fixture_run('selection-fixture', SELECTION_FIXTURE_PACKAGE,
+                list(SELECTION_FIXTURE_ROOTS), runner, env, directory, evidence)
+        issues = consolidation_exact_errors(evidence, SELECTION_FIXTURE_PACKAGE, SELECTION_FIXTURE_REQUIRED)
+        if not ok:
+            issues.append('test subprocess or evidence validation failed')
+        package_id = 'github.com/SAP/astonish/' + SELECTION_FIXTURE_PACKAGE.removeprefix('./')
+        report.update(status='FAIL' if issues else 'PASS', errors=issues, fresh=True,
+                      passed=sorted(name for pkg, name in evidence.qualified_passes if pkg == package_id))
+        return 1 if issues else 0
+    except (OSError, TimeoutError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        report.update(status='FAIL', errors=[redact(str(error), env)])
+        return 1
+    finally:
+        report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        path.write_text(json.dumps(report, indent=2) + '\n')
+        print('SELECTION_FIXTURE_REPORT ' + str(path), flush=True)
+        print('selection-fixture: ' + report['status'], flush=True)
 
 
 LINUX_FIXTURE_TIERS = frozenset({'storage-compiled-linux', 'storage-kubernetes-adapter-fixture'})
@@ -3514,21 +3682,2037 @@ def active_bot_status(args):
         print('ACTIVE_BOT_REPORT', path, report['status'])
 
 
+SCOPED_CONTRACTS_GATES = [
+    ('chat-tools-download', './pkg/daemon',
+     ['TestBotConfiguredBrowserAdmissionHTTP/personal/studio'],
+     ['TestBotConfiguredBrowserAdmissionHTTP',
+      'TestBotConfiguredBrowserAdmissionHTTP/personal/studio'],
+     '^TestBotConfiguredBrowserAdmissionHTTP$/^personal$/^studio$'),
+    # Current production Employee admission delegates real tools to private Chat.
+    # This existing HTTP/SQLite fixture inspects a real Docker-produced PNG,
+    # continues the same Chat, and downloads the immutable original exact bytes.
+    # Its children are execution modes, not personal/team scopes. The separate
+    # final storage gates retain their full both-scope and zero-start acceptance.
+    ('bot-legacy-default', './pkg/daemon',
+     ['TestEmployeeInspectedNoChangeFollowupDocker'],
+     ['TestEmployeeInspectedNoChangeFollowupDocker',
+      'TestEmployeeInspectedNoChangeFollowupDocker/legacy',
+      'TestEmployeeInspectedNoChangeFollowupDocker/control'], None),
+]
+
+
+def scoped_contracts(args):
+    """Early compatibility gate: existing production HTTP/SQLite fixtures only.
+
+    Chat's artifact transport is controlled; Bot compute and retained-file reads
+    use real Docker. No paid model, browser, cluster, global suite or user daemon.
+    """
+    env = file_first_env(os.environ)
+    env['ASTONISH_TEST_DOCKER'] = '1'
+    report_dir = Path(tempfile.mkdtemp(prefix='astonish-scoped-contracts-'))
+    path = args.report or report_dir / 'report.json'
+    report = dict(schema_version='scoped-contracts-v1', stage='scoped-contracts',
+                  backend=args.backend, status='BLOCKED', gates=[], errors=[],
+                  evidence_tier='production-http-sqlite-controlled-provider',
+                  unverified=['live Kubernetes/PostgreSQL', 'paid-provider quality',
+                              'physical ordinary Chat artifact transport',
+                              'new shared-files storage (legacy-default gate only)'])
+    started = time.monotonic()
+    try:
+        issues = []
+        for tool in ('go', 'docker'):
+            if not shutil.which(tool, path=env.get('PATH', '')):
+                issues.append(tool + ' required on PATH')
+        if not env.get('ASTONISH_SANDBOX_IMAGE', '').strip():
+            issues.append('ASTONISH_SANDBOX_IMAGE required: existing local image, no pull')
+        layers = Path(env.get('ASTONISH_BOT_HOME_TEST_LAYERS', ''))
+        if not layers.is_absolute() or not (layers / '@base/rootfs/bin/sh').is_file():
+            issues.append('ASTONISH_BOT_HOME_TEST_LAYERS must be absolute and contain @base/rootfs/bin/sh')
+        if issues:
+            report['errors'] = issues
+            return 2
+        for command in (['docker', 'info', '--format', '{{.ServerVersion}}'],
+                        ['docker', 'image', 'inspect', '--format', '{{.Id}}', env['ASTONISH_SANDBOX_IMAGE']]):
+            if not run(command, env, timeout=30):
+                report['errors'] = ['required physical Docker prerequisite probe failed']
+                return 2
+        # Whitelisted environment excludes all deployment flags and credentials.
+        # Existing fixtures own and remove only their unique SQLite/config/compute
+        # roots. Keep logs in the report directory for strict evidence replay.
+        env.update(XDG_CONFIG_HOME=str(report_dir / 'config'),
+                   XDG_DATA_HOME=str(report_dir / 'data'))
+        for tier, package, names, required, pattern in SCOPED_CONTRACTS_GATES:
+            command = go_command(package, names, pattern=pattern)
+            log_path = report_dir / (tier + '.jsonl')
+            gate = dict(tier=tier, package=package, required=required, command=command,
+                        status='RUNNING', fresh=True, prerequisites_verified=True,
+                        log=str(log_path))
+            report['gates'].append(gate)
+            child_env = dict(env)
+            if tier == 'chat-tools-download':
+                # This go-test process is already isolated and selects one exact
+                # child. Avoid the fixture's parent-only subprocess wrapper,
+                # which would otherwise expand the scoped selector to its matrix.
+                child_env['ASTONISH_TEST_ISOLATED_BOT_WORKFLOW'] = 'TestBotConfiguredBrowserAdmissionHTTP'
+            with log_path.open('w') as log:
+                evidence = ConsolidationEvidence(required, log, child_env)
+                ok = run(command, child_env, evidence)
+            errors = consolidation_exact_errors(evidence, package, required)
+            gate.update(status='PASS' if ok and not errors else 'FAIL', errors=errors,
+                        exit_code=getattr(evidence, 'exit_code', None),
+                        log_sha256=employee_digest(log_path),
+                        passed=sorted(name for pkg, name in evidence.qualified_passes
+                                      if pkg == 'github.com/SAP/astonish/' + package.removeprefix('./')))
+            if not ok or errors:
+                report['status'] = 'FAIL'
+                return 1
+        report['status'] = 'PASS'
+        return 0
+    except (OSError, ValueError, TimeoutError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        report.update(status='FAIL', errors=[redact(str(error), env)])
+        return 1
+    finally:
+        report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+        print('SCOPED_CONTRACTS_REPORT', path, report['status'], flush=True)
+
+
+def shared_bot_operation_records(output):
+    """Read only exact transport grants; diagnostics are never ownership proof."""
+    import re
+
+    def unique_object(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError('duplicate operation evidence JSON key: ' + key)
+            value[key] = item
+        return value
+
+    def invalid_constant(value):
+        raise ValueError('invalid operation evidence JSON constant: ' + value)
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    operations = []
+    marker = 'SHARED_BOT_OPERATION '
+    for line in output.splitlines():
+        if marker not in line:
+            continue
+        prefix, payload = line.split(marker, 1)
+        if not re.fullmatch(r'\s+bots_live_acceptance\.go:\d+: ', prefix):
+            raise ValueError('operation evidence must come from exact live transport log')
+        grant, end = decoder.raw_decode(payload)
+        if not isinstance(grant, dict):
+            raise ValueError('operation evidence grant must be an object')
+        trailing = payload[end:]
+        if trailing:
+            if not trailing.startswith(' request='):
+                raise ValueError('unexpected operation evidence diagnostic')
+            raw_request = trailing[len(' request='):]
+            request, request_end = decoder.raw_decode(raw_request)
+            if not isinstance(request, dict) or request_end != len(raw_request):
+                raise ValueError('operation evidence diagnostic must be one exact request object')
+            if (request.get('op') != grant.get('operation')
+                    or hashlib.sha256(raw_request.encode()).hexdigest() != grant.get('request_digest')):
+                raise ValueError('operation evidence diagnostic does not match verified grant')
+        operations.append(grant)
+    return operations
+
+
+def shared_bot_event_attribution(event, owners, operations, run_id, volume, inspection=None):
+    """Fail closed unless exact ownership establishes this create is foreign."""
+    attrs = event.get('Actor', {}).get('Attributes', {})
+    scope_keys = {owner['scope_key'] for owner in owners}
+    identities = {value for owner in owners for value in
+                  (owner['bot_id'], owner['home_session_id'], owner['binding']['resource_id'])}
+    identities.update(value for operation in operations if 'binding' in operation
+                      for key in ('resource_id', 'owner_id')
+                      if (value := operation['binding'].get(key)))
+    operation_ids = {operation['operation_id'] for operation in operations}
+    values = set(attrs.values())
+    if (attrs.get('astonish.acceptance.run') == run_id or
+            attrs.get('astonish.bot-home.scope') in scope_keys or
+            values & (identities | operation_ids) or event.get('Actor', {}).get('ID') == volume):
+        return 'owned'
+    if inspection:
+        if any(mount.get('Name') == volume for mount in inspection.get('Mounts', [])):
+            return 'owned'
+        labels = inspection.get('Config', {}).get('Labels') or inspection.get('Labels') or {}
+        if labels.get('astonish.bot-home.scope') in scope_keys or set(labels.values()) & (identities | operation_ids):
+            return 'owned'
+    # Reader operation names are random. A different, complete production scope
+    # hash is positive foreign attribution, not merely a name/image mismatch.
+    if re.fullmatch(r'[0-9a-f]{64}', attrs.get('astonish.bot-home.scope', '')):
+        return 'foreign-exact-scope'
+    return 'unattributed'
+
+
+def session_refresh_event_evidence(events, begin_ns, end_ns, operations, run_id, volume, inspections=None):
+    """Measure only the exact refresh interval; retain fail-closed ownership evidence."""
+    assert 0 < begin_ns < end_ns, 'invalid refresh interval'
+    assert all('timeNano' in event for event in events), 'nanosecond event timestamps required'
+    measured = [event for event in events if begin_ns <= event['timeNano'] <= end_ns]
+    return [dict(event=event, attribution=shared_bot_event_attribution(
+        event, [], operations, run_id, volume,
+        (inspections or {}).get(event.get('Actor', {}).get('ID')))) for event in measured]
+
+
+def verify_session_refresh_event_attribution():
+    operation = dict(operation_id='operation', binding=dict(resource_id='session', owner_id='user'))
+    def event(ns, attrs):
+        return dict(timeNano=ns, Actor=dict(ID='id', Attributes=attrs))
+    events = [event(99, {'identity': 'session'}),  # legacy/setup outside refresh
+              event(101, {'astonish.bot-home.scope': 'b' * 64}),
+              event(102, {'identity': 'session'}),
+              event(103, {'identity': 'operation'}),
+              event(104, {'identity': 'user'}),
+              event(105, {'name': 'unknown-reader'}),
+              event(111, {'identity': 'session'})]
+    evidence = session_refresh_event_evidence(events, 100, 110, [operation], 'run', 'volume')
+    assert [item['attribution'] for item in evidence] == [
+        'foreign-exact-scope', 'owned', 'owned', 'owned', 'unattributed']
+    mounted = session_refresh_event_evidence([events[1]], 100, 110, [operation], 'run', 'volume',
+                                            {'id': {'Mounts': [{'Name': 'volume'}]}})
+    assert mounted[0]['attribution'] == 'owned'
+
+
+def verify_shared_bot_event_attribution():
+    """Keep own-scope, operation, mount and missing-label rejection in live gate."""
+    owner = dict(scope_key='a' * 64, bot_id='bot', home_session_id='session',
+                 binding=dict(resource_id='resource'))
+    operations = [dict(operation_id='op', binding=dict(resource_id='intake-resource'))]
+    def classify(attrs, inspection=None):
+        return shared_bot_event_attribution(dict(Actor=dict(ID='id', Attributes=attrs)),
+                                            [owner], operations, 'run', 'volume', inspection)
+    assert classify({'astonish.bot-home.scope': 'a' * 64}) == 'owned'
+    assert classify({'astonish.bot-home.scope': 'b' * 64}) == 'foreign-exact-scope'
+    assert classify({'name': 'random-helper'}) == 'unattributed'
+    for value in ('op', 'resource', 'intake-resource', 'session', 'bot'):
+        assert classify({'identity': value}) == 'owned'
+    assert classify({'astonish.acceptance.run': 'run'}) == 'owned'
+    assert classify({'astonish.bot-home.scope': 'b' * 64}, {'Mounts': [{'Name': 'volume'}]}) == 'owned'
+
+
+SHARED_BOT_K8S_FILES_TESTS = (
+    'TestBotHomeFilesProtocolErrorOrdering', 'TestBotHomeFilesMissingAndUnsafe',
+    'TestBotHomeFilesErrorResponseJoin', 'TestBotHomeFilesRejectMalformedRequestBeforeAPI',
+    'TestBotHomeFilesRootIdentity', 'TestBotHomeFilesNoFallbackOrReplay',
+    'TestBotHomeFilesMetadataLineParity', 'TestBotHomeFilesRejectForgedContentMetadata',
+    'TestBotHomeFilesPrivateProspectiveQuota', 'TestBotHomeFilesPrivateSharedLock',
+    'TestBotHomeFilesCancelBlockedUpload', 'TestBotHomeFilesCloseInterruptsPendingJoin',
+    'TestBotHomeFilesStreamProtocol', 'TestBotHomeFilesWriteProtocol',
+    'TestBotHomeFilesFilesystem', 'TestBotHomeFilesConfinement', 'TestBotHomeFilesRejectBeforeAPI',
+    'TestBotHomeFilesWarmNoHelperOrSessionDelete', 'TestBotHomeFilesWarmRejectChangedTarget',
+    'TestBotHomeFilesWarmBindingCapability',
+)
+
+
+def shared_bot_exact_test_evidence(log, required):
+    events = [json.loads(line) for line in log.splitlines() if line.strip()]
+    assert events, 'zero test evidence forbidden'
+    assert not any(e.get('Action') in ('skip', 'fail') for e in events), 'skip/failure forbidden'
+    for name in required:
+        exact = [e for e in events if e.get('Test') == name]
+        assert sum(e.get('Action') == 'run' for e in exact) == 1, 'missing/duplicate test run: ' + name
+        assert sum(e.get('Action') == 'pass' for e in exact) == 1, 'missing/duplicate test pass: ' + name
+    return list(required)
+
+
+def shared_bot_linux_k8s_tests(command, image, arch, tmp, prefix):
+    """Run filesystem regressions in Linux, strictly after the measured Files journey.
+
+    This is an acceptance-owned test process, never a production storage helper.
+    Helm rendering remains on the host unless ASTONISH_LINUX_HELM names a Linux
+    binary to copy alongside the test executable. No Docker socket is exposed.
+    """
+    package = './pkg/sandbox/k8s'
+    binary = Path(tmp) / 'k8s.test'
+    env = dict(os.environ, GOOS='linux', GOARCH=arch, CGO_ENABLED='0')
+    command(['go', 'test', '-c', '-o', str(binary), package], timeout=300, env=env)
+    assert binary.is_file() and binary.stat().st_size > 0, 'Linux test binary absent'
+    helm = os.environ.get('ASTONISH_LINUX_HELM')
+    names = list(SHARED_BOT_K8S_FILES_TESTS)
+    if helm:
+        helm = Path(helm).resolve(strict=True)
+        assert helm.is_file(), 'ASTONISH_LINUX_HELM must be a Linux executable'
+        names.append('TestBotHomeHelmOptIn')
+    regex = '^(' + '|'.join(names) + ')$'
+    name = prefix + '-k8s-tests'
+    argv = ['docker', 'container', 'create', '--pull=never', '--name=' + name,
+            '--label=astonish.acceptance.run=' + prefix, '--network=none', '--cap-drop=ALL',
+            '--security-opt=no-new-privileges', '--env=PATH=/:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            '--workdir=/source/pkg/sandbox/k8s', '--entrypoint=/k8s.test', image,
+            '-test.v', '-test.count=1', '-test.timeout=3m', '-test.run=' + regex]
+    try:
+        command(argv, timeout=30)
+        # docker cp works with remote daemons and macOS unshared temporary roots;
+        # never require a bind of the host repository or daemon socket.
+        command(['docker', 'cp', str(binary), name + ':/k8s.test'], timeout=60)
+        command(['docker', 'cp', str(ROOT / 'deploy'), name + ':/source/deploy'], timeout=60)
+        if helm:
+            command(['docker', 'cp', str(helm), name + ':/helm'], timeout=60)
+        raw = command(['docker', 'start', '--attach', name], timeout=210)
+        state = json.loads(command(['docker', 'inspect', name]))[0]['State']
+        assert not state['Running'] and state['ExitCode'] == 0, 'Linux tests exited nonzero or still running'
+    finally:
+        # A timed-out Docker client does not stop its container automatically.
+        subprocess.run(['docker', 'rm', '-f', name], cwd=ROOT,
+                       text=True, capture_output=True, timeout=30)
+    converted = subprocess.run(['go', 'tool', 'test2json', '-p', 'github.com/SAP/astonish/pkg/sandbox/k8s'],
+                               cwd=ROOT, input=raw + '\n', text=True, capture_output=True, timeout=30)
+    assert converted.returncode == 0, 'test2json failed: ' + converted.stderr
+    passed = shared_bot_exact_test_evidence(converted.stdout, names)
+    result = dict(package=package, platform='linux/' + arch, command=argv,
+                  passed=passed, go_evidence=converted.stdout, status='PASS',
+                  measured_files_requests=False)
+    if not helm:
+        host_log = command(['go', 'test', package, '-run', '^TestBotHomeHelmOptIn$',
+                            '-count=1', '-json', '-timeout=1m'], timeout=90)
+        result['host_helm'] = dict(status='PASS', go_evidence=host_log,
+            passed=shared_bot_exact_test_evidence(host_log, ['TestBotHomeHelmOptIn']))
+    return result
+
+
+UNIFIED_FILES_CASES = ('service-protocol', 'bot-storage', 'session-compatibility')
+UNIFIED_FILES_DRILL_STEPS = ('baseline', 'open_files', 'refresh_and_preview', 'restore_files',
+                             'restored_listing', 'restored_preview', 'exact_download', 'no_startup')
+
+
+def native_files_ready(path):
+    """Strict disposable handshake; never accept arbitrary URLs or forged bytes."""
+    from urllib.parse import urlsplit
+    path = Path(path)
+    assert path.stat().st_mode & 0o777 == 0o600, 'readiness must be mode0600'
+    data = json.loads(path.read_text())
+    assert data.get('schema_version') == 1, 'unknown native readiness schema'
+    required = ('bootstrap_url', 'origin', 'org', 'team', 'session_id', 'filename',
+                'text', 'download_url', 'sha256')
+    assert all(isinstance(data.get(k), str) and data[k] for k in required), 'missing native readiness field'
+    origin = urlsplit(data['origin'])
+    assert origin.scheme == 'http' and origin.hostname in ('127.0.0.1', 'localhost'), 'fixture must be loopback HTTP'
+    assert origin.port and origin.path in ('', '/') and not origin.query and not origin.fragment and not origin.username, 'invalid fixture origin'
+    assert data['origin'] == data['origin'].rstrip('/'), 'origin must not have trailing slash'
+    bootstrap = urlsplit(data['bootstrap_url'])
+    assert (bootstrap.scheme, bootstrap.netloc) == (origin.scheme, origin.netloc), 'bootstrap origin mismatch'
+    assert not bootstrap.username and not bootstrap.fragment, 'unsafe bootstrap'
+    assert re.fullmatch(r'[A-Za-z0-9_-]+', data['session_id']), 'unsafe session ID'
+    assert data['filename'] == 'exact.txt', 'exact fixture filename required'
+    assert data['download_url'].startswith('/api/studio/sessions/' + data['session_id'] + '/files/'), 'foreign download binding'
+    assert not urlsplit(data['download_url']).netloc, 'download must be relative'
+    assert re.fullmatch('[0-9a-f]{64}', data['sha256']), 'bad native digest'
+    assert hashlib.sha256(data['text'].encode()).hexdigest() == data['sha256'], 'readiness bytes/digest mismatch'
+    chat = data['origin'] + '/#/chat/' + data['session_id']
+    assert data.get('chat_url', chat) == chat, 'restore route mismatch'
+    data['chat_url'] = chat
+    return data
+
+
+def native_files_remote_config(tmp, origin, org, team):
+    """Use the real client remote schema, never the caller's config/token store."""
+    assert all(isinstance(v, str) and v for v in (origin, org, team)), 'remote identity missing'
+    config = Path(tmp) / 'config' / 'astonish'
+    config.mkdir(parents=True, mode=0o700)
+    path = config / 'remote.yaml'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        json.dump(dict(url=origin, org=org, team=team), out)
+    return dict(os.environ, XDG_CONFIG_HOME=str(config.parent), SUDO_USER='')
+
+
+def native_files_event_proof(raw, begin_ns, end_ns, service_id, inspection, *, require_create=True):
+    """All-lifetime proof. Unknown, transient, truncated and restart events fail closed.
+
+    There is deliberately no name/scope-hash foreign exemption: no exact foreign
+    attribution is established by this isolated fixture, so every other create fails.
+    """
+    assert 0 < begin_ns < end_ns and re.fullmatch('[0-9a-f]{64}', service_id), 'invalid lifetime identity'
+    assert not raw or raw.endswith('\n'), 'truncated Docker event stream'
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    assert len(rows) < 256, 'Docker event history may have truncated (256 event limit)'
+    assert all(isinstance(e.get('timeNano'), int) and e.get('Type') == 'container'
+               and re.fullmatch('[0-9a-f]{64}', e.get('Actor', {}).get('ID', '')) for e in rows), 'unattributed Docker event'
+    measured = [e for e in rows if begin_ns <= e['timeNano'] <= end_ns]
+    creates = [e for e in measured if e.get('Action') == 'create']
+    assert all(e['Actor']['ID'] == service_id for e in creates), 'compute/helper/unknown or transient container create'
+    if require_create:
+        assert len(creates) == 1, 'missing/duplicate exact file-service create'
+    assert not any(e['Actor']['ID'] == service_id and e.get('Action') in
+                   ('die', 'stop', 'kill', 'restart', 'destroy', 'pause', 'oom') for e in measured), 'file service interrupted during fixture lifetime'
+    assert inspection.get('Id') == service_id and inspection.get('State', {}).get('Running') is True, 'file-service identity changed or stopped'
+    return dict(service_id=service_id, service_running=True, compute_creates=0, helper_creates=0,
+                begin_ns=begin_ns, end_ns=end_ns, events=measured)
+
+
+def native_files_observe(state_path):
+    """Read-only CLI subcommand used by the native drill's shell steps."""
+    state = json.loads(Path(state_path).read_text())
+    os.kill(state['capture_pid'], 0)
+    errors = Path(state['capture_errors']).read_text()
+    assert not errors, 'lifetime capture failed: ' + errors
+    end = time.time_ns()
+    def capture(args):
+        result = subprocess.run(['docker'] + args, cwd=ROOT, text=True, capture_output=True, timeout=30)
+        assert result.returncode == 0, 'Docker observation failed: ' + result.stderr
+        return result.stdout
+    raw = capture(['events', '--since', str(state['begin_ns'] // 1000000000) + '.' + str(state['begin_ns'] % 1000000000).zfill(9), '--until', str(end // 1000000000) + '.' + str(end % 1000000000).zfill(9),
+                   '--filter', 'type=container', '--format', '{{json .}}'])
+    snapshot = json.loads(capture(['inspect', state['container']]))[0]
+    assert snapshot.get('Name') == '/' + state['container'], 'service name changed'
+    assert snapshot.get('Config', {}).get('Labels', {}).get('astonish.acceptance.run') == state['run_id'], 'service ownership changed'
+    assert any(m.get('Name') == state['volume'] and m.get('Destination') == '/files' and m.get('Type') == 'volume' and m.get('RW') is True
+               for m in snapshot.get('Mounts', [])), 'dedicated persistent volume changed'
+    proof = native_files_event_proof(raw, state['begin_ns'], end, state['service_id'], snapshot)
+    # Continuous capture and bounded replay independently cover the same interval.
+    streamed = Path(state['capture_raw']).read_text()
+    stream_proof = native_files_event_proof(streamed, state['begin_ns'], end,
+                                          state['service_id'], snapshot)
+    key = lambda e: (e['timeNano'], e['Actor']['ID'], e['Action'])
+    assert {key(e) for e in proof['events']} <= {key(e) for e in stream_proof['events']}, 'lifetime stream incomplete'
+    return proof
+
+
+def native_files_atomic_done(path, ready, passed):
+    path = Path(path)
+    receipt = dict(schema_version=1, status='PASS' if passed else 'FAIL',
+                   session_id=(ready or {}).get('session_id', ''), sha256=(ready or {}).get('sha256', ''))
+    staging = path.with_suffix('.pending')
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as out:
+        json.dump(receipt, out)
+    staging.replace(path)
+
+
+def native_files_held_replay(proc, ready_path, done_path, replay, timeout=180):
+    """Hold production Go fixture until replay, signal even failure, then exact join."""
+    ready = None
+    result = dict(status='FAIL', errors=[], passed=[])
+    initiating_error = None
+    cleanup_errors = []
+    try:
+        deadline = time.monotonic() + timeout
+        while not Path(ready_path).exists():
+            assert proc.poll() is None, 'Go fixture exited before readiness'
+            assert time.monotonic() < deadline, 'native fixture readiness timeout'
+            time.sleep(.1)
+        ready = native_files_ready(ready_path)
+        assert proc.poll() is None, 'Go fixture not held for replay'
+        result = replay(ready)
+    except Exception as exc:
+        initiating_error = exc
+    finally:
+        try:
+            native_files_atomic_done(done_path, ready, initiating_error is None and result.get('status') == 'PASS')
+        except Exception as exc:
+            cleanup_errors.append('completion receipt: ' + str(exc))
+        # Join is mandatory even if readiness, replay, or completion signaling failed.
+        try:
+            code = proc.wait(timeout=60)
+            if code != 0:
+                cleanup_errors.append('Go fixture/final authenticated readback failed')
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait(timeout=10)
+            cleanup_errors.append('Go fixture did not join after completion')
+    if initiating_error is not None:
+        if cleanup_errors:
+            raise AssertionError(str(initiating_error) + '; ' + '; '.join(cleanup_errors)) from initiating_error
+        raise initiating_error
+    if cleanup_errors:
+        if result.get('status') == 'PASS':
+            raise AssertionError('; '.join(cleanup_errors))
+        result.update(status='FAIL', errors=result.get('errors', []) + cleanup_errors)
+    return result
+
+
+def unified_files_native_fixture(args):
+    """Real dedicated Linux file service + held production Studio + native CLI drill."""
+    import threading
+    import shlex
+    import http.client
+    evidence = dict(case='native-drill', backend='docker', stage='unified-files', fresh=True,
+                    status='FAIL', passed=[], errors=[],
+                    unverified=['Kubernetes', 'production agent-tool and shell byte identity'])
+    prefix = 'astonish-native-files-' + uuid.uuid4().hex[:12]
+    artifacts = Path(tempfile.mkdtemp(prefix=prefix + '-evidence-'))
+    evidence['artifacts'] = str(artifacts)
+    volume, container = prefix + '-volume', prefix + '-service'
+    identity = None
+    volume_created = False
+    watcher = None
+    reader = None
+    intentional_stop = threading.Event()
+    entry = None
+    saved = dict(os.environ)
+    def command(argv, timeout=60, env=None):
+        p = subprocess.run(argv, cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        assert p.returncode == 0, ' '.join(argv[:3]) + ': ' + p.stderr[-2000:]
+        return p.stdout.strip()
+    try:
+        cli = Path(os.environ.get('ASTONISH_ACCEPTANCE_CLI', ''))
+        assert cli.is_absolute() and cli.is_file() and os.access(cli, os.X_OK), 'absolute candidate ASTONISH_ACCEPTANCE_CLI required'
+        image_ref = os.environ.get('ASTONISH_DOCKER_SANDBOX_IMAGE', IMAGE)
+        image = command(['docker', 'image', 'inspect', '--format', '{{.Id}}', image_ref])
+        info = json.loads(command(['docker', 'image', 'inspect', image]))[0]
+        assert info['Id'] == image and info['Architecture'] in ('amd64', 'arm64'), 'inspected existing base required; no pull'
+        evidence['image_id'] = image
+        with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+            temporary = Path(temporary)
+            binary = temporary / 'astonish-linux'
+            command(['go', 'build', '-o', str(binary), '.'], timeout=600,
+                    env=dict(os.environ, GOOS='linux', GOARCH=info['Architecture'], CGO_ENABLED='0'))
+            assert binary.is_file() and binary.stat().st_size, 'candidate service missing'
+            evidence['service_binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            raw_path, error_path = artifacts / 'docker-events.jsonl', artifacts / 'docker-events-errors.log'
+            raw_path.touch(); error_path.touch()
+            event_stderr = (artifacts / 'docker-events-stderr.log').open('w')
+            begin = time.time_ns()
+            watcher = subprocess.Popen(['docker', 'events', '--since', str(begin // 1000000000) + '.' + str(begin % 1000000000).zfill(9),
+                '--filter', 'type=container', '--format', '{{json .}}'], cwd=ROOT,
+                stdout=subprocess.PIPE, stderr=event_stderr, text=True)
+            def capture_events():
+                try:
+                    with raw_path.open('a') as raw:
+                        for line in watcher.stdout:
+                            raw.write(line); raw.flush()
+                            event = json.loads(line)
+                            assert event.get('timeNano') and event.get('Actor', {}).get('ID'), 'unknown create identity'
+                            if event.get('Action') == 'create':
+                                ident = event['Actor']['ID']
+                                p = subprocess.run(['docker', 'inspect', ident], cwd=ROOT, text=True,
+                                                   capture_output=True, timeout=15)
+                                # Preserve missing transient inspections; unknown creates
+                                # still fail even if already deleted before inspect.
+                                (artifacts / ('inspect-' + ident + '.json')).write_text(p.stdout if p.returncode == 0 else json.dumps(dict(error=p.stderr)))
+                    if not intentional_stop.is_set():
+                        raise AssertionError('Docker lifetime capture reached EOF')
+                except Exception as exc:
+                    error_path.write_text(str(exc))
+            reader = threading.Thread(target=capture_events, daemon=True); reader.start()
+            assert watcher.poll() is None, 'events capture not running before creation'
+            command(['docker', 'volume', 'create', '--label=astonish.acceptance.run=' + prefix, volume])
+            volume_created = True
+            key = os.urandom(32).hex()
+            identity = command(['docker', 'container', 'create', '--pull=never', '--name=' + container,
+                '--label=astonish.acceptance.run=' + prefix, '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                '--mount=type=volume,src=' + volume + ',dst=/files', '--publish=127.0.0.1::9394',
+                '--env=ASTONISH_FILE_SERVICE_KEY=' + key, '--entrypoint=/service', image,
+                'file-service', '--listen=0.0.0.0:9394', '--storage-instance=test-volume', '--audience=test-files'])
+            command(['docker', 'cp', str(binary), identity + ':/service'])
+            command(['docker', 'start', identity])
+            evidence['service_identity'] = identity
+            mapping = command(['docker', 'port', identity, '9394/tcp'])
+            url = 'http://127.0.0.1:' + mapping.rsplit(':', 1)[1]
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    conn = http.client.HTTPConnection('127.0.0.1', int(mapping.rsplit(':', 1)[1]), timeout=1)
+                    conn.request('GET', '/'); response = conn.getresponse()
+                    assert response.status == 404; response.read(); conn.close(); break
+                except OSError:
+                    assert time.monotonic() < deadline, 'file-service listener timeout'
+                    time.sleep(.1)
+            state = artifacts / 'observer.json'
+            state.write_text(json.dumps(dict(begin_ns=begin, service_id=identity, container=container,
+                capture_pid=watcher.pid, capture_raw=str(raw_path), capture_errors=str(error_path),
+                run_id=prefix, volume=volume)))
+            ready_path, done_path = temporary / 'ready.json', temporary / 'done.json'
+            # A fixed test root outside repository; no orphan temporary test source.
+            entry = temporary / 'native_files_test.go'
+            entry.write_text('package nativefiles_test\nimport ("testing"; boot "github.com/SAP/astonish/tests/e2eboot")\nfunc TestLiveNativeSessionFilesDocker(t *testing.T) { boot.RunSharedBotStorageAcceptance(t) }\n')
+            live_env = dict(os.environ, ASTONISH_SHARED_FILES_BACKEND='docker', ASTONISH_SHARED_FILES_CASE='native-drill',
+                ASTONISH_SHARED_FILES_URL=url, ASTONISH_SHARED_FILES_KEY=key, ASTONISH_SHARED_FILES_VOLUME=volume,
+                ASTONISH_SHARED_FILES_CONTAINER=container, ASTONISH_SANDBOX_IMAGE=image,
+                ASTONISH_NATIVE_FILES_READY=str(ready_path), ASTONISH_NATIVE_FILES_DONE=str(done_path))
+            go_path = artifacts / 'go-test.jsonl'
+            with go_path.open('w') as go_log:
+                proc = subprocess.Popen(['go', 'test', '-tags=e2e', str(entry), '-run', '^TestLiveNativeSessionFilesDocker$',
+                    '-count=1', '-json', '-timeout=12m'], cwd=ROOT, env=live_env, text=True, stdout=go_log, stderr=subprocess.STDOUT)
+                def replay(ready):
+                    os.environ.update(UNIFIED_FILES_URL=ready['bootstrap_url'], UNIFIED_FILES_RESTORE_URL=ready['chat_url'],
+                        UNIFIED_FILES_ORIGIN=ready['origin'], UNIFIED_FILES_ORG=ready['org'], UNIFIED_FILES_TEAM=ready['team'],
+                        UNIFIED_FILES_NAME=ready['filename'], UNIFIED_FILES_TEXT=ready['text'],
+                        UNIFIED_FILES_DOWNLOAD_URL=ready['download_url'], UNIFIED_FILES_SHA256=ready['sha256'],
+                        UNIFIED_FILES_OBSERVE_COMMAND=shlex.join([sys.executable, str(Path(__file__).resolve()), '--native-files-observe', str(state)]))
+                    result = unified_files_native_drill()
+                    # Persist raw CLI evidence before Go's FAIL-receipt/final join.
+                    (artifacts / 'native-replay.json').write_text(json.dumps(result, indent=2) + '\n')
+                    evidence.update(result)
+                    return result
+                try:
+                    evidence.update(native_files_held_replay(proc, ready_path, done_path, replay))
+                finally:
+                    evidence['go_evidence'] = go_path.read_text()
+            shared_bot_exact_test_evidence(evidence['go_evidence'], ['TestLiveNativeSessionFilesDocker'])
+            # The exact Go pass includes final authenticated readback before this.
+            time.sleep(.2)
+            evidence['lifetime'] = native_files_observe(state)
+            evidence['lifetime_final_readback_join'] = True
+            assert evidence['status'] == 'PASS', 'native drill did not pass'
+    except (OSError, AssertionError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        evidence.update(status='FAIL', errors=evidence.get('errors', []) + [str(exc)])
+    finally:
+        os.environ.clear(); os.environ.update(saved)
+        if watcher:
+            intentional_stop.set(); watcher.terminate(); watcher.wait(timeout=10)
+            if reader: reader.join(timeout=20)
+            event_stderr.close()
+            capture_errors = (artifacts / 'docker-events-errors.log').read_text()
+            capture_stderr = (artifacts / 'docker-events-stderr.log').read_text()
+            if capture_errors or capture_stderr:
+                evidence.update(status='FAIL', errors=evidence.get('errors', []) + ['lifetime capture: ' + capture_errors + capture_stderr])
+            if reader and reader.is_alive():
+                evidence.update(status='FAIL', errors=evidence.get('errors', []) + ['event capture did not join'])
+        try:
+            if identity:
+                obj = json.loads(command(['docker', 'inspect', identity]))[0]
+                assert obj['Id'] == identity and obj['Config']['Labels'].get('astonish.acceptance.run') == prefix, 'cleanup ownership changed'
+                command(['docker', 'rm', '-f', identity])
+            if volume_created:
+                obj = json.loads(command(['docker', 'volume', 'inspect', volume]))[0]
+                assert obj['Labels'].get('astonish.acceptance.run') == prefix, 'volume cleanup ownership changed'
+                command(['docker', 'volume', 'rm', volume])
+            evidence['cleanup'] = 'exact labeled owned service and dedicated volume removed; user resources untouched'
+        except (OSError, AssertionError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            evidence.update(status='FAIL', errors=evidence.get('errors', []) + ['cleanup: ' + str(exc)])
+        # Service inspections contain signer env; retain identity/mount evidence only.
+        for path in artifacts.glob('inspect-*.json'):
+            try:
+                rows = json.loads(path.read_text())
+                if isinstance(rows, list):
+                    for row in rows:
+                        row.get('Config', {}).pop('Env', None)
+                    path.write_text(json.dumps(rows))
+            except ValueError: pass
+        (artifacts / 'report.json').write_text(json.dumps(evidence, indent=2) + '\n')
+    return evidence
+
+
+def native_files_observe_k8s(state_path):
+    """Read-only Kubernetes observer for the native drill's shell steps.
+
+    Combines the driver's synchronous loss-detecting Pod watch log (catches
+    transient creates) with an independent live Pod listing, and proves the
+    exact file-service Pod UID is still the running, unrestarted service.
+    """
+    state = json.loads(Path(state_path).read_text())
+    os.kill(state['driver_pid'], 0)
+    errors = Path(state['capture_errors']).read_text()
+    assert not errors, 'lifetime watch failed: ' + errors
+    base = ['kubectl', '--kubeconfig=' + state['kubeconfig'], '--context=' + state['context'], '-n=' + state['namespace']]
+    def capture(args):
+        result = subprocess.run(base + args, cwd=ROOT, text=True, capture_output=True, timeout=30)
+        assert result.returncode == 0, 'Kubernetes observation failed: ' + result.stderr
+        return result.stdout
+    # The watch starts before the exact file service exists; its own create is
+    # the expected single service create, never compute or a helper.
+    creates = [c for c in (json.loads(line) for line in Path(state['capture_raw']).read_text().splitlines() if line.strip())
+               if c.get('uid') != state['service_id']]
+    pods = json.loads(capture(['get', 'pods', '-o=json']))['items']
+    service = [p for p in pods if p['metadata']['uid'] == state['service_id']]
+    assert len(service) == 1 and service[0]['metadata']['name'] == state['service_name'], 'file-service identity changed'
+    statuses = service[0].get('status', {}).get('containerStatuses', [])
+    running = (service[0].get('status', {}).get('phase') == 'Running' and len(statuses) == 1 and statuses[0].get('ready') is True
+               and statuses[0].get('restartCount') == state['restart_count'] and not service[0]['metadata'].get('deletionTimestamp'))
+    assert running, 'file service interrupted during fixture lifetime'
+    begin = state['begin_rfc3339']
+    late = [p['metadata']['name'] for p in pods if p['metadata']['uid'] != state['service_id'] and p['metadata']['creationTimestamp'] >= begin]
+    assert not late, 'compute/helper Pod created during fixture lifetime: ' + ', '.join(late)
+    assert not creates, 'compute/helper/transient Pod create observed: ' + ', '.join(c.get('name', '') for c in creates)
+    return dict(service_id=state['service_id'], service_running=True, compute_creates=0, helper_creates=0,
+                begin_ns=state['begin_ns'], end_ns=time.time_ns(), events=creates)
+
+
+def unified_files_native_fixture_k8s(args):
+    """Real dedicated Kubernetes file service on the RWX claim + held production
+    Studio + native CLI drill. Mirrors the Docker fixture; compute never starts."""
+    import shlex
+    evidence = dict(case='native-drill', backend='k8s', stage='unified-files', fresh=True,
+                    status='FAIL', passed=[], errors=[],
+                    unverified=['production agent-tool and shell byte identity'])
+    prefix = 'astonish-native-files-' + uuid.uuid4().hex[:12]
+    artifacts = Path(tempfile.mkdtemp(prefix=prefix + '-evidence-'))
+    evidence['artifacts'] = str(artifacts)
+    container = prefix + '-service'
+    key = os.urandom(32).hex()
+    infrastructure = None
+    saved = dict(os.environ)
+    def command(argv, timeout=60, env=None):
+        p = subprocess.run(argv, cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        assert p.returncode == 0, ' '.join(argv[:3]) + ': ' + p.stderr[-2000:]
+        return p.stdout.strip()
+    try:
+        cli = Path(os.environ.get('ASTONISH_ACCEPTANCE_CLI', ''))
+        assert cli.is_absolute() and cli.is_file() and os.access(cli, os.X_OK), 'absolute candidate ASTONISH_ACCEPTANCE_CLI required'
+        arch = os.environ['ASTONISH_E2E_ARCH']
+        with tempfile.TemporaryDirectory(prefix=prefix) as temporary:
+            temporary = Path(temporary)
+            binary = temporary / 'astonish-linux'
+            command(['go', 'build', '-o', str(binary), '.'], timeout=600,
+                    env=dict(os.environ, GOOS='linux', GOARCH=arch, CGO_ENABLED='0'))
+            evidence['service_binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            infrastructure = SharedKubernetesInfrastructure(prefix, container, key, evidence)
+            raw_path, error_path = artifacts / 'pod-creates.jsonl', artifacts / 'pod-watch-errors.log'
+            raw_path.touch(); error_path.touch()
+            infrastructure.event_sink, infrastructure.error_sink = str(raw_path), str(error_path)
+            # Dedicated namespace must be quiescent before the zero-create watch
+            # starts: an earlier case's compute Pod still terminating is not a
+            # create by this fixture, but would otherwise be replayed as ADDED.
+            deadline = time.time() + 180
+            while True:
+                leftover = [p['metadata']['name'] for p in json.loads(infrastructure.kubectl(['get', 'pods', '-o=json']))['items']]
+                if not leftover:
+                    break
+                assert time.time() < deadline, 'dedicated namespace not quiescent before fixture: ' + ', '.join(leftover)
+                time.sleep(3)
+            identity = infrastructure.launch()
+            actual = infrastructure.kubectl(['exec', container, '--', 'sha256sum', '/usr/local/bin/astonish-host']).split()[0]
+            assert actual == evidence['service_binary_sha256'], 'prebuilt file-service image does not contain exact candidate binary'
+            pod = infrastructure.get_pod()
+            begin = time.time_ns()
+            state = artifacts / 'observer.json'
+            state.write_text(json.dumps(dict(begin_ns=begin, begin_rfc3339=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(begin // 1000000000)),
+                service_id=identity, service_name=container, restart_count=pod['status']['containerStatuses'][0]['restartCount'],
+                namespace=infrastructure.ns, kubeconfig=os.environ['KUBECONFIG'], context=os.environ['ASTONISH_BOTS_K8S_CONTEXT'],
+                driver_pid=os.getpid(), capture_raw=str(raw_path), capture_errors=str(error_path), run_id=prefix)))
+            ready_path, done_path = temporary / 'ready.json', temporary / 'done.json'
+            entry = temporary / 'native_files_test.go'
+            entry.write_text('package nativefiles_test\nimport ("testing"; boot "github.com/SAP/astonish/tests/e2eboot")\nfunc TestLiveNativeSessionFilesK8s(t *testing.T) { boot.RunSharedBotStorageAcceptance(t) }\n')
+            live_env = dict(os.environ, ASTONISH_SHARED_FILES_BACKEND='k8s', ASTONISH_SHARED_FILES_CASE='native-drill',
+                ASTONISH_SHARED_FILES_URL='http://127.0.0.1:' + str(infrastructure.port), ASTONISH_SHARED_FILES_KEY=key,
+                ASTONISH_SHARED_FILES_VOLUME=infrastructure.claim, ASTONISH_SHARED_FILES_CONTAINER=container,
+                ASTONISH_SHARED_FILES_K8S_SERVICE=container,
+                ASTONISH_NATIVE_FILES_READY=str(ready_path), ASTONISH_NATIVE_FILES_DONE=str(done_path))
+            go_path = artifacts / 'go-test.jsonl'
+            with go_path.open('w') as go_log:
+                proc = subprocess.Popen(['go', 'test', '-tags=e2e', str(entry), '-run', '^TestLiveNativeSessionFilesK8s$',
+                    '-count=1', '-json', '-timeout=12m'], cwd=ROOT, env=live_env, text=True, stdout=go_log, stderr=subprocess.STDOUT)
+                def replay(ready):
+                    os.environ.update(UNIFIED_FILES_URL=ready['bootstrap_url'], UNIFIED_FILES_RESTORE_URL=ready['chat_url'],
+                        UNIFIED_FILES_ORIGIN=ready['origin'], UNIFIED_FILES_ORG=ready['org'], UNIFIED_FILES_TEAM=ready['team'],
+                        UNIFIED_FILES_NAME=ready['filename'], UNIFIED_FILES_TEXT=ready['text'],
+                        UNIFIED_FILES_DOWNLOAD_URL=ready['download_url'], UNIFIED_FILES_SHA256=ready['sha256'],
+                        UNIFIED_FILES_OBSERVE_COMMAND=shlex.join([sys.executable, str(Path(__file__).resolve()), '--native-files-observe-k8s', str(state)]))
+                    result = unified_files_native_drill()
+                    (artifacts / 'native-replay.json').write_text(json.dumps(result, indent=2) + '\n')
+                    evidence.update(result)
+                    return result
+                try:
+                    evidence.update(native_files_held_replay(proc, ready_path, done_path, replay))
+                finally:
+                    evidence['go_evidence'] = go_path.read_text()
+            shared_bot_exact_test_evidence(evidence['go_evidence'], ['TestLiveNativeSessionFilesK8s'])
+            time.sleep(.2)
+            evidence['lifetime'] = native_files_observe_k8s(state)
+            evidence['lifetime_final_readback_join'] = True
+            assert evidence['status'] == 'PASS', 'native drill did not pass'
+    except (OSError, AssertionError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        evidence.update(status='FAIL', errors=evidence.get('errors', []) + [str(exc)])
+    finally:
+        os.environ.clear(); os.environ.update(saved)
+        if infrastructure is not None:
+            try:
+                infrastructure.close()
+            except (OSError, AssertionError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                evidence.update(status='FAIL', errors=evidence.get('errors', []) + ['cleanup: ' + str(exc)])
+        (artifacts / 'report.json').write_text(json.dumps({k: v for k, v in evidence.items() if k != 'go_evidence'}, indent=2) + '\n')
+    return evidence
+
+
+def unified_files_native_drill():
+    """Explicit isolated install and native replay, never automatic source discovery.
+
+    The caller must supply a live authenticated fixture and independent observer.
+    The CLI does not interpolate environment variables into browser arguments, so
+    render those strings as YAML-safe JSON escapes before native validation.
+    """
+    inputs = ('UNIFIED_FILES_URL', 'UNIFIED_FILES_NAME', 'UNIFIED_FILES_TEXT',
+              'UNIFIED_FILES_DOWNLOAD_URL', 'UNIFIED_FILES_SHA256',
+              'UNIFIED_FILES_OBSERVE_COMMAND', 'ASTONISH_ACCEPTANCE_CLI',
+              'UNIFIED_FILES_ORIGIN', 'UNIFIED_FILES_ORG', 'UNIFIED_FILES_TEAM', 'UNIFIED_FILES_RESTORE_URL')
+    evidence = dict(case='native-drill', status='BLOCKED', passed=[], errors=[], fresh=True)
+    missing = [name for name in inputs if not os.environ.get(name)]
+    if missing:
+        evidence['errors'] = ['live drill prerequisite required: ' + name for name in missing]
+        return evidence
+    # This bundle embeds values in both YAML scalars and JavaScript string
+    # literals. Use the known single-line fixture values, never executable text.
+    if any(any(char in os.environ[name] for char in "'\"\\\r\n") for name in inputs[:5] + ('UNIFIED_FILES_RESTORE_URL',)):
+        evidence['errors'] = ['native drill fixture strings must be single-line without quotes or backslashes']
+        return evidence
+    if not re.fullmatch('[0-9a-f]{64}', os.environ['UNIFIED_FILES_SHA256']):
+        evidence['errors'] = ['UNIFIED_FILES_SHA256 must be the exact lowercase SHA-256 digest']
+        return evidence
+    cli = Path(os.environ['ASTONISH_ACCEPTANCE_CLI'])
+    if not cli.is_absolute() or not cli.is_file() or not os.access(cli, os.X_OK):
+        evidence['errors'] = ['ASTONISH_ACCEPTANCE_CLI must name an absolute built executable']
+        return evidence
+    source = ROOT / 'tests/scenarios/unified-files-live.yaml'
+    evidence['source_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
+    try:
+        documents = re.split(r'^---\s*$', source.read_text(), flags=re.MULTILINE)
+        assert len(documents) == 2, 'exact suite and drill documents required'
+        for name in inputs[:5] + ('UNIFIED_FILES_RESTORE_URL',):
+            value = json.dumps(os.environ[name], ensure_ascii=True)[1:-1].replace("'", r'\u0027')
+            documents = [doc.replace('{{' + name + '}}', value) for doc in documents]
+        with tempfile.TemporaryDirectory(prefix='astonish-native-files-') as tmp:
+            tmp = Path(tmp)
+            agents = tmp / 'agents'
+            agents.mkdir()
+            # Validate outside the CLI discovery directories BEFORE installation.
+            suite, drill = tmp / 'suite.yaml', tmp / 'drill.yaml'
+            suite.write_text(documents[0])
+            drill.write_text(documents[1])
+            validator = tmp / 'validate.go'
+            validator.write_text('''package main
+import (
+ "fmt"
+ "os"
+ "github.com/SAP/astonish/pkg/config"
+ d "github.com/SAP/astonish/pkg/drill"
+)
+func main() {
+ s,e:=config.LoadAgent(os.Args[1]); if e!=nil { panic(e) }
+ t,e:=config.LoadAgent(os.Args[2]); if e!=nil { panic(e) }
+ if s.Type!="drill_suite" || t.Type!="drill" || t.Suite!="unified-files-live" { panic("wrong drill bundle") }
+ if s.SuiteConfig==nil || s.SuiteConfig.Template!="" { panic("observer drill must not acquire compute") }
+ if e=d.ValidateSuite(&d.LoadedSuite{Name:"unified-files-live",Config:s}); e!=nil { panic(e) }
+ if e=d.ValidateTest(&d.LoadedTest{Name:"unified-files-check",Config:t}); e!=nil { panic(e) }
+ fmt.Println("NATIVE_DRILL_VALIDATED")
+}
+''')
+            validated = subprocess.run(['go', 'run', str(validator), str(suite), str(drill)],
+                cwd=ROOT, text=True, capture_output=True, timeout=120)
+            assert validated.returncode == 0, 'native validation failed: ' + validated.stderr
+            assert validated.stdout.strip() == 'NATIVE_DRILL_VALIDATED'
+            (agents / 'unified-files-live.yaml').write_bytes(suite.read_bytes())
+            (agents / 'unified-files-check.yaml').write_bytes(drill.read_bytes())
+            evidence['validated_and_installed'] = True
+            reports = tmp / 'reports'
+            env = native_files_remote_config(tmp, os.environ['UNIFIED_FILES_ORIGIN'],
+                os.environ['UNIFIED_FILES_ORG'], os.environ['UNIFIED_FILES_TEAM'])
+            argv = [str(cli), 'drill', 'run', 'unified-files-live', '--report-dir=' + str(reports)]
+            replay = subprocess.run(argv, cwd=tmp, env=env, text=True, capture_output=True, timeout=240)
+            evidence.update(command=argv, stdout=replay.stdout, stderr=replay.stderr, returncode=replay.returncode)
+            paths = list(reports.glob('*.json'))
+            evidence['raw_native_reports'] = {path.name: path.read_text() for path in paths}
+            assert replay.returncode == 0, 'native drill replay failed'
+            assert len(paths) == 1, 'exact native report required'
+            report = json.loads(paths[0].read_text())
+            evidence['native_report'] = report
+            assert report['suite'] == 'unified-files-live' and report['status'] == 'passed'
+            tests = report['tests']
+            assert len(tests) == 1 and tests[0]['status'] == 'passed', 'zero/extra/skipped drills forbidden'
+            steps = tests[0]['steps']
+            assert [step['name'] for step in steps] == list(UNIFIED_FILES_DRILL_STEPS), 'missing/extra native steps'
+            assert all(step['status'] == 'passed' for step in steps), 'skipped/warning/error steps forbidden'
+            evidence.update(status='PASS', passed=list(UNIFIED_FILES_DRILL_STEPS))
+    except (OSError, AssertionError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        evidence.update(status='FAIL', errors=[str(exc)])
+    secret_url = os.environ.get('UNIFIED_FILES_URL', '')
+    if secret_url:
+        evidence = json.loads(json.dumps(evidence).replace(secret_url, '<disposable-bootstrap-redacted>'))
+    return evidence
+
+
+def shared_kubernetes_preflight(env, *, require_compute=True):
+    """No writes until authenticated dedicated storage (and requested compute) probes succeed."""
+    issues = []
+    required = ('KUBECONFIG', 'ASTONISH_BOTS_K8S_CONTEXT', 'ASTONISH_E2E_SANDBOX_NAMESPACE',
+                'ASTONISH_E2E_CONTROL_PLANE_NAMESPACE', 'ASTONISH_E2E_HOMES_PVC',
+                'ASTONISH_E2E_FILE_SERVICE_IMAGE', 'ASTONISH_E2E_ARCH',
+                'ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER')
+    compute_required = ('ASTONISH_E2E_LAYERS_PVC', 'ASTONISH_E2E_UPPERS_PVC',
+                        'ASTONISH_SANDBOX_IMAGE')
+    if require_compute:
+        required += compute_required
+    for key in required:
+        if not env.get(key, '').strip():
+            issues.append(key + ' required; no ambient defaults')
+    if env.get('ASTONISH_E2E_DEDICATED') != '1' or env.get('ASTONISH_BOTS_K8S_ISOLATED') != '1':
+        issues.append('ASTONISH_E2E_DEDICATED=1 and ASTONISH_BOTS_K8S_ISOLATED=1 required')
+    path = Path(env.get('KUBECONFIG', ''))
+    if not path.is_absolute() or not path.is_file():
+        issues.append('absolute dedicated KUBECONFIG file required')
+    if env.get('ASTONISH_E2E_SANDBOX_NAMESPACE') != env.get('ASTONISH_E2E_CONTROL_PLANE_NAMESPACE'):
+        issues.append('shared PVC requires same explicit sandbox/control-plane namespace')
+    if env.get('ASTONISH_E2E_HOMES_PVC') in (env.get('ASTONISH_E2E_LAYERS_PVC'), env.get('ASTONISH_E2E_UPPERS_PVC')):
+        issues.append('shared files claim must be separate from overlay claims')
+    labels = ('ASTONISH_E2E_SANDBOX_NAMESPACE', 'ASTONISH_E2E_CONTROL_PLANE_NAMESPACE', 'ASTONISH_E2E_HOMES_PVC')
+    if require_compute:
+        labels += compute_required[:2]
+    for key in labels:
+        if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', env.get(key,'')):
+            issues.append(key + ' must be an explicit DNS label')
+    runtime_class = env.get('ASTONISH_E2E_RUNTIME_CLASS', '')
+    if require_compute and runtime_class and (len(runtime_class) > 253 or any(
+            not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', label)
+            for label in runtime_class.split('.'))):
+        issues.append('ASTONISH_E2E_RUNTIME_CLASS must be a DNS subdomain when supplied')
+    owner = env.get('ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER', '').strip()
+    # The claim's protected identity (0:0, or the export's anonymous identity on
+    # root-squashed NFS) is operator knowledge, never guessed from the claim.
+    match = re.fullmatch(r'(\d{1,10}):(\d{1,10})', owner)
+    if owner and (not match or '1000' in match.groups()):
+        issues.append('ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER must be numeric uid:gid distinct from workload 1000')
+    if env.get('ASTONISH_E2E_ARCH') not in ('amd64', 'arm64'):
+        issues.append('ASTONISH_E2E_ARCH=amd64|arm64 required')
+    if require_compute and env.get('ASTONISH_E2E_RUNTIME_CONTAINMENT') != 'protected-supervisor':
+        issues.append('ASTONISH_E2E_RUNTIME_CONTAINMENT=protected-supervisor required; privileged trusted outer and actual supervisor probe remain mandatory')
+    if not shutil.which('kubectl', path=env.get('PATH')):
+        issues.append('kubectl required')
+    if issues:
+        return issues
+    base = ['kubectl', '--kubeconfig=' + str(path), '--context=' + env['ASTONISH_BOTS_K8S_CONTEXT'], '--request-timeout=15s']
+    def capture(args):
+        p = subprocess.run(base + args, cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
+        if p.returncode:
+            raise OSError('dedicated Kubernetes read-only probe failed: ' + p.stderr[-1000:])
+        return p.stdout.strip()
+    try:
+        ns = env['ASTONISH_E2E_SANDBOX_NAMESPACE']
+        namespace = json.loads(capture(['get', 'namespace', ns, '-o=json']))
+        # Dedicated opt-in cannot authorize a generic/default/production namespace.
+        if namespace.get('metadata', {}).get('labels', {}).get('astonish.acceptance.dedicated') != 'true':
+            issues.append('namespace label astonish.acceptance.dedicated=true required')
+        claims = ('ASTONISH_E2E_HOMES_PVC',)
+        if require_compute:
+            claims += compute_required[:2]
+        for key in claims:
+            pvc = json.loads(capture(['get', 'pvc', '-n', ns, env[key], '-o=json']))
+            if pvc.get('status', {}).get('phase') != 'Bound' or 'ReadWriteMany' not in pvc.get('spec', {}).get('accessModes', []):
+                issues.append(key + ' must be preprovisioned Bound RWX')
+        if require_compute and runtime_class:
+            capture(['get', 'runtimeclass', runtime_class, '-o=name'])
+        # Storage checks include exec for exact candidate digest/restart, not compute startup.
+        permissions = (('create', 'pods'), ('delete', 'pods'), ('get', 'pods'),
+                       ('list', 'pods'), ('watch', 'pods'), ('create', 'pods/exec'),
+                       ('create', 'pods/portforward'), ('create', 'secrets'), ('delete', 'secrets'),
+                       ('create', 'services'), ('delete', 'services'), ('get', 'endpoints'))
+        if require_compute:
+            permissions += (('create', 'configmaps'), ('delete', 'configmaps'), ('create', 'networkpolicies'))
+        # Read-only RBAC checks precede any creation, including watches and exec.
+        for verb, resource in permissions:
+            if capture(['auth', 'can-i', verb, resource, '-n', ns]) != 'yes':
+                issues.append('dedicated RBAC required: ' + verb + ' ' + resource)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        issues.append(str(exc))
+    return issues
+
+
+class KubernetesExecBridge:
+    """Local TCP listener; each connection is piped through `kubectl exec -i
+    <pod> -- busybox nc 127.0.0.1 9394`. Exposes the Popen-like poll/terminate/
+    wait subset used by the reconnect loop. Creates no Kubernetes objects."""
+    def __init__(self, base, pod, port):
+        import socket, threading
+        self.base, self.pod = base, pod
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(('127.0.0.1', port))
+        self.listener.listen(16)
+        self.stopped = False
+        self.children = []
+        self.spare_lock = threading.Lock()
+        # Exec setup costs a full API round trip; keep one stream pre-started so
+        # short client timeouts measure the service, not kubectl exec startup.
+        self.spare = self._spawn()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _spawn(self):
+        # The pre-started stream waits for one sentinel byte before dialing, so
+        # server idle timeouts never close a spare connection.
+        proc = subprocess.Popen(self.base + ['exec', '-i', self.pod, '--', '/bin/sh', '-c',
+                                'dd bs=1 count=1 of=/dev/null 2>/dev/null && exec /usr/bin/busybox nc 127.0.0.1 9394'],
+                                cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        self.children.append(proc)
+        return proc
+
+    def _accept(self):
+        import threading
+        while not self.stopped:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        import threading
+        # Each accepted connection must own exactly one exec stream.
+        with self.spare_lock:
+            proc, self.spare = self.spare, self._spawn()
+        if proc.poll() is not None:
+            proc = self._spawn()
+        try:
+            proc.stdin.write(b'\0')
+        except OSError:
+            conn.close()
+            return
+        def upstream():
+            try:
+                while True:
+                    b = conn.recv(65536)
+                    if not b:
+                        break
+                    proc.stdin.write(b)
+            except OSError:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        threading.Thread(target=upstream, daemon=True).start()
+        try:
+            while True:
+                b = os.read(proc.stdout.fileno(), 65536)
+                if not b:
+                    break
+                conn.sendall(b)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.shutdown(2)
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def poll(self):
+        return 0 if self.stopped else None
+
+    def terminate(self):
+        self.stopped = True
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+        for p in self.children:
+            if p.poll() is None:
+                p.terminate()
+
+    def wait(self, timeout=None):
+        for p in self.children:
+            try:
+                p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        return 0
+
+
+class SharedKubernetesInfrastructure:
+    """Physical adapter for the common protocol/API acceptance operation sequence.
+
+    Docker-shaped observations are a normalized event schema, never Docker data:
+    immutable identity is Pod UID, create events come from a loss-detecting Pod
+    watch, deletion is UID/resourceVersion CAS, claims are never deleted.
+    """
+    def __init__(self, prefix, pod, key, evidence):
+        self.prefix, self.pod, self.key, self.evidence = prefix, pod, key, evidence
+        self.ns = os.environ['ASTONISH_E2E_SANDBOX_NAMESPACE']
+        self.claim = os.environ['ASTONISH_E2E_HOMES_PVC']
+        self.base = ['kubectl', '--kubeconfig=' + os.environ['KUBECONFIG'],
+                     '--context=' + os.environ['ASTONISH_BOTS_K8S_CONTEXT'], '-n=' + self.ns]
+        self.forward = self.watch = None
+        self.closed = False
+        self.forward_thread = None
+        self.uid = self.claim_uid = None
+        self.secret_uid = None
+        self.service_uid = None
+        self.original_service_env = {k: os.environ.get(k) for k in ('ASTONISH_SHARED_FILES_PVC_UID','ASTONISH_SHARED_FILES_SERVICE_UID')}
+        self.port = None
+        self.created_events = []
+        self.watch_errors = []
+        self.inspections = {}
+        self.lock = __import__('threading').Lock()
+        self.watch_thread = None
+
+    def kubectl(self, args, data=None, timeout=90):
+        p = subprocess.run(self.base + args, cwd=ROOT, text=True, input=data,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        if p.returncode:
+            raise RuntimeError('dedicated kubectl ' + ' '.join(args[:2]) + ': ' + p.stderr[-2000:])
+        return p.stdout.strip()
+
+    def get_pod(self):
+        return json.loads(self.kubectl(['get', 'pod', self.pod, '-o=json']))
+
+    def snapshot(self, p):
+        labels = p['metadata'].get('labels', {})
+        mounts = []
+        volumes = {v['name']: v for v in p['spec'].get('volumes', [])}
+        for c in p['spec']['containers']:
+            for m in c.get('volumeMounts', []):
+                v = volumes.get(m['name'], {})
+                if 'persistentVolumeClaim' in v:
+                    mounts.append(dict(Name=v['persistentVolumeClaim']['claimName'], Destination=m['mountPath'],
+                                       Source=m.get('subPath', ''), RW=not m.get('readOnly', False)))
+        return dict(Id=p['metadata']['uid'], Config=dict(Labels=labels), Mounts=mounts,
+                    kubernetes=dict(namespace=self.ns, name=p['metadata']['name'],
+                                    resource_version=p['metadata']['resourceVersion']))
+
+    def start_watch(self):
+        import threading
+        initial = json.loads(self.kubectl(['get', 'pods', '-o=json']))
+        self.watch_rv = initial['metadata']['resourceVersion']
+
+        def open_watch():
+            # `kubectl get --watch-only` has no resourceVersion flag; the raw
+            # watch API resumes exactly from the last observed version.
+            path = '/api/v1/namespaces/%s/pods?watch=1&allowWatchBookmarks=true&resourceVersion=%s' % (self.ns, self.watch_rv)
+            return subprocess.Popen(self.base + ['get', '--raw', path], cwd=ROOT, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.watch = open_watch()
+
+        def reader():
+            # API servers close long watches on their own timeout. Resuming from
+            # the last observed resourceVersion keeps the event stream gapless;
+            # an expired version (ERROR/410) or a failed reopen stays fatal.
+            resumes = 0
+            while True:
+                decoder, buf = json.JSONDecoder(), ''
+                # kubectl emits pretty JSON documents, not JSONL.
+                while True:
+                    char = self.watch.stdout.read(1)
+                    if not char:
+                        break
+                    buf += char
+                    try:
+                        obj, n = decoder.raw_decode(buf.lstrip())
+                    except ValueError:
+                        continue
+                    buf = ''
+                    self.handle_watch_event(obj)
+                if self.closed:
+                    return
+                with self.lock:
+                    failed = bool(self.watch_errors)
+                if failed or resumes >= 20:
+                    break
+                code = self.watch.wait()
+                if code != 0:
+                    # Transport drop (e.g. connection reset): resuming from the
+                    # last observed resourceVersion stays gapless; an expired
+                    # version arrives as ERROR/410 and remains fatal above.
+                    detail = self.watch.stderr.read()[:400]
+                    self.watch_resumes = getattr(self, 'watch_resumes', []) + ['exit %d: %s' % (code, detail)]
+                    if resumes >= 20:
+                        with self.lock:
+                            self.watch_errors.append('Pod watch exited %d: %s' % (code, detail))
+                            self.sink_error('Pod watch exited %d: %s' % (code, detail))
+                        break
+                    time.sleep(1)
+                resumes += 1
+                self.watch = open_watch()
+            if not self.closed:
+                with self.lock:
+                    self.watch_errors.append('Pod watch reached EOF; zero-create proof unavailable')
+                    self.sink_error('Pod watch reached EOF; zero-create proof unavailable')
+        self.watch_thread = threading.Thread(target=reader, daemon=True)
+        self.watch_thread.start()
+
+    def handle_watch_event(self, obj):
+        kind, pod = obj.get('type'), obj.get('object', {})
+        with self.lock:
+            rv = pod.get('metadata', {}).get('resourceVersion') if kind != 'ERROR' else None
+            if rv:
+                self.watch_rv = rv
+            if kind == 'ERROR':
+                self.watch_errors.append(str(pod))
+                self.sink_error('watch ERROR: ' + str(pod)[:400])
+            elif kind == 'BOOKMARK':
+                return
+            elif kind == 'ADDED':
+                meta = pod.get('metadata', {})
+                if not meta.get('uid') or not meta.get('creationTimestamp'):
+                    self.watch_errors.append('watch creation identity/timestamp absent')
+                    self.sink_error('watch creation identity/timestamp absent')
+                    return
+                uid = meta['uid']
+                labels = meta.get('labels', {})
+                # Dedicated namespaces admit no unrelated writers. All new
+                # objects in a refresh window are rejected, not filtered out.
+                event = dict(Type='container', Action='create', timeNano=time.time_ns(),
+                             Actor=dict(ID=uid, Attributes=labels), kubernetes=meta)
+                self.created_events.append(event)
+                self.inspections[uid] = self.snapshot(pod)
+                if getattr(self, 'event_sink', None):
+                    # Synchronous, flushed per event: a separate observer process
+                    # must never miss a transient create before it reads the log.
+                    with open(self.event_sink, 'a') as sink:
+                        sink.write(json.dumps(dict(uid=uid, name=meta.get('name'), timeNano=event['timeNano'],
+                                                   creationTimestamp=meta.get('creationTimestamp'),
+                                                   deletionTimestamp=meta.get('deletionTimestamp'))) + '\n')
+                        sink.flush(); os.fsync(sink.fileno())
+
+    def sink_error(self, message):
+        if getattr(self, 'error_sink', None):
+            with open(self.error_sink, 'a') as sink:
+                sink.write(message + '\n'); sink.flush()
+
+    def launch(self):
+        import socket
+        pvc = json.loads(self.kubectl(['get', 'pvc', self.claim, '-o=json']))
+        self.claim_uid = pvc['metadata']['uid']
+        secret = dict(apiVersion='v1', kind='Secret', metadata=dict(name=self.pod, namespace=self.ns,
+                      labels={'astonish.acceptance.run': self.prefix}),
+                      stringData={'key': self.key})
+        result = json.loads(self.kubectl(['create', '-f=-', '-o=json'], json.dumps(secret)))
+        self.secret_uid = result['metadata']['uid']
+        spec = dict(apiVersion='v1', kind='Pod', metadata=dict(name=self.pod, namespace=self.ns,
+                    labels={'astonish.acceptance.run': self.prefix, 'astonish.acceptance.files': self.pod}), spec=dict(
+                    restartPolicy='Always', containers=[dict(name='files',
+                    image=os.environ['ASTONISH_E2E_FILE_SERVICE_IMAGE'], imagePullPolicy='IfNotPresent',
+                    # Production command shape (`astonish file-service --root=/files ...`)
+                    # so retirement can positively identify the configured service.
+                    command=['/usr/local/bin/astonish'],
+                    args=['file-service', '--root=/files', '--listen=0.0.0.0:9394',
+                          '--storage-instance=test-volume', '--audience=test-files'],
+                    env=[dict(name='ASTONISH_FILE_SERVICE_KEY', valueFrom=dict(secretKeyRef=dict(name=self.pod,key='key'))),
+                         dict(name='ASTONISH_FILE_SERVICE_PROTECTED_OWNER', value=os.environ['ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER'].strip())],
+                    securityContext=dict(privileged=False, allowPrivilegeEscalation=False, capabilities=dict(drop=['ALL'])),
+                    volumeMounts=[dict(name='files', mountPath='/files')],
+                    readinessProbe=dict(tcpSocket=dict(port=9394), initialDelaySeconds=1,periodSeconds=1))],
+                    volumes=[dict(name='files',persistentVolumeClaim=dict(claimName=self.claim))]))
+        pod = json.loads(self.kubectl(['create', '-f=-', '-o=json'], json.dumps(spec)))
+        self.uid = pod['metadata']['uid']
+        # Exact-pod Service: production retirement identifies the shared-root
+        # file service through this Service's endpoint target UID.
+        service = dict(apiVersion='v1', kind='Service', metadata=dict(name=self.pod, namespace=self.ns,
+                       labels={'astonish.acceptance.run': self.prefix}),
+                       spec=dict(selector={'astonish.acceptance.files': self.pod},
+                                 ports=[dict(port=9394, targetPort=9394)]))
+        result = json.loads(self.kubectl(['create', '-f=-', '-o=json'], json.dumps(service)))
+        self.service_uid = result['metadata']['uid']
+        self.kubectl(['wait','--for=condition=Ready','pod/'+self.pod,'--timeout=90s'],timeout=100)
+        with socket.socket() as s:
+            s.bind(('127.0.0.1',0)); self.port = s.getsockname()[1]
+        self.start_forward()
+        self.start_watch()
+        def reconnect():
+            while not self.closed:
+                if self.forward is not None and self.forward.poll() is not None:
+                    self.start_forward()
+                time.sleep(.2)
+        self.forward_thread = __import__('threading').Thread(target=reconnect, daemon=True)
+        self.forward_thread.start()
+        os.environ.update(ASTONISH_SHARED_FILES_PVC_UID=self.claim_uid,
+                          ASTONISH_SHARED_FILES_SERVICE_UID=self.uid)
+        self.evidence.update(kubernetes_namespace=self.ns, pvc_uid=self.claim_uid,
+                             service_identity=self.uid, image=os.environ['ASTONISH_E2E_FILE_SERVICE_IMAGE'],
+                             protected_owner=os.environ['ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER'].strip())
+        return self.uid
+
+    def start_forward(self):
+        if self.forward is not None:
+            self.forward.terminate(); self.forward.wait(timeout=10)
+        # kubectl port-forward stalls on multi-megabyte request bodies over some
+        # VPN paths; exec stdin/stdout streams reliably. Each local connection is
+        # bridged to the service's own loopback listener inside the exact Pod.
+        self.forward = KubernetesExecBridge(self.base, self.pod, self.port)
+
+    def restart(self):
+        old = self.get_pod()['status']['containerStatuses'][0]['restartCount']
+        self.kubectl(['exec',self.pod,'--','/bin/sh','-c','kill -TERM 1'])
+        deadline = time.monotonic()+90
+        while time.monotonic()<deadline:
+            p = self.get_pod()
+            assert p['metadata']['uid'] == self.uid, 'service Pod replaced'
+            status = p.get('status',{}).get('containerStatuses',[])
+            if status and status[0]['restartCount']>old and status[0].get('ready'):
+                self.start_forward(); return ''
+            time.sleep(1)
+        raise RuntimeError('same-UID file-service restart not proven')
+
+    def command(self, argv, timeout):
+        args = argv[1:]
+        if args[:2] == ['image','inspect']:
+            return os.environ['ASTONISH_E2E_ARCH']
+        if args[0] == 'version':
+            return self.kubectl(['version','-o=json'])
+        if args[:2] == ['volume','create']:
+            return self.claim  # preflight already proved Bound RWX, never create PVC
+        if args[:2] == ['container','create']:
+            return self.launch()
+        if args[0] in ('cp','start'):
+            if args[0] == 'cp':
+                # Candidate file service must already be baked into operator image.
+                # Compare exact running candidate, do not copy/mutate cluster image.
+                binary = Path(args[1])
+                actual = self.kubectl(['exec',self.pod,'--','sha256sum','/usr/local/bin/astonish-host']).split()[0]
+                assert actual == hashlib.sha256(binary.read_bytes()).hexdigest(), 'prebuilt file-service image does not contain exact candidate binary'
+            return ''
+        if args[0] == 'port':
+            if self.forward.poll() is not None:
+                self.start_forward()
+            return '127.0.0.1:' + str(self.port)
+        if args[0] == 'restart':
+            return self.restart()
+        if args[:2] == ['volume','inspect']:
+            p = json.loads(self.kubectl(['get','pvc',self.claim,'-o=json']))
+            assert p['metadata']['uid'] == self.claim_uid, 'shared PVC changed/removed'
+            return json.dumps(p)
+        if args[0] == 'inspect':
+            ident = args[1]
+            if ident == self.pod:
+                p = self.get_pod()
+                assert p['metadata']['uid'] == self.uid
+                snapshot = self.snapshot(p)
+            else:
+                snapshot = self.inspections.get(ident)
+                if snapshot is None:
+                    raise RuntimeError('unknown Kubernetes UID observation')
+            if '--format' in args:
+                return snapshot['Id']
+            return json.dumps([snapshot])
+        if args[0] == 'events':
+            # A live watch must still be connected; EOF/410 cannot prove zero.
+            assert self.watch.poll() is None and not self.watch_errors, 'Pod create watch failed: ' + str(self.watch_errors)
+            self.kubectl(['get', 'pods', '-o=json'])
+            time.sleep(.3)
+            since = int(args[args.index('--since')+1])*1000000000
+            until = int(args[args.index('--until')+1])*1000000000
+            with self.lock:
+                events = [e for e in self.created_events if since <= e['timeNano'] <= until]
+            # Callers apply their exact nanosecond operation windows and reject
+            # every owned/unattributed create; whole-second queries are supersets.
+            return '\n'.join(json.dumps(e) for e in events)
+        if args[0] == 'logs':
+            return self.kubectl(['logs',self.pod])
+        raise RuntimeError('unsupported Kubernetes physical operation: ' + ' '.join(args[:3]))
+
+    def close(self):
+        self.closed = True
+        if self.forward_thread:
+            self.forward_thread.join(timeout=2)
+        # Only own exact random pod/secret, fenced by immutable UID and live RV.
+        for kind, uid in (('services',self.service_uid),('pods',self.uid),('secrets',self.secret_uid)):
+            if uid:
+                obj = json.loads(self.kubectl(['get',kind,self.pod,'-o=json']))
+                assert obj['metadata']['uid'] == uid and obj['metadata'].get('labels',{}).get('astonish.acceptance.run') == self.prefix
+                opts = dict(apiVersion='v1',kind='DeleteOptions',preconditions=dict(uid=uid,resourceVersion=obj['metadata']['resourceVersion']))
+                # kubectl delete cannot express preconditions; authenticated local
+                # proxy transmits Kubernetes DeleteOptions directly.
+                import urllib.request, socket
+                with socket.socket() as s:
+                    s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
+                proxy = subprocess.Popen(self.base[:3] + ['proxy','--address=127.0.0.1','--port='+str(port)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                try:
+                    deadline=time.monotonic()+10
+                    while True:
+                        try:
+                            request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/api/v1/namespaces/'+self.ns+'/'+kind+'/'+self.pod,
+                                data=json.dumps(opts).encode(),method='DELETE',headers={'Content-Type':'application/json'})
+                            with urllib.request.urlopen(request,timeout=10) as response:
+                                assert response.status in (200,202)
+                            break
+                        except __import__('urllib').error.URLError:
+                            if time.monotonic()>deadline: raise
+                            time.sleep(.1)
+                finally:
+                    proxy.terminate(); proxy.wait(timeout=10)
+        if self.forward:
+            self.forward.terminate(); self.forward.wait(timeout=10)
+        if self.watch:
+            self.watch.terminate(); self.watch.wait(timeout=10)
+        for key,value in self.original_service_env.items():
+            if value is None: os.environ.pop(key,None)
+            else: os.environ[key]=value
+        self.evidence['cleanup'] = 'owned Service/Pod/Secret UID+resourceVersion CAS; all PVCs retained'
+
+
+def unified_backend_aggregate(args):
+    """Aggregate exact fresh cases; blocked backend is never a passing skip.
+
+    Probe strict Kubernetes prerequisites first so --backend all cannot rebuild
+    already verified Docker surfaces when Kubernetes acceptance is impossible.
+    Historical receipts are deliberately not imported as fresh acceptance.
+    """
+    backends = ('docker', 'k8s') if args.backend == 'all' else (args.backend,)
+    cases = ((args.case or 'compute-lifecycle',) if args.stage == 'compute-lifecycle'
+             else ((args.case,) if args.case else UNIFIED_FILES_CASES))
+    report = dict(schema_version=1, stage=args.stage, backend=args.backend,
+                  status='BLOCKED', fresh=True, passed=[], errors=[],
+                  gates=[dict(backend=backend, case=case, status='NOT RUN', passed=[], errors=[])
+                         for backend in backends for case in cases])
+    if args.stage == 'unified-files' and not args.case:
+        report['gates'].extend(dict(backend=backend, case='native-drill', status='NOT RUN',
+                                    passed=[], errors=[]) for backend in backends)
+    try:
+        if 'k8s' in backends:
+            issues = shared_kubernetes_preflight(dict(os.environ),
+                require_compute=any(case not in ('service-protocol', 'bot-storage') for case in cases))
+            if issues:
+                report['errors'] = issues
+                for gate in report['gates']:
+                    if gate['backend'] == 'k8s':
+                        gate.update(status='BLOCKED', errors=list(issues))
+                    else:
+                        gate['errors'] = ['not rerun: strict all-backends prerequisite blocked; historical Docker receipts are not imported as fresh evidence']
+                return 1
+        with tempfile.TemporaryDirectory(prefix='astonish-files-aggregate-') as tmp:
+            for gate in report['gates']:
+                if gate['case'] == 'native-drill':
+                    if gate['backend'] == 'k8s' and not os.environ.get('K8S_UNIFIED_FILES_URL'):
+                        # No externally supplied live fixture: own an isolated
+                        # file service on the dedicated claim, like Docker.
+                        gate.update(unified_files_native_fixture_k8s(args))
+                    elif gate['backend'] == 'k8s':
+                        overrides = {k.removeprefix('K8S_'): v for k, v in os.environ.items() if k.startswith('K8S_UNIFIED_FILES_')}
+                        saved = dict(os.environ)
+                        try:
+                            for key in list(os.environ):
+                                if key.startswith('UNIFIED_FILES_'):
+                                    del os.environ[key]
+                            os.environ.update(overrides)
+                            gate.update(unified_files_native_drill())
+                        finally:
+                            os.environ.clear(); os.environ.update(saved)
+                    else:
+                        gate.update(unified_files_native_fixture(args))
+                    continue
+                child = argparse.Namespace(**vars(args))
+                child.case, child.backend = gate['case'], gate['backend']
+                child.report = Path(tmp) / (child.backend + '-' + child.case + '.json')
+                code = unified_files_service_protocol(child)
+                evidence = json.loads(child.report.read_text())
+                gate.update(evidence)
+                if code != 0 and gate['status'] == 'PASS':
+                    gate.update(status='FAIL', errors=['nonzero case exit contradicts passing evidence'])
+                if not gate.get('passed') and gate['status'] == 'PASS':
+                    gate.update(status='FAIL', errors=['zero case evidence forbidden'])
+        statuses = [gate['status'] for gate in report['gates']]
+        report['status'] = ('PASS' if all(status == 'PASS' for status in statuses)
+                            else 'BLOCKED' if 'BLOCKED' in statuses else 'FAIL')
+        report['passed'] = [gate['backend'] + '/' + gate['case'] for gate in report['gates'] if gate['status'] == 'PASS']
+        return 0 if report['status'] == 'PASS' else 1
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        report.update(status='FAIL', errors=[str(exc)])
+        return 1
+    finally:
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(report, indent=2) + '\n')
+        print(json.dumps(report, indent=2))
+
+
+def unified_files_service_protocol(args):
+    """Production Linux service on an isolated volume; no exec or image mutation."""
+    import base64
+    import hmac
+    import http.client
+    import struct
+    evidence = {'stage': args.stage, 'case': args.case, 'backend': args.backend or 'docker',
+                'status': 'FAIL', 'passed': [], 'errors': [], 'fresh': True}
+    if args.stage == 'compute-lifecycle':
+        evidence['unverified'] = ['production scripted Chat HTTP', 'Bot durable epoch bridge', 'live Kubernetes']
+    k8s = args.backend == 'k8s'
+    infrastructure = None
+    image_owned = False
+    prefix = 'astonish-files-test-' + uuid.uuid4().hex[:12]
+    volume, container = prefix + '-volume', prefix + '-service'
+    if k8s:
+        volume = os.environ.get('ASTONISH_E2E_HOMES_PVC', '')
+    def command(argv, timeout=300, env=None):
+        if infrastructure is not None and argv[0] == 'docker':
+            return infrastructure.command(argv, timeout)
+        p = subprocess.run(argv, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=timeout)
+        if argv[:2] == ['go', 'test'] and args.case in ('bot-storage', 'session-compatibility', 'compute-lifecycle', 'compute-controller'):
+            evidence['go_evidence'] = p.stdout
+        if p.returncode:
+            raise RuntimeError(' '.join(argv[:4]) + ': ' + p.stdout[-6000:])
+        return p.stdout.strip()
+    def record(name):
+        evidence['passed'].append(name)
+    key = os.urandom(32).hex()
+    binding = dict(version=1, adapter='shared_files_v1', backend_id='k8s' if k8s else 'docker',
+                   storage_instance_id='test-volume', org_id='org', resource_scope='user',
+                   owner_id='alice', resource_id=str(uuid.uuid4()), generation=str(uuid.uuid4()))
+    def canonical(obj):
+        return json.dumps(obj, separators=(',', ':'), ensure_ascii=False).encode()
+    def capability(request, owner=None, domain='public', operation_id=None, expiry=None):
+        g = dict(protocol='astonish-files-v1', audience='test-files', binding=owner or binding,
+                 namespace='sessions', domain=domain, operation=request['op'],
+                 operation_id=operation_id or str(uuid.uuid4()),
+                 request_digest=hashlib.sha256(canonical(request)).hexdigest(),
+                 expires_at=expiry or int(time.time()) + 120)
+        b = canonical(g)
+        encode = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=')
+        return (encode(b) + b'.' + encode(hmac.new(key.encode(), b, hashlib.sha256).digest())).decode(), g
+    port = None
+    def exact(stream, n):
+        b = bytearray()
+        while len(b) < n:
+            fragment = stream.read(n-len(b))
+            if not fragment:
+                raise RuntimeError('truncated protocol')
+            b.extend(fragment)
+        return bytes(b)
+    def operation(request, body=b'', approve=True, owner=None, domain='public',
+                  token=None, operation_id=None, disconnect=False, held_check=False):
+        cap, g = capability(request, owner, domain, operation_id)
+        cap = token or cap
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+        conn.putrequest('POST', '/v1/operation')
+        conn.putheader('Transfer-Encoding', 'chunked')
+        conn.endheaders()
+        # The service answers `Connection: close`; http.client then detaches
+        # conn.sock and would auto-reconnect on send. Full-duplex frames must
+        # stay on the original socket.
+        raw = conn.sock
+        def send(b):
+            raw.sendall(('%x\r\n' % len(b)).encode() + b + b'\r\n')
+        send(canonical(dict(capability=cap, request=request)) + b'\n')
+        for i in range(0, len(body), 32768):
+            send(body[i:i+32768])
+        response = conn.getresponse()
+        if response.status != 200:
+            conn.close()
+            return response.status, b'', None, g
+        output = bytearray()
+        ready = 0
+        while True:
+            h = exact(response, 5)
+            kind, size = h[0], struct.unpack('!I', h[1:])[0]
+            assert size <= 65536, 'unbounded response frame'
+            b = exact(response, size)
+            if kind == 1:
+                output.extend(b)
+            elif kind == 2:
+                ready += 1
+                assert not b, 'malformed READY'
+                if not approve:
+                    send(b'deny\n')
+                else:
+                    send(b'commit\n')
+                if disconnect:
+                    raw.close()
+                    conn.close()
+                    return 200, bytes(output), None, g
+            elif kind == 3:
+                terminal = json.loads(b)
+                assert terminal['operation_id'] == g['operation_id']
+                assert terminal['request_digest'] == g['request_digest']
+                raw.sendall(b'0\r\n\r\n')
+                assert response.read() == b'', 'trailing terminal bytes'
+                raw.close()
+                conn.close()
+                return 200, bytes(output), terminal, g
+            else:
+                raise AssertionError('unknown protocol frame')
+    created = False
+    def wait_listener():
+        nonlocal port
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            mapping = command(['docker', 'port', container, '9394/tcp'])
+            if mapping:
+                port = int(mapping.rsplit(':', 1)[1])
+                try:
+                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+                    conn.request('GET', '/')
+                    response = conn.getresponse()
+                    assert response.status == 404
+                    response.read()
+                    conn.close()
+                    return
+                except OSError:
+                    pass
+            time.sleep(.1)
+        raise AssertionError('service listener absent or unhealthy')
+    try:
+        verify_shared_bot_event_attribution()
+        verify_session_refresh_event_attribution()
+        evidence['attribution_regression_checks'] = 'PASS'
+        if k8s:
+            issues = shared_kubernetes_preflight(dict(os.environ),
+                require_compute=args.case not in ('service-protocol', 'bot-storage'))
+            if issues:
+                evidence.update(status='BLOCKED', errors=issues)
+                return 1
+            infrastructure = SharedKubernetesInfrastructure(prefix, container, key, evidence)
+        image = os.environ.get('ASTONISH_SANDBOX_IMAGE', IMAGE)
+        if not k8s and os.environ.get('ASTONISH_DOCKER_SANDBOX_IMAGE'):
+            # --backend all shares one environment; the Kubernetes candidate is a
+            # cluster-architecture image. Docker uses its own explicit local image.
+            image = os.environ['ASTONISH_DOCKER_SANDBOX_IMAGE']
+        arch = command(['docker', 'image', 'inspect', image, '--format', '{{.Architecture}}'])
+        assert arch in ('amd64', 'arm64')
+        evidence['docker_server'] = command(['docker', 'version', '--format', '{{.Server.Version}}'])
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+            binary = Path(tmp) / 'astonish'
+            env = dict(os.environ, GOOS='linux', GOARCH=arch, CGO_ENABLED='0')
+            command(['go', 'build', '-o', str(binary), '.'], timeout=600, env=env)
+            assert binary.is_file() and binary.stat().st_size > 0
+            if not k8s and args.case in ('compute-lifecycle', 'compute-controller'):
+                import shutil
+                build = Path(tempfile.mkdtemp(prefix=prefix + '-image-'))
+                shutil.copy2(binary, build / ('astonish-linux-' + arch))
+                entrypoint = command(['go', 'run', './cmd/astonish-sandbox-entrypoint-script'], timeout=120)
+                (build / 'astonish-sandbox-entrypoint').write_text(entrypoint + '\n')
+                shutil.copytree(ROOT / 'pkg/codeintel/native', build / 'pkg/codeintel/native')
+                shutil.copy2(ROOT / 'docker/sandbox-base/Dockerfile', build / 'Dockerfile')
+                image = prefix + ':supervisor'
+                image_owned = True
+                evidence['stage'] = 'compute-lifecycle'
+                evidence['build_artifacts'] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in (build / ('astonish-linux-' + arch), build / 'astonish-sandbox-entrypoint', build / 'Dockerfile')}
+                evidence['image_build_log'] = str(build / 'build.log')
+                evidence['image_build_context'] = str(build)
+                with (build / 'build.log').open('w') as build_log:
+                    built = subprocess.run(['docker', 'build', '--platform=linux/' + arch,
+                                            '--tag=' + image, str(build)], cwd=ROOT, text=True,
+                                           stdout=build_log, stderr=subprocess.STDOUT, timeout=1200)
+                if built.returncode:
+                    raise RuntimeError('isolated supervisor image build failed; log: ' + str(build / 'build.log'))
+                evidence['image'] = image
+                evidence['image_id'] = command(['docker', 'image', 'inspect', image, '--format', '{{.Id}}'])
+            command(['docker', 'volume', 'create', '--label=astonish.acceptance.run=' + prefix, volume])
+            created = True
+            service_binary = '/usr/local/bin/astonish-host' if image_owned else '/service'
+            identity = command(['docker', 'container', 'create', '--pull=never',
+                '--name=' + container, '--label=astonish.acceptance.run=' + prefix, '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                '--mount=type=volume,src=' + volume + ',dst=/files',
+                '--publish=127.0.0.1::9394', '--env=ASTONISH_FILE_SERVICE_KEY=' + key,
+                '--entrypoint=' + service_binary, image, 'file-service', '--listen=0.0.0.0:9394',
+                '--storage-instance=test-volume', '--audience=test-files'])
+            if not image_owned:
+                command(['docker', 'cp', str(binary), container + ':/service'])
+            command(['docker', 'start', container])
+            evidence['service_identity'] = identity
+            wait_listener()
+            if args.case in ('compute-lifecycle', 'compute-controller'):
+                entry = ROOT / 'tests/e2eboot' / ('compute_live_' + uuid.uuid4().hex + '_test.go')
+                try:
+                    entry.write_text('//go:build e2e\npackage e2eboot\nimport "testing"\nfunc TestLiveComputeLifecycleDocker(t *testing.T) { RunSharedBotStorageAcceptance(t) }\n')
+                    live_env = dict(os.environ, ASTONISH_SHARED_FILES_BACKEND='k8s' if k8s else 'docker', ASTONISH_SHARED_FILES_URL='http://127.0.0.1:' + str(port),
+                                    ASTONISH_SHARED_FILES_KEY=key, ASTONISH_SHARED_FILES_VOLUME=volume,
+                                    ASTONISH_SHARED_FILES_CONTAINER=container, ASTONISH_SHARED_FILES_K8S_SERVICE=container if k8s else '',
+                                    ASTONISH_SHARED_FILES_CASE=args.case, ASTONISH_SANDBOX_IMAGE=image)
+                    log = command(['go', 'test', '-tags=e2e', './tests/e2eboot', '-run',
+                                   '^TestLiveComputeLifecycleDocker$', '-count=1', '-json', '-timeout=6m'],
+                                  timeout=390, env=live_env)
+                    events = [json.loads(line) for line in log.splitlines() if line.startswith('{')]
+                    test_events = [e for e in events if e.get('Test') == 'TestLiveComputeLifecycleDocker']
+                    assert any(e.get('Action') == 'run' for e in test_events), 'exact live test did not run'
+                    assert any(e.get('Action') == 'pass' for e in test_events), 'exact live test did not pass'
+                    assert not any(e.get('Action') in ('skip', 'fail') for e in events), 'skip/failure forbidden'
+                    output = ''.join(e.get('Output', '') for e in test_events)
+                    for marker in ('backend-revocation', 'same-physical-new-epoch', 'active-idle-immunity',
+                                   'stale-token-fenced', 'idle-stop-resume-files', 'detached-descendants-joined',
+                                   'transport-failure-exact-destroy'):
+                        assert output.count('COMPUTE_LIFECYCLE ' + marker + '\n') == 1, 'missing/duplicate ' + marker
+                        record(marker)
+                    evidence['physical_runs'] = [json.loads(line.split('COMPUTE_PHYSICAL ', 1)[1])
+                        for line in output.splitlines() if 'COMPUTE_PHYSICAL ' in line]
+                    assert len(evidence['physical_runs']) == 3, 'three physical epochs required'
+                    assert command(['docker', 'inspect', container, '--format', '{{.Id}}']) == identity
+                    evidence['service_identity_after'] = identity
+                    if args.case == 'compute-lifecycle':
+                        import re
+                        begin = re.findall(r'COMPUTE_CHAT_REFRESH_BEGIN absent (\d+)', output)
+                        end = re.findall(r'COMPUTE_CHAT_REFRESH_END absent (\d+)', output)
+                        assert len(begin) == len(end) == 1, 'absent production refresh window missing'
+                        operations = shared_bot_operation_records(output)
+                        raw = command(['docker', 'events', '--since', str(int(begin[0]) // 1000000000),
+                                       '--until', str(int(end[0]) // 1000000000 + 1),
+                                       '--filter=event=create', '--format={{json .}}'])
+                        creates = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                        assert all('timeNano' in event for event in creates), 'event timestamps missing'
+                        inspections = {}
+                        for event in creates:
+                            if k8s:
+                                inspections[event['Actor']['ID']] = infrastructure.inspections[event['Actor']['ID']]
+                                continue
+                            inspected = subprocess.run(['docker', 'inspect', event['Actor']['ID']], cwd=ROOT,
+                                                       text=True, capture_output=True, timeout=30)
+                            if inspected.returncode == 0:
+                                inspections[event['Actor']['ID']] = json.loads(inspected.stdout)[0]
+                            elif 'no such' not in inspected.stderr.lower():
+                                raise AssertionError('resource inspection failed: ' + inspected.stderr)
+                        attributed = session_refresh_event_evidence(creates, int(begin[0]), int(end[0]),
+                                                                   operations, prefix, volume, inspections)
+                        evidence['production_absent_refresh'] = attributed
+                        assert all(item['attribution'] == 'foreign-exact-scope' for item in attributed), 'file refresh created owned or unattributed compute/helper'
+                        required_production = ('chat-http-final-status-no-post-final-dispatch',
+                                               'chat-same-physical-fresh-epochs-idle-resume',
+                                               'chat-files-absent-zero-creates',
+                                               'bot-durable-epoch-bridge',
+                                               'bot-final-status-no-post-final-dispatch')
+                        missing = []
+                        for marker in required_production:
+                            if output.count('COMPUTE_PRODUCTION ' + marker + '\n') != 1:
+                                missing.append(marker)
+                            else:
+                                record(marker)
+                        evidence['unverified'] = missing + ([] if k8s else ['live Kubernetes'])
+                        assert not missing, 'BLOCKED: required production acceptance markers missing: ' + ', '.join(missing)
+                        evidence['status'] = 'PASS'
+                        return 0
+                    evidence['status'] = 'PARTIAL'
+                    evidence['unverified'] = ['production scripted Chat HTTP', 'Bot durable epoch bridge', 'live Kubernetes']
+                    return 3
+                finally:
+                    entry.unlink(missing_ok=True)
+            if args.case == 'session-compatibility':
+                entry = ROOT / 'tests/e2eboot' / ('session_files_' + uuid.uuid4().hex + '_test.go')
+                try:
+                    entry.write_text('//go:build e2e\npackage e2eboot\nimport "testing"\nfunc TestLiveSessionFilesCompatibility(t *testing.T) { RunSharedBotStorageAcceptance(t) }\n')
+                    live_env = dict(os.environ, ASTONISH_SHARED_FILES_BACKEND='k8s' if k8s else 'docker', ASTONISH_SHARED_FILES_URL='http://127.0.0.1:' + str(port),
+                                    ASTONISH_SHARED_FILES_KEY=key, ASTONISH_SHARED_FILES_VOLUME=volume,
+                                    ASTONISH_SHARED_FILES_CONTAINER=container, ASTONISH_SHARED_FILES_K8S_SERVICE=container if k8s else '',
+                                    ASTONISH_SHARED_FILES_CASE='session-compatibility', ASTONISH_SANDBOX_IMAGE=image)
+                    log = command(['go', 'test', '-tags=e2e', './tests/e2eboot', '-run',
+                                   '^TestLiveSessionFilesCompatibility$', '-count=1', '-json', '-timeout=6m'],
+                                  timeout=390, env=live_env)
+                    events = [json.loads(line) for line in log.splitlines() if line.startswith('{')]
+                    test_events = [e for e in events if e.get('Test') == 'TestLiveSessionFilesCompatibility']
+                    assert any(e.get('Action') == 'run' for e in test_events), 'exact test did not run'
+                    assert any(e.get('Action') == 'pass' for e in test_events), 'exact test did not pass'
+                    assert not any(e.get('Action') in ('skip', 'fail') for e in events), 'skip/failure forbidden'
+                    output = ''.join(e.get('Output', '') for e in test_events)
+                    for marker in ('binding-admitted-before-runtime', 'shell-to-authorized-api-exact',
+                                   'api-to-shell-exact', 'stopped-refresh-exact', 'gone-refresh-exact',
+                                   'denial-no-fallback', 'legacy-recorded-resume-retains-rootfs', 'complete'):
+                        assert output.count('SESSION_FILES ' + marker + '\n') == 1, 'missing/duplicate ' + marker
+                        record(marker)
+                    import re
+                    operations = shared_bot_operation_records(output)
+                    assert operations, 'missing verified session operation ownership'
+                    assert all(op['binding']['storage_instance_id'] == 'test-volume' for op in operations)
+                    evidence['verified_operations'] = operations
+                    windows = []
+                    evidence['refresh_windows'] = windows
+                    for state in ('stopped', 'gone'):
+                        begin = re.findall(r'SESSION_FILES_REFRESH_BEGIN ' + state + r' (\d+)', output)
+                        end = re.findall(r'SESSION_FILES_REFRESH_END ' + state + r' (\d+)', output)
+                        assert len(begin) == len(end) == 1, 'exact refresh window missing'
+                        since, until = str(int(begin[0]) // 1000000000), str(int(end[0]) // 1000000000 + 1)
+                        raw = command(['docker', 'events', '--since', since, '--until', until,
+                                       '--filter=event=create', '--format={{json .}}'])
+                        creates = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                        assert all('timeNano' in event for event in creates), 'nanosecond event timestamps required'
+                        creates = [event for event in creates if int(begin[0]) <= event['timeNano'] <= int(end[0])]
+                        inspections = {}
+                        for event in creates:
+                            if k8s:
+                                inspections[event['Actor']['ID']] = infrastructure.inspections[event['Actor']['ID']]
+                                continue
+                            inspected = subprocess.run(['docker', 'inspect', event['Actor']['ID']], cwd=ROOT,
+                                                       text=True, capture_output=True, timeout=30)
+                            if inspected.returncode == 0:
+                                inspections[event['Actor']['ID']] = json.loads(inspected.stdout)[0]
+                            elif 'no such' not in inspected.stderr.lower():
+                                raise AssertionError('resource inspection failed: ' + inspected.stderr)
+                        attributed = session_refresh_event_evidence(creates, int(begin[0]), int(end[0]),
+                                                                   operations, prefix, volume, inspections)
+                        window = dict(state=state, since_ns=begin[0], until_ns=end[0], creates=creates,
+                                      event_attribution=attributed,
+                                      owned_resource_create_count=sum(e['attribution'] == 'owned' for e in attributed),
+                                      unattributed_resource_create_count=sum(e['attribution'] == 'unattributed' for e in attributed),
+                                      foreign_resource_create_count=sum(e['attribution'] == 'foreign-exact-scope' for e in attributed))
+                        windows.append(window)
+                    evidence['owned_resource_create_count'] = sum(w['owned_resource_create_count'] for w in windows)
+                    evidence['unattributed_resource_create_count'] = sum(w['unattributed_resource_create_count'] for w in windows)
+                    evidence['foreign_resource_create_count'] = sum(w['foreign_resource_create_count'] for w in windows)
+                    assert evidence['owned_resource_create_count'] == 0, 'own refresh created compute/helper resources'
+                    assert evidence['unattributed_resource_create_count'] == 0, 'refresh create events lack exact foreign ownership proof'
+                    assert command(['docker', 'inspect', container, '--format', '{{.Id}}']) == identity
+                    evidence['service_identity_after'] = identity
+                    record(('kubernetes' if k8s else 'docker') + '-refresh-zero-creates-same-service')
+                    # No Linux mock/unit test can substitute for absent team/foreign
+                    # authorization or legacy API-read evidence in this live gate.
+                    required_security = ('foreign-personal-denied', 'foreign-team-denied',
+                                         'revoked-membership-denied', 'legacy-api-read-exact')
+                    for marker in required_security:
+                        assert output.count('SESSION_FILES ' + marker + '\n') == 1, 'unverified live contract: ' + marker
+                        record(marker)
+                    evidence['status'] = 'PASS'
+                    return 0
+                finally:
+                    entry.unlink(missing_ok=True)
+            if args.case == 'bot-storage':
+                # Reuse the production Linux service fixture, not a protocol mock.
+                # A transient test entrypoint calls the checked-in acceptance helper.
+                entry = ROOT / 'tests/e2eboot' / ('shared_bot_' + uuid.uuid4().hex + '_test.go')
+                try:
+                    entry.write_text('//go:build e2e\npackage e2eboot\nimport "testing"\nfunc TestSharedBotStorageAcceptance(t *testing.T) { RunSharedBotStorageAcceptance(t) }\n')
+                    live_env = dict(os.environ, ASTONISH_SHARED_FILES_BACKEND='k8s' if k8s else 'docker', ASTONISH_SHARED_FILES_URL='http://127.0.0.1:' + str(port),
+                                    ASTONISH_SHARED_FILES_KEY=key, ASTONISH_SHARED_FILES_VOLUME=volume,
+                                    ASTONISH_SHARED_FILES_CONTAINER=container, ASTONISH_SHARED_FILES_K8S_SERVICE=container if k8s else '')
+                    since = str(int(time.time()))
+                    log = command(['go', 'test', '-tags=e2e', './tests/e2eboot', '-run',
+                                   '^TestSharedBotStorageAcceptance$', '-count=1', '-json', '-timeout=4m'],
+                                  timeout=300, env=live_env)
+                    evidence['go_evidence'] = log
+                    events = [json.loads(line) for line in log.splitlines() if line.startswith('{')]
+                    test_events = [e for e in events if e.get('Test') == 'TestSharedBotStorageAcceptance']
+                    assert any(e.get('Action') == 'run' for e in test_events), 'exact test did not run'
+                    assert any(e.get('Action') == 'pass' for e in test_events), 'exact test did not pass'
+                    assert not any(e.get('Action') in ('skip', 'fail') for e in events), 'skip/failure forbidden'
+                    output = ''.join(e.get('Output', '') for e in test_events)
+                    required = ['http-list-stat-preview-download-no-compute', 'immutable-after-overwrite',
+                                'protected-workspace-knowledge-archive-roundtrip', 'knowledge-publication-receipt-exact',
+                                'restart-exact-immutable', 'api-sqlite-reopen-exact',
+                                'deletion-preserves-sibling-volume']
+                    for scope in ('personal', 'team'):
+                        for marker in required:
+                            assert output.count('SHARED_BOT_STORAGE ' + scope + ' ' + marker + '\n') == 1, 'missing/duplicate ' + scope + ' ' + marker
+                            record(scope + '-' + marker)
+                    assert output.count('SHARED_BOT_STORAGE complete\n') == 1
+                    def records(marker):
+                        return [json.loads(line.split(marker, 1)[1]) for line in output.splitlines() if marker in line]
+                    owners, operations = records('SHARED_BOT_OWNER '), shared_bot_operation_records(output)
+                    evidence['expected_ownership'] = owners
+                    evidence['verified_operations'] = operations
+                    assert len(owners) == 5 and {o['kind'] for o in owners} == {'sibling', 'personal', 'team', 'personal-restore', 'team-restore'}
+                    assert operations, 'missing verified operation ownership'
+                    for owner in owners:
+                        assert owner['home']['scope']['bot_id'] == owner['bot_id']
+                        assert owner['binding']['resource_id'] == owner['home_session_id']
+                        assert owner['binding']['storage_instance_id'] == 'test-volume'
+                    until = str(int(time.time()) + 1)
+                    resources = command(['docker', 'events', '--since', since, '--until', until,
+                                         '--filter=event=create', '--format={{json .}}'])
+                    creates = [json.loads(line) for line in resources.splitlines() if line.strip()]
+                    evidence['container_create_events'] = [e for e in creates if e.get('Type') == 'container']
+                    evidence['resource_create_events'] = creates
+                    evidence['event_attribution'] = []
+                    for event in creates:
+                        inspection = None
+                        snapshot = infrastructure.inspections[event['Actor']['ID']] if k8s else None
+                        if k8s:
+                            inspection = snapshot
+                        else:
+                            inspected = subprocess.run(['docker', 'inspect', event['Actor']['ID']], cwd=ROOT,
+                                                       text=True, capture_output=True, timeout=30)
+                            if inspected.returncode == 0:
+                                inspection = json.loads(inspected.stdout)[0]
+                            elif 'no such' not in inspected.stderr.lower():
+                                raise AssertionError('resource inspection failed: ' + inspected.stderr)
+                        attribution = shared_bot_event_attribution(event, owners, operations, prefix, volume, inspection)
+                        evidence['event_attribution'].append(dict(event=event, attribution=attribution,
+                            inspection=None if inspection is None else dict(id=inspection.get('Id'),
+                                labels=inspection.get('Config', {}).get('Labels', inspection.get('Labels')),
+                                mounts=inspection.get('Mounts'))))
+                    evidence['owned_resource_create_count'] = sum(e['attribution'] == 'owned' for e in evidence['event_attribution'])
+                    evidence['unattributed_resource_create_count'] = sum(e['attribution'] == 'unattributed' for e in evidence['event_attribution'])
+                    assert evidence['owned_resource_create_count'] == 0, 'own file journey created compute/helper resources'
+                    assert evidence['unattributed_resource_create_count'] == 0, 'create events lack exact foreign ownership proof'
+                    service = json.loads(command(['docker', 'inspect', container]))[0]
+                    evidence['service_identity_after'] = service['Id']
+                    evidence['service_ownership'] = dict(run_id=prefix, volume=volume, container=container,
+                        identity=service['Id'], labels=service['Config']['Labels'], mounts=service['Mounts'])
+                    assert service['Config']['Labels']['astonish.acceptance.run'] == prefix
+                    assert any(m.get('Name') == volume and m.get('Destination') == '/files' for m in service['Mounts'])
+                    assert evidence['service_identity_after'] == identity
+                    record(('kubernetes' if k8s else 'docker') + '-events-zero-owned-resource-create-same-service')
+                    # The Docker event window is closed and exact ownership verified
+                    # before acceptance-only Linux test containers are created.
+                    if not k8s:
+                        evidence['linux_k8s_regressions'] = shared_bot_linux_k8s_tests(
+                            command, image, arch, tmp, prefix)
+                        record('linux-k8s-files-regressions-and-helm-exact-no-skips')
+                    evidence['go_evidence'] = log
+                    evidence['status'] = 'PASS'
+                    return 0
+                finally:
+                    entry.unlink(missing_ok=True)
+            status, _, terminal, _ = operation({'op': 'ensure'})
+            assert status == 200 and terminal['state'] == 'durable'
+            record('production-linux-service-started-no-providers')
+            payload = (b'WORKSPACE_READY\n{"commit":true}\n' + bytes(range(256))) * 4096
+            digest = hashlib.sha256(payload).hexdigest()
+            status, _, terminal, write_grant = operation({'op': 'write', 'path': 'hello.bin',
+                'size': len(payload), 'create_only': True}, payload)
+            assert status == 200 and terminal['state'] == 'durable'
+            record('bounded-streaming-create-and-durable-terminal')
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'hello.bin',
+                'offset': 31, 'length': 65537})
+            metadata, data = output.split(b'\n', 1)
+            assert status == 200 and terminal['state'] == 'durable' and data == payload[31:31+65537]
+            record('exact-ranged-read-binary-markers-not-control')
+            status, _, terminal, _ = operation({'op': 'write', 'path': 'hello.bin',
+                'size': 3, 'expected': digest}, b'bad', approve=False)
+            assert status == 200 and terminal['state'] != 'durable'
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'hello.bin'})
+            assert output.split(b'\n',1)[1] == payload
+            record('revoked-before-approval-preserves-prior-bytes')
+            foreign = dict(binding, owner_id='bob')
+            status, _, _, _ = operation({'op': 'open', 'path': 'hello.bin'}, owner=foreign)
+            assert status != 200
+            record('foreign-owner-no-provision-no-fallback')
+            for path in ('../private/secret', '/files/v1/orgs/org', 'a/../../private', '../control'):
+                status, _, terminal, _ = operation({'op': 'open', 'path': path})
+                assert status != 200 or terminal['state'] != 'durable'
+            status, _, _, _ = operation({'op': 'open', 'path': 'content-v1/x', 'private': True})
+            assert status == 403
+            record('traversal-and-private-root-denied')
+            good, _ = capability({'op': 'list', 'path': '.'})
+            status, _, _, _ = operation({'op': 'list', 'path': '.'}, token=good + 'x')
+            assert status == 403
+            record('forged-capability-denied')
+            cap, _ = capability({'op': 'list', 'path': '.'}, expiry=int(time.time())-1)
+            status, _, _, _ = operation({'op': 'list', 'path': '.'}, token=cap)
+            assert status == 403
+            record('expired-capability-denied')
+            _, _, _, lost = operation({'op': 'write', 'path': 'lost.txt', 'size': 4,
+                'create_only': True}, b'lost', disconnect=True)
+            time.sleep(.2)
+            status, _, _, _ = operation({'op': 'write', 'path': 'lost.txt', 'size': 4,
+                'create_only': True}, b'lost', operation_id=lost['operation_id'])
+            assert status == 409
+            record('lost-terminal-exact-operation-no-replay')
+            receipt_query = {'op': 'receipt', 'original_digest': lost['request_digest']}
+            cap, _ = capability(receipt_query, domain='receipts', operation_id=lost['operation_id'])
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=20)
+            conn.request('POST', '/v1/operation', canonical(dict(capability=cap, request=receipt_query)) + b'\n')
+            response = conn.getresponse()
+            assert response.status == 200
+            saved = json.loads(response.read())
+            conn.close()
+            assert saved['operation_id'] == lost['operation_id'] and saved['request_digest'] == lost['request_digest']
+            assert saved['state'] in ('durable', 'uncertain'), 'lost approval never authorizes replay'
+            record('lost-terminal-reconciles-exact-private-receipt')
+            for _ in range(5):
+                status, _, terminal, _ = operation({'op': 'list', 'path': '.'})
+                assert status == 200 and terminal['state'] == 'durable'
+            assert command(['docker', 'inspect', container, '--format', '{{.Id}}']) == identity
+            record('repeated-refreshes-same-service-zero-compute-or-helpers')
+            command(['docker', 'restart', container])
+            wait_listener()
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'hello.bin'})
+            assert status == 200 and output.split(b'\n', 1)[1] == payload
+            record('service-restart-exact-persistent-bytes')
+            status, output, terminal, _ = operation({'op': 'put', 'size': 6, 'kind': 'artifact'}, b'secret', domain='content')
+            assert status == 200 and terminal['state'] == 'durable'
+            content = json.loads(output)
+            content_path = content['path']
+            status, output, terminal, _ = operation({'op': 'open', 'path': content_path, 'private': True}, domain='content')
+            assert status == 200 and output.split(b'\n', 1)[1] == b'secret'
+            record('protected-immutable-content-exact-bytes')
+            task_path = 'tasks/' + str(uuid.uuid4()) + '/state/value'
+            status, _, terminal, _ = operation({'op': 'write', 'binding': digest, 'path': task_path, 'data': base64.b64encode(b'private-state').decode()}, domain='workspace')
+            assert status == 200 and terminal['state'] == 'durable'
+            status, output, terminal, _ = operation({'op': 'read', 'binding': digest, 'path': task_path, 'limit': 100}, domain='workspace')
+            assert status == 200 and base64.b64decode(json.loads(output)) == b'private-state'
+            status, _, _, _ = operation({'op': 'script', 'binding': digest}, domain='workspace')
+            assert status == 403
+            record('private-workspace-roundtrip-no-script-capability')
+            archive_binding = hashlib.sha256(b'archive-fixture').hexdigest()
+            status, output, terminal, _ = operation({'op': 'export', 'binding': archive_binding}, domain='archive')
+            assert status == 200 and terminal['state'] == 'durable'
+            manifest_raw, archive_bytes = output.split(b'\n', 1)
+            manifest = json.loads(manifest_raw)
+            destination = dict(binding, generation=str(uuid.uuid4()))
+            status, _, terminal, _ = operation({'op': 'ensure'}, owner=destination)
+            assert status == 200 and terminal['state'] == 'durable'
+            status, _, terminal, _ = operation({'op': 'restore', 'binding': archive_binding, 'manifest': manifest}, archive_bytes, domain='archive', owner=destination)
+            assert status == 200 and terminal['state'] == 'durable'
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'hello.bin'}, owner=destination)
+            assert status == 200 and output.split(b'\n', 1)[1] == payload
+            status, output, terminal, _ = operation({'op': 'open', 'path': content_path, 'private': True}, domain='content', owner=destination)
+            assert status == 200 and terminal['state'] == 'durable' and output.split(b'\n', 1)[1] == b'secret'
+            status, output, terminal, _ = operation({'op': 'read', 'binding': digest, 'path': task_path, 'limit': 100}, domain='workspace', owner=destination)
+            assert status == 200 and terminal['state'] == 'durable' and base64.b64decode(json.loads(output)) == b'private-state'
+            record('streamed-archive-restore-exact-public-and-private-generation')
+            sibling = dict(binding, resource_id=str(uuid.uuid4()), generation=str(uuid.uuid4()))
+            status, _, terminal, _ = operation({'op': 'ensure'}, owner=sibling)
+            assert status == 200 and terminal['state'] == 'durable'
+            status, _, terminal, _ = operation({'op': 'write', 'path': 'sibling.txt', 'size': 4, 'create_only': True}, b'keep', owner=sibling)
+            assert status == 200 and terminal['state'] == 'durable'
+            status, _, terminal, _ = operation({'op': 'purge'}, domain='archive', approve=False)
+            assert status == 200 and terminal['state'] != 'durable'
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'hello.bin'})
+            assert output.split(b'\n', 1)[1] == payload
+            status, _, terminal, _ = operation({'op': 'purge'}, domain='archive')
+            assert status == 200 and terminal['state'] == 'durable'
+            status, _, _, _ = operation({'op': 'open', 'path': 'hello.bin'})
+            assert status == 403
+            status, output, terminal, _ = operation({'op': 'open', 'path': 'sibling.txt'}, owner=sibling)
+            assert status == 200 and output.split(b'\n', 1)[1] == b'keep'
+            command(['docker', 'volume', 'inspect', volume])
+            record('guarded-purge-preserves-sibling-and-shared-volume')
+            evidence['status'] = 'PASS'
+    except Exception as exc:
+        evidence['errors'].append(str(exc))
+        if created:
+            try:
+                evidence['service_logs'] = command(['docker', 'logs', container])[-6000:]
+            except Exception:
+                pass
+    finally:
+        if infrastructure is not None:
+            try:
+                infrastructure.close()
+            except Exception as exc:
+                evidence['status'] = 'FAIL'
+                evidence['errors'].append('owned Kubernetes cleanup failed: ' + str(exc))
+        if created and not k8s:
+            cleanup = subprocess.run(['docker', 'container', 'rm', '--force', container],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            remove = subprocess.run(['docker', 'volume', 'rm', volume],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if cleanup.returncode or remove.returncode:
+                evidence['status'] = 'FAIL'
+                evidence['errors'].append('isolated cleanup failed: ' + cleanup.stdout + remove.stdout)
+        if image_owned:
+            image_cleanup = subprocess.run(['docker', 'image', 'rm', image],
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            evidence['image_cleanup'] = dict(returncode=image_cleanup.returncode, output=image_cleanup.stdout)
+            if image_cleanup.returncode:
+                evidence['status'] = 'FAIL'
+                evidence['errors'].append('owned supervisor image cleanup failed: ' + image_cleanup.stdout)
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(evidence, indent=2) + '\n')
+        print(json.dumps(evidence, indent=2))
+        if evidence['status'] == 'PARTIAL':
+            return 3
+        if evidence['status'] != 'PASS':
+            return 1
+    return 0 if evidence['status'] == 'PASS' else 1
+
+
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] == '--native-files-observe-k8s':
+        assert len(arguments) == 2, 'exact observer state required'
+        print(json.dumps(native_files_observe_k8s(arguments[1])))
+        return 0
+    if arguments and arguments[0] == '--native-files-observe':
+        assert len(arguments) == 2, 'exact observer state required'
+        print(json.dumps(native_files_observe(arguments[1])))
+        return 0
     if arguments and arguments[0] == '--completed-evidence':
         return completed_evidence_main(arguments[1:])
     parser = argparse.ArgumentParser(description="Strict Bot release gate; no deployment or credential loading")
     parser.add_argument("--preflight", action="store_true", help="check prerequisites only; not acceptance")
     parser.add_argument("--local-only", action="store_true", help="partial local evidence; always non-release exit 3")
     stages = parser.add_mutually_exclusive_group()
-    stages.add_argument('--stage', choices=('active-bot-status', 'title-confirmation-contract', 'title-confirmation', 'durable-progress', 'file-first', 'chat-consolidation', 'employee'), help='strict scoped acceptance stage')
+    stages.add_argument('--stage', choices=('selection-fixture', 'archive-fixture', 'backup-fixture', 'compute-lifecycle', 'unified-files', 'scoped-contracts', 'active-bot-status', 'title-confirmation-contract', 'title-confirmation', 'durable-progress', 'file-first', 'chat-consolidation', 'employee'), help='strict scoped acceptance stage')
     parser.add_argument('--employee-phase', choices=EMPLOYEE_PHASES, help='required for employee only')
     parser.add_argument('--phase', choices=CONSOLIDATION_PHASES, help='required for chat-consolidation only')
     stages.add_argument('--skills-stage', choices=('all', 'recovery', 'postgres'), help='strict skills acceptance (separate from full Bot release)')
     stages.add_argument('--agent-stage', choices=('execution', 'progress', 'learning', 'continuity', 'postgres', 'all'), help='strict agent acceptance (separate from full Bot release)')
     parser.add_argument('--config', type=Path, help='explicit isolated skills or agent launcher configuration')
-    parser.add_argument('--report', type=Path, help='durable-progress or file-first machine-readable evidence output')
+    parser.add_argument('--case', choices=('service-protocol', 'bot-storage', 'session-compatibility', 'compute-controller', 'native-drill'), help='exact unified-files acceptance case')
+    parser.add_argument('--backend', choices=('docker', 'k8s', 'all'), help='explicit backend for scoped-contracts or unified-files')
+    parser.add_argument('--report', type=Path, help='scoped acceptance machine-readable evidence output')
     parser.add_argument('--soak', action='store_true', help='request optional two-hour wall-clock tier (blocks until implemented)')
     parser.add_argument('--real-provider', action='store_true', help='request optional paid-provider tier (blocks until implemented)')
     parser.add_argument('--postgres', action='store_true', help='request dedicated durable-progress PostgreSQL tier')
@@ -3536,6 +5720,54 @@ def main(argv=None):
                         help='user-requested local profile: report live Kubernetes/PostgreSQL DEFERRED, never PASS; only file-first/chat-consolidation')
     parser.add_argument('--checks-only', action='store_true', help='active-bot-status driver self-checks only; NOT behavior acceptance')
     args = parser.parse_args(argv)
+    if args.stage == 'selection-fixture':
+        if (args.backend or args.case or args.employee_phase or args.phase or args.preflight
+                or args.local_only or args.config or args.soak or args.real_provider
+                or args.postgres or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('selection-fixture is a fixed Linux leaf; only --report is accepted')
+        return selection_fixture(args)
+    if args.stage == 'archive-fixture':
+        if (args.backend or args.case or args.employee_phase or args.phase or args.preflight
+                or args.local_only or args.config or args.soak or args.real_provider
+                or args.postgres or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('archive-fixture is a fixed Linux leaf; only --report is accepted')
+        return archive_fixture(args)
+    if args.stage == 'backup-fixture':
+        if (args.backend or args.case or args.employee_phase or args.phase or args.preflight
+                or args.local_only or args.config or args.soak or args.real_provider
+                or args.postgres or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('backup-fixture is a fixed Linux leaf; only --report is accepted')
+        return backup_fixture(args)
+    if args.stage == 'compute-lifecycle':
+        if (not args.backend or args.case not in (None, 'compute-controller') or args.employee_phase or args.phase
+                or args.preflight or args.local_only or args.config or args.soak or args.real_provider
+                or args.postgres or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('compute-lifecycle requires --backend docker|k8s|all; no partial acceptance flags')
+        if args.backend != 'docker':
+            return unified_backend_aggregate(args)
+        args.case = args.case or 'compute-lifecycle'
+        return unified_files_service_protocol(args)
+    if args.stage == 'unified-files':
+        if (args.backend not in (None, 'docker', 'k8s', 'all') or args.case not in (None, 'native-drill') + UNIFIED_FILES_CASES or args.employee_phase or args.phase or args.preflight
+                or args.local_only or args.config or args.soak or args.real_provider or args.postgres
+                or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('unified-files accepts --backend docker|k8s|all and optional --case service-protocol|bot-storage|session-compatibility; no partial evidence')
+        args.backend = args.backend or 'docker'
+        if args.case == 'native-drill':
+            return unified_backend_aggregate(args)
+        if args.backend == 'docker' and args.case:
+            return unified_files_service_protocol(args)
+        return unified_backend_aggregate(args)
+    if args.case:
+        parser.error('--case requires --stage unified-files')
+    if args.stage == 'scoped-contracts':
+        if (args.backend != 'docker' or args.employee_phase or args.phase or args.preflight
+                or args.local_only or args.config or args.soak or args.real_provider
+                or args.postgres or args.defer_kubernetes_postgresql or args.checks_only):
+            parser.error('scoped-contracts requires --backend docker and forbids partial/config/provider/deployment flags')
+        return scoped_contracts(args)
+    if args.backend:
+        parser.error('--backend requires --stage scoped-contracts')
     if args.stage == 'active-bot-status':
         if args.employee_phase or args.phase or args.preflight or args.local_only or args.config or args.soak or args.real_provider or args.postgres or args.defer_kubernetes_postgresql:
             parser.error('active-bot-status forbids partial/config/provider/deployment flags')

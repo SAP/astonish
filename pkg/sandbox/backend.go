@@ -272,12 +272,13 @@ type SessionSpec struct {
 	// base filesystem. Empty string is normalised to BaseTemplateID
 	// ("@base") by all backend implementations — callers need not set it
 	// explicitly for sessions using the default base layer.
-	TemplateID   string   `json:"template_id"`
-	OrgSlug      string   `json:"org_slug,omitempty"`
-	TeamSlug     string   `json:"team_slug,omitempty"`
-	UserID       string   `json:"user_id,omitempty"`
-	LayerChain   []string `json:"layer_chain"`              // resolved via store.SandboxTemplateStore.Resolve()
-	UpperLayerID string   `json:"upper_layer_id,omitempty"` // resume: previously-evicted upper
+	Workspace    *SessionWorkspace `json:"workspace,omitempty"` // nil retains legacy storage
+	TemplateID   string            `json:"template_id"`
+	OrgSlug      string            `json:"org_slug,omitempty"`
+	TeamSlug     string            `json:"team_slug,omitempty"`
+	UserID       string            `json:"user_id,omitempty"`
+	LayerChain   []string          `json:"layer_chain"`              // resolved via store.SandboxTemplateStore.Resolve()
+	UpperLayerID string            `json:"upper_layer_id,omitempty"` // resume: previously-evicted upper
 	// Image is the container image to use for this session. When non-empty,
 	// the OpenShell backend uses it instead of the global SandboxImage config.
 	// K8s and Incus backends ignore this field (they use LayerChain).

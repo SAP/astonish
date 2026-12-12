@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -45,6 +46,9 @@ func scheduleFixture(t *testing.T, scope store.BotScope) (*botFactoryFixture, st
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err := botfiles.NewMemory(t, botfiles.NewMemoryState()).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	p := f.req.Principal
 	org := &store.Organization{ID: uuid.NewString(), Slug: p.OrgSlug, Name: "Schedules", Status: "active"}
 	if err := db.Organizations().Create(f.ctx, org); err != nil {

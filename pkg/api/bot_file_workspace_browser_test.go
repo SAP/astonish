@@ -181,6 +181,56 @@ func TestBotFileWorkspaceBrowserAcceptance(t *testing.T) {
 				}
 				records = append(records, *record)
 			}
+			// Worker availability is not Home delivery. Bind the accepted source to
+			// these same immutable records, then let production publication append Home.
+			workStore := f.repo.(store.BotWorkStore)
+			work, err := workStore.LoadWork(workerCtx, lease)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := work.Clone()
+			next.Phase = store.BotWorkFinished
+			next.AgentWork.Disposition = store.AgentWorkAnswered
+			next.Candidate = &store.BotWorkCandidate{Revision: 1, EventID: uuid.NewString(), Text: "Retained browser files checked and ready."}
+			for _, record := range records {
+				next.Candidate.Artifacts = append(next.Candidate.Artifacts, record.BotArtifact)
+			}
+			next.Candidate.Digest = next.Candidate.ContentDigest()
+			sources := []string{"assignment", "charter"}
+			for _, goal := range next.Contract.Goals {
+				sources = append(sources, "goal:"+goal.ID.String())
+			}
+			for _, attachment := range next.Contract.Attachments {
+				sources = append(sources, attachment.SourceID)
+			}
+			next.Criteria = []store.BotWorkCriterion{{ID: "files", SourceIDs: sources, Text: "Deliver the checked retained browser artifacts"}}
+			next.Review = &store.BotWorkReview{CandidateDigest: next.Candidate.Digest, Criteria: []store.BotCriterionAssessment{{CriterionID: "files", Verdict: store.BotCriterionSatisfied, Method: store.BotAssessmentModel, EvidenceRefs: []string{"candidate:" + next.Candidate.Digest}, Explanation: "Controlled fixture supplied exact immutable image, HTML, SVG and binary bytes."}}}
+			work, err = workStore.SaveWork(workerCtx, store.BotWorkUpdate{Lease: lease, ExpectedRevision: work.Revision, State: *next})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := store.BotReport{Summary: next.Candidate.Text, Work: store.BuildBotWorkProjection(work), Artifacts: next.Candidate.Artifacts}
+			message, err := store.NewBotEmployeeAgentMessage(store.RunSucceeded, report, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report.EmployeeMessage = &message
+			if err = f.repo.CommitRun(workerCtx, store.BotRunCommit{Lease: lease, Status: store.RunSucceeded, Report: report}); err != nil {
+				t.Fatal(err)
+			}
+			publication, err := f.repo.(store.BotPublicationStore).PublishReport(f.ctx, store.BotPublicationRequest{BotID: f.b.ID, RunID: run.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			envelope, err := publication.FilePublication()
+			if err != nil || envelope == nil || len(envelope.Artifacts) != len(records) {
+				t.Fatalf("accepted file publication missing: %+v %v", envelope, err)
+			}
+			for i, artifact := range envelope.Artifacts {
+				if artifact.ID != records[i].ID || artifact.SHA256 != records[i].SHA256 || artifact.SizeBytes != records[i].SizeBytes {
+					t.Fatal("accepted publication changed immutable artifact identity")
+				}
+			}
 			var capture store.BotArtifactRecord
 			for _, r := range records {
 				if r.Title == "capture.png" {
@@ -194,7 +244,7 @@ func TestBotFileWorkspaceBrowserAcceptance(t *testing.T) {
 				root := "/api/studio/bots/{botID}"
 				routes.HandleFunc(root+"/artifacts", api.BotArtifactsHandler).Methods("GET")
 				routes.HandleFunc(root+"/sessions/{sessionID}/events", api.BotEventsHandler).Methods("GET")
-				for _, base := range []string{root + "/files", root + "/artifacts/{artifactID}"} {
+				for _, base := range []string{root + "/files", root + "/artifacts/{artifactID}", root + "/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}"} {
 					routes.HandleFunc(base+"/stat", api.BotFileStatHandler).Methods("GET")
 					routes.HandleFunc(base+"/preview", api.BotFilePreviewHandler).Methods("GET")
 					routes.HandleFunc(base+"/download-ticket", api.BotFileDownloadTicketHandler).Methods("POST")

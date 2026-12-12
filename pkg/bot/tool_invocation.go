@@ -51,6 +51,11 @@ type ToolInvocationProvenance uint8
 const (
 	ToolInvocationUnknown ToolInvocationProvenance = iota
 	ToolInvocationPinnedRead
+	// ToolInvocationExitedProcess means the trusted sandbox shell transport
+	// observed the one-shot process end (exit status or timeout kill). The
+	// failure is concrete feedback the agent can diagnose and correct; it is
+	// never success evidence and never certifies external effects.
+	ToolInvocationExitedProcess
 )
 
 // RecordToolInvocationCompletion is called only after the authorized continuation
@@ -75,7 +80,7 @@ func RecordToolInvocationCompletion(ctx context.Context, callID, target string, 
 	}
 	// A joined failed consequential invocation has not settled its effects.
 	// Only pinned read-only provenance permits recovery without an independent outcome.
-	pinnedRead := len(provenance) == 1 && provenance[0] == ToolInvocationPinnedRead
+	pinnedRead := len(provenance) == 1 && (provenance[0] == ToolInvocationPinnedRead || provenance[0] == ToolInvocationExitedProcess)
 	if !ToolInvocationSucceeded(result, err) && !pinnedRead {
 		return false
 	}

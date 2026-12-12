@@ -20,6 +20,7 @@ import (
 type botContentHomeRuntime struct {
 	mu      sync.RWMutex
 	backend sandbox.BotHomeFilesBackend
+	staging func(context.Context, store.BotContentScope) (store.BotContentStaging, error)
 }
 
 func (s *Store) InstallBotContentHomeBackend(backend sandbox.BotHomeFilesBackend) error {
@@ -45,7 +46,7 @@ func (s *Store) scopedBotContentCodec(org, team string) *botContentCodec {
 		defer s.botContentHome.mu.RUnlock()
 		return s.botContentHome.backend
 	}
-	codec := newScopedBotContentCodec(botContentDirectory(s.dataDir), org, team, getter)
+	codec := newScopedBotContentCodecWithStaging(org, team, s.openBotServiceStaging, getter)
 	botHomeCodecBackends.Store(codec, getter)
 	return codec
 }
@@ -192,4 +193,29 @@ func openSelectedBotHome(ctx context.Context, staging store.BotContentStaging, s
 	// attachments; execution admission explicitly prepares the original session
 	// before entering transactions that require live tools.
 	return home, nil
+}
+
+// InstallBotContentFileService installs private storage independently of execution.
+func (s *Store) InstallBotContentFileService(client *sandbox.FileServiceClient, instance, audience string, sign func(sandbox.FileServiceGrant) (string, error)) error {
+	if s == nil || client == nil || sign == nil || !store.ValidFileStorageIdentity(instance) || !store.ValidFileStorageIdentity(audience) {
+		return store.ErrBotUnsupported
+	}
+	s.botContentHome.mu.Lock()
+	defer s.botContentHome.mu.Unlock()
+	if s.botContentHome.staging != nil {
+		return store.ErrBotConflict
+	}
+	s.botContentHome.staging = func(ctx context.Context, scope store.BotContentScope) (store.BotContentStaging, error) {
+		return newBotServiceContent(ctx, scope, client, instance, audience, sign)
+	}
+	return nil
+}
+func (s *Store) openBotServiceStaging(ctx context.Context, scope store.BotContentScope) (store.BotContentStaging, error) {
+	s.botContentHome.mu.RLock()
+	open := s.botContentHome.staging
+	s.botContentHome.mu.RUnlock()
+	if open == nil {
+		return nil, store.ErrBotUnsupported
+	}
+	return open(ctx, scope)
 }

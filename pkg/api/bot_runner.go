@@ -66,6 +66,10 @@ type BotChatResources struct {
 	SessionService           session.Service
 	AppName                  string
 	Cleanup                  func()
+	// CloseRun joins per-run transports and returns cleanup failures. It does not
+	// attest backend containment or authorize warm release; legacy Cleanup remains
+	// compatible but cannot provide release proof.
+	CloseRun func(context.Context) error
 	// PolicyRuntime is prepared by the trusted factory and must be the same
 	// runtime installed on its bound tools. Nil preserves explicit context wiring.
 	PolicyRuntime *agent.BotPolicyRuntime
@@ -110,10 +114,12 @@ type botEmployeeWorker struct {
 	control            *botEmployeeWorkerControl
 }
 type botEmployeeChatService struct {
-	clock    *botEmployeeWorkerClock
-	lane     chan struct{}
-	laneHeld bool
-	closed   bool
+	clock       *botEmployeeWorkerClock
+	lane        chan struct{}
+	laneHeld    bool
+	closed      bool
+	cleanupOnce sync.Once
+	cleanupErr  error
 	// Nonterminal waits resume sealed supervision; terminal waits join before
 	// the next parent's dispatch bookkeeping (the Await response stays bounded).
 	progressAwaited bool
@@ -569,18 +575,20 @@ func (s *botEmployeeChatService) resumeWorker(ctx context.Context, w *botEmploye
 }
 
 func (s *botEmployeeChatService) close() {
-	s.mu.Lock()
-	alreadyClosed := s.closed
-	s.mu.Unlock()
-	if alreadyClosed {
-		return
-	}
-	s.joinWorkers()
-	for _, w := range s.workers {
-		if w.resources != nil {
-			w.resources.Cleanup()
+	s.cleanupOnce.Do(func() {
+		s.joinWorkers()
+		c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for _, w := range s.workers {
+			if w.resources != nil {
+				if w.resources.CloseRun != nil {
+					s.cleanupErr = errors.Join(s.cleanupErr, w.resources.CloseRun(c))
+				} else if w.resources.Cleanup != nil {
+					w.resources.Cleanup()
+				}
+			}
 		}
-	}
+	})
 }
 
 type botEmployeeWorkerSessions struct {
@@ -673,9 +681,11 @@ func BotChatRunBudgetFromContext(ctx context.Context) execution.RunBudget {
 }
 
 type botChatActiveRun struct {
-	lease     store.BotLease
-	principal execution.Principal
-	cancel    context.CancelFunc
+	lease      store.BotLease
+	principal  execution.Principal
+	cancel     context.CancelFunc
+	done       chan struct{}
+	cleanupErr *error // published before done closes
 }
 
 // BotChatRuntimeAdapter implements Runtime using the production ChatRunner. It
@@ -685,6 +695,7 @@ type BotChatRuntimeAdapter struct {
 	factory BotChatAgentFactory
 	mu      sync.Mutex
 	active  map[store.RunID]botChatActiveRun
+	joined  map[store.BotID]botChatActiveRun // last joined invocation per owner
 }
 
 var _ bot.Runtime = (*BotChatRuntimeAdapter)(nil)
@@ -899,9 +910,21 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 		a.mu.Unlock()
 		return botChatFailure(bot.ErrorBlocked, store.ErrBotConflict)
 	}
-	a.active[req.Run.ID] = botChatActiveRun{lease: req.Run.Lease, principal: req.Principal, cancel: cancel}
+	var cleanupErr error
+	done := make(chan struct{})
+	active := botChatActiveRun{lease: req.Run.Lease, principal: req.Principal, cancel: cancel, done: done, cleanupErr: &cleanupErr}
+	a.active[req.Run.ID] = active
 	a.mu.Unlock()
-	defer func() { a.mu.Lock(); delete(a.active, req.Run.ID); a.mu.Unlock() }()
+	defer func() {
+		a.mu.Lock()
+		delete(a.active, req.Run.ID)
+		if a.joined == nil {
+			a.joined = make(map[store.BotID]botChatActiveRun)
+		}
+		a.joined[req.Bot.ID] = active
+		close(done)
+		a.mu.Unlock()
+	}()
 	var modelSelection *store.SessionPin
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -976,14 +999,24 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 		selected := *resources.ModelSelection
 		modelSelection = &selected
 	}
-	if resources != nil && resources.Cleanup != nil {
-		defer resources.Cleanup()
-		defer workerService.close() // workers join before borrowed executor cleanup
+	if resources != nil {
+		defer func() {
+			workerService.close() // workers join before borrowed executor cleanup
+			c, release := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer release()
+			if resources.CloseRun != nil {
+				cleanupErr = resources.CloseRun(c)
+			} else if resources.Cleanup != nil {
+				resources.Cleanup()
+			}
+			cleanupErr = errors.Join(workerService.cleanupErr, cleanupErr)
+			err = errors.Join(err, cleanupErr)
+		}()
 	}
 	if err != nil {
 		return botChatFactoryFailure(ctx, err)
 	}
-	if resources == nil || resources.Agent == nil || resources.Agent.LLM == nil || resources.SessionService == nil || resources.AppName == "" || resources.Cleanup == nil {
+	if resources == nil || resources.Agent == nil || resources.Agent.LLM == nil || resources.SessionService == nil || resources.AppName == "" || (resources.Cleanup == nil && resources.CloseRun == nil) {
 		return botChatFailure(bot.ErrorPermanent, store.ErrBotUnsupported)
 	}
 	if req.Run.IsInteractiveChat() && req.Mandate == nil {
@@ -1479,8 +1512,8 @@ func (a *BotChatRuntimeAdapter) Cancel(ctx context.Context, lease store.BotLease
 		return store.ErrBotForbidden
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	active, exists := a.active[lease.RunID]
+	a.mu.Unlock()
 	if !exists {
 		return nil
 	}
@@ -1489,6 +1522,40 @@ func (a *BotChatRuntimeAdapter) Cancel(ctx context.Context, lease store.BotLease
 	}
 	active.cancel()
 	return nil
+}
+
+// JoinRun waits for exact-run host cleanup outside the adapter lock. It is not a
+// physical-release verifier. Missing local state after restart cannot attest release.
+func (a *BotChatRuntimeAdapter) JoinRun(ctx context.Context, lease store.BotLease) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p, ok := execution.PrincipalFromContext(ctx)
+	if !ok || p.Validate() != nil {
+		return store.ErrBotForbidden
+	}
+	a.mu.Lock()
+	active, exists := a.active[lease.RunID]
+	if !exists {
+		active, exists = a.joined[lease.BotID]
+		exists = exists && active.lease.RunID == lease.RunID
+	}
+	a.mu.Unlock()
+	if !exists {
+		return nil
+	}
+	if !reflect.DeepEqual(p, active.principal) || lease.BotID != active.lease.BotID || lease.Fence != active.lease.Fence || lease.WorkerID != active.lease.WorkerID {
+		return store.ErrBotForbidden
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-active.done:
+		if active.cleanupErr != nil {
+			return *active.cleanupErr
+		}
+		return nil
+	}
 }
 
 // Uses Chat's actual ADK content, not report summaries or a second transcript format.

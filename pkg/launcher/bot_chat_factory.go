@@ -83,6 +83,9 @@ type BotChatSafeResources struct {
 	// It is mandatory even for a toolless run (where it may verify deny-all).
 	VerifyIsolation func(context.Context) error
 	Cleanup         func()
+	// CloseRun joins run-owned resources only; borrowed daemon pool is not closed.
+	// This error-returning seam is not a durable executor release attestation.
+	CloseRun func(context.Context) error
 }
 
 // BotChatFactoryConfig is an opt-in composition boundary, not daemon readiness.
@@ -322,16 +325,31 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 		declarations := &botDeclarationReads{}
 		cleanups := []func(){cancelOwner, declarations.close}
 		var once sync.Once
-		cleanup := func() {
+		var closeSafe func(context.Context) error
+		var closeErr error
+		closeRun := func(c context.Context) error {
 			once.Do(func() {
+				if closeSafe != nil {
+					closeErr = closeSafe(c)
+				}
 				for i := len(cleanups) - 1; i >= 0; i-- {
 					cleanups[i]()
 				}
 			})
+			return closeErr
+		}
+		cleanup := func() {
+			c, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = closeRun(c)
 		}
 		defer func() {
 			if resources == nil {
-				cleanup()
+				c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				err = errors.Join(err, closeRun(c))
+			} else if closeSafe != nil {
+				resources.CloseRun = closeRun
 			}
 		}()
 		endScope := observeBotFactoryStage(owner, BotStageFactoryScope)
@@ -456,13 +474,16 @@ func NewBotChatAgentFactory(cfg BotChatFactoryConfig) (api.BotChatAgentFactory, 
 			safe, err = cfg.Prepare(owner, req, scoped)
 			endPrepare(err)
 		}
-		if safe != nil && safe.Cleanup != nil {
-			cleanups = append(cleanups, safe.Cleanup)
+		if safe != nil {
+			closeSafe = safe.CloseRun
+			if closeSafe == nil && safe.Cleanup != nil {
+				cleanups = append(cleanups, safe.Cleanup)
+			}
 		}
 		if err != nil {
 			return nil, err
 		}
-		if safe == nil || safe.Cleanup == nil || safe.VerifyIsolation == nil || (!botFactoryInteractive(req) && (safe.PolicyRuntime.Guard == nil || safe.PolicyRuntime.Classifier == nil)) || safe.WorkspaceDir == "" {
+		if safe == nil || (safe.Cleanup == nil && safe.CloseRun == nil) || safe.VerifyIsolation == nil || (!botFactoryInteractive(req) && (safe.PolicyRuntime.Guard == nil || safe.PolicyRuntime.Classifier == nil)) || safe.WorkspaceDir == "" {
 			return nil, store.ErrBotUnsupported
 		}
 		endIsolation := observeBotFactoryStage(owner, BotStageFactoryIsolation)
@@ -916,6 +937,7 @@ type botChatDependencies struct {
 type botFactoryBinding struct {
 	conversationID   string
 	workerOnly       bool
+	workerChildren   *botWorkerChildren
 	declarations     *botDeclarationReads
 	progress         *botProgressBridge
 	synthesisReserve *botSynthesisReserve

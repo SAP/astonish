@@ -120,6 +120,7 @@ func (o *botStoredOutcome) UnmarshalJSON(raw []byte) error {
 }
 
 type botStoredRun struct {
+	Compute                     map[int64]botComputeSlot           `json:"-"`
 	RestoredExecutorAdmissions  map[int64]botRestoredHomeAdmission `json:"-"`
 	ExecutorControlVersion      int                                `json:"-"`
 	Executors                   map[int64]store.BotExecutorControl `json:"-"`

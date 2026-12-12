@@ -100,6 +100,18 @@ func EmployeeSpeech(run BotRun, provenance *BotEmployeeSpeechProvenance, present
 	}
 }
 
+// NeutralTerminalMessage is the server-built canonical fallback wording for a
+// failed or partial run without an eligible Employee answer. It is product
+// status (exact integrity-checked text, never model prose), shown so a run
+// never ends without telling the owner what happened and what to do next.
+func NeutralTerminalMessage(run BotRun) string {
+	m := run.Report.EmployeeMessage
+	if (run.Status != RunFailed && run.Status != RunPartial) || m == nil || (m.Origin != BotEmployeeMessageFallback && m.Origin != BotEmployeeMessageBlocker) || run.Report.ValidateEmployeeMessageIntegrity(run.Status) != nil {
+		return ""
+	}
+	return m.Text
+}
+
 // botEmployeeReviewAttestation binds a value snapshot, not mutable caller memory.
 // It is deliberately nonserialized and uses no global authority or secret.
 type botEmployeeReviewAttestation struct {

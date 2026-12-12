@@ -37,6 +37,15 @@ func BrowserTabs(mgr *browser.Manager, guard *browser.NavigationGuard) func(tool
 	return func(ctx tool.Context, args BrowserTabsArgs) (BrowserTabsResult, error) {
 		ensureBrowserSessionAndContext(mgr, ctx)
 
+		// Refuse a disallowed new-tab URL before launching or touching the
+		// browser, so the rejection is a true pre-dispatch nonexecution.
+		if strings.ToLower(args.Action) == "new" && args.URL != "" && args.URL != "about:blank" {
+			if err := guard.Check(args.URL); err != nil {
+				recordBrowserGuardRejection(ctx, "browser_tabs", args)
+				return BrowserTabsResult{}, err
+			}
+		}
+
 		b, err := mgr.GetOrLaunch()
 		if err != nil {
 			return BrowserTabsResult{}, err

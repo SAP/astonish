@@ -228,7 +228,35 @@ func mapFileFirstContent(ctx context.Context, archive, root, spool string, state
 			return err
 		}
 		defer f.Close()
-		if strings.HasPrefix(old.Key, "staged-v1/") {
+		if strings.HasPrefix(old.Key, "service-staged-v1/") {
+			if state.stagingOpen == nil {
+				return store.ErrBotUnsupported
+			}
+			staging, err := state.stagingOpen(ctx, next.Scope)
+			if err != nil {
+				return err
+			}
+			ref, putErr := staging.Put(ctx, next.Kind, next.Revision, next.SizeBytes, f, func(commit func() error) error { return commit() })
+			if putErr == nil && ref != nil {
+				if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+					putErr = seekErr
+				} else {
+					stream, openErr := staging.Open(ctx, *ref, store.BotFileRange{})
+					putErr = openErr
+					if openErr == nil {
+						putErr = errors.Join(compareFileFirstStreams(ctx, stream, f, next.SizeBytes), stream.Close())
+					}
+				}
+			}
+			err = errors.Join(putErr, staging.Close())
+			if err != nil {
+				return err
+			}
+			if ref == nil || ref.Validate() != nil || ref.Scope != next.Scope || ref.Kind != next.Kind || ref.Revision != next.Revision || ref.SHA256 != next.SHA256 || ref.SizeBytes != next.SizeBytes {
+				return store.ErrBotConflict
+			}
+			next = *ref
+		} else if strings.HasPrefix(old.Key, "staged-v1/") {
 			disk, err := newBotDiskContent(root, next.Scope)
 			if err != nil {
 				return err

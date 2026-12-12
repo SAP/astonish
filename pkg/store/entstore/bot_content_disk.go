@@ -52,7 +52,7 @@ func prepareBotContentDirectory(directory string) error {
 // BotContentStaging opens an explicitly provisioned directory in the configured
 // control-plane DataDir. Missing storage is an error, never a temporary fallback.
 func (s *Store) BotContentStaging(ctx context.Context, scope store.BotContentScope) (store.BotContentStaging, error) {
-	if scope.Validate() != nil || s == nil || !filepath.IsAbs(s.dataDir) {
+	if scope.Validate() != nil || s == nil {
 		return nil, store.ErrBotUnsupported
 	}
 	p, ok := execution.PrincipalFromContext(ctx)
@@ -83,11 +83,11 @@ func (s *Store) BotContentStaging(ctx context.Context, scope store.BotContentSco
 	if err != nil || (role != "owner" && role != "admin" && role != "member") {
 		return nil, store.ErrBotForbidden
 	}
-	disk, err := newBotDiskContent(filepath.Join(s.dataDir, "bot-content"), scope)
+	disk, err := s.openBotServiceStaging(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	disk.authorize = func(live context.Context) error {
+	disk.(*botServiceContent).authorize = func(live context.Context) error {
 		current, err := s.BotContentStaging(live, scope)
 		if err != nil {
 			return err

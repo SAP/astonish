@@ -49,6 +49,29 @@ func (b *retainedHomeRestoreOwner) CreateBotHomeRestoreTargetJournaled(c context
 		return nil
 	})
 }
+func (b *retainedHomeRestoreOwner) CreateBotHomeRestoreTargetFromSourceJournaled(c context.Context, source *sandbox.BotHomeBinding, reserve func(*sandbox.BotHomeBinding) error) (*sandbox.BotHomeBinding, error) {
+	if source == nil || !source.Equal(b.source) || reserve == nil {
+		return nil, store.ErrBotForbidden
+	}
+	j, ok := b.BotRestoreBackend.(sandbox.BotHomeSourceRestoreBackend)
+	if !ok {
+		if strings.HasPrefix(source.Ref, "shared-files-v1:") {
+			return nil, store.ErrBotUnsupported
+		}
+		return b.CreateBotHomeRestoreTargetJournaled(c, source.Scope, reserve)
+	}
+	return j.CreateBotHomeRestoreTargetFromSourceJournaled(c, source, func(h *sandbox.BotHomeBinding) error {
+		if h == nil || h.Validate() != nil || h.Scope != source.Scope || h.Ref == source.Ref {
+			return store.ErrBotForbidden
+		}
+		if err := reserve(h); err != nil {
+			return err
+		}
+		b.targets[h.Ref] = h.Clone()
+		return nil
+	})
+}
+
 func (b *retainedHomeRestoreOwner) DeleteBotHome(c context.Context, h *sandbox.BotHomeBinding) error {
 	if h == nil || h.Ref == b.source.Ref || !b.targets[h.Ref].Equal(h) {
 		return store.ErrBotForbidden

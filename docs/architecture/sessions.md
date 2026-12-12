@@ -1,8 +1,52 @@
 # Session Management
 
+## Managed files independent of compute
+
+Conversation persistence and workload files are separate stores. Scoped Ent stores
+retain managed Chat metadata/events; the JSONL layout below describes local Code,
+not every platform session. New managed Chat admission persists the immutable
+server-owned `file_storage_v1` binding **before** runtime construction. Its
+`shared_files_v1` identity pins backend, storage instance, organization, user/team,
+session UUID and generation UUID; it is storage identity, not authorization.
+
+`SharedSessionFiles` proxies list/stat/preview/download and authorized uploads to
+the persistent Linux file service. It does not construct a sandbox backend, exec
+into compute, create a helper or refresh compute's idle timer. The public root is:
+
+```text
+v1/orgs/<org>/{users,teams}/<owner>/sessions/<session-uuid>/<generation-uuid>/public/
+```
+
+Private immutable content, knowledge and receipts are separate from this public
+root on the same volume/PVC. Only the selected public subtree is mounted into
+managed compute at `/workspace`; neither the shared root nor private state is a
+workload mount. HTTP resolves persisted scope against the authenticated principal
+and current membership on each request. Personal-first denial/errors do not fall
+through to team storage. An explicitly team-owned file binding enables authorized
+team file sharing, **not** sharing of ordinary Chat history or administrator
+support access. Uploads require the trusted `WithSessionFileCommit` seam holding
+binding/current-authority locks through the durable service receipt and closure;
+create-only and exact expected-digest replacement remain distinct operations.
+
+Released Chats retain explicit `legacy_chat_sandbox_v1` or
+`legacy_local_chat_v1` adapters. Resume uses their authoritative recorded recipe
+and storage; missing recipe/storage fails rather than silently mounting an empty
+shared replacement. Legacy arbitrary rootfs reads may still require historical
+compute-dependent access and are not covered by the new zero-start guarantee.
+Adapter selection is not an error-driven fallback. There is no bulk Chat migration,
+Bot migration or deletion/adoption of existing development Bot data. Local Code
+host workspaces and transcript paths stay unchanged.
+
+Studio and terminal preserve their file delivery contracts: loading, empty,
+error, populated, read-only and deleted states do not grant startup authority;
+failed downloads are errors, not saved error bodies. New shared-session artifacts
+can use confined service bytes; legacy platform artifacts retain the containment
+rules below. See [storage deployment and safe release](sandbox-backends.md) and
+[current acceptance boundaries](testing.md#shared-files-and-compute-acceptance--2026-12-09).
+
 ## Overview
 
-Sessions persist the conversation state between the user and the agent across turns, daemon restarts, and UI transitions. Astonish implements ADK's `session.Service` interface with a file-based store that uses JSONL transcript files and a JSON metadata index.
+Sessions persist conversation state across turns, daemon restarts and UI transitions through ADK's `session.Service` interface. Managed platform sessions use scoped Ent stores; local Code uses the file-based JSONL transcript store and JSON metadata index described below. Workload-file storage is independently bound as described above.
 
 Sessions are the backbone of continuity -- they store the full conversation history (user messages, LLM responses, tool calls, tool results) that gets replayed to the LLM on each turn to maintain context.
 
@@ -14,7 +58,7 @@ The Code turn driver binds `store.WithUserID` to `effectiveUserID()` and `store.
 
 Session-ID authorization requires a stored session even for platform administrators. A scoped-store miss never falls back to daemon-local session metadata. Team session `Get` enforces any supplied `UserID` before loading events; an empty identity is reserved for trusted internal team/fleet lookups, not HTTP authorization.
 
-Platform artifact HTTP requests currently **do not use live sandbox file transfers**: generic `Backend.PullFile` has no authorized-root contract. They may reconstruct content from the authorized session transcript, but binary/shell-created artifacts absent from that transcript are unavailable (404). This is temporary containment, not completed ART-01/ART-02 remediation; securely restoring live reads requires race-resistant rooted access and live backend verification. The guard runs before backend construction/state/resume and is repeated in the transfer helper for scoped contexts. Trusted local Code-mode host access and local sandbox reads remain unchanged.
+For legacy/unbound platform sessions, artifact HTTP requests **do not use generic live sandbox file transfers**: generic `Backend.PullFile` has no authorized-root contract. New `shared_files_v1` sessions instead use the confined service adapter described above. Legacy requests may reconstruct content from the authorized session transcript, but binary/shell-created artifacts absent from that transcript are unavailable (404). This is temporary containment, not completed ART-01/ART-02 remediation; securely restoring live reads requires race-resistant rooted access and live backend verification. The guard runs before backend construction/state/resume and is repeated in the transfer helper for scoped contexts. Trusted local Code-mode host access and local sandbox reads remain unchanged.
 
 For trusted-local sandbox reads, both stream reading and stream closure must succeed before bytes are served. Streaming backends may report remote command/extraction failure only on `Close`; those partial bytes are discarded. This transfer-integrity check does not establish filesystem root confinement.
 

@@ -259,6 +259,32 @@ func Run(cfg RunConfig) error {
 	}
 	logStartupPhase("migrations", "complete", migrationStarted)
 
+	// Storage starts in every mode, independently of worker/model/compute admission.
+	filesConfigDir, _ := config.GetConfigDir()
+	effectiveFiles, err := DefaultLocalFileService(appCfg, filesConfigDir)
+	if err != nil {
+		return fmt.Errorf("configure local file service: %w", err)
+	}
+	appCfg.FileService = effectiveFiles
+	fileRuntime, err := InitializeFileService(context.Background(), appCfg.FileService)
+	if err != nil {
+		return fmt.Errorf("initialize retained file service: %w", err)
+	}
+	defer fileRuntime.Close()
+	if fileRuntime != nil {
+		sessionFiles := &api.SharedSessionFiles{Service: &sandbox.BotFileService{Client: fileRuntime.Client, SigningKey: fileRuntime.key, StorageInstanceID: fileRuntime.StorageInstanceID, Audience: fileRuntime.Audience, Backend: sandbox.BackendKind(appCfg.Sandbox.Backend)}}
+		svc.SessionFilesFactory = func(context.Context, *store.Services) (store.SessionFiles, error) { return sessionFiles, nil }
+		installer, ok := backend.(interface {
+			InstallBotContentFileService(*sandbox.FileServiceClient, string, string, func(sandbox.FileServiceGrant) (string, error)) error
+		})
+		if !ok {
+			return store.ErrBotUnsupported
+		}
+		if err := installer.InstallBotContentFileService(fileRuntime.Client, fileRuntime.StorageInstanceID, fileRuntime.Audience, fileRuntime.Sign); err != nil {
+			return err
+		}
+	}
+
 	// Preserve authentication for SQLite installations created before no-auth mode.
 	// An omitted mode means no-auth only for a genuinely new workspace; an existing
 	// organization proves this database was already initialized under the legacy
@@ -930,6 +956,11 @@ func Run(cfg RunConfig) error {
 	}
 	defer executionOwner.Close()
 	sharedExecution := executionOwner.Borrow()
+	if sharedExecution != nil && sharedExecution.Backend != nil {
+		if err := installProductionBotStorage(backend, sharedExecution.Backend, fileRuntime, appCfg); err != nil {
+			return err
+		}
+	}
 
 	// reloadChannels re-reads config, stops existing channels, and starts new
 	// ones. Called by the POST /api/channels/reload endpoint so that CLI
@@ -1779,6 +1810,9 @@ func Run(cfg RunConfig) error {
 			}
 		}
 		if filesBackend != nil {
+			if err := installProductionBotStorage(backend, filesBackend, fileRuntime, appCfg); err != nil {
+				return err
+			}
 			svc.BotFilesFactory = func(c context.Context, services *store.Services, scope store.BotScope) (store.BotFiles, error) {
 				return productionBotFiles(c, filesBackend, services, scope)
 			}
@@ -1930,7 +1964,10 @@ func Run(cfg RunConfig) error {
 	if factoryResult != nil && factoryResult.Cleanup != nil {
 		factoryResult.Cleanup()
 	}
-	executionOwner.Shutdown()
+	if err := executionOwner.ShutdownContext(shutdownCtx); err != nil {
+		logger.Printf("Shared compute shutdown not joined: %v", err)
+		serveErr = errors.Join(serveErr, fmt.Errorf("shared compute shutdown: %w", err))
+	}
 
 	logger.Printf("Daemon stopped cleanly")
 	return serveErr

@@ -9,6 +9,7 @@ import (
 	"path"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
@@ -43,10 +44,14 @@ func BotScopedChatConfig(ctx context.Context, scope *BotChatScope) (*config.AppC
 func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *botChatDependencies) (_ *ChatFactoryResult, err error) {
 	b := in.binding
 	hooks := ChatRuntimeHooks{Context: botSharedBinding{b}, Dispatch: botSharedDispatch{b}, ModelPreparation: botSharedModelPreparation{b}}
+	d := ChatRuntimeDependencies{Config: cfg, LLM: in.llm, Sessions: in.scope.Sessions, SessionID: b.req.Run.SessionID.String(), ContextWindow: in.contextWindow, DrillBudget: b.req.Budget}
 	if b.workerOnly {
 		hooks.ExcludedTools = []string{"ask_user", "employee_chat"}
+		// Children are admitted only after this worker's own delegation manager
+		// created their fresh session; never by ID shape or ambient values.
+		b.workerChildren = &botWorkerChildren{}
+		d.OnChildSession = b.workerChildren.record(b.req.Run.SessionID.String())
 	}
-	d := ChatRuntimeDependencies{Config: cfg, LLM: in.llm, Sessions: in.scope.Sessions, SessionID: b.req.Run.SessionID.String(), ContextWindow: in.contextWindow, DrillBudget: b.req.Budget}
 	control := b.req.Run.ControlOnly() && !botFactoryInteractive(b.req) && b.req.Mandate == nil
 	if control {
 		d.Catalog = &ChatCatalog{}
@@ -84,7 +89,7 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 					return nil, store.ErrBotUnsupported
 				}
 				// Search is an auxiliary model call, not an unmetered tool escape.
-				return provider.NewAccountingLLM(llm, b.req.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
+				return provider.NewBudgetLLM(llm, b.req.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 			}
 		}
 		var selectors chatruntime.SandboxSelectors
@@ -610,6 +615,40 @@ func (h botSharedBinding) Bind(ctx context.Context) (context.Context, error) {
 
 type botWorkerConversationKey struct{}
 
+// botWorkerChildren records child sessions created by one private worker's
+// delegation manager, rooted at the physical run session.
+type botWorkerChildren struct {
+	mu  sync.Mutex
+	ids map[string]struct{}
+}
+
+func (c *botWorkerChildren) record(root string) func(string, string) {
+	return func(parent, child string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if child == "" || child == root {
+			return
+		}
+		if _, known := c.ids[parent]; parent != root && !known {
+			return
+		}
+		if c.ids == nil {
+			c.ids = map[string]struct{}{}
+		}
+		c.ids[child] = struct{}{}
+	}
+}
+
+func (c *botWorkerChildren) has(id string) bool {
+	if c == nil || id == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.ids[id]
+	return ok
+}
+
 type botWorkerConversation struct {
 	binding *botFactoryBinding
 	id      string
@@ -656,9 +695,18 @@ func (h botSharedDispatch) Dispatch(ctx tool.Context, t tool.Tool, args any, nex
 			return nil, store.ErrBotForbidden
 		}
 		conversation, nested := ctx.Value(botWorkerConversationKey{}).(botWorkerConversation)
+		sessionID := h.b.req.Run.SessionID.String()
 		if nested {
-			if conversation.binding != h.b || conversation.id != h.b.conversationID || ctx.SessionID() != h.b.req.Run.SessionID.String() {
+			if conversation.binding != h.b || conversation.id != h.b.conversationID {
 				return nil, store.ErrBotForbidden
+			}
+			// A delegated child keeps its own fresh session (sandbox alias,
+			// history) but only when this worker's manager created it.
+			if ctx.SessionID() != sessionID {
+				if !h.b.workerChildren.has(ctx.SessionID()) {
+					return nil, store.ErrBotForbidden
+				}
+				sessionID = ctx.SessionID()
 			}
 		} else if ctx.SessionID() != h.b.conversationID {
 			return nil, store.ErrBotForbidden
@@ -666,7 +714,7 @@ func (h botSharedDispatch) Dispatch(ctx tool.Context, t tool.Tool, args any, nex
 		// Retain private conversation provenance separately from the physical run
 		// session used by scoped engines. Nested plan mirrors and verifiers must
 		// redispatch through the same guards, not impersonate a public run call.
-		ctx = botWorkerExecutionContext{Context: ctx, sessionID: h.b.req.Run.SessionID.String(), conversation: botWorkerConversation{binding: h.b, id: h.b.conversationID}}
+		ctx = botWorkerExecutionContext{Context: ctx, sessionID: sessionID, conversation: botWorkerConversation{binding: h.b, id: h.b.conversationID}}
 	}
 	if c := h.b.req.Run; c.ControlOnly() && !botFactoryInteractive(h.b.req) && h.b.req.Mandate == nil {
 		return nil, store.ErrBotForbidden

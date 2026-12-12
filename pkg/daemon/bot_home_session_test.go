@@ -66,7 +66,7 @@ func TestBotHomeSessionRecoveryPreflight(t *testing.T) {
 	if err := w.prepareExistingBotHomeSession(ctx, sessionRecoveryRepo{bot: b}, b.ID); !errors.Is(err, store.ErrBotForbidden) {
 		t.Fatalf("wrong owner: %v", err)
 	}
-	if backend.starts != 0 {
+	if backend.starts != 0 || backend.prepares != 0 {
 		t.Fatal("unauthorized or title-only preflight started compute")
 	}
 }

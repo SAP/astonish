@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -29,6 +30,9 @@ func TestBotFileDeliveryHTTPNativeAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	must := func(err error) {
 		t.Helper()
 		if err != nil {

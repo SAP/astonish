@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -427,6 +428,11 @@ func TestBotStorageHTTPAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	// Private staging is explicit and test-owned; keep its bytes across API/SQL reopen.
+	privateFiles := botfiles.NewMemory(t, nil)
+	if err := privateFiles.Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "bot-http", Name: "Bot HTTP", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)
@@ -986,6 +992,9 @@ func TestBotStorageHTTPAcceptance(t *testing.T) {
 	}
 	base, db, err = entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privateFiles.Install(db); err != nil {
 		t.Fatal(err)
 	}
 	server = start()

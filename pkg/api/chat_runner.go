@@ -131,6 +131,7 @@ type ChatRunner struct {
 	eventSink    func(context.Context, ChatEvent) error
 	sinkErr      error
 	completionMu sync.RWMutex
+	lifecycle    *studioChatLifecycle
 	completion   ChatCompletion
 }
 
@@ -247,7 +248,7 @@ func newChatRunner(sessionID, userID, appName string, isNew bool) *ChatRunner {
 	// Inject the effective app name into the context so persist helpers
 	// (persistRunError, persistSessionMessage) route to the correct namespace.
 	ctx = context.WithValue(ctx, appNameContextKey, appName)
-	return &ChatRunner{
+	cr := &ChatRunner{
 		SessionID:              sessionID,
 		UserID:                 userID,
 		IsNew:                  isNew,
@@ -259,6 +260,8 @@ func newChatRunner(sessionID, userID, appName string, isNew bool) *ChatRunner {
 		pendingShellCommands:   make(map[string]string),
 		uiTools:                newUIToolTracker(),
 	}
+	cr.ctx = context.WithValue(cr.ctx, studioChatRunnerContextKey{}, cr)
+	return cr
 }
 
 // startSessionTitle sets a provisional title from the user message immediately,
@@ -718,6 +721,15 @@ func (cr *ChatRunner) Run(
 	planMode bool,
 ) {
 	defer func() {
+		panicValue := recover()
+		if panicValue != nil {
+			cr.recordRunError(fmt.Errorf("chat runner panic: %v", panicValue))
+		}
+		defer func() {
+			if panicValue != nil {
+				panic(panicValue)
+			}
+		}()
 		// Send the done event immediately so the frontend can finalize the
 		// response and hide the processing spinner. Then wait for the
 		// title-refine goroutine (if any) before closing subscriber
@@ -729,6 +741,25 @@ func (cr *ChatRunner) Run(
 		cr.doneMu.Lock()
 		cr.done = true
 		cr.doneMu.Unlock()
+
+		// Final/status is visible before joined release. Release failures are
+		// execution evidence, never a second final event or a new dispatch.
+		if cr.lifecycle != nil {
+			completion := cr.Completion()
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(cr.ctx), 30*time.Second)
+			joined := false
+			select {
+			case <-cr.titleDone:
+				joined = true
+			case <-cleanupCtx.Done():
+				cr.recordRunError(fmt.Errorf("title worker not joined: %w", cleanupCtx.Err()))
+				cancel()
+				cleanupCtx, cancel = context.WithTimeout(context.WithoutCancel(cr.ctx), 30*time.Second)
+			}
+			cr.recordRunError(cr.lifecycle.Finish(cleanupCtx, joined && completion.Final && completion.Err == nil && !completion.Blocked && cr.ctx.Err() == nil))
+			cancel()
+			studioChatLifecycles.Delete(chatAgent)
+		}
 
 		timeout := cr.titleWaitTimeout
 		if timeout <= 0 {
@@ -1381,6 +1412,9 @@ runLoop:
 		// Emit usage event when the provider reports token counts.
 		// Only for non-partial responses to avoid duplicate emissions.
 		cr.emitUsage(event)
+		if cr.lifecycle != nil && cr.Completion().Final {
+			break runLoop
+		}
 	}
 
 	// Safety net: if the run loop exited due to a stream truncation error

@@ -1,0 +1,151 @@
+package entstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+	adksession "google.golang.org/adk/session"
+)
+
+func TestSessionFileCommitProductionSQLite(t *testing.T) {
+	for _, team := range []bool{false, true} {
+		t.Run(fmt.Sprint(team), func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			_, db, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			must := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			org := &store.Organization{ID: uuid.NewString(), Slug: "files", Name: "Files", Status: "active"}
+			must(db.Organizations().Create(ctx, org))
+			must(db.ProvisionOrg(ctx, org.ID, org.Slug))
+			ods, err := db.ForOrg(org.Slug)
+			must(err)
+			user := &store.User{ID: uuid.NewString(), Email: "owner@example.com", DisplayName: "Owner", Status: "active"}
+			must(db.Users().Create(ctx, user))
+			must(db.Organizations().AddMember(ctx, user.ID, org.ID, "member"))
+			must(ods.ProvisionPersonalSchema(ctx, user.ID))
+			var sessions store.SessionStore = ods.ForUser(user.ID).Sessions()
+			slug := "eng"
+			tm := &store.Team{ID: uuid.NewString(), Slug: "eng", Name: "Eng", SchemaName: "team_eng"}
+			if team {
+				slug = tm.Slug
+				must(ods.Teams().CreateTeam(ctx, tm))
+				must(ods.ProvisionTeam(ctx, tm.Slug))
+				must(ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: user.ID, TeamID: tm.ID, Role: "member"}))
+				sessions = ods.ForTeam(slug).Sessions()
+			}
+			ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, org.Slug), slug)
+			ctx, err = execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user.ID, OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
+			must(err)
+			id := uuid.NewString()
+			_, err = sessions.Create(ctx, &adksession.CreateRequest{AppName: "chat", UserID: user.ID, SessionID: id})
+			must(err)
+			b := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "files", OrgID: org.Slug, ResourceScope: store.FileResourceUser, OwnerID: user.ID, ResourceID: id, Generation: uuid.NewString()}
+			if team {
+				b.ResourceScope = store.FileResourceTeam
+				b.OwnerID = slug
+			}
+			bs := sessions.(store.SessionFileBindingStore)
+			_, err = bs.BindSessionFiles(ctx, id, b)
+			must(err)
+			gate := sessions.(interface {
+				WithSessionFileCommit(context.Context, store.FileStorageBinding, func() error) error
+			})
+			path := filepath.Join(dir, "public-file")
+			calls := 0
+			callback := func() error { calls++; return os.WriteFile(path, []byte("original"), 0600) }
+			forged := b
+			forged.Generation = uuid.NewString()
+			if err = gate.WithSessionFileCommit(ctx, forged, callback); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatal("forged binding", err)
+			}
+			if calls != 0 {
+				t.Fatal("denied create called callback")
+			}
+			must(gate.WithSessionFileCommit(ctx, b, callback))
+			if calls != 1 {
+				t.Fatal(calls)
+			}
+			terminalFailure := errors.New("terminal receipt failed")
+			failureCalls := 0
+			if err = gate.WithSessionFileCommit(ctx, b, func() error { failureCalls++; return terminalFailure }); !errors.Is(err, terminalFailure) || failureCalls != 1 {
+				t.Fatal("callback retried or error lost", err, failureCalls)
+			}
+			if !team {
+				ps := sessions.(*personalSessionStore)
+				_, err = ps.fileScope.db.ExecContext(ctx, `UPDATE sessions SET user_id = $1 WHERE id = $2`, uuid.NewString(), id)
+				must(err)
+				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrBotForbidden) || calls != 1 {
+					t.Fatal("owner-binding mismatch", err, calls)
+				}
+				_, err = ps.fileScope.db.ExecContext(ctx, `UPDATE sessions SET user_id = $1 WHERE id = $2`, user.ID, id)
+				must(err)
+			} else {
+				must(ods.Teams().SetRole(ctx, user.ID, tm.ID, "viewer"))
+				if _, err = bs.GetSessionFileBinding(ctx, id); err != nil {
+					t.Fatal("viewer read", err)
+				}
+				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrBotForbidden) || calls != 1 {
+					t.Fatal("viewer write", err, calls)
+				}
+				must(ods.Teams().SetRole(ctx, user.ID, tm.ID, "member"))
+			}
+			other, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: uuid.NewString(), OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
+			must(err)
+			if _, err = bs.GetSessionFileBinding(other, id); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatal("cross-user resolver", err)
+			}
+			entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			commitCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				finished <- gate.WithSessionFileCommit(commitCtx, b, func() error { close(entered); <-release; return nil })
+			}()
+			<-entered
+			cancel() // locks remain until transport callback has joined, not ctx.Done
+			revoked := make(chan error, 1)
+			go func() {
+				if team {
+					revoked <- ods.Teams().RemoveMember(context.Background(), user.ID, tm.ID)
+				} else {
+					revoked <- db.Organizations().RemoveMember(context.Background(), user.ID, org.ID)
+				}
+			}()
+			select {
+			case err := <-revoked:
+				t.Fatalf("revocation did not wait for terminal callback: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(release)
+			must(<-finished)
+			must(<-revoked)
+			if err = gate.WithSessionFileCommit(ctx, b, func() error { calls++; return os.WriteFile(path, []byte("overwrite"), 0600) }); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatal("revoked overwrite", err)
+			}
+			got, err := os.ReadFile(path)
+			must(err)
+			if string(got) != "original" || calls != 1 {
+				t.Fatal(string(got), calls)
+			}
+			if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatal("revoked resolver", err)
+			}
+		})
+	}
+}

@@ -40,6 +40,7 @@ func restoreBackendAcceptsBinding(backend BotRestoreBackend, binding *sandbox.Bo
 }
 
 type fileFirstRestoreState struct {
+	stagingOpen  func(context.Context, store.BotContentScope) (store.BotContentStaging, error)
 	mapping      *fileFirstMapping
 	files        map[string][]byte
 	homes        map[store.BotID]fileFirstBot
@@ -120,7 +121,7 @@ func (s *Store) restoreFileFirstBackup(ctx context.Context, source string, opts 
 	// Reserve the whole staging root. A prior interrupted import is never adopted.
 	contentDir := filepath.Join(s.dataDir, "bot-content")
 	// Identity mappings still scrub imported authority and track logical digests.
-	state := &fileFirstRestoreState{admissions: map[store.BotID]botRestoredHomeAdmission{}, files: map[string][]byte{}, homes: map[store.BotID]fileFirstBot{}, mapping: newFileFirstMapping()}
+	state := &fileFirstRestoreState{admissions: map[store.BotID]botRestoredHomeAdmission{}, files: map[string][]byte{}, homes: map[store.BotID]fileFirstBot{}, mapping: newFileFirstMapping(), stagingOpen: s.openBotServiceStaging}
 	descriptors := map[backup.Scope]fileFirstScopeArchive{}
 	spooled := map[string]string{}
 	reader, err := backup.OpenReader(snapshot, backup.ReaderOptions{Passphrase: opts.Passphrase})
@@ -260,7 +261,7 @@ func (s *Store) restoreFileFirstBackup(ctx context.Context, source string, opts 
 		for _, h := range d.Homes {
 			b := h.Bot
 			reserved := false
-			target, err := journalBackend.CreateBotHomeRestoreTargetJournaled(ctx, b.Selection.Binding.Scope, func(candidate *sandbox.BotHomeBinding) error {
+			target, err := createSourceRestoreTarget(ctx, journalBackend, &b.Selection.Binding, func(candidate *sandbox.BotHomeBinding) error {
 				if reserved || candidate == nil || candidate.Validate() != nil || candidate.Scope != b.Selection.Binding.Scope || !restoreBackendAcceptsBinding(backend, candidate) || sourceRefs[candidate.Ref] {
 					return store.ErrBotConflict
 				}
@@ -400,6 +401,9 @@ func quiesceFileFirstRestoreRow(table string, row map[string]any, state *fileFir
 		if err != nil {
 			return err
 		}
+		if err = holdRestoredBotComputeRoot(metadata); err != nil {
+			return err
+		}
 		metadata[botContentHomeSelectionKey] = b.Selection
 		delete(metadata, botRestoredHomeAdmissionKey)
 		if a, ok := state.admissions[b.Bot.ID]; ok && a.valid() && a.Target == b.Bot.Home {
@@ -456,4 +460,16 @@ func quiesceFileFirstRestoreRow(table string, row map[string]any, state *fileFir
 		}
 	}
 	return nil
+}
+
+// Shared backends must preserve the canonical source identity; the legacy scoped
+// test adapters retain their explicit interface, never an error-driven fallback.
+func createSourceRestoreTarget(ctx context.Context, backend journaledBotRestoreBackend, source *sandbox.BotHomeBinding, reserve func(*sandbox.BotHomeBinding) error) (*sandbox.BotHomeBinding, error) {
+	if exact, ok := backend.(sandbox.BotHomeSourceRestoreBackend); ok {
+		return exact.CreateBotHomeRestoreTargetFromSourceJournaled(ctx, source, reserve)
+	}
+	if source == nil || strings.HasPrefix(source.Ref, "shared-files-v1:") {
+		return nil, sandbox.ErrBotHomeUnsupported
+	}
+	return backend.CreateBotHomeRestoreTargetJournaled(ctx, source.Scope, reserve)
 }

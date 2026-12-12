@@ -13,4 +13,29 @@ services:
     environment:
       # Optional: Override host if needed, but defaults work fine
       - ASTONISH_HOST=0.0.0.0
+      - ASTONISH_FILE_SERVICE_KEY=${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
     restart: unless-stopped
+
+  files:
+    image: astonish:latest
+    network_mode: service:astonish
+    command: ["file-service", "--root=/files", "--listen=127.0.0.1:9394", "--storage-instance=astonish-shared", "--audience=astonish-files"]
+    environment:
+      ASTONISH_FILE_SERVICE_KEY: ${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
+    volumes:
+      - astonish-files:/files
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp:rw,noexec,nosuid,size=64m]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1
+    restart: unless-stopped
+volumes:
+  astonish-files:
+    name: astonish-files
+    labels:
+      io.astonish.file-service: v1
+      io.astonish.storage-instance: astonish-shared
+      io.astonish.file-audience: astonish-files

@@ -4,15 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"time"
-
-	"github.com/google/uuid"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,50 +33,54 @@ func (b *K8sBackend) validateBotHome(h *sandbox.BotHomeBinding) error {
 	if h == nil {
 		return nil
 	}
-	if err := h.Validate(); err != nil {
-		return err
-	}
-	if b.cfg.HomesPVCName == "" {
-		return sandbox.ErrBotHomeUnsupported
-	}
-	if h.Backend != sandbox.BackendKindK8s || !b.validBotHomeReference(h) {
-		return fmt.Errorf("sandbox/k8s: invalid or conflicting bot home reference")
-	}
-	return nil
+	_, err := b.botStorage.Binding(h)
+	return err
 }
 
-// EnsureBotHome validates the operator-provisioned claim and issues only an
-// opaque scope-derived reference. Kubelet creates the scoped subpath; the init
-// container initializes ownership without ever mounting the claim root.
+// EnsureBotHome provisions the authorized generation through the persistent file
+// service. It never creates a storage helper or mounts the shared claim root.
 func (b *K8sBackend) EnsureBotHome(ctx context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
+	return b.EnsureBotHomeSession(ctx, scope, scope.BotID)
+}
+
+func (b *K8sBackend) EnsureBotHomeSession(ctx context.Context, scope sandbox.BotHomeScope, homeSessionID string) (*sandbox.BotHomeBinding, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := scope.Validate(); err != nil {
-		return nil, err
-	}
-	if b.cfg.HomesPVCName == "" {
-		return nil, sandbox.ErrBotHomeUnsupported
-	}
-	if b.client == nil {
-		return nil, ErrNotImplementedYet
-	}
-	pvc, err := b.client.CoreV1().PersistentVolumeClaims(b.cfg.Namespace).Get(ctx, b.cfg.HomesPVCName, metav1.GetOptions{})
+	h, err := b.botStorage.NewSessionBinding(scope, homeSessionID, "")
 	if err != nil {
-		return nil, fmt.Errorf("sandbox/k8s: retained homes claim: %w", err)
-	}
-	if pvc.DeletionTimestamp != nil {
-		return nil, fmt.Errorf("sandbox/k8s: retained homes claim is deleting")
-	}
-	h := &sandbox.BotHomeBinding{Scope: scope, Backend: sandbox.BackendKindK8s, Ref: b.botHomeRef(scope)}
-	if _, err := b.client.CoreV1().ConfigMaps(b.cfg.Namespace).Get(ctx, botHomeFenceName(h), metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		return h, nil
-	} else if err != nil {
 		return nil, err
 	}
-	if err := b.mutateBotHomeFence(ctx, h, func(state botHomeFenceState, _ map[string]botHomeReservation) error {
+	if err = b.botStorage.Ensure(ctx, h); err != nil {
+		return nil, err
+	}
+	if err := b.mutateBotHomeFenceMode(ctx, h, false, func(state botHomeFenceState, _ map[string]botHomeReservation) error {
 		if state != botHomeActive {
-			return fmt.Errorf("sandbox/k8s: home attachment fenced (%s)", state)
+			return fmt.Errorf("sandbox/k8s: terminal home cannot be provisioned")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+var _ sandbox.BotHomeOwnedSessionBackend = (*K8sBackend)(nil)
+
+func (b *K8sBackend) EnsureBotHomeOwnedSession(ctx context.Context, scope sandbox.BotHomeScope, ownership store.BotScope, homeSessionID string) (*sandbox.BotHomeBinding, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	h, err := b.botStorage.NewOwnedSessionBinding(scope, ownership, homeSessionID, "")
+	if err != nil {
+		return nil, err
+	}
+	if err = b.botStorage.Ensure(ctx, h); err != nil {
+		return nil, err
+	}
+	if err := b.mutateBotHomeFenceMode(ctx, h, false, func(state botHomeFenceState, _ map[string]botHomeReservation) error {
+		if state != botHomeActive {
+			return fmt.Errorf("sandbox/k8s: terminal home cannot be provisioned")
 		}
 		return nil
 	}); err != nil {
@@ -94,124 +93,12 @@ func (b *K8sBackend) EnsureBotHome(ctx context.Context, scope sandbox.BotHomeSco
 // preparation or initialization. The temporary read-only root mount belongs to
 // this operation and its reservation is released only after proven pod absence.
 func (b *K8sBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) (err error) {
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if h == nil {
-		return errors.New("sandbox/k8s: home binding required")
-	}
-	if err = b.validateBotHome(h); err != nil {
-		return err
-	}
-	if b.client == nil {
-		return ErrNotImplementedYet
-	}
-	h = h.Clone()
-	pvc, err := b.client.CoreV1().PersistentVolumeClaims(b.cfg.Namespace).Get(ctx, b.cfg.HomesPVCName, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("sandbox/k8s: retained homes claim: %w", err)
-	}
-	if pvc.DeletionTimestamp != nil {
-		return errors.New("sandbox/k8s: retained homes claim is deleting")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	name, token := "astn-home-check-"+uuid.NewString(), uuid.NewString()
-	if err = b.mutateBotHomeFenceMode(ctx, h, true, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
-		if state != botHomeActive {
-			return fmt.Errorf("sandbox/k8s: home attachment fenced (%s)", state)
-		}
-		rs[token] = botHomeReservation{Pod: name, Pending: true}
-		return nil
-	}); err != nil {
-		return err
-	}
-	deadline := int64(120)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: b.cfg.Namespace}, Spec: corev1.PodSpec{
-		RestartPolicy: corev1.RestartPolicyNever, ActiveDeadlineSeconds: &deadline, AutomountServiceAccountToken: botHomeBool(false),
-		Containers: []corev1.Container{{Name: containerName, Image: b.cfg.SandboxImage, ImagePullPolicy: corev1.PullNever,
-			Command:         []string{"/bin/sh", "-c", "exec sleep 120"},
-			SecurityContext: &corev1.SecurityContext{RunAsUser: int64Ptr(0), AllowPrivilegeEscalation: botHomeBool(false), ReadOnlyRootFilesystem: botHomeBool(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
-			VolumeMounts:    []corev1.VolumeMount{{Name: volumeBotHome, MountPath: mountBotHome, ReadOnly: true}},
-		}},
-		Volumes: []corev1.Volume{{Name: volumeBotHome, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.cfg.HomesPVCName, ReadOnly: true}}}},
-	}}
-	pods := b.client.CoreV1().Pods(b.cfg.Namespace)
-	var helperUID types.UID
-	cleanupOwned := true
-	defer func() {
-		if !cleanupOwned {
-			return
-		}
-		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
-		defer done()
-		zero := int64(0)
-		options := metav1.DeleteOptions{GracePeriodSeconds: &zero}
-		if helperUID != "" {
-			options.Preconditions = &metav1.Preconditions{UID: &helperUID}
-		}
-		cleanupErr := pods.Delete(cleanup, name, options)
-		if cleanupErr != nil && !apierrors.IsNotFound(cleanupErr) {
-			err = errors.Join(err, fmt.Errorf("home check cleanup: %w", cleanupErr))
-			return
-		}
-		err = errors.Join(err, b.releaseBotHomePodMode(cleanup, h, name, true))
-	}()
-	created, err := pods.Create(ctx, pod, metav1.CreateOptions{})
-	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			cleanupOwned = false
-		}
-		return err
-	}
-	helperUID = created.UID
-	if err = b.settleBotHomeMode(ctx, h, token, true); err != nil {
-		return err
-	}
-	for {
-		current, getErr := pods.Get(ctx, name, metav1.GetOptions{})
-		if getErr != nil {
-			return getErr
-		}
-		if current.UID != helperUID || current.DeletionTimestamp != nil || !safeBotHomeReadPod(current, pod) || current.Spec.Containers[0].ImagePullPolicy != corev1.PullNever {
-			return errors.New("sandbox/k8s: home check helper changed")
-		}
-		ready := false
-		for _, c := range current.Status.ContainerStatuses {
-			if c.Name == containerName && c.Ready && c.State.Running != nil {
-				ready = true
-			}
-		}
-		if current.Status.Phase == corev1.PodRunning && ready {
-			break
-		}
-		if current.Status.Phase == corev1.PodFailed || current.Status.Phase == corev1.PodSucceeded {
-			return errors.New("sandbox/k8s: home check helper terminated")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	command := []string{"/usr/local/bin/astonish-host", "node", "--internal-home-admission", string(sandbox.BotHomeAdmissionCheck), botHomeStorageSubPath(h), botHomeStorageOwner(h)}
-	method, u, err := b.buildExecURL(name, command, false, false, true, true)
+	_, err = b.botStorage.Binding(h)
 	if err != nil {
 		return err
 	}
-	executor, err := b.execExecutorFactory(b.restConfig, method, u)
-	if err != nil {
-		return err
-	}
-	stdout, stderr := &botHomeBoundedBuffer{limit: 128}, &botHomeBoundedBuffer{limit: 4096}
-	code, execErr := decodeExitError(executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: stdout, Stderr: stderr}))
-	if execErr != nil {
-		return execErr
-	}
-	if code != 0 || stdout.exceeded || stderr.exceeded || stdout.String() != "{\"checked\":true}\n" {
-		return errors.New("sandbox/k8s: existing home check rejected")
-	}
-	return ctx.Err()
+	_, err = b.ListBotHomeFiles(ctx, h, ".", "", 1)
+	return err
 }
 
 func validateHomesConfig(cfg Config) error {
@@ -230,18 +117,15 @@ func (b *K8sBackend) applyBotHome(pod *corev1.Pod, h *sandbox.BotHomeBinding) {
 	}
 	raw, _ := json.Marshal(h)
 	pod.Annotations[annotationBotHome] = string(raw)
-	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: volumeBotHome, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.cfg.HomesPVCName}}})
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: volumeBotHome, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.botStorage.Volume}}})
 	c := &pod.Spec.Containers[0]
 	c.Env = append(c.Env, corev1.EnvVar{Name: "ASTONISH_BOT_HOME", Value: "1"}, corev1.EnvVar{Name: "HOME", Value: "/root"}, corev1.EnvVar{Name: "ASTONISH_POD_UID", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.uid"}}})
-	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: volumeBotHome, MountPath: mountBotHome, SubPath: botHomeStorageSubPath(h) + "/data"}, corev1.VolumeMount{Name: volumeBotHome, MountPath: mountBotHomeScope, SubPath: botHomeStorageSubPath(h)})
+	subpath, err := b.botStorage.PublicSubpath(h)
+	if err != nil {
+		panic("validated Bot Home binding required: " + err.Error())
+	}
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: volumeBotHome, MountPath: mountBotHome, SubPath: subpath})
 	pod.Spec.AutomountServiceAccountToken = botHomeBool(false)
-	pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{
-		Name: "bot-home-init", Image: b.cfg.SandboxImage, ImagePullPolicy: imagePullPolicy(b.cfg.SandboxImage),
-		Command:         []string{"/bin/sh", "-c", botHomeInitScript},
-		Env:             []corev1.EnvVar{{Name: "EXPECTED_OWNER", Value: botHomeStorageOwner(h)}},
-		SecurityContext: &corev1.SecurityContext{RunAsUser: int64Ptr(0)},
-		VolumeMounts:    []corev1.VolumeMount{{Name: volumeBotHome, MountPath: mountBotHome, SubPath: botHomeStorageSubPath(h)}},
-	})
 }
 
 // Metadata is outside data/, so workload writes cannot alter the owner marker.
@@ -337,6 +221,14 @@ func (b *K8sBackend) sessionBotHome(ctx context.Context, id string, requested *s
 }
 
 func (b *K8sBackend) validatePodBotHome(pod *corev1.Pod, h *sandbox.BotHomeBinding) error {
+	subpath := ""
+	if h != nil {
+		var err error
+		subpath, err = b.botStorage.PublicSubpath(h)
+		if err != nil {
+			return err
+		}
+	}
 	expected := ""
 	if h != nil {
 		raw, _ := json.Marshal(h)
@@ -348,9 +240,12 @@ func (b *K8sBackend) validatePodBotHome(pod *corev1.Pod, h *sandbox.BotHomeBindi
 	volumes, mounts := 0, 0
 	seenMounts := make(map[string]bool)
 	for _, v := range pod.Spec.Volumes {
+		if h != nil && v.Name != volumeBotHome && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == b.botStorage.Volume {
+			return fmt.Errorf("sandbox/k8s: shared claim alias forbidden")
+		}
 		if v.Name == volumeBotHome {
 			volumes++
-			if h == nil || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != b.cfg.HomesPVCName {
+			if h == nil || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != b.botStorage.Volume || v.PersistentVolumeClaim.ReadOnly || v.VolumeSource != (corev1.VolumeSource{PersistentVolumeClaim: v.PersistentVolumeClaim}) {
 				return fmt.Errorf("sandbox/k8s: existing pod home volume conflict")
 			}
 		}
@@ -363,29 +258,25 @@ func (b *K8sBackend) validatePodBotHome(pod *corev1.Pod, h *sandbox.BotHomeBindi
 					return fmt.Errorf("sandbox/k8s: duplicate retained mount")
 				}
 				seenMounts[m.MountPath] = true
-				if h == nil || c.Name != containerName || m.SubPathExpr != "" || m.ReadOnly || m.MountPropagation != nil || !((m.SubPath == botHomeStorageSubPath(h)+"/data" && m.MountPath == mountBotHome) || (m.SubPath == botHomeStorageSubPath(h) && m.MountPath == mountBotHomeScope)) {
+				if h == nil || c.Name != containerName || m.SubPathExpr != "" || m.ReadOnly || m.MountPropagation != nil || !(m.SubPath == subpath && m.MountPath == mountBotHome) {
 					return fmt.Errorf("sandbox/k8s: existing pod home mount conflict")
 				}
 			}
 		}
 	}
-	if h != nil && (volumes != 1 || mounts != 2) {
+	if h != nil && (volumes != 1 || mounts != 1) {
 		return fmt.Errorf("sandbox/k8s: existing pod missing retained home")
 	}
-	initMounts := 0
 	for _, c := range pod.Spec.InitContainers {
 		for _, m := range c.VolumeMounts {
 			if m.Name != volumeBotHome {
 				continue
 			}
-			initMounts++
-			if h == nil || c.Name != "bot-home-init" || m.SubPath != botHomeStorageSubPath(h) || m.SubPathExpr != "" || m.MountPath != mountBotHome {
-				return fmt.Errorf("sandbox/k8s: existing pod home initializer conflict")
-			}
+			return fmt.Errorf("sandbox/k8s: existing pod home initializer conflict")
 		}
 	}
 	if h != nil {
-		if initMounts != 1 || pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
+		if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
 			return fmt.Errorf("sandbox/k8s: existing pod home isolation conflict")
 		}
 		for _, c := range pod.Spec.Containers {

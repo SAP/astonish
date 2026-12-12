@@ -2,13 +2,10 @@ package docker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 )
@@ -32,96 +29,10 @@ func (db *DockerBackend) botCompiledWorkspaceCommand(ctx context.Context, target
 }
 
 func (db *DockerBackend) workspace(ctx context.Context, b *sandbox.BotHomeBinding, q map[string]any, out any) (err error) {
-	if err = validateBotHomeReference(b); err != nil {
-		return err
+	if q["op"] == "script" {
+		return sandbox.ErrBotHomeUnsupported
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err = db.validateBotHome(ctx, b); err != nil {
-		return err
-	}
-	// Read-only storage checks may precede the lazy executor's launch recipe.
-	// Select existing storage before dispatch, never retry a failed exec.
-	readOnly := false
-	switch q["op"] {
-	case "resolve", "read", "list", "snapshot", "knowledge-snapshot", "knowledge-verify":
-		readOnly = true
-	}
-	// Only positive absence admits a retained attachment, for reads and writes.
-	// Shell/script execution remains on its separately fenced workload path.
-	id, e := db.botFileAccessSession(ctx, b)
-	if e != nil {
-		return e
-	}
-	q["binding"] = b.Scope.Key()
-	raw, e := json.Marshal(q)
-	if e != nil {
-		return e
-	}
-	program := strings.Replace(botWorkspaceProgram, "root=os.open('/mnt/astonish-bot-home',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)", "root=os.dup(8)", 1)
-	cmd := db.botSessionCommand(ctx, id, program)
-	if sandbox.IsCompiledWorkspaceOperation(q["op"]) {
-		var target string
-		if id != "" {
-			target, e = db.resolveBotFileTarget(ctx, id, b)
-		} else {
-			// Workspace snapshot is a read, unlike the files protocol's snapshot.
-			// Explicit attachment flags avoid allocating or writing private storage.
-			var release func(bool) error
-			ctx, target, release, e = db.borrowExistingHomeAttachment(ctx, b, true, !readOnly, true)
-			if e == nil {
-				defer func() { err = errors.Join(err, release(err == nil && ctx.Err() == nil)) }()
-			}
-		}
-		if e != nil {
-			return e
-		}
-		cmd = db.botCompiledWorkspaceCommand(ctx, target)
-		if id == "" {
-			// Owned attachments have no writable /tmp; removal after the joined
-			// exec is their cancellation boundary, not session PID markers.
-			script := fmt.Sprintf("exec 8<%s; exec 9<%s; exec /usr/local/bin/astonish-host node --internal-home-workspace", botPrivateMount, botHomeMount)
-			cmd = exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, "exec", "--interactive", target, "/bin/sh", "-ec", script)
-			cmd.WaitDelay = 3 * time.Second
-		}
-	}
-	input, approval, pipeErr := os.Pipe()
-	if pipeErr != nil {
-		return pipeErr
-	}
-	defer input.Close()
-	defer approval.Close()
-	cmd.Stdin = input
-	requestWritten := make(chan error, 1)
-	go func() { _, e := approval.Write(append(raw, '\n')); requestWritten <- e }()
-	defer func() {
-		_ = input.Close()
-		_ = approval.Close()
-		err = errors.Join(err, <-requestWritten)
-	}()
-	stdout := &artifactBuffer{remaining: 24 << 20}
-	stderr := &artifactBuffer{remaining: 4096}
-	control := &sandbox.WorkspaceCommitStream{Context: ctx, Output: stdout, Approve: approval, RunScript: func(input []byte) ([]byte, error) { return db.runWorkspaceScratch(ctx, b, input) }}
-	cmd.Stdout, cmd.Stderr = control, stderr
-	if e = cmd.Run(); e != nil {
-		return fmt.Errorf("workspace: %w: %s", e, stderr.String())
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err = control.Finish(); err != nil {
-		return err
-	}
-	if q["op"] == "knowledge-publish" {
-		if err = sandbox.DecodeBotKnowledgeWorkspaceError(stdout.Bytes()); err != nil {
-			return err
-		}
-	}
-	if out != nil {
-		return json.Unmarshal(stdout.Bytes(), out)
-	}
-	var response any
-	return json.Unmarshal(stdout.Bytes(), &response)
+	return db.botStorage.JSON(ctx, b, sandbox.FileServiceWorkspace, q, nil, out, func(commit func() error) error { return commit() })
 }
 func (db *DockerBackend) PublishBotHomeWorkspace(c context.Context, b *sandbox.BotHomeBinding, q sandbox.BotHomeWorkspacePublishRequest) (*sandbox.BotHomeWorkspaceReceipt, error) {
 	if e := q.Validate(); e != nil {

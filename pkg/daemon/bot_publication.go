@@ -162,10 +162,28 @@ func (w *BotWorker) completeEmployeeSchedule(ctx context.Context, repo store.Bot
 		// ownership. A failed factory/reservation may have lost to a live final;
 		// never convert that winner to unavailable. Original authority expiry
 		// provides eventual abandonment without replay or a new execution grant.
+		// Exception: the reserved presentation turn already settled and produced
+		// a rejected answer. It cannot complete later, so record it now and let
+		// the canonical fallback speak instead of leaving the owner silent.
+		if current, readErr := presentations.ReadEmployeePresentation(ctx, claim); readErr == nil && current != nil && current.State == store.BotEmployeePresentationClaimed && len(current.Turns) != 0 && botPresentationTurnsSettled(current) {
+			completion.Text, completion.UnavailableReason = "", store.BotEmployeeReasonFormat
+			_, completeErr := presentations.CompleteEmployeePresentation(ctx, completion)
+			return errors.Join(applyErr, completeErr)
+		}
 		return errors.Join(applyErr, err)
 	}
 	_, completeErr := presentations.CompleteEmployeePresentation(ctx, completion)
 	return errors.Join(applyErr, err, completeErr)
+}
+
+// botPresentationTurnsSettled reports that no reserved model turn is in flight.
+func botPresentationTurnsSettled(p *store.BotEmployeePresentation) bool {
+	for _, turn := range p.Turns {
+		if turn.State != store.BotEmployeeModelTurnSettled {
+			return false
+		}
+	}
+	return true
 }
 
 // ReconcileBotPublications must run after committed outcomes and on subsequent

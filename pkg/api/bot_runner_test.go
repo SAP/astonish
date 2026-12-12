@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -146,6 +147,9 @@ func TestBotEmployeeHeldTextReleasePersistedProjection(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			env := setupMemoryHTTPAcceptance(t, &MockLLM{}, nil)
+			if err := botfiles.NewMemory(t, nil).Install(env.Store); err != nil {
+				t.Fatal(err)
+			}
 			org, err := env.Store.ForOrg(env.OrgSlug)
 			if err != nil {
 				t.Fatal(err)

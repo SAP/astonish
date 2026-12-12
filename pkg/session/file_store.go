@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"github.com/SAP/astonish/pkg/store"
 	"iter"
 	"log/slog"
 	"maps"
@@ -122,6 +123,9 @@ func (s *FileStore) Create(ctx context.Context, req *adksession.CreateRequest) (
 	now := time.Now()
 
 	// Initialize state
+	if _, reserved := req.State[store.FileStorageMetadataKey]; reserved {
+		return nil, store.ErrBotForbidden
+	}
 	state := req.State
 	if state == nil {
 		state = make(stateMap)
@@ -331,6 +335,11 @@ func (s *FileStore) Delete(ctx context.Context, req *adksession.DeleteRequest) e
 
 // AppendEvent appends an event to the session, persisting it to the transcript.
 func (s *FileStore) AppendEvent(ctx context.Context, curSession adksession.Session, event *adksession.Event) error {
+	if event != nil {
+		if _, reserved := event.Actions.StateDelta[store.FileStorageMetadataKey]; reserved {
+			return store.ErrBotForbidden
+		}
+	}
 	if curSession == nil {
 		return fmt.Errorf("session is nil")
 	}
@@ -555,6 +564,7 @@ func (s *FileStore) ArchiveAndReplaceEvents(appName, userID, sessionID string, c
 		Title:        "",
 	}
 	if meta, mErr := s.index.Get(sessionID); mErr == nil && meta != nil {
+		archiveMeta.FileStorage = meta.FileStorage.Clone()
 		archiveMeta.RollbackParentID = meta.RollbackParentID
 		// Keep the human title on the root of the chain when this is the first
 		// archive; subsequent archives inherit nothing special.
@@ -563,7 +573,7 @@ func (s *FileStore) ArchiveAndReplaceEvents(appName, userID, sessionID string, c
 		}
 	}
 	projectDelegationIdentity(&archiveMeta, eventState(full))
-	if err := s.index.Add(archiveMeta); err != nil {
+	if err := s.index.add(archiveMeta, true); err != nil {
 		delete(s.sessions, archiveID)
 		return "", fmt.Errorf("failed to index archive session: %w", err)
 	}
@@ -1423,4 +1433,13 @@ func (s *FileStore) RedactSession(appName, userID, sessionID string) error {
 	}
 
 	return nil
+}
+
+var _ store.SessionFileBindingStore = (*FileStore)(nil)
+
+func (s *FileStore) BindSessionFiles(ctx context.Context, id string, b store.FileStorageBinding) (*store.FileStorageBinding, error) {
+	return s.index.BindSessionFiles(ctx, id, b)
+}
+func (s *FileStore) GetSessionFileBinding(ctx context.Context, id string) (*store.FileStorageBinding, error) {
+	return s.index.GetSessionFileBinding(ctx, id)
 }

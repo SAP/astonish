@@ -441,6 +441,13 @@ type Runtime interface {
 	Cancel(context.Context, store.BotLease) error
 }
 
+// RunJoiner optionally joins an exact invocation's host operations after Cancel
+// or Start/Resume returns. A successful join is not physical containment proof.
+// Implementations must wait outside their state locks and honor ctx deadlines.
+type RunJoiner interface {
+	JoinRun(context.Context, store.BotLease) error
+}
+
 type RunErrorClass string
 
 const (

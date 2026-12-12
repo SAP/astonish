@@ -3,11 +3,13 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/config"
 )
@@ -30,7 +32,8 @@ func (s *terminalMCPStream) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-func (s *terminalMCPStream) Close() error { s.closes.Add(1); return nil }
+func (s *terminalMCPStream) Wait() (int, error) { return 0, nil }
+func (s *terminalMCPStream) Close() error       { s.closes.Add(1); return nil }
 func TestBackendMCPTransport_TerminalReadWriteClose(t *testing.T) {
 	for _, mode := range []string{"read", "write", "short", "close"} {
 		t.Run(mode, func(t *testing.T) {
@@ -82,6 +85,68 @@ func TestBackendMCPTransport_ConcurrentClose(t *testing.T) {
 	}
 	if _, err := transport.Connect(context.Background()); err == nil {
 		t.Fatal("closed transport reconnected")
+	}
+}
+
+// closeFailureMCPStream separates Close from process completion.
+type closeFailureMCPStream struct {
+	terminalMCPStream
+	closeErr, waitErr error
+	waitCode          int
+	waits             atomic.Int32
+}
+
+func (s *closeFailureMCPStream) Close() error       { s.closes.Add(1); return s.closeErr }
+func (s *closeFailureMCPStream) Wait() (int, error) { s.waits.Add(1); return s.waitCode, s.waitErr }
+func TestBackendMCPTransport_ClosePropagatesAndJoins(t *testing.T) {
+	closeErr, waitErr := errors.New("close failed"), errors.New("wait failed")
+	stream := &closeFailureMCPStream{closeErr: closeErr, waitErr: waitErr}
+	transport, _ := NewBackendMCPTransport(nil, "owner", config.MCPServerConfig{})
+	transport.stream = &backendStreamRWC{stream: stream, terminal: &transport.closed}
+	for i := 0; i < 2; i++ {
+		err := transport.Close()
+		if !errors.Is(err, closeErr) || !errors.Is(err, waitErr) {
+			t.Fatalf("lost close/join errors: %v", err)
+		}
+	}
+	if stream.closes.Load() != 1 || stream.waits.Load() != 1 {
+		t.Fatal("close/join not exactly once")
+	}
+}
+
+type blockedStartupMCPBackend struct {
+	Backend
+	entered, release chan struct{}
+	stream           *closeFailureMCPStream
+}
+
+func (*blockedStartupMCPBackend) Kind() BackendKind { return BackendKindDocker }
+func (b *blockedStartupMCPBackend) ExecStreaming(ctx context.Context, _ string, _ ExecStreamSpec) (ExecStream, error) {
+	close(b.entered)
+	<-ctx.Done()
+	<-b.release          // prove cancellation alone is not a join
+	return b.stream, nil // late-created stream must still be closed and joined
+}
+func TestBackendMCPTransport_CloseRunJoinsLateStartup(t *testing.T) {
+	b := &blockedStartupMCPBackend{entered: make(chan struct{}), release: make(chan struct{}), stream: &closeFailureMCPStream{}}
+	transport, _ := NewBackendMCPTransport(b, "owner", config.MCPServerConfig{Command: "fixture"})
+	started := make(chan error, 1)
+	go func() { _, err := transport.Connect(context.Background()); started <- err }()
+	<-b.entered
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := transport.CloseRun(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unjoined startup: %v", err)
+	}
+	close(b.release)
+	if err := transport.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err == nil {
+		t.Fatal("late startup succeeded after seal")
+	}
+	if b.stream.closes.Load() != 1 || b.stream.waits.Load() != 1 {
+		t.Fatal("late stream not joined exactly once")
 	}
 }
 

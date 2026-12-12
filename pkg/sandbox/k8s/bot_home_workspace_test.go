@@ -1,28 +1,32 @@
 package k8s
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
-	"k8s.io/client-go/tools/remotecommand"
-	k8sexec "k8s.io/client-go/util/exec"
 )
 
 // These are fake API/exec protocol tests, NOT live Kubernetes certification.
@@ -48,210 +52,375 @@ func workspaceFake(t *testing.T, b *K8sBackend) *fake.Clientset {
 }
 
 func TestRetainedWorkspaceAttachment(t *testing.T) {
-	b, h := homeBackend(t)
-	client := workspaceFake(t, b)
+	// Shared HTTP fixtures do not certify physical Kubernetes. The obsolete
+	// helper reservation/owned-pod assertions become zero API/exec assertions:
+	// retained reads must never recreate compute or attach a temporary helper.
+	var calls atomic.Int32
+	var transportCalls atomic.Int32
+	var execCalls atomic.Int32
+	var expectedBinding store.FileStorageBinding
+	var expectedDigest string
+	b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+		calls.Add(1)
+		if g.Binding != expectedBinding || g.Operation != "read" || g.RequestDigest != expectedDigest {
+			t.Errorf("wrong retained workspace request: %+v", g)
+			return
+		}
+		raw, _ := json.Marshal([]byte("retained"))
+		sharedHomeFrame(w, 1, raw)
+		sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+	})
+	binding, err := b.botStorage.Binding(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedBinding = *binding
+	request, _ := json.Marshal(map[string]any{"op": "read", "path": "tasks/task/state/x", "limit": 20, "binding": h.Scope.Key()})
+	expectedDigest = sandbox.FileServiceRequestDigest(request)
+	// Binding an absent canonical session is metadata-only and uses the valid
+	// shared storage binding; no session or workload is created for file access.
 	if err := b.BindBotHomeSession(h, "absent-canonical"); err != nil {
 		t.Fatal(err)
 	}
-	calls := 0
-	b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-		calls++
-		if !strings.Contains(u.Path, "astn-home-work-") {
-			t.Fatalf("not owned helper: %s", u)
-		}
-		return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
-			var q map[string]any
-			if err := json.NewDecoder(o.Stdin).Decode(&q); err != nil {
-				return err
-			}
-			return json.NewEncoder(o.Stdout).Encode([]byte("retained"))
-		}), nil
+	b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
+		execCalls.Add(1)
+		return nil, errors.New("unexpected retained workspace exec")
 	}
 	data, err := b.ReadBotHomeWorkspace(t.Context(), h, "tasks/task/state/x", 20)
-	if err != nil || string(data) != "retained" || calls != 1 {
-		t.Fatalf("retained read: %q %v calls=%d", data, err, calls)
+	if err != nil || !bytes.Equal(data, []byte("retained")) {
+		t.Fatalf("retained read: %q %v", data, err)
 	}
-	if len(homeReservations(t, b, h)) != 0 {
-		t.Fatal("helper reservation leaked")
+	if calls.Load() != 1 || transportCalls.Load() != 1 || execCalls.Load() != 0 {
+		t.Fatalf("retained dispatch/replay: handler=%d transport=%d exec=%d", calls.Load(), transportCalls.Load(), execCalls.Load())
 	}
-	for _, a := range client.Actions() {
-		if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
-			p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
-			if p.Name == podNameForSession("absent-canonical") {
-				t.Fatal("workload recreated")
-			}
-		}
+	if actions := b.client.(*fake.Clientset).Actions(); len(actions) != 0 {
+		t.Fatalf("retained read used API/helper resources or recreated workload: %+v", actions)
 	}
 }
 
 func TestRetainedWorkspaceAttachmentOutageAndMismatch(t *testing.T) {
+	// Pod inspection/fallback and helper ownership checks are obsolete on the
+	// shared service path. Exercise transport failure and scoped admission denial
+	// instead; neither failure may replay or fall back to API/exec/helper access.
 	for _, mode := range []string{"outage", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			client := workspaceFake(t, b)
+			var transportCalls atomic.Int32
+			var handlerCalls atomic.Int32
+			var execCalls atomic.Int32
+			b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+				handlerCalls.Add(1)
+				t.Error("unsafe retained workspace request reached handler")
+			})
 			if err := b.BindBotHomeSession(h, "canonical"); err != nil {
 				t.Fatal(err)
 			}
-			client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-				if a.(k8stesting.GetAction).GetName() != podNameForSession("canonical") {
-					return false, nil, nil
-				}
-				if mode == "outage" {
-					return true, nil, errors.New("inspection outage")
-				}
-				return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podNameForSession("canonical"), UID: "foreign"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}, nil
-			})
+			outage := errors.New("retained workspace HTTP transport outage")
+			b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(*http.Request) (*http.Response, error) {
+				transportCalls.Add(1)
+				return nil, outage
+			})}
 			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
-				t.Fatal("unsafe target dispatched")
-				return nil, nil
+				execCalls.Add(1)
+				return nil, errors.New("unexpected retained workspace exec")
 			}
-			if _, err := b.ReadBotHomeWorkspace(t.Context(), h, "tasks/task/state/x", 20); err == nil {
-				t.Fatal("unsafe attachment accepted")
+			wantTransportCalls := int32(1)
+			wantErr := outage
+			if mode == "mismatch" {
+				// Keep the encoded shared identity unchanged but alter the outer
+				// scope: admission must reject this foreign binding before HTTP.
+				h = h.Clone()
+				h.Scope.UserID = "foreign-user"
+				wantTransportCalls = 0
+				wantErr = sandbox.ErrFileServiceDenied
 			}
-			for _, a := range client.Actions() {
-				if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
-					t.Fatal("inspection failure triggered fallback")
-				}
+			data, err := b.ReadBotHomeWorkspace(t.Context(), h, "tasks/task/state/x", 20)
+			if data != nil || !errors.Is(err, wantErr) {
+				t.Fatalf("accepted %s: data=%q error=%v", mode, data, err)
+			}
+			if transportCalls.Load() != wantTransportCalls || handlerCalls.Load() != 0 || execCalls.Load() != 0 {
+				t.Fatalf("failure dispatched/replayed/fell back: transport=%d want=%d handler=%d exec=%d", transportCalls.Load(), wantTransportCalls, handlerCalls.Load(), execCalls.Load())
+			}
+			if actions := b.client.(*fake.Clientset).Actions(); len(actions) != 0 {
+				t.Fatalf("failure used API/helper fallback: %+v", actions)
+			}
+		})
+	}
+}
+
+func TestBotHomeWorkspaceNilBindingFailsClosed(t *testing.T) {
+	for _, mode := range []string{"configured", "unconfigured"} {
+		t.Run(mode, func(t *testing.T) {
+			var transportCalls atomic.Int32
+			var handlerCalls atomic.Int32
+			b, _ := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+				handlerCalls.Add(1)
+			})
+			b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+				transportCalls.Add(1)
+				return http.DefaultTransport.RoundTrip(req)
+			})}
+			client := b.client.(*fake.Clientset)
+			if mode == "unconfigured" {
+				b.botStorage = nil
+			}
+			data, err := b.ReadBotHomeWorkspace(t.Context(), nil, "tasks/task/state/x", 12)
+			if !errors.Is(err, sandbox.ErrBotHomeUnsupported) || data != nil {
+				t.Fatalf("nil binding: data=%q error=%v", data, err)
+			}
+			if transportCalls.Load() != 0 || handlerCalls.Load() != 0 || len(client.Actions()) != 0 {
+				t.Fatalf("nil binding dispatched: transport=%d handler=%d API=%v", transportCalls.Load(), handlerCalls.Load(), client.Actions())
 			}
 		})
 	}
 }
 
 func TestBotHomeWorkspaceProtocol(t *testing.T) {
+	// These signed HTTP fixtures do not certify physical Kubernetes. The retained
+	// mount/uid/image names now check scoped storage identity, not pod inspection;
+	// token checks HTTP admission, not a pod's service-account token setting.
+	// Old helper reservations/fenced deletions are inapplicable: no helper exists.
 	for _, mode := range []string{"success", "oversized", "exec-error", "cancel", "mount", "uid", "token", "image", "cleanup", "ambiguous", "finalizer", "bad-json"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			client := workspaceFake(t, b)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			called := false
-			b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-				called = true
-				args := u.Query()["command"]
-				if len(args) != 3 || args[0] != "/bin/sh" || !strings.Contains(args[2], "/usr/local/bin/astonish-host node --internal-scoped-home-workspace") || strings.Contains(args[2], "python") || u.Query().Get("stdin") != "true" {
-					t.Fatalf("unsafe exec %v", u)
+			var calls atomic.Int32
+			var expectedBinding store.FileStorageBinding
+			var expectedDigest string
+			entered := make(chan struct{})
+			b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, func(w http.ResponseWriter, r *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				calls.Add(1)
+				if g.Binding != expectedBinding || g.Operation != "read" || g.RequestDigest != expectedDigest {
+					t.Errorf("wrong signed workspace request: %+v", g)
+					return
 				}
-				return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-					var q map[string]any
-					if e := json.NewDecoder(o.Stdin).Decode(&q); e != nil {
-						return e
-					}
-					if q["owner"] != h.Ref || q["binding"] != h.Scope.Key() || q["path"] != "tasks/task/state/x" {
-						t.Fatal(q)
-					}
-					switch mode {
-					case "cancel":
-						cancel()
-						return ctx.Err()
-					case "exec-error":
-						return k8sexec.CodeExitError{Err: errors.New("rejected"), Code: 1}
-					case "oversized":
-						_, e := o.Stdout.Write(make([]byte, (24<<20)+1))
-						return e
-					case "bad-json":
-						_, e := o.Stdout.Write([]byte("not-json"))
-						return e
-					}
-					return json.NewEncoder(o.Stdout).Encode([]byte("value"))
-				}), nil
+				switch mode {
+				case "cancel":
+					close(entered)
+					// Drain the open request pipe so disconnect/cancellation is
+					// observed by net/http even before response headers exist.
+					_, _ = io.Copy(io.Discard, r.Body)
+					return
+				case "token":
+					w.WriteHeader(http.StatusForbidden)
+					return
+				case "oversized":
+					var header [5]byte
+					header[0] = 1
+					binary.BigEndian.PutUint32(header[1:], 65537)
+					_, _ = w.Write(header[:])
+					return
+				case "ambiguous":
+					_, _ = w.Write([]byte{1, 0, 0, 0, 8, 'x'})
+					return
+				case "bad-json":
+					sharedHomeFrame(w, 1, []byte("not-json"))
+				default:
+					raw, _ := json.Marshal([]byte("value"))
+					sharedHomeFrame(w, 1, raw)
+				}
+				if mode == "exec-error" {
+					sharedHomeTerminal(w, g, sandbox.FileServiceFailed)
+					return
+				}
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+				if mode == "finalizer" {
+					_, _ = w.Write([]byte("x"))
+				}
+			})
+			var err error
+			expected, err := b.botStorage.Binding(h)
+			if err != nil {
+				t.Fatal(err)
 			}
+			expectedBinding = *expected
+			request, _ := json.Marshal(map[string]any{"op": "read", "path": "tasks/task/state/x", "limit": 12, "binding": h.Scope.Key()})
+			expectedDigest = sandbox.FileServiceRequestDigest(request)
+			closeSentinel := errors.New("workspace response close failed")
+			closeInjected := false
+			if mode == "cleanup" {
+				b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+					resp, err := http.DefaultTransport.RoundTrip(req)
+					if err == nil {
+						resp.Body = &homeReadbackCloseFailure{ReadCloser: resp.Body, sentinel: closeSentinel, injected: &closeInjected}
+					}
+					return resp, err
+				})}
+			}
+			wantCalls := int32(1)
 			switch mode {
-			case "mount", "uid", "token", "image":
-				client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-					obj, e := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, a.(k8stesting.GetAction).GetName())
-					if e != nil {
-						return true, nil, e
-					}
-					p := obj.(*corev1.Pod).DeepCopy()
-					switch mode {
-					case "mount":
-						p.Spec.Containers[0].VolumeMounts[0].SubPath = ""
-					case "uid":
-						p.UID = "replacement"
-					case "token":
-						p.Spec.AutomountServiceAccountToken = botHomeBool(true)
-					case "image":
-						p.Spec.Containers[0].Image = "foreign"
-					}
-					return true, p, nil
-				})
-			case "cleanup":
-				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, errors.New("denied") })
-			case "finalizer":
-				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, nil })
-			case "ambiguous":
-				client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-					return true, nil, errors.New("transport uncertain")
-				})
+			case "mount", "uid", "image":
+				// Alter valid encoded storage identity without changing the outer
+				// Bot scope: service admission must reject before HTTP dispatch.
+				var ref struct {
+					Storage store.FileStorageBinding `json:"storage"`
+					Scope   sandbox.BotHomeScope     `json:"bot_scope"`
+				}
+				raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(h.Ref, "shared-files-v1:"))
+				if err != nil || json.Unmarshal(raw, &ref) != nil {
+					t.Fatal("invalid fixture binding", err)
+				}
+				switch mode {
+				case "mount":
+					ref.Storage.OwnerID = "foreign-team"
+				case "uid":
+					ref.Scope.UserID = "foreign-user"
+				case "image":
+					ref.Storage.StorageInstanceID = "foreign-instance"
+				}
+				raw, _ = json.Marshal(ref)
+				copy := *h
+				copy.Ref = "shared-files-v1:" + base64.RawURLEncoding.EncodeToString(raw)
+				h = &copy
+				wantCalls = 0
 			}
-			data, e := b.ReadBotHomeWorkspace(ctx, h, "tasks/task/state/x", 12)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "cancel" {
+				go func() {
+					select {
+					case <-entered:
+						cancel()
+					case <-ctx.Done():
+					}
+				}()
+			}
+			data, err := b.ReadBotHomeWorkspace(ctx, h, "tasks/task/state/x", 12)
 			if mode == "success" {
-				if e != nil || string(data) != "value" {
-					t.Fatalf("%q %v", data, e)
+				if err != nil || !bytes.Equal(data, []byte("value")) {
+					t.Fatalf("success: %q %v", data, err)
 				}
-			} else if e == nil || data != nil {
-				t.Fatalf("accepted %s %q %v", mode, data, e)
-			}
-			if (mode == "mount" || mode == "uid" || mode == "token" || mode == "image" || mode == "ambiguous") && called {
-				t.Fatal("executed unsafe pod")
-			}
-			rs := homeReservations(t, b, h)
-			if mode == "cleanup" || mode == "finalizer" || mode == "ambiguous" || mode == "uid" {
-				if len(rs) != 1 {
-					t.Fatal("lost exclusion")
+			} else {
+				if err == nil || data != nil {
+					t.Fatalf("accepted %s: %q %v", mode, data, err)
 				}
-				if err := b.archiveFence(t.Context(), h, "archive-probe", true); err == nil {
-					t.Fatal("uncertain helper lost archive exclusion")
-				}
-			} else if len(rs) != 0 {
-				t.Fatalf("leaked reservation %v", rs)
-			}
-			for _, a := range client.Actions() {
-				if a.GetVerb() == "delete" && a.GetResource().Resource == "pods" {
-					d := a.(k8stesting.DeleteAction).GetDeleteOptions()
-					if d.Preconditions == nil || d.Preconditions.UID == nil || *d.Preconditions.UID != "owned-helper" {
-						t.Fatal("unfenced cleanup")
+				switch mode {
+				case "mount", "uid", "image", "token":
+					if !errors.Is(err, sandbox.ErrFileServiceDenied) {
+						t.Fatal(err)
+					}
+				case "cancel":
+					if !errors.Is(err, context.Canceled) {
+						t.Fatal(err)
+					}
+				case "cleanup":
+					if !closeInjected || !errors.Is(err, closeSentinel) {
+						t.Fatal("Close fault lost", err)
+					}
+				case "ambiguous":
+					if !errors.Is(err, io.ErrUnexpectedEOF) {
+						t.Fatal(err)
+					}
+				case "bad-json":
+					var syntax *json.SyntaxError
+					if !errors.As(err, &syntax) {
+						t.Fatal(err)
+					}
+				case "oversized":
+					if err.Error() != "file frame exceeds limit" {
+						t.Fatal(err)
+					}
+				case "exec-error":
+					if err.Error() != "file operation failed" {
+						t.Fatal(err)
+					}
+				case "finalizer":
+					if err.Error() != "terminal not closed" {
+						t.Fatal(err)
 					}
 				}
+			}
+			if calls.Load() != wantCalls {
+				t.Fatalf("dispatch/replay: got %d want %d", calls.Load(), wantCalls)
+			}
+			if actions := b.client.(*fake.Clientset).Actions(); len(actions) != 0 {
+				t.Fatalf("workspace used API/exec/helper reservations: %+v", actions)
 			}
 		})
 	}
 }
 
 func TestBotHomeWorkspaceRejectBeforeAPI(t *testing.T) {
-	b, h := homeBackend(t)
+	var calls atomic.Int32
+	var transportCalls atomic.Int32
+	b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceWorkspace, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) { calls.Add(1) })
+	b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+		transportCalls.Add(1)
+		return http.DefaultTransport.RoundTrip(req)
+	})}
 	client := b.client.(*fake.Clientset)
-	client.ClearActions()
-	ctx := context.Background()
-	tests := []func() error{
-		func() error { _, e := b.ReadBotHomeWorkspace(ctx, nil, "x", 12); return e },
-		func() error { _, e := b.ReadBotHomeWorkspace(ctx, h, "../x", 12); return e },
-		func() error {
-			_, e := b.ReadBotHomeWorkspace(ctx, h, "x", sandbox.MaxBotHomeWorkspaceStateBytes+1)
-			return e
-		},
-		func() error {
-			return b.WriteBotHomeWorkspace(ctx, h, sandbox.BotHomeWorkspaceFile{Path: "tasks/task/TASK.md"})
-		},
-		func() error {
-			return b.WriteBotHomeWorkspace(ctx, h, sandbox.BotHomeWorkspaceFile{Path: "tasks/task/state/x", Executable: true})
-		},
-		func() error { _, e := b.ResolveBotHomeWorkspaceReceipt(ctx, h, "../receipt"); return e },
-		func() error { _, _, e := b.ListBotHomeWorkspace(ctx, h, "tasks/task", "", 101); return e },
-		func() error { _, e := b.SnapshotBotHomeWorkspace(ctx, h, "tasks/task", 0); return e },
-		func() error {
-			_, e := b.PublishBotHomeWorkspace(ctx, h, sandbox.BotHomeWorkspacePublishRequest{PublicationID: "../pub", TaskPath: "tasks/task", Files: []sandbox.BotHomeWorkspaceFile{{Path: "TASK.md"}}})
-			return e
-		},
-		func() error { _, e := b.ReadBotHomeWorkspace(ctx, h, "x", 12); return e }, // unavailable executor fails closed
-	}
-	for i, f := range tests {
-		if f() == nil {
-			t.Fatalf("accepted %d", i)
+	ctx := t.Context()
+	read := func(binding *sandbox.BotHomeBinding, path string, limit int64) error {
+		data, err := b.ReadBotHomeWorkspace(ctx, binding, path, limit)
+		if data != nil {
+			t.Fatalf("unusable read output: %q", data)
 		}
+		return err
 	}
-	if len(client.Actions()) != 0 {
-		t.Fatal("invalid requests reached API")
+	publication := sandbox.BotHomeWorkspacePublishRequest{PublicationID: "../pub", TaskPath: "tasks/task", Files: []sandbox.BotHomeWorkspaceFile{{Path: "TASK.md"}}}
+	publicationError := "invalid workspace publication path"
+	if err := publication.Validate(); err != nil {
+		publicationError = err.Error() // Preserve request validation when it rejects first.
+	}
+	tests := []struct {
+		name     string
+		run      func() error
+		want     string
+		identity error
+	}{
+		{"nil-binding", func() error { return read(nil, "x", 12) }, "", sandbox.ErrBotHomeUnsupported},
+		{"traversal", func() error { return read(h, "../x", 12) }, "invalid workspace read", nil},
+		{"read-limit", func() error { return read(h, "x", sandbox.MaxBotHomeWorkspaceStateBytes+1) }, "invalid workspace read", nil},
+		{"immutable-write", func() error {
+			return b.WriteBotHomeWorkspace(ctx, h, sandbox.BotHomeWorkspaceFile{Path: "tasks/task/TASK.md"})
+		}, "invalid workspace write", nil},
+		{"executable-write", func() error {
+			return b.WriteBotHomeWorkspace(ctx, h, sandbox.BotHomeWorkspaceFile{Path: "tasks/task/state/x", Executable: true})
+		}, "invalid workspace write", nil},
+		{"receipt", func() error {
+			out, err := b.ResolveBotHomeWorkspaceReceipt(ctx, h, "../receipt")
+			if out != nil {
+				t.Fatal("unusable receipt output")
+			}
+			return err
+		}, "invalid workspace receipt reference", nil},
+		{"list", func() error {
+			out, next, err := b.ListBotHomeWorkspace(ctx, h, "tasks/task", "", 101)
+			if out != nil || next != "" {
+				t.Fatal("unusable list output/continuation")
+			}
+			return err
+		}, "invalid workspace list", nil},
+		{"snapshot", func() error {
+			out, err := b.SnapshotBotHomeWorkspace(ctx, h, "tasks/task", 0)
+			if out != nil {
+				t.Fatal("unusable snapshot output")
+			}
+			return err
+		}, "invalid workspace snapshot", nil},
+		{"publication", func() error {
+			out, err := b.PublishBotHomeWorkspace(ctx, h, publication)
+			if out != nil {
+				t.Fatal("unusable publication output")
+			}
+			return err
+		}, publicationError, nil},
+		{"unavailable-service", func() error {
+			b.botStorage = nil // File-service capability unavailable; no executor fallback.
+			return read(h, "x", 12)
+		}, "", sandbox.ErrBotHomeUnsupported},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			if err == nil || (tc.identity != nil && !errors.Is(err, tc.identity)) || (tc.want != "" && err.Error() != tc.want) {
+				t.Fatalf("got %v want %s / %v", err, tc.want, tc.identity)
+			}
+			if calls.Load() != 0 || transportCalls.Load() != 0 || len(client.Actions()) != 0 {
+				t.Fatalf("invalid request dispatched: handler=%d transport=%d API=%+v", calls.Load(), transportCalls.Load(), client.Actions())
+			}
+		})
 	}
 }
 
@@ -320,9 +489,44 @@ func workspaceFixture(t *testing.T) (string, map[string]any) {
 	return root, map[string]any{"owner": "owner", "binding": "scope"}
 }
 func TestBotHomeWorkspaceFilesystem(t *testing.T) {
-	root, q := workspaceFixture(t)
-	_, binding := homeBackend(t)
-	q["binding"] = binding.Scope.Key()
+	backend, home, root := localHomeFilesBackend(t)
+	binding := home
+	q := map[string]any{"binding": binding.Scope.Key()}
+	// Keep the original operation sequence, but dispatch exclusively through the
+	// public signed service adapters, never the legacy interpreter or fake exec.
+	workspaceLocal := func(t *testing.T, _ string, q map[string]any, out any) error {
+		t.Helper()
+		var result any
+		var err error
+		switch q["op"] {
+		case "publish":
+			result, err = backend.PublishBotHomeWorkspace(t.Context(), home, q["request"].(sandbox.BotHomeWorkspacePublishRequest))
+		case "snapshot":
+			result, err = backend.SnapshotBotHomeWorkspace(t.Context(), home, q["path"].(string), 1024)
+		case "resolve":
+			result, err = backend.ResolveBotHomeWorkspaceReceipt(t.Context(), home, q["path"].(string))
+		case "list":
+			entries, next, e := backend.ListBotHomeWorkspace(t.Context(), home, q["path"].(string), q["after"].(string), q["limit"].(int))
+			result, err = struct {
+				Entries []sandbox.BotHomeWorkspaceEntry
+				Next    string
+			}{entries, next}, e
+		case "write":
+			err = backend.WriteBotHomeWorkspace(t.Context(), home, sandbox.BotHomeWorkspaceFile{Path: q["path"].(string), Data: q["data"].([]byte)})
+		case "read":
+			result, err = backend.ReadBotHomeWorkspace(t.Context(), home, q["path"].(string), 1024)
+		default:
+			t.Fatalf("unexpected operation: %v", q["op"])
+		}
+		if err != nil || out == nil {
+			return err
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
+	}
 	request := sandbox.BotHomeWorkspacePublishRequest{TaskPath: "tasks/task", PublicationID: "pub", Files: []sandbox.BotHomeWorkspaceFile{{Path: "TASK.md", Data: []byte("assignment")}, {Path: "scripts/helper.py", Data: []byte("print('ok')"), Executable: true}}}
 	q["op"] = "publish"
 	q["request"] = request
@@ -333,9 +537,17 @@ func TestBotHomeWorkspaceFilesystem(t *testing.T) {
 	if e := validateWorkspaceReceipt(binding, &receipt); e != nil {
 		t.Fatal(e)
 	}
+	originalReceipt, e := json.Marshal(receipt)
+	if e != nil {
+		t.Fatal(e)
+	}
 	// Retry reads existing immutable revision, never overwrites it.
 	if e := workspaceLocal(t, root, q, &receipt); e != nil {
 		t.Fatal(e)
+	}
+	retryReceipt, e := json.Marshal(receipt)
+	if e != nil || !bytes.Equal(originalReceipt, retryReceipt) {
+		t.Fatalf("immutable retry changed: %s %v", retryReceipt, e)
 	}
 	edited := request
 	edited.Files = append([]sandbox.BotHomeWorkspaceFile(nil), request.Files...)
@@ -344,11 +556,13 @@ func TestBotHomeWorkspaceFilesystem(t *testing.T) {
 	if workspaceLocal(t, root, q, nil) == nil {
 		t.Fatal("edited retry accepted")
 	}
+	assertWorkspaceDiskBytes(t, filepath.Join(root, "private"), "tasks/task/.revisions/pub/TASK.md", []byte("assignment"))
+	assertWorkspaceDiskBytes(t, filepath.Join(root, "private"), ".receipts/pub", originalReceipt)
 	q["op"] = "snapshot"
 	q["path"] = "tasks/task"
 	q["limit"] = int64(1024)
 	var snap sandbox.BotHomeWorkspaceSnapshot
-	if e := workspaceLocal(t, root, q, &snap); e != nil || len(snap.Files) != 2 || string(snap.Files[0].Data) != "assignment" {
+	if e := workspaceLocal(t, root, q, &snap); e != nil || len(snap.Files) != 2 || string(snap.Files[0].Data) != "assignment" || string(snap.Files[1].Data) != "print('ok')" || !snap.Files[1].Executable {
 		t.Fatalf("%v %+v", e, snap)
 	}
 	q["op"] = "resolve"
@@ -366,6 +580,10 @@ func TestBotHomeWorkspaceFilesystem(t *testing.T) {
 	}
 	if e := workspaceLocal(t, root, q, &page); e != nil || len(page.Entries) != 1 || page.Next != "TASK.md" {
 		t.Fatalf("%v %+v", e, page)
+	}
+	entries, next, err := backend.ListBotHomeWorkspace(t.Context(), home, "tasks/task", page.Next, 1)
+	if err != nil || len(entries) != 1 || entries[0].Path != "scripts/helper.py" || !entries[0].Executable || next != "" {
+		t.Fatalf("list continuation: %+v %q %v", entries, next, err)
 	}
 	q["op"] = "write"
 	q["path"] = "tasks/task/state/value"
@@ -391,35 +609,26 @@ func TestBotHomeWorkspaceFilesystem(t *testing.T) {
 	if e := workspaceLocal(t, root, q, &receipt); e != nil {
 		t.Fatal(e)
 	}
+	secondHead, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWorkspaceDiskBytes(t, filepath.Join(root, "private"), "tasks/task/.head", secondHead)
 	request.PublicationID = "pub3"
 	request.ExpectedDigest = ""
 	q["request"] = request
 	if workspaceLocal(t, root, q, nil) == nil {
 		t.Fatal("stale CAS accepted")
 	}
+	assertWorkspaceDiskBytes(t, filepath.Join(root, "private"), "tasks/task/.head", secondHead)
+	assertWorkspaceDiskBytes(t, filepath.Join(root, "private"), "tasks/task/state/value", []byte("state"))
+	assertWorkspaceDiskAbsent(t, filepath.Join(root, "private"), ".receipts/pub3")
 	q["op"] = "read"
 	q["path"] = "tasks/task/state/value"
 	if e := workspaceLocal(t, root, q, &data); e != nil || string(data) != "state" {
 		t.Fatalf("%q %v", data, e)
 	}
-	// Exercise all public adapters against local byte I/O through fake exec.
-	backend, home := homeBackend(t)
-	workspaceFake(t, backend)
-	backend.execExecutorFactory = func(_ *rest.Config, _ string, _ *url.URL) (remoteExecutor, error) {
-		return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
-			var request map[string]any
-			if err := json.NewDecoder(o.Stdin).Decode(&request); err != nil {
-				return err
-			}
-			request["owner"] = "owner"
-			var result json.RawMessage
-			if err := workspaceLocal(t, root, request, &result); err != nil {
-				return err
-			}
-			_, err := o.Stdout.Write(append(result, '\n'))
-			return err
-		}), nil
-	}
+	// Exercise all public adapters against the same real signed service.
 	if _, err := backend.ResolveBotHomeWorkspaceReceipt(t.Context(), home, "pub2"); err != nil {
 		t.Fatal(err)
 	}
@@ -440,6 +649,35 @@ func TestBotHomeWorkspaceFilesystem(t *testing.T) {
 	if _, err := backend.PublishBotHomeWorkspace(t.Context(), home, request); err != nil {
 		t.Fatal(err)
 	}
+	private := filepath.Join(root, "private")
+	for _, publication := range []string{"pub", "pub2", "adapterpub"} {
+		assertWorkspaceDiskBytes(t, private, "tasks/task/.revisions/"+publication+"/TASK.md", []byte("assignment"))
+		assertWorkspaceDiskBytes(t, private, "tasks/task/.revisions/"+publication+"/scripts/helper.py", []byte("print('ok')"))
+		resolved, err := backend.ResolveBotHomeWorkspaceReceipt(t.Context(), home, publication)
+		if err != nil || resolved.PublicationID != publication {
+			t.Fatalf("manifest: %+v %v", resolved, err)
+		}
+		if len(resolved.Entries) != 2 || resolved.Entries[1].Path != "scripts/helper.py" || !resolved.Entries[1].Executable {
+			t.Fatalf("executable manifest: %+v", resolved.Entries)
+		}
+		raw, err := json.Marshal(resolved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertWorkspaceDiskBytes(t, private, ".receipts/"+publication, raw)
+	}
+	assertWorkspaceDiskBytes(t, private, "tasks/task/state/value", []byte("state"))
+	assertWorkspaceDiskBytes(t, private, "tasks/task/state/adapter", []byte("adapter"))
+	assertWorkspaceDiskAbsent(t, private, ".receipts/pub3")
+	head, err := os.ReadFile(filepath.Join(private, "tasks/task/.head"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected sandbox.BotHomeWorkspaceReceipt
+	if err := json.Unmarshal(head, &selected); err != nil || selected.PublicationID != "adapterpub" {
+		t.Fatalf("selected head: %+v %v", selected, err)
+	}
+
 }
 func TestBotHomeWorkspaceFilesystemRejects(t *testing.T) {
 	for _, mode := range []string{"owner", "symlink", "ancestor", "hardlink", "tamper", "undeclared", "limit", "private", "quota"} {
@@ -497,21 +735,5 @@ func TestBotHomeWorkspaceFilesystemRejects(t *testing.T) {
 }
 
 func TestBotHomeWorkspaceManifestReadback(t *testing.T) {
-	b, h := homeBackend(t)
-	workspaceFake(t, b)
-	b.execExecutorFactory = func(_ *rest.Config, _ string, _ *url.URL) (remoteExecutor, error) {
-		return homeReadExecutor(func(_ context.Context, o remotecommand.StreamOptions) error {
-			return json.NewEncoder(o.Stdout).Encode(sandbox.BotHomeWorkspaceReceipt{BindingKey: "foreign"})
-		}), nil
-	}
-	if r, e := b.ResolveBotHomeWorkspaceReceipt(context.Background(), h, "pub"); e == nil || r != nil {
-		t.Fatal("accepted foreign receipt")
-	}
-	if r, e := b.SnapshotBotHomeWorkspace(context.Background(), h, "tasks/task", 1024); e == nil || r != nil {
-		t.Fatal("accepted invalid snapshot")
-	}
-	pods, e := b.client.CoreV1().Pods(b.cfg.Namespace).List(context.Background(), metav1.ListOptions{})
-	if e != nil || len(pods.Items) != 0 {
-		t.Fatal("leaked helper")
-	}
+	workspaceMalformedManifestReadback(t)
 }

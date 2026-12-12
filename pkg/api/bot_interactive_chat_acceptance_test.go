@@ -20,6 +20,7 @@ import (
 
 	entsql "entgo.io/ent/dialect/sql"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -344,6 +345,10 @@ func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// Private immutable staging is explicit and independent of the Home/tool mock.
+	if err = botfiles.NewMemory(t, botfiles.NewMemoryState()).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
 		t.Fatal(err)
 	}

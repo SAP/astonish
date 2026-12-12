@@ -20,6 +20,7 @@ import (
 	"github.com/SAP/astonish/ent/team/botrun"
 	"github.com/SAP/astonish/ent/team/scheduledjob"
 	teamsession "github.com/SAP/astonish/ent/team/session"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -186,6 +187,9 @@ func TestBotTenantRoutingAndLiveMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := botfiles.NewMemory(t, botfiles.NewMemoryState()).Install(s); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "bots-org", Name: "Bots org", Status: "active"}
 	if err := s.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

@@ -23,26 +23,27 @@ type AppConfig struct {
 	BotMandates          *BotMandateConfig           `yaml:"bot_mandates,omitempty" json:"bot_mandates,omitempty"`
 	ProviderTokenRefresh ProviderTokenRefreshFunc    `yaml:"-" json:"-"`
 
-	Features            FeatureFlagsConfig         `yaml:"feature_flags,omitempty" json:"feature_flags,omitempty"`
-	General             GeneralConfig              `yaml:"general"`
-	WebServers          map[string]WebServerConfig `yaml:"web_servers,omitempty" json:"web_servers,omitempty"`
-	PerplexityWebSearch PerplexityWebSearchConfig  `yaml:"perplexity_web_search,omitempty" json:"perplexity_web_search,omitempty"`
-	Providers           map[string]ProviderConfig  `yaml:"providers"`
-	Chat                ChatConfig                 `yaml:"chat,omitempty"`
-	Sessions            SessionConfig              `yaml:"sessions,omitempty"`
-	Memory              MemoryConfig               `yaml:"memory,omitempty"`
-	Storage             StorageConfig              `yaml:"storage,omitempty"`
-	Daemon              DaemonConfig               `yaml:"daemon,omitempty"`
-	Channels            ChannelsConfig             `yaml:"channels,omitempty"`
-	Scheduler           SchedulerConfig            `yaml:"scheduler,omitempty"`
-	Browser             BrowserAppConfig           `yaml:"browser,omitempty"`
-	SubAgents           SubAgentAppConfig          `yaml:"sub_agents,omitempty"`
-	Skills              SkillsConfig               `yaml:"skills,omitempty"`
-	AgentIdentity       AgentIdentityConfig        `yaml:"agent_identity,omitempty"`
-	CodeIntel           CodeIntelConfig            `yaml:"codeintel,omitempty" json:"codeintel,omitempty"`
-	Sandbox             SandboxConfig              `yaml:"sandbox,omitempty"`
-	Security            SecurityConfig             `yaml:"security,omitempty"`
-	ModelRouting        ModelRoutingConfig         `yaml:"model_routing,omitempty" json:"model_routing,omitempty"`
+	Features            FeatureFlagsConfig          `yaml:"feature_flags,omitempty" json:"feature_flags,omitempty"`
+	General             GeneralConfig               `yaml:"general"`
+	WebServers          map[string]WebServerConfig  `yaml:"web_servers,omitempty" json:"web_servers,omitempty"`
+	PerplexityWebSearch PerplexityWebSearchConfig   `yaml:"perplexity_web_search,omitempty" json:"perplexity_web_search,omitempty"`
+	Providers           map[string]ProviderConfig   `yaml:"providers"`
+	Chat                ChatConfig                  `yaml:"chat,omitempty"`
+	Sessions            SessionConfig               `yaml:"sessions,omitempty"`
+	Memory              MemoryConfig                `yaml:"memory,omitempty"`
+	Storage             StorageConfig               `yaml:"storage,omitempty"`
+	Daemon              DaemonConfig                `yaml:"daemon,omitempty"`
+	Channels            ChannelsConfig              `yaml:"channels,omitempty"`
+	Scheduler           SchedulerConfig             `yaml:"scheduler,omitempty"`
+	Browser             BrowserAppConfig            `yaml:"browser,omitempty"`
+	SubAgents           SubAgentAppConfig           `yaml:"sub_agents,omitempty"`
+	Skills              SkillsConfig                `yaml:"skills,omitempty"`
+	AgentIdentity       AgentIdentityConfig         `yaml:"agent_identity,omitempty"`
+	CodeIntel           CodeIntelConfig             `yaml:"codeintel,omitempty" json:"codeintel,omitempty"`
+	FileService         FileServiceDeploymentConfig `yaml:"file_service,omitempty" json:"file_service,omitempty"`
+	Sandbox             SandboxConfig               `yaml:"sandbox,omitempty"`
+	Security            SecurityConfig              `yaml:"security,omitempty"`
+	ModelRouting        ModelRoutingConfig          `yaml:"model_routing,omitempty" json:"model_routing,omitempty"`
 }
 
 // BotMandateConfig is a finite operator ceiling, not an execution grant.
@@ -181,6 +182,37 @@ func (c CodeIntelConfig) IsEnabled() bool {
 		return true
 	}
 	return *c.Enabled
+}
+
+// FileServiceDeploymentConfig is operator-owned, independent of compute enablement.
+// Secrets are references only; resolved keys never enter public config snapshots.
+type FileServiceDeploymentConfig struct {
+	Enabled           bool                        `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	StorageInstanceID string                      `yaml:"storage_instance_id,omitempty" json:"storage_instance_id,omitempty"`
+	Audience          string                      `yaml:"audience,omitempty" json:"audience,omitempty"`
+	Endpoint          string                      `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	SigningKeyEnv     string                      `yaml:"signing_key_env,omitempty" json:"-"`
+	SigningKeyFile    string                      `yaml:"signing_key_file,omitempty" json:"-"`
+	CAFile            string                      `yaml:"ca_file,omitempty" json:"ca_file,omitempty"`
+	TLSServerName     string                      `yaml:"tls_server_name,omitempty" json:"tls_server_name,omitempty"`
+	TimeoutSeconds    int                         `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	Docker            FileServiceDockerConfig     `yaml:"docker,omitempty" json:"docker,omitempty"`
+	Kubernetes        FileServiceKubernetesConfig `yaml:"kubernetes,omitempty" json:"kubernetes,omitempty"`
+}
+type FileServiceDockerConfig struct {
+	Managed       bool   `yaml:"managed,omitempty" json:"managed,omitempty"`
+	Binary        string `yaml:"binary,omitempty" json:"binary,omitempty"`
+	Image         string `yaml:"image,omitempty" json:"image,omitempty"`
+	Volume        string `yaml:"volume,omitempty" json:"volume,omitempty"`
+	ContainerName string `yaml:"container_name,omitempty" json:"container_name,omitempty"`
+	Port          int    `yaml:"port,omitempty" json:"port,omitempty"`
+	// Entrypoint overrides the image entrypoint (for example the sandbox image's
+	// /usr/local/bin/astonish-host); empty keeps the image's own entrypoint.
+	Entrypoint string `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
+}
+type FileServiceKubernetesConfig struct {
+	Namespace string `yaml:"namespace,omitempty" json:"namespace,omitempty"`
+	PVCName   string `yaml:"pvc_name,omitempty" json:"pvc_name,omitempty"`
 }
 
 // SandboxConfig controls the session container isolation system.

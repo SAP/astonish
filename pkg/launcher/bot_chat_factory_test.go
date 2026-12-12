@@ -741,6 +741,32 @@ func TestBotChatCurrentMemoryCommittedRecall(t *testing.T) {
 	}
 }
 
+func TestBotChatFactoryCloseRunPropagatesOnce(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	prepare := f.cfg.Prepare
+	closeErr := errors.New("MCP close failed")
+	calls := 0
+	f.cfg.Prepare = func(ctx context.Context, req bot.RunRequest, scope *BotChatScope) (*BotChatSafeResources, error) {
+		safe, err := prepare(ctx, req, scope)
+		safe.CloseRun = func(context.Context) error { calls++; return closeErr }
+		return safe, err
+	}
+	got, err := f.construct(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CloseRun == nil {
+		t.Fatal("CloseRun not transferred")
+	}
+	if err := got.CloseRun(f.ctx); !errors.Is(err, closeErr) {
+		t.Fatalf("close failure lost: %v", err)
+	}
+	got.Cleanup()
+	if err := got.CloseRun(f.ctx); !errors.Is(err, closeErr) || calls != 1 || f.scopeCleaned != 1 || f.safeCleaned != 0 {
+		t.Fatalf("cleanup not once: %v calls=%d scope=%d legacy=%d", err, calls, f.scopeCleaned, f.safeCleaned)
+	}
+}
+
 type botFactoryFixture struct {
 	ctx                                context.Context
 	req                                bot.RunRequest

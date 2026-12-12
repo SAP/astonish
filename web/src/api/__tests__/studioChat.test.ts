@@ -109,6 +109,20 @@ describe('studioChat API', () => {
   })
 
   describe('artifact session compatibility', () => {
+    it.each(['shared/session', 'released/session'])('restores %s without changing artifact transport or bytes', async sessionId => {
+      const path = '/workspace/exact.txt'
+      const bytes = new Uint8Array([0, 255, 1, 10])
+      const blob = new Blob([bytes])
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => blob })
+      expect(await fetchArtifactBlob(path, sessionId)).toBe(blob)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+      expect(globalThis.fetch).toHaveBeenCalledWith(getArtifactDownloadUrl(path, sessionId), expect.objectContaining({ headers: expect.any(Headers) }))
+    })
+    it.each([403, 404, 409, 501])('shared restore HTTP %s never retries another session or host path', async status => {
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status })
+      await expect(fetchArtifactBlob('/workspace/exact.txt', 'shared/session')).rejects.toThrow(String(status))
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+    })
     it.each(['live-session', 'restored/session'])('preserves session context %s', async sessionId => {
       globalThis.fetch = mockFetch('content')
       expect(await fetchArtifactContent('/tmp/report.md', sessionId)).toBe('content')

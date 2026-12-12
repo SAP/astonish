@@ -13,17 +13,18 @@ import (
 	"google.golang.org/genai"
 )
 
-// codePlanLoop is invocation-local, local-Code-only, and never fabricates user
-// messages or re-enters ChatAgent.Run (which resets authorization grants).
+// codePlanLoop is invocation-local, local-Code-only, and never fabricates
+// persisted user turns or re-enters ChatAgent.Run (which resets grants).
 type codePlanLoop struct {
-	context       context.Context
-	runtime       *PlanRuntime
-	lastSequence  int64
-	stagnant      int
-	inputRequired bool
-	calls         map[string]string
-	reviewAtStart string
-	reviewWorking bool
+	context             context.Context
+	runtime             *PlanRuntime
+	lastSequence        int64
+	stagnant            int
+	inputRequired       bool
+	calls               map[string]string
+	reviewAtStart       string
+	reviewWorking       bool
+	continuationPending bool
 }
 
 func newCodePlanLoop(ctx context.Context) *codePlanLoop {
@@ -48,6 +49,14 @@ func (l *codePlanLoop) beforeModel(ctx adkagent.CallbackContext, req *model.LLMR
 	}
 	if !l.active() {
 		return nil, nil
+	}
+	if l.continuationPending && req != nil {
+		// A new generation after a final answer is not assistant prefill. Native
+		// Anthropic models require a user-role tail; system guidance alone cannot
+		// supply it. This request-only runtime control is never a session/user event
+		// and does not re-enter ChatAgent.Run or reset authorization.
+		contents := append([]*genai.Content(nil), req.Contents...)
+		req.Contents = append(contents, genai.NewContentFromText("[Astonish runtime continuation — not user-authored]\nThe approved work is still incomplete. Continue under the current plan and existing permissions. Use ask_user for genuinely required user-only information; do not treat this control as new consent.", "user"))
 	}
 	snapshot, _ := json.Marshal(l.runtime.Snapshot())
 	if req.Config == nil {
@@ -78,6 +87,9 @@ func (l *codePlanLoop) beforeTool(_ tool.Context, _ tool.Tool, _ map[string]any)
 }
 
 func (l *codePlanLoop) observe(event *session.Event) {
+	if event != nil && event.Content != nil && !event.Partial {
+		l.continuationPending = false
+	}
 	if l.calls == nil {
 		l.calls = map[string]string{}
 	}
@@ -144,6 +156,7 @@ func (l *codePlanLoop) resume(ctx context.Context) (bool, error) {
 	case <-ctx.Done():
 		return false, ctx.Err()
 	case <-timer.C:
+		l.continuationPending = true
 		return true, nil
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/adk/tool"
 	"log/slog"
 	"sync"
+	"time"
 )
 
 // ChatCatalogResources contains executables or explicitly supplied scoped resources.
@@ -49,7 +50,8 @@ type ChatCatalogResources struct {
 type SharedChatExecutionResources struct {
 	resources      ChatCatalogResources
 	backendCleanup func()
-	closeOnce      sync.Once
+	closeMu        sync.Mutex
+	closed         bool
 }
 
 func (o *SharedChatExecutionResources) Borrow() *ChatCatalogResources {
@@ -62,20 +64,39 @@ func (o *SharedChatExecutionResources) Borrow() *ChatCatalogResources {
 
 func (o *SharedChatExecutionResources) Shutdown() { o.Close() }
 func (o *SharedChatExecutionResources) Close() {
-	if o == nil {
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := o.ShutdownContext(ctx); err != nil {
+		slog.Error("shared execution shutdown not joined", "error", err)
 	}
-	o.closeOnce.Do(func() {
-		if o.resources.BrowserManager != nil {
-			o.resources.BrowserManager.Cleanup()
+}
+
+// ShutdownContext must follow borrower joins and precede retained file service
+// shutdown. On a failed pool join backend dependencies remain available for retry.
+func (o *SharedChatExecutionResources) ShutdownContext(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	o.closeMu.Lock()
+	defer o.closeMu.Unlock()
+	if o.closed {
+		return nil
+	}
+	if pool, ok := o.resources.Pool.(sandbox.ComputeRunPool); ok {
+		if err := pool.Shutdown(ctx); err != nil {
+			return err
 		}
-		if o.resources.Pool != nil {
-			o.resources.Pool.Cleanup()
-		}
-		if o.backendCleanup != nil {
-			o.backendCleanup()
-		}
-	})
+	} else if o.resources.Pool != nil {
+		o.resources.Pool.Cleanup()
+	}
+	if o.resources.BrowserManager != nil {
+		o.resources.BrowserManager.Cleanup()
+	}
+	if o.backendCleanup != nil {
+		o.backendCleanup()
+	}
+	o.closed = true
+	return nil
 }
 
 // NewSharedChatExecutionResources initializes lazy execution independently of

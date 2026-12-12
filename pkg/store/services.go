@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"github.com/SAP/astonish/pkg/execution"
+	"io"
 )
 
 // Services is the central dependency container for Astonish.
@@ -43,7 +44,10 @@ type Services struct {
 	BotAuthorizedOperationFactory func(context.Context, *Services, BotScope) (BotAuthorizedOperationStore, error)
 	// BotFilesFactory resolves a scope-bound retained file service from request
 	// dependencies. Nil means unavailable; callers must not fall back across scopes.
-	BotFilesFactory func(context.Context, *Services, BotScope) (BotFiles, error)
+	// SessionFilesFactory is trusted API-only storage composition. It must not
+	// construct providers, workers, backend pools or execution containers.
+	SessionFilesFactory func(context.Context, *Services) (SessionFiles, error)
+	BotFilesFactory     func(context.Context, *Services, BotScope) (BotFiles, error)
 	// BotContentStagingFactory is trusted pre-Home/template storage composition.
 	// Nil fails closed; this factory is never exposed as a public tool.
 	BotContentStagingFactory func(context.Context, BotContentScope) (BotContentStaging, error)
@@ -233,3 +237,14 @@ const (
 	// ModePlatform is the multi-tenant mode with PostgreSQL/SQLite storage.
 	ModePlatform DeploymentMode = "platform"
 )
+
+// SessionFiles handles only the public subtree of an already authorized binding.
+// NewBinding and Ensure prepare durable files, never execution resources.
+type SessionFiles interface {
+	NewBinding(context.Context, FileStorageBinding) (*FileStorageBinding, error)
+	Ensure(context.Context, FileStorageBinding) error
+	List(context.Context, FileStorageBinding, string) (*BotFilePage, error)
+	Stat(context.Context, FileStorageBinding, string) (*BotFileEntry, error)
+	Open(context.Context, FileStorageBinding, string, BotFileRange) (*BotFileStream, error)
+	Write(context.Context, FileStorageBinding, string, io.Reader, int64) (*BotFileEntry, error)
+}

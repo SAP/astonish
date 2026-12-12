@@ -1,26 +1,26 @@
 package k8s
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"net/url"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"github.com/SAP/astonish/pkg/store"
 	"k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/rest"
-	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/remotecommand"
-	k8sexec "k8s.io/client-go/util/exec"
 )
 
 type homeReadExecutor func(context.Context, remotecommand.StreamOptions) error
@@ -30,113 +30,129 @@ func (f homeReadExecutor) StreamWithContext(ctx context.Context, o remotecommand
 }
 
 func TestBotHomeOfflineCapability(t *testing.T) {
-	b, h := homeBackend(t)
+	var calls atomic.Int32
+	b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServicePublic, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+		calls.Add(1)
+		t.Error("canceled artifact read reached file service")
+	})
 	reader, ok := any(b).(sandbox.BotHomeArtifactBackend)
 	if !ok {
 		t.Fatal("missing offline artifact capability")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := reader.ReadBotHomeArtifact(ctx, h, "artifact.txt", 12); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	if data, err := reader.ReadBotHomeArtifact(ctx, h, "artifact.txt", 12); !errors.Is(err, context.Canceled) || data != nil {
+		t.Fatalf("canceled read: %q %v", data, err)
 	}
-}
-
-func readyHomeHelper(t *testing.T, b *K8sBackend) *fake.Clientset {
-	t.Helper()
-	client := b.client.(*fake.Clientset)
-	b.restConfig = &rest.Config{Host: "https://fake.invalid"}
-	client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
-		if len(p.Spec.InitContainers) != 0 || len(p.Spec.Volumes) != 1 || !p.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly || !p.Spec.Containers[0].VolumeMounts[0].ReadOnly || p.Spec.Containers[0].VolumeMounts[0].SubPath == "" || *p.Spec.AutomountServiceAccountToken {
-			t.Fatal("unsafe helper manifest")
-		}
-		p.Status.Phase = corev1.PodRunning
-		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: containerName, Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
-		return false, nil, nil
-	})
-	return client
+	if calls.Load() != 0 || len(b.client.(*fake.Clientset).Actions()) != 0 {
+		t.Fatal("canceled read started storage or compute work")
+	}
 }
 
 func TestBotHomeOfflineReadCleanup(t *testing.T) {
 	for _, mode := range []string{"success", "oversized", "exec-error", "cancel", "foreign-mount", "cleanup-error"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			client := readyHomeHelper(t, b)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			called := false
-			b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-				called = true
-				args := u.Query()["command"]
-				if len(args) != 7 || args[4] != h.Ref || args[5] != "artifact.txt" || args[6] != "12" {
-					t.Fatalf("command: %q", args)
+			var calls, dispatches atomic.Int32
+			var failedTerminal atomic.Bool
+			entered := make(chan struct{})
+			artifact := []byte("artifact")
+			b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServicePublic, func(w http.ResponseWriter, r *http.Request, _ *bufio.Reader, grant sandbox.FileServiceGrant) {
+				calls.Add(1)
+				if grant.Operation != "open" {
+					t.Error("unexpected artifact operation", grant.Operation)
+					return
 				}
-				return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-					switch mode {
-					case "cancel":
-						cancel()
-						<-ctx.Done()
-						return ctx.Err()
-					case "oversized":
-						_, err := o.Stdout.Write([]byte(strings.Repeat("x", 30)))
-						return err
-					case "exec-error":
-						return k8sexec.CodeExitError{Err: errors.New("owner mismatch"), Code: 1}
-					default:
-						_, err := o.Stdout.Write([]byte("artifact"))
-						return err
-					}
-				}), nil
-			}
+				if mode == "cancel" {
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					close(entered)
+					// Read the open request body so net/http observes the client
+					// disconnect instead of waiting indefinitely for server context.
+					_, _ = io.Copy(io.Discard, r.Body)
+					// Hold the response open until the client cancels; returning
+					// early races cancellation with an unexpected-EOF response end.
+					<-r.Context().Done()
+					return
+				}
+				body := artifact
+				if mode == "oversized" {
+					body = bytes.Repeat([]byte("x"), 30) // Actual DATA exceeds the requested 12-byte limit.
+				}
+				metadata, err := json.Marshal(store.BotFileEntry{Path: "artifact.txt", SizeBytes: int64(len(body))})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				sharedHomeFrame(w, 1, append(append(metadata, '\n'), body...))
+				if mode == "exec-error" {
+					// Preserve the old exec failure case as an exact, failed HTTP terminal.
+					failedTerminal.Store(true)
+					sharedHomeTerminal(w, grant, sandbox.FileServiceFailed)
+					return
+				}
+				sharedHomeTerminal(w, grant, sandbox.FileServiceDurable)
+			})
+			closeSentinel := errors.New("artifact response close denied")
+			closeInjected := false
+			b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+				dispatches.Add(1)
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				if err == nil && mode == "cleanup-error" {
+					resp.Body = &homeReadbackCloseFailure{ReadCloser: resp.Body, sentinel: closeSentinel, injected: &closeInjected}
+				}
+				return resp, err
+			})}
 			if mode == "foreign-mount" {
-				client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-					obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, a.(k8stesting.GetAction).GetName())
-					if err != nil {
-						return true, nil, err
-					}
-					p := obj.(*corev1.Pod).DeepCopy()
-					p.Spec.Containers[0].VolumeMounts[0].SubPath = ""
-					return true, p, nil
-				})
+				h.Scope.UserID = "other" // Scoped binding mismatch denies before transport, not a helper mount inspection.
 			}
-			if mode == "cleanup-error" {
-				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, errors.New("denied") })
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if mode == "cancel" {
+				go func() {
+					select {
+					case <-entered:
+						cancel()
+					case <-ctx.Done():
+					}
+				}()
 			}
 			data, err := b.ReadBotHomeArtifact(ctx, h, "artifact.txt", 12)
 			if mode == "success" {
-				if err != nil || string(data) != "artifact" {
-					t.Fatalf("%q %v", data, err)
+				if err != nil || !bytes.Equal(data, artifact) {
+					t.Fatalf("artifact: %q %v", data, err)
 				}
 			} else if err == nil || data != nil {
-				t.Fatalf("accepted %s", mode)
+				t.Fatalf("accepted %s: %q %v", mode, data, err)
 			}
-			if mode == "foreign-mount" && called {
-				t.Fatal("executed foreign pod")
-			}
-			pods, err := client.CoreV1().Pods(b.cfg.Namespace).List(context.Background(), metav1.ListOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode != "cleanup-error" && len(pods.Items) != 0 {
-				t.Fatal("leaked helper")
-			}
-			cms, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).List(context.Background(), metav1.ListOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, cm := range cms.Items {
-				if cm.Name != botHomeFenceName(h) {
-					t.Fatal("created session metadata")
+			switch mode {
+			case "exec-error":
+				if !failedTerminal.Load() || !strings.Contains(err.Error(), "file operation failed") {
+					t.Fatalf("failed exact terminal not observed: %v", err)
+				}
+			case "cancel":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("handler-entry cancellation not observed: %v", err)
+				}
+			case "foreign-mount":
+				if !errors.Is(err, sandbox.ErrFileServiceDenied) {
+					t.Fatalf("foreign binding not denied: %v", err)
+				}
+			case "cleanup-error":
+				if !closeInjected || !errors.Is(err, closeSentinel) {
+					t.Fatalf("response Body.Close failure not observed: injected=%v err=%v", closeInjected, err)
 				}
 			}
-			rs := homeReservations(t, b, h)
-			if mode == "cleanup-error" {
-				if len(rs) != 1 {
-					t.Fatal("cleanup failure released exclusion")
-				}
-			} else if len(rs) != 0 {
-				t.Fatal("successful helper cleanup retained reservation")
+			wantCalls := int32(1)
+			if mode == "foreign-mount" {
+				wantCalls = 0
+			}
+			if calls.Load() != wantCalls || dispatches.Load() != wantCalls {
+				t.Fatalf("unexpected transport/replay: handlers=%d dispatches=%d want=%d", calls.Load(), dispatches.Load(), wantCalls)
+			}
+			// Obsolete pod cleanup/fence/reservation assertions are replaced by zero API
+			// actions: HTTP mocks prove no helpers/exec, not physical kubelet/PVC cleanup.
+			if actions := b.client.(*fake.Clientset).Actions(); len(actions) != 0 {
+				t.Fatalf("artifact read created compute/helper metadata: %+v", actions)
 			}
 		})
 	}
@@ -145,9 +161,16 @@ func TestBotHomeOfflineReadCleanup(t *testing.T) {
 func TestBotHomeOfflineReadRejectsBeforeAPI(t *testing.T) {
 	for _, mode := range []string{"nil", "foreign", "path", "limit", "unsupported"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			client := b.client.(*fake.Clientset)
-			client.ClearActions()
+			var calls, dispatches atomic.Int32
+			b, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServicePublic, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, grant sandbox.FileServiceGrant) {
+				calls.Add(1)
+				sharedHomeFrame(w, 1, []byte("{\"path\":\"artifact\",\"size_bytes\":8}\nartifact"))
+				sharedHomeTerminal(w, grant, sandbox.FileServiceDurable)
+			})
+			b.botStorage.Client.HTTP = &http.Client{Transport: homeReadbackRoundTripper(func(req *http.Request) (*http.Response, error) {
+				dispatches.Add(1)
+				return http.DefaultTransport.RoundTrip(req)
+			})}
 			p := "artifact"
 			limit := int64(12)
 			switch mode {
@@ -160,13 +183,16 @@ func TestBotHomeOfflineReadRejectsBeforeAPI(t *testing.T) {
 			case "limit":
 				limit = sandbox.MaxBotHomeArtifactBytes + 1
 			case "unsupported":
-				b.cfg.HomesPVCName = ""
+				b.botStorage = nil // Start with valid service/binding, then remove the capability.
 			}
-			if _, err := b.ReadBotHomeArtifact(context.Background(), h, p, limit); err == nil {
-				t.Fatal("accepted invalid request")
+			if data, err := b.ReadBotHomeArtifact(context.Background(), h, p, limit); err == nil || data != nil {
+				t.Fatalf("accepted invalid request: %q %v", data, err)
 			}
-			if len(client.Actions()) != 0 {
-				t.Fatal("invalid request reached API")
+			if calls.Load() != 0 || dispatches.Load() != 0 {
+				t.Fatalf("invalid request reached transport: handlers=%d dispatches=%d", calls.Load(), dispatches.Load())
+			}
+			if actions := b.client.(*fake.Clientset).Actions(); len(actions) != 0 {
+				t.Fatalf("invalid request reached Kubernetes API: %+v", actions)
 			}
 		})
 	}

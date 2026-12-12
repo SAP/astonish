@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -698,6 +699,9 @@ func TestBotTitleConfirmationHTTPAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+				t.Fatal(err)
+			}
 			org := &store.Organization{ID: uuid.NewString(), Slug: "confirmation", Name: "Confirmation", Status: "active"}
 			if err := db.Organizations().Create(ctx, org); err != nil {
 				t.Fatal(err)

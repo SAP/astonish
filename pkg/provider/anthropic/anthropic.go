@@ -390,8 +390,9 @@ func (p *Provider) handleStreamWithContext(ctx context.Context, body io.Reader, 
 					}
 				case "tool_use":
 					input := block.Input
-					if argumentsStarted {
-						input = []byte(arguments.String())
+					// An empty streamed buffer is a no-argument call (Anthropic SDKs use {}).
+					if raw := strings.TrimSpace(arguments.String()); argumentsStarted && raw != "" {
+						input = []byte(raw)
 					}
 					var args map[string]any
 					if err := json.Unmarshal(input, &args); err != nil || args == nil {

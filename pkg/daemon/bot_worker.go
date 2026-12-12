@@ -240,6 +240,22 @@ func (w *BotWorker) currentInteractivePrincipal(ctx context.Context, original ex
 }
 
 type botMeteredRuntime struct{ bot.Runtime }
+
+// Preserve the optional join seam through both daemon runtime wrappers.
+func (r botMeteredRuntime) JoinRun(ctx context.Context, lease store.BotLease) error {
+	if joiner, ok := r.Runtime.(bot.RunJoiner); ok {
+		return joiner.JoinRun(ctx, lease)
+	}
+	return nil
+}
+func (r botStartupReadRuntime) JoinRun(ctx context.Context, lease store.BotLease) error {
+	r.end()
+	if joiner, ok := r.Runtime.(bot.RunJoiner); ok {
+		return joiner.JoinRun(ctx, lease)
+	}
+	return nil
+}
+
 type botControlGuard struct{}
 
 func (botControlGuard) Authorize(context.Context, execution.ActionDescriptor) (execution.PolicyDecision, error) {

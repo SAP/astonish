@@ -120,6 +120,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 		provenance := bot.ToolInvocationUnknown
 		if botProgressReadOnly(ctx, t, args) {
 			provenance = bot.ToolInvocationPinnedRead
+		} else if botShellProcessExited(t, args, result, err) {
+			provenance = bot.ToolInvocationExitedProcess
 		}
 		bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, err, provenance)
 		return result, err
@@ -156,6 +158,11 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	provenance := bot.ToolInvocationUnknown
 	if outcome == store.BotProgressDispatchSettled {
 		provenance = bot.ToolInvocationPinnedRead
+	} else if botShellProcessExited(t, args, result, callErr) {
+		// A one-shot sandbox shell whose process exited (or was killed at its
+		// timeout) is joined; the agent sees the exit status and output and
+		// must diagnose, fix and run again. Effects remain unverified.
+		provenance = bot.ToolInvocationExitedProcess
 	}
 	invocationCompleted := bot.RecordToolInvocationCompletion(ctx, ctx.FunctionCallID(), t.Name(), args, result, callErr, provenance)
 	if invocationCompleted {
@@ -251,6 +258,50 @@ func botProgressPinnedRead(t botRunnableTool, args any) bool {
 		return method == "" || method == "GET" || method == "HEAD"
 	}
 	return false
+}
+
+// botShellProcessExited proves only that the trusted sandbox shell transport
+// joined a one-shot process: an observed exit code, or a timeout kill. Background
+// sessions, interactive waits, transport errors and remote tools never qualify.
+func botShellProcessExited(t botRunnableTool, args any, result map[string]any, err error) bool {
+	if err != nil || result == nil || t.Name() != "shell_command" {
+		return false
+	}
+	switch t.(type) {
+	case *botSandboxTool, *sandbox.NodeTool:
+	default:
+		return false
+	}
+	raw, e := json.Marshal(args)
+	if e != nil {
+		return false
+	}
+	var values struct {
+		Background bool `json:"background"`
+	}
+	if json.Unmarshal(raw, &values) != nil || values.Background {
+		return false
+	}
+	if waiting, _ := result["waiting_for_input"].(bool); waiting {
+		return false
+	}
+	if _, ok := result["stdout"].(string); !ok {
+		return false
+	}
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		return true
+	}
+	code, ok := result["exit_code"].(float64)
+	if !ok {
+		switch v := result["exit_code"].(type) {
+		case int:
+			code, ok = float64(v), true
+		case json.Number:
+			f, e := v.Float64()
+			code, ok = f, e == nil
+		}
+	}
+	return ok && code == float64(int(code))
 }
 
 type botProgressToolContext struct {

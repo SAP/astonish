@@ -86,6 +86,9 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 # Fail the build early if a platform mismatch shipped the wrong arch binary.
 RUN node --version && npx --version && uv --version && uvx --version && git --version
 
+# Same production binary serves the isolated persistent file-service subcommand.
+# A writable /files is supplied as a volume; secrets never live beneath it.
+RUN mkdir -p /files && chown 10001:10001 /files
 WORKDIR /app
 
 # Install the slide PPTX workers and their production dependencies.

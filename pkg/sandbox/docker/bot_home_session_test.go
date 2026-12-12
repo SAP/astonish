@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -17,122 +16,152 @@ import (
 	"time"
 )
 
-func botHomeRecoveryRuntime(t *testing.T, volumes map[string]map[string]any) (string, string) {
-	t.Helper()
-	dir := t.TempDir()
-	trace := filepath.Join(dir, "trace")
-	runtime := filepath.Join(dir, "docker")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quoteShell(trace) + "\ncase \"$*\" in\n"
-	for ref, volume := range volumes {
-		raw, err := json.Marshal([]map[string]any{volume})
-		if err != nil {
-			t.Fatal(err)
-		}
-		script += quoteShell("volume inspect "+ref) + ") printf '%s\\n' " + quoteShell(string(raw)) + ";;\n"
-	}
-	script += "'volume inspect '*) echo 'No such volume' >&2; exit 1;;\n*) echo 'unexpected mutation or compute command' >&2; exit 1;;\nesac\n"
-	if err := os.WriteFile(runtime, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	return runtime, trace
-}
-
-func botHomeRecoveryVolume(h *sandbox.BotHomeBinding, private bool) map[string]any {
-	ref, version := h.Ref, "1"
-	if private {
-		ref, version = workspaceVolume(h), "workspace-1"
-	}
-	return map[string]any{"Name": ref, "Driver": "local", "Options": map[string]string{}, "Labels": map[string]string{botHomeScopeLabel: h.Scope.Key(), botHomeVersionLabel: version}}
-}
-
+// Recovery checks the exact retained generation through the shared persistent
+// file service. It never inspects/creates per-Bot volumes, never provisions a
+// missing generation and never starts helpers or compute.
 func TestBotHomeMissingStorageDoesNotProvision(t *testing.T) {
-	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
-	h.Ref = botHomeVolume(h.Scope)
-	for _, missing := range []string{"home", "private"} {
-		t.Run(missing, func(t *testing.T) {
-			volumes := map[string]map[string]any{}
-			want := "volume inspect " + h.Ref + "\n"
-			if missing == "private" {
-				volumes[h.Ref] = botHomeRecoveryVolume(h, false)
-				want += "volume inspect " + workspaceVolume(h) + "\n"
+	for _, mode := range []string{"missing-generation", "missing-public", "legacy-volume", "nil"} {
+		t.Run(mode, func(t *testing.T) {
+			f := sfbNewFileService(t)
+			db, trace := sfbBackend(t, f)
+			h, err := db.botStorage.NewSessionBinding(sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, uuid.NewString(), "")
+			if err != nil {
+				t.Fatal(err)
 			}
-			runtime, trace := botHomeRecoveryRuntime(t, volumes)
-			db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
+			// A sibling generation of the same session exists; recovery must not select it.
+			sibling, err := db.botStorage.NewRestoreBinding(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.set(t, db, sibling, "")
+			lists := 1
+			switch mode {
+			case "missing-public":
+				f.set(t, db, h, string(sandbox.BotHomeFileForbidden))
+			case "legacy-volume":
+				h.Ref, lists = botHomeVolume(h.Scope), 0
+			case "nil":
+				h, lists = nil, 0
+			}
 			if err := db.RecoverBotHome(t.Context(), h); err == nil {
 				t.Fatal("missing retained storage accepted")
 			}
-			got, err := os.ReadFile(trace)
-			if err != nil || string(got) != want {
-				t.Fatalf("recovery must only inspect exact storage: %q, %v", got, err)
+			if h != nil && lists > 0 {
+				f.sfbAssertOnlyExactList(t, db, h, lists)
+			} else if grants := f.snapshot(); len(grants) != 0 {
+				t.Fatalf("rejected binding reached file service: %+v", grants)
 			}
+			sfbAssertNoDocker(t, trace)
 		})
 	}
 }
 
 func TestBotHomeRestoredGenerationExactRecovery(t *testing.T) {
-	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: uuid.NewString(), TeamID: uuid.NewString(), UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
-	h.Ref = botHomeVolume(h.Scope) + "-restore-" + uuid.NewString()
-	runtime, trace := botHomeRecoveryRuntime(t, map[string]map[string]any{h.Ref: botHomeRecoveryVolume(h, false), workspaceVolume(h): botHomeRecoveryVolume(h, true)})
-	db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
-	before := h.Clone()
-	if err := db.RecoverBotHome(t.Context(), h); err != nil {
-		t.Fatal(err)
-	}
-	if !h.Equal(before) {
-		t.Fatal("recovery rewrote selected binding")
-	}
-	got, err := os.ReadFile(trace)
-	want := "volume inspect " + h.Ref + "\nvolume inspect " + workspaceVolume(h) + "\n"
-	if err != nil || string(got) != want {
-		t.Fatalf("recovery selected another generation or started compute: %q, %v", got, err)
+	for _, mode := range []string{"success", "missing-target"} {
+		t.Run(mode, func(t *testing.T) {
+			f := sfbNewFileService(t)
+			db, trace := sfbBackend(t, f)
+			source, err := db.botStorage.NewSessionBinding(sandbox.BotHomeScope{OrgID: "org", TeamID: uuid.NewString(), UserID: uuid.NewString(), BotID: uuid.NewString()}, uuid.NewString(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := db.botStorage.NewRestoreBinding(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sourceStorage, _ := db.botStorage.Binding(source)
+			targetStorage, err := db.botStorage.Binding(h)
+			if err != nil || sourceStorage.ResourceID != targetStorage.ResourceID || sourceStorage.Generation == targetStorage.Generation {
+				t.Fatalf("restore changed canonical session or reused generation: %+v %+v %v", sourceStorage, targetStorage, err)
+			}
+			sourcePath, _ := db.botStorage.PublicSubpath(source)
+			targetPath, err := db.botStorage.PublicSubpath(h)
+			if err != nil || sourcePath == targetPath {
+				t.Fatalf("restored generation shares source subpath: %q %v", targetPath, err)
+			}
+			f.set(t, db, source, "")
+			if mode == "success" {
+				f.set(t, db, h, "")
+			}
+			before := h.Clone()
+			err = db.RecoverBotHome(t.Context(), h)
+			if (err == nil) != (mode == "success") {
+				t.Fatalf("%s recovery: %v", mode, err)
+			}
+			if !h.Equal(before) {
+				t.Fatal("recovery rewrote selected binding")
+			}
+			// Exactly one signed list of the restored generation: no ensure and
+			// no fallback to the (present) source generation.
+			f.sfbAssertOnlyExactList(t, db, h, 1)
+			sfbAssertNoDocker(t, trace)
+		})
 	}
 }
 
 func TestBotHomeRecoveryRejectsVolumeMismatch(t *testing.T) {
-	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
-	h.Ref = botHomeVolume(h.Scope)
-	for _, private := range []bool{false, true} {
-		for _, field := range []string{"Name", "Driver", "Options", "scope", "version"} {
-			t.Run(fmt.Sprintf("private=%t/%s", private, field), func(t *testing.T) {
-				volume := botHomeRecoveryVolume(h, private)
-				switch field {
-				case "Name", "Driver":
-					volume[field] = "different"
-				case "Options":
-					volume[field] = map[string]string{"type": "none", "device": "/host", "o": "bind"}
-				case "scope":
-					volume["Labels"].(map[string]string)[botHomeScopeLabel] = "other"
-				case "version":
-					volume["Labels"].(map[string]string)[botHomeVersionLabel] = "other"
+	for _, mode := range []string{"foreign-storage-instance", "foreign-backend", "changed-scope", "sibling-subpath", "legacy-volume", "malformed-shared", "service-denied"} {
+		t.Run(mode, func(t *testing.T) {
+			f := sfbNewFileService(t)
+			db, trace := sfbBackend(t, f)
+			h, err := db.botStorage.NewSessionBinding(sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, uuid.NewString(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.set(t, db, h, "")
+			exact := h.Clone()
+			expectedPath, err := db.botStorage.PublicSubpath(exact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "foreign-storage-instance":
+				foreign := *db.botStorage
+				foreign.StorageInstanceID = "foreign-instance"
+				storage, _ := db.botStorage.Binding(h)
+				if h, err = foreign.NewSessionBinding(h.Scope, storage.ResourceID, storage.Generation); err != nil {
+					t.Fatal(err)
 				}
-				volumes := map[string]map[string]any{h.Ref: botHomeRecoveryVolume(h, false), workspaceVolume(h): botHomeRecoveryVolume(h, true)}
-				ref := h.Ref
-				if private {
-					ref = workspaceVolume(h)
+			case "foreign-backend":
+				h.Backend = sandbox.BackendKindK8s
+			case "changed-scope":
+				h.Scope.UserID = uuid.NewString()
+			case "sibling-subpath":
+				// Same scope and session reference with another user's public
+				// subtree encoded: the signed ref no longer matches its scope.
+				other, err := db.botStorage.NewSessionBinding(sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: h.Scope.BotID}, uuid.NewString(), "")
+				if err != nil {
+					t.Fatal(err)
 				}
-				volumes[ref] = volume
-				runtime, trace := botHomeRecoveryRuntime(t, volumes)
-				db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime}}
-				if err := db.RecoverBotHome(t.Context(), h); err == nil {
-					t.Fatal("conflicting volume accepted")
+				f.set(t, db, other, "")
+				otherPath, _ := db.botStorage.PublicSubpath(other)
+				if otherPath == expectedPath {
+					t.Fatal("sibling shares subpath")
 				}
-				got, err := os.ReadFile(trace)
-				want := "volume inspect " + h.Ref + "\n"
-				if private {
-					want += "volume inspect " + workspaceVolume(h) + "\n"
-				}
-				if err != nil || string(got) != want {
-					t.Fatalf("unexpected recovery commands: %q, %v", got, err)
-				}
-			})
-		}
+				h.Ref = other.Ref
+			case "legacy-volume":
+				h.Ref = botHomeVolume(h.Scope)
+			case "malformed-shared":
+				h.Ref = "shared-files-v1:!"
+			case "service-denied":
+				f.set(t, db, h, string(sandbox.BotHomeFileForbidden))
+			}
+			if err := db.RecoverBotHome(t.Context(), h); err == nil {
+				t.Fatal("conflicting volume/subpath accepted")
+			}
+			if mode == "service-denied" {
+				f.sfbAssertOnlyExactList(t, db, exact, 1)
+			} else if grants := f.snapshot(); len(grants) != 0 {
+				t.Fatalf("mismatched binding reached file service: %+v", grants)
+			}
+			sfbAssertNoDocker(t, trace)
+		})
 	}
 }
 
 func TestBotFileSessionBindingIsLazyAndExact(t *testing.T) {
 	db := &DockerBackend{cfg: Config{ContainerRuntimePath: "/must-not-execute", UppersDir: t.TempDir()}}
-	h := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: uuid.NewString(), BotID: uuid.NewString()}, Backend: sandbox.BackendKindDocker}
-	h.Ref = botHomeVolume(h.Scope)
+	h := sharedHomeTestBinding(t, db, &sandbox.FileServiceClient{})
 	if err := db.BindBotHomeSession(h, "session-one"); err != nil {
 		t.Fatal(err)
 	}
@@ -146,14 +175,21 @@ func TestBotFileSessionBindingIsLazyAndExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherBackend := &DockerBackend{}
+	sharedHomeTestBinding(t, otherBackend, &sandbox.FileServiceClient{})
 	if err := otherBackend.BindBotHomeSession(h, "session-two"); err != nil {
 		t.Fatal("binding leaked across backends", err)
 	}
-	other := h.Clone()
-	other.Scope.UserID = uuid.NewString()
-	other.Ref = botHomeVolume(other.Scope)
+	other, err := db.botStorage.NewSessionBinding(sandbox.BotHomeScope{OrgID: h.Scope.OrgID, TeamID: h.Scope.TeamID, UserID: uuid.NewString(), BotID: h.Scope.BotID}, sharedHomeTestSession, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.botFileSession(context.Background(), other); err == nil || !strings.Contains(err.Error(), "trusted session binding") {
 		t.Fatal(err)
+	}
+	legacy := h.Clone()
+	legacy.Ref = botHomeVolume(legacy.Scope)
+	if err := db.BindBotHomeSession(legacy, "session-one"); err == nil {
+		t.Fatal("legacy per-Bot volume binding accepted")
 	}
 	args := strings.Join(botSessionPythonArgs("session-one", "print('ok')"), " ")
 	if strings.Contains(args, "container create") || !strings.HasPrefix(args, "exec --interactive astonish-session-") || !strings.Contains(args, "chroot /sandbox/rootfs /usr/bin/python3") {

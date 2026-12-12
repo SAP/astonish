@@ -468,11 +468,19 @@ func (a *botFileAdapter) list(ctx tool.Context, args BotListFilesArgs) (*store.B
 }
 func (a *botFileAdapter) publish(ctx tool.Context, args BotPublishFileArgs) (BotPublishedFileReceipt, error) {
 	var result BotPublishedFileReceipt
+	// Argument validation happens before any effect. Record exact nonexecution so
+	// the run continues and the agent can correct the call instead of stopping.
+	reject := func(err error, hint string) (BotPublishedFileReceipt, error) {
+		if ctx != nil && ctx.Err() == nil {
+			bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(ctx, ctx.FunctionCallID(), "publish_file", args, bot.ToolFeedbackCorrectCall))
+		}
+		return result, fmt.Errorf("%w: %s; nothing was published, correct the call and retry", err, hint)
+	}
 	if err := botToolFilePath(args.Path, false, true); err != nil {
-		return result, err
+		return reject(err, "path must be relative to the Bot Home below outputs/, for example outputs/example.png (not an absolute path such as /root/outputs/example.png)")
 	}
 	if strings.TrimSpace(args.Title) == "" || len(args.Title) > 200 || strings.TrimSpace(args.Purpose) == "" || len(args.Purpose) > 1000 || strings.TrimSpace(args.MemorySummary) == "" || len(args.MemorySummary) > 1000 {
-		return result, store.ErrBotInvalid
+		return reject(store.ErrBotInvalid, "title (≤200 chars), purpose and memory_summary (≤1000 chars each) are required")
 	}
 	f, err := a.files(ctx)
 	if err != nil {

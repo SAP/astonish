@@ -48,6 +48,7 @@ func TestBotKnowledgeProductionWiringEveryTurnWithoutPublisher(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer platform.Close()
+			installDaemonPrivateContentFixture(t, platform)
 			org := &store.Organization{ID: uuid.NewString(), Slug: "knowledge", Name: "Knowledge", Status: "active"}
 			if err = platform.Organizations().Create(c, org); err != nil {
 				t.Fatal(err)

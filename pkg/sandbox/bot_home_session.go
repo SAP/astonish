@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -18,7 +19,7 @@ type BotHomeSessionPreparer interface {
 }
 
 // BotHomeSessionBinder is a trusted composition seam. Binding is metadata-only;
-// file access lazily acquires this session's ordinary compute. It is not authority.
+// file access must not acquire compute. It is not execution authority.
 type BotHomeSessionBinder interface {
 	BindBotHomeSession(*BotHomeBinding, string) error
 }
@@ -81,4 +82,78 @@ func BotExecutorLabels(r store.BotExecutorReservation) map[string]string {
 		"astonish.io/bot-executor-fence":       strconv.FormatInt(r.Fence, 10),
 		"astonish.io/bot-executor-reservation": fmt.Sprintf("%x", sha256.Sum256(raw)),
 	}
+}
+
+// BotExecutorLabelsKubernetes carries the same SQL-derived identity within the
+// Kubernetes 63-character label-value limit. The reservation digest keeps 248
+// bits (62 hex characters); it is a correlation label, not an authority check.
+func BotExecutorLabelsKubernetes(r store.BotExecutorReservation) map[string]string {
+	labels := BotExecutorLabels(r)
+	labels["astonish.io/bot-executor-reservation"] = labels["astonish.io/bot-executor-reservation"][:62]
+	return labels
+}
+
+// ComputeRunBackend is optional: legacy Backend implementations stay unchanged.
+// Every destructive operation must compare physical incarnation AND current epoch.
+type ComputeRunBackend interface {
+	AcquireComputeRun(context.Context, string, SessionSpec, ComputeRunToken, *ComputeRunToken) error
+	TerminateComputeRun(context.Context, string, ComputeRunToken) error
+	DestroyComputeRun(context.Context, string, ComputeRunToken) error
+	StopComputeRun(context.Context, string, ComputeRunToken) error
+}
+
+// ComputeRunRevocationVerifier is a separate trusted receipt check. Empty cgroups
+// alone cannot prove that credentials or network authority were revoked.
+type ComputeRunRevocationVerifier interface {
+	VerifyComputeRunRevoked(context.Context, string, ComputeRunToken) error
+}
+type ComputeRunContextBackend interface {
+	ComputeRunContext(context.Context, string, ComputeRunToken) (context.Context, error)
+}
+type ComputeRunContextBinder interface {
+	BindComputeRunContext(context.Context, ComputeRunToken) context.Context
+}
+
+// ComputeRunPool is daemon-owned. Acquire before preparation/model waiting;
+// Release only after final publication and joining all run workers. Cancellation
+// must use CancelRun, never ReleaseRun. GetOrCreate never acquires implicitly.
+type ComputeRunPool interface {
+	AcquireRun(context.Context, string) (ComputeLease, error)
+	ReleaseRun(context.Context, string, ComputeRunToken) error
+	CancelRun(context.Context, string, ComputeRunToken) error
+	RegisterRunCloser(string, ComputeRunToken, func(context.Context) error) error
+	RunContext(context.Context, string, ComputeLease) (context.Context, func(), error)
+	Shutdown(context.Context) error
+}
+
+// BackendPoolComputeConfig supplies a daemon clock; file access never updates it.
+// EvictIdleRuns also permits deterministic watchdog ticks in tests.
+type BackendPoolComputeConfig struct {
+	IdleTimeout    time.Duration
+	CleanupTimeout time.Duration
+	Now            func() time.Time
+}
+
+// ComputeRunWatchdog is the optional daemon configuration/tick surface.
+type ComputeRunWatchdog interface {
+	ConfigureComputeLifecycle(BackendPoolComputeConfig) error
+	EvictIdleRuns(context.Context) error
+}
+
+// BotComputeAdmissionBackend resolves trusted launch metadata without submission.
+// AcquireComputeRun owns backend locking and is invoked only inside the SQL fence.
+type BotComputeAdmissionBackend interface {
+	BotComputeAdmissionSpec(context.Context, store.BotExecutorReservation, SessionSpec) (SessionSpec, store.BotExecutorSubmissionIntent, error)
+	BotComputeIdentity(context.Context, store.BotExecutorReservation, ComputeRunToken) (*store.BotExecutorIdentity, error)
+}
+
+// BotComputeAdmissionPool is an explicit durable bridge; legacy reservations cannot
+// enter generic managed admission. Binding itself performs no compute I/O.
+type BotComputeAdmissionPool interface {
+	BindBotComputeAdmission(context.Context, string, store.BotExecutorReservation, store.BotExecutorAdmissionStore) error
+	ReleaseBotComputeAdmission(context.Context, store.BotExecutorIdentity, func(context.Context, store.BotExecutorReleaseProof) error) error
+}
+
+type BotComputeRunContextPool interface {
+	BotComputeRunContext(context.Context, string) (context.Context, func(), error)
 }

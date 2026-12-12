@@ -67,7 +67,11 @@ func validateBotBackupObject(o botBackupObject) error {
 	if r.Validate() != nil || len(r.Key) > 512 || r.SHA256 != strings.ToLower(r.SHA256) {
 		return store.ErrBotInvalid
 	}
-	if strings.HasPrefix(r.Key, "staged-v1/") {
+	if strings.HasPrefix(r.Key, "service-staged-v1/") {
+		if _, _, err := serviceContentKey(r); err != nil {
+			return err
+		}
+	} else if strings.HasPrefix(r.Key, "staged-v1/") {
 		if _, err := diskContentName(r); err != nil {
 			return err
 		}

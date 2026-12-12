@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -394,5 +395,252 @@ func TestBackendNodeReadinessDirectFirstBindOwner(t *testing.T) {
 	c.discard()
 	if err := c.EnsureReady("child"); err == nil {
 		t.Fatal("discarded client became ready")
+	}
+}
+
+// These fakes attest revocation explicitly; production backends without that
+// separate receipt must destroy even after successful descendant termination.
+type lifecyclePoolBackend struct {
+	Backend
+	acquires, destroys, stops atomic.Int64
+	token                     ComputeRunToken
+	previous                  *ComputeRunToken
+}
+
+func (*lifecyclePoolBackend) Kind() BackendKind { return BackendKind("docker") }
+func (b *lifecyclePoolBackend) AcquireComputeRun(_ context.Context, _ string, _ SessionSpec, t ComputeRunToken, prev *ComputeRunToken) error {
+	b.acquires.Add(1)
+	b.token = t
+	b.previous = prev
+	return nil
+}
+func (*lifecyclePoolBackend) TerminateComputeRun(context.Context, string, ComputeRunToken) error {
+	return nil
+}
+func (b *lifecyclePoolBackend) DestroyComputeRun(context.Context, string, ComputeRunToken) error {
+	b.destroys.Add(1)
+	return nil
+}
+func (b *lifecyclePoolBackend) StopComputeRun(context.Context, string, ComputeRunToken) error {
+	b.stops.Add(1)
+	return nil
+}
+func (*lifecyclePoolBackend) BindComputeRunContext(ctx context.Context, _ ComputeRunToken) context.Context {
+	return ctx
+}
+func (*lifecyclePoolBackend) Exec(ctx context.Context, _ string, _ ExecSpec) (*ExecResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &ExecResult{Stdout: []byte("{\"id\":\"1\",\"result\":{\"ok\":true}}\n")}, nil
+}
+
+type verifiedLifecyclePoolBackend struct{ *lifecyclePoolBackend }
+
+func (*verifiedLifecyclePoolBackend) VerifyComputeRunRevoked(context.Context, string, ComputeRunToken) error {
+	return nil
+}
+func bindLifecyclePool(t *testing.T, b Backend, now func() time.Time) (*backendPool, string) {
+	t.Helper()
+	p := NewBackendPool(b, ResourceLimits{}).(*backendPool)
+	if err := p.ConfigureComputeLifecycle(BackendPoolComputeConfig{IdleTimeout: time.Hour, CleanupTimeout: time.Second, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	binding := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "volume", OrgID: "local", ResourceScope: store.FileResourceUser, OwnerID: "alice", ResourceID: id, Generation: uuid.NewString()}
+	if err := p.BindSessionWorkspace(id, binding); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Cleanup)
+	return p, id
+}
+
+type canonicalCommandPoolBackend struct {
+	*verifiedLifecyclePoolBackend
+	command []string
+}
+
+func (b *canonicalCommandPoolBackend) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecResult, error) {
+	b.command = append([]string(nil), spec.Command...)
+	return b.verifiedLifecyclePoolBackend.Exec(ctx, id, spec)
+}
+func (*canonicalCommandPoolBackend) CreateSession(ctx context.Context, spec SessionSpec) (*Session, error) {
+	return &Session{SessionID: spec.SessionID}, ctx.Err()
+}
+func (*canonicalCommandPoolBackend) StartSession(ctx context.Context, _ string) error {
+	return ctx.Err()
+}
+func (*canonicalCommandPoolBackend) SessionState(ctx context.Context, _ string) (SessionState, error) {
+	return SessionStateRunning, ctx.Err()
+}
+func (*canonicalCommandPoolBackend) WaitForSessionReady(ctx context.Context, _ string) error {
+	return ctx.Err()
+}
+
+func TestComputeLifecyclePoolCanonicalManagedNodeCommand(t *testing.T) {
+	backend := &canonicalCommandPoolBackend{verifiedLifecyclePoolBackend: &verifiedLifecyclePoolBackend{&lifecyclePoolBackend{}}}
+	p, id := bindLifecyclePool(t, backend, time.Now)
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetOrCreate(id).Call(id, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(backend.command, " "); got != "/usr/local/bin/astonish node" {
+		t.Fatalf("managed command = %q; must use canonical absolute workload binary", got)
+	}
+	if err := p.ReleaseRun(context.Background(), id, lease.Token); err != nil {
+		t.Fatal(err)
+	}
+	// Unbound legacy execution retains its historical PATH-selected command.
+	legacy := newBackendNodeClient(backend, "default", nil, "", ResourceLimits{}, nil)
+	defer legacy.discard()
+	if _, err := legacy.Call("legacy", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(backend.command, " "); got != "astonish node" {
+		t.Fatalf("legacy command = %q; historical dispatch changed", got)
+	}
+}
+
+func TestComputeLifecyclePoolExplicitAdmissionAndStaleView(t *testing.T) {
+	backend := &verifiedLifecyclePoolBackend{&lifecyclePoolBackend{}}
+	p, id := bindLifecyclePool(t, backend, time.Now)
+	before := p.GetOrCreate(id)
+	before.BindSession(id)
+	if err := before.EnsureReady(id); err == nil || backend.acquires.Load() != 0 {
+		t.Fatal("readiness implicitly admitted compute")
+	}
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Call(id, "test", nil); err == nil {
+		t.Fatal("pre-admission view refreshed its epoch")
+	}
+	old := p.GetOrCreate(id)
+	if _, err := old.Call(id, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ReleaseRun(context.Background(), id, lease.Token); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.EnsureReady(id); err == nil {
+		t.Fatal("sealed readiness resumed")
+	}
+	next, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Token.Incarnation != lease.Token.Incarnation || next.Token.Epoch <= lease.Token.Epoch {
+		t.Fatal("bad warm handoff")
+	}
+	if _, err := old.Call(id, "test", nil); err == nil {
+		t.Fatal("stale tool reached successor")
+	}
+	if err := p.CancelRun(context.Background(), id, lease.Token); err == nil {
+		t.Fatal("stale cancel accepted")
+	}
+	if err := p.CancelRun(context.Background(), id, next.Token); err != nil {
+		t.Fatal(err)
+	}
+	if backend.destroys.Load() != 1 {
+		t.Fatal("cancellation retained authority")
+	}
+}
+func TestComputeLifecyclePoolRequiresRevocationReceipt(t *testing.T) {
+	backend := &lifecyclePoolBackend{}
+	p, id := bindLifecyclePool(t, backend, time.Now)
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ReleaseRun(context.Background(), id, lease.Token); !errors.Is(err, ErrComputeContainmentUnsupported) {
+		t.Fatalf("release: %v", err)
+	}
+	if backend.destroys.Load() != 1 {
+		t.Fatal("missing receipt retained compute")
+	}
+}
+func TestComputeLifecyclePoolIdleClockBusyAndShutdownJoin(t *testing.T) {
+	backend := &verifiedLifecyclePoolBackend{&lifecyclePoolBackend{}}
+	var clock atomic.Int64
+	clock.Store(time.Now().Unix())
+	p, id := bindLifecyclePool(t, backend, func() time.Time { return time.Unix(clock.Load(), 0) })
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(7200)
+	if err := p.EvictIdleRuns(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stops.Load() != 0 {
+		t.Fatal("model wait idle evicted")
+	}
+	if err := p.ReleaseRun(context.Background(), id, lease.Token); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(7200)
+	if err := p.EvictIdleRuns(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if backend.stops.Load() != 1 {
+		t.Fatal("idle compute not stopped")
+	}
+	lease, err = p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, finish, err := p.RunContext(context.Background(), id, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := make(chan error, 1)
+	go func() { joined <- p.Shutdown(context.Background()) }()
+	<-op.Done()
+	select {
+	case <-joined:
+		t.Fatal("shutdown did not join active operation")
+	default:
+	}
+	finish()
+	if err := <-joined; err != nil {
+		t.Fatal(err)
+	}
+	if p.GetOrCreate(id) != nil {
+		t.Fatal("shutdown admitted successor")
+	}
+}
+
+func TestComputeLifecyclePoolRejectsForgedHostScope(t *testing.T) {
+	backend := &verifiedLifecyclePoolBackend{&lifecyclePoolBackend{}}
+	p, id := bindLifecyclePool(t, backend, time.Now)
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := NewComputeRunScope(context.Background(), lease.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish, err := p.RunContext(context.Background(), id, ComputeLease{Token: lease.Token, Scope: forged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.CancelRun(context.Background(), id, lease.Token) }()
+	// Caller-provided Scope is never trusted. Cancellation must cancel and join
+	// the controller's actual registered scope, even if the caller supplied another.
+	<-ctx.Done()
+	select {
+	case <-done:
+		t.Fatal("forged scope bypassed host join")
+	default:
+	}
+	finish()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

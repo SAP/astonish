@@ -7,19 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/tools/remotecommand"
 )
 
@@ -30,20 +23,6 @@ const BotWorkspaceHelperImage = "python@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d4
 
 var _ sandbox.BotHomeWorkspaceBackend = (*K8sBackend)(nil)
 
-func (b *K8sBackend) botWorkspacePod(h *sandbox.BotHomeBinding, name string) *corev1.Pod {
-	deadline := int64(120)
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: b.cfg.Namespace, Annotations: map[string]string{"astonish.io/home-workspace": name}}, Spec: corev1.PodSpec{
-		RestartPolicy: corev1.RestartPolicyNever, ActiveDeadlineSeconds: &deadline, AutomountServiceAccountToken: botHomeBool(false),
-		Containers: []corev1.Container{{Name: containerName, Image: BotWorkspaceHelperImage, ImagePullPolicy: corev1.PullNever,
-			Command:         []string{"python3", "-I", "-c", "import time; time.sleep(120)"},
-			SecurityContext: &corev1.SecurityContext{RunAsUser: int64Ptr(0), AllowPrivilegeEscalation: botHomeBool(false), ReadOnlyRootFilesystem: botHomeBool(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
-			Resources:       corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi"), corev1.ResourceCPU: resource.MustParse("500m")}},
-			VolumeMounts:    []corev1.VolumeMount{{Name: volumeBotHome, MountPath: mountBotHome, SubPath: botHomeStorageSubPath(h)}},
-		}},
-		Volumes: []corev1.Volume{{Name: volumeBotHome, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.cfg.HomesPVCName}}}},
-	}}
-}
-
 func safeBotWorkspacePod(actual, expected *corev1.Pod) bool {
 	if !safeBotHomeReadPod(actual, expected) || actual.DeletionTimestamp != nil || actual.Annotations["astonish.io/home-workspace"] != expected.Name || actual.Spec.RestartPolicy != corev1.RestartPolicyNever || !reflect.DeepEqual(actual.Spec.ActiveDeadlineSeconds, expected.Spec.ActiveDeadlineSeconds) {
 		return false
@@ -52,141 +31,13 @@ func safeBotWorkspacePod(actual, expected *corev1.Pod) bool {
 	return c.ImagePullPolicy == corev1.PullNever && reflect.DeepEqual(c.Resources, e.Resources) && len(c.VolumeDevices) == 0 && len(c.Ports) == 0 && c.Lifecycle == nil && c.LivenessProbe == nil && c.ReadinessProbe == nil && c.StartupProbe == nil && actual.Spec.SecurityContext == nil
 }
 
-// The persistent attachment ledger excludes purge while a helper may still
-// write. Never release an ambiguous create or a helper whose deletion is not
-// proven; cleanup errors turn otherwise successful operations into failures.
+// Persistent workspace operations use signed file-service admission. Binding is
+// validated before request identity is added; no helper, exec or ledger is used.
 func (b *K8sBackend) workspace(ctx context.Context, h *sandbox.BotHomeBinding, q map[string]any, out any) (err error) {
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if h == nil {
-		return errors.New("sandbox/k8s: home binding required")
-	}
-	if err = b.validateBotHome(h); err != nil {
-		return err
-	}
-	if b.client == nil || b.restConfig == nil || b.execExecutorFactory == nil {
+	if q["op"] == "script" {
 		return sandbox.ErrBotHomeUnsupported
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	q["binding"] = h.Scope.Key()
-	q["owner"] = h.Ref
-	raw, err := json.Marshal(q)
-	if err != nil {
-		return err
-	}
-	compiled := sandbox.IsCompiledWorkspaceOperation(q["op"])
-	if compiled {
-		target, resolveErr := b.resolveBotHomeFileTarget(ctx, h)
-		if resolveErr != nil {
-			return resolveErr
-		}
-		if target != nil {
-			command := botHomeFilesCommand(h, mountBotHomeScope, true, q["op"] == "publish" || q["op"] == "write" || q["op"] == "knowledge-publish")
-			command[2] = "test \"${ASTONISH_POD_UID:-}\" = " + shellQuote(string(target.uid)) + "; " + strings.Replace(command[2], "--internal-scoped-home-files", "--internal-scoped-home-workspace", 1)
-			current, e := b.resolveBotHomeFileTarget(ctx, h)
-			if e != nil {
-				return e
-			}
-			if current == nil || *current != *target {
-				return errors.New("sandbox/k8s: workspace target changed")
-			}
-			return b.executeWorkspaceCommand(ctx, target.name, command, raw, out)
-		}
-	}
-	name := "astn-home-work-" + string(uuid.NewUUID())
-	token, err := b.reserveBotHome(ctx, h, name)
-	if err != nil {
-		return err
-	}
-	pods := b.client.CoreV1().Pods(b.cfg.Namespace)
-	expected := b.botWorkspacePod(h, name)
-	if compiled {
-		expected.Spec.Containers[0].Image = b.cfg.SandboxImage
-		expected.Spec.Containers[0].Command = []string{"/bin/sleep", "120"}
-		// The existing lock is opened read/write even on read operations.
-		// No public root is created by the compiled workspace reader.
-	}
-	var uid types.UID
-	submitted, settled := false, false
-	defer func() {
-		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
-		defer stop()
-		if !submitted {
-			err = errors.Join(err, b.cancelUnsubmittedBotHome(cleanup, h, token))
-			return
-		}
-		// No UID means creation was ambiguous: do not DELETE by name or erase its
-		// pending admission. An API server may still complete the original create.
-		if uid == "" {
-			return
-		}
-		current, getErr := pods.Get(cleanup, name, metav1.GetOptions{})
-		if getErr != nil && !apierrors.IsNotFound(getErr) {
-			err = errors.Join(err, getErr)
-			return
-		}
-		if getErr == nil && current.UID != uid {
-			err = errors.Join(err, errors.New("sandbox/k8s: workspace cleanup identity changed"))
-			return
-		}
-		zero := int64(0)
-		e := pods.Delete(cleanup, name, metav1.DeleteOptions{GracePeriodSeconds: &zero, Preconditions: &metav1.Preconditions{UID: &uid}})
-		if e != nil && !apierrors.IsNotFound(e) {
-			err = errors.Join(err, fmt.Errorf("workspace cleanup: %w", e))
-			return
-		}
-		if !settled {
-			return
-		}
-		err = errors.Join(err, b.releaseBotHomePod(cleanup, h, name))
-	}()
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	submitted = true
-	created, e := pods.Create(ctx, expected, metav1.CreateOptions{})
-	if e != nil {
-		return e
-	}
-	uid = created.UID
-	if uid == "" {
-		return errors.New("sandbox/k8s: workspace helper has no UID")
-	}
-	if !safeBotWorkspacePod(created, expected) {
-		return errors.New("sandbox/k8s: workspace helper admission changed")
-	}
-	if err = b.settleBotHome(ctx, h, token); err != nil {
-		return err
-	}
-	settled = true
-	for {
-		current, e := pods.Get(ctx, name, metav1.GetOptions{})
-		if e != nil {
-			return e
-		}
-		if current.UID != uid || !safeBotWorkspacePod(current, expected) {
-			return errors.New("sandbox/k8s: workspace helper changed")
-		}
-		if current.Status.Phase == corev1.PodRunning && len(current.Status.ContainerStatuses) == 1 && current.Status.ContainerStatuses[0].Name == containerName && current.Status.ContainerStatuses[0].Ready && current.Status.ContainerStatuses[0].State.Running != nil {
-			break
-		}
-		if current.Status.Phase == corev1.PodFailed || current.Status.Phase == corev1.PodSucceeded {
-			return errors.New("sandbox/k8s: workspace helper terminated")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	command := []string{"python3", "-I", "-c", botWorkspaceProgram}
-	if compiled {
-		command = botHomeFilesCommand(h, mountBotHome, true, q["op"] == "publish" || q["op"] == "write" || q["op"] == "knowledge-publish")
-		command[2] = strings.Replace(command[2], "--internal-scoped-home-files", "--internal-scoped-home-workspace", 1)
-	}
-	return b.executeWorkspaceCommand(ctx, name, command, raw, out)
+	return b.botStorage.JSON(ctx, h, sandbox.FileServiceWorkspace, q, nil, out, func(commit func() error) error { return commit() })
 }
 
 func (b *K8sBackend) executeWorkspaceCommand(ctx context.Context, name string, command []string, raw []byte, out any) (err error) {

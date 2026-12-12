@@ -1,5 +1,93 @@
 # Bots Architecture
 
+## Shared retained files and safe warm execution
+
+New Bots use the persistent Linux file service on the deployment's one shared
+Docker named volume or Kubernetes PVC. `BotFileService` registers a versioned
+binding using the canonical Home session UUID and generation UUID:
+`v1/orgs/<org>/{users,teams}/<owner>/sessions/<home-session>/<generation>/`.
+Workload-visible bytes live in `public/`; protected content, knowledge, Task state
+and receipts live in separately confined `private/`, with service-only durable
+operation controls in `control/`. Compute mounts only its public subtree.
+Authenticated API/tools resolve current owner/team membership and exact saved
+binding, not a viewer-selected path or model-authored storage reference. Read/list,
+preview/download and protected storage maintenance do not start execution or
+per-operation helpers, and Files refresh does not renew compute idle time.
+
+There is **no Bot migration or legacy Bot adapter**. Existing development data is
+not adopted, rewritten or deleted. Released **Chat** sessions instead retain
+explicit legacy adapters and their recorded recipe/storage, including historical
+compute-dependent arbitrary-rootfs access; this exception is not a universal
+compute-independent read guarantee. Older attachment descriptions below apply to
+legacy/source adapters, not new shared Bot storage. Local Code stays host-backed.
+
+Managed compute is daemon-owned, owner/recipe-scoped and reusable only after exact
+clean release. Each assignment receives fresh run UUID/epoch authority bound to
+physical incarnation; durable Bot admission/release controls pin immutable container
+ID/pod UID. The protected Linux supervisor enforces cgroup v2 descendants, idmapped
+public mounts and UID/GID 1000 without exposing private state or its socket/worker
+binary. Seal, cancel/join, empty-cgroup proof and scoped-authority revocation precede
+warm confirmation. Quiesced alone is not WarmIdle. Failed joins, transport loss,
+cancellation or uncertain restart state require fencing and exact teardown rather
+than handoff/replay. Stale cleanup cannot kill successor authority.
+
+Verified warm compute stops after inactivity without deleting retained files;
+active operations cannot be idle-evicted. Studio settings/model/catalog Reset does
+not close the borrowed execution owner. Resource release does not change the
+existing immutable artifact/report three-signal gate, atomic canonical final/status
+commit or zero post-final assignment dispatch. See [backend boundaries](sandbox-backends.md#current-shared-storage-and-managed-compute-boundary)
+and [acceptance evidence](testing.md#shared-files-and-compute-acceptance--2026-12-09).
+Docker acceptance is recorded separately; live Kubernetes remains prerequisite-blocked.
+
+### Retained Home retirement is not warm release
+
+A SQL executor marked **Released** has relinquished assignment authority; it does
+not prove that its warm container or pod is physically absent. Authorized Home
+retention/deletion must reconcile surviving compute before the separate signed
+file purge. `BotHomeManager.Delete` first authorizes and validates the exact saved
+Home, then projects its SQL personal/team scope into cleanup context bound to that
+full backend binding. Personal ownership remains the UserID even when authenticated
+OrgID/TeamID metadata is present; team ownership remains TeamID. The projection
+neither changes tenant metadata nor rewrites the ComputeRunToken. Historical
+empty-scope internal callers assert no projected ownership; trusted backend callers
+use their canonical storage binding instead, never token-derived owner inference.
+
+Kubernetes retirement permanently closes admission for the exact Home generation,
+freezes pod UID/resourceVersion and full run token, and rechecks live authorization
+before UID/resourceVersion-preconditioned destruction. Only positive physical
+absence, joined local transports and retired attachment/recovery metadata permit
+purge. Stale cleanup cannot destroy a replacement or successor epoch. A missing
+attachment/recovery ledger leaves a durable missing-history marker and blocks purge
+permanently; an empty scan is not recovered history. There is no migration,
+reconstruction/adoption shortcut or automatic deletion of old development data.
+The configured persistent file service is a legitimate shared-root attachment,
+positively identified by its endpoint pod UID, authenticated command/key and exact
+mount—not by labels alone. Other ambiguous/shared-root attachments block cleanup.
+
+Retirement preserves the original scoped hierarchy and immutable file references:
+`v1/orgs/<org>/{users,teams}/<owner>/sessions/<home-session>/<generation>/`
+with distinct `public/`, `private/` and `control/` roots. Compute reconciliation does
+not start a file helper or rewrite storage paths; signed purge is separately
+reauthorized and never removes siblings or the shared volume/PVC.
+
+New managed Docker/Kubernetes Homes classify storage from the just-authorized
+Bot's explicit `Scope`, not from ambient TeamID: personal Bots use
+`orgs/<org>/users/<UserID>` even when TeamID is populated; team Bots use
+`orgs/<org>/teams/<TeamID>`. `NewOwnedSessionBinding` records that classification
+in the canonical opaque reference and includes ownership in its deterministic
+generation, with the canonical Home session as the session component. Ent content
+selection rejects marked references inconsistent with the authorized SQL Bot scope
+before opening content or persisting routing; the marker itself grants no authority.
+
+An already registered Home is recovered by its exact saved reference, not replaced
+by a new allocation. Existing unmarked shared references still validate against the
+historical `NewSessionBinding` constructor and retain their recorded location,
+including historical personal-platform team paths. No tree is reinterpreted,
+migrated or automatically deleted. Source-based restore preserves the original
+owner, session and marker (or its absence), changing only generation. Focused
+constructor/SQL tests do not certify live Docker/Kubernetes storage or cleanup;
+both-backend live acceptance remains required.
+
 ## Accounting-only execution and scheduler boundaries
 
 Production Bot model dispatch uses actual-usage accounting: no token estimation,
@@ -110,6 +198,12 @@ Normal and same-worker correction journeys bind exact original screenshot bytes 
 
 An ordinary joined failed JavaScript, shell or MCP invocation does not settle consequential effects or permit recovery. Completion recovery requires a successful returned result or typed pinned read-only provenance supplied by the trusted concrete implementation/classifier; failure text, tool names and returned JSON cannot supply that provenance. Definitive exact nonexecution and independently verified settled outcomes retain their separate authority. The progress producer and API receipt consumer use the same invocation-bound receipt contract. Read-only joined failures remain correctable without certifying source facts, screenshot contents, successful effects or task completion; detached, canceled and unsafe operations remain fenced.
 
+A one-shot sandbox `shell_command` whose process the trusted built-in transport observed exit (an exit status, including non-zero, or a timeout kill) carries typed `ToolInvocationExitedProcess` provenance. Its output and exit status are returned to the agent as ordinary tool feedback so the Employee diagnoses, fixes and runs again; the run is never stopped as "uncertain" for a joined shell exit. This is not success or effect evidence. Transport errors, cancellation, interactive waits, background sessions and same-named non-sandbox tools never receive it (`TestBotShellExitedProcessRecovers`).
+
+A failed or partial run never ends silently. When the Employee presentation turn settles but its answer is rejected, the presentation is recorded unavailable immediately instead of waiting for authority expiry. The neutral no-answer terminal state then carries `terminal_message`: the exact server-built, integrity-checked canonical fallback explanation and next step (never model prose, never Employee speech). Studio `BotTerminalStatus` and the terminal TUI render it beside the neutral label (`TestNeutralTerminalMessageNeverSilent`). Presentation prompts ask for plain site names, and URL schemes are stripped from the answer before validation rather than rejecting it.
+
+`publish_file` argument errors (absolute paths, missing title/purpose/summary) are recorded as exact nonexecution with corrective feedback, so the Employee fixes the call instead of the run stopping. Docker Bot executors set `ASTONISH_BOT_HOME=1` so the canonical entrypoint binds the retained Home over `/root` (including the supervised public view); without it, files saved under `$HOME` landed in disposable compute and could not be published. Closing a file-service read stream early (for example the bounded media-type prefix read during publication) is not reported as a failure.
+
 ## Read-only browser condition timeout recovery
 
 The scoped first-party `browser_wait_for` handler selects protected CDP evaluation from trusted Bot run identity, not a model-supplied flag. Every condition evaluation uses `Runtime.evaluate` with `throwOnSideEffect`; it never retries without protection, awaits a promise or enables user gestures. The scoped wrapper records an unavailable-condition observation only after the protected handler has joined and returned a negative condition timeout or CDP's exact side-effect rejection. A rejection establishes that the protected check was refused, not that arbitrary JavaScript is read-only or that any page condition succeeded. Transport errors, cancellation, startup failures and detached outer browser timeouts carry no such proof and retain the normal uncertainty boundary. Ordinary Chat/Code calls remain unchanged.
@@ -142,6 +236,8 @@ Home preparation failures are durably classified as `BotReportFailureHomePrerequ
 
 
 Preparation caches only immutable first-party `(group, name)` declaration identities, keyed by the skills/sub-agent feature flags. It never caches executables, request scope, settings, disables, credentials, authority or dynamic configured-search/MCP/A2A metadata. Configured Perplexity membership is added from each invocation’s current selection without constructing a provider; its exact `configured_search` group shares executable bare/qualified disable matching, including the bare mandate identity. `newProductionBotMandatePolicy` obtains one fresh `DiscoverBotChatToolResources` result per resolution and reuses that invocation's disable filter after composing baseline and Bot extensions; catalog growth must not multiply scoped discovery reads. Missing cached integration metadata supplies no authority, and scoped-store/malformed-metadata errors fail closed.
+
+Because the durable task mandate is the only tool ceiling for a title-started or task run, this composition is what grants a new Bot the same default scoped Chat tools as the owner's Chat (including `browser_*`, file and shell tools). v3.9.4 lacked it, so such Bots were refused `browser_navigate`/`browser_resize` ("not in allowed_tools") and asked the owner for a configuration proposal; `TestProductionMandatePolicyIncludesDefaultChatBrowserTools` pins the default. Existing mandates are not rewritten. Bot runs bind the scoped browser manager to the durable executor admission's run context (`BotComputeRunContextPool`), not only to Chat compute turns; unadmitted legacy Bots keep the managed-pool browser denial.
 
 Pure declaration packing performs **zero authority reads**. Only closed, exact concrete metadata-only tools/toolsets and recursively proven internal forwarding wrappers qualify; a public metadata-only claim, embedded recognized tool, name match or unknown wrapper is not proof. Schema packing is not dispatch permission. Actual model submission and tool execution still recheck fresh owner/membership, policy, live lease, isolation, cancellation, credential and budget authority at their existing boundaries.
 

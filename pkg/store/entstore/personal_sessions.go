@@ -27,6 +27,7 @@ import (
 type personalSessionStore struct {
 	client             *personalent.Client
 	content            *botContentCodec
+	fileScope          *sessionFileScope
 	redactFn           func(string) string
 	cacheDiagnosticsMu sync.Mutex
 }
@@ -226,6 +227,9 @@ func (ss *personalSessionStore) Create(ctx context.Context, req *adksession.Crea
 	}
 
 	// Initialize state from request.
+	if _, reserved := req.State[store.FileStorageMetadataKey]; reserved {
+		return nil, store.ErrBotForbidden
+	}
 	state := req.State
 	if state == nil {
 		state = make(map[string]any)
@@ -562,7 +566,7 @@ func (ss *personalSessionStore) ListChildren(ctx context.Context, parentID strin
 }
 
 func (ss *personalSessionStore) AddSessionMeta(ctx context.Context, meta store.SessionMeta) error {
-	if meta.HasBotLinkage() {
+	if meta.HasBotLinkage() || meta.FileStorage != nil {
 		return store.ErrBotForbidden
 	}
 	id := meta.ID
@@ -619,7 +623,11 @@ func (ss *personalSessionStore) UpdateSessionMeta(ctx context.Context, sessionID
 
 	meta := personalEntSessionToMeta(ent)
 	original := meta
+	original.FileStorage = meta.FileStorage.Clone()
 	fn(&meta)
+	if !sameSessionFileBinding(meta.FileStorage, original.FileStorage) || (original.FileStorage != nil && (meta.ID != original.ID || meta.UserID != original.UserID || meta.AppName != original.AppName)) {
+		return store.ErrBotForbidden
+	}
 	if meta.BotID != original.BotID || meta.BotRunID != original.BotRunID || meta.Purpose != original.Purpose || meta.Retention != original.Retention || (original.HasBotLinkage() && (meta.UserID != original.UserID || meta.ParentID != original.ParentID)) {
 		return store.ErrBotForbidden
 	}
@@ -632,13 +640,14 @@ func (ss *personalSessionStore) UpdateSessionMeta(ctx context.Context, sessionID
 		}
 	}
 
-	mdMap := ent.Metadata
+	mdMap := maps.Clone(ent.Metadata)
 	if mdMap == nil {
 		mdMap = map[string]interface{}{}
 	}
 	mdMap["app_name"] = meta.AppName
 
 	return ss.client.Session.UpdateOneID(sessionID).
+		Where(sessionMetadataEqual(ent.Metadata)).
 		SetNillableUserID(userID).
 		SetTitle(meta.Title).
 		SetMessageCount(meta.MessageCount).
@@ -974,6 +983,9 @@ func (ss *personalSessionStore) encodeStoredEvent(ctx context.Context, id string
 }
 
 func (ss *personalSessionStore) appendEventInternal(ctx context.Context, sessionID string, event *adksession.Event) error {
+	if _, reserved := event.Actions.StateDelta[store.FileStorageMetadataKey]; reserved {
+		return store.ErrBotForbidden
+	}
 	botID, err := ss.sessionContentBinding(ctx, sessionID)
 	if err != nil {
 		return err
@@ -1021,6 +1033,7 @@ func (ss *personalSessionStore) appendEventInternal(ctx context.Context, session
 // personalEntSessionToMeta converts a personal Session entity to store.SessionMeta.
 func personalEntSessionToMeta(e *personalent.Session) store.SessionMeta {
 	m := store.SessionMeta{
+		FileStorage:  projectSessionFileBinding(e.Metadata),
 		ID:           e.ID,
 		AppName:      extractAppName(e.Metadata),
 		CreatedAt:    e.CreatedAt,

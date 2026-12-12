@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"path"
@@ -145,7 +146,7 @@ type ChatRuntimeHooks struct {
 // Every invocation creates a new agent, catalog, delegation manager and model-bound
 // callbacks; neither a tenant model nor a mutable agent is installed globally.
 func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogResources, onChild func(string, string)) api.StudioChatRuntimeFactory {
-	return func(ctx context.Context, req api.StudioChatRuntimeRequest) (*api.StudioChatRuntime, error) {
+	return func(ctx context.Context, req api.StudioChatRuntimeRequest) (_ *api.StudioChatRuntime, err error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -172,6 +173,48 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			}
 		}
 		r := resources
+		// Resolve server-owned storage only after authenticated binding. Never
+		// inherit a bootstrap session's workspace or infer shared storage on error.
+		cfg.SessionWorkspaceBinding = nil
+		if bindings, ok := req.SessionService.(store.SessionFileBindingStore); ok {
+			cfg.SessionWorkspaceBinding, err = bindings.GetSessionFileBinding(bound, req.SessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if cfg.SessionWorkspaceBinding != nil && cfg.SessionWorkspaceBinding.ResourceID != req.SessionID {
+			return nil, fmt.Errorf("Chat workspace session mismatch")
+		}
+		turn, err := BeginChatComputeTurn(bound, &cfg, &r)
+		if err != nil {
+			return nil, err
+		}
+		transferred := false
+		defer func() {
+			if turn != nil && !transferred {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(bound), 30*time.Second)
+				defer cancel()
+				err = errors.Join(err, turn.Finish(cleanupCtx, false))
+			}
+		}()
+		hooks := ChatRuntimeHooks{}
+		if turn != nil {
+			r.Pool, bound, hooks.Context = turn.Pool, turn.Context, turn
+			for _, group := range req.Inputs.RequestToolGroups() {
+				for _, ts := range group.Toolsets {
+					if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
+						lazy.SetSandboxPool(turn.Pool)
+					}
+					if closer, ok := ts.(interface {
+						CleanupSessionRun(context.Context, string) error
+					}); ok {
+						if err := turn.RegisterCloser(func(call context.Context) error { return closer.CleanupSessionRun(call, req.SessionID) }); err != nil {
+							return nil, err
+						}
+					}
+				}
+			}
+		}
 		r.Prepared, r.LLM = false, req.LLM
 		r.Groups = nil // request MCP/A2A groups come exclusively from Inputs
 		// Studio Chat is owner-personal (matching the API's ResourceScopePersonal
@@ -216,13 +259,13 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			flows = &scopedChatFlowContinuation{}
 		}
 		d.flowContinuation = flows
-		runtime, err := NewScopedChatRuntime(bound, d, ChatRuntimeHooks{})
+		runtime, err := NewScopedChatRuntime(bound, d, hooks)
 		if err != nil {
 			publish(flows)
 			return nil, err
 		}
 		var once sync.Once
-		return &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: func() {
+		cleanup := func() {
 			once.Do(func() {
 				runtime.Cleanup()
 				if len(flows.sessions) == 0 {
@@ -231,7 +274,24 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 					publish(flows)
 				}
 			})
-		}}, nil
+		}
+		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup}
+		if turn != nil {
+			api.BindStudioChatLifecycle(ctx, result, func(call context.Context, completed bool) error {
+				// Join runtime-owned delegates/flows before attested transport and
+				// descendant cleanup. Void cleanup itself grants no release proof.
+				cleanup()
+				return turn.Finish(call, completed)
+			})
+			result.Cleanup = func() {
+				call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				_ = result.Finish(call, false)
+				cleanup()
+			}
+		}
+		transferred = true
+		return result, nil
 	}
 }
 
@@ -439,6 +499,46 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		browserCleanup, err = prepareScopedChatBrowser(ctx, &cfg, d.SessionID, &r, d.Inputs)
 		if err != nil {
 			return nil, err
+		}
+		if turn, ok := hooks.Context.(*ChatComputeTurn); ok {
+			if err := r.BrowserManager.BindRun(turn.Context, d.SessionID); err != nil {
+				return nil, err
+			}
+			closeBrowser := r.BrowserManager.RunCloser(d.SessionID)
+			cleanupBrowser := browserCleanup
+			if err := turn.RegisterCloser(func(call context.Context) error {
+				err := closeBrowser(call)
+				cleanupBrowser()
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			// Do not erase transport/process handles through the void adapter
+			// before their error-returning joined closer has observed them.
+			browserCleanup = nil
+		} else if admitted, ok := r.Pool.(sandbox.BotComputeRunContextPool); ok {
+			// Bot runs are admitted by the durable executor bridge, not a Chat
+			// turn. Bind browser launches to that admitted run's context; an
+			// unadmitted (legacy) Bot keeps the managed-pool denial.
+			owner := sandbox.CanonicalSessionID(r.Pool.GetOrCreate(d.SessionID), d.SessionID)
+			runCtx, finish, runErr := admitted.BotComputeRunContext(ctx, owner)
+			if runErr == nil {
+				if err := r.BrowserManager.BindRun(runCtx, owner); err != nil {
+					finish()
+					return nil, err
+				}
+				closeBrowser := r.BrowserManager.RunCloser(owner)
+				cleanupBrowser := browserCleanup
+				browserCleanup = func() {
+					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					_ = closeBrowser(call)
+					finish()
+					cleanupBrowser()
+				}
+			} else if !errors.Is(runErr, sandbox.ErrComputeContainmentUnsupported) && !errors.Is(runErr, sandbox.ErrComputeLifecycleStale) {
+				return nil, runErr
+			}
 		}
 		delegates = &scopedChatDelegates{pool: r.Pool, browser: r.BrowserManager}
 		previousChild := d.OnChildSession
@@ -1004,6 +1104,10 @@ type scopedChatFlowTurn struct {
 	mu     sync.Mutex
 	err    error
 	cancel context.CancelFunc
+	// parent is the invoking tool context. Custom contexts propagate
+	// cancellation to derived children asynchronously, so each nested step
+	// checks it synchronously before any authorization or grant consumption.
+	parent context.Context
 }
 type scopedChatFlowTurnKey struct{}
 
@@ -1017,7 +1121,31 @@ func (g *scopedChatFlowTurn) fail(err error) {
 		}
 	}
 }
-func (g *scopedChatFlowTurn) failure() error { g.mu.Lock(); defer g.mu.Unlock(); return g.err }
+
+// scopedChatFlowRunContext latches the invoking context's cancellation into Err
+// synchronously; Done still closes through the ordinary WithCancel link.
+type scopedChatFlowRunContext struct {
+	context.Context
+	parent context.Context
+}
+
+func (c scopedChatFlowRunContext) Err() error {
+	if err := c.parent.Err(); err != nil {
+		return err
+	}
+	return c.Context.Err()
+}
+
+func (g *scopedChatFlowTurn) failure() error {
+	if g.parent != nil {
+		if err := g.parent.Err(); err != nil {
+			g.fail(err)
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.err
+}
 
 type scopedChatFlowTool struct {
 	chatRuntimeRunnable
@@ -1069,7 +1197,11 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 	runCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(f.lifetime, cancel)
 	defer func() { stop(); cancel() }()
-	guard := &scopedChatFlowTurn{cancel: cancel}
+	guard := &scopedChatFlowTurn{cancel: cancel, parent: ctx}
+	// Custom invocation contexts propagate cancellation to WithCancel children
+	// on a goroutine. Engine pre-dispatch guards consult runCtx.Err() before
+	// consuming exact grants, so check the invoking context synchronously.
+	runCtx = scopedChatFlowRunContext{Context: runCtx, parent: ctx}
 	runCtx = context.WithValue(runCtx, scopedChatFlowTurnKey{}, guard)
 	defer func() {
 		if failure := guard.failure(); failure != nil {

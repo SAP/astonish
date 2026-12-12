@@ -493,7 +493,12 @@ func (p *compiledWorkspace) scriptOperation() (result any, err error) {
 	if err = p.quota(0, 0, nil); err != nil {
 		return nil, err
 	}
-	if err = unix.Renameat2(int(task.Fd()), stage, int(task.Fd()), "state", flags); err != nil {
+	if flags == unix.RENAME_EXCHANGE {
+		err = renameExchange(int(task.Fd()), stage, "state")
+	} else {
+		err = renameNoReplace(int(task.Fd()), stage, int(task.Fd()), "state")
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err = task.Sync(); err != nil {
@@ -1032,7 +1037,7 @@ func (p *compiledWorkspace) hostExchange(exchange func() error) (err error) {
 
 func (p *compiledWorkspace) ready() error {
 	return p.hostExchange(func() error {
-		if _, err := io.WriteString(p.out, "WORKSPACE_READY\n"); err != nil {
+		if err := fileServiceEngineReady(p.out, []byte("WORKSPACE_READY\n")); err != nil {
 			return err
 		}
 		line, err := workspaceFrame(p.in, 16)
@@ -1129,7 +1134,7 @@ func (p *compiledWorkspace) write(name string, b []byte, guard bool) error {
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		err = unix.Renameat2(int(d.Fd()), temp, int(d.Fd()), n, unix.RENAME_NOREPLACE)
+		err = renameNoReplace(int(d.Fd()), temp, int(d.Fd()), n)
 	} else {
 		if err != nil {
 			return err
@@ -1290,7 +1295,7 @@ func (p *compiledWorkspace) publish() (*BotHomeWorkspaceReceipt, error) {
 		if _, err = p.snapshotRevision(h, stage); err != nil {
 			return nil, err
 		}
-		if err = unix.Renameat2(int(d.Fd()), stage, int(d.Fd()), q.PublicationID, unix.RENAME_NOREPLACE); err != nil {
+		if err = renameNoReplace(int(d.Fd()), stage, int(d.Fd()), q.PublicationID); err != nil {
 			return nil, err
 		}
 		if err = d.Sync(); err != nil {
@@ -1719,7 +1724,12 @@ func (p *compiledWorkspace) knowledgeOperation() (result any, err error) {
 		}
 		flags = unix.RENAME_EXCHANGE
 	}
-	if err = unix.Renameat2(int(p.root.Fd()), stage, int(p.root.Fd()), ".knowledge", flags); err != nil {
+	if flags == unix.RENAME_EXCHANGE {
+		err = renameExchange(int(p.root.Fd()), stage, ".knowledge")
+	} else {
+		err = renameNoReplace(int(p.root.Fd()), stage, int(p.root.Fd()), ".knowledge")
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err = p.root.Sync(); err != nil {

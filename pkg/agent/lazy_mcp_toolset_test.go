@@ -18,6 +18,106 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
+type cancellingMCPBackend struct {
+	sandbox.Backend
+	entered chan struct{}
+	exited  chan struct{}
+}
+
+func (*cancellingMCPBackend) Kind() sandbox.BackendKind { return sandbox.BackendKindDocker }
+func (b *cancellingMCPBackend) ExecStreaming(ctx context.Context, _ string, _ sandbox.ExecStreamSpec) (sandbox.ExecStream, error) {
+	close(b.entered)
+	<-ctx.Done()
+	close(b.exited)
+	return nil, ctx.Err()
+}
+func TestLazyMCPToolset_CleanupCancelsStartup(t *testing.T) {
+	l, p := lazyMCPRoutingFixture(t)
+	b := &cancellingMCPBackend{entered: make(chan struct{}), exited: make(chan struct{})}
+	l.sandboxBackend = b
+	p.backend = nil // readiness uses only the existing client
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan error, 1)
+	go func() { started <- l.ensureServerStarted(ctx, "child") }()
+	<-b.entered
+	cleaned := make(chan struct{})
+	go func() { l.CleanupSession("child"); close(cleaned) }()
+	select {
+	case <-cleaned:
+	case <-time.After(200 * time.Millisecond):
+		cancel()
+		<-started
+		<-cleaned
+		t.Fatal("cleanup waited for startup mutex instead of cancelling startup")
+	}
+	<-b.exited
+	if err := <-started; !errors.Is(err, context.Canceled) {
+		t.Fatalf("startup error: %v", err)
+	}
+}
+
+func TestLazyMCPToolset_CleanupRunBoundedAndSealed(t *testing.T) {
+	l, _ := lazyMCPRoutingFixture(t)
+	b := &cancellingMCPBackend{entered: make(chan struct{}), exited: make(chan struct{})}
+	l.sandboxBackend = b
+	started := make(chan error, 1)
+	go func() { started <- l.ensureServerStarted(context.Background(), "child") }()
+	<-b.entered
+	if err := l.CloseRun(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := l.ensureServerStarted(context.Background(), "child"); err == nil {
+		t.Fatal("closed toolset restarted")
+	}
+}
+
+type failedCleanupMCPStream struct {
+	sandbox.ExecStream
+	err error
+}
+
+func (*failedCleanupMCPStream) Read([]byte) (int, error)    { return 0, io.EOF }
+func (*failedCleanupMCPStream) Write(p []byte) (int, error) { return len(p), nil }
+func (s *failedCleanupMCPStream) Close() error              { return s.err }
+func (*failedCleanupMCPStream) Wait() (int, error)          { return 0, nil }
+
+type failedCleanupMCPBackend struct {
+	sandbox.Backend
+	stream *failedCleanupMCPStream
+}
+
+func (*failedCleanupMCPBackend) Kind() sandbox.BackendKind { return sandbox.BackendKindDocker }
+func (b *failedCleanupMCPBackend) ExecStreaming(context.Context, string, sandbox.ExecStreamSpec) (sandbox.ExecStream, error) {
+	return b.stream, nil
+}
+func TestLazyMCPToolset_CleanupRetainsFailure(t *testing.T) {
+	failure := errors.New("shutdown failed")
+	b := &failedCleanupMCPBackend{stream: &failedCleanupMCPStream{err: failure}}
+	transport, _ := sandbox.NewBackendMCPTransport(b, "owner", config.MCPServerConfig{Command: "fixture"})
+	_, _ = transport.Connect(context.Background())
+	l := NewLazyMCPToolset("fixture", nil, config.MCPServerConfig{}, false)
+	l.sandboxBackend = b
+	l.perSession = map[string]*sessionMCPState{"child": {transport: transport}}
+	for i := 0; i < 2; i++ {
+		if err := l.CleanupSessionRun(context.Background(), "child"); !errors.Is(err, failure) {
+			t.Fatalf("lost failure: %v", err)
+		}
+	}
+	if l.perSession["child"] == nil {
+		t.Fatal("unproven cleanup discarded")
+	}
+	if err := l.ensureServerStarted(context.Background(), "child"); err == nil {
+		t.Fatal("failed cleanup allowed restart")
+	}
+	if err := l.CloseRun(context.Background()); !errors.Is(err, failure) {
+		t.Fatalf("global cleanup lost failure: %v", err)
+	}
+}
+
 func TestLazyMCPToolset_RemoteNodeScopesAndDenials(t *testing.T) {
 	for _, transport := range []string{"sse", "streamableHTTP"} {
 		for _, scenario := range []string{"success", "cancelled", "denied", "disabled", "missing-session", "readiness", "uncertain"} {

@@ -343,6 +343,14 @@ func (s *Supervisor) Execute(ctx context.Context, botID store.BotID, runID store
 	lease = latest
 	lost := renewalErr
 	mu.Unlock()
+	if joiner, ok := s.config.Runtime.(RunJoiner); ok {
+		cleanup, release := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		joinErr := joiner.JoinRun(cleanup, lease)
+		release()
+		if joinErr != nil {
+			return result, errors.Join(err, lost, runCtx.Err(), joinErr)
+		}
+	}
 	if lost != nil || runCtx.Err() != nil {
 		return result, errors.Join(err, lost, runCtx.Err())
 	}

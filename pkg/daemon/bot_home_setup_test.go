@@ -28,6 +28,8 @@ type setupHomeBackend struct {
 	bindings map[string]sandbox.BotHomeBinding
 }
 
+func (*setupHomeBackend) Kind() sandbox.BackendKind { return sandbox.BackendKind("controlled") }
+
 func (s *setupHomeBackend) EnsureBotHome(_ context.Context, scope sandbox.BotHomeScope) (*sandbox.BotHomeBinding, error) {
 	s.calls++
 	if s.before != nil {
@@ -67,7 +69,18 @@ func (s *setupHomeFilesBackend) ListBotHomeFiles(_ context.Context, h *sandbox.B
 	return &store.BotFilePage{Entries: []store.BotFileEntry{{Path: "MEMORY.md", Kind: store.BotFileRegular}}}, nil
 }
 
-type configuredSetupHomeBackend struct{ *regressionHomeBackend }
+type configuredSetupHomeBackend struct {
+	*regressionHomeBackend
+	ownership  store.BotScope
+	session    string
+	ownedCalls int
+}
+
+func (s *configuredSetupHomeBackend) EnsureBotHomeOwnedSession(ctx context.Context, scope sandbox.BotHomeScope, ownership store.BotScope, session string) (*sandbox.BotHomeBinding, error) {
+	s.ownership, s.session = ownership, session
+	s.ownedCalls++
+	return s.regressionHomeBackend.EnsureBotHome(ctx, scope)
+}
 
 func (s *configuredSetupHomeBackend) RecoverBotHome(ctx context.Context, h *sandbox.BotHomeBinding) error {
 	return s.setupHomeFilesBackend.RecoverBotHome(ctx, h)
@@ -85,6 +98,7 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	installDaemonPrivateContentFixture(t, db)
 	if info, err := os.Stat(filepath.Join(dir, "bot-content")); err != nil || !info.IsDir() {
 		t.Fatal("startup did not provision content storage", err)
 	}
@@ -131,7 +145,7 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 		}
 	}
 	unlockProvisioning()
-	backend := &configuredSetupHomeBackend{newRegressionHomeBackend(t)}
+	backend := &configuredSetupHomeBackend{regressionHomeBackend: newRegressionHomeBackend(t)}
 	if err := db.InstallBotContentHomeBackend(backend); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +291,9 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 			if provisioned.Status != store.BotActive || provisioned.Revision != 2 || provisioned.Home.ID == uuid.Nil || provisioned.Version != b.Version {
 				t.Fatalf("unsafe setup: %+v", provisioned)
 			}
+			if backend.ownership != store.BotScope(scope) || backend.session != b.HomeSessionID.String() || backend.bindings[b.ID.String()].Scope.TeamID != team.Slug {
+				t.Fatalf("authorized ownership/canonical session lost: ownership=%s session=%s", backend.ownership, backend.session)
+			}
 			probeURL := "/test-retained-files?scope=" + scope + "&bot=" + b.ID.String()
 			beforeReads := backend.calls
 			request("GET", probeURL, owner, "", 204)
@@ -289,11 +306,15 @@ func TestBotHomeSetupHTTPConfiguredDaemon(t *testing.T) {
 				t.Fatal("read provisioned or rebound storage")
 			}
 			request("GET", "/test-retained-files?scope="+other+"&bot="+b.ID.String(), owner, "", 403)
+			beforeOwnedRetry := backend.ownedCalls
 			again := request("POST", path+suffix, owner, `{"expected_revision":1}`, 200)
 			if again.Home != provisioned.Home || again.Revision != 2 {
 				t.Fatal("retry mutated home")
 			}
 			request("POST", path+suffix, owner, `{"expected_revision":2}`, 200)
+			if backend.calls != beforeReads || backend.ownedCalls != beforeOwnedRetry {
+				t.Fatal("registered retry allocated storage")
+			}
 			request("POST", "/api/studio/bots/"+b.ID.String()+"/versions"+suffix, owner, `{"expected_revision":2,"change_reason":"edit after setup","definition":{"charter":"Changed after home"}}`, 200)
 			request("POST", path+suffix, owner, `{"expected_revision":2}`, 409)
 			// Mutating configuration during the backend call must lose the registration CAS.

@@ -88,6 +88,7 @@ func TestBotPermanentDeleteHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	installDaemonPrivateContentFixture(t, db)
 	org := &store.Organization{ID: uuid.NewString(), Slug: "delete-test", Name: "Delete", Status: "active"}
 	if err = db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

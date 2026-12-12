@@ -90,6 +90,24 @@ func TestToolInvocationJoinedFailure(t *testing.T) {
 }
 
 func TestToolInvocationResultErrors(t *testing.T) {
+	// A joined sandbox shell exit is recoverable feedback, never success.
+	identity := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: uuid.NewString(), OrgSlug: "org", TeamSlug: "team"}
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, ToolExecutionMode: execution.ToolExecutionTrusted, AllowedTools: []string{"shell_command"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := execution.WithRunPolicy(execution.WithBotRunIdentity(context.Background(), identity), policy)
+	ctx, _ = WithToolOutcomes(ctx)
+	exited := map[string]any{"stdout": "", "exit_code": 1}
+	if !RecordToolInvocationCompletion(ctx, "exit", "shell_command", map[string]any{}, exited, nil, ToolInvocationExitedProcess) || ToolInvocationSucceeded(exited, nil) {
+		t.Fatal("joined shell exit not recoverable or became success")
+	}
+	if RecordToolInvocationCompletion(ctx, "cancel", "shell_command", map[string]any{}, exited, context.Canceled, ToolInvocationExitedProcess) {
+		t.Fatal("cancelled shell recovered")
+	}
+	if _, ok := TakeToolOutcome(ctx, "exit"); ok {
+		t.Fatal("exit minted effect attestation")
+	}
 	for _, result := range []map[string]any{nil, {"error": "failed"}, {"success": false}, {"exit_code": 1}, {"exit_code": nil}, {"isError": true}, {"result": map[string]any{"exit_code": 2}}, {"status": "failed"}} {
 		if ToolInvocationSucceeded(result, nil) {
 			t.Fatalf("negative result completed: %v", result)

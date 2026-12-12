@@ -53,6 +53,18 @@ data:
           resource: {{ printf "%s/api/mcp" (trimSuffix "/" $oauthIssuer) | quote }}
           {{- end }}
           {{- end }}
+    {{- if .Values.fileService.enabled }}
+    file_service:
+      enabled: true
+      storage_instance_id: {{ .Values.fileService.storageInstanceID | quote }}
+      audience: {{ .Values.fileService.audience | quote }}
+      endpoint: {{ printf "https://%s-files.%s.svc:9394" (include "astonish.fullname" .) (include "astonish.namespace.sandbox" .) | quote }}
+      signing_key_env: ASTONISH_FILE_SERVICE_KEY
+      ca_file: /etc/astonish-files-ca/ca.crt
+      kubernetes:
+        namespace: {{ include "astonish.namespace.sandbox" . | quote }}
+        pvc_name: {{ default .Values.fileService.storage.pvcName .Values.fileService.storage.existingClaim | quote }}
+    {{- end }}
     {{- if .Values.sandbox.enabled }}
     sandbox:
       backend: {{ .Values.sandbox.backend | quote }}
@@ -96,7 +108,9 @@ data:
         sandbox_image: {{ include "astonish.sandbox.image" . | quote }}
         layers_pvc_name: {{ .Values.sandbox.storage.layers.pvcName | quote }}
         uppers_pvc_name: {{ .Values.sandbox.storage.uppers.pvcName | quote }}
-        {{- if .Values.sandbox.storage.homes.enabled }}
+        {{- if .Values.fileService.enabled }}
+        homes_pvc_name: {{ default .Values.fileService.storage.pvcName .Values.fileService.storage.existingClaim | quote }}
+        {{- else if .Values.sandbox.storage.homes.enabled }}
         homes_pvc_name: {{ default .Values.sandbox.storage.homes.pvcName .Values.sandbox.storage.homes.existingClaim | quote }}
         {{- end }}
       {{- end }}

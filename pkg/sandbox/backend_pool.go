@@ -46,12 +46,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/SAP/astonish/pkg/store"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // The NDJSON request/response shapes are defined once on the package in
@@ -92,15 +97,19 @@ type backendPrepareAttempt struct {
 }
 
 type backendNodeClient struct {
-	backend    Backend
-	sessionID  string // immutable owner: pool construction or first direct bind
-	templateID string
-	layerChain []string
-	image      string
-	limits     ResourceLimits
-	sessionEnv map[string]string
-	botHome    *BotHomeBinding
-	executor   *botPoolExecutor
+	backend       Backend
+	sessionID     string // immutable owner: pool construction or first direct bind
+	templateID    string
+	layerChain    []string
+	image         string
+	limits        ResourceLimits
+	sessionEnv    map[string]string
+	botHome       *BotHomeBinding
+	workspace     *SessionWorkspace
+	executor      *botPoolExecutor
+	lifecycle     *ComputeLifecycle
+	lease         ComputeLease
+	computeConfig BackendPoolComputeConfig
 
 	mu                    sync.Mutex
 	state                 backendReadinessState
@@ -142,7 +151,9 @@ func (c *backendNodeClient) BindSession(sessionID string) {
 	if c.sessionID == "" {
 		c.sessionID = sessionID
 	}
-	c.startPrepareLocked()
+	if !c.managedLocked() {
+		c.startPrepareLocked()
+	}
 }
 
 // startPrepareLocked snapshots all inputs before starting backend I/O.
@@ -162,7 +173,7 @@ func (c *backendNodeClient) startPrepareLocked() *backendPrepareAttempt {
 	spec := SessionSpec{
 		SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID,
 		LayerChain: append([]string(nil), c.layerChain...), Image: c.image,
-		Limits: c.limits, Env: env, BotHome: c.botHome.Clone(),
+		Limits: c.limits, Env: env, BotHome: c.botHome.Clone(), Workspace: cloneSessionWorkspace(c.workspace),
 		NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...),
 	}
 	// BotHome is bound only after the caller authorizes the owner and run lease.
@@ -200,6 +211,18 @@ func (c *backendNodeClient) EnsureReadyContext(ctx context.Context, sessionID st
 		}
 		c.sessionID = sessionID
 	}
+	if c.managedLocked() {
+		lifecycle, lease := c.lifecycle, c.lease
+		c.mu.Unlock()
+		if lifecycle == nil || lease.Scope == nil {
+			return ErrComputeLifecycleBusy
+		}
+		snapshot := lifecycle.Snapshot()
+		if snapshot.State != ComputeActive || snapshot.Token != lease.Token {
+			return ErrComputeLifecycleStale
+		}
+		return nil // acquisition already prepared; never resume a sealed run here
+	}
 	a := c.attempt
 	if c.state != backendPreparing {
 		a = c.startPrepareLocked()
@@ -227,7 +250,7 @@ func (c *backendNodeClient) EnsureReadyContext(ctx context.Context, sessionID st
 func (c *backendNodeClient) SetNetworkAllowEndpoints(endpoints []NetworkAllowEndpoint) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.state == backendClosed || (c.state != backendUnbound && len(c.networkAllowEndpoints) > 0) {
+	if c.state == backendClosed || c.lifecycle != nil || (c.state != backendUnbound && len(c.networkAllowEndpoints) > 0) {
 		return
 	}
 	c.networkAllowEndpoints = append([]NetworkAllowEndpoint(nil), endpoints...)
@@ -344,9 +367,24 @@ func prepareBackendSession(ctx context.Context, backend Backend, spec SessionSpe
 // one NDJSON response. Stderr is logged but not propagated — in-sandbox
 // logs stay in-sandbox unless debug is explicitly wired.
 func (c *backendNodeClient) Call(sessionID, toolName string, args map[string]interface{}) (json.RawMessage, error) {
-	// Readiness belongs here as well as in NodeTool: direct callers must
-	// recover before dispatch. Never retry after Exec may have started.
-	if err := c.EnsureReady(sessionID); err != nil {
+	c.mu.Lock()
+	managed, lease := c.managedLocked(), c.lease
+	c.mu.Unlock()
+	return c.callRun(sessionID, toolName, args, managed, lease)
+}
+
+func (c *backendNodeClient) callRun(sessionID, toolName string, args map[string]interface{}, managed bool, lease ComputeLease) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), backendExecTimeout)
+	defer cancel()
+	if managed {
+		var finish func()
+		var err error
+		ctx, finish, err = c.runContext(ctx, lease)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+	} else if err := c.EnsureReadyContext(ctx, sessionID); err != nil {
 		return nil, err
 	}
 	owner := c.SandboxSessionID()
@@ -365,13 +403,20 @@ func (c *backendNodeClient) Call(sessionID, toolName string, args map[string]int
 	}
 	reqBytes = append(reqBytes, '\n')
 
-	ctx, cancel := context.WithTimeout(context.Background(), backendExecTimeout)
-	defer cancel()
-
 	spec := ExecSpec{
 		Command: []string{"astonish", "node"},
 		Stdin:   bytes.NewReader(reqBytes),
 	}
+	if managed {
+		// Managed launch must resolve to the canonical read-only workload binary,
+		// never a PATH-selected executable in the writable overlay.
+		spec.Command[0] = "/usr/local/bin/astonish"
+	}
+	c.mu.Lock()
+	if c.workspace != nil {
+		spec.WorkDir = c.workspace.MountPath
+	}
+	c.mu.Unlock()
 	res, err := c.backend.Exec(ctx, owner, spec)
 	if err != nil {
 		return nil, fmt.Errorf("backend exec: %w", err)
@@ -402,8 +447,18 @@ func (c *backendNodeClient) close() {
 	}
 	c.markClosedLocked()
 	sessionID, a := c.sessionID, c.attempt
-	executor := c.executor
+	executor, lifecycle, managed := c.executor, c.lifecycle, c.managedLocked()
 	c.mu.Unlock()
+	if managed {
+		if lifecycle != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := lifecycle.Shutdown(ctx); err != nil {
+				slog.Warn("compute shutdown failed", "session", sessionID, "error", err)
+			}
+		}
+		return // never destroy managed compute by a reusable name
+	}
 	// Cancellation prevents normal backends from creating after teardown. If a
 	// backend ignores cancellation, defer destruction until it actually exits.
 	destroy := func() {
@@ -549,23 +604,31 @@ func truncate(s string, n int) string {
 // (e.g. one pool per concurrent flow), and the Backend outlives any pool.
 // Cleanup only tears down sessions created by this pool's clients.
 type backendPool struct {
-	backend  Backend
-	limits   ResourceLimits
-	registry *SessionRegistry
+	backend       Backend
+	limits        ResourceLimits
+	registry      *SessionRegistry
+	computeConfig BackendPoolComputeConfig
 
-	mu        sync.Mutex
-	clients   map[string]*backendNodeClient // keyed by sessionID
-	homes     map[string]*BotHomeBinding    // staged without pinning template selection
-	executors map[string]*botPoolExecutor
-	closed    bool
+	mu             sync.Mutex
+	clients        map[string]*backendNodeClient // keyed by sessionID
+	workspaces     map[string]*SessionWorkspace
+	homes          map[string]*BotHomeBinding // staged without pinning template selection
+	executors      map[string]*botPoolExecutor
+	closed         bool
+	watchdogCancel context.CancelFunc
+	watchdogDone   chan struct{}
 }
 
 type botPoolExecutor struct {
-	mu          sync.Mutex
-	reservation store.BotExecutorReservation
-	commit      BotExecutorCommit
-	submitted   bool
-	identity    *store.BotExecutorIdentity
+	mu               sync.Mutex
+	reservation      store.BotExecutorReservation
+	commit           BotExecutorCommit
+	submitted        bool
+	identity         *store.BotExecutorIdentity
+	admissionStore   store.BotExecutorAdmissionStore
+	admissionContext context.Context
+	intent           store.BotExecutorSubmissionIntent
+	confirmRelease   func(context.Context, store.BotExecutorReleaseProof) error
 }
 
 func (p *backendPool) BindBotRunExecutor(sessionID string, r store.BotExecutorReservation, commit BotExecutorCommit) error {
@@ -621,6 +684,20 @@ func (p *backendPool) ReleaseBotRunExecutor(identity store.BotExecutorIdentity) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	p.mu.Lock()
+	c := p.clients[identity.Reservation.CanonicalSessionID]
+	p.mu.Unlock()
+	if c != nil {
+		c.mu.Lock()
+		e, lifecycle, lease := c.executor, c.lifecycle, c.lease
+		managed := e != nil && e.admissionStore != nil && e.reservation == identity.Reservation
+		c.mu.Unlock()
+		if managed && lifecycle != nil {
+			if err := lifecycle.CancelAndJoin(ctx, lease.Token); err != nil {
+				return err
+			}
+		}
+	}
 	if err := p.discardBotRunExecutor(ctx, identity.Reservation); err != nil {
 		return err
 	}
@@ -710,6 +787,9 @@ func (p *backendPool) SetBotHome(sessionID string, binding *BotHomeBinding) erro
 	if p.closed || sessionID == "" {
 		return fmt.Errorf("sandbox: bot home requires an open pool and session ID")
 	}
+	if p.workspaces[sessionID] != nil {
+		return fmt.Errorf("sandbox: conflicting session workspace")
+	}
 	c := p.clients[sessionID]
 	if c == nil {
 		if p.homes == nil {
@@ -723,10 +803,13 @@ func (p *backendPool) SetBotHome(sessionID string, binding *BotHomeBinding) erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.workspace != nil {
+		return fmt.Errorf("sandbox: conflicting session workspace")
+	}
 	if c.botHome.Equal(binding) {
 		return nil
 	}
-	if c.state != backendUnbound || c.botHome != nil {
+	if c.state != backendUnbound || c.lifecycle != nil || c.botHome != nil {
 		return fmt.Errorf("sandbox: bot home binding is immutable after binding or preparation")
 	}
 	c.botHome = binding.Clone()
@@ -781,15 +864,18 @@ func (p *backendPool) getOrCreate(sessionID, template string, chain []string, im
 				"existing", c.templateID,
 				"requested", template)
 		}
-		return c
+		return c.view()
 	}
 	c := newBackendNodeClient(p.backend, template, chain, image, p.limits, nil)
 	c.sessionID = sessionID // pin before any aliased child can bind
 	c.botHome = p.homes[sessionID].Clone()
+	c.workspace = cloneSessionWorkspace(p.workspaces[sessionID])
+	c.computeConfig = p.computeConfig
+	delete(p.workspaces, sessionID)
 	c.executor = p.executors[sessionID]
 	delete(p.homes, sessionID)
 	p.clients[sessionID] = c
-	return c
+	return c.view()
 }
 
 // Remove drops the cached client for sessionID (and any Alias entries that
@@ -801,8 +887,16 @@ func (p *backendPool) Remove(sessionID string) {
 	}
 	p.mu.Lock()
 	delete(p.homes, sessionID)
+	delete(p.workspaces, sessionID)
 	c, ok := p.clients[sessionID]
 	if !ok {
+		p.mu.Unlock()
+		return
+	}
+	c.mu.Lock()
+	managed := c.managedLocked()
+	c.mu.Unlock()
+	if managed {
 		p.mu.Unlock()
 		return
 	}
@@ -819,28 +913,11 @@ func (p *backendPool) Remove(sessionID string) {
 // closed. After Cleanup, GetOrCreate returns nil. The pool's Backend is
 // NOT closed (it is not owned).
 func (p *backendPool) Cleanup() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.Shutdown(ctx); err != nil {
+		slog.Warn("backend pool shutdown failed", "error", err)
 	}
-	p.closed = true
-	clients := p.clients
-	p.clients = nil
-	p.homes = nil
-	p.mu.Unlock()
-
-	// Destroy in parallel — session destroy can be slow (k8s pod delete +
-	// CephFS upper-layer persist) and flow Cleanup() blocks the caller.
-	var wg sync.WaitGroup
-	for _, c := range clients {
-		wg.Add(1)
-		go func(cc *backendNodeClient) {
-			defer wg.Done()
-			cc.close()
-		}(c)
-	}
-	wg.Wait()
 }
 
 // Alias maps a child session ID to the same backendNodeClient as the parent
@@ -932,3 +1009,576 @@ func (p *singleClientPool) Remove(_ string) {}
 // their own registry and org/team at wiring time (wireFleetSandbox), so there
 // is no per-session tenant resolution to perform here.
 func (p *singleClientPool) SetSessionScope(_, _, _ string) {}
+
+func cloneSessionWorkspace(w *SessionWorkspace) *SessionWorkspace {
+	if w == nil {
+		return nil
+	}
+	c := *w
+	return &c
+}
+
+// BindSessionWorkspace stages trusted, immutable storage before any preparation.
+func (p *backendPool) BindSessionWorkspace(id string, binding store.FileStorageBinding) error {
+	return p.BindSessionWorkspaceAt(id, binding, "/workspace")
+}
+
+// BindSessionWorkspaceAt accepts only a trusted launch-time work directory.
+func (p *backendPool) BindSessionWorkspaceAt(id string, binding store.FileStorageBinding, mountPath string) error {
+	w := &SessionWorkspace{Binding: binding, MountPath: mountPath}
+	if err := w.Validate(); err != nil {
+		return err
+	}
+	if binding.ResourceID != id || binding.BackendID != string(p.backend.Kind()) {
+		return fmt.Errorf("sandbox: workspace identity mismatch")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || id == "" {
+		return fmt.Errorf("sandbox: workspace requires open pool")
+	}
+	if p.workspaces == nil {
+		p.workspaces = make(map[string]*SessionWorkspace)
+	}
+	if c := p.clients[id]; c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.workspace != nil && *c.workspace == *w {
+			return nil
+		}
+		if c.state != backendUnbound || c.lifecycle != nil || c.workspace != nil || c.botHome != nil {
+			return fmt.Errorf("sandbox: workspace is immutable after preparation")
+		}
+		c.workspace = w
+		return nil
+	}
+	if p.homes[id] != nil {
+		return fmt.Errorf("sandbox: conflicting bot workspace")
+	}
+	if old := p.workspaces[id]; old != nil && *old != *w {
+		return fmt.Errorf("sandbox: workspace is immutable")
+	}
+	p.workspaces[id] = w
+	return nil
+}
+
+// managedLocked intentionally excludes released Chat bindings and local Code.
+func (c *backendNodeClient) managedLocked() bool {
+	return c.workspace != nil && c.workspace.Binding.Adapter == store.SharedFilesV1 || c.botHome != nil && strings.HasPrefix(c.botHome.Ref, botSharedRef)
+}
+
+// A view captures an epoch when fetched, not when a delayed callback executes.
+// Fetching before admission fails closed; callers must fetch again after Acquire.
+type computeRunClient struct {
+	client *backendNodeClient
+	lease  ComputeLease
+}
+
+func (c *backendNodeClient) view() ToolNodeClient {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.managedLocked() {
+		return c
+	}
+	return &computeRunClient{client: c, lease: c.lease}
+}
+func (v *computeRunClient) SandboxSessionID() string { return v.client.SandboxSessionID() }
+func (v *computeRunClient) GetBackend() Backend      { return v.client.backend }
+func (v *computeRunClient) BindSession(string)       {} // metadata is already pinned
+func (v *computeRunClient) EnsureReady(id string) error {
+	return v.EnsureReadyContext(context.Background(), id)
+}
+func (v *computeRunClient) EnsureReadyContext(ctx context.Context, _ string) error {
+	ctx, finish, err := v.client.runContext(ctx, v.lease)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	return ctx.Err()
+}
+func (v *computeRunClient) SetNetworkAllowEndpoints(e []NetworkAllowEndpoint) {
+	v.client.SetNetworkAllowEndpoints(e)
+}
+func (v *computeRunClient) Call(id, tool string, args map[string]interface{}) (json.RawMessage, error) {
+	return v.client.callRun(id, tool, args, true, v.lease)
+}
+
+func (c *backendNodeClient) runContext(ctx context.Context, lease ComputeLease) (context.Context, func(), error) {
+	c.mu.Lock()
+	lifecycle, owner, closed := c.lifecycle, c.sessionID, c.state == backendClosed
+	admitted := c.lease
+	c.mu.Unlock()
+	if closed {
+		return nil, nil, ErrComputeLifecycleClosed
+	}
+	if lifecycle == nil || lease.Scope == nil {
+		return nil, nil, ErrComputeLifecycleBusy
+	}
+	snapshot := lifecycle.Snapshot()
+	if snapshot.Token != lease.Token {
+		return nil, nil, ErrComputeLifecycleStale
+	}
+	if snapshot.State != ComputeActive {
+		return nil, nil, ErrComputeLifecycleBusy
+	}
+	if admitted.Token != lease.Token || admitted.Scope == nil {
+		return nil, nil, ErrComputeLifecycleStale
+	}
+	opCtx, finish, err := admitted.Scope.BeginOperation(ctx, lease.Token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if b, ok := c.backend.(ComputeRunContextBackend); ok {
+		bound, err := b.ComputeRunContext(opCtx, owner, lease.Token)
+		if err != nil {
+			finish()
+			return nil, nil, err
+		}
+		return bound, finish, nil
+	}
+	if b, ok := c.backend.(ComputeRunContextBinder); ok {
+		return b.BindComputeRunContext(opCtx, lease.Token), finish, nil
+	}
+	finish()
+	return nil, nil, ErrComputeContainmentUnsupported
+}
+
+func (c *backendNodeClient) lifecycleLocked() (*ComputeLifecycle, error) {
+	if c.lifecycle != nil {
+		return c.lifecycle, nil
+	}
+	if !c.managedLocked() {
+		return nil, ErrComputeContainmentUnsupported
+	}
+	b, ok := c.backend.(ComputeRunBackend)
+	if !ok {
+		return nil, ErrComputeContainmentUnsupported
+	}
+	if _, ok := c.backend.(ComputeRunContextBackend); !ok {
+		if _, ok := c.backend.(ComputeRunContextBinder); !ok {
+			return nil, ErrComputeContainmentUnsupported
+		}
+	}
+	// Durable Bot executor submission cannot be replaced by generic session creation.
+	// Until the backend's durable admission includes this epoch, reject rather than
+	// skip the SQL fence or adopt a preexisting executor.
+	if c.executor != nil && c.executor.admissionStore == nil {
+		return nil, ErrComputeContainmentUnsupported
+	}
+	var owner ComputeOwner
+	if c.workspace != nil {
+		binding := c.workspace.Binding
+		owner = ComputeOwner{Kind: ComputeOwnerChat, OrgID: binding.OrgID, Scope: binding.ResourceScope, OwnerID: binding.OwnerID, ResourceID: binding.ResourceID}
+	} else {
+		scope := c.botHome.Scope
+		owner = ComputeOwner{Kind: ComputeOwnerBot, OrgID: scope.OrgID, Scope: store.FileResourceTeam, OwnerID: scope.TeamID, ResourceID: scope.BotID}
+		if scope.TeamID == "" {
+			owner.OrgID = "local"
+			owner.Scope = store.FileResourceUser
+			owner.OwnerID = scope.UserID
+		}
+		if c.executor != nil {
+			r := c.executor.reservation
+			owner.OrgID = r.HomeScope.OrgID
+			owner.Scope, owner.OwnerID = store.FileResourceUser, r.HomeScope.UserID
+			if r.Home.Scope == store.BotScopeTeam {
+				owner.Scope, owner.OwnerID = store.FileResourceTeam, r.HomeScope.TeamID
+			}
+		}
+	}
+	spec := SessionSpec{SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID, LayerChain: append([]string(nil), c.layerChain...), Image: c.image, Limits: c.limits, Env: clonePoolEnv(c.sessionEnv), BotHome: c.botHome.Clone(), Workspace: cloneSessionWorkspace(c.workspace), NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...)}
+	if spec.BotHome != nil {
+		spec.OrgSlug = spec.BotHome.Scope.OrgID
+		spec.TeamSlug = spec.BotHome.Scope.TeamID
+		spec.UserID = spec.BotHome.Scope.UserID
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	recipe := RecipeDigest(fmt.Sprintf("%x", sha256.Sum256(raw)))
+	if c.executor != nil {
+		bridge, ok := c.backend.(BotComputeAdmissionBackend)
+		if !ok {
+			return nil, ErrComputeContainmentUnsupported
+		}
+		spec, c.executor.intent, err = bridge.BotComputeAdmissionSpec(c.executor.admissionContext, c.executor.reservation, spec)
+		if err != nil {
+			return nil, err
+		}
+		recipe = RecipeDigest(c.executor.intent.RecipeDigest)
+	}
+	cfg := c.computeConfig
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 15 * time.Minute
+	}
+	if cfg.CleanupTimeout <= 0 {
+		cfg.CleanupTimeout = 30 * time.Second
+	}
+	lifecycle, err := NewComputeLifecycle(ComputeLifecycleConfig{Owner: owner, Recipe: recipe, IdleTimeout: cfg.IdleTimeout, CleanupTimeout: cfg.CleanupTimeout, Now: cfg.Now, Callbacks: &ComputeLifecycleCallbacks{
+		Acquire: func(ctx context.Context, t ComputeRunToken, prev *ComputeRunToken) error {
+			return b.AcquireComputeRun(ctx, spec.SessionID, spec, t, prev)
+		},
+		TerminateAndVerify: func(ctx context.Context, t ComputeRunToken) error {
+			if err := b.TerminateComputeRun(ctx, spec.SessionID, t); err != nil {
+				return err
+			}
+			verifier, ok := c.backend.(ComputeRunRevocationVerifier)
+			if !ok {
+				return ErrComputeContainmentUnsupported
+			}
+			return verifier.VerifyComputeRunRevoked(ctx, spec.SessionID, t)
+		},
+		Destroy: func(ctx context.Context, t ComputeRunToken) error { return b.DestroyComputeRun(ctx, spec.SessionID, t) },
+		Stop:    func(ctx context.Context, t ComputeRunToken) error { return b.StopComputeRun(ctx, spec.SessionID, t) },
+	}})
+	if err == nil {
+		if c.executor != nil {
+			lifecycle.cfg.Callbacks.AcquireAuthority = func(ctx context.Context, provisional ComputeRunToken, previous *ComputeRunToken) (ComputeRunToken, error) {
+				e := c.executor
+				e.mu.Lock()
+				if previous != nil {
+					e.intent.Incarnation = uuid.UUID(previous.Incarnation)
+				}
+				defer e.mu.Unlock()
+				if e.submitted {
+					return provisional, store.ErrBotConflict
+				}
+				e.submitted = true // unknown submission is never replayable
+				var admitted = provisional
+				identity, submitErr := e.admissionStore.WithBotRunExecutorAdmissionCommit(e.admissionContext, e.reservation, e.intent, func(a store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
+					if a.Reservation != e.reservation || a.Intent != e.intent {
+						return nil, fmt.Errorf("callback admission differs: %w", store.ErrBotConflict)
+					}
+					admitted = ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: ComputeIncarnation(a.Intent.Incarnation), Epoch: ComputeRunEpoch(a.Epoch), RunID: a.Reservation.RunID}
+					if a.PreviousRelease != nil {
+						proof := a.PreviousRelease
+						prev := ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: ComputeIncarnation(proof.Ownership.Incarnation), Epoch: ComputeRunEpoch(proof.Epoch), RunID: proof.RunID}
+						if previous == nil || *previous != prev {
+							return nil, store.ErrBotConflict
+						}
+						previous = &prev
+						physical, err := c.backend.(BotComputeAdmissionBackend).BotComputeIdentity(ctx, a.Reservation, prev)
+						if err != nil {
+							return nil, err
+						}
+						ownership, err := a.Intent.Bind(*physical)
+						if err != nil || ownership != proof.Ownership {
+							return nil, store.ErrBotConflict
+						}
+					} else if previous != nil {
+						return nil, store.ErrBotConflict
+					}
+					if err := b.AcquireComputeRun(ctx, spec.SessionID, spec, admitted, previous); err != nil {
+						return nil, err
+					}
+					return c.backend.(BotComputeAdmissionBackend).BotComputeIdentity(ctx, a.Reservation, admitted)
+				})
+				if submitErr == nil {
+					e.identity = identity
+				}
+				if submitErr != nil {
+					return admitted, fmt.Errorf("durable Bot admission: %w", submitErr)
+				}
+				return admitted, nil
+			}
+			lifecycle.cfg.Callbacks.ConfirmRelease = func(ctx context.Context, token ComputeRunToken) error {
+				e := c.executor
+				if e.identity == nil || e.confirmRelease == nil {
+					return store.ErrBotUnsupported
+				}
+				ownership, err := e.intent.Bind(*e.identity)
+				if err != nil {
+					return err
+				}
+				return e.confirmRelease(ctx, store.BotExecutorReleaseProof{Ownership: ownership, RunID: token.RunID, RunFence: e.reservation.Fence, Epoch: uint64(token.Epoch), Generation: e.reservation.Generation})
+			}
+		}
+		c.lifecycle = lifecycle
+	}
+	return lifecycle, err
+}
+func clonePoolEnv(env map[string]string) map[string]string {
+	copy := make(map[string]string, len(env))
+	for k, v := range env {
+		copy[k] = v
+	}
+	return copy
+}
+
+func (p *backendPool) runClient(id string) (*backendNodeClient, error) {
+	if p.GetOrCreate(id) == nil {
+		return nil, ErrComputeLifecycleClosed
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, ErrComputeLifecycleClosed
+	}
+	return p.clients[id], nil
+}
+func (p *backendPool) AcquireRun(ctx context.Context, id string) (ComputeLease, error) {
+	c, err := p.runClient(id)
+	if err != nil {
+		return ComputeLease{}, err
+	}
+	c.mu.Lock()
+	if c.state == backendClosed {
+		c.mu.Unlock()
+		return ComputeLease{}, ErrComputeLifecycleClosed
+	}
+	lifecycle, err := c.lifecycleLocked()
+	c.mu.Unlock()
+	if err != nil {
+		return ComputeLease{}, err
+	}
+	snapshot := lifecycle.Snapshot()
+	lease, err := lifecycle.Acquire(ctx, snapshot.Token.Owner, snapshot.Token.Recipe)
+	if err != nil {
+		return ComputeLease{}, err
+	}
+	c.mu.Lock()
+	c.lease = lease
+	c.mu.Unlock()
+	p.startIdleWatchdog()
+	return lease, nil
+}
+func (p *backendPool) runLifecycle(id string) (*ComputeLifecycle, error) {
+	p.mu.Lock()
+	c := p.clients[id]
+	p.mu.Unlock()
+	if c == nil {
+		return nil, ErrComputeLifecycleStale
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lifecycle == nil {
+		return nil, ErrComputeLifecycleStale
+	}
+	return c.lifecycle, nil
+}
+func (p *backendPool) ReleaseRun(ctx context.Context, id string, t ComputeRunToken) error {
+	lifecycle, err := p.runLifecycle(id)
+	if err != nil {
+		return err
+	}
+	return lifecycle.Release(ctx, t)
+}
+func (p *backendPool) CancelRun(ctx context.Context, id string, t ComputeRunToken) error {
+	lifecycle, err := p.runLifecycle(id)
+	if err != nil {
+		return err
+	}
+	return lifecycle.CancelAndJoin(ctx, t)
+}
+func (p *backendPool) RegisterRunCloser(id string, t ComputeRunToken, closer func(context.Context) error) error {
+	lifecycle, err := p.runLifecycle(id)
+	if err != nil {
+		return err
+	}
+	return lifecycle.RegisterCloseRun(t, closer)
+}
+func (p *backendPool) RunContext(ctx context.Context, id string, lease ComputeLease) (context.Context, func(), error) {
+	p.mu.Lock()
+	c := p.clients[id]
+	p.mu.Unlock()
+	if c == nil {
+		return nil, nil, ErrComputeLifecycleStale
+	}
+	return c.runContext(ctx, lease)
+}
+
+// ConfigureComputeLifecycle is metadata-only and must precede client creation.
+func (p *backendPool) ConfigureComputeLifecycle(cfg BackendPoolComputeConfig) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || len(p.clients) > 0 {
+		return ErrComputeLifecycleBusy
+	}
+	p.computeConfig = cfg
+	return nil
+}
+
+// EvictIdleRuns is the daemon watchdog tick, not a file-access activity refresh.
+func (p *backendPool) EvictIdleRuns(ctx context.Context) error {
+	p.mu.Lock()
+	slots := make(map[*ComputeLifecycle]struct{})
+	for _, c := range p.clients {
+		c.mu.Lock()
+		if c.lifecycle != nil {
+			slots[c.lifecycle] = struct{}{}
+		}
+		c.mu.Unlock()
+	}
+	p.mu.Unlock()
+	var result error
+	for lifecycle := range slots {
+		snapshot := lifecycle.Snapshot()
+		if snapshot.State != ComputeWarmIdle {
+			continue
+		}
+		err := lifecycle.EvictIdle(ctx, snapshot.Token)
+		if !errors.Is(err, ErrComputeLifecycleBusy) && !errors.Is(err, ErrComputeLifecycleStale) {
+			result = errors.Join(result, err)
+		}
+	}
+	return result
+}
+
+// Shutdown joins managed lifecycle cleanup outside pool/client locks. The caller
+// owns the daemon shutdown context. Legacy sessions retain their old close path.
+func (p *backendPool) Shutdown(ctx context.Context) error {
+	p.mu.Lock()
+	p.closed = true
+	if p.watchdogCancel != nil {
+		p.watchdogCancel()
+	}
+	watchdogDone := p.watchdogDone
+	clients := make(map[*backendNodeClient]struct{})
+	for _, c := range p.clients {
+		clients[c] = struct{}{}
+	}
+	p.mu.Unlock()
+	var result error
+	if watchdogDone != nil {
+		if err := waitCompute(ctx, watchdogDone); err != nil {
+			return err
+		}
+	}
+	for c := range clients {
+		c.mu.Lock()
+		lifecycle, managed := c.lifecycle, c.managedLocked()
+		c.mu.Unlock()
+		if managed {
+			if lifecycle != nil {
+				result = errors.Join(result, lifecycle.Shutdown(ctx))
+			}
+			c.discard()
+		} else {
+			c.close()
+		}
+	}
+	return result
+}
+
+var _ ComputeRunPool = (*backendPool)(nil)
+
+func (p *backendPool) startIdleWatchdog() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.watchdogDone != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.watchdogCancel = cancel
+	p.watchdogDone = make(chan struct{})
+	done := p.watchdogDone
+	interval := time.Minute
+	if p.computeConfig.IdleTimeout > 0 && p.computeConfig.IdleTimeout/2 < interval {
+		interval = p.computeConfig.IdleTimeout / 2
+	}
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := p.EvictIdleRuns(ctx); err != nil {
+					slog.Warn("compute idle eviction failed", "error", err)
+				}
+			}
+		}
+	}()
+}
+
+func (p *backendPool) BindBotComputeAdmission(ctx context.Context, id string, r store.BotExecutorReservation, repo store.BotExecutorAdmissionStore) error {
+	h, err := BotExecutorHome(r)
+	if err != nil {
+		return err
+	}
+	if repo == nil || id != r.CanonicalSessionID {
+		return store.ErrBotInvalid
+	}
+	if _, ok := p.backend.(BotComputeAdmissionBackend); !ok {
+		return store.ErrBotUnsupported
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrComputeLifecycleClosed
+	}
+	old := p.executors[id]
+	if old != nil && old.reservation == r {
+		return nil
+	}
+	c := p.clients[id]
+	if c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.state == backendClosed || c.botHome == nil || !c.botHome.Equal(h) {
+			return store.ErrBotConflict
+		}
+		if c.lifecycle != nil {
+			snapshot := c.lifecycle.Snapshot()
+			if snapshot.State != ComputeWarmIdle && snapshot.State != ComputeStopped {
+				return ErrComputeLifecycleBusy
+			}
+		} else if c.state != backendUnbound {
+			return store.ErrBotConflict
+		}
+	}
+	e := &botPoolExecutor{reservation: r, admissionStore: repo, admissionContext: ctx}
+	if old != nil {
+		e.intent = old.intent
+	}
+	if c != nil {
+		c.executor = e
+	}
+	if p.executors == nil {
+		p.executors = make(map[string]*botPoolExecutor)
+	}
+	if p.homes == nil {
+		p.homes = make(map[string]*BotHomeBinding)
+	}
+	p.executors[id], p.homes[id] = e, h
+	return nil
+}
+func (p *backendPool) ReleaseBotComputeAdmission(ctx context.Context, identity store.BotExecutorIdentity, confirm func(context.Context, store.BotExecutorReleaseProof) error) error {
+	p.mu.Lock()
+	c := p.clients[identity.Reservation.CanonicalSessionID]
+	p.mu.Unlock()
+	if c == nil {
+		return ErrComputeLifecycleStale
+	}
+	c.mu.Lock()
+	e, lifecycle, lease := c.executor, c.lifecycle, c.lease
+	if e == nil || e.admissionStore == nil || e.identity == nil || *e.identity != identity || lifecycle == nil || confirm == nil {
+		c.mu.Unlock()
+		return ErrComputeLifecycleStale
+	}
+	e.confirmRelease = confirm
+	c.mu.Unlock()
+	return lifecycle.Release(ctx, lease.Token)
+}
+
+func (p *backendPool) BotComputeRunContext(ctx context.Context, id string) (context.Context, func(), error) {
+	p.mu.Lock()
+	c := p.clients[id]
+	p.mu.Unlock()
+	if c == nil {
+		return nil, nil, ErrComputeLifecycleStale
+	}
+	c.mu.Lock()
+	lease, e := c.lease, c.executor
+	c.mu.Unlock()
+	if e == nil || e.admissionStore == nil {
+		return nil, nil, ErrComputeContainmentUnsupported
+	}
+	return c.runContext(ctx, lease)
+}

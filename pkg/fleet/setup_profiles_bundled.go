@@ -33,7 +33,7 @@ func LoadBundledSetupProfiles() (map[string]*SetupProfile, error) {
 				continue
 			}
 			name := entry.Name()
-			if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
+			if !isBundledYAMLName(name) {
 				continue
 			}
 

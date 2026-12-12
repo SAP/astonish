@@ -3,17 +3,22 @@ package entstore
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/backup"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	adksession "google.golang.org/adk/session"
@@ -415,9 +420,27 @@ func TestBotFileInventoryTypedEdges(t *testing.T) {
 }
 
 func TestBotFileInventoryAllEnvelopeCategories(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		// The fixed Linux stage requires both archive roots and their scope
+		// children. The child uses real storage below and never recurses.
+		_, file, _, ok := runtime.Caller(0)
+		if !ok {
+			t.Fatal("archive fixture source location unavailable")
+		}
+		root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../.."))
+		cmd := exec.CommandContext(t.Context(), "python3", "-B", filepath.Join(root, "tests/e2eboot/bots_acceptance_driver.py"),
+			"--stage", "archive-fixture", "--report", filepath.Join(t.TempDir(), "archive-fixture.json"))
+		cmd.Dir = root
+		output, err := cmd.CombinedOutput()
+		t.Log(string(output))
+		if err != nil {
+			t.Fatalf("real Linux archive fixture required (explicit Docker/image prerequisites): %v", err)
+		}
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			repo, ctx, bot, _, _ := selectionFixture(t, scope)
+			repo, ctx, bot, _, _ := selectionFixtureWithSetup(t, scope, func(platform *Store) { archiveFileServiceSetup(t, platform) })
 			seedHomeSelectionCategories(t, repo, ctx, bot)
 			adapter := repo.db.(botHomeConfigurationDB)
 			codec := adapter.contentCodec()
@@ -493,10 +516,78 @@ func TestBotFileInventoryAllEnvelopeCategories(t *testing.T) {
 	}
 }
 
+// backupFixtureLinuxRoot is called only at root entry. Linux executes the
+// original assertions; non-Linux requires every fixed root and child in the leaf.
+func backupFixtureLinuxRoot(t *testing.T) bool {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		return false
+	}
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("backup fixture source location unavailable")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../.."))
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", filepath.Join(root, "tests/e2eboot/bots_acceptance_driver.py"),
+		"--stage", "backup-fixture", "--report", filepath.Join(t.TempDir(), "backup-fixture.json"))
+	cmd.Dir = root
+	output, err := cmd.CombinedOutput()
+	t.Log(string(output))
+	if err != nil {
+		t.Fatalf("real Linux backup fixture required (explicit Docker/image prerequisites): %v", err)
+	}
+	return true
+}
+
+// archiveFileServiceSetup installs real private storage only for the archive
+// fixtures. Default selectionFixture callers retain their existing backend contract.
+func archiveFileServiceSetup(t *testing.T, platform *Store) {
+	t.Helper()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	service, err := sandbox.NewFileService(sandbox.FileServiceConfig{
+		Root: t.TempDir(), StorageInstanceID: "archive-fixture", Audience: "archive-files", SigningKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	server := httptest.NewServer(service)
+	t.Cleanup(server.Close)
+	if err = platform.InstallBotContentFileService(&sandbox.FileServiceClient{URL: server.URL}, "archive-fixture", "archive-files",
+		func(g sandbox.FileServiceGrant) (string, error) { return sandbox.SignFileServiceGrant(key, g) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBotFileInventoryScopedSQL(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		// The driver cross-compiles this same root and requires both exact scope
+		// children. The Linux child takes the real-service path, never recurses.
+		_, file, _, ok := runtime.Caller(0)
+		if !ok {
+			t.Fatal("archive fixture source location unavailable")
+		}
+		root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../.."))
+		cmd := exec.CommandContext(t.Context(), "python3", "-B", filepath.Join(root, "tests/e2eboot/bots_acceptance_driver.py"),
+			"--stage", "archive-fixture", "--report", filepath.Join(t.TempDir(), "archive-fixture.json"))
+		cmd.Dir = root
+		output, err := cmd.CombinedOutput()
+		t.Log(string(output))
+		if err != nil {
+			t.Fatalf("real Linux archive fixture required (explicit Docker/image prerequisites): %v", err)
+		}
+		return
+	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			repo, ctx, bot, _, _ := selectionFixture(t, scope)
+			repo, ctx, bot, _, _ := selectionFixtureWithSetup(t, scope, func(platform *Store) { archiveFileServiceSetup(t, platform) })
 			rows := configurationRecords(t, repo, ctx, bot.ID)
 			var scopes []store.BotContentScope
 			codec := repo.db.(botHomeConfigurationDB).contentCodec()

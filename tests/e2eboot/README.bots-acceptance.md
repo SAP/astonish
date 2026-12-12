@@ -1,5 +1,195 @@
 # Bot release acceptance
 
+## Native persistent-files drill fixture
+
+The scoped Docker `--case native-drill` builds the candidate Linux file service on
+an explicitly inspected existing image, starts one dedicated labeled volume and
+service, and holds an authenticated production Studio/SQLite session until native
+CLI replay and final API byte readback finish. Readiness/bootstrap and remote
+configuration are temporary mode-0600 files; normal requests use the fixture owner
+cookie, not injected principals. The file toolbar entry is an explicitly API-backed
+artifact fixture derived from successful upload/stat/preview/download readbacks,
+not claimed production agent-tool execution. Separate shell/tool byte identity
+acceptance is still required.
+
+Docker creation events are captured before service creation through final readback.
+Transient or unattributed creates, changed service identity, missing/failed restore,
+preview or digest assertions, and cleanup failures block acceptance. The native
+scenario keeps all eight required steps and uses the actual Chat Files preview
+controls. No runtime browser installation or headless fallback is permitted.
+
+```sh
+ASTONISH_ACCEPTANCE_CLI=/absolute/candidate/astonish \
+ASTONISH_BOT_BROWSER_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+ASTONISH_SANDBOX_IMAGE="$APPROVED_EXISTING_IMAGE" \
+  python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case native-drill --report /tmp/astonish-native-files.json
+```
+
+Implementation and validation alone are not a native PASS or Kubernetes proof.
+
+## Bounded backup and browser fixture checks
+
+`backup-fixture` runs the four fixed real-Linux backup/collector roots, requiring
+all exact scope/error leaves and invocation-owned cleanup. Non-Linux parent tests
+require explicit Docker opt-in and an existing approved image; no image pull,
+arbitrary selector, memory substitute, or passing skip is available.
+
+```sh
+ASTONISH_TEST_DOCKER=1 ASTONISH_BOT_FILES_TEST_IMAGE="$APPROVED_EXISTING_IMAGE" \
+  python3 -B tests/e2eboot/bots_acceptance_driver.py --stage backup-fixture --report /tmp/astonish-backup-fixture.json
+```
+
+The separate headed personal/team workspace browser check passed using canonical
+accepted publication and production report-bound routes (receipt:
+`/tmp/astonish-bot-file-workspace-browser-evidence.json`). It proves exact native
+artifact downloads, inert previews, reload deduplication, viewport/theme behavior,
+and scoped denial in the controlled HTTP/SQLite fixture. It does not replace the
+required native drill over an independent persistent Linux volume/PVC service.
+
+## Shared files and safe compute current checkpoint — 2026-12-10
+
+**Docker compute-lifecycle PASS; strict both-backends acceptance BLOCKED.**
+`/tmp/astonish-compute-binder-fixed.json` records fresh exact physical/backend and
+production scripted Chat/Bot HTTP/SQLite evidence, including same physical compute
+with fresh epochs, active-idle immunity, stale fencing, joined descendants, idle
+resume/retained files, absent-compute zero-create Files refresh, transport-loss exact
+teardown, durable Bot admission/release and atomic final/status with no post-final
+assignment dispatch. It explicitly leaves live Kubernetes unverified. It is not
+paid-provider, deployed TLS, browser/TUI parity or general release certification.
+
+Live isolated probes on the approved `garden-astonish--astonishdev-external`
+context prove `csi-manila-nfs` provisions Bound RWX storage and supports exact
+file write/read-back. A separate invocation-owned privileged outer pod proved
+identity user-namespace mapping, writable cgroup v2, and mount/PID namespace
+creation without a named RuntimeClass. These probes are prerequisites, not
+candidate file-service or clean warm-release acceptance. Probe pods were removed;
+the independent `files-probe` PVC remains in `astonish-e2e-files-82b7aa5823`.
+Existing `astonish`/`astonish-sandbox` deployments and claims must remain untouched;
+`p-na-us-1` must not be contacted. Candidate image publication is currently denied
+by registry authorization. Fresh-generation native NFS public ownership support is
+implemented with focused Linux regressions, but actual candidate NFS byte and
+confinement acceptance remains unverified. Neither a different binary nor a
+passing skip can substitute for those outstanding acceptance requirements.
+The first six phases have recorded verification, but the final both-backends phase
+is not complete.
+
+Scoped current Docker invocations:
+
+```sh
+# Select an existing compatible base image explicitly. The lifecycle harness
+# builds a fresh test-owned supervisor image from the candidate Linux binary.
+export ASTONISH_SANDBOX_IMAGE="${BOT_TEST_IMAGE:?Approved existing test base image}"
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case service-protocol --report /tmp/astonish-files-protocol.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case bot-storage --report /tmp/astonish-files-bots.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case session-compatibility --report /tmp/astonish-files-chat.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend docker --report /tmp/astonish-compute-docker.json
+```
+
+These stages need Docker/Go and explicit approval for disposable service, volume
+and compute resources. Lifecycle requires cgroup v2 and idmapped public mounts;
+missing containment/subpath support cannot be simulated away. The legacy opt-in
+fixtures elsewhere in this README still require `ASTONISH_TEST_DOCKER=1` and their
+explicit layers/browser settings. They do not replace the new stage's evidence.
+`--case compute-controller` is only a narrower lifecycle selector, not the full
+production Chat/Bot acceptance result. Reports and exact raw leaves must complete;
+a running build, file existence or checks-only selector pass is insufficient.
+
+The required final commands remain:
+
+```sh
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend all --report /tmp/astonish-unified-files-all.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend all --report /tmp/astonish-compute-all.json
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+make test-pr
+```
+
+The aggregate harness now routes `--backend docker|k8s|all` to exact backend
+cases and requires native-drill evidence for unified-files. Kubernetes runs use
+real Pod UIDs, a connected creation watch, PVC identity checks and exact cleanup;
+missing infrastructure reports BLOCKED before any cluster writes or Docker reruns.
+Neither aggregate command has passed. The native drill validation/installation/
+invocation wiring has focused regression coverage, but live replay is still pending.
+Before live Kubernetes execution, explicitly supply absolute dedicated `KUBECONFIG`,
+matching `ASTONISH_BOTS_K8S_CONTEXT`, `ASTONISH_BOTS_K8S_ISOLATED=1`,
+`ASTONISH_E2E_DEDICATED=1`, and the same explicit
+`ASTONISH_E2E_CONTROL_PLANE_NAMESPACE`/`ASTONISH_E2E_SANDBOX_NAMESPACE` (shared PVCs
+cannot cross namespaces). The namespace must carry
+`astonish.acceptance.dedicated=true`. Storage-only `--case service-protocol` and
+`--case bot-storage` require a preprovisioned Bound RWX `ASTONISH_E2E_HOMES_PVC`,
+`ASTONISH_E2E_ARCH=amd64|arm64`, and exact candidate
+`ASTONISH_E2E_FILE_SERVICE_IMAGE`, and explicit
+`ASTONISH_E2E_FILE_SERVICE_PROTECTED_OWNER=uid:gid` (the claim's protected
+identity: `0:0` for non-squashing storage, the anonymous identity such as
+`65534:65534` for root-squashed NFS; never guessed, never 1000). It is passed to
+the file-service Pod as `ASTONISH_FILE_SERVICE_PROTECTED_OWNER`. If overlay claims are supplied, the homes claim
+must be separate. Authenticated read-only namespace/PVC probes and file-service
+RBAC checks (Pod create/delete/get/list/watch, exec for candidate digest/restart,
+port-forward, and Secret create/delete) remain mandatory before dispatch.
+These storage cases do not require `ASTONISH_SANDBOX_IMAGE`, layers/uppers claims,
+RuntimeClass, or a compute-containment acknowledgement. Storage success is not
+session compatibility or warm-compute proof and cannot waive full acceptance.
+
+The full unified-files aggregate, `--case session-compatibility`, and all
+compute-lifecycle cases additionally retain the strict compute prerequisites:
+preprovisioned Bound RWX `ASTONISH_E2E_LAYERS_PVC` and `ASTONISH_E2E_UPPERS_PVC`,
+optional DNS-subdomain `ASTONISH_E2E_RUNTIME_CLASS` (probed only when supplied),
+`ASTONISH_E2E_RUNTIME_CONTAINMENT=protected-supervisor`, exact candidate
+`ASTONISH_SANDBOX_IMAGE`, and ConfigMap create/delete and NetworkPolicy create
+RBAC. The aggregate derives these requirements from its exact requested cases.
+Acknowledgements and a named RuntimeClass do not substitute for physical
+supervisor containment proof. Acceptance config uses a privileged UID/GID 0
+trusted outer with identity `hostUsers: true`, not a privileged workload. Managed
+pods disable service-account token automount and reject host/shared namespaces
+or explicit user-namespace remapping. Workload UID/GID remains 1000 with private
+mount/PID/IPC/UTS namespaces, dropped capabilities, no-new-privileges and seccomp.
+Only the protected pod-local writable cgroup-v2 hierarchy is prepared; no node
+mounts or global cgroup changes are permitted. Failed supervisor boot or release
+requires exact destructive cleanup, never warm certification. NFS public
+mounts use native UID/GID1000 ownership only for newly provisioned generations;
+existing trees are not migrated. Actual NFS byte/escape acceptance is still
+required; Bound RWX alone is storage proof, not compute proof. No compute
+guard is relaxed by storage-only checks.
+Production HTTPS also requires operator-provisioned signing/TLS/CA Secrets and
+verified trust; no deployed certificate is claimed here. Supply live browser
+fixtures separately for Docker (`UNIFIED_FILES_*`) and Kubernetes
+(`K8S_UNIFIED_FILES_*`); the driver validates, installs into an isolated directory,
+and invokes the native drill CLI, rejecting missing/skipped/extra steps.
+Missing, skipped, zero-match, malformed or cleanup-failed leaves block acceptance.
+
+The final PR run exited nonzero (`/tmp/astonish-unified-test-pr.log`). Triage found
+concrete Chat SSE termination/authority-ordering and Kubernetes Bot-public-mount
+regressions; focused failing-first tests now cover their corrections.
+Existing Bot fixtures that omit service/staging composition or assert removed
+helper/per-Bot-volume behavior remain a PR blocker. Four bounded shared fixtures
+now explicitly install the authenticated in-memory test service using the real
+client/staging adapter; focused schedule, membership, interactive HTTP and pending/
+recall reopen checks pass. That memory evidence is not Linux durability,
+confinement, archive/deletion or physical restart proof. Contract-aware updates to
+remaining fixtures must retain their assertions; restoring host-backed staging or
+a legacy Bot adapter is not permitted. The broad suite has not passed, and no
+unrelated failure is silently excluded. A fresh Docker session-compatibility run
+(`/tmp/astonish-session-files-order-fixed.json`, exit 0) verifies exact shell/API
+bytes, no compute creation on stopped/absent refreshes, current membership denial,
+and recorded legacy reads/resume after the authority-ordering correction.
+A separate isolated Linux test process ran
+`TestBotServiceStagingRetentionIsolation` against the real file service and passed
+(exit 0), including retained-object cleanup and sibling preservation. The test
+container was removed. This is scoped Linux filesystem evidence, not live
+Kubernetes/PVC, full archive coverage, or broad PR acceptance.
+
+New shared Bots/Chats use the same persistent service and hierarchy on one named
+volume/PVC; workloads see only public subtrees. No file operation creates temporary
+compute/helpers or renews idle authority. Released Chat legacy adapters retain
+recorded storage/recipe, including explicit historical arbitrary-rootfs
+compute-dependent access. There is no Bot migration, empty replacement mount,
+error-driven fallback or deletion of old development data. Test cleanup owns only
+exact test IDs and never removes production shared volumes/claims. See
+[backend boundaries](../../docs/architecture/sandbox-backends.md) and
+[configuration](../../docs/architecture/configuration.md).
+
+Older ledgers below are historical, separate acceptance tracks; they are not
+current both-backends phase status and their evidence is not imported.
+
 ## Strict current Active-only acceptance
 
 ```sh
@@ -1205,3 +1395,14 @@ exposes `TestEmployeeReportFormattedExactlyOnce` failing: the existing fixture a
 observer require a `Run:` footer, while `bot.RenderReport` now projects the employee
 message without that diagnostic footer. Resolve that prior employee-proof contract
 mismatch before launching final acceptance; do not waive or delete its receipt.
+
+### Live acceptance environment (both backends)
+
+`--backend all` shares one environment. `ASTONISH_SANDBOX_IMAGE` names the
+cluster-architecture Kubernetes candidate; Docker cases use
+`ASTONISH_DOCKER_SANDBOX_IMAGE` (an existing local image, never pulled) when set.
+The native drill uses `ASTONISH_ACCEPTANCE_CLI` (absolute built CLI). Without
+externally supplied `K8S_UNIFIED_FILES_*` fixtures the Kubernetes native drill owns
+an isolated file service on the dedicated RWX claim (exact Pod + Service, deleted
+by UID/resourceVersion CAS) and proves zero compute/helper Pod creates through a
+resumed, loss-detecting raw Pod watch plus an independent listing.

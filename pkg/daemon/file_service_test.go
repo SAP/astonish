@@ -1,0 +1,105 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/sandbox"
+)
+
+func TestFileServiceDisabledIndependentOfCompute(t *testing.T) {
+	r, e := InitializeFileService(context.Background(), config.FileServiceDeploymentConfig{})
+	if e != nil || r != nil {
+		t.Fatal(r, e)
+	}
+}
+func TestFileServiceConfigurationFailsClosed(t *testing.T) {
+	t.Setenv("TEST_FILE_SERVICE_KEY", strings.Repeat("k", 32))
+	base := config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "test-store", Audience: "test-files", SigningKeyEnv: "TEST_FILE_SERVICE_KEY", Endpoint: "http://files.default.svc:9394"}
+	if _, e := InitializeFileService(context.Background(), base); e == nil {
+		t.Fatal("accepted plaintext remote")
+	}
+	base.Endpoint = "https://user:secret@files.default.svc:9394"
+	if _, e := InitializeFileService(context.Background(), base); e == nil {
+		t.Fatal("accepted endpoint credentials")
+	}
+	base.SigningKeyFile = "/tmp/key"
+	if _, e := InitializeFileService(context.Background(), base); e == nil {
+		t.Fatal("accepted conflicting secret refs")
+	}
+}
+func TestFileServicePublicConfigMasksSecretReferences(t *testing.T) {
+	b, e := json.Marshal(config.FileServiceDeploymentConfig{SigningKeyEnv: "SECRET_ENV", SigningKeyFile: "SECRET_PATH"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if strings.Contains(string(b), "SECRET_") {
+		t.Fatal("secret reference exposed", string(b))
+	}
+}
+
+func TestDefaultLocalFileServiceForDockerSandbox(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.AppConfig{}
+	got, err := DefaultLocalFileService(cfg, dir)
+	if err != nil || !got.Enabled || !got.Docker.Managed || got.Docker.Volume == "" || got.Docker.Entrypoint != "/usr/local/bin/astonish-host" || got.SigningKeyFile == "" {
+		t.Fatalf("default local file service = %+v, %v", got, err)
+	}
+	info, err := os.Stat(got.SigningKeyFile)
+	if err != nil || info.Mode().Perm() != 0o600 || info.Size() < 32 {
+		t.Fatalf("signing key not persisted securely: %v %v", info, err)
+	}
+	first, _ := os.ReadFile(got.SigningKeyFile)
+	if _, err = DefaultLocalFileService(cfg, dir); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := os.ReadFile(got.SigningKeyFile)
+	if string(first) != string(second) {
+		t.Fatal("signing key rotated across restarts")
+	}
+	explicit := &config.AppConfig{FileService: config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "ops"}}
+	if got, _ = DefaultLocalFileService(explicit, dir); got.StorageInstanceID != "ops" {
+		t.Fatal("explicit configuration overridden")
+	}
+	disabled := false
+	off := &config.AppConfig{Sandbox: config.SandboxConfig{Enabled: &disabled}}
+	if got, _ = DefaultLocalFileService(off, dir); got.Enabled {
+		t.Fatal("enabled file service without sandbox")
+	}
+	k8s := &config.AppConfig{Sandbox: config.SandboxConfig{Backend: "k8s"}}
+	if got, _ = DefaultLocalFileService(k8s, dir); got.Enabled {
+		t.Fatal("kubernetes must stay operator-configured")
+	}
+}
+
+type volumeCheckBackend struct {
+	sandbox.Backend
+	kind sandbox.BackendKind
+	set  bool
+}
+
+func (b *volumeCheckBackend) Kind() sandbox.BackendKind { return b.kind }
+func (b *volumeCheckBackend) SetFileService(*sandbox.FileServiceClient, string, string, string, []byte) {
+	b.set = true
+}
+
+// An endpoint-only file_service serves files but would start every Bot sandbox
+// with an empty shared-volume mount source. Startup must refuse it explicitly.
+func TestInstallProductionBotStorageRequiresSharedVolume(t *testing.T) {
+	runtime := &FileServiceRuntime{Client: &sandbox.FileServiceClient{URL: "http://127.0.0.1:9394"}, StorageInstanceID: "local-files", Audience: "astonish-files", key: []byte(strings.Repeat("k", 32))}
+	for _, kind := range []sandbox.BackendKind{sandbox.BackendKindDocker, sandbox.BackendKindK8s} {
+		b := &volumeCheckBackend{kind: kind}
+		cfg := &config.AppConfig{FileService: config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "local-files", Audience: "astonish-files", Endpoint: "http://127.0.0.1:9394"}}
+		err := installProductionBotStorage(nil, b, runtime, cfg)
+		if err == nil || !strings.Contains(err.Error(), "is required when file_service is enabled") {
+			t.Fatalf("%s: endpoint-only file_service accepted: %v", kind, err)
+		}
+		if b.set {
+			t.Fatalf("%s: storage installed with empty volume", kind)
+		}
+	}
+}

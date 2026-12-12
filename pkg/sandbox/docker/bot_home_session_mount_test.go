@@ -20,8 +20,8 @@ func TestBotFileSessionDoesNotResumeFromCodec(t *testing.T) {
 				t.Fatal(err)
 			}
 			db := &DockerBackend{cfg: Config{ContainerRuntimePath: runtime, UppersDir: dir}}
-			b := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{UserID: "user", BotID: "bot"}, Backend: sandbox.BackendKindDocker}
-			b.Ref = botHomeVolume(b.Scope)
+			// Shared file-service binding: the per-Bot volume ref is unsupported.
+			b := sharedHomeTestBinding(t, db, &sandbox.FileServiceClient{})
 			if err := db.BindBotHomeSession(b, "session"); err != nil {
 				t.Fatal(err)
 			}

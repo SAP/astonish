@@ -9,7 +9,10 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -512,4 +515,498 @@ func TestBotExecutorLegacyInterruptedCannotCertifyAlias(t *testing.T) {
 	if e := r.ConfirmBotRunTeardown(runtime, store.BotRunTeardownConfirmation{BotID: l.BotID, RunID: l.RunID, SessionID: run.SessionID, RunFence: l.Fence}); e == nil {
 		t.Fatal("legacy alias synthesized physical proof")
 	}
+}
+
+// A composed HTTP/SQLite journey exercises durable admission rather than treating
+// an in-memory lifecycle receipt as persistence evidence.
+func TestComputeOwnershipHTTPAcceptance(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, lease, home := executorFixture(t, scope)
+			q, err := r.ReserveBotRunExecutor(worker, lease, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerID := q.HomeScope.UserID
+			if scope == store.BotScopeTeam {
+				ownerID = q.HomeScope.TeamID
+			}
+			o := store.BotExecutorOwnership{BotID: q.BotID, OrgID: q.HomeScope.OrgID, Scope: scope, OwnerID: ownerID, Backend: "docker", DeploymentLocator: "daemon", ResourceName: "warm", ResourceID: "immutable", RecipeDigest: strings.Repeat("a", 64), Incarnation: uuid.New()}
+			identity := store.BotExecutorIdentity{Reservation: *q, Backend: o.Backend, DeploymentLocator: o.DeploymentLocator, ResourceName: o.ResourceName, ResourceID: o.ResourceID}
+			if _, err = r.WithBotRunExecutorOwnershipCommit(worker, *q, o, func() (*store.BotExecutorIdentity, error) { return &identity, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = r.CancelRun(owner, q.BotID, q.RunID); err != nil {
+				t.Fatal(err)
+			}
+			runtime := cleanupRuntimeContext(t, nil)
+			if _, err = r.BeginBotRunExecutorRevocation(runtime, q.BotID, q.RunID, q.Fence); err != nil {
+				t.Fatal(err)
+			}
+			proof := store.BotExecutorReleaseProof{Ownership: o, RunID: q.RunID, RunFence: q.Fence, Epoch: 1, Generation: q.Generation}
+			verified := 0
+			trusted := store.WithBotExecutorReleaseVerifier(runtime, func(_ context.Context, p store.BotExecutorReleaseProof) error {
+				verified++
+				if p != proof {
+					return store.ErrBotConflict
+				}
+				return nil
+			})
+			// Transport data cannot install the trusted verifier; only this composition can.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var p store.BotExecutorReleaseProof
+				if json.NewDecoder(req.Body).Decode(&p) != nil {
+					w.WriteHeader(400)
+					return
+				}
+				c := runtime
+				if req.URL.Path == "/trusted-release" {
+					c = trusted
+				}
+				if err := r.ConfirmBotRunExecutorReleased(c, p); err != nil {
+
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			post := func(path string, p store.BotExecutorReleaseProof, want int) {
+				t.Helper()
+				raw, _ := json.Marshal(p)
+				response, err := http.Post(server.URL+path, "application/json", bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				response.Body.Close()
+				if response.StatusCode != want {
+					t.Fatalf("%s status=%d want=%d", path, response.StatusCode, want)
+				}
+			}
+			post("/release", proof, http.StatusConflict)
+			foreign := proof
+			foreign.Ownership.OwnerID = "foreign"
+			post("/trusted-release", foreign, http.StatusConflict)
+			if verified != 0 {
+				t.Fatal("foreign proof reached trusted verifier")
+			}
+			post("/trusted-release", proof, http.StatusNoContent)
+			if verified != 1 {
+				t.Fatal("trusted proof not verified")
+			}
+			rec, _, err := r.db.(botExecutorDB).readExecutorRecord(owner, q.BotID, q.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = executorPredecessorRecord(rec, uuid.New(), q.Fence+1); err != nil {
+				t.Fatal("release failed predecessor admission", err)
+			}
+			for _, kind := range []store.BotRunCandidateKind{store.BotRunCandidateMaintenance, store.BotRunCandidatePredecessors, store.BotRunCandidatePoll} {
+				if got := candidates(t, r, owner, q.BotID, kind, r.clock()); len(got) != 0 {
+					t.Fatalf("verified release remained an actionable %s candidate: %+v", kind, got)
+				}
+			}
+			stored, err := r.db.ReadRun(owner, q.BotID, q.RunID)
+			if err != nil || stored.Compute[q.Fence].Release == nil {
+				t.Fatal("codec lost release", err)
+			}
+			if err = requireExecutorTeardownReceipt(r.db, stored, q.Fence); err == nil {
+				t.Fatal("release authorized physical teardown")
+			}
+			// Strict v2 controls must reject malformed or foreign authority through
+			// every SQL-only and content codec consumer, not just predecessor admission.
+			for name, mutate := range map[string]func(*botRunControl){
+				"legacy-released": func(c *botRunControl) { c.ExecutorControlVersion = 1; c.Compute = nil },
+				"missing-release": func(c *botRunControl) { s := c.Compute[q.Fence]; s.Release = nil; c.Compute[q.Fence] = s },
+				"foreign-owner": func(c *botRunControl) {
+					s := c.Compute[q.Fence]
+					s.Ownership.OwnerID = "foreign"
+					c.Compute[q.Fence] = s
+				},
+				"foreign-generation": func(c *botRunControl) {
+					s := c.Compute[q.Fence]
+					p := *s.Release
+					p.Generation = uuid.New()
+					s.Release = &p
+					c.Compute[q.Fence] = s
+				},
+				"missing-predecessor":  func(c *botRunControl) { s := c.Compute[q.Fence]; s.Epoch = 2; c.Compute[q.Fence] = s },
+				"version-zero-compute": func(c *botRunControl) { c.ExecutorControlVersion = 0; c.Executors = nil },
+			} {
+				t.Run(name, func(t *testing.T) {
+					raw, err := json.Marshal(rec)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var bad botRunRecord
+					if err = json.Unmarshal(raw, &bad); err != nil {
+						t.Fatal(err)
+					}
+					mutate(&bad.Control)
+					data, err := encodeRuntimeRecord(bad)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err = decodeExecutorRecord(data); err == nil {
+						t.Fatal("executor decoder accepted malformed control")
+					}
+					if _, err = botRunCandidateControl(data, store.BotRunCandidatePredecessors, r.clock()); err == nil {
+						t.Fatal("candidate control accepted malformed release")
+					}
+					if _, err = sqlRunControlFromRow(q.BotID, q.RunID, bad.Control.Version, string(bad.Control.Status), q.WorkerID, q.Fence, nil, data); err == nil {
+						t.Fatal("SQL control accepted malformed control")
+					}
+					var codec *botContentCodec
+					switch d := r.db.(type) {
+					case personalBotDB:
+						codec = d.contentCodec()
+					case teamBotDB:
+						codec = d.contentCodec()
+					}
+					if _, err = codec.decodeRun(owner, q.BotID, data); err == nil {
+						t.Fatal("content decoder accepted malformed control")
+					}
+				})
+			}
+			// Every malformed receipt remains an actionable predecessor in SQL and Go.
+			bad := rec
+			bad.Control.Compute = map[int64]botComputeSlot{}
+			for f, s := range rec.Control.Compute {
+				bad.Control.Compute[f] = s
+			}
+			slot := bad.Control.Compute[q.Fence]
+			slot.Release = nil
+			bad.Control.Compute[q.Fence] = slot
+			if validateBotExecutorControls(bad.Control) == nil {
+				t.Fatal("missing release admitted")
+			}
+			source, err := r.db.ReadRun(owner, q.BotID, q.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := store.BotRun{ID: uuid.MustParse("ffffffff-ffff-4fff-bfff-ffffffffffff"), BotID: q.BotID, Version: source.Run.Version, SessionID: uuid.New(), Intent: store.BotIntentRegular, Trigger: store.TriggerManual, Status: store.RunQueued, IdempotencyKey: "warm-successor", CreatedAt: r.clock()}
+			// The fixture has no external content backend. Seed an independently
+			// admitted work contract; exercise the actual public claim CAS below.
+			work := store.NewBotAgentWorkState(store.BotWorkContract{BotID: q.BotID, RunID: queued.ID, Version: queued.Version, Instructions: "Observe", Charter: "Observe source and report"})
+			if err = r.db.InsertRun(owner, botStoredRun{Run: queued, RequestHash: strings.Repeat("b", 64), Instructions: "Observe", Work: work}, uuid.MustParse(q.HomeScope.UserID)); err != nil {
+				t.Fatal(err)
+			}
+			page, err := r.ListBotRunCandidates(owner, q.BotID, store.BotRunCandidateQuery{Kind: store.BotRunCandidatePoll, Now: r.clock(), Page: store.BotPage{Limit: 1}})
+			if err != nil || len(page) != 1 || page[0].ID != queued.ID {
+				t.Fatal("historical release consumed candidate page", page, err)
+			}
+			p, _ := execution.PrincipalFromContext(owner)
+			successor := execution.WithBotRunIdentity(owner, execution.BotRunIdentity{BotID: q.BotID, RunID: queued.ID, Version: queued.Version, ActorID: p.Subject, OrgSlug: p.OrgSlug, TeamSlug: p.TeamSlug})
+			next, err := r.ClaimRun(successor, store.BotClaimRequest{BotID: q.BotID, RunID: queued.ID, WorkerID: "next", ExpiresAt: r.clock().Add(time.Minute)})
+			if err != nil {
+				t.Fatalf("fresh claim blocked by verified release: %v", err)
+			}
+			nq, err := r.ReserveBotRunExecutor(successor, next, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ni := identity
+			ni.Reservation = *nq
+			intent := store.BotExecutorSubmissionIntent{BotID: o.BotID, OrgID: o.OrgID, Scope: o.Scope, OwnerID: o.OwnerID, Backend: o.Backend, DeploymentLocator: o.DeploymentLocator, ResourceName: o.ResourceName, Namespace: o.Namespace, RecipeDigest: o.RecipeDigest, Incarnation: o.Incarnation}
+			replacement := intent
+			replacement.Incarnation = uuid.New()
+			callsBeforeBind := 0
+			if _, err = r.WithBotRunExecutorAdmissionCommit(successor, *nq, replacement, func(store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
+				callsBeforeBind++
+				return &ni, nil
+			}); err == nil || callsBeforeBind != 0 {
+				t.Fatal("release alone admitted replacement")
+			}
+			if _, err = r.WithBotRunExecutorAdmissionCommit(successor, *nq, intent, func(a store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
+				if a.Epoch != 2 || a.OperationID == uuid.Nil || a.PreviousRelease == nil || *a.PreviousRelease != proof {
+					t.Fatal("warm callback lost predecessor epoch", a)
+				}
+				// Callback must not be able to rewrite durable predecessor evidence.
+				a.PreviousRelease.Epoch = 999
+				return &ni, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			root, err := r.db.GetBot(owner, q.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			control, err := readBotComputeControl(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if control.Slot.Epoch != 2 || control.Slot.Ownership != o || control.Slot.PreviousRelease == nil || control.Slot.Release != nil {
+				t.Fatal("successor lost fresh epoch/exact warm ownership")
+			}
+			before := verified
+			post("/trusted-release", proof, http.StatusConflict)
+			if before != verified {
+				t.Fatal("stale release reached verifier")
+			}
+			if _, err = r.BeginBotRunExecutorRevocation(runtime, q.BotID, q.RunID, q.Fence); err == nil {
+				t.Fatal("released history authorized successor deletion")
+			}
+			calls := 0
+			destroy := store.WithBotExecutorQuiescenceVerifier(runtime, func(context.Context, store.BotExecutorIdentity) error { calls++; return nil })
+			if err = r.ConfirmBotRunExecutorQuiesced(destroy, identity); err == nil || calls != 0 {
+				t.Fatal("stale cleanup reached physical verifier")
+			}
+			for _, mode := range []string{"sql", "file-first"} {
+				original, err := r.db.GetBot(owner, q.BotID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(original.Metadata)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := map[string]any{"id": q.BotID.String(), "data": string(raw), "status": "active", "fence": original.Fence, "revision": original.Bot.Revision, "cleanup_complete": true}
+				if mode == "sql" {
+					err = quiesceRestoredBotRow("bots", row)
+				} else {
+					selection := botContentHomeSelection{Home: home}
+					err = quiesceFileFirstRestoreRow("bots", row, &fileFirstRestoreState{homes: map[uuid.UUID]fileFirstBot{q.BotID: {Bot: original.Bot, Selection: selection}}})
+				}
+				if err != nil {
+					t.Fatal(mode, err)
+				}
+				metadata, err := restoredBotDocument(row["data"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				original.Metadata = metadata
+				held, err := readBotComputeControl(original)
+				if err != nil || held.State != store.BotExecutorRestoredHeld || held.Slot.OperationID != uuid.Nil || !held.Slot.IdleSince.IsZero() || held.Slot.Ownership != o || held.Slot.Epoch != 2 || held.Slot.PreviousRelease == nil {
+					t.Fatal(mode, "restore retained authority or lost source evidence", err)
+				}
+			}
+			if err = holdRestoredBotExecutors(&rec.Control); err != nil {
+				t.Fatal(err)
+			}
+			held := rec.Control.Compute[q.Fence]
+			if held.Release == nil || held.Epoch != 1 || held.Ownership != o || held.OperationID != uuid.Nil || !held.IdleSince.IsZero() || !held.IdleDeadline.IsZero() {
+				t.Fatal("restore lost evidence or retained authority")
+			}
+			if !held.IdleSince.IsZero() || !held.IdleDeadline.IsZero() || held.OperationID != uuid.Nil {
+				t.Fatal("restored history retained warm authority")
+			}
+			if cValidRelease(rec.Control, q.Fence) {
+				t.Fatal("restored receipt retained release authority")
+			}
+			if _, err = r.CancelRun(owner, nq.BotID, nq.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = r.BeginBotRunExecutorRevocation(runtime, nq.BotID, nq.RunID, nq.Fence); err != nil {
+				t.Fatal(err)
+			}
+			if err = r.ConfirmBotRunExecutorQuiesced(destroy, ni); err != nil || calls != 1 {
+				t.Fatal("exact successor teardown failed", err, calls)
+			}
+			destroyedRoot, err := r.db.GetBot(owner, nq.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, exists := destroyedRoot.Metadata[botComputeControlKey]; exists {
+				t.Fatal("destroyed compute retained warm root authority")
+			}
+		})
+	}
+}
+func TestBotExecutorOwnershipSubmissionUncertainty(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, lease, home := executorFixture(t, scope)
+			q, err := r.ReserveBotRunExecutor(worker, lease, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerID := q.HomeScope.UserID
+			if scope == store.BotScopeTeam {
+				ownerID = q.HomeScope.TeamID
+			}
+			o := store.BotExecutorOwnership{BotID: q.BotID, OrgID: q.HomeScope.OrgID, Scope: scope, OwnerID: ownerID, Backend: "docker", DeploymentLocator: "daemon", ResourceName: "warm", ResourceID: "immutable", RecipeDigest: strings.Repeat("a", 64), Incarnation: uuid.New()}
+			calls := 0
+			_, err = r.WithBotRunExecutorOwnershipCommit(worker, *q, o, func() (*store.BotExecutorIdentity, error) {
+				calls++
+				// The callback runs inside the binding transaction. Reading through
+				// the fixture's single-connection pool here would deadlock; after
+				// rollback below, Submitted must still be durable from transaction one.
+				return nil, errors.New("transport lost after submission")
+			})
+			if err == nil || calls != 1 {
+				t.Fatal("uncertain submission replayed", err, calls)
+			}
+			root, err := r.db.GetBot(owner, q.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := readBotComputeControl(root)
+			if err != nil || c.State != store.BotExecutorSubmitted || c.Slot.Release != nil {
+				t.Fatal("uncertain submission lost authority barrier", err)
+			}
+			if _, err = r.CancelRun(owner, q.BotID, q.RunID); err != nil {
+				t.Fatal(err)
+			}
+			runtime := cleanupRuntimeContext(t, nil)
+			if _, err = r.BeginBotRunExecutorRevocation(runtime, q.BotID, q.RunID, q.Fence); err != nil {
+				t.Fatal(err)
+			}
+			proof := store.BotExecutorReleaseProof{Ownership: o, RunID: q.RunID, RunFence: q.Fence, Epoch: 1, Generation: q.Generation}
+			trusted := store.WithBotExecutorReleaseVerifier(runtime, func(context.Context, store.BotExecutorReleaseProof) error { calls++; return nil })
+			if err = r.ConfirmBotRunExecutorReleased(trusted, proof); err == nil || calls != 1 {
+				t.Fatal("unknown submission authorized warm release", err, calls)
+			}
+		})
+	}
+}
+
+func TestBotExecutorAdmissionBootstrap(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		for _, mode := range []string{"bound", "uncertain", "missing-id", "foreign", "stale"} {
+			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
+				r, owner, worker, lease, home := executorFixture(t, scope)
+				q, err := r.ReserveBotRunExecutor(worker, lease, home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ownerID := q.HomeScope.UserID
+				if scope == store.BotScopeTeam {
+					ownerID = q.HomeScope.TeamID
+				}
+				intent := store.BotExecutorSubmissionIntent{BotID: q.BotID, OrgID: q.HomeScope.OrgID, Scope: scope, OwnerID: ownerID, Backend: "docker", DeploymentLocator: "daemon", ResourceName: "new-compute", RecipeDigest: strings.Repeat("a", 64), Incarnation: uuid.New()}
+				calls := 0
+				callback := func(a store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
+					calls++
+					if a.Epoch != 1 || a.OperationID == uuid.Nil || a.Reservation != *q || a.Intent != intent || a.PreviousRelease != nil {
+						t.Fatal("callback did not receive persisted admission", a)
+					}
+					// SQL control is already durable Submitted. The first transaction cannot
+					// be undone by failures in this callback or binding transaction.
+					identity := store.BotExecutorIdentity{Reservation: a.Reservation, Backend: intent.Backend, DeploymentLocator: intent.DeploymentLocator, ResourceName: intent.ResourceName, ResourceID: "real-id-assigned-by-backend"}
+					switch mode {
+					case "uncertain":
+						return nil, store.ErrBotConflict
+					case "missing-id":
+						identity.ResourceID = ""
+					case "foreign":
+						identity.DeploymentLocator = "foreign"
+					case "stale":
+						identity.Reservation.Generation = uuid.New()
+					}
+					return &identity, nil
+				}
+				result, err := r.WithBotRunExecutorAdmissionCommit(worker, *q, intent, callback)
+				if (err == nil) != (mode == "bound") || calls != 1 {
+					t.Fatal("unexpected bind", result, err, calls)
+				}
+				root, e := r.db.GetBot(owner, q.BotID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				compute, e := readBotComputeControl(root)
+				if e != nil {
+					t.Fatal(e)
+				}
+				run, _, e := r.db.(botExecutorDB).readExecutorRecord(owner, q.BotID, q.RunID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				got, e := r.GetBotRunExecutorAdmission(owner, q.BotID, q.RunID, q.Fence)
+				stored, codecErr := r.db.ReadRun(owner, q.BotID, q.RunID)
+				if codecErr != nil || stored.Compute[q.Fence].Epoch != compute.Slot.Epoch || !reflect.DeepEqual(stored.Compute[q.Fence].Intent, compute.Slot.Intent) {
+					t.Fatal("codec lost submission control", codecErr)
+				}
+				if e != nil || got.Intent != intent || got.Epoch != 1 || got.OperationID != compute.Slot.OperationID {
+					t.Fatal("lookup lost persisted epoch", got, e)
+				}
+				if mode == "bound" {
+					if compute.State != store.BotExecutorBound || compute.Slot.Intent != nil || compute.Slot.Ownership.ResourceID != result.ResourceID || compute.Slot.Ownership.Validate() != nil {
+						t.Fatal("strict ownership not bound")
+					}
+				} else {
+					if compute.State != store.BotExecutorSubmitted || compute.Slot.Intent == nil || *compute.Slot.Intent != intent || compute.Slot.Ownership != (store.BotExecutorOwnership{}) || run.Control.Executors[q.Fence].Identity != nil {
+						t.Fatal("uncertainty granted identity")
+					}
+					if executorPredecessorRecord(run, uuid.New(), q.Fence+1) == nil {
+						t.Fatal("uncertainty allowed successor")
+					}
+					actionable, e := botRunCandidateControl(rootRunData(t, run), store.BotRunCandidatePredecessors, r.clock())
+					if e != nil || !actionable {
+						t.Fatal("SQL control omitted intent", e)
+					}
+					for name, mutate := range map[string]func(*botRunControl){
+						"foreign-owner": func(c *botRunControl) {
+							s := c.Compute[q.Fence]
+							i := *s.Intent
+							i.OwnerID = "foreign"
+							s.Intent = &i
+							c.Compute[q.Fence] = s
+						},
+						"bound-intent": func(c *botRunControl) {
+							v := c.Executors[q.Fence]
+							v.State = store.BotExecutorBound
+							c.Executors[q.Fence] = v
+						},
+						"missing-operation": func(c *botRunControl) { s := c.Compute[q.Fence]; s.OperationID = uuid.Nil; c.Compute[q.Fence] = s },
+					} {
+						t.Run(name, func(t *testing.T) {
+							raw, _ := json.Marshal(run.Control)
+							var c botRunControl
+							json.Unmarshal(raw, &c)
+							mutate(&c)
+							if validateBotExecutorControls(c) == nil {
+								t.Fatal("malformed intent accepted")
+							}
+						})
+					}
+				}
+				_, e = r.WithBotRunExecutorAdmissionCommit(worker, *q, intent, callback)
+				if e == nil || calls != 1 {
+					t.Fatal("submission replayed")
+				}
+				// Both backup forms preserve intent/epoch audit while stripping authority.
+				if mode != "bound" {
+					if _, e = r.CancelRun(owner, q.BotID, q.RunID); e != nil {
+						t.Fatal(e)
+					}
+					runtime := cleanupRuntimeContext(t, nil)
+					if revoking, revokeErr := r.BeginBotRunExecutorRevocation(runtime, q.BotID, q.RunID, q.Fence); revokeErr != nil || revoking.Identity != nil || revoking.State != store.BotExecutorRevoking {
+						t.Fatal("uncertain revocation lost fencing", revokeErr)
+					}
+					nameOnly := store.BotExecutorIdentity{Reservation: *q, Backend: intent.Backend, DeploymentLocator: intent.DeploymentLocator, ResourceName: intent.ResourceName}
+					physicalCalls := 0
+					trusted := store.WithBotExecutorQuiescenceVerifier(runtime, func(context.Context, store.BotExecutorIdentity) error { physicalCalls++; return nil })
+					if e = r.ConfirmBotRunExecutorQuiesced(trusted, nameOnly); e == nil || physicalCalls != 0 {
+						t.Fatal("name-only identity reached deletion verifier")
+					}
+					if e = holdRestoredBotExecutors(&run.Control); e != nil {
+						t.Fatal(e)
+					}
+					if e = validateBotExecutorControls(run.Control); e != nil {
+						t.Fatal(e)
+					}
+					s := run.Control.Compute[q.Fence]
+					if s.Intent == nil || *s.Intent != intent || s.OperationID != uuid.Nil || s.Epoch != 1 {
+						t.Fatal("restore lost intent audit")
+					}
+					data := root.Metadata
+					if e = holdRestoredBotComputeRoot(data); e != nil {
+						t.Fatal(e)
+					}
+					held, e := readBotComputeControl(root)
+					if e != nil || held.State != store.BotExecutorRestoredHeld || held.Slot.Intent == nil || held.Slot.OperationID != uuid.Nil {
+						t.Fatal("root restore retained authority", e)
+					}
+				}
+			})
+		}
+	}
+}
+func rootRunData(t *testing.T, r botRunRecord) map[string]any {
+	t.Helper()
+	data, err := encodeRuntimeRecord(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

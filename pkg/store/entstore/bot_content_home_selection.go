@@ -121,6 +121,13 @@ func (r *botRepository) selectHomeConfiguration(ctx context.Context, exact sandb
 		if actor != row.Bot.OwnerID || row.Bot.PermanentDelete || row.Bot.Status == store.BotDeleted {
 			return store.ErrBotForbidden
 		}
+		// The opaque marker describes storage, not authority. Compare it to the
+		// just-authorized SQL scope before opening content or persisting selection.
+		// Unmarked registered bindings retain their exact historical location.
+		ownership, marked, err := sandbox.InspectBotHomeBindingOwnership(&exact)
+		if err != nil || (marked && ownership != row.Bot.Scope) {
+			return store.ErrBotForbidden
+		}
 		// An UPDATE of the root coordination row below fences concurrent writers.
 		// Every copy and SQL replacement belongs to this exact transaction snapshot.
 		if err := db.selectHomeConfigurationRecords(ctx, *row, nil, nil); err != nil {
@@ -195,7 +202,7 @@ func (r *botRepository) selectHomeConfiguration(ctx context.Context, exact sandb
 				if ref.Validate() != nil {
 					return store.ErrBotInvalid
 				}
-				if strings.HasPrefix(ref.Key, "staged-v1/") {
+				if strings.HasPrefix(ref.Key, "staged-v1/") || strings.HasPrefix(ref.Key, "service-staged-v1/") {
 					if ref.Scope != home.stagedScope {
 						return store.ErrBotForbidden
 					}
@@ -249,7 +256,7 @@ func selectHomeConfigurationRecord(ctx context.Context, codec *botContentCodec, 
 	if ref == nil {
 		return row.data, nil
 	}
-	if strings.HasPrefix(ref.Key, "staged-v1/") {
+	if strings.HasPrefix(ref.Key, "staged-v1/") || strings.HasPrefix(ref.Key, "service-staged-v1/") {
 		next, err := home.bindStaged(ctx, *ref, func(commit func() error) error { return commit() })
 		if err != nil {
 			return nil, err

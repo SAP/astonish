@@ -55,17 +55,6 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 		return nil, release, store.ErrBotUnsupported
 	}
 	b, pool := shared.Backend, shared.Pool
-	if files, ok := b.(sandbox.BotHomeFilesBackend); ok {
-		installer, ok := backend.(interface {
-			InstallBotContentHomeBackend(sandbox.BotHomeFilesBackend) error
-		})
-		if !ok {
-			return nil, release, store.ErrBotUnsupported
-		}
-		if err := installer.InstallBotContentHomeBackend(files); err != nil {
-			return nil, release, err
-		}
-	}
 	w, err := NewBotWorker(BotWorkerConfig{ObserveExecution: productionBotExecutionObserver, KnowledgeSafety: botKnowledgeSafety, KnowledgeRedactor: productionKnowledgeRedactor(backend, cfg), MandatePolicy: newProductionBotMandatePolicy(backend, cfg), TurnRegistry: registry, Backend: backend, SandboxTemplates: backend.SandboxTemplates(), Sandbox: b, Pool: pool, WorkerID: "bot-" + uuid.NewString(), ModelOptions: provider.BudgetLLMOptions{SupportsOutputLimit: true}, ResolveModel: func(ctx context.Context, p execution.Principal, scope store.BotScope, name, modelName string) (model.LLM, error) {
 		org, err := backend.ForOrg(p.OrgSlug)
 		if err != nil {
@@ -604,4 +593,44 @@ func (g botLiveGuard) authorizePrivateInteractive(ctx context.Context, a executi
 	}
 	d.Kind, d.GrantID, d.Reason = execution.PolicyAllow, approval.ID, "durable exact private worker approval"
 	return d, nil
+}
+
+// installProductionBotStorage composes optional storage capabilities without
+// importing Docker/Kubernetes implementations or borrowing compute authority.
+func installProductionBotStorage(platform store.PlatformBackend, backend sandbox.Backend, runtime *FileServiceRuntime, cfg *config.AppConfig) error {
+	if runtime == nil {
+		return nil
+	}
+	setter, ok := backend.(interface {
+		SetFileService(*sandbox.FileServiceClient, string, string, string, []byte)
+	})
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	volume := cfg.FileService.Docker.Volume
+	field := "file_service.docker.volume"
+	if backend.Kind() == sandbox.BackendKindK8s {
+		volume, field = cfg.FileService.Kubernetes.PVCName, "file_service.kubernetes.pvc_name"
+	}
+	// Compute mounts the shared volume by name. An endpoint-only configuration
+	// serves files but would create every sandbox with an empty volume source.
+	if volume == "" {
+		return fmt.Errorf("%s is required when file_service is enabled for the %s sandbox backend", field, backend.Kind())
+	}
+	setter.SetFileService(runtime.Client, runtime.StorageInstanceID, runtime.Audience, volume, runtime.key)
+	files, ok := backend.(sandbox.BotHomeFilesBackend)
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	installer, ok := platform.(interface {
+		InstallBotContentHomeBackend(sandbox.BotHomeFilesBackend) error
+		BotContentHomeInstalled() bool
+	})
+	if !ok {
+		return store.ErrBotUnsupported
+	}
+	if installer.BotContentHomeInstalled() {
+		return nil
+	}
+	return installer.InstallBotContentHomeBackend(files)
 }

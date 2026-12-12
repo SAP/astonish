@@ -377,6 +377,7 @@ func knowledgeCorrectionHTTPMode(t *testing.T, conflict, causal, affected, quota
 				db, owner, reopen = rotationHTTPReopenFixture(t)
 			} else {
 				db, owner = setupChannelResolverFixture(t, "knowledge-http", "team", "telegram", "linked")
+				installDaemonPrivateContentFixture(t, db)
 			}
 			org, err := db.ForOrg("knowledge-http")
 			if err != nil {

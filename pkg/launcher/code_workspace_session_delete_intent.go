@@ -25,6 +25,9 @@ type codeSessionDeletionIntent struct {
 	OwnerDirectory    string                          `json:"owner_directory"`
 	Metas             []persistentsession.SessionMeta `json:"sessions"`
 	LegacyDelegations []codeDeletionLegacyDelegation  `json:"legacy_delegations,omitempty"`
+	// PreHandoffDelegations lists delegate session IDs accepted by
+	// validatePreHandoffDelegate (created before immutable handoffs existed).
+	PreHandoffDelegations []string `json:"pre_handoff_delegations,omitempty"`
 }
 
 var codeDeletionComponent = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -74,6 +77,35 @@ func (b *localAgentBackend) validateDeletionIntent(ctx context.Context, id strin
 			}
 			legacy[meta.ID] = true
 		}
+	}
+	preHandoff := map[string]bool{}
+	for _, pid := range intent.PreHandoffDelegations {
+		if preHandoff[pid] || legacy[pid] {
+			return gitutil.ErrWorkspaceOwnership
+		}
+		preHandoff[pid] = true
+	}
+	// Intent metas are recorded parent-first, so nested pre-handoff delegates
+	// see their already-validated parent's anchor. Transcripts may already be
+	// gone after a partial cleanup; metadata identity is still enforced.
+	anchors := map[string]string{}
+	accepted := 0
+	for _, meta := range intent.Metas {
+		if !preHandoff[meta.ID] {
+			continue
+		}
+		parent, ok := tree[meta.ParentID]
+		if !ok {
+			return gitutil.ErrWorkspaceOwnership
+		}
+		if err := b.validatePreHandoffDelegate(ctx, meta, parent, user, anchors, false); err != nil {
+			return err
+		}
+		legacy[meta.ID] = true
+		accepted++
+	}
+	if accepted != len(preHandoff) {
+		return gitutil.ErrWorkspaceOwnership
 	}
 	seen := map[string]bool{}
 	for i, meta := range intent.Metas {
@@ -167,15 +199,28 @@ func (b *localAgentBackend) writeDeletionIntent(ctx context.Context, id string, 
 	for _, meta := range metas {
 		tree[meta.ID] = meta
 	}
+	// Delegates created before immutable handoffs are recorded separately and
+	// revalidated structurally on retry (validatePreHandoffDelegate).
+	proven := map[string]bool{}
+	anchors := map[string]string{}
 	for _, meta := range metas {
-		parent := tree[meta.ParentID]
-		if meta.AppName == "astonish" && parent.AppName == codeAppName && parent.UserID == metas[0].UserID {
-			proof, err := b.captureDeletionLegacy(ctx, meta, parent.ID, metas[0].UserID)
-			if err != nil {
-				return err
-			}
-			intent.LegacyDelegations = append(intent.LegacyDelegations, proof)
+		if meta.AppName != "astonish" || proven[meta.ID] {
+			continue
 		}
+		parent := tree[meta.ParentID]
+		if parent.AppName == codeAppName && parent.UserID == metas[0].UserID {
+			if proof, err := b.captureDeletionLegacy(ctx, meta, parent.ID, metas[0].UserID); err == nil {
+				intent.LegacyDelegations = append(intent.LegacyDelegations, proof)
+				for _, member := range proof.Metas {
+					proven[member.ID] = true
+				}
+				continue
+			}
+		}
+		if err := b.validatePreHandoffDelegate(ctx, meta, parent, metas[0].UserID, anchors, true); err != nil {
+			return err
+		}
+		intent.PreHandoffDelegations = append(intent.PreHandoffDelegations, meta.ID)
 	}
 	owners, err := w.owners(ctx)
 	if err != nil {

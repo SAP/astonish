@@ -20,7 +20,11 @@ v1/orgs/<org>/{users,teams}/<owner>/sessions/<session-uuid>/<generation-uuid>/pu
 Private immutable content, knowledge and receipts are separate from this public
 root on the same volume/PVC. Only the selected public subtree is mounted into
 managed compute at `/workspace`; neither the shared root nor private state is a
-workload mount. HTTP resolves persisted scope against the authenticated principal
+workload mount. Shared-storage Chats advertise this mount as the agent's
+persistent working directory. Artifact paths under `/workspace/` are served from
+the file service; other absolute paths in a shared-storage session name
+disposable compute files and are reconstructed only from the history-authorized
+transcript (never compute or host reads). HTTP resolves persisted scope against the authenticated principal
 and current membership on each request. Personal-first denial/errors do not fall
 through to team storage. An explicitly team-owned file binding enables authorized
 team file sharing, **not** sharing of ordinary Chat history or administrator

@@ -89,6 +89,16 @@ func DefaultLocalFileService(cfg *config.AppConfig, configDir string) (config.Fi
 	}, nil
 }
 
+// sessionFilesBackendKind returns the normalized sandbox backend recorded in
+// session file bindings. The raw config value may be empty (default Docker),
+// which would produce an invalid binding identity.
+func sessionFilesBackendKind(cfg *config.AppConfig) sandbox.BackendKind {
+	if cfg == nil {
+		return sandbox.BackendKindDocker
+	}
+	return sandbox.BackendKind(cfg.Sandbox.BackendKind())
+}
+
 func ensureLocalFileServiceKey(path string) error {
 	if info, err := os.Stat(path); err == nil {
 		if !info.Mode().IsRegular() || info.Size() < 32 {

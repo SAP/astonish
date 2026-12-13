@@ -1020,7 +1020,7 @@ func cloneSessionWorkspace(w *SessionWorkspace) *SessionWorkspace {
 
 // BindSessionWorkspace stages trusted, immutable storage before any preparation.
 func (p *backendPool) BindSessionWorkspace(id string, binding store.FileStorageBinding) error {
-	return p.BindSessionWorkspaceAt(id, binding, "/workspace")
+	return p.BindSessionWorkspaceAt(id, binding, DefaultSessionWorkspaceMount)
 }
 
 // BindSessionWorkspaceAt accepts only a trusted launch-time work directory.

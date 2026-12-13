@@ -15,6 +15,20 @@ type SessionWorkspaceBinder interface {
 	BindSessionWorkspace(string, store.FileStorageBinding) error
 }
 
+// DefaultSessionWorkspaceMount is where shared, always-available session file
+// storage is mounted inside managed compute. Files outside it live only in
+// disposable compute and are not served by the file service.
+const DefaultSessionWorkspaceMount = "/workspace"
+
+// SessionWorkspaceMountOrDefault returns the trusted mount path, defaulting to
+// DefaultSessionWorkspaceMount.
+func SessionWorkspaceMountOrDefault(mountPath string) string {
+	if mountPath == "" {
+		return DefaultSessionWorkspaceMount
+	}
+	return mountPath
+}
+
 type SessionWorkspace struct {
 	Binding   store.FileStorageBinding
 	MountPath string

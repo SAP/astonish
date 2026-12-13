@@ -324,6 +324,51 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 	return files.Ensure(r.Context(), *b)
 }
 
+// sharedSessionRelativePath maps a requested artifact path onto the shared
+// session workspace. Paths under the mount (or already relative) address the
+// file service; other absolute paths name disposable compute files that the
+// file service does not hold.
+func sharedSessionRelativePath(p string) (string, bool) {
+	prefix := sandbox.DefaultSessionWorkspaceMount + "/"
+	if strings.HasPrefix(p, prefix) {
+		return strings.TrimPrefix(p, prefix), true
+	}
+	if strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	return p, true
+}
+
+// serveSharedSessionTranscriptArtifact reconstructs a file written outside the
+// shared workspace from persisted write/edit events. History authorization is
+// resolved independently, so team file sharing never widens transcript access.
+func serveSharedSessionTranscriptArtifact(w http.ResponseWriter, r *http.Request, id string, download bool) {
+	cleanPath, err := validateArtifactPath(r.URL.Query().Get("path"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "invalid path")
+		return
+	}
+	var content string
+	found := false
+	if svc := store.FromRequest(r); svc != nil {
+		if ss := resolveSessionStore(svc, id, r); ss != nil {
+			content, found = readAuthorizedSessionArtifact(r, ss, id, cleanPath)
+		}
+	}
+	if !found {
+		respondError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if download {
+		serveArtifactDownload(w, filepath.Base(cleanPath), []byte(content))
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, content)
+}
+
 func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download bool) bool {
 	id := r.URL.Query().Get("session")
 	if id == "" {
@@ -350,8 +395,13 @@ func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download
 		botFileError(w, err)
 		return true
 	}
-	p := r.URL.Query().Get("path")
-	p = strings.TrimPrefix(p, "/workspace/")
+	p, inWorkspace := sharedSessionRelativePath(r.URL.Query().Get("path"))
+	if !inWorkspace {
+		// Outside the shared mount: never consult compute or host files. The
+		// only durable source is the history-authorized transcript.
+		serveSharedSessionTranscriptArtifact(w, r, id, download)
+		return true
+	}
 	if !botPublicFilePath(p, false) {
 		botFileError(w, store.ErrBotInvalid)
 		return true
@@ -456,7 +506,11 @@ func StudioSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 		botFileError(w, store.ErrBotUnsupported)
 		return
 	}
-	p := strings.TrimPrefix(r.URL.Query().Get("path"), "/workspace/")
+	p, inWorkspace := sharedSessionRelativePath(r.URL.Query().Get("path"))
+	if !inWorkspace {
+		botFileError(w, store.ErrBotInvalid)
+		return
+	}
 	action := mux.Vars(r)["action"]
 	if action == "" {
 		action = "list"

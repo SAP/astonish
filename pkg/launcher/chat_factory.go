@@ -256,6 +256,20 @@ func BeginChatComputeTurn(ctx context.Context, cfg *ChatFactoryConfig, resources
 	return &ChatComputeTurn{Pool: &chatTurnPool{ToolNodePool: resources.Pool, client: client, owner: binding.ResourceID, aliases: map[string]bool{binding.ResourceID: true}}, Context: runCtx, pool: pool, id: binding.ResourceID, lease: lease, finishOperation: finish}, nil
 }
 
+// chatSandboxWorkspaceDir is the persistent directory advertised to the agent.
+// Sessions bound to shared file storage persist (and serve) only the mounted
+// workspace; everything else lives in disposable compute, so the agent must be
+// pointed there. Released/legacy sessions keep the backend home directory.
+func chatSandboxWorkspaceDir(cfg *ChatFactoryConfig) string {
+	if cfg != nil && !cfg.CodeMode && cfg.SessionWorkspaceBinding != nil && cfg.SessionWorkspaceBinding.Adapter == store.SharedFilesV1 {
+		return sandbox.SessionWorkspaceMountOrDefault(cfg.SessionWorkspaceMountPath)
+	}
+	if cfg != nil && cfg.AppConfig != nil && sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind()) == sandbox.BackendKindOpenShell {
+		return "/sandbox"
+	}
+	return "/root"
+}
+
 func bindChatWorkspace(pool sandbox.ToolNodePool, binding store.FileStorageBinding, mountPath string) error {
 	if mountPath != "" {
 		at, ok := pool.(interface {
@@ -1327,12 +1341,7 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 	// Sandbox workspace guidance
 	if cfg.AppConfig != nil && sandbox.IsSandboxEnabled(&cfg.AppConfig.Sandbox) {
 		promptBuilder.SandboxEnabled = true
-		switch sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind()) {
-		case sandbox.BackendKindOpenShell:
-			promptBuilder.SandboxWorkspaceDir = "/sandbox"
-		default:
-			promptBuilder.SandboxWorkspaceDir = "/root"
-		}
+		promptBuilder.SandboxWorkspaceDir = chatSandboxWorkspaceDir(cfg)
 	}
 
 	// Advertise the General-selected web search/extract tools to the prompt.

@@ -185,6 +185,11 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		if cfg.SessionWorkspaceBinding != nil && cfg.SessionWorkspaceBinding.ResourceID != req.SessionID {
 			return nil, fmt.Errorf("Chat workspace session mismatch")
 		}
+		// Shared-storage sessions persist and serve only the mounted workspace,
+		// so it must be the agent's advertised working directory.
+		if cfg.SessionWorkspaceBinding != nil && cfg.SessionWorkspaceBinding.Adapter == store.SharedFilesV1 {
+			cfg.WorkspaceDir = chatSandboxWorkspaceDir(&cfg)
+		}
 		turn, err := BeginChatComputeTurn(bound, &cfg, &r)
 		if err != nil {
 			return nil, err

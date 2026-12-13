@@ -9,12 +9,28 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 func TestFileServiceDisabledIndependentOfCompute(t *testing.T) {
 	r, e := InitializeFileService(context.Background(), config.FileServiceDeploymentConfig{})
 	if e != nil || r != nil {
 		t.Fatal(r, e)
+	}
+}
+
+// An omitted sandbox.backend means Docker; the session file binding must carry
+// the normalized backend so it passes FileStorageBinding validation.
+func TestSessionFilesBackendKindNormalizesDefault(t *testing.T) {
+	for raw, want := range map[string]sandbox.BackendKind{"": sandbox.BackendKindDocker, "incus": sandbox.BackendKindDocker, "kubernetes": sandbox.BackendKindK8s, "docker": sandbox.BackendKindDocker} {
+		cfg := &config.AppConfig{}
+		cfg.Sandbox.Backend = raw
+		if got := sessionFilesBackendKind(cfg); got != want {
+			t.Fatalf("backend %q: got %q want %q", raw, got, want)
+		}
+		if !store.ValidFileStorageIdentity(string(sessionFilesBackendKind(cfg))) {
+			t.Fatalf("backend %q yields invalid identity", raw)
+		}
 	}
 }
 func TestFileServiceConfigurationFailsClosed(t *testing.T) {

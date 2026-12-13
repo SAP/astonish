@@ -272,7 +272,7 @@ func Run(cfg RunConfig) error {
 	}
 	defer fileRuntime.Close()
 	if fileRuntime != nil {
-		sessionFiles := &api.SharedSessionFiles{Service: &sandbox.BotFileService{Client: fileRuntime.Client, SigningKey: fileRuntime.key, StorageInstanceID: fileRuntime.StorageInstanceID, Audience: fileRuntime.Audience, Backend: sandbox.BackendKind(appCfg.Sandbox.Backend)}}
+		sessionFiles := &api.SharedSessionFiles{Service: &sandbox.BotFileService{Client: fileRuntime.Client, SigningKey: fileRuntime.key, StorageInstanceID: fileRuntime.StorageInstanceID, Audience: fileRuntime.Audience, Backend: sessionFilesBackendKind(appCfg)}}
 		svc.SessionFilesFactory = func(context.Context, *store.Services) (store.SessionFiles, error) { return sessionFiles, nil }
 		installer, ok := backend.(interface {
 			InstallBotContentFileService(*sandbox.FileServiceClient, string, string, func(sandbox.FileServiceGrant) (string, error)) error

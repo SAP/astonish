@@ -36,9 +36,13 @@ exist; no host-driver directories, automatic image pull/replacement or volume
 removal is allowed. Compose owns its service independently and uses the API
 network namespace/loopback endpoint (`http://127.0.0.1:9394`), with the stable
 key delivered as the compose secret file `/run/secrets/astonish_file_service_key`
-(`signing_key_file`). Prefer `signing_key_file` everywhere: `signing_key_env` is
-still accepted, but the variable is removed from the daemon environment on read
-and scrubbed from every child process environment.
+(`signing_key_file`). Use `signing_key_file` everywhere; `signing_key_env` is
+**deprecated**. It is still accepted, and the variable is removed from the
+daemon environment on read and scrubbed from every child process environment,
+but `os.Unsetenv` cannot erase the initial process environment exposed at
+`/proc/<pid>/environ`, so any same-UID process can still recover the key.
+A key file only protects the key while agent tools never run with the daemon's
+UID in the daemon container (see sandbox-backends.md).
 
 **Local default (no `file_service` section).** When `file_service` is absent and the
 sandbox is enabled on the Docker backend, the daemon configures a managed local

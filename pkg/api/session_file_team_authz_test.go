@@ -65,19 +65,22 @@ func TestTeamSessionFilesOwnerOnlyMatrix(t *testing.T) {
 				r := sessionHTTPPrincipal(t, httptest.NewRequest(http.MethodGet, path, nil), svc, tc.user, tc.team)
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, r)
-				if tc.want == 200 {
-					// Authorized: the request reaches the file service. (Preview
-					// may still fail later on its redactor dependency, which this
-					// harness does not wire; that is not an authorization outcome.)
-					if w.Code == 404 || w.Code == 403 || files.calls == 0 {
-						t.Fatalf("owner denied: status=%d calls=%d body=%q", w.Code, files.calls, w.Body.String())
+				if tc.want == 200 && action == "/preview" {
+					// Preview additionally needs the request redactor, which this
+					// harness does not wire (503). Authorization is still proven
+					// by reaching the file service rather than a denial.
+					if w.Code != http.StatusServiceUnavailable || files.calls == 0 {
+						t.Fatalf("owner preview: status=%d calls=%d body=%q", w.Code, files.calls, w.Body.String())
 					}
 					return
 				}
 				if w.Code != tc.want {
 					t.Fatalf("status=%d want %d body=%q", w.Code, tc.want, w.Body.String())
 				}
-				if files.calls != 0 {
+				if tc.want == 200 && action != "" && files.calls == 0 {
+					t.Fatal("owner request never reached the file service")
+				}
+				if tc.want != 200 && files.calls != 0 {
 					t.Fatalf("file service consulted for denied caller (%d calls)", files.calls)
 				}
 			})

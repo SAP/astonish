@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"syscall"
+
+	"github.com/SAP/astonish/pkg/secretenv"
 )
 
 // NeedsEscalation reports whether the current process needs privilege
@@ -51,5 +53,5 @@ func Escalate() error {
 	// Replace the current process with sudo. stdin/stdout/stderr are
 	// inherited automatically, so the sudo password prompt works as
 	// expected and the escalated process takes over the terminal.
-	return syscall.Exec(sudoPath, argv, os.Environ())
+	return syscall.Exec(sudoPath, argv, secretenv.Environ())
 }

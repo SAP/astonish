@@ -8,7 +8,7 @@ func TestBotNeutralTerminalClosedReasons(t *testing.T) {
 			t.Fatal("extra notice", status)
 		}
 	}
-	for _, status := range []RunStatus{RunPartial, RunFailed} {
+	for _, status := range []RunStatus{RunPartial, RunFailed, RunInterrupted} {
 		if (BotRunState{Status: status, TerminalReason: BotTerminalNoAnswer}).NeutralTerminalLabel() == "" {
 			t.Fatal("silent", status)
 		}

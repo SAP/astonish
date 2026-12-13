@@ -10,4 +10,6 @@ it('keeps one neutral terminal outcome across live restore and duplicate reconne
  expect(mergeBotRunState({}, terminal, 'b', 'h')).toEqual(ended)
  for (const status of ['running', 'waiting_approval', 'succeeded'] as const) expect(botNeutralTerminalLabel({ ...terminal, status })).toBe('')
  expect(botNeutralTerminalLabel({ ...terminal, terminal_reason: undefined })).toBe('')
+ // A run interrupted by a lost worker (e.g. host sleep) must not end silently.
+ expect(botNeutralTerminalLabel({ ...terminal, status: 'interrupted' })).toBe('Interrupted — the run stopped before finishing')
 })

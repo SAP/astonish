@@ -108,6 +108,35 @@ func TestBotSelfUpdateReferenceSlug(t *testing.T) {
 	}
 }
 
+func TestBotSelfUpdateRejectedWriteIsFeedback(t *testing.T) {
+	s, files, ctx := selfUpdateFixture(t)
+	original := "# Memory\n\n" + selfUpdateIndexBlock + "\n"
+	if err := os.WriteFile(filepath.Join(files.root, "MEMORY.md"), []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Live run c56550c7: memory_notes write with an empty expected_sha256 on an
+	// existing MEMORY.md. It must come back as feedback, not a tool error.
+	got, err := s.handle(ctx, botSelfArgs{Action: "write", Target: botSelfMemoryNotes, Content: "# Memory\n\nWorking on: Qwen video."})
+	if err != nil || got == nil || got.Saved == nil || *got.Saved || got.CurrentSHA256 == "" || !strings.Contains(got.Problem, "Read it again") {
+		t.Fatalf("rejected write must be feedback with current digest: %+v %v", got, err)
+	}
+	retry, err := s.handle(ctx, botSelfArgs{Action: "write", Target: botSelfMemoryNotes, Content: "# Memory\n\nWorking on: Qwen video.", ExpectedSHA256: got.CurrentSHA256})
+	if err != nil || retry.Saved != nil || retry.SHA256 == "" {
+		t.Fatalf("retry with current digest must save: %+v %v", retry, err)
+	}
+	data, _ := os.ReadFile(filepath.Join(files.root, "MEMORY.md"))
+	if !strings.Contains(string(data), "Working on: Qwen video.") || !strings.Contains(string(data), selfUpdateIndexBlock) {
+		t.Fatalf("retry result: %q", data)
+	}
+	if got, err := s.handle(ctx, botSelfArgs{Action: "write", Target: botSelfReference, Name: "!!!", Content: "x"}); err != nil || got.Saved == nil || *got.Saved {
+		t.Fatalf("bad reference name must be feedback: %+v %v", got, err)
+	}
+	s.binding.workerOnly = true
+	if _, err := s.handle(ctx, botSelfArgs{Action: "write", Target: botSelfIdentity, Content: "x"}); !errors.Is(err, store.ErrBotForbidden) {
+		t.Fatalf("forbidden must stay an error: %v", err)
+	}
+}
+
 func TestBotSelfUpdateForbiddenModes(t *testing.T) {
 	for name, mutate := range map[string]func(*botFactoryBinding){
 		"worker":   func(b *botFactoryBinding) { b.workerOnly = true },

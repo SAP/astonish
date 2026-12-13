@@ -682,6 +682,12 @@ func botEmployeeWorkerRecoverableError(err error, boundDenial bool) bool {
 	return false
 }
 
+// botQuestionHandoff reports whether a blocked turn is a genuine owner question
+// handoff. Earlier recoverable tool feedback in the same turn does not cancel it.
+func botQuestionHandoff(c ChatCompletion) bool {
+	return c.Blocked && (c.Err == nil || botOnlyRecoverableToolFeedback(c.Err))
+}
+
 func botOnlyRecoverableToolFeedback(err error) bool {
 	if feedback, ok := err.(*botToolFeedbackError); ok {
 		return feedback.recoverable

@@ -1435,7 +1435,11 @@ func runBotChatAttempt(ctx context.Context, req bot.RunRequest, resources *BotCh
 			result.Report.Unverified = append(result.Report.Unverified, observed.Unverified...)
 		}
 	}()
-	if capture != nil && completion.Blocked && completion.Err == nil {
+	// A question captured after recoverable tool feedback (a tool result the
+	// Employee saw and worked around) is still the Employee's genuine handoff
+	// to the owner. Failing the run here would revoke a question the owner can
+	// already see. Native, policy, budget and cancellation errors stay terminal.
+	if capture != nil && botQuestionHandoff(completion) {
 		if waiting, ok := capture.checkpoint(); ok {
 			observed = botQuestionWaitingEvidence(observed, capture)
 			return waiting, nil

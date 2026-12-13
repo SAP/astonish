@@ -18,6 +18,7 @@ export function botNeutralTerminalLabel(state: BotRunState): string {
   if (state.terminal_reason !== BotTerminalReason.NoAnswer) return ''
   if (state.status === RunStatus.Partial) return 'Partially completed — no Employee answer available'
   if (state.status === RunStatus.Failed) return 'Failed — no Employee answer available'
+  if (state.status === RunStatus.Interrupted) return 'Interrupted — the run stopped before finishing'
   return ''
 }
 export const botRunOpen = (state: BotRunState) => ([RunStatus.Queued, RunStatus.Running, RunStatus.Waiting, RunStatus.Interrupted] as BotRun['status'][]).includes(state.status)

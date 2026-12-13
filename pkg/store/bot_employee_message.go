@@ -106,7 +106,7 @@ func EmployeeSpeech(run BotRun, provenance *BotEmployeeSpeechProvenance, present
 // never ends without telling the owner what happened and what to do next.
 func NeutralTerminalMessage(run BotRun) string {
 	m := run.Report.EmployeeMessage
-	if (run.Status != RunFailed && run.Status != RunPartial) || m == nil || (m.Origin != BotEmployeeMessageFallback && m.Origin != BotEmployeeMessageBlocker) || run.Report.ValidateEmployeeMessageIntegrity(run.Status) != nil {
+	if (run.Status != RunFailed && run.Status != RunPartial && run.Status != RunInterrupted) || m == nil || (m.Origin != BotEmployeeMessageFallback && m.Origin != BotEmployeeMessageBlocker) || run.Report.ValidateEmployeeMessageIntegrity(run.Status) != nil {
 		return ""
 	}
 	return m.Text

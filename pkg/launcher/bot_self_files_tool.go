@@ -41,12 +41,18 @@ type botSelfArgs struct {
 	ExpectedSHA256 string        `json:"expected_sha256,omitempty"`
 }
 
+// botSelfResult deliberately has no "error" key: a rejected write is ordinary
+// feedback the Employee acts on (Saved=false plus Problem and CurrentSHA256),
+// never a tool failure that would end the owner's turn.
 type botSelfResult struct {
-	Path    string `json:"path"`
-	Exists  bool   `json:"exists"`
-	Content string `json:"content,omitempty"`
-	SHA256  string `json:"sha256,omitempty"`
-	Bytes   int64  `json:"bytes"`
+	Path          string `json:"path"`
+	Exists        bool   `json:"exists"`
+	Saved         *bool  `json:"saved,omitempty"`
+	Content       string `json:"content,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	CurrentSHA256 string `json:"current_sha256,omitempty"`
+	Problem       string `json:"problem,omitempty"`
+	Bytes         int64  `json:"bytes"`
 }
 
 func botSelfSlug(name string) (string, error) {
@@ -117,6 +123,44 @@ func (s *botSelfFiles) readFile(c tool.Context, files store.BotFiles, path strin
 		return nil, "", false, fmt.Errorf("%w: file too large for bot_self_update", store.ErrBotInvalid)
 	}
 	return data, fmt.Sprintf("%x", sha256.Sum256(data)), true, nil
+}
+
+// handle is the model-facing entry point. Content problems the Employee can
+// fix itself (stale or missing expected_sha256, bad name, oversize content) come
+// back as Saved=false feedback with the current digest, so the Employee retries
+// or consolidates instead of the whole owner turn failing. Authority failures
+// (forbidden binding, revoked lease, storage outage) remain real errors.
+func (s *botSelfFiles) handle(c tool.Context, a botSelfArgs) (*botSelfResult, error) {
+	got, err := s.run(c, a)
+	if err == nil || a.Action != "write" || !(errors.Is(err, store.ErrBotConflict) || errors.Is(err, store.ErrBotInvalid)) || s.forbidden(c) {
+		return got, err
+	}
+	path, pathErr := botSelfPath(a.Target, a.Name)
+	if pathErr != nil {
+		return botSelfRejected("", "", "target must be identity, memory_notes, or reference with a name of letters, digits or hyphens (at most 64)."), nil
+	}
+	files, filesErr := botLeaseFencedFiles(c, s.binding.req, s.scope)
+	if filesErr != nil {
+		return nil, err
+	}
+	_, current, exists, readErr := s.readFile(c, files, path)
+	if readErr != nil {
+		return nil, err
+	}
+	problem := fmt.Sprintf("Not saved: %v.", err)
+	switch {
+	case errors.Is(err, store.ErrBotConflict) && exists:
+		problem = "Not saved: the file changed or expected_sha256 was missing or stale. Read it again (action read), merge your change into the current text, then write with expected_sha256 = current_sha256."
+	case errors.Is(err, store.ErrBotConflict):
+		problem = "Not saved: the file does not exist yet. Write again with an empty expected_sha256 to create it."
+	}
+	s.observe(c, "Own Bot file not saved: "+path, "", false)
+	return botSelfRejected(path, current, problem), nil
+}
+
+func botSelfRejected(path, current, problem string) *botSelfResult {
+	saved := false
+	return &botSelfResult{Path: path, Exists: current != "", Saved: &saved, CurrentSHA256: current, Problem: problem}
 }
 
 func (s *botSelfFiles) run(c tool.Context, a botSelfArgs) (*botSelfResult, error) {
@@ -205,7 +249,7 @@ type botSelfFilesRunnable struct{ botRunnableTool }
 
 func newBotSelfFilesTool(b *botFactoryBinding, scope *BotChatScope) (tool.Tool, error) {
 	s := &botSelfFiles{binding: b, scope: scope}
-	local, err := functiontool.New(functiontool.Config{Name: "bot_self_update", Description: "Read or update your own Bot files. action is read or write. target identity: IDENTITY.md (who you are, who you work for, how you handle things). target memory_notes: your notes in MEMORY.md (what you know, what you are working on, where outputs are); the automatic run index below them is preserved. target reference with name: a saved reference such as an owner-provided skill, stored at references/<name>.md. Writes require expected_sha256 from a prior read (empty only when creating). Plain text guidance, never permissions or approval."}, s.run)
+	local, err := functiontool.New(functiontool.Config{Name: "bot_self_update", Description: "Read or update your own Bot files. action is read or write. target identity: IDENTITY.md (who you are, who you work for, how you handle things). target memory_notes: your notes in MEMORY.md (what you know, what you are working on, where outputs are); the automatic run index below them is preserved. target reference with name: a saved reference such as an owner-provided skill, stored at references/<name>.md. Writes require expected_sha256 from a prior read (empty only when creating); if a write returns saved=false, follow its problem text (usually: read again, merge, write with current_sha256). Plain text guidance, never permissions or approval."}, s.handle)
 	if err != nil {
 		return nil, err
 	}

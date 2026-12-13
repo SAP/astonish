@@ -16,6 +16,8 @@ func (s BotRunState) NeutralTerminalLabel() string {
 		return "Partially completed — no Employee answer available"
 	case RunFailed:
 		return "Failed — no Employee answer available"
+	case RunInterrupted:
+		return "Interrupted — the run stopped before finishing"
 	default:
 		return ""
 	}

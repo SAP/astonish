@@ -690,7 +690,7 @@ func appendEmployeeTerminalPublication(ctx context.Context, tx botDB, rec *botSt
 	if saved.EmployeePresentation == nil {
 		return appendNeutralTerminalPublication(ctx, tx, rec, source, at)
 	}
-	if source.Status != store.RunPartial && source.Status != store.RunFailed {
+	if source.Status != store.RunPartial && source.Status != store.RunFailed && source.Status != store.RunInterrupted {
 		return nil
 	}
 	if saved.Run.Status != source.Status || saved.Run.SessionID != source.SessionID {

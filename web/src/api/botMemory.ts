@@ -21,7 +21,7 @@ export const updateBotKnowledgeRetention = (bot: Bot, update: KnowledgeUpdate, s
 export const restoreBotKnowledgeRetirement = (bot: Bot, restore: KnowledgeRestore, signal?: AbortSignal) => request<{ extraction_id: string; state: string; needs_review: boolean }>(bot, '/knowledge-retention/restore', 'POST', restore, signal)
 
 export interface BotDocument { name: string; content: string; source_version?: string; read_only?: boolean; write_unsupported_reason?: string; record_mappings?: MemoryReviewSource[] }
-export interface BotDocuments { bot_id: string; version: number; revision: number; documents: BotDocument[] }
+export interface BotDocuments { bot_id: string; version: number; revision: number; documents: BotDocument[]; bootstrap_prompt?: string }
 export interface MemoryRecord { id?: string; snippet: string; path: string; session_id?: string; category?: string; created_by?: string; created_at?: string; attribution?: Record<string, unknown> }
 export interface MemoryReviewSource { id: string; session_id: string; expected_fingerprint: string }
 export interface BotMemoryHealth {

@@ -377,3 +377,117 @@ func TestBotPhase2HTTPAcceptance(t *testing.T) {
 		})
 	}
 }
+
+// GET /documents exposes the exact bounded bootstrap text rendered by the
+// runtime formatter as read-only transparency.
+func TestBotDocumentsHandlerBootstrapPrompt(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	base, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
+	org := &store.Organization{ID: uuid.NewString(), Slug: "bootstrap-http", Name: "Bootstrap", Status: "active"}
+	if err := db.Organizations().Create(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProvisionOrg(ctx, org.ID, org.Slug); err != nil {
+		t.Fatal(err)
+	}
+	ods, err := db.ForOrg(org.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := &store.Team{ID: uuid.NewString(), Slug: "team-a", Name: "Team", SchemaName: "team_team-a"}
+	if err := ods.Teams().CreateTeam(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	owner := uuid.NewString()
+	if err := db.Users().Create(ctx, &store.User{ID: owner, Email: owner + "@example.test", DisplayName: "Tester", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Organizations().AddMember(ctx, owner, org.ID, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: owner, TeamID: team.ID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	filesRoot := filepath.Join(dir, "retained-files")
+	base.BotFilesFactory = func(_ context.Context, svc *store.Services, scope store.BotScope) (store.BotFiles, error) {
+		repo := svc.PersonalBots
+		if scope == store.BotScopeTeam {
+			repo = svc.Bots
+		}
+		return phase2DocumentFiles{repo: repo, root: filesRoot}, nil
+	}
+	router := mux.NewRouter()
+	RegisterRoutes(router, base, db, entstore.TenantMiddleware(db))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := execution.WithPrincipal(r.Context(), execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: owner, OrgSlug: org.Slug, TeamSlug: team.Slug, Authenticated: true})
+		if err != nil {
+			http.Error(w, "fixture", 500)
+			return
+		}
+		c = context.WithValue(c, platformUserKey{}, &PlatformUser{ID: owner, OrgSlug: org.Slug, TeamSlug: team.Slug, Role: "member"})
+		c = store.WithTenantContext(c, &store.TenantContext{UserID: owner, OrgSlug: org.Slug, TeamSlug: team.Slug})
+		router.ServeHTTP(w, r.WithContext(c))
+	}))
+	defer server.Close()
+	do := func(method, path, body string, status int) []byte {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != status {
+			t.Fatalf("%s %s: %d want %d: %s", method, path, resp.StatusCode, status, data)
+		}
+		return data
+	}
+	var b store.Bot
+	if err := json.Unmarshal(do("POST", "/api/studio/bots?scope=personal", fmt.Sprintf(`{"name":"Bootstrap Bot","idempotency_key":%q,"definition":{"charter":"Observe official sources"}}`, uuid.NewString()), 201), &b); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"SOUL.md": "Retained persona", "IDENTITY.md": "Retained identity", "USER.md": "Retained user", "CHARTER.md": "Observe official sources", "MEMORY.md": "# Memory\nRetained index.", "people/INDEX.md": "# People"} {
+		p := filepath.Join(filesRoot, b.ID.String(), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got struct {
+		botdomain.DocumentProjection
+		BootstrapPrompt string `json:"bootstrap_prompt"`
+	}
+	if err := json.Unmarshal(do("GET", "/api/studio/bots/"+b.ID.String()+"/documents?scope=personal", "", 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Documents) == 0 {
+		t.Fatalf("documents missing: %+v", got)
+	}
+	for _, want := range []string{"## Bot Home files (bounded bootstrap)", "### SOUL.md", "Retained persona", "### MEMORY.md"} {
+		if !strings.Contains(got.BootstrapPrompt, want) {
+			t.Fatalf("bootstrap_prompt missing %q: %q", want, got.BootstrapPrompt)
+		}
+	}
+	// Knowledge indexes are read on demand, never part of the bootstrap text.
+	if strings.Contains(got.BootstrapPrompt, "people/INDEX.md") {
+		t.Fatalf("bootstrap_prompt includes index: %q", got.BootstrapPrompt)
+	}
+}

@@ -13,8 +13,8 @@ function Library({ owner = bot }: { owner?: Bot }) {
 }
 beforeEach(() => vi.clearAllMocks())
 async function select() {
- fireEvent.click(screen.getByRole('button', { name: 'Watcher files' }))
- fireEvent.click(await screen.findByTitle('capture.png'))
+ fireEvent.click(screen.getByRole('button', { name: 'Watcher details' }))
+ fireEvent.click(await screen.findByTitle('capture.png · 12 B'))
  expect(screen.getByText('Bytes of one')).toBeInTheDocument()
 }
 it('actual hook keeps selected identity across background loading and transient error to Ready', async () => {
@@ -30,7 +30,7 @@ it('actual hook keeps selected identity across background loading and transient 
  vi.mocked(listBotArtifacts).mockRejectedValueOnce(new BotAPIError(503, 'Temporary'))
  act(() => window.dispatchEvent(new Event('astonish:bots-updated')))
  expect(await screen.findByRole('alert')).toHaveTextContent('Temporary')
- expect(screen.getByTitle('capture.png')).toBeDisabled()
+ expect(screen.getByTitle('capture.png · 12 B')).toBeDisabled()
  expect(screen.queryByText('Bytes of one')).toBeNull()
  vi.mocked(listBotArtifacts).mockResolvedValueOnce({ artifacts: [artifact] })
  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -45,7 +45,7 @@ it.each([401, 403, 404, 410])('authorization/deletion %i clears selection perman
  expect(screen.queryByText('Bytes of one')).toBeNull()
  vi.mocked(listBotArtifacts).mockResolvedValueOnce({ artifacts: [artifact] })
  act(() => window.dispatchEvent(new Event('astonish:bots-updated')))
- expect(await screen.findByTitle('capture.png')).not.toBeDisabled()
+ expect(await screen.findByTitle('capture.png · 12 B')).not.toBeDisabled()
  expect(screen.queryByText('Bytes of one')).toBeNull()
 })
 it('successful disappearance clears selection and a Home change discards last-known rows', async () => {
@@ -53,15 +53,15 @@ it('successful disappearance clears selection and a Home change discards last-kn
  const view = render(<Library />); await select()
  vi.mocked(listBotArtifacts).mockResolvedValueOnce({ artifacts: [] })
  act(() => window.dispatchEvent(new Event('astonish:bots-updated')))
- expect(await screen.findByText('No files yet')).toBeInTheDocument()
+ expect(await screen.findByText(/No files yet/)).toBeInTheDocument()
  vi.mocked(listBotArtifacts).mockResolvedValueOnce({ artifacts: [artifact] })
  act(() => window.dispatchEvent(new Event('astonish:bots-updated')))
- expect(await screen.findByTitle('capture.png')).toBeInTheDocument()
+ expect(await screen.findByTitle('capture.png · 12 B')).toBeInTheDocument()
  expect(screen.queryByText('Bytes of one')).toBeNull()
  vi.mocked(listBotArtifacts).mockRejectedValueOnce(new BotAPIError(503, 'Temporary'))
  view.rerender(<Library owner={{ ...bot, home: { ...bot.home!, id: 'new-home' } }} />)
  expect(screen.queryByRole('complementary')).toBeNull()
- fireEvent.click(screen.getByRole('button', { name: 'Watcher files' }))
+ fireEvent.click(screen.getByRole('button', { name: 'Watcher details' }))
  expect(await screen.findByRole('alert')).toHaveTextContent('Temporary')
- expect(screen.queryByTitle('capture.png')).toBeNull()
+ expect(screen.queryByTitle('capture.png · 12 B')).toBeNull()
 })

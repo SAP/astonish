@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agent"
 	botdomain "github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/memory"
@@ -261,7 +262,13 @@ func BotDocumentsHandler(w http.ResponseWriter, r *http.Request) {
 		botHTTPError(w, err)
 		return
 	}
-	botWriteJSON(w, http.StatusOK, projection)
+	// bootstrap_prompt is read-only transparency: the exact bounded bootstrap
+	// text the runtime injects, rendered by the same formatter. It confers no
+	// authority.
+	botWriteJSON(w, http.StatusOK, struct {
+		*botdomain.DocumentProjection
+		BootstrapPrompt string `json:"bootstrap_prompt"`
+	}{projection, agent.BotDocumentsPrompt(projection.Documents)})
 }
 
 type botDocumentEditDTO struct {

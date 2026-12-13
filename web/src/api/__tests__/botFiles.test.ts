@@ -105,3 +105,15 @@ it('selects registry URLs without a run/report path and validates list pages', a
  await access.readBlob!(new AbortController().signal)
  expect(teamFetch).toHaveBeenLastCalledWith('/api/studio/bots/b/artifacts/a/preview?scope=team', expect.anything())
 })
+it('treats a null or missing artifacts list as an empty registry page', async () => {
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({ artifacts: null })))
+ expect((await listBotArtifacts('b', 'team')).artifacts).toEqual([])
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({})))
+ expect((await listBotArtifacts('b', 'team')).artifacts).toEqual([])
+})
+it('still rejects invalid artifact records and non-array artifacts', async () => {
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({ artifacts: [{ id: 'x' }] })))
+ await expect(listBotArtifacts('b', 'team')).rejects.toThrow('Invalid artifact registry page')
+ vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({ artifacts: 'nope' })))
+ await expect(listBotArtifacts('b', 'team')).rejects.toThrow('Invalid artifact registry page')
+})

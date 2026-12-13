@@ -6,7 +6,8 @@ import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
 import '../../index.css'
 import { BotFilesWorkspaceShell, BotLibraryStatus, type BotLibraryEntry } from '../../components/bots/BotFileLibrary'
-const entries: BotLibraryEntry[] = [{ id: 'capture-one', filename: 'capture.png', title: 'Capture', relativePath: 'generated/run-one/capture.png', size: 2048 }, { id: 'capture-two', filename: 'capture.png', title: 'Capture revised', relativePath: 'generated/run-two/capture.png', size: 4096 }]
+const fixtureReadyAt = new Date().toISOString()
+const entries: BotLibraryEntry[] = [{ id: 'capture-one', filename: 'capture.png', title: 'Capture', relativePath: 'generated/run-one/capture.png', size: 2048, readyAt: fixtureReadyAt }, { id: 'capture-two', filename: 'capture.png', title: 'Capture revised', relativePath: 'generated/run-two/capture.png', size: 4096, readyAt: fixtureReadyAt }]
 let png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a24sAAAAASUVORK5CYII='
 const ids = { bot: '11111111-1111-4111-8111-111111111111', home: '22222222-2222-4222-8222-222222222222', session: '33333333-3333-4333-8333-333333333333', run: '44444444-4444-4444-8444-444444444444', artifact: '55555555-5555-4555-8555-555555555555' }
 const bot: BotDTO = { id: ids.bot, home_session_id: ids.session, home: { id: ids.home, bot_id: ids.bot, scope: 'personal', backend: 'docker', storage_key: '', revision: 1 }, scope: 'personal', owner_id: 'owner', name: 'Watcher', status: 'active', version: 1, revision: 1, created_at: '', updated_at: '' }
@@ -62,7 +63,7 @@ async function installArtifactFixture() {
 }
 function ArtifactFixture() {
  const library = useBotArtifactLibrary(bot, 0)
- return <main className="flex h-dvh flex-col"><BotFilesWorkspaceShell name="Watcher" identity={ids.home} entries={library.artifacts.map(a => ({ id: a.id, filename: 'capture.png', title: a.title, relativePath: a.relative_path, size: a.size_bytes || 0 }))} status={library.status} error={library.error} onRetry={library.retry} onOpen={library.onOpen} onClose={library.onClose} renderPreview={entry => { const a = library.artifacts.find(a => a.id === entry.id)!; return <BotArtifactView artifact={a} botId={ids.bot} scope="personal" reviewState={a.review_state} reviewSummary={a.review_summary} /> }}><StudioChat theme={new URLSearchParams(location.search).get('theme') || 'dark'} initialSessionId={ids.session} hideSidebar botThread={{ artifacts: library.artifacts, botId: ids.bot, homeId: ids.home, scope: 'personal', readOnly: false, onSend: async () => {}, onArtifactsChange: library.refresh }} /></BotFilesWorkspaceShell></main>
+ return <main className="flex h-dvh flex-col"><BotFilesWorkspaceShell name="Watcher" identity={ids.home} entries={library.artifacts.map(a => ({ id: a.id, filename: 'capture.png', title: a.title, relativePath: a.relative_path, size: a.size_bytes || 0, readyAt: a.ready_at, mediaType: a.media_type }))} status={library.status} error={library.error} onRetry={library.retry} onOpen={library.onOpen} onClose={library.onClose} renderPreview={entry => { const a = library.artifacts.find(a => a.id === entry.id)!; return <BotArtifactView artifact={a} botId={ids.bot} scope="personal" reviewState={a.review_state} reviewSummary={a.review_summary} /> }}><StudioChat theme={new URLSearchParams(location.search).get('theme') || 'dark'} initialSessionId={ids.session} hideSidebar botThread={{ artifacts: library.artifacts, botId: ids.bot, homeId: ids.home, scope: 'personal', readOnly: false, onSend: async () => {}, onArtifactsChange: library.refresh }} /></BotFilesWorkspaceShell></main>
 }
 function Fixture() {
   const params = new URLSearchParams(location.search)

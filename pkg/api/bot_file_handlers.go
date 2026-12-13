@@ -620,7 +620,8 @@ func BotArtifactsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// ContentRef carries a private storage key. Public clients select only artifact ID.
 	public := *page
-	public.Artifacts = append([]store.BotArtifactRecord(nil), page.Artifacts...)
+	// Never nil: clients require a JSON array even when the registry is empty.
+	public.Artifacts = append(make([]store.BotArtifactRecord, 0, len(page.Artifacts)), page.Artifacts...)
 	for i := range public.Artifacts {
 		a := &public.Artifacts[i]
 		tc := store.TenantContextFrom(r.Context())

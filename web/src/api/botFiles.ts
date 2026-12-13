@@ -42,7 +42,9 @@ export async function listBotArtifacts(botId: string, scope: BotScope, signal?: 
   const url = new URL(botURL(`/${encodeURIComponent(botId)}/artifacts`, scope), window.location.origin)
   url.searchParams.set('limit', '100')
   if (cursor) url.searchParams.set('cursor', cursor)
-  const page: unknown = await json(url.pathname + url.search, signal)
+  const raw: unknown = await json(url.pathname + url.search, signal)
+  // An empty registry may arrive as null/missing artifacts; treat it as no files.
+  const page: unknown = record(raw) && (raw.artifacts === null || raw.artifacts === undefined) ? { ...raw, artifacts: [] } : raw
   if (!record(page) || !Array.isArray(page.artifacts) || !page.artifacts.every(isBotArtifactRecord) || page.artifacts.some(a => a.bot_id !== botId) || (page.next !== undefined && typeof page.next !== 'string')) throw new Error('Invalid artifact registry page')
   return page as unknown as BotArtifactPage
 }

@@ -190,7 +190,7 @@ func TestBotHomeResumePreparationDocker(t *testing.T) {
 			if err != nil || run.Status != store.RunQueued || run.Lease.Fence != 0 {
 				t.Fatalf("preparation claimed run: %+v %v", run, err)
 			}
-			for _, name := range []string{"SOUL.md", "IDENTITY.md", "USER.md", "CHARTER.md", "MEMORY.md"} {
+			for _, name := range []string{"IDENTITY.md", "MEMORY.md"} {
 				if _, err = backend.(sandbox.BotHomeFilesBackend).StatBotHomeFile(auth, home, name); err != nil {
 					t.Fatal(err)
 				}

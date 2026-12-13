@@ -12,10 +12,13 @@ it('uses team transport, encoded Bot ID, scope, and cancellation for reads', asy
   await getBotMemoryHealth(bot)
   expect(teamFetch).toHaveBeenLastCalledWith('/api/studio/bots/a%2Fb/memory-health?scope=team', expect.objectContaining({ method: 'GET' }))
 })
-it('sends only the explicit document edit CAS and confirmation', async () => {
-  const edit = { expected_revision: 7, content: 'Reviewed soul', reason: 'Verified', confirmed: true }
-  await saveBotDocument(bot, 'SOUL.md', edit)
-  expect(teamFetch).toHaveBeenCalledWith('/api/studio/bots/a%2Fb/documents/SOUL.md?scope=team', expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit) }))
+it('sends a plain IDENTITY.md save keyed on the file digest, without reason or confirmation', async () => {
+  vi.mocked(teamFetch).mockResolvedValueOnce(new Response(JSON.stringify({ bot_id: 'a/b', document: 'IDENTITY.md', source_version: 'sha-new' })))
+  const edit = { expected_source_version: 'sha-old', content: 'I watch markets' }
+  expect(await saveBotDocument(bot, 'IDENTITY.md', edit)).toEqual({ bot_id: 'a/b', document: 'IDENTITY.md', source_version: 'sha-new' })
+  expect(teamFetch).toHaveBeenCalledWith('/api/studio/bots/a%2Fb/documents/IDENTITY.md?scope=team', expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit) }))
+  const body = JSON.parse(String(vi.mocked(teamFetch).mock.calls[0][1]?.body))
+  expect(Object.keys(body).sort()).toEqual(['content', 'expected_source_version'])
 })
 it('keeps 202 intent distinct from bodyless reconciliation', async () => {
   const correction = { id: 'intent', expected_revision: 7, superseded_source: 'memory:source', replacement: 'Friday', goal_ids: [], evidence: { summary: 'Verified', source: 'calendar', observed_at: 'today' } }

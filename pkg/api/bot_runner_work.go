@@ -513,6 +513,8 @@ type botAgentWorkService struct {
 	usage         store.BotUsage
 	accessErr     error
 	accessPending map[string][]store.BotSourceAccessFact
+	// questionAnswered: this attempt resumed from an owner question answer.
+	questionAnswered bool
 }
 
 func botAgentDigest(value []byte) string {
@@ -674,6 +676,21 @@ func (s *botAgentWorkService) Read(ctx context.Context, q bot.BotWorkReadRequest
 	if s.resources.EvidenceReader == nil {
 		return out, nil
 	}
+	if q.Cursor == "" && !q.PromptSnapshot && s.questionAnswered {
+		// Drafts shown with owner questions survive model-context compaction.
+		// Listed only after an owner question answer resumed this run, so
+		// ordinary reads keep their single transcript page.
+		drafts, err := botQuestionDrafts(ctx, s.resources.EvidenceReader, s.req.Run.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if len(drafts) > botQuestionDraftListLimit {
+			drafts = drafts[len(drafts)-botQuestionDraftListLimit:]
+		}
+		for _, d := range drafts {
+			out.QuestionDrafts = append(out.QuestionDrafts, d.ref())
+		}
+	}
 	var rows []store.BotTranscriptEvent
 	var snapshot bool
 	if q.PromptSnapshot && q.Cursor == "" {
@@ -793,6 +810,19 @@ func (s *botAgentWorkService) completeEvidence(ctx context.Context, callID strin
 	}
 	if s.resources == nil || s.resources.EvidenceReader == nil {
 		return nil, store.ErrBotUnsupported
+	}
+	if strings.HasPrefix(callID, botQuestionDraftPrefix) {
+		drafts, err := botQuestionDrafts(ctx, s.resources.EvidenceReader, s.req.Run.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		id := strings.TrimPrefix(callID, botQuestionDraftPrefix)
+		for _, d := range drafts {
+			if d.CallID == id {
+				return &bot.BotEvidenceReadResult{Reference: store.BotWorkEvidenceReference{Ref: callID, RunID: s.req.Run.ID, EventID: d.EventID, CallID: d.CallID, Digest: d.Digest}, Content: d.Text, TotalBytes: len(d.Text)}, nil
+			}
+		}
+		return nil, store.ErrBotNotFound
 	}
 	var cursor int64
 	privateDispatches := make(map[string]*botPrivateEvidenceDispatch)

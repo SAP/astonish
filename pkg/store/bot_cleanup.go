@@ -203,6 +203,30 @@ func (i BotExecutorSubmissionIntent) Bind(identity BotExecutorIdentity) (BotExec
 	return o, nil
 }
 
+// BotExecutorSubmissionAbsenceVerifier proves, under the backend lifecycle lock
+// that serializes submission, that no object for this exact intent/reservation
+// exists. It never deletes by name; it may only observe absence.
+type BotExecutorSubmissionAbsenceVerifier func(context.Context, BotExecutorReservation, BotExecutorSubmissionIntent) error
+type botExecutorSubmissionAbsenceKey struct{}
+
+func WithBotExecutorSubmissionAbsenceVerifier(ctx context.Context, verify BotExecutorSubmissionAbsenceVerifier) context.Context {
+	return context.WithValue(ctx, botExecutorSubmissionAbsenceKey{}, verify)
+}
+func BotExecutorSubmissionAbsenceVerifierFromContext(ctx context.Context) (BotExecutorSubmissionAbsenceVerifier, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	v, ok := ctx.Value(botExecutorSubmissionAbsenceKey{}).(BotExecutorSubmissionAbsenceVerifier)
+	return v, ok && v != nil
+}
+
+// BotExecutorSubmissionAbsenceStore settles an excluded, identityless Revoking
+// submission as Withdrawn only after the trusted verifier proves absence.
+// Unproven uncertainty stays fenced; this never grants adoption or deletion.
+type BotExecutorSubmissionAbsenceStore interface {
+	ConfirmBotRunExecutorSubmissionAbsent(context.Context, BotExecutorReservation) error
+}
+
 // Admission carries persisted run authority; it cannot identify an object by name.
 type BotExecutorAdmission struct {
 	Reservation     BotExecutorReservation

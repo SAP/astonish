@@ -49,6 +49,17 @@ type BotHomeManager struct {
 var _ bot.HomeManager = (*BotHomeManager)(nil)
 var _ store.BotKnowledgeCommittedPublisher = (*BotHomeManager)(nil)
 
+// WithOwnerFileCommit returns a copy whose commits use the given owner-edit
+// fence when no run-lease fence is installed. It is used only for the owner's
+// plain IDENTITY.md save; an existing run fence is never replaced.
+func (m *BotHomeManager) WithOwnerFileCommit(authorize func(context.Context, store.BotHomeBinding, func() error) error) store.BotFiles {
+	copy := *m
+	if copy.AuthorizeFileCommit == nil {
+		copy.AuthorizeFileCommit = authorize
+	}
+	return &copy
+}
+
 // PublishCommitted uses existing owner-scoped storage, never Pool or provisioning.
 func (m *BotHomeManager) PublishCommitted(ctx context.Context, lease store.BotKnowledgeExtractionLease, record store.BotKnowledgeExtraction) error {
 	if m == nil || m.Bots == nil {

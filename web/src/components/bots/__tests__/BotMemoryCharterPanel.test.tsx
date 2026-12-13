@@ -7,7 +7,7 @@ import { setActiveTeam } from '@/api/teamContext'
 import * as teamContext from '@/api/teamContext'
 vi.mock('@/api/botMemory', () => ({ listBotKnowledgeRetention: vi.fn(), updateBotKnowledgeRetention: vi.fn(), restoreBotKnowledgeRetirement: vi.fn(), getBotDocuments: vi.fn(), getBotMemoryHealth: vi.fn(), saveBotDocument: vi.fn(), submitBotCorrection: vi.fn(), reconcileBotCorrection: vi.fn() }))
 const bot = { id: 'bot', scope: 'personal', revision: 2, version: 1 } as Bot
-const projection = { bot_id: 'bot', revision: 2, version: 1, documents: [{ name: 'SOUL.md', content: 'Original' }, { name: 'MEMORY.md', content: 'Projected evidence', read_only: true, source_version: 'fingerprint' }] }
+const projection = { bot_id: 'bot', revision: 2, version: 1, documents: [{ name: 'IDENTITY.md', content: 'Original', source_version: 'sha-1' }, { name: 'MEMORY.md', content: 'Projected evidence', read_only: true, source_version: 'fingerprint' }] }
 const identity = { path: 'knowledge/lesson.md', digest: 'a'.repeat(64), extraction_id: 'extraction', revision: 1 }
 const retention: api.KnowledgeRetentionPage = { metadata: { version: 1, revision: 4, policy: { version: 1, name: 'conservative_v1', max_entries: 64, max_bytes: 1048576 }, entries: [{ identity, protection: [], successful_uses: 2, last_used_sequence: 3 }] }, retired: [{ identity: { ...identity, digest: 'b'.repeat(64) }, journal_id: 'journal', reason: 'lower_use_older_general', source_sequence: 2, policy_revision: 3 }], needs_review: true }
 beforeEach(() => {
@@ -43,50 +43,45 @@ it.each(['unsupported', 'empty'] as const)('distinguishes %s from degraded or un
   if (status === 'unsupported') expect(screen.queryByText('No learned knowledge yet')).not.toBeInTheDocument()
 })
 
-it('requires review and reason and preserves local edits across conflict comparison', async () => {
-  vi.mocked(api.saveBotDocument).mockRejectedValue(new BotAPIError(409, 'revision conflict'))
+it('saves IDENTITY.md without a reason and preserves local edits across conflict comparison', async () => {
+  vi.mocked(api.saveBotDocument).mockRejectedValue(new BotAPIError(409, 'source version conflict'))
   render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
-  fireEvent.change(await screen.findByLabelText('Content SOUL.md'), { target: { value: 'Local' } })
-  fireEvent.change(screen.getByLabelText('Reason SOUL.md'), { target: { value: 'Reviewed correction' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Review SOUL.md' }))
-  expect(api.saveBotDocument).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm save SOUL.md' }))
-  expect(await screen.findByText(/revision conflict/)).toBeInTheDocument()
-  vi.mocked(api.getBotDocuments).mockResolvedValue({ ...projection, revision: 3, documents: [{ name: 'SOUL.md', content: 'Remote' }] })
-  fireEvent.click(screen.getByRole('button', { name: 'Reload and compare SOUL.md' }))
+  fireEvent.change(await screen.findByLabelText('Content IDENTITY.md'), { target: { value: 'Local' } })
+  expect(screen.queryByLabelText('Reason IDENTITY.md')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Save IDENTITY.md' }))
+  expect(await screen.findByText(/source version conflict/)).toBeInTheDocument()
+  expect(api.saveBotDocument).toHaveBeenCalledWith(bot, 'IDENTITY.md', { expected_source_version: 'sha-1', content: 'Local' })
+  vi.mocked(api.getBotDocuments).mockResolvedValue({ ...projection, revision: 3, documents: [{ name: 'IDENTITY.md', content: 'Remote', source_version: 'sha-9' }] })
+  fireEvent.click(screen.getByRole('button', { name: 'Reload and compare IDENTITY.md' }))
   expect(await screen.findByText('Remote')).toBeInTheDocument()
-  expect(screen.getByLabelText('Content SOUL.md')).toHaveValue('Local')
-  expect(screen.getByRole('button', { name: 'Review SOUL.md' })).toBeDisabled()
-  fireEvent.click(screen.getByRole('button', { name: 'Use latest revision; keep my edits SOUL.md' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Review SOUL.md' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm save SOUL.md' }))
-  await waitFor(() => expect(api.saveBotDocument).toHaveBeenLastCalledWith(bot, 'SOUL.md', { expected_revision: 3, content: 'Local', reason: 'Reviewed correction', confirmed: true }))
+  expect(screen.getByLabelText('Content IDENTITY.md')).toHaveValue('Local')
+  expect(screen.getByRole('button', { name: 'Save IDENTITY.md' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Use latest version; keep my edits IDENTITY.md' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save IDENTITY.md' }))
+  await waitFor(() => expect(api.saveBotDocument).toHaveBeenLastCalledWith(bot, 'IDENTITY.md', { expected_source_version: 'sha-9', content: 'Local' }))
 })
 it('renders provenance and read-only documents without deriving authority from prose', async () => {
   render(<BotMemoryCharterPanel bot={bot} readOnly />)
-  expect(await screen.findByLabelText('Content SOUL.md')).toBeDisabled()
+  expect(await screen.findByLabelText('Content IDENTITY.md')).toBeDisabled()
   expect(await screen.findByText(/Session: session/)).toBeInTheDocument()
   expect(screen.getByText(/Creator: owner/)).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Review MEMORY.md' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Save MEMORY.md' })).not.toBeInTheDocument()
   expect(screen.getByText('No health recommendations.')).toBeInTheDocument()
 })
 it('keeps health failure independent and supports retry', async () => {
   vi.mocked(api.getBotMemoryHealth).mockRejectedValueOnce(new Error('Health offline'))
   render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
   expect(await screen.findByText('Health offline')).toBeInTheDocument()
-  expect(screen.getByLabelText('Content SOUL.md')).toHaveValue('Original')
+  expect(screen.getByLabelText('Content IDENTITY.md')).toHaveValue('Original')
   fireEvent.click(screen.getByRole('button', { name: 'Retry Memory Health' }))
   expect(await screen.findByText('No health recommendations.')).toBeInTheDocument()
 })
-it('keeps drafts through parent revision refresh and invalidates review after editing', async () => {
+it('keeps drafts through parent revision refresh without saving implicitly', async () => {
   const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} />)
-  fireEvent.change(await screen.findByLabelText('Content SOUL.md'), { target: { value: 'Local draft' } })
-  fireEvent.change(screen.getByLabelText('Reason SOUL.md'), { target: { value: 'Verified' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Review SOUL.md' }))
+  fireEvent.change(await screen.findByLabelText('Content IDENTITY.md'), { target: { value: 'Local draft' } })
   view.rerender(<BotMemoryCharterPanel bot={{ ...bot, revision: 8 }} readOnly={false} />)
-  expect(screen.getByLabelText('Content SOUL.md')).toHaveValue('Local draft')
-  fireEvent.change(screen.getByLabelText('Content SOUL.md'), { target: { value: 'Changed after review' } })
-  expect(screen.queryByRole('button', { name: 'Confirm save SOUL.md' })).not.toBeInTheDocument()
+  expect(screen.getByLabelText('Content IDENTITY.md')).toHaveValue('Local draft')
+  expect(screen.getByRole('button', { name: 'Save IDENTITY.md' })).not.toBeDisabled()
   expect(api.saveBotDocument).not.toHaveBeenCalled()
 })
 it('shows independent empty documents and memory states', async () => {
@@ -118,12 +113,12 @@ it('does not read documents while Details is closed and preserves drafts on reop
   const view = render(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled={false} />)
   expect(api.getBotDocuments).not.toHaveBeenCalled(); expect(api.getBotMemoryHealth).not.toHaveBeenCalled()
   view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled />)
-  fireEvent.change(await screen.findByLabelText('Content SOUL.md'), { target: { value: 'Unfinished draft' } })
+  fireEvent.change(await screen.findByLabelText('Content IDENTITY.md'), { target: { value: 'Unfinished draft' } })
   const signal = vi.mocked(api.getBotDocuments).mock.calls[0][1]!
   view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled={false} />)
   expect(signal.aborted).toBe(true)
   view.rerender(<BotMemoryCharterPanel bot={bot} readOnly={false} enabled />)
-  expect(await screen.findByLabelText('Content SOUL.md')).toHaveValue('Unfinished draft')
+  expect(await screen.findByLabelText('Content IDENTITY.md')).toHaveValue('Unfinished draft')
 })
 
 it('keeps learned unavailable separate from empty and retries', async () => {

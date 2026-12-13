@@ -134,11 +134,11 @@ func BotFileToolsWithReceipts(r bot.RunRequest, scope *BotChatScope) ([]tool.Too
 	if err != nil {
 		return nil, nil, err
 	}
-	write, err := functiontool.New(functiontool.Config{Name: "write_file", Description: "Save UTF-8 content below outputs/ in this Bot's retained Home. New files require create_only=true; overwrite requires expected_sha256 from a prior read. Maximum 1 MiB per write; no shell execution."}, a.write)
+	write, err := functiontool.New(functiontool.Config{Name: "write_file", Description: "Save UTF-8 content below outputs/ in this Bot's retained Home, or your own IDENTITY.md. New files require create_only=true; overwrite requires expected_sha256 from a prior read. Maximum 1 MiB per write; no shell execution."}, a.write)
 	if err != nil {
 		return nil, nil, err
 	}
-	edit, err := functiontool.New(functiontool.Config{Name: "edit_file", Description: "Exact text replacement in an outputs/ file, guarded by expected_sha256. Ambiguous matches require replace_all=true. Read back before publishing."}, a.edit)
+	edit, err := functiontool.New(functiontool.Config{Name: "edit_file", Description: "Exact text replacement in an outputs/ file or your own IDENTITY.md, guarded by expected_sha256. Ambiguous matches require replace_all=true. Read back before publishing."}, a.edit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -244,21 +244,32 @@ func botToolFilePath(p string, directory, write bool) error {
 			return store.ErrBotForbidden
 		}
 	}
-	// Dedicated reviewed document/memory tools own instruction and memory edits.
-	// Ordinary reversible file writes cannot alter authority or executable setup.
-	if write && !strings.HasPrefix(p, "outputs/") {
-		return fmt.Errorf("%w: write deliverables below outputs/", store.ErrBotForbidden)
+	// The Bot owns IDENTITY.md (its own identity: who it is and how it handles
+	// things) and may edit that exact path. MEMORY.md, policy and the other
+	// documents still use dedicated tools. Ordinary reversible file writes
+	// cannot alter authority or executable setup.
+	if write && !strings.HasPrefix(p, "outputs/") && p != string(bot.DocumentIdentity) {
+		return fmt.Errorf("%w: write deliverables below outputs/ (or your own IDENTITY.md)", store.ErrBotForbidden)
 	}
 	return nil
 }
 func (a *botFileAdapter) files(ctx context.Context) (store.BotFiles, error) {
+	return botLeaseFencedFiles(ctx, a.request, a.scope)
+}
+
+// botLeaseFencedFiles resolves the scoped Bot file service and, for the
+// production Home manager, fences every commit on the live run lease.
+func botLeaseFencedFiles(ctx context.Context, r bot.RunRequest, scope *BotChatScope) (store.BotFiles, error) {
 	if ctx == nil {
 		return nil, store.ErrBotForbidden
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	f, err := a.scope.Services.BotFilesFactory(ctx, a.scope.Services, a.request.Bot.Scope)
+	if scope == nil || scope.Services == nil || scope.Services.BotFilesFactory == nil {
+		return nil, store.ErrBotUnsupported
+	}
+	f, err := scope.Services.BotFilesFactory(ctx, scope.Services, r.Bot.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -266,9 +277,9 @@ func (a *botFileAdapter) files(ctx context.Context) (store.BotFiles, error) {
 		return nil, store.ErrBotUnsupported
 	}
 	if m, ok := f.(*BotHomeManager); ok {
-		repo := a.scope.Services.Bots
-		if a.request.Bot.Scope == store.BotScopePersonal {
-			repo = a.scope.Services.PersonalBots
+		repo := scope.Services.Bots
+		if r.Bot.Scope == store.BotScopePersonal {
+			repo = scope.Services.PersonalBots
 		}
 		fence, ok := repo.(store.BotFileCommitStore)
 		if !ok {
@@ -276,9 +287,9 @@ func (a *botFileAdapter) files(ctx context.Context) (store.BotFiles, error) {
 		}
 		copy := *m
 		copy.AuthorizeFileCommit = func(c context.Context, h store.BotHomeBinding, commit func() error) error {
-			lease := a.request.Run.Lease
-			if a.request.CurrentLease != nil {
-				lease = a.request.CurrentLease()
+			lease := r.Run.Lease
+			if r.CurrentLease != nil {
+				lease = r.CurrentLease()
 			}
 			return fence.WithBotFileCommit(c, h, lease, commit)
 		}

@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -44,6 +46,14 @@ func (b *homePreparationFiles) StatBotHomeFile(ctx context.Context, h *sandbox.B
 		return nil, err
 	}
 	return &store.BotFileEntry{Path: path, Kind: store.BotFileRegular}, nil
+}
+
+// OpenBotHomeFile returns empty bytes: every document exists and nothing merges.
+func (b *homePreparationFiles) OpenBotHomeFile(ctx context.Context, _ *sandbox.BotHomeBinding, path string, _ store.BotFileRange) (*store.BotFileStream, error) {
+	if sandbox.BotHomeFileOperationFromContext(ctx) != b.operation {
+		return nil, errors.New("preparation changed attachment lifetime")
+	}
+	return &store.BotFileStream{ReadCloser: io.NopCloser(strings.NewReader("")), Entry: store.BotFileEntry{Path: path, Kind: store.BotFileRegular}}, nil
 }
 func TestBotHomeDocumentsBoundedAttachmentLifetime(t *testing.T) {
 	for _, failClose := range []bool{false, true} {

@@ -130,7 +130,11 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 		}
 		// Only a validated question or the existing initial-title path can
 		// recover lost registry authority from this authenticated submission.
-		if saved.Run.MandateRef == nil && (initialTitle || question) && saved.Run.IsInteractiveChat() && r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
+		// An authenticated owner answer to a question also renews the caller
+		// window from this request, on mandate-bound runs too (renewal is
+		// fresh request authority under the same narrowing checks).
+		renew := question && saved.Run.IsInteractiveChat() && saved.Run.CallerCeiling != nil
+		if renew || saved.Run.MandateRef == nil && (initialTitle || question) && saved.Run.IsInteractiveChat() && r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
 			hook, ok := store.BotMessageAdmissionFromContext(ctx)
 			if !ok {
 				return store.ErrBotForbidden
@@ -140,7 +144,13 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 				return store.ErrBotForbidden
 			}
 			id := execution.BotRunIdentity{BotID: saved.Run.BotID, RunID: saved.Run.ID, Version: saved.Run.Version, ActorID: actor.String(), OrgSlug: r.auth.orgSlug, TeamSlug: saved.Run.CallerCeiling.Principal.TeamSlug}
-			authority, err := continuation.RegisterContinuation(ctx, id, *saved.Run.CallerCeiling)
+			var authority execution.BotTurnAuthorization
+			var err error
+			if renewal, ok := hook.(store.BotContinuationRenewal); ok && renew {
+				authority, err = renewal.RenewContinuation(ctx, id, *saved.Run.CallerCeiling)
+			} else {
+				authority, err = continuation.RegisterContinuation(ctx, id, *saved.Run.CallerCeiling)
+			}
 			if err != nil {
 				return store.ErrBotForbidden
 			}

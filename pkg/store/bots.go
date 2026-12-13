@@ -188,8 +188,12 @@ var (
 	ErrBotForbidden   = errors.New("bot operation forbidden")
 	ErrBotUnsupported = errors.New("bot capability unsupported")
 	ErrBotExpired     = errors.New("bot approval or retention expired")
-	ErrBotNotFound    = errors.New("bot resource not found")
-	ErrBotInvalid     = errors.New("invalid bot request")
+	// ErrBotCallerAuthorityExpired marks an expired interactive caller window.
+	// Producers wrap it together with ErrBotForbidden so classification and
+	// denial stay unchanged; only owner-facing wording becomes specific.
+	ErrBotCallerAuthorityExpired = errors.New("bot caller authority expired")
+	ErrBotNotFound               = errors.New("bot resource not found")
+	ErrBotInvalid                = errors.New("invalid bot request")
 	// ErrBotBusy is a retryable proposal decision barrier, not a stale review.
 	// Preserve errors.Is(err, ErrBotConflict) for existing callers.
 	ErrBotBusy = fmt.Errorf("bot is still running or finishing cleanup; retry shortly: %w", ErrBotConflict)

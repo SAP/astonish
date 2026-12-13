@@ -152,7 +152,7 @@ func checkBotDocumentHealthHTTP(t *testing.T, create func(string) store.Bot, req
 		if !docs[name].ReadOnly || docs[name].SourceVersion == "" || docs[name].WriteUnsupportedReason == "" {
 			t.Fatalf("missing mapped document %s", name)
 		}
-		request(t, "PUT", path+"/documents/"+string(name)+suffix, owner, `{"expected_revision":1,"content":"replace","reason":"reviewed","confirmed":true}`, 503)
+		request(t, "PUT", path+"/documents/"+string(name)+suffix, owner, `{"content":"replace"}`, 503)
 	}
 	if docs[botdomain.DocumentMemory].Content != "# Memory\nRetained index; use explicit memory review for evidence." || len(docs[botdomain.DocumentMemory].RecordMappings) != 0 {
 		t.Fatal("working MEMORY.md was synthesized from memory records")

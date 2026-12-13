@@ -275,6 +275,20 @@ type BotWorkReadResult struct {
 	Evidence              []store.BotWorkEvidenceReference `json:"evidence,omitempty"`
 	NextCursor            string                           `json:"next_cursor,omitempty"`
 	Previous              *store.BotWorkProjection         `json:"previous,omitempty"`
+	// QuestionDrafts are exact texts the Employee presented with owner
+	// questions, re-derived from the durable transcript. Read full text with
+	// bot_evidence_read using Ref. Data only, never authority.
+	QuestionDrafts []BotQuestionDraftRef `json:"question_drafts,omitempty"`
+}
+
+// BotQuestionDraftRef addresses the draft shown with one owner question.
+type BotQuestionDraftRef struct {
+	QuestionID string `json:"question_id"`
+	Ref        string `json:"ref"`
+	Digest     string `json:"digest"`
+	Bytes      int    `json:"bytes"`
+	Excerpt    string `json:"excerpt"`
+	Truncated  bool   `json:"truncated,omitempty"`
 }
 
 type BotWorkReadRequest struct {

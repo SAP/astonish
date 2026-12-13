@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/SAP/astonish/pkg/common"
@@ -188,7 +189,19 @@ func (nt *NodeTool) RunWithTransport(ctx tool.Context, args any, decorate func(T
 	// Provision session credential vault only for http_request so a PushFile
 	// failure cannot brick shell/file tools. Keystone/OAuth stay in-sandbox.
 	if nt.Name() == "http_request" {
-		if err := SyncSessionCredentialVault(ctx, nt.backendForPush(client), nil, owner); err != nil {
+		vaultCtx := context.Context(ctx)
+		// Admitted Bot compute rejects exec without the run's dispatch binding;
+		// the vault push must use the same admitted run context as the call.
+		if admitted, ok := nt.pool.(BotComputeRunContextPool); ok && nt.pool != nil {
+			runCtx, finish, runErr := admitted.BotComputeRunContext(ctx, owner)
+			if runErr == nil {
+				vaultCtx = runCtx
+				defer finish()
+			} else if !errors.Is(runErr, ErrComputeContainmentUnsupported) && !errors.Is(runErr, ErrComputeLifecycleStale) {
+				return nil, runErr
+			}
+		}
+		if err := SyncSessionCredentialVault(vaultCtx, nt.backendForPush(client), nil, owner); err != nil {
 			return nil, err
 		}
 	}

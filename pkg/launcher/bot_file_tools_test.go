@@ -418,6 +418,53 @@ func TestBotFileFirstToolsRejectInvalidAndUnavailable(t *testing.T) {
 		t.Fatal("stale lease accepted")
 	}
 }
+func TestBotFileFirstIdentityWritable(t *testing.T) {
+	r, scope, files, ctx := confinedFixture(t)
+	ts, _, err := BotFileToolsWithReceipts(r, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := string(bot.DocumentIdentity)
+	if _, err := confinedCall(ts, ctx, "write_file", map[string]any{"path": identity, "content": "# Identity\nI draft reports.\n", "create_only": true}); err != nil {
+		t.Fatal("create IDENTITY.md:", err)
+	}
+	read, err := confinedCall(ts, ctx, "read_file", map[string]any{"path": identity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, _ := files.entry(identity)
+	b, _ := json.Marshal(read)
+	if prior == nil || !strings.Contains(string(b), prior.SHA256) || read["content"] != "# Identity\nI draft reports.\n" {
+		t.Fatalf("read_file did not return identity sha: %s", b)
+	}
+	if _, err := confinedCall(ts, ctx, "edit_file", map[string]any{"path": identity, "old_string": "I draft reports.", "new_string": "I draft reports. Always confirm recipients.", "expected_sha256": prior.SHA256}); err != nil {
+		t.Fatal("edit IDENTITY.md:", err)
+	}
+	saved, err := os.ReadFile(filepath.Join(files.root, identity))
+	if err != nil || string(saved) != "# Identity\nI draft reports. Always confirm recipients.\n" {
+		t.Fatalf("identity edit not saved: %q %v", saved, err)
+	}
+	if _, err := confinedCall(ts, ctx, "edit_file", map[string]any{"path": identity, "old_string": "Always", "new_string": "Never", "expected_sha256": prior.SHA256}); !errors.Is(err, store.ErrBotConflict) {
+		t.Fatal("stale identity edit must conflict:", err)
+	}
+	for _, p := range []string{"MEMORY.md", "USER.md", "private/x", "policy.md"} {
+		before := files.calls
+		if _, err := confinedCall(ts, ctx, "write_file", map[string]any{"path": p, "content": "change", "create_only": true}); !errors.Is(err, store.ErrBotForbidden) {
+			t.Errorf("write to %q not forbidden: %v", p, err)
+		}
+		if files.calls != before {
+			t.Fatalf("forbidden write to %q reached backend", p)
+		}
+	}
+	if err := botToolFilePath("IDENTITY.md", false, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"MEMORY.md", "sub/IDENTITY.md"} {
+		if err := botToolFilePath(p, false, true); !errors.Is(err, store.ErrBotForbidden) {
+			t.Fatalf("%s write allowed: %v", p, err)
+		}
+	}
+}
 func TestBotFileFirstToolsBoundedAndAmbiguousEdit(t *testing.T) {
 	r, scope, files, ctx := confinedFixture(t)
 	ts, _, err := BotFileToolsWithReceipts(r, scope)

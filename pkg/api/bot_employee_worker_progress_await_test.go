@@ -29,7 +29,8 @@ func TestEmployeeWorkerProgressAwaitReceipt(t *testing.T) {
 			_, err := s.Await(progressAwaitReceiptContext{ctx}, bot.EmployeeWorkerAwaitRequest{WorkerID: id, Condition: bot.EmployeeWorkerWaitTerminal, WaitMillis: 1})
 			outcome, ok := bot.TakeToolOutcome(ctx, "await-observation")
 			if foreign {
-				if !errors.Is(err, store.ErrBotForbidden) || ok {
+				var argument *bot.ToolArgumentError
+				if !errors.As(err, &argument) || ok {
 					t.Fatalf("foreign observation attested: %v %+v", err, outcome)
 				}
 				return

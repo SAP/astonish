@@ -152,7 +152,7 @@ func (s *teamSkillStore) GetFile(ctx context.Context, skillName, path, filename 
 		Only(ctx)
 	if err != nil {
 		if teament.IsNotFound(err) {
-			return nil, fmt.Errorf("skill %q not found", skillName)
+			return nil, nil // same contract as org/platform: missing is not an error
 		}
 		return nil, fmt.Errorf("entstore: SkillStore.GetFile: %w", err)
 	}
@@ -166,7 +166,7 @@ func (s *teamSkillStore) GetFile(ctx context.Context, skillName, path, filename 
 		Only(ctx)
 	if err != nil {
 		if teament.IsNotFound(err) {
-			return nil, fmt.Errorf("skill file %q/%q not found", path, filename)
+			return nil, nil
 		}
 		return nil, fmt.Errorf("entstore: SkillStore.GetFile: %w", err)
 	}

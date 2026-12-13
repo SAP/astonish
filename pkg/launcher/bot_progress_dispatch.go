@@ -227,6 +227,8 @@ func botProgressPinnedRead(t botRunnableTool, args any) bool {
 	switch concrete := t.(type) {
 	case *botKnowledgeRecallTool:
 		return true
+	case *botSkillLookupTool:
+		return true
 	case *botWorkflowTool:
 		// The factory-pinned generic question handler has no external effect.
 		// Interactive caller-ceiling dispatch intentionally has no autonomous

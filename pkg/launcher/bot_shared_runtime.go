@@ -314,6 +314,15 @@ func newBotScopedChatRuntime(ctx context.Context, cfg *ChatFactoryConfig, in *bo
 		}
 		hooks.NativeTools = append(hooks.NativeTools, artifactTool)
 		d.LLM = &employeeArtifactInspectionLLM{LLM: d.LLM, inspection: artifactInspection}
+		// The Employee owns IDENTITY.md, its MEMORY.md notes and saved
+		// references; this sealed adapter is its only file write path.
+		if in.scope != nil && in.scope.Services != nil && in.scope.Services.BotFilesFactory != nil {
+			selfTool, err := newBotSelfFilesTool(b, in.scope)
+			if err != nil {
+				return nil, err
+			}
+			hooks.NativeTools = append(hooks.NativeTools, selfTool)
+		}
 	}
 	if employee {
 		var employeeTools []tool.Tool

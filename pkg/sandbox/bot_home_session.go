@@ -147,6 +147,13 @@ type BotComputeAdmissionBackend interface {
 	BotComputeIdentity(context.Context, store.BotExecutorReservation, ComputeRunToken) (*store.BotExecutorIdentity, error)
 }
 
+// BotComputeSubmissionAbsenceVerifier observes, under the same lifecycle lock as
+// AcquireComputeRun, that no object for an uncertain submission exists. It must
+// never delete; any present, ambiguous or unobservable object is an error.
+type BotComputeSubmissionAbsenceVerifier interface {
+	VerifyBotComputeSubmissionAbsent(context.Context, store.BotExecutorReservation, store.BotExecutorSubmissionIntent) error
+}
+
 // BotComputeAdmissionPool is an explicit durable bridge; legacy reservations cannot
 // enter generic managed admission. Binding itself performs no compute I/O.
 type BotComputeAdmissionPool interface {

@@ -707,6 +707,109 @@ func (s *teamBotStore) ConfirmBotRunExecutorQuiesced(c context.Context, i store.
 	return s.repository().ConfirmBotRunExecutorQuiesced(c, i)
 }
 
+// ConfirmBotRunExecutorSubmissionAbsent settles one SQL-excluded, identityless
+// Revoking submission. The trusted backend verifier observes (never deletes)
+// that no object for the exact persisted intent exists; only then is the
+// exact slot withdrawn. Name-only or unverified uncertainty stays fenced.
+func (r *botRepository) ConfirmBotRunExecutorSubmissionAbsent(ctx context.Context, q store.BotExecutorReservation) error {
+	if err := r.executorCleanupAuth(ctx); err != nil {
+		return err
+	}
+	verify, ok := store.BotExecutorSubmissionAbsenceVerifierFromContext(ctx)
+	if !ok {
+		return store.ErrBotForbidden
+	}
+	check := func(tx botDB) (botExecutorDB, *botStoredRecord, botRunRecord, map[string]any, botComputeSlot, error) {
+		db, ok := tx.(botExecutorDB)
+		if !ok {
+			return nil, nil, botRunRecord{}, nil, botComputeSlot{}, store.ErrBotUnsupported
+		}
+		root, err := tx.GetBot(ctx, q.BotID)
+		if err != nil {
+			return nil, nil, botRunRecord{}, nil, botComputeSlot{}, err
+		}
+		if r.auth.scope == store.BotScopePersonal && root.Bot.OwnerID.String() != r.auth.userID {
+			return nil, nil, botRunRecord{}, nil, botComputeSlot{}, store.ErrBotForbidden
+		}
+		// SQL exclusion must already have invalidated the submitting writer.
+		if root.Fence <= q.Fence {
+			return nil, nil, botRunRecord{}, nil, botComputeSlot{}, store.ErrBotConflict
+		}
+		rec, old, err := db.readExecutorRecord(ctx, q.BotID, q.RunID)
+		if err != nil {
+			return nil, nil, rec, old, botComputeSlot{}, err
+		}
+		e, ok := rec.Control.Executors[q.Fence]
+		slot, present := rec.Control.Compute[q.Fence]
+		if !ok || e.Reservation != q || e.State != store.BotExecutorRevoking || e.Identity != nil || !present || slot.Intent == nil || slot.Reservation != q {
+			return nil, nil, rec, old, slot, store.ErrBotConflict
+		}
+		compute, err := readBotComputeControl(root)
+		if err != nil {
+			return nil, nil, rec, old, slot, err
+		}
+		if compute != nil && compute.Slot.Reservation == q && (compute.State != store.BotExecutorRevoking || !reflect.DeepEqual(compute.Slot, slot)) {
+			return nil, nil, rec, old, slot, store.ErrBotConflict
+		}
+		return db, root, rec, old, slot, nil
+	}
+	_, _, _, _, slot, err := check(r.db)
+	if err != nil {
+		return err
+	}
+	if err := verify(ctx, q, *slot.Intent); err != nil {
+		return fmt.Errorf("verify executor submission absence: %w", err)
+	}
+	return r.db.Transaction(ctx, func(tx botDB) error {
+		db, root, rec, old, current, err := check(tx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, slot) {
+			return store.ErrBotConflict
+		}
+		if err = db.lockExecutorRoot(ctx, *root); err != nil {
+			return err
+		}
+		if compute, err := readBotComputeControl(root); err != nil {
+			return err
+		} else if compute != nil && compute.Slot.Reservation == q {
+			// Remove only this exact uncertain slot; retained files are untouched.
+			data := make(map[string]any, len(root.Metadata))
+			for k, v := range root.Metadata {
+				if k != botComputeControlKey {
+					data[k] = v
+				}
+			}
+			switch d := tx.(type) {
+			case personalBotDB:
+				err = d.client.Bot.UpdateOneID(q.BotID).SetData(data).Exec(ctx)
+			case teamBotDB:
+				err = d.client.Bot.UpdateOneID(q.BotID).SetData(data).Exec(ctx)
+			default:
+				err = store.ErrBotUnsupported
+			}
+			if err != nil {
+				return err
+			}
+		}
+		delete(rec.Control.Compute, q.Fence)
+		e := rec.Control.Executors[q.Fence]
+		e.State = store.BotExecutorWithdrawn
+		rec.Control.Executors[q.Fence] = e
+		return db.saveExecutorRecord(ctx, q.BotID, q.RunID, old, rec)
+	})
+}
+func (s *personalBotStore) ConfirmBotRunExecutorSubmissionAbsent(c context.Context, q store.BotExecutorReservation) error {
+	return s.repository().ConfirmBotRunExecutorSubmissionAbsent(c, q)
+}
+func (s *teamBotStore) ConfirmBotRunExecutorSubmissionAbsent(c context.Context, q store.BotExecutorReservation) error {
+	return s.repository().ConfirmBotRunExecutorSubmissionAbsent(c, q)
+}
+
+var _ store.BotExecutorSubmissionAbsenceStore = (*personalBotStore)(nil)
+var _ store.BotExecutorSubmissionAbsenceStore = (*teamBotStore)(nil)
+
 // Retain immutable source locators as evidence, never transfer deletion authority.
 func holdRestoredExecutorRow(row map[string]any) error {
 	data, err := restoredBotDocument(row["data"])

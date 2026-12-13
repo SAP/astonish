@@ -620,16 +620,16 @@ func runBotInitialAnswerDockerContinuation(t *testing.T, databaseAcceptance bool
 	// Prepare already read these five physical documents before generation.
 	// Do not repeat expensive Docker reads after the run just to re-prove that
 	// snapshot: MEMORY may legitimately change while persisting the follow-up.
-	if bootstrapDocuments == nil || len(bootstrapDocuments.Documents) != 5 {
-		t.Fatalf("expected five retained bootstrap documents captured before generation, got %+v", bootstrapDocuments)
+	if bootstrapDocuments == nil || len(bootstrapDocuments.Documents) != 2 {
+		t.Fatalf("expected IDENTITY.md and MEMORY.md captured before generation, got %+v", bootstrapDocuments)
 	}
 	for _, doc := range bootstrapDocuments.Documents {
-		// Title-only creation deliberately leaves persona prose empty. Assert
-		// every actual file's named prompt section, including those empty files.
+		// Assert every actual file's named prompt section, including an empty
+		// Bot-owned identity the Bot has not written yet.
 		if !containsText("### " + string(doc.Name) + "\n" + doc.Content) {
 			t.Errorf("second model request lacks actual %s section (bytes=%d)", doc.Name, len(doc.Content))
 		}
-		if (doc.Name == bot.DocumentMemory || doc.Name == bot.DocumentCharter) && strings.TrimSpace(doc.Content) == "" {
+		if doc.Name == bot.DocumentMemory && strings.TrimSpace(doc.Content) == "" {
 			t.Errorf("required %s content is empty", doc.Name)
 		}
 		t.Logf("verified physical document %s bytes=%d sha256=%s and second request content", doc.Name, len(doc.Content), doc.SourceVersion)

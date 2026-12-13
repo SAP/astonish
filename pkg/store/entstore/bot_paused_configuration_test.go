@@ -3,6 +3,8 @@ package entstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -38,6 +40,51 @@ type inactiveConfigurationFiles struct {
 	store.BotFiles
 	botID store.BotID
 	paths map[string]string
+	dir   string
+}
+
+// Write implements the CAS file save used by the Bot-owned IDENTITY.md.
+func (f *inactiveConfigurationFiles) Write(ctx context.Context, id store.BotID, w store.BotFileWrite) (*store.BotFileEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if id != f.botID {
+		return nil, store.ErrBotForbidden
+	}
+	path, exists := f.paths[w.Path]
+	if exists {
+		old, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(old)
+		if w.CreateOnly || hex.EncodeToString(sum[:]) != w.ExpectedSHA256 {
+			return nil, store.ErrBotConflict
+		}
+	} else if !w.CreateOnly {
+		return nil, store.ErrBotConflict
+	}
+	data, err := io.ReadAll(w.Body)
+	if err != nil {
+		return nil, err
+	}
+	commit := func() error {
+		if !exists {
+			path = filepath.Join(f.dir, w.Path)
+			f.paths[w.Path] = path
+		}
+		return os.WriteFile(path, data, 0600)
+	}
+	if w.BeforeCommit != nil {
+		err = w.BeforeCommit(commit)
+	} else {
+		err = commit()
+	}
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	return &store.BotFileEntry{Path: w.Path, Kind: store.BotFileRegular, SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
 func (f *inactiveConfigurationFiles) Open(ctx context.Context, id store.BotID, name string, r store.BotFileRange) (*store.BotFileStream, error) {
@@ -86,10 +133,9 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 	if _, err := docs.Load(ctx, b.ID, 0); !errors.Is(err, store.ErrBotUnsupported) {
 		t.Fatalf("document read without files: %v", err)
 	}
-	files := &inactiveConfigurationFiles{botID: b.ID, paths: make(map[string]string)}
-	directory := t.TempDir()
-	for _, name := range []botdomain.DocumentName{botdomain.DocumentSoul, botdomain.DocumentIdentity, botdomain.DocumentUser, botdomain.DocumentCharter, botdomain.DocumentMemory} {
-		path := filepath.Join(directory, string(name))
+	files := &inactiveConfigurationFiles{botID: b.ID, paths: make(map[string]string), dir: t.TempDir()}
+	for _, name := range []botdomain.DocumentName{botdomain.DocumentIdentity, botdomain.DocumentMemory} {
+		path := filepath.Join(files.dir, string(name))
 		if err := os.WriteFile(path, []byte("Retained file: "+string(name)), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -99,8 +145,23 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit := botdomain.DocumentEdit{BotID: b.ID, ExpectedRevision: b.Revision, Name: botdomain.DocumentCharter, Content: "Corrected charter while inactive", Reason: "Owner correction", Confirmed: true}
-	if _, err := docs.Edit(ctx, edit); !errors.Is(err, store.ErrBotConflict) {
+	// Reviewed configuration edits still go through ApplyVersion and its run barrier.
+	charterEdit := func(revision int64, apply func(*store.BotVersion)) (*store.Bot, error) {
+		current, err := repo.Get(ctx, b.ID)
+		if err != nil {
+			return nil, err
+		}
+		v, err := repo.GetVersion(ctx, b.ID, current.Version)
+		if err != nil {
+			return nil, err
+		}
+		next := *v
+		apply(&next)
+		next.ChangeReason = "Owner correction"
+		return repo.ApplyVersion(ctx, store.BotVersionRequest{BotID: b.ID, ExpectedRevision: revision, Version: next})
+	}
+	setCharter := func(v *store.BotVersion) { v.Charter = "Corrected charter while inactive" }
+	if _, err := charterEdit(b.Revision, setCharter); !errors.Is(err, store.ErrBotConflict) {
 		t.Fatalf("executing Bot edit bypassed run barrier: %v", err)
 	}
 	action := execution.ActionDescriptor{Tool: "send", Effect: execution.EffectSend, Recipient: "alice", Arguments: []byte(`{"body":"review"}`)}
@@ -162,18 +223,12 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 			t.Fatalf("pause did not preserve undecided approval: %+v %v", pending, err)
 		}
 	}
-	edit.ExpectedRevision = b.Revision
-	edit.Confirmed = false
-	if _, err := docs.Edit(ctx, edit); !errors.Is(err, store.ErrBotForbidden) {
-		t.Fatalf("unconfirmed edit: %v", err)
-	}
-	edit.Confirmed = true
-	ack, err := docs.Edit(ctx, edit)
+	ackBot, err := charterEdit(b.Revision, setCharter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ack.BotID != b.ID || ack.Version != b.Version+1 || ack.Revision != b.Revision+1 || ack.Document != edit.Name || ack.ActivityKind != store.BotActivityPersona {
-		t.Fatalf("incorrect acknowledgment: %+v", ack)
+	if ackBot.ID != b.ID || ackBot.Version != b.Version+1 || ackBot.Revision != b.Revision+1 {
+		t.Fatalf("incorrect configuration result: %+v", ackBot)
 	}
 	after, err := repo.db.GetBot(ctx, b.ID)
 	if err != nil {
@@ -183,7 +238,7 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 		t.Fatalf("edit changed lifecycle/barrier: before=%+v after=%+v", before, after)
 	}
 	projection, err := docs.Load(ctx, b.ID, 0)
-	if err != nil || projection.Version != ack.Version || projection.Revision != ack.Revision || len(projection.Documents) != len(files.paths) {
+	if err != nil || projection.Version != ackBot.Version || projection.Revision != ackBot.Revision || len(projection.Documents) != 2 {
 		t.Fatalf("projection: %+v %v", projection, err)
 	}
 	for _, document := range projection.Documents {
@@ -191,11 +246,11 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 			t.Fatalf("document was not read from retained file: %+v", document)
 		}
 	}
-	saved, err := repo.GetVersion(ctx, b.ID, ack.Version)
+	saved, err := repo.GetVersion(ctx, b.ID, ackBot.Version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Charter != edit.Content || saved.CreatedBy != b.OwnerID || !reflect.DeepEqual(saved.Autonomy, original.Autonomy) || !reflect.DeepEqual(saved.Triggers, original.Triggers) {
+	if saved.Charter != "Corrected charter while inactive" || saved.CreatedBy != b.OwnerID || !reflect.DeepEqual(saved.Autonomy, original.Autonomy) || !reflect.DeepEqual(saved.Triggers, original.Triggers) {
 		t.Fatalf("incorrect saved configuration: %+v", saved)
 	}
 	history, err := repo.GetVersion(ctx, b.ID, original.Version)
@@ -203,14 +258,14 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 		t.Fatalf("history modified: %+v %v", history, err)
 	}
 	activities, err := repo.ListActivity(ctx, b.ID, before.LastSequence, 10)
-	if err != nil || len(activities) != 1 || activities[0].Kind != store.BotActivityPersona {
+	if err != nil || len(activities) != 1 {
 		t.Fatalf("configuration activity: %+v %v", activities, err)
 	}
 	var payload struct {
 		Version int64     `json:"version"`
 		Actor   uuid.UUID `json:"actor_id"`
 	}
-	if err := json.Unmarshal(activities[0].Payload, &payload); err != nil || payload.Version != ack.Version || payload.Actor != b.OwnerID {
+	if err := json.Unmarshal(activities[0].Payload, &payload); err != nil || payload.Version != ackBot.Version || payload.Actor != b.OwnerID {
 		t.Fatalf("activity attribution: %+v %v", payload, err)
 	}
 	oldApproval, err := repo.db.ReadApproval(ctx, b.ID, approval.ID)
@@ -220,7 +275,7 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 	if _, err := repo.DecideApproval(ctx, store.BotApprovalDecision{BotID: b.ID, ApprovalID: approval.ID, ActorID: b.OwnerID, ActionDigest: digest, Status: store.ApprovalApproved}); err == nil {
 		t.Fatal("obsolete approval accepted")
 	}
-	if _, err := docs.Edit(ctx, edit); !errors.Is(err, store.ErrBotConflict) {
+	if _, err := charterEdit(b.Revision, setCharter); !errors.Is(err, store.ErrBotConflict) {
 		t.Fatalf("stale version edit: %v", err)
 	}
 	mutations := []struct {
@@ -235,14 +290,14 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 	for _, mutation := range mutations {
 		next := *saved
 		mutation.apply(&next)
-		if _, err := repo.ApplyVersion(ctx, store.BotVersionRequest{BotID: b.ID, ExpectedRevision: ack.Revision, Version: next}); !errors.Is(err, store.ErrBotForbidden) {
+		if _, err := repo.ApplyVersion(ctx, store.BotVersionRequest{BotID: b.ID, ExpectedRevision: ackBot.Revision, Version: next}); !errors.Is(err, store.ErrBotForbidden) {
 			t.Fatalf("%s policy edit: %v", mutation.name, err)
 		}
 	}
 	if scheduleEnabled() {
 		t.Fatal("configuration edit re-enabled schedule")
 	}
-	if _, err := repo.RequestRun(ctx, store.BotRunRequest{BotID: b.ID, Version: ack.Version, Trigger: store.TriggerManual, IdempotencyKey: "after-edit", Instructions: "Do not execute"}); err == nil {
+	if _, err := repo.RequestRun(ctx, store.BotRunRequest{BotID: b.ID, Version: ackBot.Version, Trigger: store.TriggerManual, IdempotencyKey: "after-edit", Instructions: "Do not execute"}); err == nil {
 		t.Fatal("inactive Bot accepted run")
 	}
 	if err := repo.CommitRun(worker, store.BotRunCommit{Lease: lease, Status: store.RunSucceeded, Report: store.BotReport{Summary: "stale"}}); err == nil {
@@ -252,27 +307,30 @@ func exerciseBotInactiveConfiguration(t *testing.T, repo *botRepository, ctx, wo
 	if err != nil || len(runs) != 1 || runs[0].Status != store.RunInterrupted {
 		t.Fatalf("edit executed work: %+v %v", runs, err)
 	}
-	personaEdit := edit
-	personaEdit.ExpectedRevision = ack.Revision
-	personaEdit.Name = botdomain.DocumentSoul
-	personaEdit.Content = "Patient and precise"
-	personaAck, err := docs.Edit(ctx, personaEdit)
+	// The Bot-owned IDENTITY.md is a plain CAS file save on an inactive Bot:
+	// no configuration version, revision bump or schedule change.
+	identity := projection.Documents[0]
+	identityAck, err := docs.Edit(ctx, botdomain.DocumentEdit{BotID: b.ID, Name: botdomain.DocumentIdentity, Content: "Patient and precise", ExpectedSourceVersion: identity.SourceVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
-	persona, err := repo.GetVersion(ctx, b.ID, personaAck.Version)
-	if err != nil || persona.Persona.Soul != personaEdit.Content || persona.Charter != edit.Content || personaAck.Revision != ack.Revision+1 {
-		t.Fatalf("persona correction: %+v %v", persona, err)
+	current, err := repo.Get(ctx, b.ID)
+	if err != nil || current.Version != ackBot.Version || current.Revision != ackBot.Revision || identityAck.Document != botdomain.DocumentIdentity || len(identityAck.SourceVersion) != 64 {
+		t.Fatalf("identity save changed configuration: %+v %+v %v", current, identityAck, err)
+	}
+	if data, err := os.ReadFile(files.paths[string(botdomain.DocumentIdentity)]); err != nil || string(data) != "Patient and precise" {
+		t.Fatalf("identity bytes: %q %v", data, err)
+	}
+	if _, err := docs.Edit(ctx, botdomain.DocumentEdit{BotID: b.ID, Name: botdomain.DocumentIdentity, Content: "stale", ExpectedSourceVersion: identity.SourceVersion}); !errors.Is(err, store.ErrBotConflict) {
+		t.Fatalf("stale identity save: %v", err)
 	}
 	if scheduleEnabled() {
-		t.Fatal("persona edit re-enabled schedule")
+		t.Fatal("identity save re-enabled schedule")
 	}
-	deleted, err := repo.BeginDelete(ctx, store.BotLifecycleRequest{BotID: b.ID, ExpectedRevision: personaAck.Revision, ActorID: b.OwnerID, Reason: "Done"})
-	if err != nil {
+	if _, err := repo.BeginDelete(ctx, store.BotLifecycleRequest{BotID: b.ID, ExpectedRevision: ackBot.Revision, ActorID: b.OwnerID, Reason: "Done"}); err != nil {
 		t.Fatal(err)
 	}
-	edit.ExpectedRevision = deleted.Revision
-	if _, err := docs.Edit(ctx, edit); !errors.Is(err, store.ErrBotUnsupported) {
-		t.Fatalf("deleted edit: %v", err)
+	if _, err := docs.Edit(ctx, botdomain.DocumentEdit{BotID: b.ID, Name: botdomain.DocumentIdentity, Content: "after delete", ExpectedSourceVersion: identityAck.SourceVersion}); err == nil {
+		t.Fatal("deleted Bot identity save accepted")
 	}
 }

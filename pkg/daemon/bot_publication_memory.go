@@ -60,6 +60,9 @@ func (w *BotWorker) indexPublication(ctx context.Context, repo store.BotStore, p
 	index := bot.MemoryIndex{Files: files, Receipts: bot.PublicationMemoryResolver{Store: receipts, Files: files}}
 	for attempt := 0; attempt < 3; attempt++ {
 		_, err = index.Update(ctx, p.BotID, bot.MemoryIndexReceipt{RunID: p.RunID, Publication: p.ReportSequence})
+		if errors.Is(err, bot.ErrMemoryIndexNotSettled) {
+			return nil
+		}
 		if !errors.Is(err, store.ErrBotConflict) {
 			return err
 		}

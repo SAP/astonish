@@ -10,6 +10,7 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	botdomain "github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/memory"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -272,14 +273,12 @@ func BotDocumentsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type botDocumentEditDTO struct {
-	ExpectedRevision int64   `json:"expected_revision"`
-	Content          *string `json:"content"`
-	Reason           string  `json:"reason"`
-	Confirmed        bool    `json:"confirmed"`
+	ExpectedSourceVersion string  `json:"expected_source_version"`
+	Content               *string `json:"content"`
 }
 
-// Confirmation comes from an authenticated interactive request, never projected
-// prose. The domain service owns the allowlist and existing version transaction.
+// A plain owner save of the Bot-owned IDENTITY.md: compare-and-swap on the
+// file digest, no reason, confirmation or configuration version.
 func BotDocumentEditHandler(w http.ResponseWriter, r *http.Request) {
 	repo, _, ok := botRequestStore(w, r)
 	if !ok {
@@ -302,12 +301,30 @@ func BotDocumentEditHandler(w http.ResponseWriter, r *http.Request) {
 		botHTTPError(w, err)
 		return
 	}
+	// The owner's plain save commits under an edit fence that re-reads the live
+	// Bot and requires the exact registered Home and owner. Digest CAS orders it
+	// against concurrent Bot writes; no run lease or configuration is involved.
+	if owned, ok := files.(interface {
+		WithOwnerFileCommit(func(context.Context, store.BotHomeBinding, func() error) error) store.BotFiles
+	}); ok {
+		files = owned.WithOwnerFileCommit(func(c context.Context, home store.BotHomeBinding, commit func() error) error {
+			b, err := repo.Get(c, id)
+			if err != nil {
+				return err
+			}
+			p, ok := execution.PrincipalFromContext(c)
+			if b == nil || b.Home != home || !ok || p.Subject != b.OwnerID.String() {
+				return store.ErrBotConflict
+			}
+			return commit()
+		})
+	}
 	documents, err := botdomain.NewDocuments(repo, files)
 	if err != nil {
 		botHTTPError(w, err)
 		return
 	}
-	ack, err := documents.Edit(r.Context(), botdomain.DocumentEdit{BotID: id, ExpectedRevision: q.ExpectedRevision, Name: botdomain.DocumentName(mux.Vars(r)["document"]), Content: *q.Content, Reason: q.Reason, Confirmed: q.Confirmed})
+	ack, err := documents.Edit(r.Context(), botdomain.DocumentEdit{BotID: id, Name: botdomain.DocumentName(mux.Vars(r)["document"]), Content: *q.Content, ExpectedSourceVersion: q.ExpectedSourceVersion})
 	if err != nil {
 		botHTTPError(w, err)
 		return

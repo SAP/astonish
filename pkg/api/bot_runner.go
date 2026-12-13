@@ -645,7 +645,9 @@ func runBotEmployeeWorkerTurn(ctx context.Context, req bot.RunRequest, resources
 		// Run has joined the iterator and tools. Settle the retained worker queue
 		// before handing completion to the service, including on cancellation.
 		// Preserve its dispatch identity; settlement still checks live authority.
-		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		// A long worker turn can retain many joined dispatches; settle them all
+		// rather than abandoning the tail as permanently unsettled.
+		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		completion.Err = errors.Join(completion.Err, resources.DrainProgress(durable))
 		cancel()
 	}
@@ -829,8 +831,11 @@ func validateBotChatRequest(ctx context.Context, req bot.RunRequest, sink bot.Ev
 		}
 	}
 	if req.Run.IsInteractiveChat() && req.Mandate == nil {
-		if req.Run.CallerCeiling == nil || !reflect.DeepEqual(req.Run.CallerCeiling.Principal, req.Principal) || !time.Now().Before(req.Run.CallerCeiling.ExpiresAt) || req.Authorization == nil {
+		if req.Run.CallerCeiling == nil || !reflect.DeepEqual(req.Run.CallerCeiling.Principal, req.Principal) || req.Authorization == nil {
 			return store.ErrBotForbidden
+		}
+		if !time.Now().Before(req.Run.CallerCeiling.ExpiresAt) {
+			return fmt.Errorf("%w: %w", store.ErrBotForbidden, store.ErrBotCallerAuthorityExpired)
 		}
 		if err := req.Authorization.Authorize(ctx, execution.CapabilityChat); err != nil {
 			return err
@@ -963,6 +968,7 @@ func (a *BotChatRuntimeAdapter) runChat(ctx context.Context, req bot.RunRequest,
 	var workService *botAgentWorkService
 	if req.Work != nil && req.Work.Protocol == store.BotWorkProtocolAgentLedV1 && (!resume || interaction != nil || ordinaryResume) {
 		workService = &botAgentWorkService{req: req}
+		workService.questionAnswered = interaction != nil && interaction.Interaction != nil && interaction.Interaction.Kind == store.BotInteractionQuestion
 		ctx = bot.WithBotWorkServices(ctx, workService)
 	}
 	// Setup is bounded independently; stop its watchdog once resources are ready.
@@ -1544,7 +1550,10 @@ func (a *BotChatRuntimeAdapter) JoinRun(ctx context.Context, lease store.BotLeas
 	if !exists {
 		return nil
 	}
-	if !reflect.DeepEqual(p, active.principal) || lease.BotID != active.lease.BotID || lease.Fence != active.lease.Fence || lease.WorkerID != active.lease.WorkerID {
+	// Joining only waits for this exact lease's host cleanup; it grants no
+	// authority. The run may have executed under a mandate-scoped principal,
+	// so require the same actor/tenant rather than byte-identical credentials.
+	if !sameBotRunActor(p, active.principal) || lease.BotID != active.lease.BotID || lease.Fence != active.lease.Fence || lease.WorkerID != active.lease.WorkerID {
 		return store.ErrBotForbidden
 	}
 	select {
@@ -1556,6 +1565,10 @@ func (a *BotChatRuntimeAdapter) JoinRun(ctx context.Context, lease store.BotLeas
 		}
 		return nil
 	}
+}
+
+func sameBotRunActor(a, b execution.Principal) bool {
+	return a.Kind == b.Kind && a.Subject == b.Subject && a.OrgSlug == b.OrgSlug && a.TeamSlug == b.TeamSlug
 }
 
 // Uses Chat's actual ADK content, not report summaries or a second transcript format.

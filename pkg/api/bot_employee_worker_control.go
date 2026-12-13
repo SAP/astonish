@@ -432,7 +432,10 @@ func (s *botEmployeeChatService) Observe(ctx context.Context, r bot.EmployeeWork
 	defer s.mu.Unlock()
 	w := s.workers[r.WorkerID]
 	if w == nil || w.control == nil {
-		return nil, store.ErrBotForbidden
+		// A handle from employee_chat (or an unknown id) is not a controlled
+		// worker. This is a correctable call, never an authority failure: the
+		// model must not turn it into an unrecoverable run error.
+		return nil, &bot.ToolArgumentError{Cause: errors.New("worker_id has no durable control handle; employee_chat workers are not observable")}
 	}
 	out := s.snapshotLocked(w)
 	if r.ExpectedSequence > out.Sequence {

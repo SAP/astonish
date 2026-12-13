@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
+	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/genai"
 )
 
@@ -254,6 +255,23 @@ func TestBotProgressDispatchInteractiveNative(t *testing.T) {
 	}
 	if p.settled != 1 || p.outcome != store.BotProgressDispatchSettled {
 		t.Fatalf("read classified as uncertain write: %+v", p)
+	}
+}
+
+// Live regression (run b6e4fbaa): a failed skill_lookup (missing bundled
+// file) settled as an uncertain possibly-effectful dispatch, poisoning the
+// progress boundary and failing the whole assignment. The scoped skill lookup
+// adapter is a pinned read; an untrusted tool with the same name is not.
+func TestBotProgressPinnedSkillLookupRead(t *testing.T) {
+	fn, err := functiontool.New(functiontool.Config{Name: "skill_lookup"}, func(tool.Context, struct{}) (map[string]any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !botProgressPinnedRead(&botSkillLookupTool{fn.(botRunnableTool)}, nil) {
+		t.Fatal("scoped skill_lookup not pinned as read")
+	}
+	if botProgressPinnedRead(progressNamedTool{name: "skill_lookup"}, nil) {
+		t.Fatal("untrusted skill_lookup name acquired read semantics")
 	}
 }
 

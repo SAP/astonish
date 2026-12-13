@@ -2181,15 +2181,19 @@ func runProductionChatComputeAcceptance(t *testing.T, h *Harness, svc *store.Ser
 	}
 	b = *current
 	// Provision/registration intentionally do not initialize Home documents. The
-	// production setup worker normally writes these five mandatory bootstrap files;
-	// this isolated administrative fixture must supply the same prerequisite.
+	// production setup worker normally writes the two mandatory bootstrap files
+	// (Bot-owned IDENTITY.md seeded from the charter, and MEMORY.md); this
+	// isolated administrative fixture must supply the same prerequisite.
 	version, err := repo.GetVersion(auth, b.ID, b.Version)
 	if err != nil {
 		t.Fatal(err)
 	}
+	identity := "# Identity\n"
+	if charter := strings.TrimSpace(version.Charter); charter != "" {
+		identity += "\n## What I am for\n" + charter + "\n"
+	}
 	for _, doc := range []struct{ name, content string }{
-		{"SOUL.md", version.Persona.Soul}, {"IDENTITY.md", version.Persona.Identity},
-		{"USER.md", version.Persona.User}, {"CHARTER.md", version.Charter},
+		{"IDENTITY.md", identity},
 		{"MEMORY.md", "# Memory\n\n## Completed work\n\n## Unfinished work\n"},
 	} {
 		_, err := backend.WriteBotHomeFile(auth, home, store.BotFileWrite{Path: doc.name, CreateOnly: true, SizeBytes: int64(len(doc.content)), Body: strings.NewReader(doc.content), BeforeCommit: func(commit func() error) error {

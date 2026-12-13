@@ -440,7 +440,7 @@ func TestBotInteractiveAutoHomeHTTP(t *testing.T) {
 				t.Fatalf("not safely provisioned: %+v calls=%d", current, runtime.calls)
 			}
 			retained := backend.documentsRoot
-			for _, name := range []string{"SOUL.md", "IDENTITY.md", "USER.md", "CHARTER.md", "MEMORY.md"} {
+			for _, name := range []string{"IDENTITY.md", "MEMORY.md"} {
 				if _, err := os.Stat(filepath.Join(retained, created.ID.String(), name)); err != nil {
 					t.Fatal(err)
 				}

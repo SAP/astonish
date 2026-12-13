@@ -29,7 +29,9 @@ export interface BotMemoryHealth {
   snapshot: { records: MemoryRecord[]; fingerprints: Record<string, string>; fingerprint: string; truncated: boolean; evaluated_at: string }
   health: { evaluated_at: string; recommendation_count: number; recommendations: { id: string; title: string; description: string; severity: string; memory_ids: string[]; card?: unknown }[] }
 }
-export interface DocumentEdit { expected_revision: number; content: string; reason: string; confirmed: boolean }
+/** Plain compare-and-swap save of a Bot-owned file; empty expected_source_version creates a missing file. */
+export interface DocumentEdit { expected_source_version: string; content: string }
+export interface DocumentSaveResult { bot_id: string; document: string; source_version: string }
 export interface CorrectionRequest { id: string; expected_revision: number; superseded_source: string; replacement: string; goal_ids: string[]; evidence: { summary: string; source: string; observed_at: string } }
 export interface MemoryReview { id: string; expected_revision: number; kind: 'document' | 'consolidate'; document?: string; reason: string; confirmed: boolean; edits: { session_id: string; sources: MemoryReviewSource[]; content: string; category: string }[] }
 export interface MemoryReviewReceipt { id: string; bot_id: string; revision: number; actor_id: string; request_fingerprint: string; replacement_ids: string[]; sources: MemoryRecord[]; reason: string }
@@ -40,7 +42,7 @@ async function request<T>(bot: Pick<Bot, 'id' | 'scope'>, path: string, method =
   return text ? JSON.parse(text) as T : undefined as T
 }
 export const getBotDocuments = (bot: Pick<Bot, 'id' | 'scope'>, signal?: AbortSignal) => request<BotDocuments>(bot, '/documents', 'GET', undefined, signal)
-export const saveBotDocument = (bot: Bot, name: string, edit: DocumentEdit) => request<{ revision: number; version: number }>(bot, `/documents/${name.split('/').map(encodeURIComponent).join('/')}`, 'PUT', edit)
+export const saveBotDocument = (bot: Bot, name: string, edit: DocumentEdit) => request<DocumentSaveResult>(bot, `/documents/${name.split('/').map(encodeURIComponent).join('/')}`, 'PUT', edit)
 export const getBotMemoryHealth = (bot: Pick<Bot, 'id' | 'scope'>, signal?: AbortSignal) => request<BotMemoryHealth>(bot, '/memory-health', 'GET', undefined, signal)
 export const submitBotCorrection = (bot: Bot, correction: CorrectionRequest) => request<{ id: string; intent: string }>(bot, '/corrections', 'POST', correction)
 export const reconcileBotCorrection = (bot: Bot, id: string) => request<{ id: string; memory_applied: boolean }>(bot, `/corrections/${encodeURIComponent(id)}/reconcile`, 'POST')

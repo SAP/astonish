@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"io"
@@ -50,7 +51,7 @@ func TestBotMemoryPublicationReceipt(t *testing.T) {
 	artifact := store.BotArtifact{ID: uuid.New(), RelativePath: "outputs/report.md", ContentRef: &ref, SHA256: ref.SHA256, SizeBytes: 100}
 	saved := store.BotMemoryPublication{Goal: "Create report", Status: store.RunSucceeded, Publication: store.BotPublication{BotID: id, RunID: run, ReportSequence: 7, PublishedAt: time.Now(), Artifacts: []store.BotArtifact{artifact, artifact}}}
 	key := MemoryIndexReceipt{RunID: run, Publication: 7}
-	for _, mode := range []string{"committed", "uncommitted", "suppressed", "stale-sequence", "stale-file", "wrong-bot", "interrupted", "running", "missing-file", "forbidden-file", "cancelled-file"} {
+	for _, mode := range []string{"committed", "uncommitted", "suppressed", "stale-sequence", "stale-file", "wrong-bot", "interrupted", "running", "missing-file", "forbidden-file", "cancelled-file", "waiting-approval", "partial"} {
 		t.Run(mode, func(t *testing.T) {
 			copy := saved
 			copy.Publication = saved.Publication
@@ -80,8 +81,25 @@ func TestBotMemoryPublicationReceipt(t *testing.T) {
 			case "interrupted":
 				copy.Status = store.RunInterrupted
 				copy.Publication.Artifacts = nil
+			case "waiting-approval":
+				copy.Status = store.RunWaitingApproval
+			case "partial":
+				copy.Status = store.RunPartial
 			}
 			entry, err := (PublicationMemoryResolver{Store: repo, Files: files}).ResolveMemoryIndexReceipt(t.Context(), id, key)
+			if mode == "waiting-approval" {
+				// Interim question publications are not settled; never indexed.
+				if !errors.Is(err, ErrMemoryIndexNotSettled) || entry != nil {
+					t.Fatalf("waiting publication indexed: %+v %v", entry, err)
+				}
+				return
+			}
+			if mode == "partial" {
+				if err != nil || entry.Status != MemoryIndexUnfinished {
+					t.Fatalf("partial run must still index as unfinished: %+v %v", entry, err)
+				}
+				return
+			}
 			if mode != "committed" && mode != "interrupted" {
 				if err == nil {
 					t.Fatal("unverified receipt indexed")

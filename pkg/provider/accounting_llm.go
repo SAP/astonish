@@ -75,7 +75,7 @@ func (b *BudgetLLM) generateAccounting(parent context.Context, req *model.LLMReq
 	}); ok {
 		if p := health.GenerationHealth(); p != nil {
 			check, _ := ctx.Value(generationHealthCheckKey{}).(func(context.Context) error)
-			ctx, stop = streaming.StartHealthMonitor(ctx, streaming.HealthOptions{IdleTimeout: time.Duration(p.IdleTimeoutSeconds) * time.Second, CheckInterval: time.Duration(p.CheckIntervalSeconds) * time.Second, Check: func(c context.Context) error {
+			ctx, stop = streaming.StartHealthMonitor(ctx, streaming.HealthOptions{IdleTimeout: GenerationIdleTimeout(p, stream), CheckInterval: time.Duration(p.CheckIntervalSeconds) * time.Second, Check: func(c context.Context) error {
 				if err := CheckGenerationBudget(c, b.budget); err != nil {
 					return err
 				}

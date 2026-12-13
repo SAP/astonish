@@ -23,6 +23,21 @@ func TestEmployeeWorkerControlCapability(t *testing.T) {
 	}
 }
 
+// Live regression (run c1e5c8e0): the Employee awaited/observed an
+// employee_chat worker id; the authority-shaped error was unrecoverable and
+// failed the assignment. An unknown or uncontrolled handle is a correctable call.
+func TestEmployeeWorkerObserveUncontrolledHandleIsCorrectable(t *testing.T) {
+	ctx, req, _ := botChatTestRequest(t)
+	s := &botEmployeeChatService{req: req, owner: ctx, workers: map[string]*botEmployeeWorker{"chat-worker": {id: "chat-worker"}}}
+	for _, id := range []string{"chat-worker", "missing"} {
+		_, err := s.Observe(ctx, bot.EmployeeWorkerObserveRequest{WorkerID: id})
+		var argument *bot.ToolArgumentError
+		if !errors.As(err, &argument) || errors.Is(err, store.ErrBotForbidden) {
+			t.Fatalf("%s: want correctable argument error, got %v", id, err)
+		}
+	}
+}
+
 func TestEmployeeWorkerControlWatchdog(t *testing.T) {
 	ctx, req, _ := botChatTestRequest(t)
 	now := time.Now()

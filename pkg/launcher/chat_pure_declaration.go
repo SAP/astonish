@@ -53,6 +53,8 @@ func pureToolDeclarationObserved(t tool.Tool, depth int, observe func(string, bo
 		// This exact marker embeds the function processor unchanged; retrieval,
 		// fencing and retention accounting are confined to its Run handler.
 		return concrete != nil && inner(concrete.botRunnableTool)
+	case *botSkillLookupTool:
+		return concrete != nil && inner(concrete.botRunnableTool)
 	case *botOptionalSchemaTool:
 		// Schema validation and live fencing are Run-only. Packing is the
 		// embedded processor, whose purity must still be proved recursively.

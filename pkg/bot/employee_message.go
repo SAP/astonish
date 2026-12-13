@@ -186,6 +186,8 @@ func employeeFacts(status store.RunStatus, report store.BotReport, cause error) 
 	}
 	// Only native error identity is interpreted. Wrapper/provider text is private.
 	switch {
+	case errors.Is(cause, store.ErrBotCallerAuthorityExpired):
+		f.Reason = employeeFailureReason(store.BotEmployeeReasonAuthorityExpired)
 	case errors.Is(cause, store.ErrBotForbidden):
 		f.Reason = employeeReasonForbidden
 	case errors.Is(cause, store.ErrBotUnsupported):

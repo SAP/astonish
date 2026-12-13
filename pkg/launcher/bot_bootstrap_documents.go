@@ -2,13 +2,14 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// bootstrapBotFiles owns only the five streams of this synchronous bootstrap.
+// bootstrapBotFiles owns only the streams of this synchronous bootstrap.
 // It is never installed on Services or retained by an agent. Documents.Load still
 // checks current Bot metadata, bounds and hashes each stream, and closes it.
 type bootstrapBotFiles struct {
@@ -43,7 +44,7 @@ func loadBotBootstrapDocuments(ctx context.Context, repo store.BotStore, files s
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	names := []bot.DocumentName{bot.DocumentSoul, bot.DocumentIdentity, bot.DocumentUser, bot.DocumentCharter, bot.DocumentMemory}
+	names := []bot.DocumentName{bot.DocumentIdentity, bot.DocumentMemory}
 	streams := make([]*store.BotFileStream, len(names))
 	errs := make([]error, len(names))
 	var wg sync.WaitGroup
@@ -56,7 +57,7 @@ func loadBotBootstrapDocuments(ctx context.Context, repo store.BotStore, files s
 				limit = bot.BotMemoryBootstrapBytes
 			}
 			streams[i], errs[i] = files.Open(ctx, id, string(name), store.BotFileRange{Length: int64(limit + 1)})
-			if errs[i] != nil {
+			if errs[i] != nil && !(name == bot.DocumentIdentity && errors.Is(errs[i], store.ErrBotNotFound)) {
 				cancel()
 			}
 		}(i, name)
@@ -72,6 +73,10 @@ func loadBotBootstrapDocuments(ctx context.Context, repo store.BotStore, files s
 	}()
 	var firstErr error
 	for i, name := range names {
+		if name == bot.DocumentIdentity && errors.Is(errs[i], store.ErrBotNotFound) {
+			// A missing Bot-owned identity is valid; Load reopens and projects it empty.
+			continue
+		}
 		prefetched.streams[string(name)] = streams[i]
 		if firstErr == nil && errs[i] != nil {
 			firstErr = errs[i]

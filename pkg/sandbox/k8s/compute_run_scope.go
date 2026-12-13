@@ -117,7 +117,9 @@ func (b *K8sBackend) AcquireComputeRun(ctx context.Context, id string, spec sand
 			}
 		}
 	} else {
-		if old != nil {
+		// Only an exactly removed tombstone for the same owner admits a fresh
+		// incarnation; physical absence is still re-observed below.
+		if old != nil && (!old.removed || old.token.Owner != token.Owner || old.token.Incarnation == token.Incarnation) {
 			return sandbox.ErrComputeScopeToken
 		}
 		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podNameForSession(id), metav1.GetOptions{})
@@ -494,4 +496,42 @@ func (b *K8sBackend) beginComputeOperation(ctx context.Context, id string) (cont
 		return nil, nil, nil, errors.New("sandbox/k8s: supervisor not ready")
 	}
 	return op, done, r, nil
+}
+
+// VerifyBotComputeSubmissionAbsent observes, never deletes. It holds the same
+// executor lock as AcquireComputeRun, so no submission for this session can be
+// in flight. The canonical pod name or any pod carrying this exact
+// reservation's labels, or a live in-memory incarnation, is presence.
+func (b *K8sBackend) VerifyBotComputeSubmissionAbsent(ctx context.Context, r store.BotExecutorReservation, intent store.BotExecutorSubmissionIntent) error {
+	id := r.CanonicalSessionID
+	if b.client == nil || id == "" || intent.Backend != "k8s" || intent.BotID != r.BotID || intent.ResourceName != podNameForSession(id) || intent.Namespace != b.cfg.Namespace || intent.DeploymentLocator != b.executorDeployment() {
+		return errors.New("sandbox/k8s: submission intent does not match this deployment")
+	}
+	unlock, err := b.lockExecutor(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if run := b.computeRun(id); run != nil && uuid.UUID(run.token.Incarnation) == intent.Incarnation && !run.removed {
+		return errors.New("sandbox/k8s: uncertain submission has a live incarnation")
+	}
+	if _, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podNameForSession(id), metav1.GetOptions{}); err == nil {
+		return errors.New("sandbox/k8s: canonical compute pod exists")
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	labels := sandbox.BotExecutorLabelsKubernetes(r)
+	selector := make([]string, 0, len(labels))
+	for k, v := range labels {
+		selector = append(selector, k+"="+v)
+	}
+	sort.Strings(selector)
+	pods, err := b.client.CoreV1().Pods(b.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: strings.Join(selector, ",")})
+	if err != nil {
+		return err
+	}
+	if len(pods.Items) != 0 {
+		return errors.New("sandbox/k8s: pod for uncertain reservation exists")
+	}
+	return nil
 }

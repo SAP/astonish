@@ -1002,6 +1002,88 @@ func TestBotExecutorAdmissionBootstrap(t *testing.T) {
 		}
 	}
 }
+func TestBotExecutorSubmissionAbsenceSettlesOnlyWithProof(t *testing.T) {
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run(string(scope), func(t *testing.T) {
+			r, owner, worker, lease, home := executorFixture(t, scope)
+			q, err := r.ReserveBotRunExecutor(worker, lease, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerID := q.HomeScope.UserID
+			if scope == store.BotScopeTeam {
+				ownerID = q.HomeScope.TeamID
+			}
+			intent := store.BotExecutorSubmissionIntent{BotID: q.BotID, OrgID: q.HomeScope.OrgID, Scope: scope, OwnerID: ownerID, Backend: "docker", DeploymentLocator: "daemon", ResourceName: "new-compute", RecipeDigest: strings.Repeat("a", 64), Incarnation: uuid.New()}
+			if _, err = r.WithBotRunExecutorAdmissionCommit(worker, *q, intent, func(store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
+				return nil, errors.New("backend refused after submission was recorded")
+			}); err == nil {
+				t.Fatal("uncertain submission bound")
+			}
+			runtime := cleanupRuntimeContext(t, nil)
+			calls := 0
+			absent := func(err error) context.Context {
+				return store.WithBotExecutorSubmissionAbsenceVerifier(runtime, func(_ context.Context, got store.BotExecutorReservation, gotIntent store.BotExecutorSubmissionIntent) error {
+					calls++
+					if got != *q || gotIntent != intent {
+						t.Fatal("verifier received wrong submission", got, gotIntent)
+					}
+					return err
+				})
+			}
+			// Live writer is not yet excluded: no settlement, verifier not consulted.
+			if err = r.ConfirmBotRunExecutorSubmissionAbsent(absent(nil), *q); !errors.Is(err, store.ErrBotConflict) || calls != 0 {
+				t.Fatal("settled before SQL exclusion", err, calls)
+			}
+			if _, err = r.CancelRun(owner, q.BotID, q.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if c, err := r.BeginBotRunExecutorRevocation(runtime, q.BotID, q.RunID, q.Fence); err != nil || c.State != store.BotExecutorRevoking || c.Identity != nil {
+				t.Fatal("revocation", c, err)
+			}
+			if err = r.ConfirmBotRunExecutorSubmissionAbsent(runtime, *q); !errors.Is(err, store.ErrBotForbidden) {
+				t.Fatal("settled without trusted verifier", err)
+			}
+			if err = r.ConfirmBotRunExecutorSubmissionAbsent(absent(errors.New("container exists")), *q); err == nil || calls != 1 {
+				t.Fatal("settled despite presence", err)
+			}
+			run, _, err := r.db.(botExecutorDB).readExecutorRecord(owner, q.BotID, q.RunID)
+			if err != nil || run.Control.Executors[q.Fence].State != store.BotExecutorRevoking || executorPredecessorRecord(run, uuid.New(), q.Fence+1) == nil {
+				t.Fatal("unproven presence released fencing", err)
+			}
+			if err = r.ConfirmBotRunExecutorSubmissionAbsent(absent(nil), *q); err != nil || calls != 2 {
+				t.Fatal(err, calls)
+			}
+			run, _, err = r.db.(botExecutorDB).readExecutorRecord(owner, q.BotID, q.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e := run.Control.Executors[q.Fence]; e.State != store.BotExecutorWithdrawn || e.Identity != nil {
+				t.Fatal("absence not recorded as withdrawn", e)
+			}
+			if _, ok := run.Control.Compute[q.Fence]; ok {
+				t.Fatal("uncertain compute slot retained")
+			}
+			// Interrupted history still needs the generic teardown receipt written
+			// by confirmCancelledRun; with it, only the executor state matters.
+			confirmed := run
+			confirmed.Control.TeardownConfirmedFence = confirmed.Control.Lease.Fence
+			if err = executorPredecessorRecord(confirmed, uuid.New(), q.Fence+1); err != nil {
+				t.Fatal("proven absence still blocks successor", err)
+			}
+			root, err := r.db.GetBot(owner, q.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c, err := readBotComputeControl(root); err != nil || c != nil {
+				t.Fatal("root compute control retained", c, err)
+			}
+			if err = r.ConfirmBotRunExecutorSubmissionAbsent(absent(nil), *q); !errors.Is(err, store.ErrBotConflict) || calls != 2 {
+				t.Fatal("settlement replayed", err)
+			}
+		})
+	}
+}
 func rootRunData(t *testing.T, r botRunRecord) map[string]any {
 	t.Helper()
 	data, err := encodeRuntimeRecord(r)

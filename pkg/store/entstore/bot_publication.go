@@ -197,7 +197,7 @@ func (r *botRepository) PrepareEmployeePresentation(ctx context.Context, q store
 		}
 		if !r.clock().Before(expires) {
 			p.State = store.BotEmployeePresentationUnavailable
-			p.UnavailableReason = store.BotEmployeeReasonExpired
+			p.UnavailableReason = presentationExpiryReason(run, m.Mandate.ExpiresAt)
 		}
 		if m.RevokedAt != nil {
 			p.State = store.BotEmployeePresentationUnavailable
@@ -215,6 +215,15 @@ func (r *botRepository) PrepareEmployeePresentation(ctx context.Context, q store
 
 // The original source envelope is the sole authority for communication. A current
 // Bot version is deliberately not an executable grant for this terminal stage.
+// presentationExpiryReason distinguishes the interactive caller window (which
+// an owner answer or Continue renews) from mandate/retention expiry.
+func presentationExpiryReason(run store.BotRun, mandateExpires time.Time) store.BotEmployeeFailureReason {
+	if run.CallerCeiling != nil && run.CallerCeiling.ExpiresAt.Before(mandateExpires) {
+		return store.BotEmployeeReasonAuthorityExpired
+	}
+	return store.BotEmployeeReasonExpired
+}
+
 func (r *botRepository) presentationSource(ctx context.Context, tx botDB, q store.BotEmployeePresentationRequest) (*botStoredRecord, *botStoredRun, error) {
 	rec, err := r.publicationOwner(ctx, tx, q.BotID)
 	if err != nil {
@@ -239,7 +248,11 @@ func (r *botRepository) presentationSource(ctx context.Context, tx botDB, q stor
 		return rec, saved, nil
 	}
 	if !now.Before(p.AuthorityExpiresAt) {
-		p.State, p.UnavailableReason = store.BotEmployeePresentationUnavailable, store.BotEmployeeReasonExpired
+		reason := store.BotEmployeeReasonExpired
+		if c := saved.Run.CallerCeiling; c != nil && c.ExpiresAt.Equal(p.AuthorityExpiresAt) {
+			reason = store.BotEmployeeReasonAuthorityExpired
+		}
+		p.State, p.UnavailableReason = store.BotEmployeePresentationUnavailable, reason
 	}
 	if saved.Run.Status == store.RunInterrupted || saved.Run.Status == store.RunCancelled && (!saved.EmployeeScheduleCoordinator || len(p.Operations) == 0) {
 		p.State, p.UnavailableReason = store.BotEmployeePresentationUnavailable, store.BotEmployeeReasonInterrupted

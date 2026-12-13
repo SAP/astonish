@@ -191,6 +191,9 @@ func BotKnowledgeTools(r bot.RunRequest, scope *BotChatScope, factory tools.LLMF
 
 // The concrete wrapper pins local read semantics, not a remote tool name.
 type botKnowledgeRecallTool struct{ botRunnableTool }
+
+// botSkillLookupTool pins the scoped skill_lookup adapter as a read.
+type botSkillLookupTool struct{ botRunnableTool }
 type botKnowledgeRecallArgs struct {
 	Query  string                          `json:"query,omitempty"`
 	Path   string                          `json:"path,omitempty"`

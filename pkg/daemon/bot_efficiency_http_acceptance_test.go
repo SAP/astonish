@@ -91,13 +91,21 @@ func (b *efficiencyHTTPBackend) VerifyBotRunExecutor(c context.Context, i store.
 
 type efficiencyBarrierModel struct {
 	entered, release chan struct{}
-	calls            atomic.Int64
+	calls, learner   atomic.Int64
 }
 
 func (*efficiencyBarrierModel) Name() string { return "controlled" }
 func (m *efficiencyBarrierModel) GenerateContent(ctx context.Context, q *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	// Unrelated Bots' terminal runs (the cron and maintenance occurrences) may
+	// also reach extraction before the worker stops. Only the learner's own
+	// correction must never be replayed, so count and gate its source separately.
+	learner := false
+	if raw, err := json.Marshal(q.Contents); err == nil && strings.Contains(string(raw), "Use compact bullets") {
+		learner = true
+	}
 	return func(yield func(*model.LLMResponse, error) bool) {
-		if m.calls.Add(1) == 1 {
+		m.calls.Add(1)
+		if learner && m.learner.Add(1) == 1 {
 			close(m.entered)
 			select {
 			case <-ctx.Done():
@@ -397,8 +405,8 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 			if err != nil || string(data) != "# Format\nUse compact bullets.\n" {
 				t.Fatal("retained correction missing", err)
 			}
-			if llm.calls.Load() != 1 || rt.calls.Load() != 2 {
-				t.Fatalf("replay: learner=%d execution=%d", llm.calls.Load(), rt.calls.Load())
+			if llm.learner.Load() != 1 || rt.calls.Load() != 2 {
+				t.Fatalf("replay: learner=%d (all extractions=%d) execution=%d", llm.learner.Load(), llm.calls.Load(), rt.calls.Load())
 			}
 			if err = db.Organizations().RemoveMember(auth, owner, func() string {
 				o, e := db.Organizations().GetBySlug(auth, "efficiency")
@@ -409,13 +417,14 @@ func TestBotEfficiencyHTTPAcceptance(t *testing.T) {
 			}()); err != nil {
 				t.Fatal(err)
 			}
+			before := llm.calls.Load()
 			if e, _, _ := w.executeLearningHint(t.Context(), learningHint(auth, *b)); e == nil {
 				t.Fatal("stale hint retained revoked membership")
 			}
-			if llm.calls.Load() != 1 {
+			if llm.calls.Load() != before || llm.learner.Load() != 1 {
 				t.Fatal("revoked hint generated")
 			}
-			t.Logf("scope=%s learner_calls=%d unrelated_run=succeeded", scope, llm.calls.Load())
+			t.Logf("scope=%s learner_calls=%d unrelated_run=succeeded", scope, llm.learner.Load())
 		})
 	}
 	// Separate reopened SQLite harness checks older Pending, Prepared without a

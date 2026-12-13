@@ -82,7 +82,7 @@ func permitBotWorkerTool(ctx context.Context, called tool.Tool) error {
 			}
 		}
 		return nil
-	case *botEmployeeArtifactInspectionTool:
+	case *botEmployeeArtifactInspectionTool, *botSelfFilesTool:
 		if b := BotWorkerBoundaryFromContext(ctx); b != nil && b.ControlOnly {
 			return bot.ErrProgressBoundaryUnsafe
 		}

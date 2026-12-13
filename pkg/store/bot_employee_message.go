@@ -324,11 +324,14 @@ const (
 	BotEmployeeReasonForbidden              BotEmployeeFailureReason = "authorization_denied"
 	BotEmployeeReasonUnsupported            BotEmployeeFailureReason = "capability_unsupported"
 	BotEmployeeReasonExpired                BotEmployeeFailureReason = "approval_or_retention_expired"
-	BotEmployeeReasonNotFound               BotEmployeeFailureReason = "resource_not_found"
-	BotEmployeeReasonInvalid                BotEmployeeFailureReason = "request_invalid"
-	BotEmployeeReasonConflict               BotEmployeeFailureReason = "revision_or_lease_conflict"
-	BotEmployeeReasonOwnerCancelled         BotEmployeeFailureReason = "owner_cancelled"
-	BotEmployeeReasonSuperseded             BotEmployeeFailureReason = "schedule_superseded"
+	// Caller authority (the interactive caller window), not a retention or
+	// approval expiry. Distinct so the owner sees a resumable explanation.
+	BotEmployeeReasonAuthorityExpired BotEmployeeFailureReason = "caller_authority_expired"
+	BotEmployeeReasonNotFound         BotEmployeeFailureReason = "resource_not_found"
+	BotEmployeeReasonInvalid          BotEmployeeFailureReason = "request_invalid"
+	BotEmployeeReasonConflict         BotEmployeeFailureReason = "revision_or_lease_conflict"
+	BotEmployeeReasonOwnerCancelled   BotEmployeeFailureReason = "owner_cancelled"
+	BotEmployeeReasonSuperseded       BotEmployeeFailureReason = "schedule_superseded"
 )
 
 func BotOperationalBlockerReason(reason BotEmployeeFailureReason) bool {
@@ -390,6 +393,8 @@ func EmployeeReasonDetails(reason BotEmployeeFailureReason) (string, string) {
 		return "The requested capability is not supported.", "Choose a supported capability or revise the request."
 	case BotEmployeeReasonExpired:
 		return "An approval or retention period expired.", "Review the expired approval or retained resource before trying again."
+	case BotEmployeeReasonAuthorityExpired:
+		return "Your authorization for this assignment expired before I could report back.", "The work done so far is saved; answer the pending question or use Continue to resume."
 	case BotEmployeeReasonNotFound:
 		return "A required resource could not be found.", "Check that the required resource is available before trying again."
 	case BotEmployeeReasonInvalid:
@@ -461,7 +466,7 @@ func newBotEmployeeFallback(status RunStatus, report BotReport, reason BotEmploy
 	case BotEmployeeReasonInterrupted, BotEmployeeReasonOwnerCancelled, BotEmployeeReasonSuperseded:
 		kind = BotReportFailureInterrupted
 	case BotEmployeeReasonMediaEstimator, BotEmployeeReasonCachedEstimator, BotEmployeeReasonToolUnavailable, BotEmployeeReasonProviderOutputLimit, BotEmployeeReasonTimeout, BotEmployeeReasonAttachment:
-	case BotEmployeeReasonResearchInadequate, BotEmployeeReasonAgentUnverifiedEffects, BotEmployeeReasonAgentNoResult, BotEmployeeReasonEmailTransport, BotEmployeeReasonMixedControl, BotEmployeeReasonUnknown, BotEmployeeReasonUnverified, BotEmployeeReasonForbidden, BotEmployeeReasonUnsupported, BotEmployeeReasonExpired, BotEmployeeReasonNotFound, BotEmployeeReasonInvalid, BotEmployeeReasonConflict:
+	case BotEmployeeReasonResearchInadequate, BotEmployeeReasonAgentUnverifiedEffects, BotEmployeeReasonAgentNoResult, BotEmployeeReasonEmailTransport, BotEmployeeReasonMixedControl, BotEmployeeReasonUnknown, BotEmployeeReasonUnverified, BotEmployeeReasonForbidden, BotEmployeeReasonUnsupported, BotEmployeeReasonExpired, BotEmployeeReasonAuthorityExpired, BotEmployeeReasonNotFound, BotEmployeeReasonInvalid, BotEmployeeReasonConflict:
 	default:
 		reason = BotEmployeeReasonUnknown
 	}

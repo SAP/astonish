@@ -54,6 +54,10 @@ func (a *BotChatRuntimeAdapter) resumeInteraction(ctx context.Context, req bot.R
 	ctx = context.WithValue(ctx, botResumeInteractionKey{}, approval)
 	// Never submit the original task as another user turn.
 	req.Instructions = "Continue the saved conversation from the owner's answer. Do not repeat completed work. The answer does not authorize additional tool permissions."
+	if approval.Interaction.Kind == store.BotInteractionQuestion {
+		req.Instructions += "\n" + botQuestionDraftResumeContext
+		req.Instructions += "\nIf the owner's answer tells you how to handle something in future (what to reuse as-is, what to always confirm, a preference), record it in your IDENTITY.md with bot_self_update (target identity). Keep your own notes current with bot_self_update target memory_notes. If the owner gave you a skill or reference to use, save it with bot_self_update target reference and note in IDENTITY.md when to use it."
+	}
 	if c := req.Run.TitleConfirmation; c != nil {
 		if c.ValidateBinding(req.Run, req.Bot.OwnerID) != nil || c.State != store.BotTitleConfirmationConfirmed {
 			return botChatFailure(bot.ErrorPermission, store.ErrBotForbidden)

@@ -144,7 +144,7 @@ beforeEach(() => {
   vi.mocked(reviewsApi.listControlProposals).mockResolvedValue({ proposals: [] })
   vi.mocked(reviewsApi.sendBotMessage).mockResolvedValue({ run: { id: 'conversation' } as api.BotRun, home_session_id: 'home', user_event_id: 'u', history_cursor: 1 })
   vi.mocked(policyApi.getBotConfigurationVersion).mockResolvedValue({ ...version, autonomy: { ...version.autonomy, level: 'supervised', allowed_tools: [], denied_tools: [], allowed_paths: [], allowed_hosts: [] }, delivery: { ...version.delivery, notify: 'on_change' } })
-  vi.mocked(memoryApi.getBotDocuments).mockResolvedValue({ bot_id: bot.id, revision: 1, version: 1, documents: [{ name: 'CHARTER.md', content: 'Observe' }] })
+  vi.mocked(memoryApi.getBotDocuments).mockResolvedValue({ bot_id: bot.id, revision: 1, version: 1, documents: [{ name: 'IDENTITY.md', content: 'Observe', source_version: 'sha-1' }] })
   vi.mocked(memoryApi.getBotMemoryHealth).mockResolvedValue({ bot_id: bot.id, scope: 'personal', review_only: true, apply_supported: false, snapshot: { records: [], fingerprints: {}, fingerprint: 'hash', truncated: false, evaluated_at: 'today' }, health: { recommendation_count: 0, recommendations: [], evaluated_at: 'today' } })
   vi.mocked(api.getBot).mockResolvedValue(bot)
   vi.mocked(api.getBotVersion).mockResolvedValue(version)

@@ -74,6 +74,46 @@ func TestNodeToolRun_AliasedHTTPVaultUsesCanonicalOwner(t *testing.T) {
 	}
 }
 
+type admittedVaultKey struct{}
+
+type admittedVaultBackend struct {
+	aliasVaultBackend
+	bound bool
+}
+
+func (b *admittedVaultBackend) PushFile(ctx context.Context, id, p string, r io.Reader, m os.FileMode) error {
+	b.bound = ctx.Value(admittedVaultKey{}) == "run"
+	return b.aliasVaultBackend.PushFile(ctx, id, p, r, m)
+}
+
+type admittedVaultPool struct {
+	aliasVaultPool
+	owner    string
+	finished bool
+}
+
+func (p *admittedVaultPool) BotComputeRunContext(ctx context.Context, id string) (context.Context, func(), error) {
+	p.owner = id
+	return context.WithValue(ctx, admittedVaultKey{}, "run"), func() { p.finished = true }, nil
+}
+
+// Live regression: an admitted Bot run rejected the http_request vault push
+// with "missing or stale dispatch token" because the push used the bare tool
+// context instead of the admitted run's dispatch-bound context.
+func TestNodeToolRun_AdmittedBotVaultPushUsesRunContext(t *testing.T) {
+	backend := &admittedVaultBackend{}
+	client := &aliasVaultClient{}
+	pool := &admittedVaultPool{aliasVaultPool: aliasVaultPool{client: client, backend: backend}}
+	nt := NewNodeToolWithPool(testTool{name: "http_request"}, pool)
+	ctx := store.WithCredentialStore(context.Background(), &aliasVaultStore{})
+	if _, err := nt.Run(testToolContext{Context: ctx, sessionID: "child"}, map[string]any{"url": "https://example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.bound || pool.owner != "parent" || !pool.finished || !client.called {
+		t.Fatalf("vault push not bound to admitted run: bound=%v owner=%q finished=%v called=%v", backend.bound, pool.owner, pool.finished, client.called)
+	}
+}
+
 func TestNodeToolRun_ReadinessCancellationBeforeDispatch(t *testing.T) {
 	client := &aliasVaultClient{}
 	nt := NewNodeToolWithPool(testTool{name: "read_file"}, &aliasVaultPool{client: client})

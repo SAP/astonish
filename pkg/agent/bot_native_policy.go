@@ -60,6 +60,12 @@ func botNativeCallbacks(callbacks []llmagent.BeforeToolCallback, resolve botCall
 			}
 			return inspection.Run(ctx, args)
 		}
+		if self, ok := called.(*botSelfFilesTool); ok {
+			if err := permitBotWorkerTool(ctx, self); err != nil {
+				return nil, err
+			}
+			return self.Run(ctx, args)
+		}
 		if discovery, ok := called.(*botDiscoveryTool); ok {
 			return discovery.Run(ctx, args)
 		}

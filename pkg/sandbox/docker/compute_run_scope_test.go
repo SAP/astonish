@@ -227,6 +227,87 @@ func TestComputeRunDestroyUsesExactIDAndRetainsFiles(t *testing.T) {
 	}
 }
 
+func TestComputeRunDestroyedTombstoneAdmitsFreshIncarnation(t *testing.T) {
+	db, r, id := managedDockerFixture(t)
+	r.destroyed, r.admitted = true, false
+	runtime := filepath.Join(t.TempDir(), "runtime")
+	// Every inspect reports absence; creation is then attempted and fails, which
+	// proves the tombstone check passed without reaching real Docker.
+	if err := os.WriteFile(runtime, []byte("#!/bin/sh\necho 'Error: No such object' >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db.cfg.ContainerRuntimePath = runtime
+	fresh := r.token
+	fresh.Incarnation = sandbox.ComputeIncarnation(uuid.New())
+	fresh.Epoch = 1 // destruction ended the durable epoch chain
+	fresh.Recipe = sandbox.RecipeDigest(strings.Repeat("c", 64))
+	spec := sandbox.SessionSpec{SessionID: id}
+	if err := db.AcquireComputeRun(context.Background(), id, spec, fresh, nil); err != nil && strings.Contains(err.Error(), "requires exact predecessor") {
+		t.Fatal("destroyed tombstone blocked fresh incarnation", err)
+	}
+	for name, mutate := range map[string]func(*sandbox.ComputeRunToken){
+		"same-incarnation": func(tk *sandbox.ComputeRunToken) { tk.Incarnation = r.token.Incarnation },
+		"foreign-owner":    func(tk *sandbox.ComputeRunToken) { tk.Owner.OwnerID = "user-b" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dockerComputeRuns.Store(sessionEnvKey{db, id}, r) // exact destroyed tombstone
+			bad := fresh
+			bad.Incarnation = sandbox.ComputeIncarnation(uuid.New())
+			mutate(&bad)
+			if err := db.AcquireComputeRun(context.Background(), id, spec, bad, nil); err == nil || !strings.Contains(err.Error(), "requires exact predecessor") {
+				t.Fatal("unsafe replacement admitted", err)
+			}
+		})
+	}
+	live, lr, lid := managedDockerFixture(t)
+	other := lr.token
+	other.Incarnation = sandbox.ComputeIncarnation(uuid.New())
+	if err := live.AcquireComputeRun(context.Background(), lid, sandbox.SessionSpec{SessionID: lid}, other, nil); err == nil || !strings.Contains(err.Error(), "requires exact predecessor") {
+		t.Fatal("live incarnation replaced", err)
+	}
+}
+
+func TestComputeRunSubmissionAbsenceObservesOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		absent       bool
+	}{
+		{name: "absent", script: "if [ \"$1\" = inspect ]; then echo 'Error: No such object' >&2; exit 1; fi\nexit 0\n", absent: true},
+		{name: "canonical-present", script: "if [ \"$1\" = inspect ]; then echo abc; exit 0; fi\nexit 0\n"},
+		{name: "labelled-present", script: "if [ \"$1\" = inspect ]; then echo 'Error: No such object' >&2; exit 1; fi\nif [ \"$1\" = ps ]; then echo deadbeef; fi\nexit 0\n"},
+		{name: "unobservable", script: "echo 'Cannot connect to the Docker daemon' >&2\nexit 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace")
+			runtime := filepath.Join(dir, "runtime")
+			if err := os.WriteFile(runtime, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+trace+"'\n"+tc.script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			db := &DockerBackend{}
+			db.cfg.ContainerRuntimePath = runtime
+			id := uuid.NewString()
+			q := store.BotExecutorReservation{BotID: uuid.New(), RunID: uuid.New(), Fence: 5, WorkerID: "w", Generation: uuid.New(), CanonicalSessionID: id}
+			intent := store.BotExecutorSubmissionIntent{BotID: q.BotID, Backend: "docker", DeploymentLocator: db.executorDeployment(), ResourceName: containerName(id), Incarnation: uuid.New()}
+			err := db.VerifyBotComputeSubmissionAbsent(context.Background(), q, intent)
+			if (err == nil) != tc.absent {
+				t.Fatalf("absent=%v err=%v", tc.absent, err)
+			}
+			raw, _ := os.ReadFile(trace)
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if line != "" && !strings.HasPrefix(line, "inspect ") && !strings.HasPrefix(line, "ps ") {
+					t.Fatalf("verifier mutated compute: %q", line)
+				}
+			}
+			foreign := intent
+			foreign.ResourceName = "astonish-session-other"
+			if db.VerifyBotComputeSubmissionAbsent(context.Background(), q, foreign) == nil {
+				t.Fatal("foreign intent accepted")
+			}
+		})
+	}
+}
+
 func TestComputeRunWarmReleaseFailsClosedWithoutRevocation(t *testing.T) {
 	db, r, id := managedDockerFixture(t)
 	runtime := filepath.Join(t.TempDir(), "runtime")

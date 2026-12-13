@@ -11,17 +11,16 @@ import { listBotSkills, type BotSkill } from '@/api/botSkills'
 import BotIdentityDocumentEditor from './BotIdentityDocumentEditor'
 import type { BotPanelDepth } from './BotFileLibrary'
 
-export const IdentityDocument = { Soul: 'SOUL.md', Identity: 'IDENTITY.md', User: 'USER.md', Charter: 'CHARTER.md', Memory: 'MEMORY.md' } as const
+export const IdentityDocument = { Identity: 'IDENTITY.md', Memory: 'MEMORY.md' } as const
 export type IdentityDocument = typeof IdentityDocument[keyof typeof IdentityDocument]
 const CORE_DOCS: { name: IdentityDocument; label: string; description: string; gradient: string }[] = [
-  { name: IdentityDocument.Soul, label: 'Soul', description: 'Personality and values', gradient: 'from-rose-600 to-orange-500' },
-  { name: IdentityDocument.Identity, label: 'Identity', description: 'Who the Bot is', gradient: 'from-sky-600 to-cyan-500' },
-  { name: IdentityDocument.User, label: 'User', description: 'What it knows about you', gradient: 'from-emerald-600 to-teal-500' },
-  { name: IdentityDocument.Charter, label: 'Charter', description: 'Its job and boundaries', gradient: 'from-amber-600 to-yellow-500' },
+  { name: IdentityDocument.Identity, label: 'Identity', description: 'Who it is and how it handles things — written by the Bot', gradient: 'from-sky-600 to-cyan-500' },
   { name: IdentityDocument.Memory, label: 'Memory', description: 'Index of what it has learned', gradient: 'from-slate-700 to-blue-600' },
 ]
 const INDEX_LABELS: Record<string, string> = { 'GOALS.md': 'Goals', 'people/INDEX.md': 'People', 'groups/INDEX.md': 'Groups', 'goals/INDEX.md': 'Goal notes', 'skills/INDEX.md': 'Skills', 'tasks/INDEX.md': 'Tasks', 'knowledge/INDEX.md': 'Knowledge' }
-const EDITABLE = new Set<string>([IdentityDocument.Soul, IdentityDocument.Identity, IdentityDocument.User, IdentityDocument.Charter])
+const EDITABLE = new Set<string>([IdentityDocument.Identity])
+const IDENTITY_EMPTY = 'The Bot has not written its identity yet.'
+const emptyText = (name: string, fallback: string) => name === IdentityDocument.Identity ? IDENTITY_EMPTY : fallback
 // Mirrors pkg/bot BotCriticalDocumentBytes (16 KiB) and BotMemoryBootstrapBytes (12 KiB).
 const PROMPT_LIMIT_BYTES = { default: 16384, [IdentityDocument.Memory]: 12288 } as const
 const promptLimit = (name: string) => name === IdentityDocument.Memory ? PROMPT_LIMIT_BYTES[IdentityDocument.Memory] : PROMPT_LIMIT_BYTES.default
@@ -90,8 +89,8 @@ export default function BotIdentityPanel({ bot, readOnly, onNavigate, onChanged 
         {editable && <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" />Edit</Button>}</div>
       <div><h2 className="text-base font-semibold">{docLabel(doc.name)}</h2><p className="text-xs text-muted-foreground">{[doc.name, shortDate(stat?.modified_at), size(stat?.size_bytes)].filter(Boolean).join(' · ')}</p></div>
       {!editable && doc.write_unsupported_reason && <p className="text-xs text-muted-foreground">{doc.write_unsupported_reason}</p>}
-      <article aria-label={`${doc.name} content`} className="prose prose-sm dark:prose-invert max-w-none break-words">{doc.content.trim() ? <ReactMarkdown>{doc.content}</ReactMarkdown> : <p>Empty document.</p>}</article>
-      {editing && docs.data && <BotIdentityDocumentEditor bot={bot} document={doc} label={docLabel(doc.name)} revision={docs.data.revision} open={editing} onClose={() => setEditing(false)} onSaved={() => { setReload(v => v + 1); onChanged?.() }} />}
+      <article aria-label={`${doc.name} content`} className="prose prose-sm dark:prose-invert max-w-none break-words">{doc.content.trim() ? <ReactMarkdown>{doc.content}</ReactMarkdown> : <p>{emptyText(doc.name, 'Empty document.')}</p>}</article>
+      {editing && <BotIdentityDocumentEditor bot={bot} document={doc} label={docLabel(doc.name)} open={editing} onClose={() => setEditing(false)} onSaved={() => { setReload(v => v + 1); onChanged?.() }} />}
     </div>
   }
   const core = CORE_DOCS.map(meta => ({ meta, doc: docs.data?.documents.find(d => d.name === meta.name) }))
@@ -110,7 +109,7 @@ export default function BotIdentityPanel({ bot, readOnly, onNavigate, onChanged 
             const trimmed = (stat?.size_bytes ?? 0) > promptLimit(meta.name)
             return <button key={meta.name} disabled={!doc} onClick={() => open(meta.name)} aria-label={`${meta.label} ${meta.name}`} className={`relative flex min-h-[140px] flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br ${meta.gradient} p-3 text-left text-white shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60`}>
               <span><span className="block text-xs font-semibold uppercase tracking-wide">{meta.label}</span><span className="block text-[11px] text-white/80">{meta.description}</span></span>
-              <span className="my-2 line-clamp-3 text-xs text-white/90">{doc?.content.trim() ? preview(doc.content) : 'Empty'}</span>
+              <span className="my-2 line-clamp-3 text-xs text-white/90">{doc?.content.trim() ? preview(doc.content) : emptyText(meta.name, 'Empty')}</span>
               <span className="space-y-1"><span className="block rounded bg-black/20 px-1.5 py-0.5 text-[10px] w-fit">In every conversation</span>
                 {trimmed && <span className="block text-[10px] text-white/90">Trimmed to {promptLimit(meta.name) / 1024} KB in prompt</span>}
                 <span className="flex justify-between font-mono text-[11px] text-white/80"><span>{shortDate(stat?.modified_at)}</span><span>{size(stat?.size_bytes)}</span></span></span>

@@ -180,7 +180,7 @@ func (b *BudgetLLM) GenerateContent(parentCtx context.Context, req *model.LLMReq
 			if policy := health.GenerationHealth(); policy != nil {
 				check, _ := ctx.Value(generationHealthCheckKey{}).(func(context.Context) error)
 				ctx, stopHealth = streaming.StartHealthMonitor(ctx, streaming.HealthOptions{
-					IdleTimeout:   time.Duration(policy.IdleTimeoutSeconds) * time.Second,
+					IdleTimeout:   GenerationIdleTimeout(policy, stream),
 					CheckInterval: time.Duration(policy.CheckIntervalSeconds) * time.Second,
 					Check: func(c context.Context) error {
 						if err := CheckGenerationBudget(c, b.budget); err != nil {

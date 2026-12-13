@@ -42,6 +42,64 @@ func k8sRunFixture(t *testing.T) (*K8sBackend, *k8sComputeRun, string) {
 	t.Cleanup(func() { computeRuns.Delete(computeRunKey{b, id}) })
 	return b, r, id
 }
+func TestK8sComputeRunSubmissionAbsenceObservesOnly(t *testing.T) {
+	b, r, id := k8sRunFixture(t)
+	q := store.BotExecutorReservation{BotID: uuid.New(), RunID: uuid.New(), Fence: 5, WorkerID: "w", Generation: uuid.New(), CanonicalSessionID: id}
+	intent := store.BotExecutorSubmissionIntent{BotID: q.BotID, Backend: "k8s", DeploymentLocator: b.executorDeployment(), Namespace: b.cfg.Namespace, ResourceName: podNameForSession(id), Incarnation: uuid.UUID(r.token.Incarnation)}
+	if b.VerifyBotComputeSubmissionAbsent(context.Background(), q, intent) == nil {
+		t.Fatal("live incarnation reported absent")
+	}
+	intent.Incarnation = uuid.New()
+	if b.VerifyBotComputeSubmissionAbsent(context.Background(), q, intent) == nil {
+		t.Fatal("canonical pod reported absent")
+	}
+	if err := b.client.CoreV1().Pods(b.cfg.Namespace).Delete(context.Background(), r.podName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	labelled := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other", Labels: sandbox.BotExecutorLabelsKubernetes(q)}}
+	if _, err := b.client.CoreV1().Pods(b.cfg.Namespace).Create(context.Background(), labelled, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if b.VerifyBotComputeSubmissionAbsent(context.Background(), q, intent) == nil {
+		t.Fatal("labelled pod reported absent")
+	}
+	if err := b.client.CoreV1().Pods(b.cfg.Namespace).Delete(context.Background(), "other", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	client := b.client.(*fake.Clientset)
+	client.ClearActions()
+	if err := b.VerifyBotComputeSubmissionAbsent(context.Background(), q, intent); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range client.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Fatalf("verifier mutated compute: %s", a.GetVerb())
+		}
+	}
+	foreign := intent
+	foreign.Namespace = "other"
+	if b.VerifyBotComputeSubmissionAbsent(context.Background(), q, foreign) == nil {
+		t.Fatal("foreign namespace accepted")
+	}
+	// A removed tombstone admits a fresh incarnation; a live one never does.
+	r.removed = true
+	fresh := r.token
+	fresh.Incarnation = sandbox.ComputeIncarnation(uuid.New())
+	client.ClearActions()
+	_ = b.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, fresh, nil)
+	created := false
+	for _, a := range client.Actions() {
+		created = created || (a.GetVerb() == "create" && a.GetResource().Resource == "pods")
+	}
+	if !created {
+		t.Fatal("removed tombstone blocked fresh incarnation before submission")
+	}
+	r.removed = false
+	client.ClearActions()
+	if err := b.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, fresh, nil); !errors.Is(err, sandbox.ErrComputeScopeToken) {
+		t.Fatal("live tombstone replaced", err)
+	}
+}
 func TestK8sComputeRunManagedEnvironmentBaseline(t *testing.T) {
 	t.Setenv("AMBIENT_PARENT_SECRET", "must-not-inherit")
 	for _, tc := range []struct {

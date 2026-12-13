@@ -27,6 +27,8 @@ type botEmployeeChatTool struct {
 	workerControl   bool
 	workerArguments func(any) error
 	inspection      bool
+	// selfFiles: the trusted adapter records its own file observations.
+	selfFiles bool
 }
 
 // BotEmployeeArtifactInspectionReceipt is a local byte-read receipt, not a quality verdict.
@@ -48,6 +50,30 @@ type BotEmployeeArtifactInspectionReceipt struct {
 
 // botEmployeeArtifactInspectionTool is a distinct sealed native capability.
 type botEmployeeArtifactInspectionTool struct{ botEmployeeChatTool }
+
+// botSelfFilesTool is the Employee's sealed capability to maintain its own
+// IDENTITY.md, MEMORY.md notes and saved references. It grants no other file
+// access; the trusted adapter enforces the exact path allowlist and CAS fence.
+type botSelfFilesTool struct{ botEmployeeChatTool }
+
+// NewBotSelfFilesTool requires the original live owner binding.
+func NewBotSelfFilesTool(t tool.Tool, bind func(tool.Context) (tool.Context, error)) (tool.Tool, error) {
+	r, ok := t.(proposalCaptureRunnable)
+	if !ok || bind == nil || t.Name() != "bot_self_update" {
+		return nil, fmt.Errorf("invalid Bot self-file capability")
+	}
+	return &botSelfFilesTool{botEmployeeChatTool{proposalCaptureRunnable: r, bind: bind, selfFiles: true}}, nil
+}
+
+func (t *botSelfFilesTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) error {
+	if err := t.proposalCaptureRunnable.ProcessRequest(ctx, req); err != nil {
+		return err
+	}
+	if req != nil && req.Tools != nil {
+		req.Tools[t.Name()] = t
+	}
+	return nil
+}
 
 // NewBotEmployeeArtifactInspectionTool requires the original live owner binding.
 func NewBotEmployeeArtifactInspectionTool(t tool.Tool, bind func(tool.Context) (tool.Context, error)) (tool.Tool, error) {
@@ -129,6 +155,10 @@ func (t *botEmployeeChatTool) Run(ctx tool.Context, args any) (map[string]any, e
 		}
 	}
 	out, err := t.proposalCaptureRunnable.Run(bound, args)
+	if t.selfFiles {
+		// The trusted self-file adapter records exact file observations itself.
+		return out, err
+	}
 	var argumentErr *bot.ToolArgumentError
 	if t.workerControl && errors.As(err, &argumentErr) {
 		// Only the pinned request Validate boundary mints this typed error.

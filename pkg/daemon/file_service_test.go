@@ -67,6 +67,29 @@ func TestInitializeFileServiceRemovesKeyFromEnvironment(t *testing.T) {
 		t.Fatal("conventional key env survived file-based configuration")
 	}
 }
+
+// Review residual 2: the signing key must never be held by a daemon whose
+// agent tools run unsandboxed with the daemon's UID.
+func TestFileServiceRequiresSandboxedTools(t *testing.T) {
+	off, on := false, true
+	for _, tc := range []struct {
+		name    string
+		files   bool
+		sandbox *bool
+		wantErr bool
+	}{
+		{"files with sandbox off", true, &off, true},
+		{"files with sandbox on", true, &on, false},
+		{"files with sandbox default", true, nil, false},
+		{"no files, sandbox off", false, &off, false},
+	} {
+		cfg := &config.AppConfig{FileService: config.FileServiceDeploymentConfig{Enabled: tc.files}, Sandbox: config.SandboxConfig{Enabled: tc.sandbox}}
+		if err := requireSandboxedToolsForFileService(cfg); (err != nil) != tc.wantErr {
+			t.Fatalf("%s: err=%v wantErr=%v", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
 func TestFileServicePublicConfigMasksSecretReferences(t *testing.T) {
 	b, e := json.Marshal(config.FileServiceDeploymentConfig{SigningKeyEnv: "SECRET_ENV", SigningKeyFile: "SECRET_PATH"})
 	if e != nil {

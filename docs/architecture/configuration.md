@@ -42,7 +42,8 @@ daemon environment on read and scrubbed from every child process environment,
 but `os.Unsetenv` cannot erase the initial process environment exposed at
 `/proc/<pid>/environ`, so any same-UID process can still recover the key.
 A key file only protects the key while agent tools never run with the daemon's
-UID in the daemon container (see sandbox-backends.md).
+UID in the daemon container; the daemon therefore refuses `file_service.enabled`
+with `sandbox.enabled: false` (see sandbox-backends.md).
 
 **Local default (no `file_service` section).** When `file_service` is absent and the
 sandbox is enabled on the Docker backend, the daemon configures a managed local

@@ -266,6 +266,9 @@ func Run(cfg RunConfig) error {
 		return fmt.Errorf("configure local file service: %w", err)
 	}
 	appCfg.FileService = effectiveFiles
+	if err := requireSandboxedToolsForFileService(appCfg); err != nil {
+		return err
+	}
 	fileRuntime, err := InitializeFileService(context.Background(), appCfg.FileService)
 	if err != nil {
 		return fmt.Errorf("initialize retained file service: %w", err)

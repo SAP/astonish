@@ -90,6 +90,19 @@ func DefaultLocalFileService(cfg *config.AppConfig, configDir string) (config.Fi
 	}, nil
 }
 
+// requireSandboxedToolsForFileService refuses a daemon that would hold the
+// file-service signing key while agent tools (shell_command, process tools,
+// stdio MCP) run on the daemon host with its UID. The key grants cross-tenant
+// file authority, and a key file or scrubbed environment only protects it
+// while agent code cannot run as the daemon user. Local Code mode never starts
+// the daemon file service and is unaffected.
+func requireSandboxedToolsForFileService(cfg *config.AppConfig) error {
+	if cfg == nil || !cfg.FileService.Enabled || sandbox.IsSandboxEnabled(&cfg.Sandbox) {
+		return nil
+	}
+	return errors.New("file_service.enabled requires sandbox.enabled: without a sandbox, agent tools run as the daemon user and could read the file-service signing key")
+}
+
 // sessionFilesBackendKind returns the normalized sandbox backend recorded in
 // session file bindings. The raw config value may be empty (default Docker),
 // which would produce an invalid binding identity.

@@ -338,7 +338,11 @@ signing-key environment variable from their own process environment as soon as
 it is read (`pkg/secretenv`), and every child-process environment built from the
 daemon environment (agent shell, git, gh, recording helpers) is scrubbed of
 registered secrets. Compose and Helm deliver it as a read-only secret file
-(`signing_key_file`, `astonish file-service --signing-key-file`).
+(`signing_key_file`, `astonish file-service --signing-key-file`). A key file only
+protects the key while agent tools cannot run with the daemon's UID, so the
+daemon refuses to start with `file_service.enabled` while `sandbox.enabled` is
+false (agent `shell_command`, process and stdio MCP tools would otherwise run
+on the daemon host). Local Code mode never starts the daemon file service.
 
 Helm `fileService.enabled` deploys independently of `sandbox.enabled`, with one
 Recreate Deployment and retained RWX PVC in the compute namespace, using the same

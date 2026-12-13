@@ -12,6 +12,8 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/google/uuid"
+
+	"github.com/SAP/astonish/pkg/secretenv"
 )
 
 // --- Ring Buffer ---
@@ -191,7 +193,7 @@ func (pm *ProcessManager) Start(command, workDir string, rows, cols uint16) (*Pr
 	// send — a frequent hang (e.g. `git diff`, `git log`). GIT_PAGER/PAGER=cat
 	// make those print instead of paginating, and GIT_TERMINAL_PROMPT=0 makes git
 	// fail fast rather than block on an unanswerable credential prompt.
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(secretenv.Environ(),
 		"EDITOR=true",
 		"VISUAL=true",
 		"TERM=xterm-256color",

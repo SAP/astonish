@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,12 +10,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -91,7 +95,16 @@ func EnsureFileService(ctx context.Context, c config.FileServiceDeploymentConfig
 		if !strings.Contains(strings.ToLower(err.Error()), "no such container") {
 			return "", fmt.Errorf("inspect singleton file service: %w", err)
 		}
-		args := []string{"container", "create", "--name=" + d.ContainerName, "--restart=unless-stopped", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--cpus=1", "--tmpfs=/tmp:rw,noexec,nosuid,size=64m", "--publish=127.0.0.1:" + strconv.Itoa(d.Port) + ":9394", "--mount=type=volume,src=" + d.Volume + ",dst=/files", "--env=ASTONISH_FILE_SERVICE_KEY=" + string(key)}
+		// The key travels through a short-lived 0600 env file, never argv, so it
+		// is not visible in the host process list while the CLI runs. (Docker
+		// socket holders can already read the shared volume directly, so the
+		// container environment is not an additional trust boundary.)
+		envFile, cleanup, err := writeFileServiceEnvFile(key)
+		if err != nil {
+			return "", err
+		}
+		defer cleanup()
+		args := fileServiceCreateArgs(d, envFile)
 		for k, v := range labels {
 			args = append(args, "--label="+k+"="+v)
 		}
@@ -186,6 +199,31 @@ func validateFileServiceContainer(raw []byte, d config.FileServiceDockerConfig, 
 	}
 	return x.ID, x.State.Running, nil
 }
+
+// fileServiceCreateArgs never carries the signing key itself.
+func fileServiceCreateArgs(d config.FileServiceDockerConfig, envFile string) []string {
+	return []string{"container", "create", "--name=" + d.ContainerName, "--restart=unless-stopped", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m", "--cpus=1", "--tmpfs=/tmp:rw,noexec,nosuid,size=64m", "--publish=127.0.0.1:" + strconv.Itoa(d.Port) + ":9394", "--mount=type=volume,src=" + d.Volume + ",dst=/files", "--env-file=" + envFile}
+}
+
+// writeFileServiceEnvFile stages the signing key for `docker container create
+// --env-file`. The file is private to this user and removed after create.
+func writeFileServiceEnvFile(key []byte) (string, func(), error) {
+	if bytes.ContainsAny(key, "\r\n\x00") {
+		return "", nil, errors.New("file service signing key must be a single line")
+	}
+	dir, err := os.MkdirTemp("", "astonish-files-env-")
+	if err != nil {
+		return "", nil, errors.New("stage file service key failed")
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	p := filepath.Join(dir, "env")
+	if err = os.WriteFile(p, append([]byte(secretenv.FileServiceKey+"="), append(append([]byte(nil), key...), '\n')...), 0o600); err != nil {
+		cleanup()
+		return "", nil, errors.New("stage file service key failed")
+	}
+	return p, cleanup, nil
+}
+
 func containsFileServiceString(values []string, want string) bool {
 	for _, s := range values {
 		if s == want {

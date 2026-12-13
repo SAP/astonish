@@ -330,7 +330,15 @@ secret digest, loopback publication, volume mount and security settings, and sta
 only that validated identity. Incompatible objects fail for operator intervention;
 there is no image pull, replacement, helper, volume removal or socket mount.
 The key is an operator-persisted secret passed only to the service process, never
-stored below `/files` or mounted into workloads.
+stored below `/files` or mounted into workloads. It grants cross-tenant file
+authority, so it never appears on a command line or in an agent-reachable
+environment: the managed Docker singleton receives it through a short-lived
+0600 `--env-file` (not argv); daemons and `astonish file-service` remove any
+signing-key environment variable from their own process environment as soon as
+it is read (`pkg/secretenv`), and every child-process environment built from the
+daemon environment (agent shell, git, gh, recording helpers) is scrubbed of
+registered secrets. Compose and Helm deliver it as a read-only secret file
+(`signing_key_file`, `astonish file-service --signing-key-file`).
 
 Helm `fileService.enabled` deploys independently of `sandbox.enabled`, with one
 Recreate Deployment and retained RWX PVC in the compute namespace, using the same
@@ -344,7 +352,8 @@ Compose owns its persistent service rather than the Docker daemon manager and
 shares API network namespace so its endpoint remains loopback-only. Operators
 must set `file_service.enabled`, storage identity `astonish-shared`, audience
 `astonish-files`, endpoint `http://127.0.0.1:9394`, and
-`signing_key_env: ASTONISH_FILE_SERVICE_KEY` in the daemon config. The signing key
+`signing_key_file: /run/secrets/astonish_file_service_key` in the daemon config,
+with `ASTONISH_FILE_SERVICE_KEY_FILE` pointing compose at the persistent key file. The signing key
 must remain stable across restarts. Neither deployment migrates existing Bot data.
 
 ## Knowledge rotation publication

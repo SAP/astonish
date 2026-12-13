@@ -59,7 +59,7 @@ data:
       storage_instance_id: {{ .Values.fileService.storageInstanceID | quote }}
       audience: {{ .Values.fileService.audience | quote }}
       endpoint: {{ printf "https://%s-files.%s.svc:9394" (include "astonish.fullname" .) (include "astonish.namespace.sandbox" .) | quote }}
-      signing_key_env: ASTONISH_FILE_SERVICE_KEY
+      signing_key_file: /etc/astonish-files-key/signing-key
       ca_file: /etc/astonish-files-ca/ca.crt
       kubernetes:
         namespace: {{ include "astonish.namespace.sandbox" . | quote }}

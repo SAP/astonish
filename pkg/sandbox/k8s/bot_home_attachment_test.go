@@ -1575,7 +1575,7 @@ print('K8S_PREFLIGHT_PURGE_PASS', flush=True)
 }
 
 func TestBotHomeRetirementConfiguredFileService(t *testing.T) {
-	for _, mode := range []string{"configured", "secret", "label-only", "wrong-uid", "wrong-command", "extra-mount"} {
+	for _, mode := range []string{"configured", "secret", "key-file", "key-file-wrong", "label-only", "wrong-uid", "wrong-command", "extra-mount"} {
 		t.Run(mode, func(t *testing.T) {
 			b, h := canonicalHomeTestBackend(t)
 			ctx := context.Background()
@@ -1590,6 +1590,19 @@ func TestBotHomeRetirementConfiguredFileService(t *testing.T) {
 					t.Fatal(err)
 				}
 				p.Spec.Containers[0].Env[0] = corev1.EnvVar{Name: "ASTONISH_FILE_SERVICE_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "files-key"}, Key: "key"}}}
+			case "key-file", "key-file-wrong":
+				data := b.botStorage.SigningKey
+				if mode == "key-file-wrong" {
+					data = []byte(strings.Repeat("x", 32))
+				}
+				if _, err := b.client.CoreV1().Secrets(b.cfg.Namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "files-key"}, Data: map[string][]byte{"signing-key": data}}, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				c := &p.Spec.Containers[0]
+				c.Env = nil
+				c.Args = append(c.Args, "--tls-cert=/etc/files-tls/tls.crt", "--tls-key=/etc/files-tls/tls.key", "--signing-key-file=/etc/files-key/signing-key")
+				c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "signing-key", MountPath: "/etc/files-key", ReadOnly: true})
+				p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "signing-key", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "files-key", Items: []corev1.KeyToPath{{Key: "signing-key", Path: "signing-key"}}}}})
 			case "wrong-uid":
 				endpoint.Subsets[0].Addresses[0].TargetRef.UID = "foreign"
 			case "wrong-command":
@@ -1606,7 +1619,7 @@ func TestBotHomeRetirementConfiguredFileService(t *testing.T) {
 				t.Fatal(err)
 			}
 			targets, err := b.discoverBotHomeCleanup(ctx, h)
-			allowed := mode == "configured" || mode == "secret"
+			allowed := mode == "configured" || mode == "secret" || mode == "key-file"
 			if allowed && (err != nil || len(targets) != 0) {
 				t.Fatalf("configured root blocked: %v %+v", err, targets)
 			}

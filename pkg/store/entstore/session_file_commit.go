@@ -81,11 +81,9 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		if e = sessionFileLock(ctx, orgTx, `UPDATE teams SET slug = slug WHERE id = $1 AND slug = $2`, teamID, s.team); e != nil {
 			return e
 		}
-		membershipQuery := `UPDATE team_memberships SET role = role WHERE team_id = $1 AND user_id = $2 AND role IN ('admin','member')`
-		if expected == nil {
-			membershipQuery = `UPDATE team_memberships SET role = role WHERE team_id = $1 AND user_id = $2 AND role IN ('admin','member','viewer')`
-		}
-		if e = sessionFileLock(ctx, orgTx, membershipQuery, teamID, p.Subject); e != nil {
+		// Team files require write-capable membership for reads too: viewers
+		// cannot read session history, so they must not read its files.
+		if e = sessionFileLock(ctx, orgTx, `UPDATE team_memberships SET role = role WHERE team_id = $1 AND user_id = $2 AND role IN ('admin','member')`, teamID, p.Subject); e != nil {
 			return e
 		}
 	}

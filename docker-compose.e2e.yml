@@ -4,8 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     image: astonish:latest
-    environment:
-      ASTONISH_FILE_SERVICE_KEY: ${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
+    secrets: [astonish_file_service_key]
     ports:
       - "9393:9393"
     # Each container starts with a completely clean slate
@@ -14,9 +13,8 @@ services:
   files:
     image: astonish:latest
     network_mode: service:astonish
-    command: ["file-service", "--root=/files", "--listen=127.0.0.1:9394", "--storage-instance=astonish-shared", "--audience=astonish-files"]
-    environment:
-      ASTONISH_FILE_SERVICE_KEY: ${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
+    command: ["file-service", "--root=/files", "--listen=127.0.0.1:9394", "--storage-instance=astonish-shared", "--audience=astonish-files", "--signing-key-file=/run/secrets/astonish_file_service_key"]
+    secrets: [astonish_file_service_key]
     volumes:
       - astonish-files:/files
     read_only: true
@@ -34,3 +32,6 @@ volumes:
       io.astonish.file-service: v1
       io.astonish.storage-instance: astonish-shared
       io.astonish.file-audience: astonish-files
+secrets:
+  astonish_file_service_key:
+    file: ${ASTONISH_FILE_SERVICE_KEY_FILE:?Set the path of a persistent signing key file (at least 32 bytes)}

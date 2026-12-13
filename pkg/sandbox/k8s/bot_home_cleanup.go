@@ -119,12 +119,29 @@ func (b *K8sBackend) configuredBotHomeFileService(ctx context.Context, p *corev1
 	c := p.Spec.Containers[0]
 	command := append(append([]string{}, c.Command...), c.Args...)
 	expected := []string{"file-service", "--root=/files", "--listen=0.0.0.0:9394", "--storage-instance=" + b.botStorage.StorageInstanceID, "--audience=" + b.botStorage.Audience}
-	if len(command) != len(expected)+1 || path.Base(command[0]) != "astonish" || !slices.Equal(command[1:], expected) || len(c.VolumeDevices) != 0 {
+	if len(command) < len(expected)+1 || path.Base(command[0]) != "astonish" || !slices.Equal(command[1:len(expected)+1], expected) || len(c.VolumeDevices) != 0 {
 		return false
 	}
+	// Optional trailing flags are limited to TLS material and a mounted key file.
+	keyFile := ""
+	for _, a := range command[len(expected)+1:] {
+		switch {
+		case strings.HasPrefix(a, "--tls-cert=") || strings.HasPrefix(a, "--tls-key="):
+		case strings.HasPrefix(a, "--signing-key-file=") && keyFile == "":
+			keyFile = strings.TrimPrefix(a, "--signing-key-file=")
+		default:
+			return false
+		}
+	}
 	key := false
+	if keyFile != "" {
+		key = b.fileServiceKeyFileMatches(ctx, p, c, keyFile)
+	}
 	for _, e := range c.Env {
 		if e.Name == "ASTONISH_FILE_SERVICE_KEY" {
+			if keyFile != "" {
+				return false
+			}
 			if e.ValueFrom == nil {
 				key = e.Value == string(b.botStorage.SigningKey)
 			} else if ref := e.ValueFrom.SecretKeyRef; ref != nil {
@@ -150,6 +167,31 @@ func (b *K8sBackend) configuredBotHomeFileService(ctx context.Context, p *corev1
 		rootMounts++
 	}
 	return len(b.botStorage.SigningKey) >= 32 && key && len(aliases) == 1 && rootMounts == 1
+}
+
+// fileServiceKeyFileMatches proves a --signing-key-file path is a read-only
+// Secret volume item whose bytes equal the configured signing key.
+func (b *K8sBackend) fileServiceKeyFileMatches(ctx context.Context, p *corev1.Pod, c corev1.Container, keyFile string) bool {
+	for _, m := range c.VolumeMounts {
+		if !m.ReadOnly || m.SubPath != "" || !strings.HasPrefix(keyFile, strings.TrimRight(m.MountPath, "/")+"/") {
+			continue
+		}
+		item := strings.TrimPrefix(keyFile, strings.TrimRight(m.MountPath, "/")+"/")
+		for _, v := range p.Spec.Volumes {
+			if v.Name != m.Name || v.Secret == nil {
+				continue
+			}
+			secretKey := item
+			for _, it := range v.Secret.Items {
+				if it.Path == item {
+					secretKey = it.Key
+				}
+			}
+			secret, err := b.client.CoreV1().Secrets(b.cfg.Namespace).Get(ctx, v.Secret.SecretName, metav1.GetOptions{})
+			return err == nil && len(secret.Data[secretKey]) > 0 && string(secret.Data[secretKey]) == string(b.botStorage.SigningKey)
+		}
+	}
+	return false
 }
 
 func (b *K8sBackend) discoverBotHomeCleanup(ctx context.Context, h *sandbox.BotHomeBinding) (map[string]botHomeCleanupIdentity, error) {

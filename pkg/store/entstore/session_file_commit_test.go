@@ -98,8 +98,8 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 				must(err)
 			} else {
 				must(ods.Teams().SetRole(ctx, user.ID, tm.ID, "viewer"))
-				if _, err = bs.GetSessionFileBinding(ctx, id); err != nil {
-					t.Fatal("viewer read", err)
+				if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrBotForbidden) {
+					t.Fatal("viewer read must be denied", err)
 				}
 				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrBotForbidden) || calls != 1 {
 					t.Fatal("viewer write", err, calls)

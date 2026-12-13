@@ -38,12 +38,8 @@ spec:
             - --audience={{ .Values.fileService.audience }}
             - --tls-cert=/etc/files-tls/tls.crt
             - --tls-key=/etc/files-tls/tls.key
+            - --signing-key-file=/etc/files-key/signing-key
           env:
-            - name: ASTONISH_FILE_SERVICE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.fileService.signingKeySecret }}
-                  key: signing-key
             {{- with .Values.fileService.protectedOwner }}
             - name: ASTONISH_FILE_SERVICE_PROTECTED_OWNER
               value: {{ . | quote }}
@@ -72,6 +68,9 @@ spec:
             - name: tls
               mountPath: /etc/files-tls
               readOnly: true
+            - name: signing-key
+              mountPath: /etc/files-key
+              readOnly: true
             - name: scratch
               mountPath: /tmp
       volumes:
@@ -82,6 +81,14 @@ spec:
           secret:
             secretName: {{ .Values.fileService.tlsSecret }}
             defaultMode: 0440
+        # Group-readable via fsGroup 10001 for the non-root service user.
+        - name: signing-key
+          secret:
+            secretName: {{ .Values.fileService.signingKeySecret }}
+            defaultMode: 0440
+            items:
+              - key: signing-key
+                path: signing-key
         - name: scratch
           emptyDir:
             medium: Memory

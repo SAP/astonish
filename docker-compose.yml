@@ -13,15 +13,17 @@ services:
     environment:
       # Optional: Override host if needed, but defaults work fine
       - ASTONISH_HOST=0.0.0.0
-      - ASTONISH_FILE_SERVICE_KEY=${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
+    # The signing key is a read-only secret file (config: signing_key_file:
+    # /run/secrets/astonish_file_service_key), never an environment variable,
+    # so agent child processes cannot inherit it.
+    secrets: [astonish_file_service_key]
     restart: unless-stopped
 
   files:
     image: astonish:latest
     network_mode: service:astonish
-    command: ["file-service", "--root=/files", "--listen=127.0.0.1:9394", "--storage-instance=astonish-shared", "--audience=astonish-files"]
-    environment:
-      ASTONISH_FILE_SERVICE_KEY: ${ASTONISH_FILE_SERVICE_KEY:?Set a persistent signing key of at least 32 bytes}
+    command: ["file-service", "--root=/files", "--listen=127.0.0.1:9394", "--storage-instance=astonish-shared", "--audience=astonish-files", "--signing-key-file=/run/secrets/astonish_file_service_key"]
+    secrets: [astonish_file_service_key]
     volumes:
       - astonish-files:/files
     read_only: true
@@ -39,3 +41,6 @@ volumes:
       io.astonish.file-service: v1
       io.astonish.storage-instance: astonish-shared
       io.astonish.file-audience: astonish-files
+secrets:
+  astonish_file_service_key:
+    file: ${ASTONISH_FILE_SERVICE_KEY_FILE:?Set the path of a persistent signing key file (at least 32 bytes)}

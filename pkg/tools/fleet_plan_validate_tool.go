@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/fleet"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 )
@@ -498,7 +498,7 @@ func runCommand(name string, args ...string) (string, error) {
 func runCommandWithEnv(extraEnv []string, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
+		cmd.Env = append(secretenv.Environ(), extraEnv...)
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &out

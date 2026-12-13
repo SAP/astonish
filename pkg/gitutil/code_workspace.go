@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 )
@@ -114,7 +115,7 @@ func (m *CodeWorkspaceManager) Root() string { return m.root }
 func workspaceGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Ignore caller Git routing variables: never accidentally operate on another index/repository.
-	for _, v := range os.Environ() {
+	for _, v := range secretenv.Environ() {
 		if !strings.HasPrefix(v, "GIT_") {
 			cmd.Env = append(cmd.Env, v)
 		}

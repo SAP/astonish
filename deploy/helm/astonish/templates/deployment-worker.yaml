@@ -68,17 +68,15 @@ spec:
                   name: {{ include "astonish.secretName" . }}
                   key: platform-dsn
             {{- end }}
-            {{- if .Values.fileService.enabled }}
-            - name: ASTONISH_FILE_SERVICE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.fileService.signingKeySecret }}
-                  key: signing-key
-            {{- end }}
           volumeMounts:
             {{- if .Values.fileService.enabled }}
             - name: files-ca
               mountPath: /etc/astonish-files-ca
+              readOnly: true
+            # Signing key is a read-only file, never an environment variable:
+            # agent child processes inherit the daemon environment.
+            - name: files-signing-key
+              mountPath: /etc/astonish-files-key
               readOnly: true
             {{- end }}
             - name: config
@@ -111,6 +109,13 @@ spec:
         - name: files-ca
           secret:
             secretName: {{ .Values.fileService.caSecret }}
+        - name: files-signing-key
+          secret:
+            secretName: {{ .Values.fileService.signingKeySecret }}
+            defaultMode: 0400
+            items:
+              - key: signing-key
+                path: signing-key
         {{- end }}
         - name: config
           configMap:

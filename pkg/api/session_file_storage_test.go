@@ -91,7 +91,8 @@ func TestSessionFileStorageHTTPAcceptance(t *testing.T) {
 			t.Fatalf("bytes changed: %q", body)
 		}
 	}
-	// Explicit team files do not widen ordinary history visibility.
+	// Team-scoped storage does not widen access: only the session owner may
+	// read, exactly like history. A teammate gets the same 404 as a stranger.
 	svc.PersonalSessions = nil
 	svc.Sessions = ss
 	b.ResourceScope = store.FileResourceTeam
@@ -99,13 +100,19 @@ func TestSessionFileStorageHTTPAcceptance(t *testing.T) {
 	r := sessionHTTPPrincipal(t, httptest.NewRequest("GET", "/?session="+id+"&path=result.txt", nil), svc, "teammate", "eng")
 	w := httptest.NewRecorder()
 	StudioArtifactContentHandler(w, r)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
+	if w.Code != 404 {
+		t.Fatal("teammate read team session files", w.Code, w.Body.String())
 	}
 	if resolveSessionStore(svc, id, r) != nil {
 		t.Fatal("team file policy widened history")
 	}
-	r = sessionHTTPPrincipal(t, r, svc, "teammate", "revoked")
+	r = sessionHTTPPrincipal(t, r, svc, "owner", "eng")
+	w = httptest.NewRecorder()
+	StudioArtifactContentHandler(w, r)
+	if w.Code != 200 {
+		t.Fatal("owner denied team-scoped files", w.Code, w.Body.String())
+	}
+	r = sessionHTTPPrincipal(t, r, svc, "owner", "revoked")
 	w = httptest.NewRecorder()
 	StudioArtifactContentHandler(w, r)
 	if w.Code == 200 {

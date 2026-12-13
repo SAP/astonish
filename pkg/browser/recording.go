@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SAP/astonish/pkg/secretenv"
 )
 
 const (
@@ -333,7 +335,7 @@ func startLocalRecording(display string, width, height int, outPath string) (fun
 
 	args := BuildFFmpegX11GrabArgs(display, width, height, outPath)
 	cmd := exec.Command(bin, args[1:]...) // skip "ffmpeg" — Command uses bin
-	cmd.Env = append(os.Environ(), "DISPLAY="+display)
+	cmd.Env = append(secretenv.Environ(), "DISPLAY="+display)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

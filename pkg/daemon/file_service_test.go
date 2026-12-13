@@ -48,6 +48,25 @@ func TestFileServiceConfigurationFailsClosed(t *testing.T) {
 		t.Fatal("accepted conflicting secret refs")
 	}
 }
+
+// Review item 1: after initialization the daemon process no longer carries the
+// signing key in its environment, whichever source was configured, so no child
+// process (even one started with a nil Env) can inherit it.
+func TestInitializeFileServiceRemovesKeyFromEnvironment(t *testing.T) {
+	for _, name := range []string{"ASTONISH_FILE_SERVICE_KEY", "CUSTOM_FILES_SIGNING_KEY"} {
+		t.Setenv(name, strings.Repeat("k", 32))
+		c := config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "test-store", Audience: "test-files", SigningKeyEnv: name, Endpoint: "http://files.default.svc:9394"}
+		_, _ = InitializeFileService(context.Background(), c) // endpoint rejected; key handling still applies
+		if _, ok := os.LookupEnv(name); ok {
+			t.Fatalf("%s still in daemon environment", name)
+		}
+	}
+	t.Setenv("ASTONISH_FILE_SERVICE_KEY", strings.Repeat("k", 32))
+	_, _ = InitializeFileService(context.Background(), config.FileServiceDeploymentConfig{Enabled: true, SigningKeyFile: "/nonexistent"})
+	if _, ok := os.LookupEnv("ASTONISH_FILE_SERVICE_KEY"); ok {
+		t.Fatal("conventional key env survived file-based configuration")
+	}
+}
 func TestFileServicePublicConfigMasksSecretReferences(t *testing.T) {
 	b, e := json.Marshal(config.FileServiceDeploymentConfig{SigningKeyEnv: "SECRET_ENV", SigningKeyFile: "SECRET_PATH"})
 	if e != nil {

@@ -181,8 +181,12 @@ func validSessionFileDigest(digest string) bool {
 	return true
 }
 
-// resolveSessionFileStore deliberately differs from history resolution only for
-// an explicitly persisted team file binding. A denied private record never falls through.
+// resolveSessionFileStore authorizes session files exactly like session history:
+// only the recorded session owner (or a platform administrator) may reach them,
+// for personal and team-scoped bindings alike. A team binding names where bytes
+// live; it never grants other team members access. A denied private record never
+// falls through, and every authorization failure is indistinguishable from a
+// missing session (404) so IDs cannot be probed.
 func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *store.FileStorageBinding, error) {
 	svc := store.FromRequest(r)
 	if svc == nil {
@@ -196,7 +200,7 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		}
 		meta, err := ss.GetSessionMeta(r.Context(), id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, hideSessionFileDenial(err)
 		}
 		if meta == nil {
 			continue
@@ -204,18 +208,18 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		if meta.HasBotLinkage() {
 			return nil, nil, nil
 		}
+		if !sessionOwnerAllowed(r, meta.UserID) {
+			return nil, nil, store.ErrBotNotFound
+		}
 		bs, ok := ss.(store.SessionFileBindingStore)
 		if !ok {
 			return ss, nil, nil
 		}
 		b, err := bs.GetSessionFileBinding(r.Context(), id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, hideSessionFileDenial(err)
 		}
 		if b == nil {
-			if !sessionOwnerAllowed(r, meta.UserID) {
-				return nil, nil, store.ErrBotNotFound
-			}
 			return ss, nil, nil
 		}
 		if !principalOK {
@@ -225,13 +229,9 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		if org == "" {
 			org = "local"
 		}
-		owner := meta.UserID
-		scope := store.FileResourceUser
+		owner, scope := meta.UserID, store.FileResourceUser
 		if ss == svc.Sessions && b.ResourceScope == store.FileResourceTeam {
-			owner = p.TeamSlug
-			scope = store.FileResourceTeam
-		} else if !sessionOwnerAllowed(r, meta.UserID) {
-			return nil, nil, store.ErrBotNotFound
+			owner, scope = p.TeamSlug, store.FileResourceTeam
 		}
 		if b.ValidateOwner(org, scope, owner, id) != nil {
 			return nil, nil, store.ErrBotNotFound
@@ -239,6 +239,15 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		return ss, b, nil
 	}
 	return nil, nil, store.ErrBotNotFound
+}
+
+// hideSessionFileDenial maps store authorization failures to not-found so the
+// status code does not reveal whether a session ID exists.
+func hideSessionFileDenial(err error) error {
+	if errors.Is(err, store.ErrBotForbidden) || errors.Is(err, store.ErrBotNotFound) {
+		return store.ErrBotNotFound
+	}
+	return err
 }
 
 // admitSessionFiles runs after creation/resumption, before runtime Build. Old

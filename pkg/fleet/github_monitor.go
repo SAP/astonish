@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SAP/astonish/pkg/secretenv"
 )
 
 // GitHubIssue represents a GitHub issue returned by the gh CLI.
@@ -626,7 +627,7 @@ func ghCommand(ghToken string, args ...string) (string, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if ghToken != "" {
-		cmd.Env = append(os.Environ(), "GH_TOKEN="+ghToken)
+		cmd.Env = append(secretenv.Environ(), "GH_TOKEN="+ghToken)
 	}
 	err := cmd.Run()
 	return out.String(), err

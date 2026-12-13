@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
@@ -42,5 +45,39 @@ func TestFileServiceAuthProbe(t *testing.T) {
 				t.Fatal(e)
 			}
 		})
+	}
+}
+
+// Review item 1: the signing key must never appear on the docker CLI argv
+// (visible in the host process list); it is staged in a private env file.
+func TestFileServiceCreateArgsNeverCarryKey(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	envFile, cleanup, err := writeFileServiceEnvFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := fileServiceCreateArgs(config.FileServiceDockerConfig{ContainerName: "c", Volume: "v", Port: 9394}, envFile)
+	for _, a := range args {
+		if strings.Contains(a, string(key)) || strings.HasPrefix(a, "--env=") {
+			t.Fatalf("argv carries the key: %q", a)
+		}
+	}
+	if !slices.Contains(args, "--env-file="+envFile) {
+		t.Fatalf("env file not passed: %v", args)
+	}
+	info, err := os.Stat(envFile)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("env file not private: %v %v", info, err)
+	}
+	raw, _ := os.ReadFile(envFile)
+	if string(raw) != "ASTONISH_FILE_SERVICE_KEY="+string(key)+"\n" {
+		t.Fatalf("env file content %q", raw)
+	}
+	cleanup()
+	if _, err = os.Stat(envFile); !os.IsNotExist(err) {
+		t.Fatal("env file not removed")
+	}
+	if _, _, err = writeFileServiceEnvFile([]byte("line\ninjected=1")); err == nil {
+		t.Fatal("multi-line key accepted")
 	}
 }

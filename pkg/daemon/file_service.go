@@ -18,6 +18,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/sandbox"
 	sboxdocker "github.com/SAP/astonish/pkg/sandbox/docker"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -131,6 +132,10 @@ func ensureLocalFileServiceKey(path string) error {
 }
 
 func InitializeFileService(ctx context.Context, c config.FileServiceDeploymentConfig) (*FileServiceRuntime, error) {
+	// Whatever the configured source, the signing key never stays in this
+	// process environment: children started with a nil Env inherit it.
+	secretenv.Register(c.SigningKeyEnv)
+	defer secretenv.UnsetAll()
 	if !c.Enabled {
 		return nil, nil
 	}
@@ -142,7 +147,9 @@ func InitializeFileService(ctx context.Context, c config.FileServiceDeploymentCo
 	}
 	var key []byte
 	if c.SigningKeyEnv != "" {
-		key = []byte(os.Getenv(c.SigningKeyEnv))
+		// Remove the key from this process environment so no child process
+		// (agent shell, git, gh) can inherit cross-tenant signing authority.
+		key = []byte(secretenv.Consume(c.SigningKeyEnv))
 	} else {
 		var err error
 		key, err = os.ReadFile(c.SigningKeyFile)

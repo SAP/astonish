@@ -1628,10 +1628,13 @@ func runSessionCompatibilityAcceptance(t *testing.T, h *Harness, svc *store.Serv
 		t.Fatal(err)
 	}
 	addTeamMember(t, ctx, org, other, team.ID, "member")
-	status, data = request("GET", teamURL, nil, otherToken)
-	if status != 200 || !bytes.Equal(data, payload) {
-		t.Fatalf("current teammate denied: %d %s", status, data)
+	// Team-scoped storage never widens access beyond the session owner: a
+	// current teammate who cannot read the session history cannot read files.
+	status, _ = request("GET", teamURL, nil, otherToken)
+	if status != 404 {
+		t.Fatalf("teammate reached another owner's team session files: %d", status)
 	}
+	t.Log("SESSION_FILES teammate-non-owner-denied")
 	if err = org.Teams().RemoveMember(ctx, other, team.ID); err != nil {
 		t.Fatal(err)
 	}

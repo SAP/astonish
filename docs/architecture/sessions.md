@@ -26,9 +26,15 @@ the file service; other absolute paths in a shared-storage session name
 disposable compute files and are reconstructed only from the history-authorized
 transcript (never compute or host reads). HTTP resolves persisted scope against the authenticated principal
 and current membership on each request. Personal-first denial/errors do not fall
-through to team storage. An explicitly team-owned file binding enables authorized
-team file sharing, **not** sharing of ordinary Chat history or administrator
-support access. Uploads require the trusted `WithSessionFileCommit` seam holding
+through to team storage. **Session files are authorized exactly like session
+history:** only the recorded session owner (or a platform administrator) may
+list, stat, preview, download or upload, for personal and team-scoped bindings
+alike. A team-scoped binding only selects where bytes live (the team subtree);
+it grants no other team member access, and team file access additionally
+requires `admin`/`member` team membership (viewers are denied reads and writes).
+Every authorization failure, including store-level denial, returns the same
+404 as an unknown session ID, so status codes do not reveal which IDs exist.
+Team-wide file sharing, if introduced, needs its own explicit grant. Uploads require the trusted `WithSessionFileCommit` seam holding
 binding/current-authority locks through the durable service receipt and closure;
 create-only and exact expected-digest replacement remain distinct operations.
 

@@ -35,8 +35,10 @@ Docker daemon-managed settings are `docker.managed`, `binary`, `image`, `volume`
 exist; no host-driver directories, automatic image pull/replacement or volume
 removal is allowed. Compose owns its service independently and uses the API
 network namespace/loopback endpoint (`http://127.0.0.1:9394`), with the stable
-`ASTONISH_FILE_SERVICE_KEY` referenced via `signing_key_env` instead of the example
-file reference.
+key delivered as the compose secret file `/run/secrets/astonish_file_service_key`
+(`signing_key_file`). Prefer `signing_key_file` everywhere: `signing_key_env` is
+still accepted, but the variable is removed from the daemon environment on read
+and scrubbed from every child process environment.
 
 **Local default (no `file_service` section).** When `file_service` is absent and the
 sandbox is enabled on the Docker backend, the daemon configures a managed local

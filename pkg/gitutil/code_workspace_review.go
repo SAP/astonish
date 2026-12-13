@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/SAP/astonish/pkg/secretenv"
 )
 
 // WorkspaceChangeKind describes whole-file changes; apply never performs a line merge.
@@ -46,7 +48,7 @@ type workspaceInspection struct {
 // workspaceGitBytes must not trim output: a blob can end in arbitrary newlines.
 func workspaceGitBytes(ctx context.Context, root string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
-	for _, v := range os.Environ() {
+	for _, v := range secretenv.Environ() {
 		if !strings.HasPrefix(v, "GIT_") {
 			cmd.Env = append(cmd.Env, v)
 		}

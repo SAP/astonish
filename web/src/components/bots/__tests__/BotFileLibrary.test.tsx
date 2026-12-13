@@ -60,7 +60,7 @@ it('mobile sheet contains focus and makes conversation inert', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Watcher files' }))
   expect(screen.getByRole('dialog', { name: 'Files' })).toHaveAttribute('aria-modal', 'true')
   expect(screen.getByLabelText('Conversation').parentElement).toHaveAttribute('inert')
-  expect(screen.getByRole('button', { name: 'Watcher files', hidden: true }).parentElement).toHaveAttribute('inert')
+  expect(screen.getByRole('button', { name: 'Watcher files', hidden: true }).closest('[inert]')).not.toBeNull()
   expect(screen.getByText('Read-only')).toBeInTheDocument()
   expect(screen.getByText('No files yet')).toBeInTheDocument()
   const close = screen.getByRole('button', { name: 'Close files' })

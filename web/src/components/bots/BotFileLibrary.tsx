@@ -69,13 +69,16 @@ export function BotFilesWorkspaceShell({ name, identity, children, entries, stat
   return <section ref={workspaceRef} aria-label="Bot workspace" className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-background text-foreground" onKeyDown={event => {
     if (event.key === 'Escape' && mode !== BotLibraryMode.Closed) { event.preventDefault(); event.stopPropagation(); mode === BotLibraryMode.Preview ? back() : close() }
   }}>
-    <header inert={mobile && mode !== BotLibraryMode.Closed ? true : undefined} className="flex h-14 shrink-0 items-center justify-center px-4">
-      <button ref={titleRef} aria-label={`${name} files`} aria-expanded={mode !== BotLibraryMode.Closed} aria-controls={panelId} onClick={() => mode === BotLibraryMode.Closed ? (onOpen?.(), setMode(BotLibraryMode.List)) : close()} className="flex h-10 max-w-[360px] items-center gap-2 rounded-full bg-card py-2 pl-2 pr-3.5 hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Bot aria-hidden="true" className="h-6 w-6 shrink-0" /><span className="truncate text-[15px] font-medium">{name}</span><ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0" />
-      </button>
-    </header>
     <div className="flex flex-1 min-h-0 min-w-0">
-      <div inert={mobile && mode !== BotLibraryMode.Closed ? true : undefined} className="flex flex-1 min-h-0 min-w-0 flex-col">{children}</div>
+      <div inert={mobile && mode !== BotLibraryMode.Closed ? true : undefined} className="relative flex flex-1 min-h-0 min-w-0 flex-col">
+        {/* Floating title pill: overlays the chat instead of reserving a header row. */}
+        <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4">
+          <button ref={titleRef} aria-label={`${name} files`} aria-expanded={mode !== BotLibraryMode.Closed} aria-controls={panelId} onClick={() => mode === BotLibraryMode.Closed ? (onOpen?.(), setMode(BotLibraryMode.List)) : close()} className="pointer-events-auto flex h-10 max-w-[360px] items-center gap-2 rounded-full border border-border bg-card/90 py-2 pl-2 pr-3.5 shadow-md backdrop-blur hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <Bot aria-hidden="true" className="h-6 w-6 shrink-0" /><span className="truncate text-[15px] font-medium">{name}</span><ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0" />
+          </button>
+        </div>
+        {children}
+      </div>
       {mode !== BotLibraryMode.Closed && <aside ref={paneRef} id={panelId} role={mobile ? 'dialog' : 'complementary'} aria-modal={mobile ? true : undefined} aria-label="Files" className={mobile ? 'absolute inset-0 z-40 flex min-h-0 flex-col bg-card' : 'flex w-[320px] shrink-0 min-h-0 flex-col border-l border-border bg-card'} onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); mode === BotLibraryMode.Preview ? back() : close() }
         if (mobile && event.key === 'Tab') {

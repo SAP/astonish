@@ -1670,6 +1670,24 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 	}
 	policy := chatAgent.GetOrCreateAuthPolicy(sessionID)
 	policy.ObserveCodePlanSnapshot(planRuntime.Snapshot())
+	// Turn-scoped folder grants (e.g. /reintegrate stash-pop resolution in the
+	// original checkout). Process-local, never persisted, revoked at turn end.
+	var turnGrants []string
+	for _, dir := range opts.ExtraAllowedDirs {
+		if dir = strings.TrimSpace(dir); dir != "" && filepath.IsAbs(dir) && !policy.PathAllowed(filepath.Join(dir, ".astonish-turn-grant-probe")) {
+			policy.GrantPathForSession(filepath.Join(dir, ".astonish-turn-grant-probe"))
+			turnGrants = append(turnGrants, dir)
+		}
+	}
+	if len(turnGrants) > 0 {
+		ownedFinishWork := finishWork
+		finishWork = func() {
+			for _, dir := range turnGrants {
+				policy.RevokePathForSession(filepath.Join(dir, ".astonish-turn-grant-probe"))
+			}
+			ownedFinishWork()
+		}
+	}
 	if !approvedPlanCompleted && opts.CodePlanPermissionMode != "" {
 		policy.RevokeCodePlanFullAccess()
 		if opts.CodePlanPermissionMode == agent.CodePlanFullAccess {

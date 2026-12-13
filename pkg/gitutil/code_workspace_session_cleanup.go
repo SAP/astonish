@@ -188,6 +188,11 @@ func (m *CodeWorkspaceManager) deleteSessionWorkspaceLeased(ctx context.Context,
 		if err := sessionCleanupJournal(journal); err != nil {
 			return err
 		}
+		if pending, err := m.HasPendingReintegration(p, id); err != nil {
+			return err
+		} else if pending {
+			return fmt.Errorf("%w: reintegration stash pending; run /reintegrate to finish", ErrWorkspaceBusy)
+		}
 		if _, err := m.sessionCleanupStatus(ctx, p, id, r); err != nil {
 			return err
 		}
@@ -222,6 +227,9 @@ func (m *CodeWorkspaceManager) deleteSessionWorkspaceLeased(ctx context.Context,
 			if _, err := workspaceGit(ctx, p.OriginalRoot, nil, "worktree", "remove", "--force", "--", r.Root); err != nil {
 				return err
 			}
+		}
+		if err := deleteManagedWorkspaceBranch(ctx, p, r); err != nil {
+			return err
 		}
 		r.State = WorkspaceRemoved
 		r.LastError = ""
@@ -294,6 +302,22 @@ func (m *CodeWorkspaceManager) ForgetSessions(ctx context.Context, p ProjectIden
 	}, true)
 	if err != nil {
 		return fmt.Errorf("forget sessions: %w", err)
+	}
+	return nil
+}
+
+// deleteManagedWorkspaceBranch removes only the recorded astonish/ws-* branch
+// owned by the removed checkout. User branches are never deleted.
+func deleteManagedWorkspaceBranch(ctx context.Context, p ProjectIdentity, r WorkspaceRecord) error {
+	name := r.WorkspaceBranch
+	if !strings.HasPrefix(name, WorkspaceBranchPrefix) || strings.HasPrefix(name, "-") {
+		return nil
+	}
+	if _, err := workspaceGit(ctx, p.OriginalRoot, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+name); err != nil {
+		return nil // already absent
+	}
+	if _, err := workspaceGit(ctx, p.OriginalRoot, nil, "branch", "-D", "--", name); err != nil {
+		return fmt.Errorf("delete managed branch %s: %w", name, err)
 	}
 	return nil
 }

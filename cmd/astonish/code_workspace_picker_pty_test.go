@@ -78,12 +78,10 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	term.send("\x1b")
 	term.wait("Enter send")
 	term.assertAbsent("Code workspaces")
-	// /workspaces shows the flat list — with no workspaces yet, just the
-	// Create-new row (no synthetic "current" entry).
-	term.send("/workspaces\r")
-	term.wait("Code workspaces", "Create new workspace")
-	term.send("\x1b")
-	term.wait("Enter send")
+	// /workspaces no longer exists: workspaces are managed through their session.
+	term.send("/work")
+	term.assertAbsent("Browse, review and manage")
+	term.send("\x15")
 	// /new -> Work in current branch starts a current-checkout session without
 	// touching the original working tree.
 	term.send("/new\r")
@@ -93,36 +91,20 @@ func TestCodeWorkspacePickerPTYAcceptance(t *testing.T) {
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("picker changed original: %s", got)
 	}
-	// /new -> Work in a workspace -> committed copy mode creates a detached
-	// independent workspace directly (no intermediate list).
+	// /new -> Work in a workspace -> committed copy mode creates an independent
+	// workspace on its own managed astonish/ws-* branch (no intermediate list).
 	term.send("/new\r")
 	term.wait("Work in a workspace")
 	term.send("\x1b[B\r") // choose workspace -> copy chooser
 	term.wait("Committed HEAD")
 	term.send("\r") // committed HEAD -> launch
 	term.wait("Message Astonish", "Enter send")
-	if got := git("worktree", "list", "--porcelain"); !strings.Contains(got, "detached") {
-		t.Fatalf("create new workspace did not create detached workspace: %s", got)
+	if got := git("worktree", "list", "--porcelain"); !strings.Contains(got, "branch refs/heads/astonish/ws-") {
+		t.Fatalf("create new workspace did not create a managed branch: %s", got)
 	}
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("handoff changed original: %s", got)
 	}
-	// /workspaces now lists the independent workspace. The flat list exposes
-	// apply/delete as key actions — no detail menu, no session count/mode column.
-	term.send("/workspaces\r")
-	term.wait("Code workspaces", "Create new workspace", "a apply", "d delete")
-	term.assertAbsent("Remove checkout")
-	term.assertAbsent("Resume")
-	term.assertAbsent("sessions")
-	// Arrow onto the workspace and press d → inline delete confirm; cancel with n.
-	term.send("\x1b[B")
-	term.send("d")
-	term.wait("Delete workspace")
-	term.send("n")
-	term.wait("Code workspaces", "a apply", "d delete")
-	term.assertAbsent("Delete workspace")
-	term.send("\x1b")
-	term.wait("Enter send")
 	// We are now running inside the independent workspace. /new -> Work in
 	// current branch must relaunch into the original checkout, not stay in the
 	// workspace. The fresh process's header shows the original project root and

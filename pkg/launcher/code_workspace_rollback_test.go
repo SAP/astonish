@@ -105,9 +105,9 @@ func TestCodeWorkspaceRollbackCompaction(t *testing.T) {
 			}
 			b.fileStore, b.sessionSvc = reopened, reopened
 			b.workspace.record = nil // original checkout preparing a fresh-process handoff
-			rows, err := b.ListCodeWorkspaces(ctx)
-			if err != nil || len(rows) != 1 || rows[0].ResumeError != "" || rows[0].SessionID != survivor {
-				t.Fatalf("row cannot resume after reopen: %+v %v", rows, err)
+			resumed, err := resolveWorkspaceConversation(ctx, b.workspace, b.fileStore, *saved)
+			if err != nil || resumed.ID != survivor {
+				t.Fatalf("workspace cannot resume after reopen: %+v %v", resumed, err)
 			}
 			sessions, err := b.ListSessions(ctx)
 			if err != nil || len(sessions) != 1 || sessions[0].ID != survivor {

@@ -124,3 +124,65 @@ func TestCodeWorkspaceLifecyclePTYAcceptance(t *testing.T) {
 	graceful(b)
 	t.Log(fmt.Sprintf("graceful Code shutdown stops owned heartbeat only; other checkout %s remains active until its own quit", records[running].Root))
 }
+// Opening a managed checkout with --dir (no --resume) returns to the
+// conversation that owns it: one workspace, one session.
+func TestCodeWorkspaceDirResumesOwner(t *testing.T) {
+	t.Parallel()
+	f := newSidebarPTYFixture(t)
+	for _, args := range [][]string{{"init"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.test"}} {
+		if out, err := exec.Command("git", append([]string{"-C", f.work}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %s %v", out, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "base"}, {"commit", "-m", "base"}} {
+		if out, err := exec.Command("git", append([]string{"-C", f.work}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %s %v", out, err)
+		}
+	}
+	start := func(args ...string) *handoffPTY {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestBotCLIProcess$", "--", "code", "--model", "fixture:pty-model", "--yolo"}, args...)...)
+		cmd.Dir = f.work
+		cmd.Env = append(os.Environ(), "ASTONISH_BOT_CLI_CHILD=1", "TERM=xterm-256color", "NO_COLOR=1", "HOME="+f.home, "XDG_CONFIG_HOME="+f.home, "SUDO_USER=", "PATH="+f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		p := newHandoffPTYSize(t, cmd, 160, 30)
+		p.mu.Lock()
+		p.screen = newSidebarPTYScreen(160, 30)
+		p.screen.p.Parse([]byte(p.raw.String()))
+		p.mu.Unlock()
+		p.wait("Message Astonish")
+		return p
+	}
+	a := start("--dir", f.work, "--workspace", "independent")
+	a.send("Remember the owner marker.\r")
+	codeRevisionPTYReply(t, f, sidebarPTYModelTurn{text: "OWNER MARKER ACK"})
+	a.wait("OWNER MARKER ACK")
+	a.close()
+	dir, err := config.ConfigDirFromBase(f.home)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := gitutil.NewCodeWorkspaceManager(filepath.Join(dir, "code-workspaces"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := manager.ResolveProject(context.Background(), f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := manager.List(context.Background(), project)
+	if err != nil || len(records) != 1 || len(records[0].Sessions) != 1 {
+		t.Fatalf("records: %+v %v", records, err)
+	}
+	b := start("--dir", records[0].InvocationDir)
+	b.wait("session resumed", "OWNER MARKER ACK")
+	b.close()
+	records, err = manager.List(context.Background(), project)
+	if err != nil || len(records) != 1 || len(records[0].Sessions) != 1 {
+		t.Fatalf("--dir started a second conversation: %+v %v", records, err)
+	}
+}

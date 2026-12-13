@@ -153,8 +153,8 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 		t.Fatal("workspaces/processes are not distinct")
 	}
 	for _, r := range rows {
-		if string(bytes.TrimSpace(git(r.Root, "rev-parse", "--abbrev-ref", "HEAD"))) != "HEAD" {
-			t.Fatal("workspace not detached")
+		if string(bytes.TrimSpace(git(r.Root, "rev-parse", "--abbrev-ref", "HEAD"))) != r.WorkspaceBranch || !strings.HasPrefix(r.WorkspaceBranch, gitutil.WorkspaceBranchPrefix) {
+			t.Fatal("workspace not on its managed branch")
 		}
 		check(r.Root, "unrelated.txt", []byte("original\n"))
 		check(r.Root, "unstaged.txt", []byte("original\n"))
@@ -180,14 +180,17 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 	original := start("current")
 	original.wait("Enter send")
 	original.send("/sessions\r")
-	original.wait("Sessions", first.Sessions[0].SessionID[:8], second.Sessions[0].SessionID[:8], "independent")
+	original.wait("Sessions", first.Sessions[0].SessionID[:8], second.Sessions[0].SessionID[:8], "workspace")
 	original.send("\x1b")
 	original.wait("Enter send")
 	busy := start("current", "--resume", first.Sessions[0].SessionID)
 	busy.wait("busy or unavailable")
 	busy.close()
-	if _, err := manager.ReviewRemoval(ctx, project, first.ID); !errors.Is(err, gitutil.ErrWorkspaceBusy) {
-		t.Fatalf("active removal review: %v", err)
+	if lease, err := manager.AcquireLease(ctx, project, first.ID); !errors.Is(err, gitutil.ErrWorkspaceBusy) {
+		if lease != nil {
+			lease.Close()
+		}
+		t.Fatalf("active writer lease not exclusive: %v", err)
 	}
 	a.close()
 	b.close()
@@ -207,105 +210,10 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Management uses real picker confirmations. First apply A; unrelated staged
-	// and unstaged source edits and binary bytes must survive intact.
-	openDetail := func(id string) {
-		t.Helper()
-		original.send("/workspaces\r")
-		original.wait("Code workspaces", "detached · independent · ready")
-		list := records(2)
-		for i, r := range list {
-			if r.ID == id {
-				// The picker prepends both a move-current action and the
-				// current-workspace row before the independent registry rows.
-				for j := 0; j < i+2; j++ {
-					original.send("\x1b[B")
-				}
-				original.send("\r")
-				original.wait("Review changes", "Create branch", "Remove checkout")
-				return
-			}
-		}
-		t.Fatal("workspace absent")
-	}
-	openDetail(first.ID)
-	original.send("\x1b[B\r")
-	original.wait("2 paths", "0 conflicts", "task.txt", "data.bin")
-	original.send("\r")
-	original.wait("Preserve current staging")
-	original.send("\r")
-	original.wait("Changes applied to original")
-	check(f.work, "task.txt", []byte("task A\n"))
-	check(f.work, "data.bin", []byte{0, 3, 254})
-	check(f.work, "unrelated.txt", []byte("staged source\n"))
-	check(f.work, "unstaged.txt", []byte("unstaged source\n"))
-	check(f.work, "untracked.txt", []byte("untracked source\n"))
-	currentIndex, err = os.ReadFile(indexPath)
-	if err != nil || !bytes.Equal(sourceIndex, currentIndex) {
-		t.Fatalf("apply changed original index: %v", err)
-	}
-	if !bytes.Equal(sourceHead, git(f.work, "rev-parse", "HEAD")) {
-		t.Fatal("apply created original commit")
-	}
-	original.send("\x1b")
-	original.wait("Remove checkout")
-	original.send("\x1b")
-	original.wait("independent · ready")
-	original.send("\x1b")
-	original.wait("Enter send")
-	// B now conflicts on the same path: confirm must not write even a subset.
-	openDetail(second.ID)
-	original.send("\x1b[B\r")
-	original.wait("1 conflicts", "Conflict: task.txt")
-	original.send("\r")
-	original.wait("Conflicts must be resolved")
-	check(f.work, "task.txt", []byte("task A\n"))
-	check(second.Root, "task.txt", []byte("task B\n"))
-	original.send("\x1b")
-	original.wait("Remove checkout")
-	original.send("\x1b")
-	original.wait("independent · ready")
-	original.send("\x1b")
-	original.wait("Enter send")
-	// An unmerged detached commit is retained. A named local branch plus the
-	// apply receipt makes A explicitly removable without deleting its history.
-	review, err := manager.ReviewRemoval(ctx, project, second.ID)
-	if err != nil || review.Eligible {
-		t.Fatalf("unmerged B should be retained: %+v %v", review, err)
-	}
-	openDetail(first.ID)
-	original.send("\x1b[B\x1b[B\r")
-	original.wait("Branch name:")
-	for _, ch := range "accepted-task-a" {
-		original.send(string(ch))
-	}
-	original.send("\r")
-	original.wait("Branch created")
-	aHead := git(first.Root, "rev-parse", "HEAD")
-	if !bytes.Equal(aHead, git(f.work, "rev-parse", "accepted-task-a")) {
-		t.Fatal("branch lost detached commit")
-	}
-	original.send("\x1b[B\r")
-	original.wait("Transcript and branch retained")
-	original.send("\x1b")
-	original.wait("Remove checkout")
-	if _, err := os.Stat(first.Root); err != nil {
-		t.Fatal("cancel removed workspace")
-	}
-	original.send("\x1b[B\x1b[B\x1b[B\r")
-	original.wait("Transcript and branch retained")
-	original.send("\r")
-	original.wait("Checkout removed")
-	if _, err := os.Stat(first.Root); !os.IsNotExist(err) {
-		t.Fatalf("checkout not removed: %v", err)
-	}
-	if !bytes.Equal(aHead, git(f.work, "rev-parse", "accepted-task-a")) {
-		t.Fatal("remove deleted branch")
-	}
-	original.send("\x1b")
-	original.wait("independent")
-	original.send("\x1b")
-	original.wait("Enter send")
+	// /workspaces management is gone: workspaces are reached through /sessions.
+	original.send("/work")
+	original.assertAbsent("Browse, review and manage")
+	original.send("\x15")
 	original.send("/sessions\r")
 	original.wait("Sessions", first.Sessions[0].SessionID[:8], second.Sessions[0].SessionID[:8])
 	original.close()
@@ -338,8 +246,8 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 	captured.wait("Revert to this message?")
 	captured.send("y")
 	captured.wait("Rolled back.")
-	check(capture.Root, "task.txt", []byte("task A\n"))
-	check(f.work, "task.txt", []byte("task A\n"))
+	check(capture.Root, "task.txt", []byte("original\n"))
+	check(f.work, "task.txt", []byte("original\n"))
 	check(second.Root, "task.txt", []byte("task B\n"))
 	captured.close()
 	// Explicit resume without the CLI override exposes project-relative
@@ -356,5 +264,5 @@ func TestCodeWorkspaceIndependentPTYAcceptance(t *testing.T) {
 	standard.wait("Permissions", "Ask outside project", "Ask when needed", "No active plan")
 	standard.assertAbsent("CLI override")
 	standard.close()
-	t.Log("Two live Code processes committed different edits to one path; original HEAD/index/dirty files unchanged; project discovery, writer exclusion, death/reopen, binary/text confirmed apply, conflict refusal, branch retention and confirmed/cancelled removal proven.")
+	t.Log("Two live Code processes committed different edits to one path; original HEAD/index/dirty files unchanged; project discovery, writer exclusion, death/reopen, managed branches and checkout-scoped rollback proven.")
 }

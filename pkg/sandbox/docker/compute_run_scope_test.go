@@ -540,18 +540,23 @@ func TestComputeRunStopRequiresExactStoppedObservation(t *testing.T) {
 
 // Regression (live session 6603fff0…): after a daemon restart the in-memory
 // incarnation map is empty while the session's managed container from the
-// previous daemon still exists (stopped). Acquisition must retire that exact
-// container (never adopt it) and launch a fresh incarnation, instead of
-// failing every turn with "cannot adopt legacy compute". The overlay volume
-// and shared files are retained; only the container is removed.
+// previous daemon still exists. A stopped container must be retired by exact
+// ID (never adopted) and a fresh incarnation launched, instead of failing
+// every turn with "cannot adopt legacy compute". A running container may be
+// driven by another daemon on the same host and must never be removed.
 func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name, label, kind string
-		retire            bool
+		name, label, kind, status string
+		retire                    bool
+		wantErr                   string
 	}{
-		{"same-session", "", "chat", true},
-		{"foreign-label", "other-session", "chat", false},
-		{"bot-executor", "", "fleet", false},
+		{"same-session-exited", "", "chat", "exited", true, ""},
+		{"same-session-dead", "", "chat", "dead", true, ""},
+		{"same-session-running", "", "chat", "running", false, "never adopted or stopped"},
+		{"same-session-paused", "", "chat", "paused", false, "never adopted or stopped"},
+		{"same-session-restarting", "", "chat", "restarting", false, "never adopted or stopped"},
+		{"foreign-label", "other-session", "chat", "exited", false, "cannot adopt legacy compute"},
+		{"bot-executor", "", "fleet", "exited", false, "cannot adopt legacy compute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := &DockerBackend{}
@@ -564,34 +569,37 @@ func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
 			dir := t.TempDir()
 			trace, gone := filepath.Join(dir, "trace"), filepath.Join(dir, "gone")
 			runtime := filepath.Join(dir, "runtime")
-			// Container exists (exited) until "rm --force <physical>" runs; after
-			// that every inspect reports absence. Creation then fails (no real
-			// Docker), which proves the retirement path was passed.
+			// The settled-state probe always reports the container present (any
+			// non-gone state); the retirement inspect reports labels and status.
+			// After "container rm <physical>" every inspect reports absence;
+			// creation then fails (no real Docker), proving retirement passed.
 			script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + trace + "'\nprintf '\\n' >> '" + trace + "'\n" +
 				"if [ \"$1\" = container ] && [ \"$2\" = rm ]; then touch '" + gone + "'; exit 0; fi\n" +
 				"if [ \"$1\" = inspect ]; then if [ -f '" + gone + "' ]; then echo 'Error: No such object' >&2; exit 1; fi\n" +
-				"  case \"$3\" in *State.Status*) echo exited;; *Labels*) echo '" + physical + " " + label + " " + tc.kind + "';; *) echo '" + physical + "';; esac; exit 0; fi\n" +
+				"  case \"$3\" in *Labels*) echo '" + physical + " " + label + " " + tc.kind + " " + tc.status + "';; *State.Status*) echo exited;; *) echo '" + physical + "';; esac; exit 0; fi\n" +
 				"echo 'unsupported' >&2; exit 1\n"
 			if err := os.WriteFile(runtime, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
 			db.cfg.ContainerRuntimePath = runtime
 			t.Cleanup(func() { dockerComputeRuns.Delete(sessionEnvKey{db, id}) })
-			token := dockerRunTokenFixture()
-			err := db.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, token, nil)
+			err := db.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, dockerRunTokenFixture(), nil)
 			raw, _ := os.ReadFile(trace)
-			retired := strings.Contains(string(raw), "container rm --force "+physical)
+			removed := strings.Contains(string(raw), "container rm ")
+			if strings.Contains(string(raw), "--force") || strings.Contains(string(raw), "container stop") || strings.Contains(string(raw), " kill ") {
+				t.Fatalf("prior container must never be force-removed, stopped or killed: %q", raw)
+			}
 			if tc.retire {
 				if err != nil && strings.Contains(err.Error(), "cannot adopt legacy compute") {
 					t.Fatalf("prior-daemon container blocked the session after restart: %v", err)
 				}
-				if !retired {
+				if !strings.Contains(string(raw), "container rm "+physical) {
 					t.Fatalf("prior-daemon container not retired by exact ID: %q", raw)
 				}
 				return
 			}
-			if retired || err == nil {
-				t.Fatalf("foreign container must never be removed or adopted: err=%v trace=%q", err, raw)
+			if removed || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("container must be kept: err=%v trace=%q", err, raw)
 			}
 		})
 	}

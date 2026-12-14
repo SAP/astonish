@@ -94,8 +94,8 @@ func (db *DockerBackend) AcquireComputeRun(ctx context.Context, id string, spec 
 			// No in-memory incarnation: the container was launched by a previous
 			// daemon (restart) or before managed compute. It is never adopted.
 			// Retire exactly that container when it is provably this session's
-			// Chat compute, keeping the overlay volume and shared files, then
-			// launch a fresh incarnation.
+			// stopped Chat compute (never a running one), keeping the overlay
+			// volume and shared files, then launch a fresh incarnation.
 			if err := db.retirePriorSessionContainer(ctx, id); err != nil {
 				return err
 			}
@@ -352,23 +352,34 @@ func (db *DockerBackend) beginComputeExec(ctx context.Context, id string, comman
 }
 
 // retirePriorSessionContainer removes the canonically named container left by
-// a previous daemon, by exact physical ID, only when its session label names
-// this session. Its overlay volume (persisted upper layer) and the shared file
-// volume are retained, so the fresh incarnation resumes the same filesystem.
-// Callers hold the session lock and have no in-memory incarnation for id.
+// a previous daemon, by exact physical ID, only when its labels name this
+// session's Chat compute AND it is no longer running. Its overlay volume
+// (persisted upper layer) and the shared file volume are retained, so the
+// fresh incarnation resumes the same filesystem.
+//
+// A missing in-memory incarnation does not prove the container's owner is
+// gone: another Astonish process sharing this Docker host could be driving it.
+// A running (or starting/paused/removing) container is therefore never
+// removed; the turn fails with an explicit error until it stops. Removal is
+// non-forced, so a container that starts between inspect and rm is refused by
+// Docker rather than killed. Callers hold the session lock and have no
+// in-memory incarnation for id.
 func (db *DockerBackend) retirePriorSessionContainer(ctx context.Context, id string) error {
-	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", `{{.Id}} {{index .Config.Labels "astonish.session_id"}} {{index .Config.Labels "astonish.type"}}`, containerName(id))
+	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", `{{.Id}} {{index .Config.Labels "astonish.session_id"}} {{index .Config.Labels "astonish.type"}} {{.State.Status}}`, containerName(id))
 	if err != nil {
 		return fmt.Errorf("sandbox/docker: inspect prior session container: %w", err)
 	}
 	// Only ordinary Chat compute is retired: Bot executors carry durable
 	// admission state and keep their exact reconciliation path.
 	fields := strings.Fields(strings.TrimSpace(string(out)))
-	if len(fields) != 3 || len(fields[0]) != 64 || strings.Trim(fields[0], "0123456789abcdef") != "" || fields[1] != id || fields[2] != string(sandbox.SessionTypeChat) {
+	if len(fields) != 4 || len(fields[0]) != 64 || strings.Trim(fields[0], "0123456789abcdef") != "" || fields[1] != id || fields[2] != string(sandbox.SessionTypeChat) {
 		return errors.New("sandbox/docker: cannot adopt legacy compute")
 	}
-	physical := fields[0]
-	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "rm", "--force", physical); err != nil && !isDockerNotFoundError(err) {
+	physical, status := fields[0], fields[3]
+	if status != "exited" && status != "dead" {
+		return fmt.Errorf("sandbox/docker: prior session container is %s and may belong to another daemon; it is never adopted or stopped (stop it to recover this session)", status)
+	}
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "rm", physical); err != nil && !isDockerNotFoundError(err) {
 		return fmt.Errorf("sandbox/docker: retire prior session container: %w", err)
 	}
 	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", physical); err == nil {

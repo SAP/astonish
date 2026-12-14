@@ -362,6 +362,10 @@ func (p *chatTurnPool) Alias(child, parent string) {
 		p.aliases[child] = true
 	}
 }
+
+// ManagedCompute keeps browser dispatch bound to this turn's admitted run:
+// the view hides ComputeRunPool but always fronts one.
+func (p *chatTurnPool) ManagedCompute() bool                   { return sandbox.IsManagedComputePool(p.ToolNodePool) }
 func (p *chatTurnPool) Remove(string)                          {}
 func (p *chatTurnPool) Cleanup()                               {}
 func (p *chatTurnPool) SetSessionScope(string, string, string) {}

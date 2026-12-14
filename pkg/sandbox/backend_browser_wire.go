@@ -120,7 +120,7 @@ func WireBackendBrowserManager(mgr *browser.Manager, backend Backend, sessReg *S
 	mgr.ContainerStartRecordingFunc = func(containerName, display, outPath string) (func() error, int, int, error) {
 		return startBackendRecording(context.Background(), backend, containerName, display, outPath)
 	}
-	if _, managed := pool.(ComputeRunPool); managed {
+	if IsManagedComputePool(pool) {
 		deny := func() error { return fmt.Errorf("browser requires an admitted Chat run context") }
 		mgr.ContainerEnsureReadyFunc = func(ctx context.Context, id string) error { return deny() }
 		mgr.ContainerStartBrowserFunc = func(string) (io.Closer, error) { return nil, deny() }

@@ -90,10 +90,11 @@ jobs:
             -v "$RUNNER_TEMP/gomod:/go/pkg/mod" \
             -v "$RUNNER_TEMP/gobuild:/root/.cache/go-build" \
             -e CI=1 -e GITHUB_ACTIONS \
-            -e ASTONISH_TREESITTER_LIB=/work/pkg/codeintel/native/dist/libastonish-treesitter.so \
+            -e ASTONISH_TREESITTER_LIB=/opt/treesitter/libastonish-treesitter.so \
             astonish-test-runner:ci bash -euo pipefail -c "
               git config --global --add safe.directory '*'
-              make -C pkg/codeintel/native
+              # Rebuild against the image's glibc (reuses the host-cloned sources).
+              make -C pkg/codeintel/native OUT_DIR=/opt/treesitter
               $TEST_CMD
             " || status=$?
           # Restore runner ownership of files written by the root container.

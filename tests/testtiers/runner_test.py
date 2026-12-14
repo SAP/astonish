@@ -1302,8 +1302,14 @@ class ReviewBuildWiringTests(unittest.TestCase):
         block = re.search(r'        run: \|\n          if .*?\n          fi', self.workflow, re.S)
         self.assertIsNotNone(block)
         self.assertIn(condition, block.group())
-        self.assertIn('            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json\n'
-                      '          else\n            go test -v -timeout=20m -coverprofile=coverage.out ./...\n', block.group())
+        self.assertIn("            TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'\n"
+                      "          else\n            TEST_CMD='go test -v -timeout=20m -coverprofile=coverage.out ./...'\n", block.group())
+        # Selected commands run unchanged inside the privileged Linux runner
+        # (root-owned file-service fixtures), and its exit status is preserved.
+        self.assertIn('docker build -t astonish-test-runner:ci docker/test-runner', self.workflow)
+        self.assertIn('docker run --rm --privileged', self.workflow)
+        self.assertIn('              $TEST_CMD\n            " || status=$?', self.workflow)
+        self.assertIn('          exit "$status"', self.workflow)
         self.assertIn("branches: ['**']", self.workflow)
         self.assertIn('branches: [main, goadk_migration]', self.workflow)
         self.assertNotIn('continue-on-error', self.workflow)
@@ -1323,7 +1329,8 @@ class ReviewBuildWiringTests(unittest.TestCase):
                      'go build -v -o astonish .',
                      'sudo apt-get install -y --no-install-recommends build-essential ripgrep',
                      'make -C pkg/codeintel/native', 'test -f pkg/codeintel/native/dist/libastonish-treesitter.so',
-                     'ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so',
+                     'make -C pkg/codeintel/native OUT_DIR=/opt/treesitter',
+                     '-e ASTONISH_TREESITTER_LIB=/opt/treesitter/libastonish-treesitter.so',
                      'name: Build Extension', 'cache-dependency-path: extension/package-lock.json',
                      'run: npm run typecheck\n        working-directory: extension',
                      'run: npm test\n        working-directory: extension',

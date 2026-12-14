@@ -65,18 +65,40 @@ jobs:
       - name: Test tier selector
         run: python3 -m unittest discover -s tests/testtiers -p '*_test.py'
 
+      # The shared file service, openat2 confinement and Bot Home fixtures need
+      # root ownership and mount/namespace capabilities. The hosted runner user
+      # cannot provide them (every protected directory is rejected as a
+      # "forbidden retained path"), so Go tests run in the same privileged Linux
+      # test-runner image `make test-pr-linux` uses locally.
+      - name: Build Linux test-runner image
+        run: docker build -t astonish-test-runner:ci docker/test-runner
+
       - name: Run tests
-        env:
-          ASTONISH_TREESITTER_LIB: ${{ github.workspace }}/pkg/codeintel/native/dist/libastonish-treesitter.so
         # Fast tier excludes manifest-listed controlled integration and physical
         # Docker journeys. Those roots run only in their dedicated provisioned
         # lanes; an ordinary runner must not fail merely because Docker opt-in is absent.
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
-            python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json
+            TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'
           else
-            go test -v -timeout=20m -coverprofile=coverage.out ./...
+            TEST_CMD='go test -v -timeout=20m -coverprofile=coverage.out ./...'
           fi
+          mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/gobuild"
+          status=0
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -v "$RUNNER_TEMP/gomod:/go/pkg/mod" \
+            -v "$RUNNER_TEMP/gobuild:/root/.cache/go-build" \
+            -e CI=1 -e GITHUB_ACTIONS \
+            -e ASTONISH_TREESITTER_LIB=/work/pkg/codeintel/native/dist/libastonish-treesitter.so \
+            astonish-test-runner:ci bash -euo pipefail -c "
+              git config --global --add safe.directory '*'
+              make -C pkg/codeintel/native
+              $TEST_CMD
+            " || status=$?
+          # Restore runner ownership of files written by the root container.
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+          exit "$status"
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1

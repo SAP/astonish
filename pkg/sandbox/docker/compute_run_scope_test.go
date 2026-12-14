@@ -537,3 +537,62 @@ func TestComputeRunStopRequiresExactStoppedObservation(t *testing.T) {
 		})
 	}
 }
+
+// Regression (live session 6603fff0…): after a daemon restart the in-memory
+// incarnation map is empty while the session's managed container from the
+// previous daemon still exists (stopped). Acquisition must retire that exact
+// container (never adopt it) and launch a fresh incarnation, instead of
+// failing every turn with "cannot adopt legacy compute". The overlay volume
+// and shared files are retained; only the container is removed.
+func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, kind string
+		retire            bool
+	}{
+		{"same-session", "", "chat", true},
+		{"foreign-label", "other-session", "chat", false},
+		{"bot-executor", "", "fleet", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &DockerBackend{}
+			id := uuid.NewString()
+			label := tc.label
+			if label == "" {
+				label = id
+			}
+			physical := strings.Repeat("d", 64)
+			dir := t.TempDir()
+			trace, gone := filepath.Join(dir, "trace"), filepath.Join(dir, "gone")
+			runtime := filepath.Join(dir, "runtime")
+			// Container exists (exited) until "rm --force <physical>" runs; after
+			// that every inspect reports absence. Creation then fails (no real
+			// Docker), which proves the retirement path was passed.
+			script := "#!/bin/sh\nprintf '%s ' \"$@\" >> '" + trace + "'\nprintf '\\n' >> '" + trace + "'\n" +
+				"if [ \"$1\" = container ] && [ \"$2\" = rm ]; then touch '" + gone + "'; exit 0; fi\n" +
+				"if [ \"$1\" = inspect ]; then if [ -f '" + gone + "' ]; then echo 'Error: No such object' >&2; exit 1; fi\n" +
+				"  case \"$3\" in *State.Status*) echo exited;; *Labels*) echo '" + physical + " " + label + " " + tc.kind + "';; *) echo '" + physical + "';; esac; exit 0; fi\n" +
+				"echo 'unsupported' >&2; exit 1\n"
+			if err := os.WriteFile(runtime, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			db.cfg.ContainerRuntimePath = runtime
+			t.Cleanup(func() { dockerComputeRuns.Delete(sessionEnvKey{db, id}) })
+			token := dockerRunTokenFixture()
+			err := db.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, token, nil)
+			raw, _ := os.ReadFile(trace)
+			retired := strings.Contains(string(raw), "container rm --force "+physical)
+			if tc.retire {
+				if err != nil && strings.Contains(err.Error(), "cannot adopt legacy compute") {
+					t.Fatalf("prior-daemon container blocked the session after restart: %v", err)
+				}
+				if !retired {
+					t.Fatalf("prior-daemon container not retired by exact ID: %q", raw)
+				}
+				return
+			}
+			if retired || err == nil {
+				t.Fatalf("foreign container must never be removed or adopted: err=%v trace=%q", err, raw)
+			}
+		})
+	}
+}

@@ -88,7 +88,17 @@ func (db *DockerBackend) AcquireComputeRun(ctx context.Context, id string, spec 
 			return err
 		}
 		if state != sandbox.SessionStateGone {
-			return errors.New("sandbox/docker: cannot adopt legacy compute")
+			if r != nil {
+				return errors.New("sandbox/docker: cannot adopt legacy compute")
+			}
+			// No in-memory incarnation: the container was launched by a previous
+			// daemon (restart) or before managed compute. It is never adopted.
+			// Retire exactly that container when it is provably this session's
+			// Chat compute, keeping the overlay volume and shared files, then
+			// launch a fresh incarnation.
+			if err := db.retirePriorSessionContainer(ctx, id); err != nil {
+				return err
+			}
 		}
 		r = &dockerComputeRun{token: token, env: cloneEnv(spec.Env), unrevocableEnv: len(spec.Env) > 0}
 		dockerComputeRuns.Store(sessionEnvKey{db, id}, r)
@@ -339,6 +349,34 @@ func (db *DockerBackend) beginComputeExec(ctx context.Context, id string, comman
 		args = append(args[:3], append([]string{"--tty"}, args[3:]...)...)
 	}
 	return opctx, done, r.physicalID, args, nil
+}
+
+// retirePriorSessionContainer removes the canonically named container left by
+// a previous daemon, by exact physical ID, only when its session label names
+// this session. Its overlay volume (persisted upper layer) and the shared file
+// volume are retained, so the fresh incarnation resumes the same filesystem.
+// Callers hold the session lock and have no in-memory incarnation for id.
+func (db *DockerBackend) retirePriorSessionContainer(ctx context.Context, id string) error {
+	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", `{{.Id}} {{index .Config.Labels "astonish.session_id"}} {{index .Config.Labels "astonish.type"}}`, containerName(id))
+	if err != nil {
+		return fmt.Errorf("sandbox/docker: inspect prior session container: %w", err)
+	}
+	// Only ordinary Chat compute is retired: Bot executors carry durable
+	// admission state and keep their exact reconciliation path.
+	fields := strings.Fields(strings.TrimSpace(string(out)))
+	if len(fields) != 3 || len(fields[0]) != 64 || strings.Trim(fields[0], "0123456789abcdef") != "" || fields[1] != id || fields[2] != string(sandbox.SessionTypeChat) {
+		return errors.New("sandbox/docker: cannot adopt legacy compute")
+	}
+	physical := fields[0]
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "rm", "--force", physical); err != nil && !isDockerNotFoundError(err) {
+		return fmt.Errorf("sandbox/docker: retire prior session container: %w", err)
+	}
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", physical); err == nil {
+		return errors.New("sandbox/docker: prior session container still exists")
+	} else if !isDockerNotFoundError(err) {
+		return err
+	}
+	return nil
 }
 
 func (db *DockerBackend) exactCompute(id string, token sandbox.ComputeRunToken) (*dockerComputeRun, error) {

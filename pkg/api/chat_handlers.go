@@ -1540,6 +1540,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			runtimeCleanup = attempt.Cleanup
 		}
 		if err != nil || attempt == nil || attempt.ChatAgent == nil {
+			slog.Error("scoped chat runtime construction failed", "session_id", sessionID, "error", err)
 			SendErrorSSE(w, flusher, "Failed to construct scoped Chat runtime")
 			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 			return

@@ -95,6 +95,8 @@ jobs:
               git config --global --add safe.directory '*'
               # Rebuild against the image's glibc (reuses the host-cloned sources).
               make -C pkg/codeintel/native OUT_DIR=/opt/treesitter
+              # Vendored chart dependencies are gitignored; helm-render tests need them.
+              helm dependency build deploy/helm/astonish
               $TEST_CMD
             " || status=$?
           # Restore runner ownership of files written by the root container.

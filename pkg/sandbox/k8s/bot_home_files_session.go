@@ -2,15 +2,15 @@ package k8s
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
-	corev1 "k8s.io/api/core/v1"
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"strings"
 	"sync"
 )
@@ -87,7 +87,7 @@ func (b *K8sBackend) prepareBotExecutorSpec(ctx context.Context, r store.BotExec
 	for k, v := range spec.Labels {
 		labels[k] = v
 	}
-	for k, v := range sandbox.BotExecutorLabels(r) {
+	for k, v := range sandbox.BotExecutorLabelsKubernetes(r) {
 		labels[k] = v
 	}
 	spec.Labels = labels
@@ -125,7 +125,7 @@ func (b *K8sBackend) PrepareBotRunExecutor(ctx context.Context, r store.BotExecu
 		if pod.UID == "" {
 			return nil, store.ErrBotConflict
 		}
-		for k, v := range sandbox.BotExecutorLabels(r) {
+		for k, v := range sandbox.BotExecutorLabelsKubernetes(r) {
 			if pod.Labels[k] != v {
 				return nil, store.ErrBotConflict
 			}
@@ -184,73 +184,38 @@ func (b *K8sBackend) PrepareBotHomeSession(ctx context.Context, h *sandbox.BotHo
 	return b.WaitForSessionReady(ctx, id)
 }
 
-type botHomeFileTarget struct {
-	name string
-	uid  types.UID
+func (b *K8sBackend) BotComputeAdmissionSpec(ctx context.Context, r store.BotExecutorReservation, spec sandbox.SessionSpec) (sandbox.SessionSpec, store.BotExecutorSubmissionIntent, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	}
+	spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
+	if spec.TemplateID == "" {
+		spec.TemplateID = sandbox.BaseTemplateID
+	}
+	if len(spec.LayerChain) == 0 {
+		spec.LayerChain = []string{spec.TemplateID}
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	}
+	owner := r.HomeScope.UserID
+	if r.Home.Scope == store.BotScopeTeam {
+		owner = r.HomeScope.TeamID
+	}
+	intent := store.BotExecutorSubmissionIntent{BotID: r.BotID, OrgID: r.HomeScope.OrgID, Scope: r.Home.Scope, OwnerID: owner, Backend: "k8s", DeploymentLocator: b.executorDeployment(), Namespace: b.cfg.Namespace, ResourceName: podNameForSession(spec.SessionID), RecipeDigest: fmt.Sprintf("%x", sha256.Sum256(raw)), Incarnation: uuid.New()}
+	spec.Labels = sandbox.BotExecutorLabelsKubernetes(r)
+	return spec, intent, nil
 }
-
-// Only positively absent canonical compute admits a retained helper. Inspection,
-// ownership and readiness failures never authorize fallback or workload startup.
-func (b *K8sBackend) resolveBotHomeFileTarget(ctx context.Context, h *sandbox.BotHomeBinding) (*botHomeFileTarget, error) {
-	value, ok := b.botFileSessions.Load(*h)
-	if !ok {
-		return nil, nil
+func (b *K8sBackend) BotComputeIdentity(ctx context.Context, r store.BotExecutorReservation, token sandbox.ComputeRunToken) (*store.BotExecutorIdentity, error) {
+	current := b.computeRun(r.CanonicalSessionID)
+	if current == nil || current.token != token {
+		return nil, sandbox.ErrComputeScopeToken
 	}
-	id := value.(string)
-	name := podNameForSession(id)
-	pod, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil
-	}
+	pod, err := b.exactComputePod(ctx, current)
 	if err != nil {
 		return nil, err
 	}
-	home, err := b.sessionBotHome(ctx, id, nil, true)
-	if err != nil {
-		return nil, err
-	}
-	if !h.Equal(home) {
-		return nil, errors.New("sandbox/k8s: canonical session Home mismatch")
-	}
-	if err = b.validatePodBotHome(pod, h); err != nil {
-		return nil, err
-	}
-	if len(pod.Spec.Containers) != 1 {
-		return nil, errors.New("sandbox/k8s: invalid Home containers")
-	}
-	for _, m := range pod.Spec.Containers[0].VolumeMounts {
-		if m.MountPath == mountBotHomeScope && m.Name != volumeBotHome || strings.HasPrefix(m.MountPath, mountBotHomeScope+"/") {
-			return nil, errors.New("sandbox/k8s: shadowed Home scope mount")
-		}
-	}
-	uidEnv := 0
-	for _, env := range pod.Spec.Containers[0].Env {
-		if env.Name == "ASTONISH_POD_UID" {
-			uidEnv++
-			if env.Value != "" || env.ValueFrom == nil || env.ValueFrom.FieldRef == nil || env.ValueFrom.FieldRef.FieldPath != "metadata.uid" || env.ValueFrom.FieldRef.APIVersion != "v1" || env.ValueFrom.ResourceFieldRef != nil || env.ValueFrom.ConfigMapKeyRef != nil || env.ValueFrom.SecretKeyRef != nil {
-				return nil, errors.New("sandbox/k8s: invalid pod UID projection")
-			}
-		}
-	}
-	if uidEnv != 1 {
-		return nil, errors.New("sandbox/k8s: missing pod UID projection")
-	}
-	if pod.UID == "" || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || len(pod.Status.ContainerStatuses) != 1 || pod.Status.ContainerStatuses[0].Name != containerName || !pod.Status.ContainerStatuses[0].Ready || pod.Status.ContainerStatuses[0].State.Running == nil {
-		return nil, errors.New("sandbox/k8s: canonical Home pod is not ready")
-	}
-	cm, err := b.client.CoreV1().ConfigMaps(b.cfg.Namespace).Get(ctx, botHomeFenceName(h), metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	var stored sandbox.BotHomeBinding
-	var reservations map[string]botHomeReservation
-	if cm.DeletionTimestamp != nil || botHomeFenceState(cm.Data["state"]) != botHomeActive || json.Unmarshal([]byte(cm.Data["binding"]), &stored) != nil || !h.Equal(&stored) || json.Unmarshal([]byte(cm.Data["reservations"]), &reservations) != nil {
-		return nil, errors.New("sandbox/k8s: invalid Home attachment fence")
-	}
-	for _, r := range reservations {
-		if r.Pod == name && !r.Pending {
-			return &botHomeFileTarget{name: name, uid: pod.UID}, nil
-		}
-	}
-	return nil, errors.New("sandbox/k8s: canonical Home attachment missing")
+	return &store.BotExecutorIdentity{Reservation: r, Backend: "k8s", DeploymentLocator: b.executorDeployment(), Namespace: b.cfg.Namespace, ResourceName: pod.Name, ResourceID: string(pod.UID)}, nil
 }

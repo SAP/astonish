@@ -13,7 +13,7 @@ import (
 // MetadataCompactionEdge is a discovery hint, not an authorization check. Unknown
 // legacy provenance fails closed; runtime resume continues using IsCompactionEdge.
 func MetadataCompactionEdge(parent, child SessionMeta) bool {
-	return child.ParentID == parent.ID && parent.AppName == child.AppName && parent.UserID == child.UserID && parent.DelegationIdentityKnown && child.DelegationIdentityKnown && parent.DelegationIdentityHash == child.DelegationIdentityHash
+	return child.ParentID == parent.ID && equalFileStorage(parent.FileStorage, child.FileStorage) && parent.AppName == child.AppName && parent.UserID == child.UserID && parent.DelegationIdentityKnown && child.DelegationIdentityKnown && parent.DelegationIdentityHash == child.DelegationIdentityHash
 }
 
 func delegationStateIdentity(state map[string]any) string {

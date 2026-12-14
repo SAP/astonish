@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -48,7 +49,12 @@ func (b *sqlStorageOrderBackend) OpenBotContent(ctx context.Context, home *sandb
 func TestBotSQLiteSQLStorageLockOrderNoSessionReentry(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
-			r, base, bot, exact, original := selectionFixture(t, scope)
+			r, base, bot, exact, original := selectionFixtureWithSetup(t, scope, func(s *Store) {
+				// Create stages private content before the retained Home is selected.
+				if err := botfiles.NewMemory(t, nil).Install(s); err != nil {
+					t.Fatal(err)
+				}
+			})
 			if err := r.selectHomeConfiguration(base, exact, original); err != nil {
 				t.Fatal(err)
 			}

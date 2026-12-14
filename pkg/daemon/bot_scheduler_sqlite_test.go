@@ -19,6 +19,7 @@ func TestBotSchedulerSQLiteTrustedTeamAdmission(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			backend, owner := setupChannelResolverFixture(t, "schedule", "exact-team", "telegram", "linked")
+			installDaemonPrivateContentFixture(t, backend)
 			ctx := context.Background()
 			w := &BotWorker{config: BotWorkerConfig{Backend: backend, WorkerID: "scheduler-test"}, runtime: admissionOnlyRuntime{}}
 			auth, org, err := w.authenticateOwner(ctx, BotSchedulerScope{"schedule", "exact-team", owner})

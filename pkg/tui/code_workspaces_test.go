@@ -17,18 +17,12 @@ type workspaceTestBackend struct {
 	newCalls int
 	fail     bool
 	request  backend.WorkspaceLaunchRequest
-	applied  bool
-	removed  bool
-	branch   string
 }
 
 func (b *workspaceTestBackend) Info() backend.Info {
 	return backend.Info{Mode: "code", WorkingDir: "/original", SessionID: "existing", WorkspaceMode: backend.WorkspaceCurrent}
 }
 func (b *workspaceTestBackend) NewSession() { b.newCalls++ }
-func (b *workspaceTestBackend) ListCodeWorkspaces(context.Context) ([]backend.WorkspaceSummary, error) {
-	return []backend.WorkspaceSummary{{ID: "private", Label: "Task", WorkingDir: "/private", ProjectRoot: "/original", Mode: backend.WorkspaceIndependent, State: "retained"}}, nil
-}
 func (b *workspaceTestBackend) PrepareWorkspaceLaunch(_ context.Context, r backend.WorkspaceLaunchRequest) (backend.WorkspaceLaunchRequest, error) {
 	b.calls++
 	b.request = r
@@ -38,21 +32,6 @@ func (b *workspaceTestBackend) PrepareWorkspaceLaunch(_ context.Context, r backe
 	r.WorkingDir = "/private"
 	r.Mode = backend.WorkspaceCurrent
 	return r, nil
-}
-func (b *workspaceTestBackend) ReviewCodeWorkspace(context.Context, string) (backend.WorkspaceReview, error) {
-	return backend.WorkspaceReview{WorkspaceID: "private", Digest: "digest", Summary: "Two changes", Files: []string{"a.txt", "b.bin"}}, nil
-}
-func (b *workspaceTestBackend) ApplyCodeWorkspace(context.Context, backend.WorkspaceReview) error {
-	b.applied = true
-	return nil
-}
-func (b *workspaceTestBackend) RemoveCodeWorkspace(context.Context, string) error {
-	b.removed = true
-	return nil
-}
-func (b *workspaceTestBackend) CreateCodeWorkspaceBranch(_ context.Context, _, name string) error {
-	b.branch = name
-	return nil
 }
 func workspaceModel(t *testing.T) (model, *workspaceTestBackend) {
 	t.Helper()
@@ -89,7 +68,7 @@ func TestCodeWorkspaceNewChoicesAndHandoff(t *testing.T) {
 	owner := m.tr
 	n, _ := m.startNewSession()
 	m = n.(model)
-	if m.workspacePicker.stage != WorkspaceChoosingMode || !m.workspacePicker.fromNew || b.calls != 0 || b.newCalls != 0 {
+	if m.workspacePicker.stage != WorkspaceChoosingMode || b.calls != 0 || b.newCalls != 0 {
 		t.Fatal("chooser not read only")
 	}
 	// Row 0 = "Work in current branch", row 1 = "Work in a workspace".
@@ -174,7 +153,7 @@ func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 	n, _ := m.startNewSession()
 	m = n.(model)
 	m, _ = workspaceKey(m, "down")
-	m, _ = workspaceKey(m, "enter")   // choose workspace -> copy chooser
+	m, _ = workspaceKey(m, "enter")    // choose workspace -> copy chooser
 	m, cmd := workspaceKey(m, "enter") // launch (fails)
 	r := cmd().(workspaceResultMsg)
 	old := m
@@ -196,58 +175,9 @@ func TestCodeWorkspaceErrorsRetryAndStale(t *testing.T) {
 		t.Fatal("retry failed")
 	}
 }
-func TestCodeWorkspaceManagement(t *testing.T) {
-	m, b := workspaceModel(t)
-	n, cmd := m.openWorkspacePicker(true)
-	m = workspaceReply(n.(model), cmd)
-	// Flat list: cursor 0 = Create new workspace, cursor 1 = the workspace.
-	m, _ = workspaceKey(m, "down")
-	// a = apply changes back to the original checkout (review first).
-	m, cmd = workspaceKey(m, "a")
-	m = workspaceReply(m, cmd)
-	if m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.renderWorkspacePicker(), "b.bin") {
-		t.Fatal("review missing")
-	}
-	m, _ = workspaceKey(m, "enter")
-	if m.workspacePicker.stage != WorkspaceConfirmingApply {
-		t.Fatal("no confirmation")
-	}
-	m, _ = workspaceKey(m, "esc") // esc from apply confirm returns to the flat list
-	if b.applied || m.workspacePicker.stage != WorkspaceListing {
-		t.Fatal("cancel applied or did not return to list")
-	}
-	// Re-select the workspace (review reset the cursor to 0) and confirm apply.
-	m, _ = workspaceKey(m, "down")
-	m, cmd = workspaceKey(m, "a")
-	m = workspaceReply(m, cmd)
-	m, _ = workspaceKey(m, "enter")
-	m, cmd = workspaceKey(m, "enter")
-	m = workspaceReply(m, cmd)
-	if !b.applied || m.workspacePicker.stage != WorkspaceReviewing || !strings.Contains(m.workspacePicker.notice, "No commit") {
-		t.Fatal("apply result")
-	}
-	m, _ = workspaceKey(m, "esc") // back to list
-	// d = delete; n cancels.
-	m, _ = workspaceKey(m, "down")
-	m, _ = workspaceKey(m, "d")
-	if !m.workspacePicker.confirmRemove || !strings.Contains(m.renderWorkspacePicker(), "Delete workspace") {
-		t.Fatal("no delete confirmation")
-	}
-	m, _ = workspaceKey(m, "n")
-	if m.workspacePicker.confirmRemove || b.removed {
-		t.Fatal("cancel removed")
-	}
-	// d then y removes the workspace; the result refreshes the list.
-	m, _ = workspaceKey(m, "d")
-	m, cmd = workspaceKey(m, "y")
-	m = workspaceReply(m, cmd)
-	if !b.removed {
-		t.Fatal("remove")
-	}
-}
 func TestCodeWorkspaceStagesGeometryAndGating(t *testing.T) {
 	m, _ := workspaceModel(t)
-	n, _ := m.openWorkspacePicker(false)
+	n, _ := m.openWorkspacePicker()
 	m = n.(model)
 	for _, theme := range BuiltinCodeThemes() {
 		m.theme, _ = ResolveCodeTheme(theme.ID)
@@ -306,5 +236,27 @@ func TestCodeWorkspaceDualBackendMutationGuard(t *testing.T) {
 	n, cmd := m.switchBackend()
 	if cmd != nil || n.(model).activeBackendIdx != m.activeBackendIdx {
 		t.Fatal("switched during mutation")
+	}
+}
+
+func TestWorkspacesCommandRemoved(t *testing.T) {
+	m, _ := workspaceModel(t)
+	for _, c := range filterSlashCommands("work") {
+		if c.Name == "workspaces" {
+			t.Fatal("/workspaces still offered")
+		}
+	}
+	m.syncSlashCompletion()
+	m.ta.SetValue("/")
+	m.syncSlashCompletion()
+	for _, c := range m.slash.matches {
+		if c.Name == "workspaces" {
+			t.Fatal("/workspaces in palette")
+		}
+	}
+	n, _ := m.handleSlash("/workspaces")
+	m = n.(model)
+	if m.workspacePicker.open {
+		t.Fatal("/workspaces opened a menu")
 	}
 }

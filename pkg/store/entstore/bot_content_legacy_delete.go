@@ -325,6 +325,7 @@ func readCleanupRun(ctx context.Context, db botDB, id, rid uuid.UUID) (*botStore
 		if err != nil {
 			return nil, err
 		}
+		result.Compute = rec.Control.Compute
 		result.ExecutorControlVersion, result.Executors = rec.Control.ExecutorControlVersion, rec.Control.Executors
 	}
 	return result, nil

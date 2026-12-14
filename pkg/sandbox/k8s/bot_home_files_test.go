@@ -5,16 +5,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,10 +27,11 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	k8stesting "k8s.io/client-go/testing"
-	"k8s.io/client-go/tools/remotecommand"
+	ktesting "k8s.io/client-go/testing"
 )
 
 func TestBotHomeFilesRejectForgedContentMetadata(t *testing.T) {
@@ -56,8 +61,8 @@ func TestBotHomeFilesPrivateProspectiveQuota(t *testing.T) {
 	for _, op := range []string{"put", "snapshot"} {
 		t.Run(op, func(t *testing.T) {
 			b, h, root := localHomeFilesBackend(t)
-			private := filepath.Join(root, "workspace-private")
-			if err := os.Mkdir(private, 0700); err != nil {
+			private := filepath.Join(root, "private")
+			if err := os.MkdirAll(private, 0700); err != nil {
 				t.Fatal(err)
 			}
 			f, err := os.Create(filepath.Join(private, "prior-task-state"))
@@ -73,7 +78,7 @@ func TestBotHomeFilesPrivateProspectiveQuota(t *testing.T) {
 			if op == "put" {
 				_, err = b.PutBotContent(t.Context(), h, store.BotContentArtifact, 1, strings.NewReader("x"), 1, barrier)
 			} else {
-				if err = os.WriteFile(filepath.Join(root, "data/report.txt"), []byte("x"), 0600); err != nil {
+				if err = os.WriteFile(filepath.Join(root, "public/report.txt"), []byte("x"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				_, err = b.PublishBotArtifactSnapshot(t.Context(), h, "report.txt", "report.txt", barrier)
@@ -87,8 +92,8 @@ func TestBotHomeFilesPrivateProspectiveQuota(t *testing.T) {
 
 func TestBotHomeFilesPrivateSharedLock(t *testing.T) {
 	b, h, root := localHomeFilesBackend(t)
-	private := filepath.Join(root, "workspace-private")
-	if err := os.Mkdir(private, 0700); err != nil {
+	private := filepath.Join(root, "private")
+	if err := os.MkdirAll(private, 0700); err != nil {
 		t.Fatal(err)
 	}
 	lock, err := os.OpenFile(filepath.Join(private, ".workspace-lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -143,320 +148,326 @@ func TestBotHomeFilesCancelBlockedUpload(t *testing.T) {
 		<-done
 		t.Fatal("cancelled upload did not interrupt the source reader")
 	}
-	if _, err := os.Stat(filepath.Join(root, "data/upload.bin")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "public/upload.bin")); !os.IsNotExist(err) {
 		t.Fatal("cancelled upload published")
 	}
 }
 
-func TestBotHomeFilesCloseInterruptsPendingJoin(t *testing.T) {
-	b, h := homeBackend(t)
-	workspaceFake(t, b)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	// A normal EOF join can begin before the exec transport has exited. A
-	// concurrent Close must cancel that transport rather than wait behind it.
-	p := &homeFileProcess{backend: b, binding: h, cancel: cancel, done: make(chan error, 1)}
-	reader, writer := io.Pipe()
-	p.input = writer
-	defer reader.Close()
-	joined := make(chan struct{})
-	go func() { _ = p.finish(false); close(joined) }()
-	// EOF on stdin proves finish(false) entered its join before Close starts.
-	if _, err := reader.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("join did not close input: %v", err)
-	}
-	closed := make(chan struct{})
-	go func() { _ = p.Close(); close(closed) }()
-	go func() { <-ctx.Done(); p.done <- ctx.Err() }()
-	select {
-	case <-closed:
-	case <-time.After(time.Second):
-		cancel() // release the blocked goroutines before reporting failure
-		<-joined
-		<-closed
-		t.Fatal("Close waited behind the pending join instead of cancelling exec")
-	}
-	<-joined
-}
-
-// Fake API and exec transport are not live Kubernetes/PVC evidence.
-func TestBotHomeFilesStreamProtocol(t *testing.T) {
-	for _, mode := range []string{"large", "close", "cancel", "short", "overlong", "terminal", "cleanup", "finalizer", "ambiguous", "uid", "mount", "image"} {
-		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			client := workspaceFake(t, b)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			joined := make(chan struct{})
-			b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-				args := u.Query()["command"]
-				if len(args) != 3 || !strings.Contains(args[2], "/usr/local/bin/astonish-host node --internal-scoped-home-files") || strings.Contains(args[2], "python") {
-					t.Fatal("incorrect confined program")
-				}
-				return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-					defer close(joined)
-					var q map[string]any
-					if e := json.NewDecoder(o.Stdin).Decode(&q); e != nil {
-						return e
-					}
-					if q["op"] != "open" || q["path"] != "large.bin" {
-						return errors.New("incorrect request")
-					}
-					size := int64(17 << 20)
-					if e := json.NewEncoder(o.Stdout).Encode(store.BotFileEntry{Path: "large.bin", SizeBytes: size}); e != nil {
-						return e
-					}
-					if mode == "close" || mode == "cancel" {
-						<-ctx.Done()
-						return ctx.Err()
-					}
-					if mode == "short" {
-						return nil
-					}
-					if _, e := io.CopyN(o.Stdout, zeroReader{}, size); e != nil {
-						return e
-					}
-					if mode == "overlong" {
-						_, err := o.Stdout.Write([]byte{0xff})
-						return err
-					}
-					if mode == "terminal" {
-						return errors.New("file changed")
-					}
-					return nil
-				}), nil
-			}
-			switch mode {
-			case "cleanup":
-				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, errors.New("denied") })
-			case "finalizer":
-				client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, nil })
-			case "ambiguous":
-				client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-					return true, nil, errors.New("uncertain create")
-				})
-			case "uid", "mount", "image":
-				client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-					obj, e := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, a.(k8stesting.GetAction).GetName())
-					if e != nil {
-						return true, nil, e
-					}
-					p := obj.(*corev1.Pod).DeepCopy()
-					switch mode {
-					case "uid":
-						p.UID = "foreign"
-					case "mount":
-						p.Spec.Containers[0].VolumeMounts[0].SubPath = ""
-					case "image":
-						p.Spec.Containers[0].Image = "foreign"
-					}
-					return true, p, nil
-				})
-			}
-			stream, e := b.OpenBotHomeFile(ctx, h, "large.bin", store.BotFileRange{})
-			if mode == "ambiguous" || mode == "uid" || mode == "mount" || mode == "image" {
-				if e == nil {
-					t.Fatal("unsafe helper accepted")
-				}
-			} else {
-				if e != nil {
-					t.Fatal(e)
-				}
-				if mode == "close" {
-					_ = stream.Close()
-				} else if mode == "cancel" {
-					cancel()
-				} else {
-					n, err := io.Copy(io.Discard, stream)
-					if mode == "large" {
-						if err != nil || n != 17<<20 {
-							t.Fatalf("%d %v", n, err)
-						}
-					} else if err == nil {
-						t.Fatal("missing terminal error")
-					}
-				}
-				select {
-				case <-joined:
-				case <-time.After(5 * time.Second):
-					t.Fatal("exec not joined")
-				}
-				_ = stream.Close()
-			}
-			rs := homeReservations(t, b, h)
-			retained := mode == "cleanup" || mode == "finalizer" || mode == "ambiguous" || mode == "uid"
-			if (len(rs) == 1) != retained {
-				t.Fatalf("reservation mismatch: %v", rs)
-			}
-			for _, a := range client.Actions() {
-				if a.GetVerb() == "create" && a.GetResource().Resource == "pods" {
-					p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
-					if p.Spec.ActiveDeadlineSeconds != nil || strings.Join(p.Spec.Containers[0].Command, " ") != "/bin/sleep infinity" || p.Spec.Containers[0].Image != b.cfg.SandboxImage {
-						t.Fatal("stream lifetime truncated")
-					}
-					if !p.Spec.Containers[0].VolumeMounts[0].ReadOnly {
-						t.Fatal("download writable")
-					}
-				}
-				if a.GetVerb() == "delete" && a.GetResource().Resource == "pods" {
-					opts := a.(k8stesting.DeleteAction).GetDeleteOptions()
-					if opts.Preconditions == nil || opts.Preconditions.UID == nil || *opts.Preconditions.UID != "owned-helper" {
-						t.Fatal("unfenced delete")
-					}
-				}
-			}
-		})
-	}
-}
-
-type zeroReader struct{}
-
-func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
-
-func TestBotHomeFilesWriteProtocol(t *testing.T) {
-	for _, mode := range []string{"success", "deny", "short", "missing", "double", "cancel", "terminal"} {
-		t.Run(mode, func(t *testing.T) {
-			b, h := homeBackend(t)
-			workspaceFake(t, b)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			committed := false
-			dispatches, barriers := 0, 0
-			terminalErr := errors.New("transport lost after commit")
-			b.execExecutorFactory = func(_ *rest.Config, _ string, _ *url.URL) (remoteExecutor, error) {
-				dispatches++
-				return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-					r := bufio.NewReader(o.Stdin)
-					line, e := r.ReadBytes('\n')
-					if e != nil {
-						return e
-					}
-					var q map[string]any
-					if e = json.Unmarshal(line, &q); e != nil {
-						return e
-					}
-					body := make([]byte, 3)
-					if _, e = io.ReadFull(r, body); e != nil {
-						return e
-					}
-					if string(body) != "abc" {
-						return errors.New("bad body")
-					}
-					if e = json.NewEncoder(o.Stdout).Encode(map[string]bool{"commit": true}); e != nil {
-						return e
-					}
-					line, e = r.ReadBytes('\n')
-					if e != nil {
-						return e
-					}
-					if string(line) != "commit\n" {
-						return errors.New("missing approval")
-					}
-					committed = true
-					if err := json.NewEncoder(o.Stdout).Encode(store.BotFileEntry{Path: "x.md", SizeBytes: 3}); err != nil {
-						return err
-					}
-					if mode == "terminal" {
-						return terminalErr
-					}
-					return nil
-				}), nil
-			}
-			barrier := func(commit func() error) error {
-				barriers++
-				switch mode {
-				case "deny":
-					return store.ErrBotForbidden
-				case "missing":
-					return nil
-				case "cancel":
-					cancel()
-				}
-				if err := commit(); err != nil {
-					return err
-				}
-				if mode == "double" {
-					return commit()
-				}
-				return nil
-			}
-			body := "abc"
-			if mode == "short" {
-				body = "ab"
-			}
-			entry, e := b.WriteBotHomeFile(ctx, h, store.BotFileWrite{Path: "x.md", Body: strings.NewReader(body), SizeBytes: 3, CreateOnly: true, BeforeCommit: barrier})
-			if mode == "success" {
-				if e != nil || entry == nil || !committed {
-					t.Fatalf("%+v %v", entry, e)
-				}
-			} else if e == nil || entry != nil {
-				t.Fatal("mutation accepted")
-			}
-			if mode == "terminal" && (!errors.Is(e, terminalErr) || !committed || dispatches != 1 || barriers != 1) {
-				t.Fatalf("ambiguous commit was hidden or replayed: committed=%v dispatches=%d barriers=%d err=%v", committed, dispatches, barriers, e)
-			}
-			if mode != "success" && mode != "double" && mode != "terminal" && committed {
-				t.Fatal("unapproved commit")
-			}
-			if len(homeReservations(t, b, h)) != 0 {
-				t.Fatal("attachment leaked")
-			}
-		})
-	}
-}
-
-// Exercise the actual compiled node through the adapter using Linux temporary
-// roots. This preserves procfs/openat2 checks; it does NOT certify kubelet.
-func localHomeFilesBackend(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding, string) {
+// The shared HTTP protocol owns cancellation and terminal validation; it never
+// creates an operation-owned pod, reservation, or exec transport.
+func sharedHomeFilesBackend(t *testing.T, handler func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant)) (*K8sBackend, *sandbox.BotHomeBinding) {
 	t.Helper()
-	binary := os.Getenv("ASTONISH_BOT_FILES_TEST_BINARY")
-	if runtime.GOOS != "linux" || !filepath.IsAbs(binary) {
-		t.Skip("compiled filesystem fixture requires Linux and ASTONISH_BOT_FILES_TEST_BINARY")
+	return sharedHomeFilesBackendForDomain(t, sandbox.FileServicePublic, handler)
+}
+
+func sharedHomeFilesBackendForDomain(t *testing.T, domain sandbox.FileServiceDomain, handler func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant)) (*K8sBackend, *sandbox.BotHomeBinding) {
+	t.Helper()
+	b, client := newBackendWithFakeClient(t)
+	installSignedFileServiceFixture(t, b, domain, handler)
+	b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
+		t.Error("shared files attempted exec")
+		return nil, errors.New("unexpected exec")
 	}
-	b, h := homeBackend(t)
-	h.Scope.BotID = uuid.NewString()
-	// homeBackend already issued a binding; obtain the matching scope reference.
-	var err error
-	h, err = b.EnsureBotHome(t.Context(), h.Scope)
+	t.Cleanup(func() {
+		for _, action := range client.(*fake.Clientset).Actions() {
+			if action.GetResource().Resource != "configmaps" || (action.GetVerb() != "get" && action.GetVerb() != "create" && action.GetVerb() != "update") {
+				t.Errorf("shared files used non-ledger Kubernetes API: %+v", action)
+			}
+		}
+	})
+	h, err := b.EnsureBotHome(t.Context(), sandbox.BotHomeScope{OrgID: "org", TeamID: "team", UserID: "user", BotID: uuid.NewString()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspaceFake(t, b)
-	root := t.TempDir()
-	if err = os.Mkdir(filepath.Join(root, "data"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(root, ".owner"), []byte(h.Ref+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-		args := append([]string(nil), u.Query()["command"]...)
-		if len(args) != 3 || !strings.Contains(args[2], "--internal-scoped-home-files") {
-			t.Fatal("not compiled node dispatch")
+	// Provisioning records the durable admission fence; operations under test
+	// must remain API-free. Do not count initial Ensure as file-triggered work.
+	client.(*fake.Clientset).ClearActions()
+	return b, h
+}
+
+// installSignedFileServiceFixture configures b with a signed HTTP file-service
+// fixture that verifies every grant. Provisioning "ensure" is acknowledged;
+// all other operations must match domain and are delegated to handler.
+func installSignedFileServiceFixture(t *testing.T, b *K8sBackend, domain sandbox.FileServiceDomain, handler func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant)) {
+	t.Helper()
+	key := []byte(strings.Repeat("k", 32))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		reader := bufio.NewReader(r.Body)
+		line, err := reader.ReadBytes('\n')
+		var envelope sandbox.FileServiceRequest
+		if err != nil || json.Unmarshal(line, &envelope) != nil {
+			t.Error("invalid envelope", err)
+			return
 		}
-		args[2] = strings.ReplaceAll(args[2], mountBotHome, root)
-		args[2] = strings.ReplaceAll(args[2], "/usr/local/bin/astonish-host", binary)
-		return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-			cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-			input, writer, err := os.Pipe()
-			if err != nil {
-				return err
+		part, _, _ := strings.Cut(envelope.Capability, ".")
+		raw, _ := base64.RawURLEncoding.DecodeString(part)
+		var grant sandbox.FileServiceGrant
+		if json.Unmarshal(raw, &grant) != nil {
+			t.Error("invalid grant")
+			return
+		}
+		signed, err := sandbox.SignFileServiceGrant(key, grant)
+		if err != nil || signed != envelope.Capability || grant.RequestDigest != sandbox.FileServiceRequestDigest(envelope.Request) || grant.Binding.BackendID != "k8s" || grant.Namespace != sandbox.FileServiceSessions {
+			t.Error("incorrect signed authority", err)
+			return
+		}
+		if grant.Operation == "ensure" {
+			if grant.Domain != sandbox.FileServicePublic {
+				t.Error("wrong ensure domain")
+				return
 			}
-			defer input.Close()
-			cmd.Stdin = input
-			cmd.Stdout = o.Stdout
-			cmd.Stderr = o.Stderr
-			copied := make(chan struct{})
-			go func() { _, _ = io.Copy(writer, o.Stdin); _ = writer.Close(); close(copied) }()
-			err = cmd.Run()
-			// Model remote exec's input closure when the remote process exits.
-			_ = o.Stdin.(io.ReadCloser).Close()
-			_ = writer.Close()
-			<-copied
-			return err
-		}), nil
+			sharedHomeTerminal(w, grant, sandbox.FileServiceDurable)
+			return
+		}
+		if grant.Domain != domain {
+			t.Error("wrong file domain")
+			return
+		}
+		handler(w, r, reader, grant)
+	}))
+	t.Cleanup(server.Close)
+	b.SetFileService(&sandbox.FileServiceClient{URL: server.URL}, "files-test", "files", "shared-pvc", key)
+}
+
+func sharedHomeFrame(w io.Writer, kind byte, body []byte) {
+	var header [5]byte
+	header[0] = kind
+	binary.BigEndian.PutUint32(header[1:], uint32(len(body)))
+	_, _ = w.Write(header[:])
+	_, _ = w.Write(body)
+}
+func sharedHomeTerminal(w io.Writer, grant sandbox.FileServiceGrant, state string) {
+	raw, _ := json.Marshal(sandbox.FileServiceReceipt{OperationID: grant.OperationID, RequestDigest: grant.RequestDigest, State: state})
+	sharedHomeFrame(w, 3, raw)
+}
+
+func TestBotHomeFilesCloseInterruptsPendingJoin(t *testing.T) {
+	b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, r *http.Request, _ *bufio.Reader, _ sandbox.FileServiceGrant) {
+		sharedHomeFrame(w, 1, []byte("{\"path\":\"large.bin\",\"size_bytes\":1}\n"))
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.Copy(io.Discard, r.Body)
+	})
+	stream, err := b.OpenBotHomeFile(t.Context(), h, "large.bin", store.BotFileRange{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return b, h, root
+	done := make(chan error, 1)
+	go func() { done <- stream.Close() }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not interrupt pending HTTP response")
+	}
+}
+
+func TestBotHomeFilesStreamProtocol(t *testing.T) {
+	for _, mode := range []string{"large", "close", "cancel", "terminal", "truncated", "foreign-operation", "foreign-digest", "trailing"} {
+		t.Run(mode, func(t *testing.T) {
+			b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, r *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				sharedHomeFrame(w, 1, []byte("{\"path\":\"large.bin\",\"size_bytes\":17825792}\n"))
+				_ = http.NewResponseController(w).Flush()
+				if mode == "close" || mode == "cancel" {
+					_, _ = io.Copy(io.Discard, r.Body)
+					return
+				}
+				if mode == "truncated" {
+					return
+				}
+				block := make([]byte, 64<<10)
+				for n := 0; n < 17<<20; n += len(block) {
+					sharedHomeFrame(w, 1, block)
+				}
+				if mode == "terminal" {
+					sharedHomeTerminal(w, g, sandbox.FileServiceFailed)
+					return
+				}
+				if mode == "foreign-operation" {
+					g.OperationID = uuid.NewString()
+				}
+				if mode == "foreign-digest" {
+					g.RequestDigest = strings.Repeat("0", 64)
+				}
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+				if mode == "trailing" {
+					_, _ = w.Write([]byte("x"))
+				}
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stream, err := b.OpenBotHomeFile(ctx, h, "large.bin", store.BotFileRange{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if mode == "close" {
+				_ = stream.Close()
+				return
+			}
+			if mode == "cancel" {
+				cancel()
+				_ = stream.Close()
+				return
+			}
+			n, err := io.Copy(io.Discard, stream)
+			if mode == "large" {
+				if err != nil || n != 17<<20 {
+					t.Fatalf("bytes=%d err=%v", n, err)
+				}
+			} else if err == nil {
+				t.Fatal("invalid terminal accepted")
+			}
+		})
+	}
+}
+
+func TestBotHomeFilesWriteProtocol(t *testing.T) {
+	for _, mode := range []string{"success", "deny", "missing", "double", "cancel", "terminal", "foreign-operation", "foreign-digest"} {
+		t.Run(mode, func(t *testing.T) {
+			committed, dispatches, barriers := false, 0, 0
+			b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, r *http.Request, reader *bufio.Reader, g sandbox.FileServiceGrant) {
+				dispatches++
+				body := make([]byte, 3)
+				if _, err := io.ReadFull(reader, body); err != nil || string(body) != "abc" {
+					t.Error("bad upload", err)
+					return
+				}
+				sharedHomeFrame(w, 2, nil)
+				_ = http.NewResponseController(w).Flush()
+				approval, err := reader.ReadString('\n')
+				if err != nil {
+					return
+				}
+				if approval != "commit\n" {
+					t.Error("unapproved mutation")
+					return
+				}
+				committed = true
+				sharedHomeFrame(w, 1, []byte("{\"path\":\"x.md\",\"size_bytes\":3}\n"))
+				if mode == "terminal" {
+					return
+				}
+				if mode == "foreign-operation" {
+					g.OperationID = uuid.NewString()
+				}
+				if mode == "foreign-digest" {
+					g.RequestDigest = strings.Repeat("0", 64)
+				}
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			barrier := func(f func() error) error {
+				barriers++
+				if mode == "missing" {
+					return nil
+				}
+				if mode == "deny" {
+					return store.ErrBotForbidden
+				}
+				if mode == "cancel" {
+					cancel()
+				}
+				if err := f(); err != nil {
+					return err
+				}
+				if mode == "double" {
+					return f()
+				}
+				return nil
+			}
+			entry, err := b.WriteBotHomeFile(ctx, h, store.BotFileWrite{Path: "x.md", Body: strings.NewReader("abc"), SizeBytes: 3, CreateOnly: true, BeforeCommit: barrier})
+			if mode == "success" {
+				if err != nil || entry == nil || !committed {
+					t.Fatal(entry, err, committed)
+				}
+			} else if err == nil || entry != nil {
+				t.Fatal("mutation accepted", entry, err)
+			}
+			if mode == "terminal" || strings.HasPrefix(mode, "foreign-") {
+				if !errors.Is(err, sandbox.ErrFileServiceUncertain) || !committed {
+					t.Fatal("ambiguous commit hidden", err)
+				}
+			}
+			if dispatches != 1 || barriers != 1 {
+				t.Fatalf("mutation replayed: dispatches=%d barriers=%d", dispatches, barriers)
+			}
+			if (mode == "deny" || mode == "cancel" || mode == "missing") && committed {
+				t.Fatal("unauthorized commit")
+			}
+		})
+	}
+}
+
+// The actual always-running Linux service exercises openat2 confinement over
+// signed HTTP. This fixture is not live kubelet/PVC evidence.
+type panicLogWriter struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (w *panicLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if bytes.Contains(p, []byte("panic")) {
+		w.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (w *panicLogWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func localHomeFilesBackend(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding, string) {
+	t.Helper()
+	root := t.TempDir()
+	key := []byte(strings.Repeat("k", 32))
+	service, err := sandbox.NewFileService(sandbox.FileServiceConfig{Root: root, StorageInstanceID: "files-test", Audience: "files", SigningKey: key})
+	if err != nil {
+		t.Fatalf("Linux shared-service fixture required: %v", err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	server := httptest.NewUnstartedServer(service)
+	// Any recovered handler panic (e.g. a concurrent Body.Read on a reused
+	// duplex connection) is a protocol defect, never an ignorable log line.
+	panics := &panicLogWriter{}
+	server.Config.ErrorLog = log.New(panics, "", 0)
+	server.Start()
+	t.Cleanup(func() {
+		server.Close()
+		if msg := panics.String(); msg != "" {
+			t.Errorf("file service handler panicked: %s", msg)
+		}
+	})
+	b, client := newBackendWithFakeClient(t)
+	b.SetFileService(&sandbox.FileServiceClient{URL: server.URL}, "files-test", "files", "shared-pvc", key)
+	// Real API servers assign object UIDs; cleanup binds session metadata by UID.
+	client.(*fake.Clientset).PrependReactor("create", "configmaps", func(a ktesting.Action) (bool, runtime.Object, error) {
+		if cm := a.(ktesting.CreateAction).GetObject().(*corev1.ConfigMap); cm.UID == "" {
+			cm.UID = types.UID(uuid.NewString())
+		}
+		return false, nil, nil
+	})
+	t.Cleanup(func() {
+		if len(client.(*fake.Clientset).Actions()) != 0 {
+			t.Error("file service used Kubernetes API")
+		}
+	})
+	h, err := b.EnsureBotHome(t.Context(), sandbox.BotHomeScope{UserID: "user", BotID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Provisioning creates durable admission metadata; file operations below
+	// remain API-free. Do not count initial Ensure as a file-triggered startup.
+	client.(*fake.Clientset).ClearActions()
+	public, err := b.botStorage.PublicSubpath(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, h, filepath.Join(root, filepath.Dir(public))
 }
 func TestBotHomeFilesFilesystem(t *testing.T) {
 	b, h, root := localHomeFilesBackend(t)
@@ -472,8 +483,8 @@ func TestBotHomeFilesFilesystem(t *testing.T) {
 	if e != nil || len(page.Entries) != 1 || page.Entries[0].Path != "outputs" {
 		t.Fatalf("%+v %v", page, e)
 	}
-	if _, e = os.Stat(filepath.Join(root, "workspace-private")); !os.IsNotExist(e) {
-		t.Fatal("read provisioned private storage")
+	if entries, err := os.ReadDir(filepath.Join(root, "private")); err != nil || len(entries) != 0 {
+		t.Fatal("public read modified private storage", err)
 	}
 	stat, e := b.StatBotHomeFile(ctx, h, "outputs/report.bin")
 	if e != nil || stat.SizeBytes != int64(len(payload)) {
@@ -535,10 +546,13 @@ func TestBotHomeFilesFilesystem(t *testing.T) {
 		if mode == "short" {
 			w.SizeBytes = 5
 		}
-		if _, e = b.WriteBotHomeFile(ctx, h, w); e == nil {
+		writeCtx, cancelWrite := context.WithTimeout(ctx, time.Second)
+		_, e = b.WriteBotHomeFile(writeCtx, h, w)
+		cancelWrite()
+		if e == nil {
 			t.Fatal("invalid write accepted", mode)
 		}
-		data, e := os.ReadFile(filepath.Join(root, "data/outputs/report.bin"))
+		data, e := os.ReadFile(filepath.Join(root, "public/outputs/report.bin"))
 		if e != nil || string(data) != "new" {
 			t.Fatal("prior file altered", mode)
 		}
@@ -546,16 +560,16 @@ func TestBotHomeFilesFilesystem(t *testing.T) {
 }
 func TestBotHomeFilesConfinement(t *testing.T) {
 	b, h, root := localHomeFilesBackend(t)
-	if e := os.WriteFile(filepath.Join(root, "data/good.txt"), []byte("ok"), 0600); e != nil {
+	if e := os.WriteFile(filepath.Join(root, "public/good.txt"), []byte("ok"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := os.Symlink(root, filepath.Join(root, "data/link")); e != nil {
+	if e := os.Symlink(root, filepath.Join(root, "public/link")); e != nil {
 		t.Fatal(e)
 	}
-	if e := os.Link(filepath.Join(root, "data/good.txt"), filepath.Join(root, "data/hard.txt")); e != nil {
+	if e := os.Link(filepath.Join(root, "public/good.txt"), filepath.Join(root, "public/hard.txt")); e != nil {
 		t.Fatal(e)
 	}
-	if e := syscall.Mkfifo(filepath.Join(root, "data/fifo"), 0600); e != nil {
+	if e := syscall.Mkfifo(filepath.Join(root, "public/fifo"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	for _, path := range []string{"../.owner", "/etc/passwd", "link/.owner", "good.txt", "hard.txt", "fifo", ".", "a//b"} {
@@ -565,12 +579,16 @@ func TestBotHomeFilesConfinement(t *testing.T) {
 		}
 	}
 	page, e := b.ListBotHomeFiles(t.Context(), h, ".", "", 0)
-	if e != nil || len(page.Entries) != 0 {
-		t.Fatalf("unsafe listing %+v %v", page, e)
+	// Shared storage validates the public tree before serving any operation.
+	// A tree containing links or special files is denied, not silently filtered.
+	if !errors.Is(e, sandbox.ErrFileServiceDenied) || page != nil {
+		t.Fatalf("unsafe tree listing accepted %+v %v", page, e)
 	}
 }
 func TestBotHomeFilesRejectBeforeAPI(t *testing.T) {
-	b, h := homeBackend(t)
+	b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, _ sandbox.FileServiceGrant) {
+		http.Error(w, "denied", 403)
+	})
 	tests := []func() error{
 		func() error { _, e := b.OpenBotHomeFile(t.Context(), nil, "x", store.BotFileRange{}); return e },
 		func() error { _, e := b.OpenBotHomeFile(t.Context(), h, "x", store.BotFileRange{Offset: -1}); return e },
@@ -585,7 +603,7 @@ func TestBotHomeFilesRejectBeforeAPI(t *testing.T) {
 		},
 		func() error {
 			_, e := b.StatBotHomeFile(t.Context(), h, "x")
-			if !errors.Is(e, sandbox.ErrBotHomeUnsupported) {
+			if !errors.Is(e, sandbox.ErrFileServiceDenied) {
 				t.Fatalf("not unsupported: %v", e)
 			}
 			return e

@@ -506,19 +506,19 @@ func TestDecodeExitError(t *testing.T) {
 
 func TestWrapCommand(t *testing.T) {
 	cases := []struct {
-		name    string
-		cmd     []string
-		workDir string
-		env     map[string]string
-		wantLen int
-		mustHas []string
+		name     string
+		cmd      []string
+		workDir  string
+		env      map[string]string
+		wantLen  int
+		mustHas  []string
 		verbatim bool
 	}{
 		{
-			name:    "verbatim when no workdir and no env",
-			cmd:     []string{"echo", "hi"},
+			name:     "verbatim when no workdir and no env",
+			cmd:      []string{"echo", "hi"},
 			verbatim: true,
-			wantLen: 2,
+			wantLen:  2,
 		},
 		{
 			name:    "workdir only",
@@ -564,6 +564,24 @@ func TestWrapCommand(t *testing.T) {
 	}
 }
 
+func TestExecStreamingManagedFactoryFailureJoinsScope(t *testing.T) {
+	b, run, id := k8sRunFixture(t)
+	boom := errors.New("executor construction failed")
+	b.restConfig = &rest.Config{Host: "https://fake.invalid"}
+	b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
+		return nil, boom
+	}
+	_, err := b.ExecStreaming(b.BindComputeRunContext(context.Background(), run.token), id, sandbox.ExecStreamSpec{Command: []string{"cat"}})
+	if !errors.Is(err, boom) {
+		t.Fatalf("factory error: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := run.scope.CancelAndJoin(ctx, run.token); err != nil {
+		t.Fatalf("failed start leaked operation: %v", err)
+	}
+}
+
 func TestShellQuote(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"simple", "'simple'"},
@@ -575,5 +593,68 @@ func TestShellQuote(t *testing.T) {
 		if got := shellQuote(c.in); got != c.want {
 			t.Errorf("shellQuote(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestExecInteractiveManagedResizeAndCancellationJoin(t *testing.T) {
+	b, r, id := k8sRunFixture(t)
+	started := make(chan struct{})
+	exited := make(chan struct{})
+	stubFactory(t, b, func(ctx context.Context, opts remotecommand.StreamOptions) error {
+		if !opts.Tty || opts.TerminalSizeQueue == nil {
+			t.Error("missing native terminal resize")
+		}
+		size := opts.TerminalSizeQueue.Next()
+		if size == nil || size.Height != 24 || size.Width != 80 {
+			t.Errorf("initial size %v", size)
+		}
+		close(started)
+		size = opts.TerminalSizeQueue.Next()
+		if size == nil || size.Height != 40 || size.Width != 100 {
+			t.Errorf("resized size %v", size)
+		}
+		<-ctx.Done()
+		if opts.TerminalSizeQueue.Next() != nil {
+			t.Error("resize queue did not stop on cancellation")
+		}
+		_, err := opts.Stdout.Write([]byte("blocked writer"))
+		close(exited)
+		return err
+	})
+	stream, err := b.ExecInteractive(b.BindComputeRunContext(context.Background(), r.token), id, sandbox.PTYSpec{Command: []string{"sh"}, Rows: 24, Cols: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := stream.Resize(40, 100); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.scope.CancelAndJoin(ctx, r.token); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("scope completed before PTY transport joined")
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecInteractiveRejectTerminalOverflow(t *testing.T) {
+	b, _ := newBackendWithFakeClient(t)
+	se := stubFactory(t, b, nil)
+	if _, err := b.ExecInteractive(context.Background(), "missing", sandbox.PTYSpec{Command: []string{"sh"}, Rows: 65536, Cols: 80}); err == nil {
+		t.Fatal("accepted truncated terminal size")
+	}
+	if se.called {
+		t.Fatal("invalid dimensions dispatched")
+	}
+	s := &k8sExecStream{resizeCh: make(chan remotecommand.TerminalSize, 1)}
+	if err := s.Resize(24, 65536); err == nil {
+		t.Fatal("accepted overflowing resize")
 	}
 }

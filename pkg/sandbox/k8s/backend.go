@@ -266,6 +266,7 @@ func (c *Config) applyDefaults() {
 // K8sBackend is the Backend implementation backed by Kubernetes +
 // Sysbox. Zero value is NOT usable; construct via New.
 type K8sBackend struct {
+	botStorage *sandbox.BotFileService
 	cfg        Config
 	client     kubernetes.Interface
 	restConfig *rest.Config

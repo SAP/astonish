@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -37,6 +40,7 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 	if err != nil {
 		return nil, err
 	}
+	ownerCtx = sandbox.WithBotHomeFileOperationFromContext(ownerCtx, ctx)
 	backend, ok := w.config.Sandbox.(sandbox.BotHomeBackend)
 	if !ok {
 		return nil, store.ErrBotUnsupported
@@ -175,35 +179,165 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 	return current, nil
 }
 
-// initializeBotHomeDocuments runs only during authorized setup. Retrying never
-// replaces an existing owner's file, even when reviewed configuration changed.
-// File contents remain separate from the protected version/policy authority.
-func initializeBotHomeDocuments(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, version store.BotVersion, authorize func(func() error) error) error {
+const (
+	botHomeIdentityDocument = "IDENTITY.md"
+	botHomeMemoryDocument   = "MEMORY.md"
+	// Legacy persona files are merged into IDENTITY.md once and never rewritten.
+	legacyBotSoulDocument    = "SOUL.md"
+	legacyBotUserDocument    = "USER.md"
+	legacyBotCharterDocument = "CHARTER.md"
+
+	botIdentityHeadingPurpose = "## What I am for"
+	botIdentityHeadingWork    = "## How I work"
+	botIdentityHeadingUser    = "## Who I work for"
+
+	// botIdentityMergeMaxBytes bounds every setup read; larger files are left alone.
+	botIdentityMergeMaxBytes int64 = 16 << 10
+
+	botHomeMemoryTemplate = "# Memory\n\n"
+)
+
+type legacyIdentitySection struct{ heading, text string }
+
+// seedBotIdentity builds the first Bot-owned IDENTITY.md from reviewed
+// configuration text. Empty fields are skipped.
+func seedBotIdentity(v store.BotVersion) string {
+	var b strings.Builder
+	b.WriteString("# Identity\n")
+	if identity := strings.TrimSpace(v.Persona.Identity); identity != "" {
+		b.WriteString("\n" + identity + "\n")
+	}
+	for _, section := range []legacyIdentitySection{
+		{botIdentityHeadingPurpose, v.Charter},
+		{botIdentityHeadingWork, v.Persona.Soul},
+		{botIdentityHeadingUser, v.Persona.User},
+	} {
+		if text := strings.TrimSpace(section.text); text != "" {
+			b.WriteString("\n" + section.heading + "\n" + text + "\n")
+		}
+	}
+	return b.String()
+}
+
+// mergeLegacyIdentity appends legacy text not already present. It is
+// idempotent: text contained in current is never appended again.
+func mergeLegacyIdentity(current string, legacy []legacyIdentitySection) (string, bool) {
+	changed := false
+	for _, section := range legacy {
+		text := strings.TrimSpace(section.text)
+		if text == "" || strings.Contains(current, text) {
+			continue
+		}
+		current += "\n" + section.heading + "\n" + text + "\n"
+		changed = true
+	}
+	return current, changed
+}
+
+// readBotHomeDocument reads at most botIdentityMergeMaxBytes. complete is false
+// when the file is larger, so callers never rewrite truncated content.
+func readBotHomeDocument(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, path string) (data []byte, complete bool, err error) {
+	stream, err := files.OpenBotHomeFile(ctx, home, path, store.BotFileRange{Length: botIdentityMergeMaxBytes + 1})
+	if err != nil {
+		return nil, false, err
+	}
+	if stream == nil || stream.ReadCloser == nil {
+		return nil, false, store.ErrBotConflict
+	}
+	data, err = io.ReadAll(io.LimitReader(stream.ReadCloser, botIdentityMergeMaxBytes+1))
+	err = errors.Join(err, stream.Close())
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > botIdentityMergeMaxBytes {
+		return nil, false, nil
+	}
+	return data, true, nil
+}
+
+// statBotHomeDocument reports whether path exists as a regular file.
+func statBotHomeDocument(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, path string) (bool, error) {
+	entry, err := files.StatBotHomeFile(ctx, home, path)
+	if errors.Is(err, store.ErrBotNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if entry == nil || entry.Kind != store.BotFileRegular {
+		return false, store.ErrBotConflict
+	}
+	return true, nil
+}
+
+// initializeBotHomeDocuments runs only during authorized setup. Home setup
+// seeds the Bot-owned IDENTITY.md once and merges legacy persona files
+// (SOUL.md, USER.md, CHARTER.md) into it once. Retrying never replaces the
+// Bot's own text; no history is kept. Legacy files are never deleted or
+// rewritten. File contents remain separate from the protected version/policy
+// authority.
+func initializeBotHomeDocuments(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, version store.BotVersion, authorize func(func() error) error) (errResult error) {
+	// Attachments are operation-owned; file bytes and authorization stay fresh.
+	ctx, endFiles := sandbox.WithBotHomeFileOperation(ctx)
+	defer func() { errResult = errors.Join(errResult, endFiles()) }()
 	if files == nil || home == nil || authorize == nil {
 		return store.ErrBotUnsupported
 	}
-	documents := []struct{ name, content string }{
-		{"SOUL.md", version.Persona.Soul},
-		{"IDENTITY.md", version.Persona.Identity},
-		{"USER.md", version.Persona.User},
-		{"CHARTER.md", version.Charter},
-		{"MEMORY.md", "# Memory\n\n## Current goals\n\n## Knowledge\n\n## Completed work\n\n## Unfinished work\n"},
+	if err := initializeBotIdentity(ctx, files, home, version, authorize); err != nil {
+		return err
 	}
-	for _, doc := range documents {
-		entry, err := files.StatBotHomeFile(ctx, home, doc.name)
-		if err == nil {
-			if entry == nil || entry.Kind != store.BotFileRegular {
-				return store.ErrBotConflict
-			}
-			continue
-		}
-		if !errors.Is(err, store.ErrBotNotFound) {
-			return err
-		}
-		_, err = files.WriteBotHomeFile(ctx, home, store.BotFileWrite{Path: doc.name, Body: strings.NewReader(doc.content), SizeBytes: int64(len(doc.content)), CreateOnly: true, BeforeCommit: authorize})
+	exists, err := statBotHomeDocument(ctx, files, home, botHomeMemoryDocument)
+	if err != nil || exists {
+		return err
+	}
+	_, err = files.WriteBotHomeFile(ctx, home, store.BotFileWrite{Path: botHomeMemoryDocument, Body: strings.NewReader(botHomeMemoryTemplate), SizeBytes: int64(len(botHomeMemoryTemplate)), CreateOnly: true, BeforeCommit: authorize})
+	return err
+}
+
+func initializeBotIdentity(ctx context.Context, files sandbox.BotHomeFilesBackend, home *sandbox.BotHomeBinding, version store.BotVersion, authorize func(func() error) error) error {
+	exists, err := statBotHomeDocument(ctx, files, home, botHomeIdentityDocument)
+	if err != nil {
+		return err
+	}
+	current, digest := "", ""
+	if exists {
+		data, complete, err := readBotHomeDocument(ctx, files, home, botHomeIdentityDocument)
 		if err != nil {
 			return err
 		}
+		if !complete {
+			return nil // Oversized Bot-owned text is never truncated by setup.
+		}
+		current, digest = string(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	} else {
+		current = seedBotIdentity(version)
 	}
-	return nil
+	var sections []legacyIdentitySection
+	for _, legacy := range []struct{ name, heading string }{
+		{legacyBotSoulDocument, botIdentityHeadingWork},
+		{legacyBotUserDocument, botIdentityHeadingUser},
+		{legacyBotCharterDocument, botIdentityHeadingPurpose},
+	} {
+		present, err := statBotHomeDocument(ctx, files, home, legacy.name)
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		data, complete, err := readBotHomeDocument(ctx, files, home, legacy.name)
+		if err != nil {
+			return err
+		}
+		if complete {
+			sections = append(sections, legacyIdentitySection{heading: legacy.heading, text: string(data)})
+		}
+	}
+	merged, changed := mergeLegacyIdentity(current, sections)
+	if exists && !changed {
+		return nil
+	}
+	write := store.BotFileWrite{Path: botHomeIdentityDocument, Body: strings.NewReader(merged), SizeBytes: int64(len(merged)), CreateOnly: !exists, ExpectedSHA256: digest, BeforeCommit: authorize}
+	_, err = files.WriteBotHomeFile(ctx, home, write)
+	return err
 }

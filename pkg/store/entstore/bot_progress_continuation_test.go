@@ -3,6 +3,7 @@ package entstore
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 func TestBotProgressScheduledContinuation(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-		for _, scenario := range []string{"continue", "expired", "parent-revoked", "child-revoked", "policy-denied", "owner-expired", "historical-exhausted", "uncertain"} {
+		for _, scenario := range []string{"continue", "expired", "parent-revoked", "child-revoked", "policy-denied", "owner-expired", "historical-exhausted", "historical-spend-exhausted", "uncertain"} {
 			t.Run(string(scope)+"/"+scenario, func(t *testing.T) {
 				r, s, owner, worker, q := authorizedScheduleFixture(t, scope, true)
 				op, err := s.EnqueueAuthorizedOperation(worker, q)
@@ -128,6 +129,23 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if scenario == "historical-spend-exhausted" {
+					// Retained accounting can exceed today's zero-spend authority.
+					// Restoring occupancy must not authorize a new paid action.
+					before.ProgressQuota.Spend = 1
+					usage, e := progressQuotaUsage(record)
+					if e != nil {
+						t.Fatal(e)
+					}
+					usage.Spend = 1
+					record.Metadata[mandateUsageKey] = usage
+					if e = saveMandateMetadata(owner, r.db, record); e != nil {
+						t.Fatal(e)
+					}
+					if e = saveProgressEnvelope(owner, r.db, before); e != nil {
+						t.Fatal(e)
+					}
+				}
 				usageBefore, err := progressQuotaUsage(record)
 				if err != nil {
 					t.Fatal(err)
@@ -164,6 +182,9 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 				request := store.BotContinueInteractiveRequest{BotID: run.BotID, RunID: run.ID, ExpectedRevision: b.Revision, Kind: store.BotContinuationProgress, CheckpointRevision: before.Progress.Checkpoint.Revision, IdempotencyKey: "resume"}
 				_, err = r.ContinueInteractive(owner, request)
 				continuationErr := err
+				if scenario == "historical-spend-exhausted" && err != nil {
+					t.Fatal("historical spend denied free continuation", err)
+				}
 				for _, original := range []*store.BotMandateRecord{grant, parent} {
 					currentGrant, e := s.ReadBotMandate(owner, original.Mandate.Ref)
 					if e != nil || !reflect.DeepEqual(currentGrant.Mandate, original.Mandate) {
@@ -178,7 +199,7 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if scenario == "continue" || scenario == "historical-exhausted" {
+				if scenario == "continue" || scenario == "historical-exhausted" || scenario == "historical-spend-exhausted" {
 					usageBefore.Active[run.ID.String()] = *before.ProgressQuota
 				}
 				if !reflect.DeepEqual(usageAfter, usageBefore) {
@@ -188,7 +209,7 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 					t.Fatal("continuation enabled recurrence")
 				}
 				err = continuationErr
-				if scenario != "continue" && scenario != "historical-exhausted" {
+				if scenario != "continue" && scenario != "historical-exhausted" && scenario != "historical-spend-exhausted" {
 					if err == nil {
 						t.Fatal("unsafe continuation accepted")
 					}
@@ -228,8 +249,10 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 				if err = s.ReserveBotMandateRun(worker, ref, run.ID); err != nil {
 					t.Fatal("preparation reserve", err)
 				}
-				if err = s.ConsumeBotMandateQuota(worker, ref, run.ID, 0, 4, 0); err != nil {
-					t.Fatal("historical token ceiling enforced")
+				if scenario != "historical-spend-exhausted" {
+					if err = s.ConsumeBotMandateQuota(worker, ref, run.ID, 0, 4, 0); err != nil {
+						t.Fatal("historical token ceiling enforced")
+					}
 				}
 				if jobs.Get(owner, job.ID).Enabled {
 					t.Fatal("recurrence enabled")
@@ -238,9 +261,37 @@ func TestBotProgressScheduledContinuation(t *testing.T) {
 				if current.Status != store.BotPaused {
 					t.Fatal("Bot unpaused")
 				}
-				_, err = r.ClaimRun(worker, store.BotClaimRequest{BotID: run.BotID, RunID: run.ID, WorkerID: uuid.NewString(), ExpiresAt: now.Add(time.Minute)})
+				lease, err = r.ClaimRun(worker, store.BotClaimRequest{BotID: run.BotID, RunID: run.ID, WorkerID: uuid.NewString(), ExpiresAt: now.Add(time.Minute)})
 				if err != nil {
 					t.Fatal("resumed claim", err)
+				}
+				if scenario == "historical-spend-exhausted" {
+					mutation := cp.Mutation
+					mutation.Lease = lease
+					mutation.ExpectedRevision = before.Progress.Checkpoint.Revision
+					if _, err = r.ContinueProgress(worker, store.BotProgressContinueRequest{Mutation: mutation, CheckpointRevision: mutation.ExpectedRevision, Reason: store.BotProgressReasonRecovery}); err != nil {
+						t.Fatal("free progress continuation denied", err)
+					}
+					for _, kind := range []store.BotProgressDispatchKind{store.BotProgressDispatchModel, store.BotProgressDispatchTool} {
+						id := uuid.New()
+						if _, err = r.BeginProgressDispatch(worker, store.BotProgressBeginDispatchRequest{Mutation: mutation, DispatchID: id, Kind: kind, OperationDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(kind)))}); err != nil {
+							t.Fatal("free dispatch denied", kind, err)
+						}
+						if _, err = r.SettleProgressDispatch(worker, store.BotProgressSettleDispatchRequest{Mutation: mutation, DispatchID: id, Outcome: store.BotProgressDispatchSettled}); err != nil {
+							t.Fatal("free dispatch settlement denied", err)
+						}
+					}
+					if err = s.ConsumeBotMandateQuota(worker, ref, run.ID, 0, 0, 1); !errors.Is(err, store.ErrBotForbidden) {
+						t.Fatal("unauthorized positive external spend accepted")
+					}
+					record, err = r.db.GetBot(owner, run.BotID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					finalUsage, err := progressQuotaUsage(record)
+					if err != nil || !reflect.DeepEqual(finalUsage, usageAfter) {
+						t.Fatal("free dispatch or refused spend changed mandate ledger", err)
+					}
 				}
 			})
 		}

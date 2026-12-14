@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
 )
 
@@ -27,6 +28,9 @@ type TerminalToolExecutor interface {
 }
 
 func (sr *SuiteRunner) terminalError() error {
+	if sr.outputError != nil {
+		return sr.outputError
+	}
 	if e, ok := sr.toolExecutor.(TerminalToolExecutor); ok {
 		return e.TerminalError()
 	}
@@ -40,22 +44,40 @@ type LLMProvider interface {
 	EvaluateText(ctx context.Context, prompt string) (string, error)
 }
 
+// FinalizedTutorialOutput contains only completed recorder outputs and the final
+// cut list. The callback is synchronous; a failure stops the suite before return.
+type FinalizedTutorialOutput struct {
+	Manifest   SceneManifest
+	Recordings []FinalizedTutorialRecording
+}
+type FinalizedTutorialRecording struct {
+	Scene    SceneClip
+	Artifact *common.GeneratedArtifactReceipt
+}
+type TutorialOutputCallback func(context.Context, FinalizedTutorialOutput) error
+
+func (sr *SuiteRunner) SetTutorialOutputCallback(callback TutorialOutputCallback) {
+	sr.tutorialOutput = callback
+}
+
 // SuiteRunner executes drill tests. Prep (template switch, git sync, start
 // services, ready_check, teardown) is the caller's / agent's job — see
 // GenerateRunInstructions. run_drill injects credentials then calls RunSuite.
 type SuiteRunner struct {
-	toolExecutor  ToolExecutor
-	artifactMgr   *ArtifactManager
-	verbose       bool
-	bgSessions    []string          // session IDs from background tool steps during tests
-	vars          map[string]string // runtime variables for placeholder substitution (e.g., CONTAINER_IP)
-	baseURL       string            // resolved base_url from suite config (after placeholder substitution)
-	triageAgent   *TriageAgent      // optional AI triage agent for failure analysis
-	triageEnabled bool              // when true, all on_fail defaults become "triage"
-	setupLog      string            // retained for triage context (unused by thin runner)
-	llmProvider   LLMProvider       // optional LLM for semantic assertions
-	manifestPath  string            // last tutorial scene_manifest.json written this suite run
-	scenePaths    []string          // tutorial scene MP4 paths collected this suite run
+	toolExecutor   ToolExecutor
+	artifactMgr    *ArtifactManager
+	verbose        bool
+	bgSessions     []string          // session IDs from background tool steps during tests
+	vars           map[string]string // runtime variables for placeholder substitution (e.g., CONTAINER_IP)
+	baseURL        string            // resolved base_url from suite config (after placeholder substitution)
+	triageAgent    *TriageAgent      // optional AI triage agent for failure analysis
+	triageEnabled  bool              // when true, all on_fail defaults become "triage"
+	setupLog       string            // retained for triage context (unused by thin runner)
+	llmProvider    LLMProvider       // optional LLM for semantic assertions
+	manifestPath   string            // last tutorial scene_manifest.json written this suite run
+	tutorialOutput TutorialOutputCallback
+	outputError    error
+	scenePaths     []string // tutorial scene MP4 paths collected this suite run
 }
 
 // NewSuiteRunner creates a runner with the given tool executor and artifact manager.
@@ -329,18 +351,39 @@ func (sr *SuiteRunner) runTestAttempt(ctx context.Context, test *LoadedTest, sui
 	}
 
 	if tutorial && sr.terminalError() == nil {
-		sr.finalizeTutorialRecording(testCtx, ts)
+		finalizeErr := sr.finalizeTutorialRecording(testCtx, ts)
+		if finalizeErr != nil {
+			allPassed = false
+			sr.outputError = finalizeErr
+			report.Steps = append(report.Steps, StepResult{Name: "_finalize_recording", Status: "error", Error: finalizeErr.Error()})
+		}
 		var cutList []config.TutorialSceneSpec
 		if test.Config.DrillConfig != nil {
 			cutList = test.Config.DrillConfig.Scenes
 		}
 		scenes := MergeSceneManifest(cutList, ts.scenes)
+		if allPassed && finalizeErr == nil && sr.tutorialOutput != nil {
+			suiteName := ""
+			if suite != nil {
+				suiteName = suite.Name
+			}
+			output := FinalizedTutorialOutput{Manifest: SceneManifest{Mode: "tutorial", Suite: suiteName, Drill: test.Name, Scenes: scenes}, Recordings: ts.finalized}
+			err := testCtx.Err()
+			if err == nil {
+				err = sr.tutorialOutput(testCtx, output)
+			}
+			if err != nil {
+				allPassed = false
+				sr.outputError = fmt.Errorf("finalized tutorial output: %w", err)
+				report.Steps = append(report.Steps, StepResult{Name: "_tutorial_output", Status: "error", Error: err.Error()})
+			}
+		}
 		for _, clip := range scenes {
-			if clip.Path != "" {
+			if clip.Path != "" && finalizeErr == nil {
 				sr.scenePaths = append(sr.scenePaths, clip.Path)
 			}
 		}
-		if sr.artifactMgr != nil {
+		if sr.artifactMgr != nil && finalizeErr == nil {
 			suiteName := ""
 			if suite != nil {
 				suiteName = suite.Name
@@ -382,6 +425,7 @@ type tutorialRunState struct {
 	pendingNarr   string
 	pendingHoldMs int
 	scenes        []SceneClip
+	finalized     []FinalizedTutorialRecording
 }
 
 // shouldRetry checks if any step in the report has a triage verdict recommending retry.
@@ -607,39 +651,32 @@ func (sr *SuiteRunner) tutorialStopRecording(ctx context.Context, ts *tutorialRu
 		VisualKind:        "screen",
 		VisualDescription: ts.pendingNarr,
 	}
-	if m, ok := raw.(map[string]any); ok {
-		if p, ok := m["path"].(string); ok {
-			clip.Path = p
-		}
-		switch d := m["duration_seconds"].(type) {
-		case float64:
-			clip.DurationSeconds = d
-		case int:
-			clip.DurationSeconds = float64(d)
-		}
-	} else {
-		// Results may be structs from tool handlers — marshal round-trip.
-		data, _ := json.Marshal(raw)
-		var m map[string]any
-		if json.Unmarshal(data, &m) == nil {
-			if p, ok := m["path"].(string); ok {
-				clip.Path = p
-			}
-			if d, ok := m["duration_seconds"].(float64); ok {
-				clip.DurationSeconds = d
-			}
-		}
+	// Decode only the concrete stop-recording contract, never scan arbitrary
+	// tool results for paths. An artifact receipt means stop already saved it.
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return fmt.Errorf("recording result: %w", err)
 	}
+	var completed struct {
+		Path            string                           `json:"path"`
+		DurationSeconds float64                          `json:"duration_seconds"`
+		Artifact        *common.GeneratedArtifactReceipt `json:"artifact"`
+	}
+	if err := json.Unmarshal(data, &completed); err != nil {
+		return fmt.Errorf("recording result: %w", err)
+	}
+	clip.Path, clip.DurationSeconds = completed.Path, completed.DurationSeconds
+	ts.finalized = append(ts.finalized, FinalizedTutorialRecording{Scene: clip, Artifact: completed.Artifact})
 	ts.scenes = append(ts.scenes, clip)
 	ts.pendingID, ts.pendingNarr, ts.pendingHoldMs = "", "", 0
 	return nil
 }
 
-func (sr *SuiteRunner) finalizeTutorialRecording(ctx context.Context, ts *tutorialRunState) {
+func (sr *SuiteRunner) finalizeTutorialRecording(ctx context.Context, ts *tutorialRunState) error {
 	if ts == nil || !ts.recording {
-		return
+		return nil
 	}
-	_ = sr.tutorialStopRecording(ctx, ts)
+	return sr.tutorialStopRecording(ctx, ts)
 }
 
 // runShellCommand executes a shell command via the tool executor.

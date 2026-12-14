@@ -205,3 +205,30 @@ func TestBotMemoryIndexInterrupted(t *testing.T) {
 		t.Fatal("lost interruption")
 	}
 }
+
+func TestBotMemoryNotesSplitJoinPreserveIndex(t *testing.T) {
+	index, files, _ := memoryIndexFixture()
+	files.data["MEMORY.md"] = "# Memory\n\nMy notes\n"
+	if _, err := index.Update(context.Background(), files.id, MemoryIndexReceipt{RunID: uuid.New(), Publication: 1}); err != nil {
+		t.Fatal(err)
+	}
+	original := files.data["MEMORY.md"]
+	notes, block, err := SplitMemoryNotes(original)
+	if err != nil || !strings.Contains(notes, "My notes") || strings.Contains(notes, "memory-index") || !strings.HasPrefix(block, memoryIndexStart) || !strings.HasSuffix(block, memoryIndexEnd) {
+		t.Fatalf("split: notes=%q block=%q err=%v", notes, block, err)
+	}
+	joined := JoinMemoryNotes("# Memory\n\nNew notes", block)
+	_, block2, err := SplitMemoryNotes(joined)
+	if err != nil || block2 != block || !strings.Contains(joined, "New notes") || strings.Contains(joined, "My notes") {
+		t.Fatalf("join must keep block byte-identical: %q %v", joined, err)
+	}
+	if n, b, err := SplitMemoryNotes("plain notes"); err != nil || n != "plain notes" || b != "" {
+		t.Fatalf("no block: %q %q %v", n, b, err)
+	}
+	if JoinMemoryNotes(" plain ", "") != "plain\n" {
+		t.Fatal("join without block")
+	}
+	if _, _, err := SplitMemoryNotes("x " + memoryIndexEnd); !errors.Is(err, store.ErrBotInvalid) {
+		t.Fatal("malformed block accepted", err)
+	}
+}

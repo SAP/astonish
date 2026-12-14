@@ -51,9 +51,13 @@ func TestCodeWorkspaceRowResumesConversation(t *testing.T) {
 			if err != nil || req.SessionID != root.Session.ID() || req.WorkingDir != r.InvocationDir {
 				t.Fatalf("row lost conversation: %+v %v", req, err)
 			}
-			rows, err := b.ListCodeWorkspaces(ctx)
-			if err != nil || len(rows) != 1 || rows[0].Label != "Authoritative root title" {
-				t.Fatalf("label differs from resumed root: %+v %v", rows, err)
+			saved, err := m.Get(ctx, r.Project, r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, err := resolveWorkspaceConversation(ctx, b.workspace, b.fileStore, *saved)
+			if err != nil || owner.Title != "Authoritative root title" {
+				t.Fatalf("owner differs from resumed root: %+v %v", owner, err)
 			}
 			args, err := codeWorkspaceHandoffArgs(&CodeConfig{}, req)
 			if err != nil || !strings.Contains(strings.Join(args, " "), "--resume "+root.Session.ID()) {
@@ -155,5 +159,92 @@ func TestCodeWorkspaceMoveAlreadyBoundRejected(t *testing.T) {
 	rows, err := m.List(ctx, r.Project)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rejected move created checkout: %d %v", len(rows), err)
+	}
+}
+
+// dirWorkspaceFixture creates a workspace and, optionally, a saved owner
+// conversation in the real Code session store used by resolveCodeWorkspace.
+func dirWorkspaceFixture(t *testing.T, bind bool) (*gitutil.WorkspaceRecord, *persistentsession.FileStore, string) {
+	t.Helper()
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	r, err := w.manager.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := codeWorkspaceFileStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := ""
+	if bind {
+		user := codeUserIDForDir(r.InvocationDir)
+		created, err := store.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner = created.Session.ID()
+		if err = w.manager.BindSession(ctx, w.project, r.ID, gitutil.SessionBinding{SessionID: owner, AppName: codeAppName, UserID: user}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, store, owner
+}
+
+func TestCodeWorkspaceDirResumesOwningSession(t *testing.T) {
+	r, _, owner := dirWorkspaceFixture(t, true)
+	cfg := &CodeConfig{WorkingDir: r.InvocationDir}
+	w, err := resolveCodeWorkspace(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if cfg.SessionID != owner || w.record == nil || w.record.ID != r.ID {
+		t.Fatalf("--dir did not resume the owning conversation: %q want %q", cfg.SessionID, owner)
+	}
+}
+
+func TestCodeWorkspaceDirFreshWhenUnbound(t *testing.T) {
+	r, _, _ := dirWorkspaceFixture(t, false)
+	cfg := &CodeConfig{WorkingDir: r.InvocationDir}
+	w, err := resolveCodeWorkspace(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	if cfg.SessionID != "" || w.record == nil {
+		t.Fatalf("unbound workspace should open fresh: %q", cfg.SessionID)
+	}
+}
+
+func TestCodeWorkspaceRejectsSecondConversation(t *testing.T) {
+	r, store, owner := dirWorkspaceFixture(t, true)
+	ctx := context.Background()
+	cfg := &CodeConfig{WorkingDir: r.InvocationDir}
+	w, err := resolveCodeWorkspace(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	user := codeUserIDForDir(r.InvocationDir)
+	b := &localAgentBackend{workspace: w, workingDir: r.InvocationDir, userID: user, fileStore: store, sessionSvc: store}
+	if err := b.bindCodeWorkspaceSession(ctx, owner); err != nil {
+		t.Fatal("owner rebinding refused", err)
+	}
+	other, err := store.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.bindCodeWorkspaceSession(ctx, other.Session.ID()); err == nil || !strings.Contains(err.Error(), "another conversation") {
+		t.Fatal("second conversation bound to workspace", err)
+	}
+	saved, err := w.manager.Get(ctx, w.project, r.ID)
+	if err != nil || len(saved.Sessions) != 1 || saved.Sessions[0].SessionID != owner {
+		t.Fatalf("bindings changed: %+v %v", saved, err)
 	}
 }

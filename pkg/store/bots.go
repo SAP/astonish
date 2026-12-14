@@ -51,6 +51,24 @@ type BotContentScope struct {
 	IntakeID uuid.UUID `json:"intake_id,omitzero"`
 }
 
+// PersonalBotContentTeamID is the stable content namespace for a personal
+// Bot's data inside its organization. Personal data belongs to the org/user,
+// never to whichever team the viewer currently has selected.
+func PersonalBotContentTeamID(ownerID string) string {
+	return "personal_" + strings.ReplaceAll(ownerID, "-", "_")
+}
+
+// BotContentTeamMatches reports whether a content scope's TeamID belongs to the
+// Bot as viewed from the request's current team. Personal Bot content lives in
+// PersonalBotContentTeamID(owner); records written before that namespace used
+// the request team and remain readable by the same owner.
+func BotContentTeamMatches(botScope BotScope, ownerID, contentTeamID, requestTeam string) bool {
+	if botScope == BotScopePersonal && contentTeamID == PersonalBotContentTeamID(ownerID) {
+		return true
+	}
+	return contentTeamID == requestTeam
+}
+
 func (s BotContentScope) Validate() error {
 	if (s.OrgID == "") != (s.TeamID == "") {
 		return ErrBotInvalid
@@ -188,8 +206,12 @@ var (
 	ErrBotForbidden   = errors.New("bot operation forbidden")
 	ErrBotUnsupported = errors.New("bot capability unsupported")
 	ErrBotExpired     = errors.New("bot approval or retention expired")
-	ErrBotNotFound    = errors.New("bot resource not found")
-	ErrBotInvalid     = errors.New("invalid bot request")
+	// ErrBotCallerAuthorityExpired marks an expired interactive caller window.
+	// Producers wrap it together with ErrBotForbidden so classification and
+	// denial stay unchanged; only owner-facing wording becomes specific.
+	ErrBotCallerAuthorityExpired = errors.New("bot caller authority expired")
+	ErrBotNotFound               = errors.New("bot resource not found")
+	ErrBotInvalid                = errors.New("invalid bot request")
 	// ErrBotBusy is a retryable proposal decision barrier, not a stale review.
 	// Preserve errors.Is(err, ErrBotConflict) for existing callers.
 	ErrBotBusy = fmt.Errorf("bot is still running or finishing cleanup; retry shortly: %w", ErrBotConflict)
@@ -442,11 +464,15 @@ const (
 	BotReportFailureOperational     BotReportFailureKind = "operational"
 	BotReportFailureInterrupted     BotReportFailureKind = "interrupted"
 	BotReportFailureSetup           BotReportFailureKind = "setup"
+	// Assigned by the trusted queued Home-preparation CAS, never diagnostic prose.
+	BotReportFailureHomePrerequisite BotReportFailureKind = "bot_home_prerequisite"
 )
 
 type BotReportFailure struct {
-	Kind             BotReportFailureKind `json:"kind"`
-	TechnicalDetails string               `json:"technical_details,omitempty"`
+	Kind BotReportFailureKind `json:"kind"`
+	// Reason is a closed server-selected blocker category, never diagnostic prose.
+	Reason           BotEmployeeFailureReason `json:"reason,omitempty"`
+	TechnicalDetails string                   `json:"technical_details,omitempty"`
 }
 type BotReportAcknowledgmentKind string
 
@@ -466,6 +492,7 @@ type BotReportAcknowledgment struct {
 type BotEmployeeMessageOrigin string
 
 const (
+	BotEmployeeMessageBlocker   BotEmployeeMessageOrigin = "blocker"
 	BotEmployeeMessageAgent     BotEmployeeMessageOrigin = "agent"
 	BotEmployeeMessageAssessed  BotEmployeeMessageOrigin = "assessed"
 	BotEmployeeMessageModel     BotEmployeeMessageOrigin = "model"
@@ -577,7 +604,7 @@ func (r BotReport) ValidateEmployeeMessage(status RunStatus, work *BotWorkState)
 			return ErrBotInvalid
 		}
 		return nil
-	case BotEmployeeMessageFallback:
+	case BotEmployeeMessageBlocker, BotEmployeeMessageFallback:
 		if m.CandidateDigest != "" {
 			return ErrBotInvalid
 		}

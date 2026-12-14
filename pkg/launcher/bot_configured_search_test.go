@@ -57,7 +57,7 @@ func researchFixture(t *testing.T) (*botFactoryFixture, *researchTestRuntime, *B
 		t.Fatal(err)
 	}
 	f.req.Mandate = &bot.MandateExecution{Authorization: auth, Runtime: runtime, Identity: identity}
-	budget, err := bot.NewRunBudget(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
+	budget, err := bot.NewRunAccounting(store.BudgetSpec{MaxRuntimeSeconds: 60}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

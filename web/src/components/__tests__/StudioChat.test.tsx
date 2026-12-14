@@ -65,14 +65,98 @@ vi.mock('../chat/chatTypes', async original => ({
 }))
 
 // Mock react-markdown to avoid ESM issues
-vi.mock('react-markdown', () => ({
-  default: ({ children }: { children: string }) => <span>{children}</span>,
-}))
-vi.mock('remark-gfm', () => ({
-  default: () => {},
-}))
+vi.mock('react-markdown', async original => {
+  const actual = await original<typeof import('react-markdown')>()
+  return { ...actual, default: (props: import('react-markdown').Options) => props.children?.includes('SpaceX home page desktop screenshot') ? <actual.default {...props} /> : <span>{props.children}</span> }
+})
+vi.mock('remark-gfm', async original => await original())
+vi.mock('../../api/botFiles', async original => ({ ...await original<typeof import('../../api/botFiles')>(), previewBotArtifactBlob: vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' })), botFileAccess: vi.fn(() => ({ identity: 'accepted-image', freshness: 'accepted', preview: false, readBlob: vi.fn().mockResolvedValue(new Blob(['png'], { type: 'image/png' })), download: vi.fn() })) }))
 
 describe('StudioChat', () => {
+  it.each(['personal', 'team'] as const)('applies a canonical final answer and matching terminal state atomically, preserving other runs and replay (%s)', async scope => {
+    const bot = '11111111-1111-4111-8111-111111111111'
+    const home = '22222222-2222-4222-8222-222222222222'
+    const run = '33333333-3333-4333-8333-333333333333'
+    const other = '44444444-4444-4444-8444-444444444444'
+    const state = { schema_version: 1, bot_id: bot, home_session_id: home, session_id: home, run_id: run, presentation: 'home_interactive', status: 'running', state_sequence: 1, committed_at: '2026-12-01T00:00:00Z' }
+    const outcome = { schema_version: 1, publication_id: other, event_id: 'final-row', bot_id: bot, home_id: other, home_session_id: home, run_id: run, final_text: 'Useful final answer', run_state: { ...state, status: 'succeeded', state_sequence: 2 } }
+    const mount = () => render(<StudioChat theme="dark" hideSidebar initialSessionId={home} botThread={{ botId: bot, homeId: other, scope, readOnly: false, onSend: vi.fn(), runStates: [state] as any }} />)
+    let view = mount()
+    const emit = async (type: string, data: object) => act(async () => {
+      const options = vi.mocked(connectBotEvents).mock.calls.at(-1)![0] as BotStreamOptions
+      options.onReplayComplete?.()
+      options.onEvent(type, (type === 'bot_final_outcome_v1' ? { ...data, _projection: { cursor: `${home}:11`, run_id: run }, timestamp: state.committed_at, invocationId: `bot-report:${run}` } : data) as Record<string, unknown>)
+    })
+    await waitFor(() => expect(connectBotEvents).toHaveBeenCalled())
+    await emit('bot_final_outcome_v1', outcome)
+    expect(screen.getAllByText('Useful final answer')).toHaveLength(1)
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument()
+    await emit('bot_final_outcome_v1', outcome)
+    expect(screen.getAllByText('Useful final answer')).toHaveLength(1)
+    await emit('bot_run_state', { ...state, run_id: other })
+    await emit('bot_final_outcome_v1', outcome)
+    expect(screen.getByText('Working…')).toBeVisible()
+    await emit('bot_run_state', { ...state, state_sequence: 3 })
+    await emit('bot_final_outcome_v1', outcome)
+    expect(screen.getByText('Working…')).toBeVisible()
+    view.unmount()
+    view = mount()
+    await emit('bot_final_outcome_v1', outcome)
+    expect(screen.getAllByText('Useful final answer')).toHaveLength(1)
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument()
+    const fileOutcome = { ...outcome, event_id: '970927e6-8743-508b-a2a1-6b5c6ac2bc22', final_text: 'Saved final answer', file_publication: { schema_version: 1, bot_id: bot, run_id: run, home_id: other, home_session_id: home, report_sequence: 1, event_id: '970927e6-8743-508b-a2a1-6b5c6ac2bc22', summary: 'Saved final answer', artifacts: [{ id: other, home_id: other, relative_path: 'result.md', sha256: 'a'.repeat(64), size_bytes: 10, media_type: 'text/markdown', title: 'Result', preview: 'text' }] } }
+    await emit('bot_final_outcome_v1', fileOutcome)
+    await emit('bot_final_outcome_v1', fileOutcome)
+    expect(screen.getAllByText('Saved final answer')).toHaveLength(1)
+    expect(screen.getAllByRole('region', { name: 'Published files' })).toHaveLength(1)
+    const delivery = screen.getByRole('region', { name: 'Published files' })
+    expect(delivery.closest('[data-testid="agent-message-bubble"]')).not.toBeNull()
+    expect(within(delivery.closest('[data-message-index]') as HTMLElement).getByTitle('Copy')).toBeVisible()
+    expect(within(delivery.closest('[data-message-index]') as HTMLElement).getByTitle('Show raw markdown')).toBeVisible()
+    expect(delivery.closest('[data-message-index]')?.querySelector('time')).toHaveAttribute('datetime', state.committed_at)
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument()
+    view.unmount()
+  })
+  it.each(['live', 'restored'] as const)('shows floating image followed by separate Employee summary and keeps later conversation ordered (%s)', async mode => {
+    URL.createObjectURL = vi.fn(() => 'blob:accepted'); URL.revokeObjectURL = vi.fn()
+    const prose = 'I captured the page so you can review its layout.'
+    const publication = { schema_version: 1, bot_id: 'bot', run_id: 'run', home_id: 'home', home_session_id: 'bot-home', report_sequence: 1, event_id: 'accepted-image', summary: `![SpaceX home page desktop screenshot](artifact://8182bdd6-eb83-56cc-9991-f430e045ee5e)\n\n${prose}`, artifacts: [{ id: '8182bdd6-eb83-56cc-9991-f430e045ee5e', home_id: 'home', relative_path: 'capture.png', sha256: 'a'.repeat(64), size_bytes: 10, media_type: 'image/png', title: 'Capture', preview: 'download' }] }
+    const mount = () => render(<StudioChat theme="dark" hideSidebar initialSessionId="bot-home" botThread={{ botId: 'bot', scope: 'personal', readOnly: false, onSend: vi.fn() }} />)
+    let view = mount()
+    const push = async () => act(async () => {
+      const stream = vi.mocked(connectBotEvents).mock.calls.at(-1)![0]
+      if (mode === 'live') stream.onReplayComplete?.()
+      stream.onEvent('text', { text: 'Independent Employee text', invocationId: 'earlier' })
+      stream.onEvent('bot_file_publication', publication)
+      stream.onEvent('bot_file_publication', publication)
+      stream.onEvent('user_message', { text: 'Next question', eventId: 'next-user', invocationId: 'next' })
+      stream.onReplayComplete?.()
+    })
+    const check = async () => {
+       expect(await screen.findByRole('img', { name: 'Capture' })).toHaveAttribute('src', 'blob:accepted')
+       expect(screen.getAllByRole('img')).toHaveLength(1)
+       const delivery = screen.getByRole('region', { name: 'Published files' })
+       expect(delivery.closest('[data-testid="agent-message-bubble"]')).toBeNull()
+       const summary = screen.getByText(prose)
+       expect(view.container.querySelectorAll('img:not([src="blob:accepted"])')).toHaveLength(0)
+       expect(screen.queryByRole('button', { name: 'SpaceX home page desktop screenshot' })).toBeNull()
+       expect(screen.queryByText('SpaceX home page desktop screenshot')).toBeNull()
+       const summaryBubble = summary.closest('[data-testid="agent-message-bubble"]')!
+       expect(summaryBubble).not.toBeNull()
+       expect(delivery.nextElementSibling).toContainElement(summaryBubble as HTMLElement)
+       expect(view.container.textContent!.indexOf('Independent Employee text')).toBeLessThan(view.container.textContent!.indexOf(prose))
+       expect(summary.compareDocumentPosition(screen.getByText('Next question')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+       expect(within(delivery).queryByTitle('Show raw markdown')).toBeNull()
+       expect(within(delivery).queryByTitle('Copy')).toBeNull()
+       const textMessage = summaryBubble.parentElement!
+       fireEvent.click(within(textMessage).getByTitle('Show raw markdown'))
+       expect(textMessage.querySelector('pre')?.textContent).toBe(publication.summary)
+       fireEvent.click(within(textMessage).getByTitle('Show formatted'))
+    }
+    await waitFor(() => expect(connectBotEvents).toHaveBeenCalled()); await push(); await check()
+    view.unmount(); view = mount(); await push(); await check(); view.unmount()
+  })
+
   it('splits differing known invocations without restamping the earlier streaming bubble', () => {
     const first = appendStreamingAgentText([], 'First', 'bot-report:one')
     const next = appendStreamingAgentText(first, 'Second', 'bot-report:two')
@@ -687,6 +771,8 @@ describe('StudioChat', () => {
     await screen.findByTestId('home-page')
     expect(screen.getByTestId('home-page')).toBeVisible()
     expect(screen.queryByRole('region', { name: 'Bots' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Files' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New Bot' })).not.toBeInTheDocument()
     act(() => window.dispatchEvent(new CustomEvent('astonish:source-intake', { detail: { scope: 'personal', resumeId: 'hidden-intake' } })))
     expect(screen.queryByLabelText('Bot name')).not.toBeInTheDocument()
@@ -1420,12 +1506,54 @@ it.each(['dark', 'light'])('renders trusted mixed speech and canonical file deli
     expect(screen.getAllByRole('img', { name: 'Screenshot' })).toHaveLength(1)
     expect(screen.getByRole('img', { name: 'Screenshot' })).toHaveAttribute('src', 'data:image/png;base64,dXNlci1pbWFnZQ==')
     expect(screen.getAllByText('Your files are ready.')).toHaveLength(1)
-    expect(screen.queryByTestId('agent-message-bubble')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-message-bubble')).toContainElement(screen.getByRole('region', { name: 'Published files' }))
     await act(async () => stream.onEvent('error', { message: 'Fallback unavailable' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Updates unavailable')
     expect([...document.querySelectorAll('[data-artifact-id]')].map(e => e.getAttribute('data-artifact-id'))).toEqual(['z', 'a'])
     await act(async () => { stream.onEvent('bot_file_publication', { ...publication, event_id: 'fallback', summary: '', artifacts: [] }); stream.onReplayComplete?.() })
     expect(screen.getAllByText('Your files are ready.')).toHaveLength(1)
+    view.unmount()
+  }
+})
+
+it('renders Bot user attachments as file chips, not broken images, on live and restore', async () => {
+  for (const replay of [false, true]) {
+    const view = render(<StudioChat theme="dark" initialSessionId="bot-home" hideSidebar botThread={{ botId: 'bot', scope: 'personal', readOnly: true, onSend: vi.fn() }} />)
+    await waitFor(() => expect(connectBotEvents).toHaveBeenCalled())
+    const stream = vi.mocked(connectBotEvents).mock.calls.at(-1)![0]
+    await act(async () => { stream.onEvent('user_message', { text: 'Use the attached skill', eventId: 'u', attachments: [{ filename: 'SKILL.md', mimeType: 'text/markdown', size: 335872 }, { filename: 'shot.png', mimeType: 'image/png', size: 4, data: 'dXNlcg==' }] }); if (replay) stream.onReplayComplete?.() })
+    expect(screen.getByText('SKILL.md')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Screenshot' })).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'data:image/png;base64,dXNlcg==')
+    view.unmount()
+  }
+})
+
+it('renders immutable ready as a deduplicated neutral boundary before final Employee text on live and restore', async () => {
+  const artifact = { id: 'a', home_id: 'h', relative_path: 'generated/image.bin', sha256: 'a'.repeat(64), size_bytes: 1, media_type: 'application/octet-stream', title: 'Saved image' }
+  const ready = { schema_version: 1, bot_id: 'bot', run_id: 'run', home_id: 'h', home_session_id: 'bot-home', artifact_id: 'a', event_id: 'bot-artifact-ready:a', sequence: 1, ready_at: '2026-12-01T00:00:00Z', artifact, review_state: 'pending' }
+  for (const restore of [false, true]) {
+    const view = render(<StudioChat theme="dark" initialSessionId="bot-home" hideSidebar botThread={{ botId: 'bot', homeId: 'h', scope: 'personal', readOnly: false, onSend: async () => {} }} />)
+    await waitFor(() => expect(connectBotEvents).toHaveBeenCalled())
+    const options = vi.mocked(connectBotEvents).mock.calls.at(-1)![0]
+    await act(async () => {
+      if (!restore) options.onEvent('text', { text: 'Earlier segment' })
+      options.onEvent('bot_artifact_ready_v1', { ...ready, artifact_id: 'forged' })
+      options.onEvent('bot_artifact_ready_v1', ready)
+      options.onEvent('bot_artifact_ready_v1', ready)
+    })
+    expect(view.container.querySelectorAll('[data-artifact-id="a"]')).toHaveLength(1)
+    expect(screen.getByText('File available · Review pending')).toBeInTheDocument()
+    expect(screen.queryByText('Final answer')).toBeNull()
+    await act(async () => { options.onEvent('text', { text: 'Final answer' }) })
+    expect(screen.getByText('Final answer')).toBeInTheDocument()
+    if (!restore) expect(screen.getByText('Earlier segment')).toBeInTheDocument()
+    const publication = { schema_version: 1, bot_id: 'bot', run_id: 'run', home_id: 'h', home_session_id: 'bot-home', report_sequence: 1, event_id: 'accepted', summary: 'Accepted file with useful commentary.', artifacts: [{ ...artifact, preview: 'download' }] }
+    await act(async () => { options.onEvent('bot_file_publication', publication); options.onEvent('bot_file_publication', publication); options.onReplayComplete?.() })
+    expect(view.container.querySelectorAll('[data-artifact-id="a"]')).toHaveLength(1)
+    expect(screen.queryByText('File available · Review pending')).toBeNull()
+    const bubble = screen.getByText('Accepted file with useful commentary.').closest('[data-testid="agent-message-bubble"]')!
+    expect(bubble).toContainElement(view.container.querySelector('[data-artifact-id="a"]') as HTMLElement)
     view.unmount()
   }
 })

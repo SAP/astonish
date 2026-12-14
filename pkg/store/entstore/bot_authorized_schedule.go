@@ -93,8 +93,8 @@ func (s *botAuthorizedOperationRuntime) scheduleCandidate(ctx context.Context, t
 }
 
 // Check a full leap-year horizon, including cron unions and timezone/DST changes.
-// Daily and minimum-interval limits are admission ceilings; execution quota is
-// separately enforced by the mandate runtime at each dispatch.
+// Minimum-interval limits protect scheduler resources. Historical daily run counts
+// remain accounting metadata, not admission or execution allowances.
 func boundedSchedule(tr store.TriggerSpec, now time.Time, l store.BotMandateLimits) error {
 	if l.Validate() != nil {
 		return store.ErrBotForbidden
@@ -111,21 +111,9 @@ func boundedSchedule(tr store.TriggerSpec, now time.Time, l store.BotMandateLimi
 	if prev.IsZero() {
 		return store.ErrBotInvalid
 	}
-	var dayYear, dayNumber int
-	count := int64(0)
 	for i := 0; i < 600000; i++ {
 		if prev.After(until) {
 			return nil
-		}
-		utc := prev.UTC()
-		year, day := utc.Year(), utc.YearDay()
-		if year != dayYear || day != dayNumber {
-			dayYear, dayNumber = year, day
-			count = 0
-		}
-		count++
-		if count > l.MaxDailyRuns {
-			return store.ErrBotForbidden
 		}
 		next := schedule.Next(prev)
 		if next.IsZero() {

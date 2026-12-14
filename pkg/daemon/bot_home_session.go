@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -27,7 +28,10 @@ func prepareBoundBotHomeSession(ctx context.Context, backend sandbox.Backend, bi
 }
 
 // prepareExistingBotHomeSession verifies retained storage without starting compute.
-func (w *BotWorker) prepareExistingBotHomeSession(ctx context.Context, repo store.BotStore, id store.BotID) error {
+func (w *BotWorker) prepareExistingBotHomeSession(ctx context.Context, repo store.BotStore, id store.BotID) (errResult error) {
+	// Attachments are operation-owned; file bytes and authorization stay fresh.
+	ctx, endFiles := sandbox.WithBotHomeFileOperation(ctx)
+	defer func() { errResult = errors.Join(errResult, endFiles()) }()
 	b, err := repo.Get(ctx, id)
 	if err != nil {
 		return err

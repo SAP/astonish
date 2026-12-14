@@ -1,4 +1,4 @@
-{{- if .Values.sandbox.enabled }}
+{{- if or .Values.sandbox.enabled .Values.fileService.enabled }}
 {{- /* Trigger validation once, at the top of the first rendered resource. */ -}}
 {{- include "astonish.validate" . -}}
 {{- $psa := .Values.sandbox.podSecurity -}}

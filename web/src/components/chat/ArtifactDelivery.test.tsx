@@ -50,6 +50,31 @@ describe.each(surfaces)('%s artifact downloads', kind => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
+  it('restored shared-session download preserves the authorized blob bytes', async () => {
+    const blob = new Blob(['exact session bytes: 世界\nWORKSPACE_READY\n'])
+    teamFetch.mockImplementation(async (url: string) => url.includes('/content?')
+      ? { ok: true, text: async () => 'exact session bytes: 世界\nWORKSPACE_READY\n' }
+      : { ok: true, blob: async () => blob })
+    render(surface(kind, 'shared-session-restore'))
+    await download(kind)
+    await waitFor(() => expect(saveAs).toHaveBeenCalledWith(blob, 'report.md'))
+    expect(teamFetch).toHaveBeenCalledWith('/api/studio/artifacts?path=%2Ftmp%2Freport.md&session=shared-session-restore')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([403, 404, 409, 501])('keeps restored shared-session error %s on scoped transport without host fallback', async status => {
+    teamFetch.mockImplementation(async (url: string) => url.includes('/content?')
+      ? { ok: true, text: async () => '# Restored shared workspace' }
+      : { ok: false, status })
+    render(surface(kind, 'shared-session-restore'))
+    await download(kind)
+    expect(await screen.findByRole('alert')).toHaveTextContent(String(status))
+    expect(saveAs).not.toHaveBeenCalled()
+    expect(window.open).not.toHaveBeenCalled()
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+    expect(teamFetch).toHaveBeenCalledWith('/api/studio/artifacts?path=%2Ftmp%2Freport.md&session=shared-session-restore')
+  })
+
   it('shows denied download errors without falling back to a direct URL', async () => {
     teamFetch.mockImplementation(async (url: string) => url.includes('/content?')
       ? { ok: true, text: async () => '# Report content' }
@@ -109,4 +134,17 @@ it('Bot adapter uses native download and disables unsupported PDF conversion', a
   expect(saveAs).not.toHaveBeenCalled(); expect(teamFetch).not.toHaveBeenCalled()
   const signal = access.readPreview.mock.calls[0][0]
   view.unmount(); expect(signal.aborted).toBe(true)
+})
+
+it('ordinary Chat images use the same original-download combobox and Escape dialog', async () => {
+ URL.createObjectURL = vi.fn(() => 'blob:image'); URL.revokeObjectURL = vi.fn()
+ const close = vi.fn()
+ const image = { path: '/tmp/capture.png', fileName: 'capture.png', fileType: 'Image', toolName: 'write_file' }
+ const view = render(<FilePanel artifacts={[image]} initialPath={image.path} sessionId="restored/session" onClose={close} />)
+ expect(await screen.findByRole('dialog', { name: 'Preview capture.png' })).toBeVisible()
+ fireEvent.change(screen.getByRole('combobox', { name: 'Download image' }), { target: { value: 'original' } })
+ await waitFor(() => expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), 'capture.png'))
+ expect(teamFetch).toHaveBeenCalledWith('/api/studio/artifacts?path=%2Ftmp%2Fcapture.png&session=restored%2Fsession')
+ fireEvent.keyDown(document, { key: 'Escape' }); expect(screen.queryByRole('dialog')).toBeNull()
+ view.unmount()
 })

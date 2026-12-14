@@ -68,7 +68,6 @@ func TestStreamMultipleToolsCommittedTogether(t *testing.T) {
 
 func TestStreamRejectsIncompleteAndMalformedTools(t *testing.T) {
 	cases := map[string]string{
-		"empty argument delta":  streamEvents(toolStart, `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`, toolStop, messageStop),
 		"unexpected tool delta": streamEvents(toolStart, `{"type":"content_block_delta","index":0,"delta":{"type":"bogus","partial_json":"{}"}}`, toolStop, messageStop),
 		"empty":                 "",
 		"text EOF":              streamEvents(textDelta),
@@ -105,6 +104,8 @@ func TestStreamStopReasons(t *testing.T) {
 		return `{"type":"message_delta","delta":{"stop_reason":"` + reason + `"},"usage":{"output_tokens":9}}`
 	}
 	populated := `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"echo hello\"}"}}`
+	emptyArgs := `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`
+	cutArgs := `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"code\":\"const t="}}`
 	cases := []struct {
 		name    string
 		events  []string
@@ -122,6 +123,9 @@ func TestStreamStopReasons(t *testing.T) {
 		{"truncation then usage only", []string{toolStart, toolStop, stopReason("max_tokens"), `{"type":"message_delta","usage":{"output_tokens":10}}`, messageStop}, "max_tokens", 0},
 		{"valid populated tool", []string{toolStart, populated, toolStop, stopReason("tool_use"), messageStop}, "", 1},
 		{"valid empty tool", []string{toolStart, toolStop, stopReason("tool_use"), messageStop}, "", 1},
+		{"no-argument tool with empty delta", []string{toolStart, emptyArgs, toolStop, stopReason("tool_use"), messageStop}, "", 1},
+		{"max_tokens cuts tool JSON", []string{toolStart, cutArgs, toolStop, stopReason("max_tokens"), messageStop}, "max_tokens", 0},
+		{"malformed tool JSON", []string{toolStart, cutArgs, toolStop, stopReason("tool_use"), messageStop}, "expected complete JSON object", 0},
 		{"valid end turn", []string{stopReason("end_turn"), messageStop}, "", 0},
 		{"valid stop sequence", []string{stopReason("stop_sequence"), messageStop}, "", 0},
 		{"legacy omitted reason", []string{toolStart, toolStop, messageStop}, "", 1},

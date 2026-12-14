@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -19,16 +20,21 @@ import (
 	"github.com/gorilla/mux"
 )
 
-// Real HTTP + scoped SQLite; only authentication is controlled by this fixture.
+// Real HTTP + scoped SQLite with controlled authentication and private content.
+// Reopens retain in-process private-content state, not physical file durability.
 func TestBotUnfinishedIntakeHTTPAcceptance(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	cfg := entstore.Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir}
+	state := botfiles.NewMemoryState()
 	base, db, err := entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	if err := botfiles.NewMemory(t, state).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "intake-http", Name: "Intake", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)
@@ -190,6 +196,9 @@ func TestBotUnfinishedIntakeHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := botfiles.NewMemory(t, state).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	server = start()
 	for scope, id := range ids {
 		path := "/api/studio/bots/intake/" + id + "?scope=" + scope
@@ -237,6 +246,9 @@ func TestBotUnfinishedIntakeHTTPAcceptance(t *testing.T) {
 	}
 	base, db, err = entstore.NewPlatformServices(ctx, cfg)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := botfiles.NewMemory(t, state).Install(db); err != nil {
 		t.Fatal(err)
 	}
 	server = start()

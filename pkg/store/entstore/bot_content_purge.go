@@ -26,14 +26,21 @@ func (c *botContentCodec) purgeStaging(ctx context.Context, rec botStoredRecord)
 	if err != nil {
 		return err
 	}
-	disk, ok := content.(*botDiskContent)
-	if !ok {
-		return errors.Join(store.ErrBotUnsupported, content.Close())
+	defer content.Close()
+	switch staging := content.(type) {
+	case *botDiskContent:
+		if staging.scope.BotID != rec.Bot.ID || staging.scope.OwnerID != rec.Bot.OwnerID.String() || staging.scope.IntakeID != uuid.Nil {
+			return store.ErrBotForbidden
+		}
+		return staging.purgeNamespace(ctx)
+	case *botServiceContent:
+		if staging.scope.BotID != rec.Bot.ID || staging.scope.OwnerID != rec.Bot.OwnerID.String() || staging.scope.IntakeID != uuid.Nil {
+			return store.ErrBotForbidden
+		}
+		return staging.purgeNamespace(ctx)
+	default:
+		return store.ErrBotUnsupported
 	}
-	if disk.scope.BotID != rec.Bot.ID || disk.scope.OwnerID != rec.Bot.OwnerID.String() || disk.scope.IntakeID != uuid.Nil {
-		return errors.Join(store.ErrBotForbidden, disk.Close())
-	}
-	return errors.Join(disk.purgeNamespace(ctx), disk.Close())
 }
 
 // purgeNamespace unlinks only the exact Bot namespace. It deliberately does not

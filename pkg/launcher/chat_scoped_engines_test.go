@@ -653,3 +653,60 @@ func TestChatRuntimeScopedFlowCancellationCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestChatRuntimeFinalViewRetainsScopedEngineCatalog(t *testing.T) {
+	deps := runtimeFlowDrillDeps(t)
+	calls := 0
+	fixture, err := functiontool.New(functiontool.Config{Name: "hidden_engine_fixture"}, func(tool.Context, struct{}) (map[string]any, error) { calls++; return map[string]any{"ok": true}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.Catalog.Groups["hidden"] = &agent.ToolGroup{Name: "hidden", Tools: []tool.Tool{fixture}}
+	deps.FlowRunnerAccess = &runtimeFlowAccess{run: func(ctx context.Context) (*tools.FlowRunResult, error) {
+		g := agent.RequestMCPGroupsFromContext(ctx)["hidden"]
+		if g == nil || len(g.Tools) != 1 {
+			t.Fatal("engine lost full guarded catalog")
+		}
+		guarded, ok := g.Tools[0].(*chatRuntimeTool)
+		if !ok {
+			t.Fatal("engine lost guarded identity")
+		}
+		if _, err := guarded.Run(runtimeFlowDrillContext{runtimeTestToolContext{lifetime: ctx}}, map[string]any{}); err != nil {
+			return nil, err
+		}
+		return &tools.FlowRunResult{Status: "completed"}, nil
+	}}
+	revoked := false
+	hooks := ChatRuntimeHooks{Context: runtimeFlowDrillBinding(func(ctx context.Context) (context.Context, error) {
+		if revoked {
+			return nil, errRuntimeTestDenied
+		}
+		return store.WithFlowStore(ctx, &runtimeFlowDrillStore{}), nil
+	}), FinalizeToolView: func(_ context.Context, v ChatToolView) (ChatToolView, error) {
+		var selected []tool.Tool
+		for _, t := range v.Tools {
+			if t.Name() == "run_flow" {
+				selected = append(selected, t)
+			}
+		}
+		return ChatToolView{Tools: selected, Direct: true}, nil
+	}}
+	runtime, err := NewScopedChatRuntime(t.Context(), deps, hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Cleanup()
+	if runtime.ChatAgent.ToolIndex.GetToolEntry("hidden_engine_fixture") != nil {
+		t.Fatal("hidden execution leaked to model")
+	}
+	if _, err := runtimeFlowDrillInvoke(runtime, t.Context(), "run_flow"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("actual hidden guarded tool calls=%d", calls)
+	}
+	revoked = true
+	if _, err := runtimeFlowDrillInvoke(runtime, t.Context(), "run_flow"); err == nil || calls != 1 {
+		t.Fatal("narrowed engine bypassed live revocation")
+	}
+}

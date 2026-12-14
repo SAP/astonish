@@ -56,6 +56,8 @@ type deferredToolResolver struct {
 
 type unresolvedToolTargetError struct{ name string }
 
+func (e *unresolvedToolTargetError) OperationalBlockerReason() string { return "tool_unavailable" }
+
 func (e *unresolvedToolTargetError) Error() string {
 	return fmt.Sprintf("tool %q was not found in the available catalog", e.name)
 }

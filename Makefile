@@ -33,8 +33,11 @@ help:
 	@echo "  make daemon          - Run Astonish (serves Studio UI)"
 	@echo "  make daemon-dev      - Run with live UI reload"
 	@echo "  make test            - Run full untagged Go suite + frontend tests"
-	@echo "  make test-pr         - Run fast review Go selection + frontend tests"
+	@echo "  make test-pr         - Run fast review Go selection + frontend tests (Linux container on macOS)"
+	@echo "  make test-pr-linux   - Run test-pr inside the Linux test-runner container"
 	@echo "  make test-controlled - Run manifest-listed controlled integration journeys"
+	@echo "  make test-unified-files - Strict shared-files acceptance (Docker + Kubernetes)"
+	@echo "  make test-compute-lifecycle - Strict warm compute acceptance (Docker + Kubernetes)"
 	@echo "  make test-unit       - Same as 'make test'"
 	@echo "  make test-integration - Run integration tests (needs ASTONISH_TEST_DSN)"
 	@echo "  make test-e2e        - Run E2E tests (needs live LLM + DB + e2e k8s infra)"
@@ -182,14 +185,36 @@ test-unit:
 	@echo "All untagged Go and frontend tests passed!"
 
 # Review selection intentionally omits controlled integration; see docs/TESTING.md.
-.PHONY: test-pr test-controlled
-test-pr:
+# Several fast-tier roots need Linux (shared file service, openat2, Linux
+# fixture stages). On macOS test-pr delegates to the identical test-pr-native
+# commands inside a privileged Linux container (scripts/test-pr-linux.sh).
+.PHONY: test-pr test-pr-native test-pr-linux test-controlled
+ifeq ($(shell uname -s),Darwin)
+test-pr: test-pr-linux
+else
+test-pr: test-pr-native
+endif
+
+test-pr-native:
 	python3 -m unittest discover -s tests/testtiers -p '*_test.py'
 	python3 tests/testtiers/runner.py fast --count 1
 	cd $(WEB_DIR) && npm test -- --run
 
+test-pr-linux:
+	./scripts/test-pr-linux.sh
+
 test-controlled:
 	python3 tests/testtiers/runner.py controlled --count 1
+
+# Strict shared-files release gate: both real backends are mandatory by default.
+# These commands neither provision a cluster nor treat missing prerequisites as pass.
+UNIFIED_FILES_BACKEND ?= all
+.PHONY: test-unified-files test-compute-lifecycle
+test-unified-files:
+	python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend $(UNIFIED_FILES_BACKEND) --report /tmp/astonish-unified-files-$(UNIFIED_FILES_BACKEND).json
+
+test-compute-lifecycle:
+	python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend $(UNIFIED_FILES_BACKEND) --report /tmp/astonish-compute-$(UNIFIED_FILES_BACKEND).json
 
 # PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
 # Excluded from CI (gated behind the `pty` build tag); run locally.

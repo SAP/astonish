@@ -31,7 +31,7 @@ func TestCodeSessionDeleteConfirmationAndCancellation(t *testing.T) {
 			t.Fatal("delete must require confirmation")
 		}
 		plain := stripANSI(m.renderSessionsOverlay())
-		for _, want := range []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Code returns to the original checkout"} {
+		for _, want := range []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and your branches are preserved; the workspace's managed branch is removed", "Code returns to the original checkout"} {
 			if !strings.Contains(plain, want) {
 				t.Fatalf("missing %q in %s", want, plain)
 			}

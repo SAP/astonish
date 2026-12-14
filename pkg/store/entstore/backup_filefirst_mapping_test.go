@@ -18,7 +18,130 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
+	adksession "google.golang.org/adk/session"
 )
+
+func TestBackupFileFirstMappingArtifactRegistry(t *testing.T) {
+	r, owner, worker, q := artifactFixture(t, store.BotScopePersonal)
+	a, err := r.CommitArtifact(worker, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := r.db.GetBot(owner, a.BotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *a.ContentRef
+	next.Scope.OrgID = "destination"
+	next.Scope.OwnerID = uuid.NewString()
+	state := &fileFirstRestoreState{mapping: newFileFirstMapping(), homes: map[store.BotID]fileFirstBot{a.BotID: {Bot: store.Bot{Home: store.BotHomeBinding{ID: uuid.New()}, HomeSessionID: uuid.New()}}}}
+	state.mapping.refs[*a.ContentRef] = next
+	row := map[string]any{"id": a.BotID.String(), "data": rec.Metadata}
+	if err = mapFileFirstRow("bots", row, state); err != nil {
+		t.Fatal(err)
+	}
+	data, err := backupDocument(row, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := readBotArtifacts(a.BotID, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range registry.Entries {
+		if *got.ContentRef != next || got.HomeID != state.homes[a.BotID].Bot.Home.ID || got.ReviewState != store.BotArtifactReviewUnverified {
+			t.Fatal("restore did not remap data-only artifact")
+		}
+	}
+	if data["create_hash"] != rec.Metadata["create_hash"] {
+		t.Fatal("unrelated metadata lost")
+	}
+	payload, err := json.Marshal(a.Ready())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := botActivityContent{Activity: store.BotActivity{BotID: a.BotID, Kind: store.BotActivityReport, Payload: payload}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped, err := mapFileFirstBody(botBackupObject{Codec: botBackupActivity}, raw, state.mapping.refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped, err = remapReadyBody(botBackupActivity, mapped, state.homes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(mapped, &body); err != nil {
+		t.Fatal(err)
+	}
+	var ready store.BotArtifactReady
+	if err = json.Unmarshal(body.Activity.Payload, &ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready.Validate() != nil || ready.HomeID != state.homes[a.BotID].Bot.Home.ID || ready.HomeSessionID != state.homes[a.BotID].Bot.HomeSessionID || *ready.Artifact.ContentRef != next || ready.ReviewState != store.BotArtifactReviewUnverified {
+		t.Fatal("ready projection not remapped")
+	}
+	sessionBody := botSessionEventContent{BotID: a.BotID, Event: &adksession.Event{ID: a.Ready().EventID}}
+	sessionBody.Event.Actions.StateDelta = map[string]any{store.BotArtifactReadyKey: a.Ready()}
+	raw, err = json.Marshal(sessionBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped, err = mapFileFirstBody(botBackupObject{Codec: botBackupSession}, raw, state.mapping.refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped, err = remapReadyBody(botBackupSession, mapped, state.homes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(mapped, &sessionBody); err != nil {
+		t.Fatal(err)
+	}
+	if err = botBackupDecodeValue(sessionBody.Event.Actions.StateDelta[store.BotArtifactReadyKey], &ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready.Validate() != nil || ready.HomeID != state.homes[a.BotID].Bot.Home.ID || *ready.Artifact.ContentRef != next {
+		t.Fatal("session ready projection not remapped")
+	}
+	// SQL runtime bodies are Chat maps, not the retained container above.
+	eventMap, err := adkEventToMap(&adksession.Event{ID: a.Ready().EventID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventMap["Actions"] = map[string]any{"StateDelta": map[string]any{store.BotArtifactReadyKey: a.Ready(), "private": "retained"}}
+	raw, err = json.Marshal(eventMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline := &botSessionEventRecord{BotID: a.BotID, botRuntimeInline: runtimeInline(raw)}
+	inline.Scope = a.ContentRef.Scope
+	state.mapping.scopes[inline.Scope] = next.Scope
+	if err = mapFileFirstInline(inline, state.mapping); err != nil {
+		t.Fatal(err)
+	}
+	if err = remapReadyHome(inline, state); err != nil {
+		t.Fatal(err)
+	}
+	if err = validateRuntimePayload(inline.botRuntimeInline); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(inline.Inline, &eventMap); err != nil {
+		t.Fatal(err)
+	}
+	decodedEvent, err := eventDataToADKEvent(eventMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = botBackupDecodeValue(decodedEvent.Actions.StateDelta[store.BotArtifactReadyKey], &ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready.Validate() != nil || ready.HomeID != state.homes[a.BotID].Bot.Home.ID || *ready.Artifact.ContentRef != next || decodedEvent.Actions.StateDelta["private"] != "retained" || inline.Scope != next.Scope {
+		t.Fatal("inline ready projection or opaque Chat state not preserved")
+	}
+}
 
 func TestBackupFileFirstMappingAdmissionScrubAndRerestore(t *testing.T) {
 	r, owner, worker, lease, home := executorFixture(t, store.BotScopeTeam)

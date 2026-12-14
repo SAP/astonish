@@ -12,7 +12,9 @@ import (
 // The publication transaction has resolved actual speech eligibility. No report
 // prose crosses this boundary, and the receipt's sequence fences replay.
 func appendNeutralTerminalPublication(ctx context.Context, tx botDB, rec *botStoredRecord, source store.BotRun, at time.Time) error {
-	if source.Status != store.RunPartial && source.Status != store.RunFailed {
+	// Interrupted runs (the worker lost its lease, e.g. while the host slept)
+	// have no Employee answer either; the owner must still be told.
+	if source.Status != store.RunPartial && source.Status != store.RunFailed && source.Status != store.RunInterrupted {
 		return nil
 	}
 	saved, err := tx.ReadRun(ctx, source.BotID, source.ID)

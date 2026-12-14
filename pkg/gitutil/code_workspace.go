@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 )
@@ -78,6 +79,11 @@ type WorkspaceRecord struct {
 	Sessions      []SessionBinding  `json:"sessions,omitempty"`
 	CreatedAt     time.Time         `json:"created_at"`
 	LastError     string            `json:"last_error,omitempty"`
+	// SourceBranch is the branch reintegration merges into (the original
+	// checkout's branch at creation). WorkspaceBranch is the managed branch
+	// owned by this checkout; only it is deleted with the session.
+	SourceBranch    string `json:"source_branch,omitempty"`
+	WorkspaceBranch string `json:"workspace_branch,omitempty"`
 }
 type WorkspaceCreateOptions struct {
 	SourceDir string
@@ -109,7 +115,7 @@ func (m *CodeWorkspaceManager) Root() string { return m.root }
 func workspaceGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// Ignore caller Git routing variables: never accidentally operate on another index/repository.
-	for _, v := range os.Environ() {
+	for _, v := range secretenv.Environ() {
 		if !strings.HasPrefix(v, "GIT_") {
 			cmd.Env = append(cmd.Env, v)
 		}
@@ -225,6 +231,15 @@ func (m *CodeWorkspaceManager) Create(ctx context.Context, o WorkspaceCreateOpti
 	}
 	r := &WorkspaceRecord{Version: 1, ID: uuid.NewString(), Project: project, SourceRoot: p.OriginalRoot, CopyMode: o.CopyMode, State: WorkspacePreparing, BaseCommit: base, CreatedAt: time.Now().UTC()}
 	r.Root = filepath.Join(m.root, p.ID, "worktrees", r.ID)
+	if ref == "HEAD" {
+		r.SourceBranch = workspaceCurrentBranch(ctx, p.OriginalRoot)
+	} else if _, err := workspaceGit(ctx, p.OriginalRoot, nil, "show-ref", "--verify", "--quiet", "refs/heads/"+ref); err == nil {
+		r.SourceBranch = ref
+	}
+	r.WorkspaceBranch = WorkspaceBranchPrefix + r.ID[:8]
+	if e = validWorkspaceBranchName(ctx, p.OriginalRoot, r.WorkspaceBranch); e != nil {
+		return nil, e
+	}
 	source, e := canonicalWorkspacePath(o.SourceDir)
 	if e != nil {
 		return nil, e
@@ -271,7 +286,7 @@ func (m *CodeWorkspaceManager) Create(ctx context.Context, o WorkspaceCreateOpti
 		}
 		return r, err
 	}
-	if _, e = workspaceGit(ctx, p.OriginalRoot, nil, "worktree", "add", "--detach", r.Root, base); e != nil {
+	if _, e = workspaceGit(ctx, p.OriginalRoot, nil, "worktree", "add", "-b", r.WorkspaceBranch, r.Root, base); e != nil {
 		return fail(e)
 	}
 	r.GitDir, e = workspaceGit(ctx, r.Root, nil, "rev-parse", "--absolute-git-dir")

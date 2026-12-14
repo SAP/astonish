@@ -53,7 +53,9 @@ func TestCodeSessionDeletionWorkspace(t *testing.T) {
 			var other string
 			if shared {
 				other = seedSession(t, b, "Keep workspace")
-				if err := b.bindCodeWorkspaceSession(ctx, other); err != nil {
+				// Legacy shared registries predate 1:1 ownership; new binding
+				// writes refuse a second conversation, so seed it directly.
+				if err := w.manager.BindSession(ctx, w.project, w.record.ID, gitutil.SessionBinding{SessionID: other, AppName: codeAppName, UserID: b.effectiveUserID()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -138,7 +140,7 @@ func TestCodeSessionDeletionFailureReopenRetry(t *testing.T) {
 			}
 			bindings := append([]gitutil.SessionBinding(nil), records[0].Sessions...)
 			workspaceLaunchGit(t, dir, "branch", "keep-retry")
-			beforeBranches := workspaceLaunchGit(t, dir, "show-ref", "--heads")
+			beforeBranches := userBranches(t, dir)
 			beforeFiles := workspaceLaunchGit(t, dir, "diff", "HEAD")
 			beforeStatus := workspaceLaunchGit(t, dir, "status", "--porcelain")
 			w.close()
@@ -210,7 +212,7 @@ func TestCodeSessionDeletionFailureReopenRetry(t *testing.T) {
 			if _, err := os.Stat(transcript); !os.IsNotExist(err) {
 				t.Fatalf("transcript retained: %v", err)
 			}
-			if got := workspaceLaunchGit(t, dir, "show-ref", "--heads"); got != beforeBranches {
+			if got := userBranches(t, dir); got != beforeBranches {
 				t.Fatalf("original branches changed: %s -> %s", beforeBranches, got)
 			}
 			if workspaceLaunchGit(t, dir, "diff", "HEAD") != beforeFiles || workspaceLaunchGit(t, dir, "status", "--porcelain") != beforeStatus {
@@ -258,4 +260,17 @@ func TestCodeSessionDeletionActiveAndBusy(t *testing.T) {
 	if err := b.DeleteSession(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// userBranches lists branches excluding managed astonish/ws-* branches, which
+// are deliberately removed together with their session's checkout.
+func userBranches(t *testing.T, dir string) string {
+	t.Helper()
+	var keep []string
+	for _, line := range strings.Split(workspaceLaunchGit(t, dir, "show-ref", "--heads"), "\n") {
+		if !strings.Contains(line, "refs/heads/"+gitutil.WorkspaceBranchPrefix) {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
 }

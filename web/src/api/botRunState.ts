@@ -6,6 +6,8 @@ export const RunStatus = { Queued: 'queued', Running: 'running', Waiting: 'waiti
 export const BotTerminalReason = { NoAnswer: 'no_eligible_answer' } as const
 export interface BotRunState {
   terminal_reason?: typeof BotTerminalReason[keyof typeof BotTerminalReason]
+  /** Canonical server-built explanation and next step for a no-answer terminal state. */
+  terminal_message?: string
   progress?: BotProgressProjection; committed_at?: string
   work?: BotRun['work']
   schema_version: number; bot_id: string; run_id: string; session_id: string; home_session_id: string
@@ -16,6 +18,7 @@ export function botNeutralTerminalLabel(state: BotRunState): string {
   if (state.terminal_reason !== BotTerminalReason.NoAnswer) return ''
   if (state.status === RunStatus.Partial) return 'Partially completed — no Employee answer available'
   if (state.status === RunStatus.Failed) return 'Failed — no Employee answer available'
+  if (state.status === RunStatus.Interrupted) return 'Interrupted — the run stopped before finishing'
   return ''
 }
 export const botRunOpen = (state: BotRunState) => ([RunStatus.Queued, RunStatus.Running, RunStatus.Waiting, RunStatus.Interrupted] as BotRun['status'][]).includes(state.status)

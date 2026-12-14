@@ -1,32 +1,37 @@
 package k8s
 
 import (
+	"bufio"
 	"context"
-	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
-	"io"
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	k8stesting "k8s.io/client-go/testing"
-	"k8s.io/client-go/tools/remotecommand"
-	"net/url"
-	"strings"
-	"testing"
 )
 
+// Retained for compiled workspace tests outside the selected Files gate. This
+// fixture creates compute explicitly; no file operation provisions it.
 func warmHomeFilesFixture(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding, *fake.Clientset) {
 	t.Helper()
-	b, h := homeBackend(t)
-	id := "canonical"
-	if _, err := b.CreateSession(t.Context(), sandbox.SessionSpec{SessionID: id, BotHome: h, TemplateID: sandbox.BaseTemplateID}); err != nil {
+	b, h := sharedHomeFilesBackend(t, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+		t.Error("workspace fixture unexpectedly dispatched public storage")
+	})
+	client := b.client.(*fake.Clientset)
+	t.Cleanup(client.ClearActions)
+	if _, err := b.CreateSession(t.Context(), sandbox.SessionSpec{SessionID: "canonical", BotHome: h, TemplateID: sandbox.BaseTemplateID}); err != nil {
 		t.Fatal(err)
 	}
-	client := b.client.(*fake.Clientset)
-	pod, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), podNameForSession(id), metav1.GetOptions{})
+	pod, err := client.CoreV1().Pods(b.cfg.Namespace).Get(t.Context(), podNameForSession("canonical"), metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +41,7 @@ func warmHomeFilesFixture(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding, *
 	if _, err = client.CoreV1().Pods(b.cfg.Namespace).Update(t.Context(), pod, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = b.BindBotHomeSession(h, id); err != nil {
+	if err = b.BindBotHomeSession(h, "canonical"); err != nil {
 		t.Fatal(err)
 	}
 	b.restConfig = &rest.Config{Host: "https://fake.invalid"}
@@ -44,32 +49,62 @@ func warmHomeFilesFixture(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding, *
 	return b, h, client
 }
 
+func TestBotHomeSessionCancellationBeforeStorage(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unconfigured", true: "configured"}[configured], func(t *testing.T) {
+			b := &K8sBackend{}
+			var calls atomic.Int32
+			if configured {
+				b, _ = sharedHomeFilesBackend(t, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+					calls.Add(1)
+					t.Error("cancelled provisioning reached storage")
+				})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			scope := sandbox.BotHomeScope{UserID: "owner", BotID: "bot"}
+			if h, err := b.EnsureBotHomeSession(ctx, scope, "session"); !errors.Is(err, context.Canceled) || h != nil {
+				t.Fatalf("cancelled session provisioning: %v %v", h, err)
+			}
+			if h, err := b.EnsureBotHome(ctx, scope); !errors.Is(err, context.Canceled) || h != nil {
+				t.Fatalf("cancelled home provisioning: %v %v", h, err)
+			}
+			if calls.Load() != 0 {
+				t.Fatal("cancelled request performed storage I/O")
+			}
+		})
+	}
+}
+
+// File requests never inspect, attach to or own canonical compute, even when it
+// exists. Compute admission and its public-only storage scope are separate.
 func TestBotHomeFilesWarmNoHelperOrSessionDelete(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "read", true: "cancel"}[cancelled], func(t *testing.T) {
-			b, h, client := warmHomeFilesFixture(t)
+			var calls atomic.Int32
+			b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, r *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				calls.Add(1)
+				sharedHomeFrame(w, 1, []byte("{\"path\":\"x\",\"size_bytes\":2}\n"))
+				_ = http.NewResponseController(w).Flush()
+				if cancelled {
+					_, _ = io.Copy(io.Discard, r.Body)
+					return
+				}
+				sharedHomeFrame(w, 1, []byte("ok"))
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+			})
+			if err := b.BindBotHomeSession(h, "canonical"); err != nil {
+				t.Fatal(err)
+			}
+			client := b.client.(*fake.Clientset)
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podNameForSession("canonical"), Namespace: b.cfg.Namespace, UID: "physical-session"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			if err := client.Tracker().Add(pod); err != nil {
+				t.Fatal(err)
+			}
+			// Provisioning initializes the admission ledger; measure file I/O only.
+			client.ClearActions()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			b.execExecutorFactory = func(_ *rest.Config, _ string, u *url.URL) (remoteExecutor, error) {
-				if !strings.Contains(u.Path, podNameForSession("canonical")) || !strings.Contains(strings.Join(u.Query()["command"], " "), mountBotHomeScope) {
-					t.Fatal("not canonical scoped dispatch")
-				}
-				return homeReadExecutor(func(ctx context.Context, o remotecommand.StreamOptions) error {
-					var q map[string]any
-					if err := json.NewDecoder(o.Stdin).Decode(&q); err != nil {
-						return err
-					}
-					if err := json.NewEncoder(o.Stdout).Encode(store.BotFileEntry{Path: "x", SizeBytes: 2}); err != nil {
-						return err
-					}
-					if cancelled {
-						<-ctx.Done()
-						return ctx.Err()
-					}
-					_, err := io.WriteString(o.Stdout, "ok")
-					return err
-				}), nil
-			}
 			stream, err := b.OpenBotHomeFile(ctx, h, "x", store.BotFileRange{})
 			if err != nil {
 				t.Fatal(err)
@@ -77,87 +112,109 @@ func TestBotHomeFilesWarmNoHelperOrSessionDelete(t *testing.T) {
 			if cancelled {
 				cancel()
 			} else {
-				got, err := io.ReadAll(stream)
-				if err != nil || string(got) != "ok" {
-					t.Fatalf("%q %v", got, err)
+				raw, err := io.ReadAll(stream)
+				if err != nil || string(raw) != "ok" {
+					t.Fatalf("%q %v", raw, err)
 				}
 			}
-			_ = stream.Close()
-			for _, a := range client.Actions() {
-				if a.GetVerb() != "get" {
-					t.Fatalf("warm storage mutated Kubernetes: %s %s", a.GetVerb(), a.GetResource().Resource)
-				}
+			closeErr := stream.Close()
+			if cancelled && closeErr == nil {
+				t.Fatal("cancelled stream lost terminal failure")
 			}
-			if len(homeReservations(t, b, h)) != 1 {
-				t.Fatal("session admission released")
+			if err := stream.Close(); !errors.Is(err, closeErr) {
+				t.Fatalf("close changed terminal: %v -> %v", closeErr, err)
+			}
+			if calls.Load() != 1 {
+				t.Fatal("stream replayed")
+			}
+			obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, pod.Name)
+			if err != nil || obj.(*corev1.Pod).UID != pod.UID {
+				t.Fatalf("file close changed compute: %v", err)
+			}
+			if value, ok := b.botFileSessions.Load(*h); !ok || value != "canonical" {
+				t.Fatal("file close released session binding")
+			}
+			if len(client.Actions()) != 0 {
+				t.Fatalf("files inspected or mutated compute: %+v", client.Actions())
 			}
 		})
 	}
 }
 
+// Previously file reads checked executor UID/scope and fell back to helpers on
+// absence. Those checks now guard executor admission only; file access is always
+// scoped signed HTTP, never a fallback triggered by a compute error.
 func TestBotHomeFilesWarmRejectChangedTarget(t *testing.T) {
-	for _, mode := range []string{"uid", "scope", "duplicate", "fence", "missing", "uid-env", "scope-shadow"} {
+	for _, mode := range []string{"scope", "duplicate", "missing", "scope-shadow", "private-root", "shared-root", "claim-alias", "init-mount", "metadata"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h, client := warmHomeFilesFixture(t)
-			gets := 0
-			client.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-				obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("pods"), b.cfg.Namespace, a.(k8stesting.GetAction).GetName())
-				if err != nil {
-					return true, nil, err
-				}
-				p := obj.(*corev1.Pod).DeepCopy()
-				gets++
-				switch mode {
-				case "uid":
-					if gets > 1 {
-						p.UID = "replacement"
-					}
-				case "scope":
-					p.Spec.Containers[0].VolumeMounts[len(p.Spec.Containers[0].VolumeMounts)-1].SubPath = "foreign"
-				case "duplicate":
-					p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, p.Spec.Containers[0].VolumeMounts[len(p.Spec.Containers[0].VolumeMounts)-1])
-				case "uid-env":
-					for i := range p.Spec.Containers[0].Env {
-						if p.Spec.Containers[0].Env[i].Name == "ASTONISH_POD_UID" {
-							p.Spec.Containers[0].Env[i].ValueFrom = nil
-							p.Spec.Containers[0].Env[i].Value = "spoof"
-						}
-					}
-				case "scope-shadow":
-					p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "foreign", MountPath: mountBotHomeScope})
-				case "missing":
-					p.Status.Phase = corev1.PodPending
-				}
-				return true, p, nil
+			b, h := sharedHomeFilesBackend(t, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, g sandbox.FileServiceGrant) {
+				sharedHomeFrame(w, 1, []byte("{\"path\":\"x\",\"size_bytes\":2}\n"))
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
 			})
-			if mode == "fence" {
-				cm, err := client.CoreV1().ConfigMaps(b.cfg.Namespace).Get(t.Context(), botHomeFenceName(h), metav1.GetOptions{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				cm.Data["state"] = string(botHomeDeleting)
-				if _, err = client.CoreV1().ConfigMaps(b.cfg.Namespace).Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
-					t.Fatal(err)
+			pod, err := b.buildPodManifest(sandbox.SessionSpec{SessionID: "canonical", BotHome: h, TemplateID: sandbox.BaseTemplateID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.validatePodBotHome(pod, h); err != nil {
+				t.Fatalf("valid public executor rejected: %v", err)
+			}
+			index := -1
+			for i, m := range pod.Spec.Containers[0].VolumeMounts {
+				if m.Name == volumeBotHome {
+					index = i
 				}
 			}
-			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) {
-				t.Fatal("unsafe target dispatched")
-				return nil, nil
+			if index < 0 {
+				t.Fatal("missing public executor mount")
 			}
-			if _, err := b.StatBotHomeFile(t.Context(), h, "x"); err == nil {
-				t.Fatal("unsafe target accepted")
+			public, err := b.botStorage.PublicSubpath(h)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, a := range client.Actions() {
-				if a.GetResource().Resource == "pods" && (a.GetVerb() == "create" || a.GetVerb() == "delete") {
-					t.Fatal("warm failure created or deleted pod")
-				}
+			if pod.Spec.Containers[0].VolumeMounts[index].SubPath != public {
+				t.Fatal("executor not public-scoped")
+			}
+			switch mode {
+			case "scope":
+				pod.Spec.Containers[0].VolumeMounts[index].SubPath = "foreign/public"
+			case "duplicate":
+				pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, pod.Spec.Containers[0].VolumeMounts[index])
+			case "missing":
+				pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts[:index], pod.Spec.Containers[0].VolumeMounts[index+1:]...)
+			case "scope-shadow":
+				pod.Spec.Containers[0].VolumeMounts[index].SubPathExpr = "$(FOREIGN)"
+			case "private-root":
+				pod.Spec.Containers[0].VolumeMounts[index].SubPath = public[:len(public)-len("public")] + "private"
+			case "shared-root":
+				pod.Spec.Containers[0].VolumeMounts[index].SubPath = ""
+			case "claim-alias":
+				pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "alias", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.botStorage.Volume}}})
+			case "init-mount":
+				pod.Spec.InitContainers = append(pod.Spec.InitContainers, corev1.Container{Name: "unsafe", VolumeMounts: []corev1.VolumeMount{pod.Spec.Containers[0].VolumeMounts[index]}})
+			case "metadata":
+				pod.Annotations[annotationBotHome] = "foreign"
+			}
+			if err := b.validatePodBotHome(pod, h); err == nil {
+				t.Fatal("unsafe executor scope accepted")
+			}
+			// Unsafe or missing compute does not change storage authority or trigger exec.
+			if err := b.BindBotHomeSession(h, "canonical"); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.client.(*fake.Clientset).Tracker().Add(pod); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.StatBotHomeFile(t.Context(), h, "x"); err != nil {
+				t.Fatalf("files depended on unsafe compute: %v", err)
 			}
 		})
 	}
 }
 
 func TestBotHomeFilesWarmBindingCapability(t *testing.T) {
-	b, h := homeBackend(t)
+	b, h := sharedHomeFilesBackend(t, func(http.ResponseWriter, *http.Request, *bufio.Reader, sandbox.FileServiceGrant) {
+		t.Error("binding dispatched storage")
+	})
 	binder, ok := any(b).(interface {
 		BindBotHomeSession(*sandbox.BotHomeBinding, string) error
 	})
@@ -172,5 +229,32 @@ func TestBotHomeFilesWarmBindingCapability(t *testing.T) {
 	}
 	if err := binder.BindBotHomeSession(h, "other"); err == nil {
 		t.Fatal("binding changed")
+	}
+	forged := h.Clone()
+	forged.Scope.UserID = "foreign"
+	if err := binder.BindBotHomeSession(forged, "canonical"); err == nil {
+		t.Fatal("forged owner bound")
+	}
+	if err := binder.BindBotHomeSession(nil, "canonical"); err == nil {
+		t.Fatal("nil Home bound")
+	}
+	if err := binder.BindBotHomeSession(h, ""); err == nil {
+		t.Fatal("empty canonical ID bound")
+	}
+}
+
+// Kubernetes rejects label values over 63 bytes; the full sha256 hex digest
+// is 64. The Kubernetes executor labels must stay valid and deterministic.
+func TestBotExecutorLabelsKubernetesValid(t *testing.T) {
+	r := store.BotExecutorReservation{Generation: uuid.New(), BotID: uuid.New(), RunID: uuid.New(), Fence: 3, WorkerID: "w", CanonicalSessionID: "s"}
+	labels := sandbox.BotExecutorLabelsKubernetes(r)
+	for k, v := range labels {
+		if errs := validation.IsValidLabelValue(v); len(errs) != 0 {
+			t.Fatalf("%s=%q invalid: %v", k, v, errs)
+		}
+	}
+	full := sandbox.BotExecutorLabels(r)["astonish.io/bot-executor-reservation"]
+	if got := labels["astonish.io/bot-executor-reservation"]; got != full[:62] || got != sandbox.BotExecutorLabelsKubernetes(r)["astonish.io/bot-executor-reservation"] {
+		t.Fatalf("reservation label not a deterministic digest prefix: %q", got)
 	}
 }

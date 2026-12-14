@@ -1,5 +1,146 @@
 # Testing Architecture
 
+## Service-backed source-intake regression
+
+`TestBotIntakeContentServiceExactScope` exercises personal/team intake codec
+roundtrips through the production signed client and a controlled test transport.
+The codec accepts only trusted disk/service adapters with exact server-owned
+owner/IntakeID scope, and rejects forged references or unknown adapters while
+closing probes on every path. `TestBotIntakeContentRejectsUnknownAdapter` covers
+closure and cancellation. The four source-intake HTTP roots retain their exact
+role/scope checks. These controlled tests do not certify Linux durability or a
+live deployment; they must not reintroduce host fallback or model-derived scope.
+
+## Bounded backup fixture acceptance
+
+The fixed `backup-fixture` stage executes only the collector ownership, SQL-only
+restore rejection, mapped rejection, and files-before-SQL restore roots in
+`pkg/store/entstore`. Every personal/team and error-mode leaf must run and pass;
+missing prerequisites, skips, malformed evidence, or cleanup failures fail closed.
+Its source and target each install an independent real Linux file service before
+private-content hydration. Retained target Home bytes are never copied into
+private staging to bypass restoration. This is filesystem/SQLite fixture evidence,
+not deployed Kubernetes or native browser-drill acceptance.
+
+```sh
+ASTONISH_TEST_DOCKER=1 ASTONISH_BOT_FILES_TEST_IMAGE="$APPROVED_EXISTING_IMAGE" \
+  python3 -B tests/e2eboot/bots_acceptance_driver.py --stage backup-fixture --report /tmp/astonish-backup-fixture.json
+```
+
+The stage inspects the existing image and never pulls it. Non-Linux Go parents
+invoke this fixed stage; Linux parents run their real service directly. The
+existing `archive-fixture` remains a separate unchanged gate.
+
+## Shared files and compute acceptance — 2026-12-09
+
+The current Docker `compute-lifecycle` driver report
+`/tmp/astonish-compute-docker.json` records **PASS**, `fresh: true`, with no errors.
+It includes exact backend revocation, same physical executor/new epoch, active-idle
+immunity, stale-token fencing, idle-stop/resume retained bytes, joined detached
+descendants, transport-failure exact destruction, production scripted Chat HTTP
+final/status with no post-final dispatch, Chat fresh epochs/idle resume, absent
+compute Files with zero creates, and the Bot durable-epoch bridge/final contract.
+This is isolated production HTTP/SQLite and physical Docker with controlled model
+responses, not paid-provider judgment or deployment certification. The first six
+implementation phases have recorded completed verification; that does **not**
+complete the strict both-backends acceptance phase.
+
+Live Kubernetes remains **BLOCKED, NOT PASS**: candidate image publication is
+not authorized. Use only the approved `garden-astonish--astonishdev-external`
+context and isolated `astonish-e2e-files-82b7aa5823` namespace with independent
+claims. `p-na-us-1` must not be contacted. Bound Manila NFS/RWX and kernel probes
+are prerequisites, not candidate byte/containment or TLS/CA certification.
+Managed Kubernetes preflight requires
+`ASTONISH_E2E_RUNTIME_CONTAINMENT=protected-supervisor`: a privileged trusted
+outer, identity user namespace, writable private pod-local cgroup v2, and
+unprivileged workload containment. A named RuntimeClass is optional DNS-valid
+placement and is queried only when supplied; neither its presence nor the
+acknowledgement certifies containment. Managed pods pin outer root/identity and
+disable service-account automount; workload UID/GID 1000, mount/PID/IPC/UTS
+isolation, capability drop, no-new-privileges/seccomp, exact supervisor boot,
+fresh epoch/Pod UID and empty/joined revocation proof remain required. Unsafe
+host/shared or remapped namespaces fail before admission. Boot/containment
+failure must remain fenced and destructively cleaned up, never released warm.
+Storage-only `service-protocol`/`bot-storage` checks retain dedicated authenticated
+same-namespace, independent Bound RWX claim, exact candidate image/architecture
+and RBAC guards without compute inputs. They do not waive aggregate/session/
+compute acceptance. Fresh native NFS public ownership is implemented and covered
+by focused Linux regressions, but actual NFS byte/escape acceptance remains
+unverified; no idmap allowlist or workload-root relaxation is permitted.
+
+Source/mock/Linux adapter/Helm tests are not a live PVC deployment. No deployed
+certificate or browser/TUI/Kubernetes parity is inferred from the Docker report.
+
+Available scoped commands (run only with explicitly approved disposable Docker
+resources and prerequisites):
+
+```sh
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case service-protocol --report /tmp/astonish-files-protocol.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case bot-storage --report /tmp/astonish-files-bots.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend docker --case session-compatibility --report /tmp/astonish-files-chat.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend docker --report /tmp/astonish-compute-docker.json
+```
+
+The required final bar remains both deployments, not a Docker-only waiver:
+
+```sh
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage unified-files --backend all --report /tmp/astonish-unified-files-all.json
+python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend all --report /tmp/astonish-compute-all.json
+python3 -m unittest discover -s tests/testtiers -p '*_test.py'
+make test-pr
+```
+
+At this documentation checkpoint `unified-files` accepts only explicit Docker
+case selectors; its no-case/all command is rejected, while lifecycle all/k8s emits
+a blocking missing-live-stage report. These required commands are an acceptance
+obligation, not a claim that both-backend orchestration is complete. Missing/zero
+matches, skipped leaves, invalid receipts, lost attribution or failed exact
+cleanup cannot pass. Case-only/controller-only evidence never certifies the whole
+workflow. A scenario YAML must be validated, installed and actually invoked as a
+drill; merely adding source YAML is not registration or behavioral evidence.
+
+See [operator commands and opt-ins](../../tests/e2eboot/README.bots-acceptance.md#shared-files-and-safe-compute-current-checkpoint--2026-12-09).
+Test teardown owns exact test IDs only, never production shared volume/PVC or prior
+development Bot data. Existing atomic final/status and no-post-final-dispatch
+assertions remain binding; legacy arbitrary-rootfs Chat reads retain their explicit
+historical compute-dependent exception.
+
+## Scoped immutable archive fixture
+
+`TestBotFileInventoryScopedSQL` and `TestBotFileInventoryAllEnvelopeCategories`
+remain in ordinary/PR fast selection; neither is reclassified or excluded. Their
+personal/team children explicitly install a real
+Linux `NewFileService`, fresh signing key and HTTP client on a test-owned temporary
+root before repository creation. The `selectionFixture` wrapper retains its nil
+default; selection-file roots explicitly opt in as described below. Export,
+archive validation, SQL-body exclusion and stream ownership assertions are
+unchanged; no ambient service URL or memory substitute is accepted.
+
+On non-Linux hosts either root invokes the fixed Linux leaf runner:
+
+```sh
+ASTONISH_TEST_DOCKER=1 ASTONISH_BOT_FILES_TEST_IMAGE=<approved-existing-linux-image> \
+  python3 -B tests/e2eboot/bots_acceptance_driver.py --stage archive-fixture --report /tmp/astonish-archive-fixture.json
+```
+
+The stage accepts only `--report`, cross-compiles exactly `./pkg/store/entstore`
+and executes only `TestBotFileInventoryScopedSQL` and
+`TestBotFileInventoryAllEnvelopeCategories` in an invocation-owned disposable
+container with no network, source mount or Docker socket. The Linux children start
+their own services, never recursively invoke the host driver. Docker opt-in, an
+existing inspectable Linux image and host Go/Docker are mandatory; absent
+prerequisites fail the non-Linux parent rather than skip. No image is pulled or
+built. Exact package and both roots, each with `personal`/`team` run-pass events, are required;
+missing/zero matches, skips, malformed evidence, nonzero exit or failed exact
+container/anonymous-volume cleanup fail closed. This is scoped archive fixture
+proof, not a full backup/restore or Kubernetes deployment certification.
+
+## Employee ownership gate
+
+Run `bash scripts/verify-employee-ownership.sh` with explicit `ASTONISH_TEST_DOCKER=1`, `ASTONISH_SANDBOX_IMAGE`, `ASTONISH_BOT_HOME_TEST_LAYERS`, `ASTONISH_BOT_HOME_TEST_BASE_LAYER`, and absolute executable `ASTONISH_BOT_BROWSER_PATH`. The wrapper inspects existing prerequisites before launching; it never pulls/builds a sandbox image, mutates/rebases layers or restarts any user process. Missing infrastructure blocks acceptance rather than skipping it.
+
+The existing employee driver's `ownership` phase preserves old gates and requires exact new HTTP and Docker roots/subcases plus diagnostics tied to the running test, current source hashes, and zero skips/zero unmatched roots. The wrapper then runs the atomic final built-Studio browser gate once. The controlled Docker model measures physical Employee/private-worker calls, bounded event waits, exact inspection and immutable download digests, construction/index counts and commit-to-client time (<1 second from actual committed timestamp, excluding injected waits). Reopen/reload cannot execute the assignment again. Its scenario anchor is deliberately not a BOTS-001–010 release test_ref; paid-provider quality/speed, PostgreSQL/Kubernetes deployment and pre-existing user Bots remain outside this proof.
+
 ## Corrected Bot Chat model gates — 2026-11-07
 
 `TestIntegrationPostgresBotChatModel` and `TestIntegrationPostgresBotTitleStartState` exercise real PostgreSQL personal/team transactions, not SQLite substitution. The new gate checks title replay across reopen, execution mode/caller-ceiling persistence and public redaction, queued state, custom question continuation after registry revocation, explicit reauthorization and one saved run/fresh fence. It requires `ASTONISH_PG_ACTIVATION_DISPOSABLE=1` plus a dedicated loopback nondefault-port DSN using role `astonish_activation_final`, database `postgres`, TLS disabled and no fallback hosts; absence fails rather than skips. Use disposable PostgreSQL with pgvector and remove its tmpfs container afterward.
@@ -369,6 +510,10 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
 | Controlled | `make test-controlled` | Complementary manifest-listed composed journeys |
 | Full untagged | `go test ./...`; `make test` / compatibility `make test-unit`; main push Build | Entire ordinary Go selection; make also runs frontend |
 
+### Linux test runner on macOS
+
+Several fast roots in `pkg/sandbox/docker`, `pkg/sandbox/k8s` and `pkg/store/entstore` require the Linux shared file service (openat2 confinement, mount namespaces) or re-exec Linux fixture stages; on macOS they fail closed (`Linux shared-service fixture required`, `BLOCKED`) instead of skipping. CI Build runs on Linux. On Darwin, `make test-pr` therefore delegates to `make test-pr-linux` (`scripts/test-pr-linux.sh`), which builds/reuses `astonish-test-runner:local` from `docker/test-runner/Dockerfile` (golang:1.26-bookworm plus checksum-pinned Helm and Node.js 24/npm, python3, ripgrep), copies the git tracked + untracked non-ignored tree and `web/dist` (with `COPYFILE_DISABLE=1`, excluding `tests/e2eboot/TestLive*`) into a fresh `--privileged` container with named Go module/build and npm cache volumes, and runs the unchanged `test-pr-native` commands there. The vendored, gitignored Helm chart dependency archives (`deploy/helm/**/charts/*.tgz`) are copied too; inside the container the copy becomes a one-commit git repository (git-aware roots need a real `HEAD`, as in a CI checkout) and `npm ci` runs before the Go selection because the slides PPTX worker resolves `web/node_modules`. Linux hosts run `test-pr-native` directly. No test is skipped or weakened; `ASTONISH_TEST_RUNNER_REBUILD=1` forces an image rebuild.
+
 ```bash
 python3 -m unittest discover -s tests/testtiers -p '*_test.py'
 python3 tests/testtiers/runner.py fast --count 1 --coverage /tmp/fast.cover --report /tmp/fast.json
@@ -401,6 +546,25 @@ passed/skipped physical acceptance. No pulls/provisioning/paid-provider calls ar
 part of this local contract. Fake Kubernetes clients and frontend regression
 checks are source contracts, not live deployment proof. See
 [Bot acceptance boundaries](../TESTING.md#bot-lifecycle-and-learning-acceptance-boundaries).
+
+### Accounting-only Bot acceptance roots
+
+`TestEmployeeSavedRasterNoBudgetHTTP` (`./pkg/launcher`,
+`pkg/launcher/bot_no_budget_http_test.go`) and
+`TestEmployeeDialogCorrectionNoBudgetDocker` (`./pkg/daemon`,
+`pkg/daemon/bot_employee_dialog_no_budget_docker_test.go`) are explicitly registered
+`CONTROLLED_EXTENSIONS`, not additions to the immutable 105-root baseline. The HTTP
+root verifies saved PNG/JPEG bytes on the real SAP adapter wire, Employee final and
+correction, actual usage retention and zero estimator/synthesis-reserve calls despite
+historical zero/exhausted budgets. The Docker root exercises both legacy and control
+dispatch, actual PNG pixel inspection and ordinary DOM snapshot-ref dialog correction
+with retained output and canonical final. It requires explicit existing Docker
+image/layers/Chromium prerequisites; selector tests certify classification only,
+not a fresh physical run or paid-provider quality. Generic finite-budget helper
+tests remain compatibility contracts outside production Bot composition. Structural
+byte/page/worker bounds, maximum schedules, minimum schedule interval, concurrent
+occupancy, scope and external-action spend authorization remain safety contracts,
+not token/tool/model-cost/daily-run budget gates.
 
 ### Preparation and cache contract
 
@@ -911,3 +1075,87 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, body: stream })
 
 The files `pkg/api/integration_test.go`, `integration_scenarios_test.go`, `integration_expanded_test.go`, and `integration_gaps_test.go` use `MockLLM` and have **no build tag**. Despite their "integration" naming, they run under `make test-unit` (no external deps needed). This naming predates the three-tier taxonomy. They are effectively handler-level unit tests that wire multiple internal components together with mocked boundaries.
 ries.
+
+## Save-first retained Bot files acceptance
+
+The bounded controlled live roots are `TestBotChatNavigateScreenshotDockerAcceptance`
+(`pkg/daemon`) and `TestBotFileWorkspaceBrowserAcceptance` (`pkg/api`). Build Studio
+first. The Docker root requires explicit `ASTONISH_TEST_DOCKER=1`, an installed
+`ASTONISH_SANDBOX_IMAGE`, configured `ASTONISH_BOT_HOME_TEST_LAYERS` and
+`ASTONISH_BOT_HOME_TEST_BASE_LAYER`; it must not pull/build layers or alter live
+sessions. It withholds the next model response after one production capture and
+checks registry HTTP, ready SSE, headed Studio Chat and title library native
+downloads, then executor teardown and reload. The browser root opts in with
+`ASTONISH_MEMORY_BROWSER_ACCEPTANCE=1`, uses installed Chrome (or
+`ASTONISH_BOT_BROWSER_PATH`), real registry commits and production HTTP routes;
+retained fixture storage is controlled, not Docker. Both roots write dated,
+source-hashed receipts under `/tmp/astonish-bot-*-evidence.json`. Each opt-in
+root removes its old receipt before checking prerequisites, and records `passed`
+only after every assertion. Missing or skipped prerequisites cannot reuse an old
+receipt. The runner also rejects receipts older than changed production sink,
+HTTP, Chat or title-library source.
+
+The existing `go test -tags pty ./cmd/astonish -run
+'^TestBotFileWorkspacePTYAcceptance$' -count=1` journey now consumes duplicate
+native `bot_artifact_ready_v1` frames and the registry list in both personal/team
+modes, restarts the CLI for replay, and checks the 17MiB byte-exact save only after
+explicit destination consent. Legacy working-file preview and report rendering
+remain exercised; no model, tools or mutation are admitted by these reads.
+
+`node tests/scenarios/bot-files-ui.mjs --live-evidence --require-all-live-tests --restore`
+rejects missing/stale/source-mismatched live receipts before running the headed
+layout/ready/revision/failed-review/restore drill. Skipped live roots cannot produce
+receipts. These are bounded component acceptance, not qualifying deployed
+BOTS-001–010 scenario references.
+
+
+### Home selection private-staging fixtures
+
+All six fixture-consuming roots in `bot_content_home_selection_test.go` explicitly
+use `selectionFixtureWithSetup` with `installArchiveInventoryFileService` before
+`Create`: legacy existing-only recovery, personal/team switch, malformed selection,
+restored-generation recovery, SQL configuration and configuration rollback. The
+real temporary Linux service supplies only private staging; the original controlled
+Home backend and recovery/configuration/rollback assertions remain in place.
+The nil/default `selectionFixture` wrapper and consumers in other files are unchanged.
+
+On non-Linux, each root-entry trampoline invokes the fixed `selection-fixture`
+stage. It requires all six roots and every source-declared child, including both
+legacy missing states, all nine malformed identities, personal/team SQL children,
+and both scopes with all six rollback failure children. The slash-named rollback
+children are direct `t.Run` entries; there are no synthetic scope-parent events.
+A skip, missing event, wrong package, malformed evidence, nonzero subprocess or
+owned-container cleanup failure cannot pass. Only `--report` is accepted:
+
+```sh
+ASTONISH_TEST_DOCKER=1 ASTONISH_BOT_FILES_TEST_IMAGE=<approved-existing-linux-image> \
+  python3 -B tests/e2eboot/bots_acceptance_driver.py --stage selection-fixture --report /tmp/astonish-selection-fixture.json
+```
+
+The existing consolidation Linux runner cross-compiles exactly `./pkg/store/entstore`
+and executes only the six fixed roots with mandatory Go/Docker opt-in and an
+inspectable existing Linux amd64/arm64 image. No pull/build, Kubernetes contact,
+network, host source/socket mount, ambient service, memory replacement, skip or
+recursive trampoline is allowed. Linux children execute the original assertions
+against their own real temporary private storage. These roots stay PR-selected;
+this focused gate does not substitute for full backend/PR acceptance or repair
+other fixture consumers.
+
+### Fresh-generation NFS public ownership regressions
+
+`TestFileServicePublicOwnershipPolicyLinux` exercises fresh root/native policies,
+durable restart, missing-policy root compatibility, mixed/foreign/partial/link
+denial, nested public creation and denied replacement, immutable private snapshots,
+and archive Home-only native ownership. `TestSupervisorNativePublicOwnership`
+checks exact NFS mount evidence, private/arbitrary/local/nested/duplicate denial,
+root/mixed/link owners and real openat2 nested-mount rejection in an invocation-owned
+Linux mount namespace. Run these root Linux fixtures with the compiled arm64 test
+binary in the approved existing disposable Docker image; no registry pull is needed.
+Filesystem policy injection is test-only, not a production environment override.
+These focused regressions are not live NFS or all-backend/native/browser/PR proof.
+Actual NFS acceptance must record detected NFS, exact persisted bytes from a UID/GID
+1000 workload, root-service private/immutable denial and escape probes using the
+exact baked candidate image. Registry push authorization currently blocks that
+candidate deployment; do not substitute detection overrides or replace production
+images/tags to claim acceptance. No existing Bot/Chat ownership migration is tested
+or performed.

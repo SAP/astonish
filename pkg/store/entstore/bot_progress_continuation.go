@@ -69,22 +69,9 @@ func restoreProgressOccupancy(ctx context.Context, tx botDB, rec *botStoredRecor
 	if current.Tokens < 0 || current.Tools < 0 || u.Tokens < 0 || u.Tools < 0 {
 		return store.ErrBotInvalid
 	}
-	// Retain external spend authority without gating continuation on token/tool usage.
-	for _, cap := range []struct {
-		dimension   string
-		used, limit int64
-	}{
-		{"run_spend", current.Spend, limits.MaxSpendMicros}, {"total_spend", u.Spend, limits.MaxSpendMicros},
-	} {
-		// A zero spend ceiling permits free operations (the dispatch ledger still
-		// rejects every positive spend). It is not an exhausted token/tool cap.
-		if (cap.dimension == "run_spend" || cap.dimension == "total_spend") && cap.limit == 0 && cap.used == 0 {
-			continue
-		}
-		if cap.used >= cap.limit {
-			return &store.BotMandateQuotaError{Dimension: cap.dimension, Used: cap.used, Limit: cap.limit}
-		}
-	}
+	// Restore occupancy and retained accounting, not economic authority. Historical
+	// spend cannot block free continuation; actual external spend is authorized at
+	// dispatch against the original mandate's unchanged limits.
 	if !active {
 		u.Active[saved.Run.ID.String()] = current
 		saved.ProgressQuota = nil

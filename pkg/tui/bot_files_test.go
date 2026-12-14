@@ -183,3 +183,34 @@ func TestBotFilesDisplaySanitizesControls(t *testing.T) {
 		t.Fatal("escape leaked")
 	}
 }
+
+type botRegistryTestBackend struct {
+	botFilesTestBackend
+	record store.BotArtifactRecord
+}
+
+func (b *botRegistryTestBackend) ListBotArtifacts(context.Context, client.BotFileRef, string) (*store.BotArtifactPage, error) {
+	return &store.BotArtifactPage{Artifacts: []store.BotArtifactRecord{b.record}, Next: "2"}, nil
+}
+func TestBotFilesRegistryNativeListing(t *testing.T) {
+	selected := &store.Bot{ID: uuid.New(), HomeSessionID: uuid.New(), Home: store.BotHomeBinding{ID: uuid.New()}}
+	b := &botRegistryTestBackend{botFilesTestBackend: botFilesTestBackend{testBotBackend: testBotBackend{selected: selected}}, record: store.BotArtifactRecord{BotID: selected.ID, HomeSessionID: selected.HomeSessionID, BotArtifact: store.BotArtifact{ID: uuid.New(), HomeID: selected.Home.ID, RelativePath: "capture.png", SizeBytes: 42, MediaType: "image/png"}, ReviewState: store.BotArtifactReviewPending}}
+	m := newModel(context.Background(), Config{Backend: b})
+	m.height = 40
+	next, cmd := m.openBotFiles()
+	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+	next, cmd = m.handleBotFilesKey("p")
+	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+	if len(m.bots.files.rows) != 1 || m.bots.files.rows[0].ref.ArtifactID != b.record.ID || m.bots.files.rows[0].ref.ReportSequence != 0 || !strings.Contains(m.renderBotFiles(), "available") || m.bots.files.next != "2" {
+		t.Fatal(m.bots.files)
+	}
+	next, _ = m.handleBotFilesKey("d")
+	m = next.(model)
+	if m.bots.files.mode != botFilesSave || b.saves != 0 {
+		t.Fatal("download without consent")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -230,6 +231,7 @@ type botProgressRuntime struct {
 	state           *store.BotProgressState
 	cursor          int64
 	pending         map[uuid.UUID]bool
+	pendingOwners   map[uuid.UUID]string
 	unsafe          bool
 	work            store.BotWorkStore
 	restoredJournal *botProgressReadJournal
@@ -270,11 +272,18 @@ func (p *botProgressRuntime) Begin(ctx context.Context, kind store.BotProgressDi
 		return nil, err
 	}
 	receipt, err := p.req.ProgressStore.BeginProgressDispatch(ctx, store.BotProgressBeginDispatchRequest{Mutation: m, DispatchID: uuid.New(), Kind: kind, OperationDigest: digest, ReservedUsage: usage})
-	if err == nil {
-		p.pending[receipt.DispatchID] = true
-		p.cursor = receipt.LedgerCursor
+	if err != nil {
+		return nil, fmt.Errorf("begin progress dispatch: %w", err)
 	}
-	return receipt, err
+	p.pending[receipt.DispatchID] = true
+	if p.pendingOwners == nil {
+		p.pendingOwners = map[uuid.UUID]string{}
+	}
+	if hook := agent.BotWorkerBoundaryFromContext(ctx); hook != nil && hook.WorkerOnly {
+		p.pendingOwners[receipt.DispatchID] = hook.DispatchOwner
+	}
+	p.cursor = receipt.LedgerCursor
+	return receipt, nil
 }
 func (p *botProgressRuntime) Settle(ctx context.Context, id uuid.UUID, outcome store.BotProgressDispatchOutcome, usage store.BotUsage, evidence string) error {
 	ctx, end := entstore.WithBotContentReadOperationIfAbsent(ctx)
@@ -288,9 +297,10 @@ func (p *botProgressRuntime) Settle(ctx context.Context, id uuid.UUID, outcome s
 	receipt, err := p.req.ProgressStore.SettleProgressDispatch(ctx, store.BotProgressSettleDispatchRequest{Mutation: m, DispatchID: id, Outcome: outcome, Usage: usage, EvidenceRef: evidence})
 	if err != nil {
 		p.unsafe = true
-		return err
+		return fmt.Errorf("settle progress dispatch: %w", err)
 	}
 	delete(p.pending, id)
+	delete(p.pendingOwners, id)
 	p.cursor = receipt.LedgerCursor
 	if outcome == store.BotProgressDispatchUncertain {
 		p.unsafe = true
@@ -301,7 +311,7 @@ func (p *botProgressRuntime) Boundary(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.unsafe || len(p.pending) != 0 {
-		return bot.ErrProgressBoundaryUnsafe
+		return fmt.Errorf("progress boundary (unsafe=%t pending=%d): %w", p.unsafe, len(p.pending), bot.ErrProgressBoundaryUnsafe)
 	}
 	return botWorkBoundary(ctx, p.req)
 }
@@ -366,7 +376,7 @@ func (p *botProgressRuntime) compose(ctx context.Context, resources *BotChatReso
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.unsafe || len(p.pending) != 0 {
-			return bot.ErrProgressBoundaryUnsafe
+			return fmt.Errorf("progress boundary (unsafe=%t pending=%d): %w", p.unsafe, len(p.pending), bot.ErrProgressBoundaryUnsafe)
 		}
 		// A yield can occur immediately after a tool response, before the next
 		// producer preflight flushes its pending durable evidence references.
@@ -441,4 +451,20 @@ func (p *botProgressRuntime) compose(ctx context.Context, resources *BotChatReso
 		p.restoredJournal = saved.ReadJournal
 	}
 	return bot.WithProgressController(ctx, controller), nil
+}
+
+// controlBoundary permits only model-owned intervention across outstanding receipts
+// of live workers owned by this service. It never settles or checkpoints them.
+func (p *botProgressRuntime) controlBoundary(ctx context.Context, workers map[string]bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unsafe {
+		return bot.ErrProgressBoundaryUnsafe
+	}
+	for id := range p.pending {
+		if !workers[p.pendingOwners[id]] {
+			return bot.ErrProgressBoundaryUnsafe
+		}
+	}
+	return botWorkBoundary(ctx, p.req)
 }

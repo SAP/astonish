@@ -280,7 +280,6 @@ func TestRunSuiteSetupFailure(t *testing.T) {
 	}
 }
 
-
 func TestRunSuiteMultipleTests(t *testing.T) {
 	t.Parallel()
 	executor := newMockExecutor()
@@ -471,9 +470,9 @@ func TestRunSuiteTeardownAlwaysRuns(t *testing.T) {
 			Type:  "drill",
 			Suite: "myapp",
 			Nodes: []config.Node{{
-				Name: "step1",
-				Type: "tool",
-				Args: map[string]interface{}{"tool": "shell_command", "command": "echo hi"},
+				Name:   "step1",
+				Type:   "tool",
+				Args:   map[string]interface{}{"tool": "shell_command", "command": "echo hi"},
 				Assert: &config.AssertConfig{Type: "contains", Expected: "nope"},
 			}},
 		},
@@ -490,7 +489,6 @@ func TestRunSuiteTeardownAlwaysRuns(t *testing.T) {
 		}
 	}
 }
-
 
 func TestRunSuiteMultiServiceBasic(t *testing.T) {
 	t.Parallel()
@@ -519,9 +517,9 @@ func TestRunSuiteMultiServiceBasic(t *testing.T) {
 			Type:  "drill",
 			Suite: "myapp",
 			Nodes: []config.Node{{
-				Name: "ping",
-				Type: "tool",
-				Args: map[string]interface{}{"tool": "shell_command", "command": "echo ping"},
+				Name:   "ping",
+				Type:   "tool",
+				Args:   map[string]interface{}{"tool": "shell_command", "command": "echo ping"},
 				Assert: &config.AssertConfig{Type: "contains", Expected: "ping"},
 			}},
 		},
@@ -538,7 +536,6 @@ func TestRunSuiteMultiServiceBasic(t *testing.T) {
 		}
 	}
 }
-
 
 func TestRunSuiteMultiServiceSetupFailure(t *testing.T) {
 	t.Parallel()
@@ -560,7 +557,6 @@ func TestRunSuiteMultiServiceSetupFailure(t *testing.T) {
 		t.Errorf("Status = %q, want passed when ignoring service setup", report.Status)
 	}
 }
-
 
 func TestRunSuiteMultiServiceTeardownReverse(t *testing.T) {
 	t.Parallel()
@@ -587,7 +583,6 @@ func TestRunSuiteMultiServiceTeardownReverse(t *testing.T) {
 	}
 }
 
-
 func TestRunSuiteMultiServiceAlwaysTeardownOnTestFailure(t *testing.T) {
 	t.Parallel()
 	executor := newMockExecutor()
@@ -608,9 +603,9 @@ func TestRunSuiteMultiServiceAlwaysTeardownOnTestFailure(t *testing.T) {
 			Type:  "drill",
 			Suite: "myapp",
 			Nodes: []config.Node{{
-				Name: "s",
-				Type: "tool",
-				Args: map[string]interface{}{"tool": "shell_command", "command": "echo bad"},
+				Name:   "s",
+				Type:   "tool",
+				Args:   map[string]interface{}{"tool": "shell_command", "command": "echo bad"},
 				Assert: &config.AssertConfig{Type: "contains", Expected: "good"},
 			}},
 		},
@@ -626,7 +621,6 @@ func TestRunSuiteMultiServiceAlwaysTeardownOnTestFailure(t *testing.T) {
 		}
 	}
 }
-
 
 func TestResolveExecutionOrder(t *testing.T) {
 	t.Parallel()
@@ -2137,4 +2131,54 @@ func toolNames(calls []mockCall) []string {
 		names = append(names, c.name)
 	}
 	return names
+}
+
+func TestGeneratedArtifactDrill(t *testing.T) {
+	for _, mode := range []string{"complete", "stop-error", "sink-error", "failed", "ordinary"} {
+		t.Run(mode, func(t *testing.T) {
+			ex := newMockExecutor()
+			ex.SetResult("browser_stop_recording", map[string]any{"path": "/scoped/scene.mp4", "duration_seconds": 2}, nil)
+			if mode == "stop-error" {
+				ex.SetResult("browser_stop_recording", nil, fmt.Errorf("finalization failed"))
+			}
+			runner := NewSuiteRunner(ex, nil, false)
+			calls := 0
+			if mode != "ordinary" {
+				runner.SetTutorialOutputCallback(func(ctx context.Context, output FinalizedTutorialOutput) error {
+					calls++
+					if len(output.Recordings) != 1 || output.Recordings[0].Scene.Path != "/scoped/scene.mp4" || len(output.Manifest.Scenes) != 1 {
+						t.Fatalf("not finalized: %+v", output)
+					}
+					if mode == "sink-error" {
+						return fmt.Errorf("persistence refused")
+					}
+					return nil
+				})
+			}
+			node := config.Node{Name: "scene", Type: "tool", Record: "start", Args: map[string]any{"tool": "shell_command", "command": "fixture"}}
+			if mode == "failed" {
+				node.Assert = &config.AssertConfig{Type: "contains", Expected: "missing"}
+			}
+			test := LoadedTest{Name: "tutorial", Config: &config.AgentConfig{DrillConfig: &config.DrillConfig{Mode: "tutorial"}, Nodes: []config.Node{node}}}
+			report := runner.runTest(context.Background(), &test, nil)
+			wantCalls := 0
+			if mode == "complete" || mode == "sink-error" {
+				wantCalls = 1
+			}
+			if calls != wantCalls {
+				t.Fatalf("callback calls=%d want=%d", calls, wantCalls)
+			}
+			if (mode == "stop-error" || mode == "sink-error") && (runner.terminalError() == nil || report.Status != "failed") {
+				t.Fatalf("failure lost: %+v %v", report, runner.terminalError())
+			}
+			if mode == "complete" && report.Status != "passed" {
+				t.Fatalf("report=%+v", report)
+			}
+		})
+	}
+	// A provisional open recording is never a completed callback output.
+	runner := NewSuiteRunner(newMockExecutor(), nil, false)
+	if err := runner.finalizeTutorialRecording(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
 }

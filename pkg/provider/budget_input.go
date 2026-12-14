@@ -101,6 +101,14 @@ func (b *BudgetLLM) estimateInput(ctx context.Context, req *model.LLMRequest) (i
 	// cached/remote/media content must never inherit a textual estimate.
 	bound, err := estimateBudgetInput(ctx, req)
 	if err != nil {
+		// Media must never borrow a textual history estimate. Explicit callbacks
+		// still win; otherwise consult the effective provider capability.
+		if estimator, ok := b.inner.(interface {
+			EstimateInputTokens(context.Context, *model.LLMRequest) (int64, error)
+		}); ok {
+			n, err := estimator.EstimateInputTokens(ctx, req)
+			return n, nil, err
+		}
 		return 0, nil, err
 	}
 	base := *req

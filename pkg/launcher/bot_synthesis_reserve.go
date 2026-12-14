@@ -37,6 +37,9 @@ type botSynthesisReserve struct {
 }
 
 func newBotSynthesisReserve(b execution.RunBudget, spec store.BudgetSpec) *botSynthesisReserve {
+	if mode, ok := b.(interface{ AccountingOnly() bool }); ok && mode.AccountingOnly() {
+		return nil
+	}
 	meter, ok := b.(interface {
 		Deadline() time.Time
 		Usage() store.BotUsage

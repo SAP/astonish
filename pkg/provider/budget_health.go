@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"time"
 
 	"github.com/SAP/astonish/pkg/execution"
 )
@@ -14,6 +15,26 @@ func CheckGenerationBudget(ctx context.Context, budget execution.RunBudget) erro
 		return inFlight.CheckInFlight(ctx)
 	}
 	return budget.Check(ctx)
+}
+
+// NonStreamingIdleFloor bounds silence for single-response generations. A
+// non-streaming provider call sends no bytes until the whole answer is ready,
+// so silence there is normal work, not a stall: a long draft can exceed the
+// streaming idle window while the provider is healthy. Authority and budget
+// checks still run on the policy cadence and can cancel at any time.
+const NonStreamingIdleFloor = 15 * time.Minute
+
+// GenerationIdleTimeout is the silence limit for one generation. Streaming
+// calls use the policy window; single-response calls use at least the floor.
+func GenerationIdleTimeout(p *execution.BotGenerationHealthPolicy, stream bool) time.Duration {
+	if p == nil {
+		return 0
+	}
+	idle := time.Duration(p.IdleTimeoutSeconds) * time.Second
+	if !stream && idle > 0 && idle < NonStreamingIdleFloor {
+		return NonStreamingIdleFloor
+	}
+	return idle
 }
 
 type generationHealthCheckKey struct{}

@@ -18,6 +18,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider/httpool"
 	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/provider/streaming"
+	billable "github.com/SAP/astonish/pkg/provider/usage"
 
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
@@ -61,6 +62,7 @@ func (p *Provider) Name() string {
 // GenerateContent implements model.LLM.
 func (p *Provider) GenerateContent(ctx context.Context, req *model.LLMRequest, streaming bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
+		billable.Require(ctx)
 		// Convert ADK request to Anthropic request
 		anthropicReq, err := p.toAnthropicRequest(req, streaming)
 		if err != nil {
@@ -103,12 +105,17 @@ func (p *Provider) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 		if streaming {
 			p.handleStreamWithContext(ctx, resp.Body, yield)
 		} else {
-			p.handleResponse(resp.Body, yield)
+			p.handleResponseWithContext(ctx, resp.Body, yield)
 		}
 	}
 }
 
 func (p *Provider) handleResponse(body io.Reader, yield func(*model.LLMResponse, error) bool) {
+	p.handleResponseWithContext(context.Background(), body, yield)
+}
+
+func (p *Provider) handleResponseWithContext(ctx context.Context, body io.Reader, yield func(*model.LLMResponse, error) bool) {
+	billable.Require(ctx)
 	var resp Response
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		yield(nil, err)
@@ -144,6 +151,9 @@ func (p *Provider) handleResponse(body io.Reader, yield func(*model.LLMResponse,
 
 	llmResp.UsageMetadata = usageMetadata(resp.Usage)
 	llmResp.FinishReason, llmResp.TurnComplete = terminationMetadata(streamStopReason(resp.StopReason))
+	if resp.Usage.inputPresent && resp.Usage.outputPresent && completeBillableReason(streamStopReason(resp.StopReason)) {
+		billable.Complete(ctx)
+	}
 
 	yield(llmResp, nil)
 }
@@ -163,6 +173,17 @@ const (
 	streamStopContextLimit streamStopReason = "model_context_window_exceeded"
 	streamStopRefusal      streamStopReason = "refusal"
 )
+
+// completeBillableReason is independent from final-answer completion. This is
+// consulted only after the native protocol supplies final usage and completion.
+func completeBillableReason(reason streamStopReason) bool {
+	switch reason {
+	case streamStopEndTurn, streamStopSequence, streamStopToolUse, streamStopPauseTurn, streamStopMaxTokens, streamStopContextLimit, streamStopRefusal:
+		return true
+	default:
+		return false
+	}
+}
 
 // terminationMetadata certifies only an explicit successful end. A tool handoff,
 // pause, or missing/unknown reason must not authorize final-answer publication.
@@ -184,7 +205,9 @@ func terminationMetadata(reason streamStopReason) (genai.FinishReason, bool) {
 // Signed-thinking history round trips remain unsupported, as before streaming
 // progress support; preserving signatures requires a separate immutable-history design.
 func (p *Provider) handleStreamWithContext(ctx context.Context, body io.Reader, yield func(*model.LLMResponse, error) bool) {
+	billable.Require(ctx)
 	reader := bufio.NewReader(body)
+	startUsage, finalOutput := false, false
 	var usage Usage
 	var stopReason streamStopReason
 	var parts []*genai.Part
@@ -259,10 +282,12 @@ func (p *Provider) handleStreamWithContext(ctx context.Context, body io.Reader, 
 			case "message_start":
 				if event.Message != nil {
 					usage = event.Message.Usage
+					startUsage = usage.inputPresent
 				}
 			case "message_delta":
 				if event.Usage != nil {
 					usage.OutputTokens = event.Usage.OutputTokens
+					finalOutput = event.Usage.outputPresent
 				}
 				if event.Delta != nil {
 					next := streamStopReason(event.Delta.StopReason)
@@ -365,8 +390,9 @@ func (p *Provider) handleStreamWithContext(ctx context.Context, body io.Reader, 
 					}
 				case "tool_use":
 					input := block.Input
-					if argumentsStarted {
-						input = []byte(arguments.String())
+					// An empty streamed buffer is a no-argument call (Anthropic SDKs use {}).
+					if raw := strings.TrimSpace(arguments.String()); argumentsStarted && raw != "" {
+						input = []byte(raw)
 					}
 					var args map[string]any
 					if err := json.Unmarshal(input, &args); err != nil || args == nil {
@@ -384,6 +410,9 @@ func (p *Provider) handleStreamWithContext(ctx context.Context, body io.Reader, 
 				if err := ctx.Err(); err != nil {
 					failError(err)
 					return
+				}
+				if startUsage && finalOutput && completeBillableReason(stopReason) {
+					billable.Complete(ctx)
 				}
 				if len(parts) > 0 || usageMetadata(usage) != nil {
 					finish, complete := terminationMetadata(stopReason)
@@ -627,10 +656,29 @@ type ContentSource struct {
 }
 
 type Usage struct {
-	InputTokens              int  `json:"input_tokens"`
-	OutputTokens             int  `json:"output_tokens"`
-	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
+	inputPresent, outputPresent bool
+	InputTokens                 int  `json:"input_tokens"`
+	OutputTokens                int  `json:"output_tokens"`
+	CacheCreationInputTokens    *int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens        *int `json:"cache_read_input_tokens"`
+}
+
+// Preserve field presence separately from zero values: an omitted counter is not
+// a provider-attested zero. Public counters remain compatible with existing code.
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	type plain Usage
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*u = Usage(decoded)
+	u.inputPresent = len(fields["input_tokens"]) > 0 && string(fields["input_tokens"]) != "null"
+	u.outputPresent = len(fields["output_tokens"]) > 0 && string(fields["output_tokens"]) != "null"
+	return nil
 }
 
 type Response struct {

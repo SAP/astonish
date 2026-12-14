@@ -33,7 +33,13 @@ func TestBotChatFailurePreservesWrappedUncertainOutcome(t *testing.T) {
 			if original.Cause != diagnostic || original.Message != "Outcome requires reconciliation; never replay." || original.Class != bot.ErrorPermanent || !original.TerminalForAttempt || !original.UncertainEffect {
 				t.Fatal("original error mutated")
 			}
-			if result.Report.Summary != "I couldn't complete the requested work." || result.Report.Failure == nil || result.Report.Failure.TechnicalDetails != "An operational failure stopped the requested work." {
+			wantSummary := "The execution stopped before a publishable result was available."
+			wantDetails := "An operational failure stopped the requested work."
+			if errors.Is(diagnostic, store.ErrBotConflict) {
+				wantSummary = "I couldn't continue because the execution lease or work revision changed."
+				wantDetails = "The execution lease or work revision changed; the stale attempt cannot continue."
+			}
+			if result.Report.Summary != wantSummary || result.Report.Failure == nil || result.Report.Failure.TechnicalDetails != wantDetails {
 				t.Fatalf("safe report evidence lost: %+v", result.Report)
 			}
 			if len(result.Report.Unverified) != 1 || result.Report.Unverified[0] != "The action outcome is uncertain; reconcile it before any retry. Never replay the saved action." {

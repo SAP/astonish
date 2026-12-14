@@ -30,6 +30,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // CreateSession keeps the named volume authoritative across container loss.
@@ -66,6 +67,9 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 		}
 	} else {
 		if raw, readErr := os.ReadFile(filepath.Join(db.upperPath(spec.SessionID), layerChainFile)); readErr == nil {
+			if spec.Workspace != nil {
+				return nil, fmt.Errorf("sandbox/docker: legacy workspace cannot be replaced; storage retained")
+			}
 			if spec.Type == "" {
 				return nil, fmt.Errorf("sandbox/docker: legacy recovery requires current authorized launch configuration; storage retained")
 			}
@@ -112,6 +116,9 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 			spec.Image = db.cfg.SandboxImage
 		}
 		meta = newDockerSessionMetadata(spec)
+	}
+	if err := db.validateSessionWorkspace(ctx, spec); err != nil {
+		return nil, err
 	}
 	admission, err := db.lockBotHomeAdmission(ctx, spec.BotHome, true)
 	if err != nil {
@@ -166,8 +173,17 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 				return nil, err
 			}
 		}
-		if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, db.dockerRunArgs(spec, cname, chain, db.upperPath(spec.SessionID))...); err != nil {
-			return nil, fmt.Errorf("sandbox/docker: create session %s: %w", spec.SessionID, err)
+		created, launchErr := runDocker(ctx, db.cfg.ContainerRuntimePath, db.dockerRunArgs(spec, cname, chain, db.upperPath(spec.SessionID))...)
+		if r := db.computeRun(spec.SessionID); r != nil {
+			physical := strings.TrimSpace(string(created))
+			if len(physical) == 64 && strings.Trim(physical, "0123456789abcdef") == "" {
+				r.mu.Lock()
+				r.physicalID = physical
+				r.mu.Unlock()
+			}
+		}
+		if launchErr != nil {
+			return nil, fmt.Errorf("sandbox/docker: create session %s: %w", spec.SessionID, launchErr)
 		}
 		state = sandbox.SessionStateCreating
 	}
@@ -215,10 +231,15 @@ func (db *DockerBackend) StartSession(ctx context.Context, sessionID string) (re
 		if err := db.validateBotHomeContainer(ctx, sessionID, meta.BotHome); err != nil {
 			return err
 		}
-	} else if err := db.validateBotHomeContainer(ctx, sessionID, nil); err != nil {
+	} else if err := db.validateLegacySessionMounts(ctx, sessionID, meta != nil && meta.Workspace != nil); err != nil {
 		// Missing recovery metadata must not turn a retained container into an
 		// ordinary start that bypasses the exact-Home admission protocol.
 		return err
+	}
+	if meta != nil && meta.Workspace != nil {
+		if err := db.validateSessionWorkspaceContainer(ctx, sessionID, meta.Workspace); err != nil {
+			return err
+		}
 	}
 	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.State.Status}}", cname)
 	if err != nil {
@@ -356,7 +377,7 @@ func (db *DockerBackend) WaitForSessionReady(ctx context.Context, sessionID stri
 		}
 		if state == sandbox.SessionStateRunning {
 			if db.overlayReady(ctx, sessionID) {
-				return nil
+				return db.prepareSessionWorkspace(ctx, sessionID)
 			}
 		}
 		if state == sandbox.SessionStateGone {
@@ -582,12 +603,32 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 		eqFlag("--env", envHandoff+"=/bin/sleep"),
 		eqFlag("--env", envHandoffArg+"=infinity"),
 	}
+	if r := db.computeRun(spec.SessionID); r != nil {
+		r.mu.Lock()
+		incarnation := uuid.UUID(r.token.Incarnation).String()
+		r.mu.Unlock()
+		args = append(args, eqFlag("--env", supervisorIncarnationEnv+"="+incarnation),
+			// Docker remounts tmpfs empty on every start. Keep the canonical
+			// private directory's mkdir guard intact: no uncertain boot is erased
+			// in place, and the workload overlay never receives outer /run.
+			eqFlag("--tmpfs", "/run:rw,nosuid,nodev,noexec,mode=0755"))
+	}
+	if spec.Workspace != nil {
+		args = append(args, eqFlag("--mount", "type=volume,source="+db.botStorage.Volume+",target=/astonish/session-workspace,volume-subpath="+sessionWorkspaceSubpath(spec.Workspace)+",volume-nocopy"), eqFlag("--env", "ASTONISH_SESSION_WORKSPACE="+spec.Workspace.MountPath))
+	}
 	for k, v := range spec.Env {
 		args = append(args, eqFlag("--env", k+"="+v))
 	}
 	if spec.BotHome != nil {
-		args = append(args, eqFlag("--mount", "type=volume,source="+workspaceVolume(spec.BotHome)+",target="+botPrivateMount+",volume-nocopy"))
-		args = append(args, eqFlag("--label", botHomeScopeLabel+"="+spec.BotHome.Scope.Key()), eqFlag("--mount", "type=volume,source="+spec.BotHome.Ref+",target="+botHomeMount+",volume-nocopy"), eqFlag("--env", "HOME=/root"))
+		subpath, err := db.botStorage.PublicSubpath(spec.BotHome)
+		if err != nil {
+			panic("validated Bot Home binding required: " + err.Error())
+		}
+		args = append(args, eqFlag("--label", botHomeScopeLabel+"="+spec.BotHome.Scope.Key()), eqFlag("--mount", "type=volume,source="+db.botStorage.Volume+",target="+botHomeMount+",volume-subpath="+subpath+",volume-nocopy"), eqFlag("--env", "HOME=/root"),
+			// The canonical entrypoint binds the retained Home over the composed
+			// /root (and its supervised public view) only when told one exists.
+			// Without it supervised runs write to disposable compute instead.
+			eqFlag("--env", "ASTONISH_BOT_HOME=1"))
 	}
 	for k, v := range db.cfg.Labels {
 		args = append(args, eqFlag("--label", k+"="+v))
@@ -622,6 +663,20 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 }
 
 func (db *DockerBackend) overlayReady(ctx context.Context, sessionID string) bool {
+	if r := db.computeRun(sessionID); r != nil {
+		// Readiness is a control-plane probe, not a workload launch. It must
+		// work without run dispatch authority and never fall back to the legacy
+		// wrapper for sealed or destroyed managed incarnations.
+		r.mu.Lock()
+		physical, boot, destroyed, stopped := r.physicalID, r.boot, r.destroyed, r.stopped
+		r.mu.Unlock()
+		if physical == "" || boot == uuid.Nil || destroyed || stopped {
+			return false
+		}
+		out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "exec", physical, supervisorBinary, "run-supervisor", sandbox.RunSupervisorHello, "--socket", supervisorSocket)
+		var hello sandbox.RunSupervisorFrame
+		return err == nil && json.Unmarshal(out, &hello) == nil && hello.Type == sandbox.RunSupervisorFrameOK && hello.BootID == boot
+	}
 	res, err := db.Exec(ctx, sessionID, sandbox.ExecSpec{
 		Command: []string{"/bin/sh", "-c", "test -x /bin/sh"},
 	})
@@ -806,20 +861,21 @@ const dockerSessionMetadataVersion = 1
 // credentials are deliberately excluded. EnvKeys requires fresh authorized env
 // after a controller restart instead of silently launching a degraded session.
 type dockerSessionMetadata struct {
-	CleanupPending bool                    `json:"cleanup_pending,omitempty"`
-	BotHome        *sandbox.BotHomeBinding `json:"bot_home,omitempty"`
-	Version        int                     `json:"version"`
-	SessionID      string                  `json:"session_id"`
-	Type           sandbox.SessionType     `json:"type"`
-	UserID         string                  `json:"user_id,omitempty"`
-	OrgSlug        string                  `json:"org_slug,omitempty"`
-	TeamSlug       string                  `json:"team_slug,omitempty"`
-	TemplateID     string                  `json:"template_id"`
-	LayerChain     []string                `json:"layer_chain"`
-	Image          string                  `json:"image"`
-	Labels         map[string]string       `json:"labels,omitempty"`
-	Limits         sandbox.ResourceLimits  `json:"limits"`
-	EnvKeys        []string                `json:"required_env_keys,omitempty"`
+	Workspace      *sandbox.SessionWorkspace `json:"workspace,omitempty"`
+	CleanupPending bool                      `json:"cleanup_pending,omitempty"`
+	BotHome        *sandbox.BotHomeBinding   `json:"bot_home,omitempty"`
+	Version        int                       `json:"version"`
+	SessionID      string                    `json:"session_id"`
+	Type           sandbox.SessionType       `json:"type"`
+	UserID         string                    `json:"user_id,omitempty"`
+	OrgSlug        string                    `json:"org_slug,omitempty"`
+	TeamSlug       string                    `json:"team_slug,omitempty"`
+	TemplateID     string                    `json:"template_id"`
+	LayerChain     []string                  `json:"layer_chain"`
+	Image          string                    `json:"image"`
+	Labels         map[string]string         `json:"labels,omitempty"`
+	Limits         sandbox.ResourceLimits    `json:"limits"`
+	EnvKeys        []string                  `json:"required_env_keys,omitempty"`
 }
 
 func cloneEnv(env map[string]string) map[string]string {
@@ -833,7 +889,7 @@ func cloneEnv(env map[string]string) map[string]string {
 	return copy
 }
 func newDockerSessionMetadata(spec sandbox.SessionSpec) *dockerSessionMetadata {
-	m := &dockerSessionMetadata{BotHome: spec.BotHome.Clone(), Version: dockerSessionMetadataVersion, SessionID: spec.SessionID, Type: spec.Type, UserID: spec.UserID, OrgSlug: spec.OrgSlug, TeamSlug: spec.TeamSlug, TemplateID: spec.TemplateID, LayerChain: append([]string(nil), spec.LayerChain...), Image: spec.Image, Labels: cloneEnv(spec.Labels), Limits: spec.Limits}
+	m := &dockerSessionMetadata{Workspace: cloneWorkspace(spec.Workspace), BotHome: spec.BotHome.Clone(), Version: dockerSessionMetadataVersion, SessionID: spec.SessionID, Type: spec.Type, UserID: spec.UserID, OrgSlug: spec.OrgSlug, TeamSlug: spec.TeamSlug, TemplateID: spec.TemplateID, LayerChain: append([]string(nil), spec.LayerChain...), Image: spec.Image, Labels: cloneEnv(spec.Labels), Limits: spec.Limits}
 	for key := range spec.Env {
 		m.EnvKeys = append(m.EnvKeys, key)
 	}
@@ -886,6 +942,9 @@ func (db *DockerBackend) writeSessionMetadata(m *dockerSessionMetadata) error {
 	return os.Rename(file.Name(), filepath.Join(dir, dockerSessionMetadataFile))
 }
 func (db *DockerBackend) recoverySpec(m *dockerSessionMetadata, current sandbox.SessionSpec, recreating bool) (sandbox.SessionSpec, error) {
+	if current.Workspace != nil && (m.Workspace == nil || *current.Workspace != *m.Workspace) {
+		return current, fmt.Errorf("sandbox/docker: recovery workspace mismatch; storage retained")
+	}
 	if m.CleanupPending {
 		return current, fmt.Errorf("sandbox/docker: session cleanup pending; cannot restart")
 	}
@@ -908,7 +967,7 @@ func (db *DockerBackend) recoverySpec(m *dockerSessionMetadata, current sandbox.
 			}
 		}
 	}
-	return sandbox.SessionSpec{BotHome: m.BotHome.Clone(), SessionID: m.SessionID, Type: m.Type, UserID: m.UserID, OrgSlug: m.OrgSlug, TeamSlug: m.TeamSlug, TemplateID: m.TemplateID, LayerChain: append([]string(nil), m.LayerChain...), Image: m.Image, Labels: cloneEnv(m.Labels), Limits: m.Limits, Env: env}, nil
+	return sandbox.SessionSpec{Workspace: cloneWorkspace(m.Workspace), BotHome: m.BotHome.Clone(), SessionID: m.SessionID, Type: m.Type, UserID: m.UserID, OrgSlug: m.OrgSlug, TeamSlug: m.TeamSlug, TemplateID: m.TemplateID, LayerChain: append([]string(nil), m.LayerChain...), Image: m.Image, Labels: cloneEnv(m.Labels), Limits: m.Limits, Env: env}, nil
 }
 
 // Adopt structural legacy launch configuration from Docker without serializing
@@ -995,4 +1054,119 @@ func (db *DockerBackend) adoptContainerMetadata(ctx context.Context, current san
 		return nil, err
 	}
 	return m, nil
+}
+
+func cloneWorkspace(w *sandbox.SessionWorkspace) *sandbox.SessionWorkspace {
+	if w == nil {
+		return nil
+	}
+	c := *w
+	return &c
+}
+func sessionWorkspaceSubpath(w *sandbox.SessionWorkspace) string {
+	b := w.Binding
+	scope := "users"
+	if b.ResourceScope == store.FileResourceTeam {
+		scope = "teams"
+	}
+	return strings.Join([]string{"v1", "orgs", b.OrgID, scope, b.OwnerID, "sessions", b.ResourceID, b.Generation, "public"}, "/")
+}
+func (db *DockerBackend) validateSessionWorkspace(ctx context.Context, spec sandbox.SessionSpec) error {
+	w := spec.Workspace
+	if w == nil {
+		return nil
+	}
+	if err := w.Validate(); err != nil {
+		return err
+	}
+	if spec.BotHome != nil || db.botStorage == nil || w.Binding.BackendID != string(sandbox.BackendKindDocker) || w.Binding.StorageInstanceID != db.botStorage.StorageInstanceID || db.botStorage.Volume == "" || w.Binding.ResourceID != spec.SessionID {
+		return fmt.Errorf("sandbox/docker: incompatible session workspace")
+	}
+	if _, exists := spec.Env["ASTONISH_SESSION_WORKSPACE"]; exists {
+		return fmt.Errorf("sandbox/docker: reserved workspace environment")
+	}
+	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "version", "--format", "{{.Server.APIVersion}}")
+	if err != nil {
+		return err
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(raw)), "%d.%d", &major, &minor); err != nil || major < 1 || (major == 1 && minor < 45) {
+		return fmt.Errorf("sandbox/docker: session workspace requires Docker Engine API 1.45 volume-subpath support")
+	}
+	return nil
+}
+
+func (db *DockerBackend) prepareSessionWorkspace(ctx context.Context, id string) error {
+	m, err := db.readSessionMetadata(id)
+	if err != nil {
+		return err
+	}
+	if m == nil || m.Workspace == nil {
+		return nil
+	}
+	if err := m.Workspace.Validate(); err != nil {
+		return err
+	}
+	if err := db.validateSessionWorkspaceContainer(ctx, id, m.Workspace); err != nil {
+		return err
+	}
+	target := "/sandbox/rootfs" + m.Workspace.MountPath
+	script := "set -eu; target=" + quoteShell(target) + "; mkdir -p \"$target\"; [ \"$(readlink -f \"$target\")\" = \"$target\" ]; mountpoint -q \"$target\" || mount --bind /astonish/session-workspace \"$target\""
+	_, err = runDocker(ctx, db.cfg.ContainerRuntimePath, "exec", containerName(id), "/bin/sh", "-c", script)
+	return err
+}
+
+// Validate the Engine launch recipe, not annotations or resolved mount paths:
+// resolved Mounts omit VolumeOptions.Subpath on some Engine versions.
+func (db *DockerBackend) validateSessionWorkspaceContainer(ctx context.Context, id string, w *sandbox.SessionWorkspace) error {
+	if w == nil {
+		return nil
+	}
+	if err := db.validateSessionWorkspace(ctx, sandbox.SessionSpec{SessionID: id, Workspace: w}); err != nil {
+		return err
+	}
+	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{json .HostConfig.Mounts}}", containerName(id))
+	if err != nil {
+		return err
+	}
+	var mounts []struct {
+		Type, Source, Target string
+		ReadOnly             bool
+		VolumeOptions        *struct{ Subpath string }
+	}
+	if err := json.Unmarshal(raw, &mounts); err != nil {
+		return err
+	}
+	count := 0
+	for _, mount := range mounts {
+		if mount.Source == db.botStorage.Volume || mount.Target == "/astonish/session-workspace" {
+			count++
+			if mount.Source != db.botStorage.Volume || mount.Target != "/astonish/session-workspace" || mount.Type != "volume" || mount.ReadOnly || mount.VolumeOptions == nil || mount.VolumeOptions.Subpath != sessionWorkspaceSubpath(w) {
+				return fmt.Errorf("sandbox/docker: conflicting shared workspace mount")
+			}
+		}
+	}
+	if count != 1 {
+		return fmt.Errorf("sandbox/docker: missing or duplicate shared workspace mount")
+	}
+	return nil
+}
+
+// Legacy starts need only deny managed mounts; no Engine API/subpath probe.
+// Inspect resolved mounts, preserving the historical resume command contract.
+func (db *DockerBackend) validateLegacySessionMounts(ctx context.Context, id string, sharedWorkspace bool) error {
+	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{json .Mounts}}", containerName(id))
+	if err != nil {
+		return err
+	}
+	var mounts []struct{ Destination, Source, Name string }
+	if err := json.Unmarshal(raw, &mounts); err != nil {
+		return err
+	}
+	for _, m := range mounts {
+		if m.Destination == botHomeMount || m.Destination == botPrivateMount || (!sharedWorkspace && m.Destination == "/astonish/session-workspace") || (db.botStorage != nil && db.botStorage.Volume != "" && m.Name == db.botStorage.Volume && m.Destination != "/astonish/session-workspace") {
+			return fmt.Errorf("sandbox/docker: unexpected managed mount in legacy session")
+		}
+	}
+	return nil
 }

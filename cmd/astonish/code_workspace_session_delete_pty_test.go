@@ -80,6 +80,9 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 	}
 	record := records[0]
 	binding := record.Sessions[0]
+	if got := strings.TrimSpace(git("-C", record.Root, "symbolic-ref", "--short", "HEAD")); got != record.WorkspaceBranch || !strings.HasPrefix(got, gitutil.WorkspaceBranchPrefix) {
+		t.Fatalf("workspace not on its managed branch: %q (%q)", got, record.WorkspaceBranch)
+	}
 	store, err := persistentsession.NewFileStore(f.storePath)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +123,7 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 	term.send("/sessions\r")
 	term.wait("Sessions", binding.SessionID[:8], "workspace", "d delete")
 	term.send("d")
-	warning := []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and named branches are preserved", "Esc to cancel"}
+	warning := []string{"Delete this session and its workspace?", "permanently discards the workspace's files", "uncommitted changes", "detached commits", "original checkout and your branches are preserved", "Esc to cancel"}
 	term.wait(warning...)
 	term.send("\x1b")
 	term.wait("Sessions", binding.SessionID[:8], "d delete")
@@ -169,6 +172,9 @@ func TestCodeWorkspaceSessionDeletePTYAcceptance(t *testing.T) {
 	}
 	if after := git("show-ref", "--heads"); after != branchesBefore {
 		t.Fatalf("named branches changed: before %s; after %s", branchesBefore, after)
+	}
+	if managed := git("branch", "--list", gitutil.WorkspaceBranchPrefix+"*"); managed != "" {
+		t.Fatalf("managed workspace branch retained: %s", managed)
 	}
 	if after := git("rev-parse", "HEAD"); after != originalHEAD {
 		t.Fatalf("original HEAD changed: %s -> %s", originalHEAD, after)

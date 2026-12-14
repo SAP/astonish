@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -19,10 +20,9 @@ import (
 type DocumentName string
 
 const (
-	DocumentSoul     DocumentName = "SOUL.md"
+	// DocumentIdentity is the Bot-owned identity file: who it is, who it works
+	// for and how it handles things. It is working context, never authority.
 	DocumentIdentity DocumentName = "IDENTITY.md"
-	DocumentUser     DocumentName = "USER.md"
-	DocumentCharter  DocumentName = "CHARTER.md"
 	DocumentGoals    DocumentName = "GOALS.md"
 	DocumentMemory   DocumentName = "MEMORY.md"
 	DocumentPeople   DocumentName = "people/INDEX.md"
@@ -123,10 +123,8 @@ func readBotDocument(ctx context.Context, files store.BotFiles, id store.BotID, 
 		return Document{}, store.ErrBotConflict
 	}
 	doc := Document{Name: name, Content: BoundDocumentText(string(data), string(name), limit), SourceVersion: digest, ReadOnly: true, WriteUnsupportedReason: "File text is not authority; use reviewed configuration or authorized file operations"}
-	switch name {
-	case DocumentSoul, DocumentIdentity, DocumentUser, DocumentCharter:
-		// The explicit reviewed Edit API changes configuration, never imports
-		// arbitrary file text as policy. Preserve that separately authorized UI.
+	if name == DocumentIdentity {
+		// Bot-owned working file: the owner may save it with a plain CAS write.
 		doc.ReadOnly, doc.WriteUnsupportedReason = false, ""
 	}
 	return doc, nil
@@ -156,12 +154,16 @@ func (d *Documents) Load(ctx context.Context, id store.BotID, version int64) (*D
 		return nil, fmt.Errorf("%w: working files have no historical version projection", store.ErrBotUnsupported)
 	}
 	result := &DocumentProjection{BotID: id, Version: b.Version, Revision: b.Revision}
-	for _, name := range []DocumentName{DocumentSoul, DocumentIdentity, DocumentUser, DocumentCharter, DocumentMemory} {
+	for _, name := range []DocumentName{DocumentIdentity, DocumentMemory} {
 		limit := BotCriticalDocumentBytes
 		if name == DocumentMemory {
 			limit = BotMemoryBootstrapBytes
 		}
 		doc, err := readBotDocument(ctx, d.Files, id, name, limit)
+		if name == DocumentIdentity && errors.Is(err, store.ErrBotNotFound) {
+			// Older Homes may not have the Bot-owned file yet: empty and editable.
+			doc, err = Document{Name: DocumentIdentity}, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
@@ -209,39 +211,30 @@ func mappedDocument(name DocumentName) bool {
 	return false
 }
 
+// DocumentEdit is a plain owner save of the Bot-owned IDENTITY.md. It is a
+// compare-and-swap file write keyed on the full-file SHA-256 (SourceVersion);
+// an empty ExpectedSourceVersion creates the file. No configuration version,
+// reason or confirmation is involved and no history is kept.
 type DocumentEdit struct {
-	BotID            store.BotID
-	ExpectedRevision int64
-	Name             DocumentName
-	Content          string
-	Reason           string
-	// Confirmed must originate from explicit user review at the transport adapter,
-	// not from projected prose or an autonomous model's self-acknowledgment.
-	Confirmed bool
+	BotID                 store.BotID
+	Name                  DocumentName
+	Content               string
+	ExpectedSourceVersion string
 }
 
 type DocumentEditAcknowledgment struct {
-	BotID    store.BotID  `json:"bot_id"`
-	Version  int64        `json:"version"`
-	Revision int64        `json:"revision"`
-	Document DocumentName `json:"document"`
-	// ActivityKind identifies the activity already committed by ApplyVersion.
-	// No second activity/transcript is appended by the projection layer.
-	ActivityKind store.BotActivityKind `json:"activity_kind"`
+	BotID         store.BotID  `json:"bot_id"`
+	Document      DocumentName `json:"document"`
+	SourceVersion string       `json:"source_version"`
 }
 
-// Edit changes only one allowlisted prose field. Authorization, draft-only
-// restrictions, actor attribution, immutable version insertion and persona
-// activity remain the existing ApplyVersion transaction's responsibility.
+const botDocumentEditMaxBytes = 1 << 20
+
+// Edit saves IDENTITY.md through the scoped file service. File text never
+// becomes policy or permission authority.
 func (d *Documents) Edit(ctx context.Context, req DocumentEdit) (*DocumentEditAcknowledgment, error) {
-	if !req.Confirmed {
-		return nil, store.ErrBotForbidden
-	}
-	if req.ExpectedRevision < 1 || strings.TrimSpace(req.Reason) == "" {
-		return nil, store.ErrBotInvalid
-	}
 	switch req.Name {
-	case DocumentSoul, DocumentIdentity, DocumentUser, DocumentCharter:
+	case DocumentIdentity:
 	case DocumentGoals:
 		return nil, fmt.Errorf("%w: use revisioned goal operations", store.ErrBotUnsupported)
 	default:
@@ -250,53 +243,53 @@ func (d *Documents) Edit(ctx context.Context, req DocumentEdit) (*DocumentEditAc
 		}
 		return nil, store.ErrBotInvalid
 	}
-	b, err := d.bots.Get(ctx, req.BotID)
+	if len(req.Content) > botDocumentEditMaxBytes || !utf8.ValidString(req.Content) {
+		return nil, store.ErrBotInvalid
+	}
+	if req.ExpectedSourceVersion != "" && len(req.ExpectedSourceVersion) != 64 {
+		return nil, store.ErrBotInvalid
+	}
+	if d == nil || d.bots == nil || d.Files == nil {
+		return nil, store.ErrBotUnsupported
+	}
+	checkBot := func() error {
+		b, err := d.bots.Get(ctx, req.BotID)
+		if err != nil {
+			return err
+		}
+		if b == nil || b.DeletedAt != nil || b.Status == store.BotDeleted {
+			return store.ErrBotNotFound
+		}
+		if b.ID != req.BotID {
+			return store.ErrBotForbidden
+		}
+		// Only the owner may save the Bot-owned file; team viewers cannot.
+		if p, ok := execution.PrincipalFromContext(ctx); !ok || p.Subject != b.OwnerID.String() {
+			return store.ErrBotForbidden
+		}
+		return nil
+	}
+	if err := checkBot(); err != nil {
+		return nil, err
+	}
+	entry, err := d.Files.Write(ctx, req.BotID, store.BotFileWrite{
+		Path:           string(DocumentIdentity),
+		Body:           strings.NewReader(req.Content),
+		SizeBytes:      int64(len(req.Content)),
+		ExpectedSHA256: req.ExpectedSourceVersion,
+		CreateOnly:     req.ExpectedSourceVersion == "",
+		BeforeCommit: func(commit func() error) error {
+			if err := checkBot(); err != nil {
+				return err
+			}
+			return commit()
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	if b == nil {
-		return nil, store.ErrBotNotFound
-	}
-	if b.ID != req.BotID {
-		return nil, store.ErrBotForbidden
-	}
-	if b.Revision != req.ExpectedRevision {
+	if entry == nil || entry.Path != string(DocumentIdentity) {
 		return nil, store.ErrBotConflict
 	}
-	v, err := d.bots.GetVersion(ctx, req.BotID, b.Version)
-	if err != nil {
-		return nil, err
-	}
-	if v == nil {
-		return nil, store.ErrBotNotFound
-	}
-	if v.BotID != b.ID || v.Version != b.Version {
-		return nil, store.ErrBotForbidden
-	}
-	next := *v
-	switch req.Name {
-	case DocumentSoul:
-		next.Persona.Soul = req.Content
-	case DocumentIdentity:
-		next.Persona.Identity = req.Content
-	case DocumentUser:
-		next.Persona.User = req.Content
-	case DocumentCharter:
-		next.Charter = req.Content
-	}
-	next.ChangeReason = req.Reason
-	if err := ValidateVersion(next); err != nil {
-		return nil, err
-	}
-	saved, err := d.bots.ApplyVersion(ctx, store.BotVersionRequest{BotID: b.ID, ExpectedRevision: req.ExpectedRevision, Version: next})
-	if err != nil {
-		return nil, err
-	}
-	if saved == nil {
-		return nil, store.ErrBotNotFound
-	}
-	if saved.ID != b.ID || saved.Version != b.Version+1 || saved.Revision != req.ExpectedRevision+1 {
-		return nil, store.ErrBotConflict
-	}
-	return &DocumentEditAcknowledgment{BotID: saved.ID, Version: saved.Version, Revision: saved.Revision, Document: req.Name, ActivityKind: store.BotActivityPersona}, nil
+	return &DocumentEditAcknowledgment{BotID: req.BotID, Document: DocumentIdentity, SourceVersion: entry.SHA256}, nil
 }

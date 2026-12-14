@@ -91,6 +91,15 @@ func (t *adkA2ATool) IsLongRunning() bool {
 	return true
 }
 
+// IsPureDeclarationTool recognizes only this package's exact ADK adapter.
+// ProcessRequest ignores context and packs fresh schema maps from private string
+// metadata. The client, credentials and network are consulted only by Run.
+// Unknown wrappers cannot obtain this attestation by embedding or claiming it.
+func IsPureDeclarationTool(t tool.Tool) bool {
+	concrete, ok := t.(*adkA2ATool)
+	return ok && concrete != nil && concrete.inner != nil
+}
+
 // ToADKTool wraps an A2ATool into an ADK-compatible tool.Tool.
 func ToADKTool(t *A2ATool) tool.Tool {
 	return &adkA2ATool{inner: t}

@@ -7,11 +7,117 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/store"
 )
+
+type joinedBrowserStream struct {
+	failedBrowserStream
+	joined   chan struct{}
+	once     sync.Once
+	closeErr error
+	waitErr  error
+}
+
+func (s *joinedBrowserStream) Close() error       { s.once.Do(func() { close(s.joined) }); return s.closeErr }
+func (s *joinedBrowserStream) Wait() (int, error) { <-s.joined; return 0, s.waitErr }
+
+type pinnedBrowserBackend struct {
+	interfaceTestStub
+	ctx    context.Context
+	stream ExecStream
+}
+
+func (b *pinnedBrowserBackend) Kind() BackendKind { return BackendKindDocker }
+func (b *pinnedBrowserBackend) ExecStreaming(ctx context.Context, _ string, _ ExecStreamSpec) (ExecStream, error) {
+	b.ctx = ctx
+	return b.stream, nil
+}
+
+func TestBackendBrowserReadyRetainsLaunchContextAndJoins(t *testing.T) {
+	closeErr := errors.New("close failed")
+	waitErr := errors.New("wait failed")
+	s := &joinedBrowserStream{failedBrowserStream: failedBrowserStream{stdout: strings.NewReader("DONE: browser ready\n")}, joined: make(chan struct{}), closeErr: closeErr, waitErr: waitErr}
+	b := &pinnedBrowserBackend{stream: s}
+	h, err := startBackendBrowser(context.Background(), b, "owner", browser.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ctx.Err() != nil {
+		t.Fatalf("readiness canceled launch: %v", b.ctx.Err())
+	}
+	if err := h.Close(); !errors.Is(err, closeErr) || !errors.Is(err, waitErr) {
+		t.Fatalf("close discarded errors: %v", err)
+	}
+	if b.ctx.Err() == nil {
+		t.Fatal("close did not cancel lifetime")
+	}
+}
+
+func TestBackendBrowserRunCloseFencesStartupAndBoundsJoin(t *testing.T) {
+	r := newBackendBrowserRun(context.Background(), "owner")
+	if err := r.begin("owner"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := r.close(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unjoined close = %v", err)
+	}
+	if err := r.begin("owner"); !errors.Is(err, ErrComputeScopeSealed) {
+		t.Fatalf("late launch = %v", err)
+	}
+	r.end()
+	if err := r.close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackendBrowserManagedCallbacksPinAndFencePredecessor(t *testing.T) {
+	s := &joinedBrowserStream{failedBrowserStream: failedBrowserStream{stdout: strings.NewReader("DONE: browser ready\n")}, joined: make(chan struct{})}
+	b := &pinnedBrowserBackend{stream: s}
+	pool := NewBackendPool(b, ResourceLimits{})
+	mgr := browser.NewManager(browser.DefaultConfig())
+	WireBackendBrowserManager(mgr, b, nil, pool, nil)
+	if _, err := mgr.ContainerStartBrowserFunc("owner"); err == nil {
+		t.Fatal("unbound launch accepted")
+	}
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, "epoch-one")
+	if err := mgr.BindRun(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	oldStart := mgr.ContainerStartBrowserFunc
+	oldClose := mgr.RunCloser("owner")
+	if _, err := oldStart("owner"); err != nil {
+		t.Fatal(err)
+	}
+	if b.ctx.Value(key{}) != "epoch-one" {
+		t.Fatal("lost pinned context")
+	}
+	if err := oldClose(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.BindRun(context.Background(), "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldStart("owner"); !errors.Is(err, ErrComputeScopeSealed) {
+		t.Fatalf("stale callback = %v", err)
+	}
+	if err := oldClose(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ContainerEnsureReadyFunc(context.Background(), "owner"); err != nil {
+		t.Fatalf("stale close fenced successor: %v", err)
+	}
+	if err := mgr.CloseRun(context.Background(), "owner"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type browserOwnerReadyClient struct {
 	browserReadySpyClient
@@ -54,6 +160,9 @@ func TestWireBackendBrowserManager_AliasedRegistryAndExecHandle(t *testing.T) {
 	mgr := browser.NewManager(browser.DefaultConfig())
 	var touched string
 	WireBackendBrowserManager(mgr, backend, reg, pool, func(id string) { touched = id })
+	if err := mgr.BindRun(context.Background(), "owner"); err != nil {
+		t.Fatal(err)
+	}
 	handle, _, err := mgr.ContainerResolveFunc("grandchild")
 	if err != nil || handle != "owner" {
 		t.Fatalf("resolve = %q, %v", handle, err)

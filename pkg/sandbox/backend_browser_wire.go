@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
@@ -118,12 +120,146 @@ func WireBackendBrowserManager(mgr *browser.Manager, backend Backend, sessReg *S
 	mgr.ContainerStartRecordingFunc = func(containerName, display, outPath string) (func() error, int, int, error) {
 		return startBackendRecording(context.Background(), backend, containerName, display, outPath)
 	}
+	if _, managed := pool.(ComputeRunPool); managed {
+		deny := func() error { return fmt.Errorf("browser requires an admitted Chat run context") }
+		mgr.ContainerEnsureReadyFunc = func(ctx context.Context, id string) error { return deny() }
+		mgr.ContainerStartBrowserFunc = func(string) (io.Closer, error) { return nil, deny() }
+		mgr.ContainerDialFunc = func(string, int) (net.Conn, error) { return nil, deny() }
+		mgr.ContainerStartRecordingFunc = func(string, string, string) (func() error, int, int, error) { return nil, 0, 0, deny() }
+		mgr.ContainerBindRunFunc = func(ctx context.Context, id string) (func(context.Context) error, error) {
+			if ctx == nil {
+				return nil, deny()
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			run := newBackendBrowserRun(ctx, id)
+			mgr.ContainerEnsureReadyFunc = func(_ context.Context, sessionID string) error {
+				return run.check(canonicalOwner(sessionID))
+			}
+			mgr.ContainerStartBrowserFunc = func(sessionID string) (io.Closer, error) {
+				if err := run.begin(sessionID); err != nil {
+					return nil, err
+				}
+				defer run.end()
+				h, err := startBackendBrowser(run.ctx, backend, sessionID, bcfg)
+				if err == nil {
+					run.track(h.Close)
+				}
+				return h, err
+			}
+			mgr.ContainerDialFunc = func(sessionID string, port int) (net.Conn, error) {
+				if err := run.begin(sessionID); err != nil {
+					return nil, err
+				}
+				defer run.end()
+				conn, err := dialBackendSessionPort(run.ctx, backend, sessionID, port)
+				if err == nil {
+					run.track(conn.Close)
+				}
+				return conn, err
+			}
+			mgr.ContainerStartRecordingFunc = func(sessionID, display, outPath string) (func() error, int, int, error) {
+				if err := run.begin(sessionID); err != nil {
+					return nil, 0, 0, err
+				}
+				defer run.end()
+				stop, width, height, err := startBackendRunRecording(run.ctx, backend, sessionID, display, outPath)
+				if err == nil {
+					run.track(stop)
+				}
+				return stop, width, height, err
+			}
+			return run.close, nil
+		}
+	}
 	if touchActivity != nil {
 		mgr.ActivityTouchFunc = func(sessionID string) {
 			touchActivity(canonicalOwner(sessionID))
 		}
 	}
 	return true
+}
+
+type backendBrowserRun struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	id      string
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	sealed  bool
+	closers []func() error
+	done    chan struct{}
+	err     error
+}
+
+func newBackendBrowserRun(ctx context.Context, id string) *backendBrowserRun {
+	ctx, cancel := context.WithCancel(ctx)
+	return &backendBrowserRun{ctx: ctx, cancel: cancel, id: id}
+}
+func (r *backendBrowserRun) check(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id != r.id {
+		return ErrComputeScopeToken
+	}
+	if r.sealed {
+		return ErrComputeScopeSealed
+	}
+	return r.ctx.Err()
+}
+func (r *backendBrowserRun) begin(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id != r.id {
+		return ErrComputeScopeToken
+	}
+	if r.sealed {
+		return ErrComputeScopeSealed
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	r.wg.Add(1)
+	return nil
+}
+func (r *backendBrowserRun) end() { r.wg.Done() }
+func (r *backendBrowserRun) track(close func() error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closers = append(r.closers, close)
+}
+func (r *backendBrowserRun) close(ctx context.Context) error {
+	r.mu.Lock()
+	if r.done == nil {
+		r.sealed = true
+		r.cancel()
+		r.done = make(chan struct{})
+		go func() {
+			r.wg.Wait()
+			r.mu.Lock()
+			closers := r.closers
+			r.mu.Unlock()
+			var err error
+			for i := len(closers) - 1; i >= 0; i-- {
+				err = errors.Join(err, closers[i]())
+			}
+			r.mu.Lock()
+			r.err = err
+			close(r.done)
+			r.mu.Unlock()
+		}()
+	}
+	done := r.done
+	r.mu.Unlock()
+	select {
+	case <-done:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.err
+	case <-ctx.Done():
+		return fmt.Errorf("browser shutdown not joined: %w", ctx.Err())
+	}
 }
 
 // GetPoolClientFromContext resolves the sandbox template, layer chain, and
@@ -161,8 +297,9 @@ func GetPoolClientFromContext(ctx context.Context, pool ToolNodePool, sessionID 
 }
 
 func startBackendBrowser(ctx context.Context, backend Backend, sessionID string, cfg browser.BrowserConfig) (io.Closer, error) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithCancel(ctx)
+	launchTimer := time.AfterFunc(120*time.Second, cancel)
+	defer launchTimer.Stop()
 
 	width := cfg.ViewportWidth
 	if width <= 0 {
@@ -183,6 +320,7 @@ func startBackendBrowser(ctx context.Context, backend Backend, sessionID string,
 		SeparateStderr: &stderr,
 	})
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("backend browser: start in session %s: %w", shortSession(sessionID), err)
 	}
 
@@ -194,7 +332,7 @@ func startBackendBrowser(ctx context.Context, backend Backend, sessionID string,
 		if n > 0 {
 			_, _ = stdout.Write(buf[:n])
 			if strings.Contains(stdout.String(), doneSentinel) {
-				return &backendBrowserHandle{stream: stream}, nil
+				return &backendBrowserHandle{stream: stream, cancel: cancel}, nil
 			}
 		}
 		if readErr == nil {
@@ -202,10 +340,12 @@ func startBackendBrowser(ctx context.Context, backend Backend, sessionID string,
 		}
 
 		if ctx.Err() != nil {
-			_ = stream.Close()
+			cancel()
+			_ = (&backendBrowserHandle{stream: stream}).Close()
 			return nil, fmt.Errorf("backend browser: launch timed out in session %s: %w\nStdout: %s\nStderr: %s", shortSession(sessionID), ctx.Err(), stdout.String(), stderr.String())
 		}
 		exitCode, waitErr := stream.Wait()
+		cancel()
 		_ = stream.Close()
 		return nil, fmt.Errorf("backend browser: launch failed in session %s: %w (exit code %d, wait error: %v)\nStdout: %s\nStderr: %s", shortSession(sessionID), readErr, exitCode, waitErr, stdout.String(), stderr.String())
 	}
@@ -213,13 +353,23 @@ func startBackendBrowser(ctx context.Context, backend Backend, sessionID string,
 
 type backendBrowserHandle struct {
 	stream ExecStream
+	cancel context.CancelFunc
+	once   sync.Once
+	err    error
 }
 
 func (h *backendBrowserHandle) Close() error {
-	if h.stream != nil {
-		return h.stream.Close()
-	}
-	return nil
+	h.once.Do(func() {
+		if h.cancel != nil {
+			h.cancel()
+		}
+		if h.stream != nil {
+			h.err = h.stream.Close()
+			_, waitErr := h.stream.Wait()
+			h.err = errors.Join(h.err, waitErr)
+		}
+	})
+	return h.err
 }
 
 func buildBackendBrowserLaunchScript(cfg browser.BrowserConfig, width, height int) string {
@@ -381,6 +531,7 @@ func dialBackendSessionPort(ctx context.Context, backend Backend, sessionID stri
 	}
 	return &backendExecConn{
 		stream: stream,
+		closer: &backendBrowserHandle{stream: stream},
 		reader: bufio.NewReader(stream),
 		local:  backendExecAddr{sessionID: sessionID, port: 0},
 		remote: backendExecAddr{sessionID: sessionID, port: port},
@@ -402,6 +553,7 @@ func backendShellCommand(backend Backend, script string) []string {
 
 type backendExecConn struct {
 	stream ExecStream
+	closer *backendBrowserHandle
 	reader *bufio.Reader
 	local  backendExecAddr
 	remote backendExecAddr
@@ -409,7 +561,7 @@ type backendExecConn struct {
 
 func (c *backendExecConn) Read(b []byte) (int, error)         { return c.reader.Read(b) }
 func (c *backendExecConn) Write(b []byte) (int, error)        { return c.stream.Write(b) }
-func (c *backendExecConn) Close() error                       { return c.stream.Close() }
+func (c *backendExecConn) Close() error                       { return c.closer.Close() }
 func (c *backendExecConn) LocalAddr() net.Addr                { return c.local }
 func (c *backendExecConn) RemoteAddr() net.Addr               { return c.remote }
 func (c *backendExecConn) SetDeadline(_ time.Time) error      { return nil }
@@ -554,6 +706,43 @@ fi
 	}
 
 	return stopFn, width, height, nil
+}
+
+// startBackendRunRecording owns ffmpeg as a foreground streamed child, rather
+// than using the legacy shared PID file. Closing joins the exact capture stream.
+func startBackendRunRecording(ctx context.Context, backend Backend, id, display, outPath string) (func() error, int, int, error) {
+	if !strings.HasPrefix(outPath, "/") {
+		return nil, 0, 0, fmt.Errorf("recording path must be absolute")
+	}
+	result, err := backend.Exec(ctx, id, ExecSpec{Command: backendShellCommand(backend, browser.DisplayProbeShellCommand(display))})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if result.ExitCode != 0 {
+		return nil, 0, 0, fmt.Errorf("probe display: exit %d", result.ExitCode)
+	}
+	width, height, err := browser.ParseXdpyinfoDimensions(string(result.Stdout))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	args := browser.BuildFFmpegX11GrabArgs(display, width, height, outPath)
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = shellQuoteBackend(arg)
+	}
+	script := "set -e; mkdir -p " + shellQuoteBackend(filepath.Dir(outPath)) + "; exec " + strings.Join(quoted, " ")
+	stream, err := backend.ExecStreaming(ctx, id, ExecStreamSpec{Command: backendShellCommand(backend, script)})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	handle := &backendBrowserHandle{stream: stream}
+	// Drain diagnostic output so capture cannot block on a full transport pipe.
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, stream); close(done) }()
+	var once sync.Once
+	var closeErr error
+	stop := func() error { once.Do(func() { closeErr = handle.Close(); <-done }); return closeErr }
+	return stop, width, height, nil
 }
 
 // shellQuoteBackend returns a single-quoted shell argument safe for use in

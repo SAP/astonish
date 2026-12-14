@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -20,12 +22,12 @@ type botSessionDestructionVerifier interface {
 // joins, or after restart when its former lease was revoked/expired. Immutable
 // executor revocation requires durable SQL exclusion first; cancellation, lease
 // expiry, and missing aliases never substitute for physical quiescence proof.
-func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore, id store.BotID, rid store.RunID) error {
+func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore, id store.BotID, rid store.RunID) (outErr error) {
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	run, err := repo.GetRun(c, id, rid)
 	if err != nil {
-		return err
+		return fmt.Errorf("get run: %w", err)
 	}
 	// ConfirmCleanup rechecks the exact active-run/fence binding before and
 	// after verification. Never adopt a still-leased foreign worker.
@@ -49,12 +51,26 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	}
 	b, err := repo.Get(c, id)
 	if err != nil {
-		return err
+		return fmt.Errorf("get bot: %w", err)
 	}
 	p, ok := execution.PrincipalFromContext(c)
 	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser || p.Subject != b.OwnerID.String() {
-		return store.ErrBotForbidden
+		return fmt.Errorf("owner principal: %w", store.ErrBotForbidden)
 	}
+	// Join local host work before physical teardown; failure still takes the
+	// destructive path and is never promoted to a retained-release receipt.
+	var joinErr error
+	joinHost := func() {
+		if joiner, ok := w.runtime.(bot.RunJoiner); ok {
+			joinCtx, release := context.WithTimeout(c, 5*time.Second)
+			joinErr = joiner.JoinRun(joinCtx, run.Lease)
+			if joinErr != nil {
+				joinErr = fmt.Errorf("join run: %w", joinErr)
+			}
+			release()
+		}
+	}
+	defer func() { outErr = errors.Join(outErr, joinErr) }()
 	internal, err := execution.WithPrincipal(c, execution.Principal{Kind: execution.PrincipalKindService, Authentication: execution.AuthMethodLocalOS, Surface: execution.SurfaceCode, ClientID: w.config.WorkerID, OrgSlug: p.OrgSlug, TeamSlug: p.TeamSlug, Scopes: []string{store.BotCleanupScope}, Authenticated: true})
 	if err != nil {
 		return err
@@ -72,15 +88,22 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	}
 	if executors, ok := repo.(store.BotRunExecutorStore); ok {
 		control, lookupErr := executors.GetBotRunExecutor(c, id, rid, run.Lease.Fence)
+		if lookupErr != nil && !errors.Is(lookupErr, store.ErrBotNotFound) {
+			lookupErr = fmt.Errorf("executor lookup: %w", lookupErr)
+		}
 		if lookupErr == nil {
 			physical, supported := w.config.Sandbox.(sandbox.BotRunExecutorBackend)
 			if control == nil || control.State == store.BotExecutorRestoredHeld {
 				return store.ErrBotUnsupported
 			}
+			if control.State == store.BotExecutorState("released") {
+				return nil
+			}
 			control, err = executors.BeginBotRunExecutorRevocation(internal, id, rid, run.Lease.Fence)
 			if err != nil {
-				return err
+				return fmt.Errorf("begin revocation: %w", err)
 			}
+			joinHost()
 			if control.State == store.BotExecutorWithdrawn {
 				if discard, ok := w.config.Pool.(sandbox.BotRunExecutorDiscarder); ok {
 					if err = discard.DiscardBotRunExecutor(control.Reservation); err != nil {
@@ -93,22 +116,75 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 				// Durable withdrawal excludes all physical submission. This proves
 				// only the exact logical teardown, not physical object absence.
 				verifyPhysical = func(context.Context) error { return nil }
+			} else if _, absentOK := w.config.Sandbox.(sandbox.BotComputeSubmissionAbsenceVerifier); supported && absentOK && control.Identity == nil && control.State == store.BotExecutorRevoking {
+				// Identityless uncertain submission: settle only with backend proof,
+				// under the submission lock, that no object exists. Never by name.
+				absent := w.config.Sandbox.(sandbox.BotComputeSubmissionAbsenceVerifier)
+				settle, ok := repo.(store.BotExecutorSubmissionAbsenceStore)
+				if !ok {
+					return store.ErrBotUnsupported
+				}
+				trusted := store.WithBotExecutorSubmissionAbsenceVerifier(internal, absent.VerifyBotComputeSubmissionAbsent)
+				if err := settle.ConfirmBotRunExecutorSubmissionAbsent(trusted, control.Reservation); err != nil {
+					return fmt.Errorf("confirm submission absent: %w", err)
+				}
+				if discard, ok := w.config.Pool.(sandbox.BotRunExecutorDiscarder); ok {
+					if err := discard.DiscardBotRunExecutor(control.Reservation); err != nil {
+						return err
+					}
+				}
+				if run.Status.Terminal() || handoff {
+					return nil
+				}
+				// Withdrawn now records proven absence for this exact submission.
+				verifyPhysical = func(context.Context) error { return nil }
 			} else {
 				if !supported || control.Identity == nil {
 					return store.ErrBotUnsupported // submission uncertainty cannot synthesize physical proof
 				}
 				identity := *control.Identity
+				if run.Status == store.RunSucceeded && joinErr == nil {
+					bridge, bridgeOK := w.config.Pool.(sandbox.BotComputeAdmissionPool)
+					releases, releaseOK := repo.(store.BotRunExecutorReleaseStore)
+					verifier, verifyOK := w.config.Sandbox.(sandbox.ComputeRunRevocationVerifier)
+					admissions, admissionOK := repo.(store.BotExecutorAdmissionStore)
+					if bridgeOK && releaseOK && verifyOK && admissionOK {
+						a, lookupErr := admissions.GetBotRunExecutorAdmission(c, id, rid, run.Lease.Fence)
+						if lookupErr == nil {
+							return bridge.ReleaseBotComputeAdmission(c, identity, func(verifyCtx context.Context, proof store.BotExecutorReleaseProof) error {
+								ownership, bindErr := a.Intent.Bind(identity)
+								if bindErr != nil || proof.Ownership != ownership || proof.Epoch != a.Epoch || proof.RunID != rid || proof.RunFence != run.Lease.Fence || proof.Generation != identity.Reservation.Generation {
+									return store.ErrBotConflict
+								}
+								token := sandbox.ComputeRunToken{Owner: sandbox.ComputeOwner{Kind: sandbox.ComputeOwnerBot, OrgID: proof.Ownership.OrgID, Scope: store.FileResourceTeam, OwnerID: proof.Ownership.OwnerID, ResourceID: id.String()}, Recipe: sandbox.RecipeDigest(proof.Ownership.RecipeDigest), Incarnation: sandbox.ComputeIncarnation(proof.Ownership.Incarnation), Epoch: sandbox.ComputeRunEpoch(proof.Epoch), RunID: rid}
+								if proof.Ownership.Scope == store.BotScopePersonal {
+									token.Owner.Scope = store.FileResourceUser
+								}
+								trusted := store.WithBotExecutorReleaseVerifier(internal, func(ctx context.Context, got store.BotExecutorReleaseProof) error {
+									if got != proof {
+										return fmt.Errorf("release proof mismatch: %w", store.ErrBotForbidden)
+									}
+									return verifier.VerifyComputeRunRevoked(ctx, identity.Reservation.CanonicalSessionID, token)
+								})
+								if err := releases.ConfirmBotRunExecutorReleased(trusted, proof); err != nil {
+									return fmt.Errorf("confirm release: %w", err)
+								}
+								return nil
+							})
+						}
+					}
+				}
 				if pool, ok := w.config.Pool.(sandbox.BotRunExecutorPool); ok {
 					err = pool.ReleaseBotRunExecutor(identity)
 				} else {
 					err = physical.RevokeBotRunExecutor(c, identity)
 				}
 				if err != nil {
-					return err
+					return fmt.Errorf("release executor: %w", err)
 				}
 				internal = store.WithBotExecutorQuiescenceVerifier(internal, physical.VerifyBotRunExecutor)
 				if err = executors.ConfirmBotRunExecutorQuiesced(internal, identity); err != nil {
-					return err
+					return fmt.Errorf("confirm quiesced: %w", err)
 				}
 				if run.Status.Terminal() || handoff {
 					// FinishRun durably cleared the active lease and advanced the root
@@ -136,6 +212,7 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 			}
 		}
 	}
+	joinHost()
 	if handoff {
 		return store.ErrBotUnsupported // safe continuation never accepts legacy alias proof
 	}
@@ -151,7 +228,10 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 	})
 	err = cleanup.ConfirmCleanup(internal, q)
 	if !errors.Is(err, store.ErrBotConflict) {
-		return err
+		if err != nil {
+			return fmt.Errorf("confirm cleanup: %w", err)
+		}
+		return nil
 	}
 	// A stale root cannot be rewritten. Persist only exact physical session proof.
 	confirmation, ok := repo.(store.BotRunTeardownConfirmationStore)
@@ -165,5 +245,8 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 		}
 		return verifyPhysical(c)
 	})
-	return confirmation.ConfirmBotRunTeardown(internal, proof)
+	if err := confirmation.ConfirmBotRunTeardown(internal, proof); err != nil {
+		return fmt.Errorf("confirm run teardown: %w", err)
+	}
+	return nil
 }

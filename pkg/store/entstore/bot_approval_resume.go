@@ -113,7 +113,13 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 				return err
 			}
 		} else if saved.Run.IsInteractiveChat() && !initialTitle && !question {
-			if r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
+			if saved.Run.MandateRef != nil {
+				// Durable admission replaces registry authority, never the exact
+				// private-worker dispatch binding checked below.
+				if err := r.authorizeQuestionContinuation(ctx, tx, rec, saved); err != nil {
+					return err
+				}
+			} else if r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
 				return store.ErrBotForbidden
 			}
 			if a.Interaction == nil {
@@ -124,7 +130,11 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 		}
 		// Only a validated question or the existing initial-title path can
 		// recover lost registry authority from this authenticated submission.
-		if saved.Run.MandateRef == nil && (initialTitle || question) && saved.Run.IsInteractiveChat() && r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
+		// An authenticated owner answer to a question also renews the caller
+		// window from this request, on mandate-bound runs too (renewal is
+		// fresh request authority under the same narrowing checks).
+		renew := question && saved.Run.IsInteractiveChat() && saved.Run.CallerCeiling != nil
+		if renew || saved.Run.MandateRef == nil && (initialTitle || question) && saved.Run.IsInteractiveChat() && r.interactiveAnswerAuthority(ctx, saved.Run) != nil {
 			hook, ok := store.BotMessageAdmissionFromContext(ctx)
 			if !ok {
 				return store.ErrBotForbidden
@@ -134,7 +144,13 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 				return store.ErrBotForbidden
 			}
 			id := execution.BotRunIdentity{BotID: saved.Run.BotID, RunID: saved.Run.ID, Version: saved.Run.Version, ActorID: actor.String(), OrgSlug: r.auth.orgSlug, TeamSlug: saved.Run.CallerCeiling.Principal.TeamSlug}
-			authority, err := continuation.RegisterContinuation(ctx, id, *saved.Run.CallerCeiling)
+			var authority execution.BotTurnAuthorization
+			var err error
+			if renewal, ok := hook.(store.BotContinuationRenewal); ok && renew {
+				authority, err = renewal.RenewContinuation(ctx, id, *saved.Run.CallerCeiling)
+			} else {
+				authority, err = continuation.RegisterContinuation(ctx, id, *saved.Run.CallerCeiling)
+			}
 			if err != nil {
 				return store.ErrBotForbidden
 			}
@@ -204,7 +220,7 @@ func (r *botRepository) DecideAndRequeueApprovedRun(ctx context.Context, q store
 // Its content-free ledger is written under a live lease by the private Chat runner;
 // neither owner/model text nor the worker marker alone grants continuation.
 func privateWorkerApprovalBinding(ctx context.Context, tx botDB, b store.Bot, run store.BotRun, a store.BotApproval) error {
-	if run.MandateRef != nil || run.Report.EffectState == store.BotReportEffectsUncertain || a.Status == store.ApprovalConsumed {
+	if run.Report.EffectState == store.BotReportEffectsUncertain || a.Status == store.ApprovalConsumed {
 		return store.ErrBotForbidden
 	}
 	digest, err := a.Action.Digest()
@@ -263,7 +279,34 @@ const (
 func matchPrivateWorkerApproval(events []*session.Event, a store.BotApproval) error {
 	type trace = store.BotPrivateWorkerTrace
 	workers := map[string]trace{}
+	controls := store.BotWorkerControlLedger{}
+	resumed := map[uuid.UUID]string{}
 	for _, e := range events {
+		control, presentControl, controlErr := store.DecodeBotPrivateWorkerControl(e)
+		if controlErr != nil {
+			return store.ErrBotForbidden
+		}
+		if presentControl {
+			if control.BotID != a.BotID || control.RunID != a.RunID {
+				return store.ErrBotForbidden
+			}
+			guard := store.BotWorkerControlGuard{AssignmentOpen: true, Authorized: true, CurrentFence: control.Fence, Joined: control.Settlement == store.BotWorkerEffectsKnown}
+			// Historical consumption is checked by the v1 resume trace; reduction
+			// here only verifies control ordering and never authorizes replay.
+			prior := controls.Workers[control.WorkerID]
+			if control.Event == store.BotWorkerContinueAccepted && prior.Lifecycle == store.BotWorkerWaitingApproval {
+				if resumed[prior.ApprovalID] != prior.ActionDigest {
+					return store.ErrBotForbidden
+				}
+				guard.ApprovalConsumed = true
+				guard.ApprovalID = prior.ApprovalID
+				guard.ActionDigest = prior.ActionDigest
+			}
+			controls, controlErr = store.ReduceBotWorkerControlLedger(controls, control, guard)
+			if controlErr != nil {
+				return store.ErrBotForbidden
+			}
+		}
 		t, present, err := store.DecodeBotPrivateWorkerTrace(e)
 		if err != nil {
 			return store.ErrBotForbidden
@@ -291,6 +334,7 @@ func matchPrivateWorkerApproval(events []*session.Event, a store.BotApproval) er
 			if w.DispatchID != t.DispatchID || w.ApprovalID != t.ApprovalID || w.ActionDigest != t.ActionDigest {
 				return store.ErrBotForbidden
 			}
+			resumed[t.ApprovalID] = t.ActionDigest
 			w.ApprovalID, w.ActionDigest = uuid.Nil, ""
 		case privateWorkerSettled:
 			if w.DispatchID != t.DispatchID {
@@ -303,8 +347,13 @@ func matchPrivateWorkerApproval(events []*session.Event, a store.BotApproval) er
 		workers[t.WorkerID] = w
 	}
 	matches := 0
-	for _, w := range workers {
+	for workerID, w := range workers {
 		if w.DispatchID != "" && w.ApprovalID == a.ID && w.ActionDigest == a.ActionDigest {
+			if state, controlled := controls.Workers[workerID]; controlled {
+				if state.Lifecycle != store.BotWorkerWaitingApproval || state.Settlement != store.BotWorkerEffectsKnown || state.DispatchID != w.DispatchID || state.ApprovalID != a.ID || state.ActionDigest != a.ActionDigest {
+					return store.ErrBotForbidden
+				}
+			}
 			matches++
 		}
 	}

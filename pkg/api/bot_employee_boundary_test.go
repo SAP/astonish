@@ -79,13 +79,25 @@ func TestEmployeeNarrationUsesExistingBudgetReservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			usage := store.BotUsage{}
-			message := bot.ComposeEmployeeMessage(context.Background(), store.RunFailed, store.BotReport{}, nil, bot.EmployeeMessageOptions{LLM: llm, Boundary: budget.Check, Usage: &usage})
+			message := bot.ComposeEmployeeMessage(context.Background(), store.RunPartial, store.BotReport{}, nil, bot.EmployeeMessageOptions{LLM: llm, Boundary: budget.Check, Usage: &usage})
 			if limit == 1 {
 				if owner.calls != 0 || message.Origin != store.BotEmployeeMessageFallback {
 					t.Fatalf("exhausted reservation invoked owner: %+v calls=%d", message, owner.calls)
 				}
 			} else if owner.calls != 2 || message.Origin != store.BotEmployeeMessageModel || usage.InputTokens != 2 || usage.OutputTokens != 2 {
 				t.Fatalf("missing metered narration: %+v %+v calls=%d", message, usage, owner.calls)
+			}
+			// A terminal failure bypasses even the reservation boundary, regardless
+			// of whether the same owner budget has room for partial narration.
+			calls := owner.calls
+			failedUsage := store.BotUsage{}
+			failedReport := store.BotReport{Failure: &store.BotReportFailure{Kind: store.BotReportFailureOperational, Reason: store.BotEmployeeReasonToolUnavailable}}
+			failed := bot.ComposeEmployeeMessage(context.Background(), store.RunFailed, failedReport, nil, bot.EmployeeMessageOptions{LLM: llm, Boundary: func(context.Context) error {
+				t.Fatal("failed outcome attempted a budget reservation")
+				return nil
+			}, Usage: &failedUsage})
+			if owner.calls != calls || failedUsage != (store.BotUsage{}) || failed.Origin != store.BotEmployeeMessageFallback || !strings.Contains(failed.Text, "required tool") || strings.Contains(failed.Text, "couldn't complete") {
+				t.Fatalf("failure narrated or lost its concrete blocker: %+v %+v calls=%d", failed, failedUsage, owner.calls-calls)
 			}
 		})
 	}

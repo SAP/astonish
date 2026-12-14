@@ -144,6 +144,68 @@ func TestInputsRejectScopeMismatchAndMissingStores(t *testing.T) {
 		t.Fatal("personal memory silently fell back")
 	}
 }
+
+type preflightUntouchedSkills struct{ store.SkillStore }
+
+func (preflightUntouchedSkills) LoadAll(context.Context) ([]store.Skill, error) {
+	panic("authority preflight prepared skills")
+}
+
+type preflightUntouchedCredentials struct{ store.CredentialStore }
+
+func (preflightUntouchedCredentials) List(context.Context) map[string]store.CredentialType {
+	panic("authority preflight prepared credentials")
+}
+
+func TestPreflightAuthorityEffectFreeAndBuildRechecks(t *testing.T) {
+	f := newLiveAuthorityFixture(t, ResourceScopeTeam, true)
+	f.opts.Services.PlatformSkills = preflightUntouchedSkills{}
+	f.opts.Services.Credentials = preflightUntouchedCredentials{}
+	f.opts.Templates.BaseImage = func(context.Context) string { panic("preflight prepared compute") }
+	if err := PreflightAuthority(t.Context(), f.opts); err != nil {
+		t.Fatal(err)
+	}
+	mustLiveAuthority(t, f.teams.RemoveMember(t.Context(), f.user.ID, f.team.ID))
+	if err := PreflightAuthority(t.Context(), f.opts); !errors.Is(err, ErrLiveAuthorityDenied) {
+		t.Fatalf("preflight accepted revoked membership: %v", err)
+	}
+	if _, err := Build(t.Context(), f.opts); !errors.Is(err, ErrLiveAuthorityDenied) {
+		t.Fatalf("Build reused successful preflight after revocation: %v", err)
+	}
+}
+
+func TestPreflightAuthorityMatchesBuildIdentityValidation(t *testing.T) {
+	for _, invalid := range []string{"principal", "scope", "fallback", "services", "context-principal"} {
+		t.Run(invalid, func(t *testing.T) {
+			o := BuildOptions{Principal: testPrincipal(), Services: &store.Services{}, ResourceScope: ResourceScopePersonal}
+			ctx := t.Context()
+			switch invalid {
+			case "principal":
+				o.Principal.Subject = ""
+			case "scope":
+				o.ResourceScope = ""
+			case "fallback":
+				o.FallbackPolicy = FallbackPolicy(255)
+			case "services":
+				o.Services = nil
+			case "context-principal":
+				other := o.Principal
+				other.Subject = "other"
+				var err error
+				ctx, err = execution.WithPrincipal(ctx, other)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := PreflightAuthority(ctx, o)
+			_, buildErr := Build(ctx, o)
+			if err == nil || buildErr == nil || err.Error() != buildErr.Error() {
+				t.Fatalf("preflight/build validation diverged: %v / %v", err, buildErr)
+			}
+		})
+	}
+}
+
 func TestRequestToolGroupsCopiesContainers(t *testing.T) {
 	in := &Inputs{groups: map[string]*agent.ToolGroup{"tenant": {Name: "tenant"}}}
 	first := in.RequestToolGroups()

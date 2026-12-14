@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -123,6 +124,9 @@ func TestBotHistoryStreamHTTPAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "stream-org", Name: "Stream", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

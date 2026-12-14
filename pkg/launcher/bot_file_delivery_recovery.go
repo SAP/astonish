@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // One local save/snapshot opportunity, shared across all consumers of resources.
@@ -131,6 +133,9 @@ func (b *botFactoryBinding) fileDeliverySnapshot(scope *BotChatScope, receipts *
 			return nil, err
 		}
 		entry, err := files.Write(ctx, b.req.Bot.ID, store.BotFileWrite{Path: p, Body: strings.NewReader(source), SizeBytes: int64(len(source)), CreateOnly: true})
+		if errors.Is(err, store.ErrBotConflict) {
+			entry, err = files.Stat(ctx, b.req.Bot.ID, p)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -170,9 +175,23 @@ func (b *botFactoryBinding) fileDeliverySnapshot(scope *BotChatScope, receipts *
 		if err := b.check(ctx); err != nil {
 			return nil, err
 		}
-		receipts.mu.Lock()
-		receipts.receipts = append(receipts.receipts, BotPublishedFileReceipt{RunID: b.req.Run.ID, Path: p, Title: "Report", Purpose: "Complete answer saved from retained evidence", MemorySummary: "Report saved at " + p, Ref: *ref})
-		receipts.mu.Unlock()
+		receipt := BotPublishedFileReceipt{RunID: b.req.Run.ID, Path: p, Title: "Report", Purpose: "Complete answer saved from retained evidence", MemorySummary: "Report saved at " + p, Ref: *ref, MediaType: "text/markdown"}
+		if registry := newBotGeneratedArtifactSink(adapter, b).repository(); registry != nil {
+			lease := b.req.Run.Lease
+			if b.req.CurrentLease != nil {
+				lease = b.req.CurrentLease()
+			}
+			artifact := store.BotArtifact{ID: uuid.NewSHA1(b.req.Run.ID, []byte(ref.Key+":"+ref.SHA256)), HomeID: b.req.Bot.Home.ID, RelativePath: p, SHA256: digest, Title: receipt.Title, Purpose: receipt.Purpose, MemorySummary: receipt.MemorySummary, SizeBytes: n, MediaType: receipt.MediaType, ContentRef: ref}
+			record, err := registry.CommitArtifact(ctx, store.BotArtifactCommit{Lease: lease, Artifact: artifact, Producer: "completion_report", CallID: "completion-report" + suffix})
+			if err != nil {
+				return nil, err
+			}
+			if record == nil || record.ID != artifact.ID {
+				return nil, store.ErrBotConflict
+			}
+			receipt.ArtifactID = record.ID.String()
+		}
+		receipts.add(receipt)
 		return receipts.Artifacts(b.req), nil
 	}
 }

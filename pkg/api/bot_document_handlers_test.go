@@ -29,13 +29,14 @@ func TestBotDocumentsHTTPBoundary(t *testing.T) {
 		{"GET", "?version=0", "", 400},
 		{"GET", "?version=abc", "", 400},
 		{"GET", "?version=1&version=2", "", 400},
-		{"PUT", "/SOUL.md", `null`, 400},
-		{"PUT", "/SOUL.md", `{"content":"x","confirmed":true,"expected_revision":0,"reason":"review"}`, 400},
-		{"PUT", "/SOUL.md", `{"content":"x","confirmed":true,"expected_revision":1,"reason":" "}`, 400},
-		{"PUT", "/SOUL.md", `{"content":"x","confirmed":false,"expected_revision":1,"reason":"review"}`, 403},
-		{"PUT", "/SOUL.md", `{"content":"x","confirmed":true,"expected_revision":1,"reason":"review","version":100}`, 400},
-		{"PUT", "/SOUL.md", `{"content":"x"} {}`, 400},
-		{"PUT", "/unknown", `{"content":"x","confirmed":true,"expected_revision":1,"reason":"review"}`, 400},
+		{"PUT", "/IDENTITY.md", `null`, 400},
+		{"PUT", "/IDENTITY.md", `{"content":"x","confirmed":true,"expected_revision":1,"reason":"review"}`, 400},
+		{"PUT", "/IDENTITY.md", `{"content":"x","expected_source_version":"short"}`, 400},
+		{"PUT", "/IDENTITY.md", `{"expected_source_version":""}`, 400},
+		{"PUT", "/IDENTITY.md", `{"content":"x","version":100}`, 400},
+		{"PUT", "/IDENTITY.md", `{"content":"x"} {}`, 400},
+		{"PUT", "/SOUL.md", `{"content":"x"}`, 400},
+		{"PUT", "/unknown", `{"content":"x"}`, 400},
 	} {
 		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
 			repo := &botMemoryBoundaryStore{bot: &store.Bot{}}

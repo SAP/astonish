@@ -122,7 +122,11 @@ func TestBotArtifactReviewHydrationSafety(t *testing.T) {
 			}
 			w.AgentWork = &store.BotAgentWork{}
 			err := botEmployeeCaptureEvidence(ctx, req, resources, w)
-			if mode == "complete" {
+			if mode == "binary" {
+				if err != nil || len(w.Candidate.Bodies) != 0 {
+					t.Fatalf("unsupported binary must retain receipt without binary bodies: %v", err)
+				}
+			} else if mode == "complete" {
 				if w.Candidate.Digest != w.Candidate.ContentDigest() {
 					t.Fatal("hydration not bound before save")
 				}

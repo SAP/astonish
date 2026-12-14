@@ -325,6 +325,13 @@ func (a *questionContinuationAdmission) RegisterContinuation(ctx context.Context
 	}
 	return auth, err
 }
+func (a *questionContinuationAdmission) RenewContinuation(ctx context.Context, id execution.BotRunIdentity, ceiling execution.BotCallerCeiling) (execution.BotTurnAuthorization, error) {
+	auth, err := a.BotTurnAuthorizationRegistry.RenewContinuation(ctx, id, ceiling)
+	if err == nil {
+		a.registered++
+	}
+	return auth, err
+}
 func (a *questionContinuationAdmission) Cancel(id execution.BotRunIdentity) {
 	a.cancelled++
 	a.BotTurnAuthorizationRegistry.Cancel(id)

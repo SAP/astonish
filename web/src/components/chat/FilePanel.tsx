@@ -14,6 +14,9 @@ interface FilePanelProps {
   artifacts: SessionArtifact[]
   initialPath?: string | null
   sessionId?: string | null
+  fileAccess?: import('./chatTypes').FileAccessAdapter
+  previewUrl?: string
+  overlayOnly?: boolean
   onClose: () => void
 }
 
@@ -42,7 +45,7 @@ function fileTypeBadgeStyle(fileType: string) {
   return { background: c.bg, color: c.text }
 }
 
-export default function FilePanel({ artifacts, initialPath, sessionId, onClose }: FilePanelProps) {
+export default function FilePanel({ artifacts, initialPath, sessionId, onClose, fileAccess, previewUrl, overlayOnly = false }: FilePanelProps) {
   // Overlay state: which file is open in the full-screen viewer
   const [overlayPath, setOverlayPath] = useState<string | null>(null)
   const [content, setContent] = useState<string>('')
@@ -51,6 +54,8 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [exporting, setExporting] = useState<string | null>(null)
+  const downloadAbort = useRef<AbortController | null>(null)
+  useEffect(() => () => downloadAbort.current?.abort(), [fileAccess?.identity])
   const contentRef = useRef<HTMLDivElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
@@ -112,16 +117,18 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
       if (e.key === 'Escape') {
         setOverlayPath(null)
         setDownloadOpen(false)
+        if (overlayOnly) onClose()
       }
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [overlayPath])
+  }, [overlayPath, overlayOnly, onClose])
 
   const closeOverlay = useCallback(() => {
     setOverlayPath(null)
     setDownloadOpen(false)
-  }, [])
+    if (overlayOnly) onClose()
+  }, [overlayOnly, onClose])
 
   const handleDownloadFile = useCallback(async () => {
     if (!overlayPath) return
@@ -129,6 +136,12 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
     setDownloadError(null)
     setExporting('file')
     try {
+      if (fileAccess) {
+        downloadAbort.current?.abort()
+        downloadAbort.current = new AbortController()
+        await fileAccess.download(downloadAbort.current.signal)
+        return
+      }
       const blob = await fetchArtifactBlob(overlayPath, sessionId || undefined)
       const { saveAs } = await import('file-saver')
       saveAs(blob, overlayArtifact?.fileName || 'file')
@@ -137,7 +150,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
     } finally {
       setExporting(null)
     }
-  }, [overlayPath, overlayArtifact, sessionId])
+  }, [overlayPath, overlayArtifact, sessionId, fileAccess])
 
   const handleExportPDF = useCallback(async () => {
     if (!overlayPath) return
@@ -181,7 +194,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
   return (
     <>
       {/* ===== Right-side File List Panel ===== */}
-      <div
+      {!overlayOnly && <div
         className="flex flex-col h-full"
         style={{
           width: '320px',
@@ -257,7 +270,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
             </div>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* ===== Full-screen Overlay Modal ===== */}
       {overlayPath && overlayArtifact && (
@@ -267,9 +280,10 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
           onClick={(e) => { if (e.target === e.currentTarget) closeOverlay() }}
         >
           <div
+            role="dialog" aria-modal="true" aria-label={`Preview ${overlayArtifact.fileName}`}
             className="flex flex-col rounded-xl shadow-2xl overflow-hidden"
             style={{
-              width: '80vw',
+              width: 'min(96vw, 1200px)',
               maxWidth: '1200px',
               height: '90vh',
               maxHeight: '90vh',
@@ -307,7 +321,10 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
               </div>
 
               {/* Download dropdown */}
-              <div className="relative" ref={dropdownRef}>
+              {overlayMediaKind === 'image' ? <select aria-label="Download image" value="" disabled={!!exporting} onChange={e => { if (e.target.value === 'original') void handleDownloadFile() }} className="max-w-[40%] rounded border border-border bg-background px-2 py-1.5 text-xs text-foreground">
+                <option value="" disabled>Download</option>
+                <option value="original">{overlayDownloadLabel}</option>
+              </select> : <div className="relative" ref={dropdownRef}>
                 <button
                   onClick={() => setDownloadOpen(!downloadOpen)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium"
@@ -358,10 +375,11 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
                     )}
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Close button */}
               <button
+                aria-label="Close preview"
                 onClick={closeOverlay}
                 className="p-1.5 rounded hover:opacity-70 transition-opacity"
                 style={{ color: 'var(--text-muted)' }}
@@ -375,12 +393,12 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose }
               {downloadError && <div role="alert" className="text-sm p-3 text-destructive">Download failed: {downloadError}</div>}
               {overlayMediaKind ? (
                 <div ref={contentRef} className="max-w-4xl mx-auto">
-                  <ArtifactMediaPlayer
+                  {previewUrl && overlayMediaKind === 'image' ? <img src={previewUrl} alt={overlayArtifact.fileName} className="max-w-full max-h-[70vh] rounded-lg mx-auto object-contain" /> : <ArtifactMediaPlayer
                     path={overlayArtifact.path}
                     fileName={overlayArtifact.fileName}
                     kind={overlayMediaKind}
                     sessionId={sessionId}
-                  />
+                  />}
                 </div>
               ) : (
                 <>

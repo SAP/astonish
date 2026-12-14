@@ -29,8 +29,10 @@ func (t *interactiveBotTool) Run(ctx tool.Context, args any) (map[string]any, er
 	if t.binding.synthesisReserve.synthesis() {
 		return botSynthesisStoppedResult(bound, t.Name(), args), nil
 	}
-	if err := t.binding.checkResearchDetail(bound, ctx.SessionID(), t.Name(), args); err != nil {
-		return nil, err
+	if t.binding.researchOnly {
+		if err := t.binding.checkResearchDetail(bound, ctx.SessionID(), t.Name(), args); err != nil {
+			return nil, err
+		}
 	}
 	if t.binding.workerOnly {
 		bound.owner = agent.WithBotPrivateWorkerExecution(bound.owner)

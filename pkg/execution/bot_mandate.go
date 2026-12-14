@@ -251,12 +251,12 @@ type BotMandateLimits struct {
 }
 
 func (l BotMandateLimits) Validate() error {
-	for _, v := range []int64{l.MinScheduleIntervalSeconds, l.MaxSchedules, l.MaxDailyRuns, l.MaxConcurrentRuns} {
+	for _, v := range []int64{l.MinScheduleIntervalSeconds, l.MaxSchedules, l.MaxConcurrentRuns} {
 		if v <= 0 {
 			return errors.New("mandate limits must be positive and finite")
 		}
 	}
-	for _, v := range []int64{l.MaxSpendMicros, l.MaxRuntimeSeconds, l.MaxToolCalls, l.MaxTokens, l.MaxTotalToolCalls, l.MaxTotalTokens} {
+	for _, v := range []int64{l.MaxDailyRuns, l.MaxSpendMicros, l.MaxRuntimeSeconds, l.MaxToolCalls, l.MaxTokens, l.MaxTotalToolCalls, l.MaxTotalTokens} {
 		if v < 0 {
 			return errors.New("negative mandate metadata or spend limit")
 		}
@@ -270,8 +270,9 @@ func (l BotMandateLimits) ValidateWithin(c BotMandateLimits) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	a := []int64{l.MaxSchedules, l.MaxDailyRuns, l.MaxConcurrentRuns, l.MaxSpendMicros}
-	b := []int64{c.MaxSchedules, c.MaxDailyRuns, c.MaxConcurrentRuns, c.MaxSpendMicros}
+	// Daily runs are retained historical metadata, not current permission authority.
+	a := []int64{l.MaxSchedules, l.MaxConcurrentRuns, l.MaxSpendMicros}
+	b := []int64{c.MaxSchedules, c.MaxConcurrentRuns, c.MaxSpendMicros}
 	for i := range a {
 		if a[i] > b[i] {
 			return errors.New("mandate exceeds current operator ceiling")

@@ -155,7 +155,7 @@ func testBotPreparedPlanAdmissionHTTPMode(t *testing.T, interactive, initialOnly
 			pool := &preparedAdmissionHTTPPool{root: t.TempDir(), sessions: map[string]bool{}}
 			announce := map[string]any{"goal": "HTTP exact prepared plan", "context": "Test-owned prepared plan", "what_not_to_do": "No unrelated commands or files", "verification": "Observe prepared-http-ok", "steps": []any{map[string]any{"name": "verify", "description": "Verify scope", "details": "Execute the one bounded verifier", "summary": "Observe actual command output", "outcome": "prepared-http-ok", "files": []any{map[string]any{"path": "PLAN.md", "kind": "new"}}, "verify": "printf prepared-http-ok", "verify_kind": "behavior"}}}
 			llm := &preparedAdmissionHTTPModel{configuredAdmissionModel: configuredAdmissionModel{script: []configuredAdmissionCall{{"announce_plan", announce}}}}
-			worker, e := NewBotWorker(BotWorkerConfig{Backend: db, Sandbox: home, Pool: workerTestPool{}, WorkerID: "prepared-http", TurnRegistry: registry, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+			worker, e := NewBotWorker(BotWorkerConfig{ToolExecutionMode: classifiedBotExecutionMode(), Backend: db, Sandbox: home, Pool: workerTestPool{}, WorkerID: "prepared-http", TurnRegistry: registry, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 				return mediateDaemonModel(llm), nil
 			}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 				pool.mu.Lock()
@@ -164,7 +164,7 @@ func testBotPreparedPlanAdmissionHTTPMode(t *testing.T, interactive, initialOnly
 				s.Services.BotFilesFactory = func(c context.Context, s *store.Services, sc store.BotScope) (store.BotFiles, error) {
 					return productionBotFiles(c, home, s, sc)
 				}
-				return &launcher.BotChatSafeResources{ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: pool.root, PolicyRuntime: productionBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}, nil
+				return &launcher.BotChatSafeResources{ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, WorkspaceDir: pool.root, PolicyRuntime: classifiedBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() {}}, nil
 			}})
 			must(e)
 			defer worker.Stop()

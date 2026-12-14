@@ -1031,10 +1031,21 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 		// Build BeforeModelCallbacks
 		var beforeModelCallbacks []llmagent.BeforeModelCallback
-		if progress := bot.ProgressControllerFromContext(ctx); progress != nil && turnOverrides != nil && turnOverrides.Bot != nil {
+		if BotWorkerBoundaryFromContext(ctx) != nil {
 			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
 				if c.EndModelPreparation != nil {
 					c.EndModelPreparation()
+				}
+				return nil, runBotWorkerBoundary(call, req)
+			})
+		}
+		if progress := bot.ProgressControllerFromContext(ctx); (BotWorkerBoundaryFromContext(ctx) == nil || !BotWorkerBoundaryFromContext(ctx).WorkerOnly) && progress != nil && turnOverrides != nil && turnOverrides.Bot != nil {
+			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
+				if c.EndModelPreparation != nil {
+					c.EndModelPreparation()
+				}
+				if hook := BotWorkerBoundaryFromContext(call); hook != nil && hook.ControlOnly {
+					return nil, nil
 				}
 				decision, err := progress.Check(call)
 				if err != nil {
@@ -1153,6 +1164,12 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		}}, beforeToolCallbacks...)
 		codeLoop := newCodePlanLoop(ctx)
 		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{codeLoop.beforeTool}, beforeToolCallbacks...)
+		// Keep cooperative cancellation outside botNativeCallbacks. Sealed Employee
+		// orchestration must control the worker without waiting for its effect lane;
+		// all executable/deferred tools still require the permit and policy checks.
+		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(call tool.Context, called tool.Tool, _ map[string]any) (map[string]any, error) {
+			return nil, permitBotWorkerTool(call, called)
+		}}, beforeToolCallbacks...)
 		beforeModelCallbacks = append(beforeModelCallbacks, codeLoop.beforeModel)
 		mainThreadTools := append([]tool.Tool(nil), c.Tools...)
 		llmAgent, err := llmagent.New(llmagent.Config{
@@ -1196,7 +1213,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		// Track the last FunctionCall parts seen so we can build synthetic
 		// error responses if ADK still hard-aborts on an unknown tool name.
 		var lastFunctionCalls []*genai.FunctionCall
-
+		providerRetries := newProviderRetrier(defaultProviderRetryPolicy)
 		for attempt := 0; attempt < maxRetries; attempt++ {
 
 			retried := false
@@ -1205,20 +1222,27 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 					return
 				}
 				if err != nil {
-					// Check for retryable errors (rate limit, server overload)
-					if llmerror.IsRetryable(err) && attempt < maxRetries-1 {
-						wait := retryBackoff(attempt, err)
-						if c.DebugMode {
-							slog.Debug("retryable error", "component", "chat", "attempt", attempt+1, "maxRetries", maxRetries, "error", err, "wait", wait)
+					// Transient provider/transport failures (rate limits, overload,
+					// gateway timeouts, "timeout awaiting response headers", reset
+					// connections) are replayed with exponential backoff until the
+					// bounded retry budget is spent. They do not consume the small
+					// shared budget used by unknown-tool / overflow recovery.
+					if isTransientProviderError(ctx, err) {
+						if wait, ok := providerRetries.next(err); ok {
+							slog.Warn("transient model error; retrying with backoff", "component", "chat",
+								"retry", providerRetries.attempts, "max_retries", providerRetries.policy.MaxAttempts, "wait", wait, "error", err)
+							if !yield(providerRetryNotice(providerRetries.attempts, wait, err), nil) {
+								return
+							}
+							if sleepErr := sleepContext(ctx, wait); sleepErr != nil {
+								yield(nil, sleepErr)
+								return
+							}
+							retried = true
+							attempt--
+							break // break inner for-range, continue outer retry loop
 						}
-						select {
-						case <-time.After(wait):
-						case <-ctx.Done():
-							yield(nil, ctx.Err())
-							return
-						}
-						retried = true
-						break // break inner for-range, continue outer retry loop
+						err = fmt.Errorf("model request failed after %d retries: %w", providerRetries.attempts, err)
 					}
 
 					// Check for unknown tool error (model hallucinated a tool name).
@@ -1261,6 +1285,9 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 				// Count tool calls, track FunctionCall parts, and capture text output
 				if event.LLMResponse.Content != nil {
+					// A model response arrived: the provider has recovered, so a
+					// later transient failure in this turn gets a fresh budget.
+					providerRetries.reset()
 					// Collect FunctionCalls from this event for unknown-tool recovery
 					var eventFunctionCalls []*genai.FunctionCall
 					for _, p := range event.LLMResponse.Content.Parts {

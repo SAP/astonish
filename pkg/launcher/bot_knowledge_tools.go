@@ -136,7 +136,7 @@ func BotKnowledgeTools(r bot.RunRequest, scope *BotChatScope, factory tools.LLMF
 			if err != nil {
 				return nil, store.ErrBotUnsupported
 			}
-			return provider.NewBudgetLLM(inner, r.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
+			return provider.NewAccountingLLM(inner, r.Budget, provider.BudgetLLMOptions{MaxOutputTokens: 4096, SupportsOutputLimit: true})
 		})
 		if err != nil {
 			return tools.PerplexityWebSearchResult{}, fmt.Errorf("Bot web search failed: %s", redactor.Redact(err.Error()))
@@ -191,6 +191,9 @@ func BotKnowledgeTools(r bot.RunRequest, scope *BotChatScope, factory tools.LLMF
 
 // The concrete wrapper pins local read semantics, not a remote tool name.
 type botKnowledgeRecallTool struct{ botRunnableTool }
+
+// botSkillLookupTool pins the scoped skill_lookup adapter as a read.
+type botSkillLookupTool struct{ botRunnableTool }
 type botKnowledgeRecallArgs struct {
 	Query  string                          `json:"query,omitempty"`
 	Path   string                          `json:"path,omitempty"`

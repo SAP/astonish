@@ -517,6 +517,22 @@ func (p *SessionAuthPolicy) GrantPathForSession(path string) {
 	p.pathSessionGrants[dir] = true
 }
 
+// RevokePathForSession removes a directory grant previously added with
+// GrantPathForSession. It is used for turn-scoped grants that must not outlive
+// the turn that needed them.
+func (p *SessionAuthPolicy) RevokePathForSession(path string) {
+	if p == nil {
+		return
+	}
+	dir := dirOf(path)
+	if dir == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.pathSessionGrants, dir)
+}
+
 // PathAllowed reports whether the given path may be accessed, consuming a
 // one-shot grant if one applies. A path inside the project root or any
 // session-granted directory is always allowed.

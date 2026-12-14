@@ -1,12 +1,32 @@
 package bot
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
+
+func TestEmployeeMessageCallerAuthorityExpired(t *testing.T) {
+	cause := fmt.Errorf("%w: %w", store.ErrBotForbidden, store.ErrBotCallerAuthorityExpired)
+	report := store.BotReport{Work: &store.BotWorkProjection{Protocol: store.BotWorkProtocolAgentLedV1, Phase: store.BotWorkWorking}}
+	m := EmployeeMessageFallback(store.RunFailed, report, cause)
+	if m.Reason != store.BotEmployeeReasonAuthorityExpired {
+		t.Fatalf("reason = %s", m.Reason)
+	}
+	if !strings.Contains(m.Text, "authorization for this assignment expired") || !strings.Contains(m.Text, "Continue to resume") || strings.Contains(m.Text, "No publishable final answer") {
+		t.Fatalf("expiry text not explicit: %q", m.Text)
+	}
+	report.EmployeeMessage = &m
+	if err := report.ValidateEmployeeMessageIntegrity(store.RunFailed); err != nil {
+		t.Fatalf("expiry fallback not publishable: %v", err)
+	}
+	if plain := EmployeeMessageFallback(store.RunFailed, store.BotReport{}, store.ErrBotForbidden); plain.Reason != store.BotEmployeeReasonForbidden {
+		t.Fatalf("plain denial misclassified: %s", plain.Reason)
+	}
+}
 
 func TestBotEmployeeMessageOmitsInternalReport(t *testing.T) {
 	for _, status := range []store.RunStatus{store.RunSucceeded, store.RunPartial, store.RunFailed} {

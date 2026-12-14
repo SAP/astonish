@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
@@ -233,4 +234,53 @@ func TestSessionEventProjectorRedactsCanonicalPayload(t *testing.T) {
 	if err != nil || len(out.Events) != 1 || out.Events[0].Data["text"] != secret {
 		t.Fatalf("ordinary Chat user-text semantics changed: %+v %v", out, err)
 	}
+}
+
+// Immutable receipt, not model state, grants final authority.
+type finalOutcomeProjectionRepo struct {
+	store.BotStore
+	publication *store.BotPublication
+	outcome     *store.BotFinalOutcome
+}
+
+func (r finalOutcomeProjectionRepo) ReadBotPublication(context.Context, store.BotID, store.RunID, int64) (*store.BotPublication, error) {
+	return r.publication, nil
+}
+func TestBotCanonicalFinalOutcomeCommitted(t *testing.T) {
+	bid, home, sid, run := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	now := time.Now().UTC()
+	o := store.BotFinalOutcome{SchemaVersion: 1, PublicationID: uuid.New(), EventID: store.BotPublicationEventID(run, 1), BotID: bid, HomeID: home, HomeSessionID: sid, RunID: run, FinalText: "The verified final answer.", RunState: store.BotRunState{SchemaVersion: 1, BotID: bid, RunID: run, SessionID: uuid.New(), HomeSessionID: sid, Presentation: store.BotRunPresentationHomeInteractive, Status: store.RunSucceeded, StateSequence: 2, CommittedAt: now}}
+	pub := &store.BotPublication{EmployeeSpeech: true, BotID: bid, RunID: run, HomeSessionID: sid, EventID: o.EventID, ReportSequence: 1, Text: o.FinalText, PublishedAt: now}
+	event := &session.Event{ID: o.EventID, InvocationID: "bot-report:" + run.String(), Author: "assistant", Timestamp: now, LLMResponse: model.LLMResponse{Content: genai.NewContentFromText(o.FinalText, "model")}, Actions: session.EventActions{StateDelta: map[string]any{store.BotPublicationKey: pub, store.BotFinalOutcomeKey: o, "private_worker": "SECRET", store.BotRunStateKey: o.RunState}}}
+	p := &SessionEventProjector{BotID: bid, SessionID: sid, HomeSessionID: sid, Repository: finalOutcomeProjectionRepo{publication: pub, outcome: &o}}
+	out, err := p.ProjectBot(t.Context(), store.BotTranscriptEvent{Cursor: 1, Event: event}, nil)
+	if err != nil || len(out.Events) != 1 || out.Events[0].Type != "bot_final_outcome_v1" {
+		t.Fatalf("not one atomic final: %+v %v", out, err)
+	}
+	frames, err := out.BotFrames(0)
+	if err != nil || len(frames) != 1 || frames[0].Cursor != 1 {
+		t.Fatalf("non-atomic cursor: %+v %v", frames, err)
+	}
+	if strings.Contains(string(out.Transcript), "SECRET") || strings.Contains(string(out.Transcript), store.BotPublicationKey) {
+		t.Fatal("private receipt leaked")
+	}
+	duplicate, err := p.ProjectBot(t.Context(), store.BotTranscriptEvent{Cursor: 2, Event: event}, nil)
+	if err != nil || len(duplicate.Events) != 0 {
+		t.Fatal("duplicate final")
+	}
+	forged := o
+	forged.FinalText = "Forged final"
+	event.Actions.StateDelta[store.BotFinalOutcomeKey] = forged
+	if _, err := marshalCommittedBotTranscriptEvent(t.Context(), p.Repository, event, bid, sid); err == nil {
+		t.Fatal("forged final accepted")
+	}
+	event.Actions.StateDelta[store.BotFinalOutcomeKey] = o
+	p.Repository = finalOutcomeProjectionRepo{publication: pub}
+	if _, err := marshalCommittedBotTranscriptEvent(t.Context(), p.Repository, event, bid, sid); err == nil {
+		t.Fatal("uncommitted final accepted")
+	}
+}
+
+func (r finalOutcomeProjectionRepo) ReadBotFinalOutcome(context.Context, store.BotID, store.RunID, int64) (*store.BotFinalOutcome, error) {
+	return r.outcome, nil
 }

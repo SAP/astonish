@@ -13,3 +13,8 @@ type BotFilesBackend interface {
 	ReadBotFilePreview(context.Context, client.BotFileRef) (*client.BotFilePreview, error)
 	DownloadBotFile(context.Context, client.BotFileRef, string) error
 }
+
+// BotArtifactsBackend adds registry-native listing without removing legacy working files.
+type BotArtifactsBackend interface {
+	ListBotArtifacts(context.Context, client.BotFileRef, string) (*store.BotArtifactPage, error)
+}

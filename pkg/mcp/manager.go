@@ -9,6 +9,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/mcptoolset"
@@ -344,15 +345,12 @@ func createStdioTransport(cfg config.MCPServerConfig) (mcp.Transport, *bytes.Buf
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
-	// Set environment variables
-	if len(cfg.Env) > 0 {
-		// Start with current environment
-		cmd.Env = append(cmd.Env, cmd.Environ()...)
-
-		// Add custom environment variables
-		for key, value := range cfg.Env {
-			cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, value))
-		}
+	// Always set an explicit environment: the inherited daemon environment
+	// minus registered secrets (the file-service signing key), then the
+	// server's own variables. A nil Env would inherit everything.
+	cmd.Env = secretenv.Environ()
+	for key, value := range cfg.Env {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", key, value))
 	}
 
 	// Create CommandTransport - ADK will manage the subprocess lifecycle

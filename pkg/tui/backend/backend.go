@@ -169,6 +169,10 @@ type ArtifactContent struct {
 
 // TurnOptions configures per-turn behavior for the platform request.
 type TurnOptions struct {
+	// ExtraAllowedDirs grants folder access for this turn only (local Code
+	// /reintegrate stash-pop resolution). It is never persisted and platform
+	// backends ignore it.
+	ExtraAllowedDirs     []string `json:"-"`
 	PlanRevisionDecision *agent.TrustedPlanRevisionDecision
 	// SystemContext is a per-turn hidden instruction sent to Studio chat. It is
 	// not persisted as a visible user message.

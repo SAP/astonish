@@ -1236,6 +1236,9 @@ func validateArtifactPath(rawPath string) (string, error) {
 //
 // GET /api/studio/artifacts?path=<absolute_path>&session=<sessionID>
 func StudioArtifactDownloadHandler(w http.ResponseWriter, r *http.Request) {
+	if serveSharedSessionArtifact(w, r, true) {
+		return
+	}
 	filePath := r.URL.Query().Get("path")
 	if filePath == "" {
 		respondError(w, http.StatusBadRequest, "missing 'path' query parameter")
@@ -1345,6 +1348,9 @@ func serveArtifactDownload(w http.ResponseWriter, fileName string, content []byt
 //
 // GET /api/studio/artifacts/content?path=<path>&session=<sessionID>
 func StudioArtifactContentHandler(w http.ResponseWriter, r *http.Request) {
+	if serveSharedSessionArtifact(w, r, false) {
+		return
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	filePath := r.URL.Query().Get("path")
@@ -1645,6 +1651,17 @@ func pullArtifactFromSandboxBackend(ctx context.Context, backend sandbox.Backend
 //
 // GET /api/studio/artifacts/pdf?path=<path>&session=<sessionID>
 func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
+	if _, binding, err := resolveSessionFileStore(r, r.URL.Query().Get("session")); err != nil {
+		botFileError(w, err)
+		return
+	} else if binding != nil && binding.Adapter == store.SharedFilesV1 {
+		if strings.EqualFold(filepath.Ext(r.URL.Query().Get("path")), ".pdf") {
+			serveSharedSessionArtifact(w, r, true)
+			return
+		}
+		respondError(w, http.StatusServiceUnavailable, "Shared session PDF rendering requires an authorized render adapter")
+		return
+	}
 	filePath := r.URL.Query().Get("path")
 	if filePath == "" {
 		respondError(w, http.StatusBadRequest, "missing 'path' query parameter")

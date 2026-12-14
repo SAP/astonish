@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/SAP/astonish/pkg/common"
@@ -100,25 +101,9 @@ func (nt *NodeTool) Declaration() *genai.FunctionDeclaration {
 // This replicates ADK's internal toolutils.PackTool logic since that
 // package is internal and cannot be imported directly.
 //
-// Additionally, it eagerly triggers container creation via BindSession.
-// ProcessRequest is called before the LLM call, so the container starts
-// cloning in the background while the LLM generates its response. By the
-// time the first tool call arrives, the container is likely already running.
-// When NetworkPolicyStores are on the context, allow endpoints are stashed
-// on the client before BindSession so OpenShell CreateSandbox can bake them in.
-func (nt *NodeTool) ProcessRequest(ctx tool.Context, req *model.LLMRequest) error {
-	// Eagerly bind the session — starts container creation in background.
-	// Idempotent: only the first call per session triggers init.
-	if ctx != nil {
-		if sessionID := ctx.SessionID(); sessionID != "" {
-			client := nt.getClientFromContext(ctx, sessionID)
-			if client != nil {
-				nt.applyNetworkAllowEndpoints(ctx, client)
-				client.BindSession(sessionID)
-			}
-		}
-	}
-
+// Container acquisition and network provisioning are deferred until RunWithTransport.
+// Packing a declaration must not start or prepare a sandbox before the model call.
+func (nt *NodeTool) ProcessRequest(_ tool.Context, req *model.LLMRequest) error {
 	if req.Tools == nil {
 		req.Tools = make(map[string]any)
 	}
@@ -204,7 +189,19 @@ func (nt *NodeTool) RunWithTransport(ctx tool.Context, args any, decorate func(T
 	// Provision session credential vault only for http_request so a PushFile
 	// failure cannot brick shell/file tools. Keystone/OAuth stay in-sandbox.
 	if nt.Name() == "http_request" {
-		if err := SyncSessionCredentialVault(ctx, nt.backendForPush(client), nil, owner); err != nil {
+		vaultCtx := context.Context(ctx)
+		// Admitted Bot compute rejects exec without the run's dispatch binding;
+		// the vault push must use the same admitted run context as the call.
+		if admitted, ok := nt.pool.(BotComputeRunContextPool); ok && nt.pool != nil {
+			runCtx, finish, runErr := admitted.BotComputeRunContext(ctx, owner)
+			if runErr == nil {
+				vaultCtx = runCtx
+				defer finish()
+			} else if !errors.Is(runErr, ErrComputeContainmentUnsupported) && !errors.Is(runErr, ErrComputeLifecycleStale) {
+				return nil, runErr
+			}
+		}
+		if err := SyncSessionCredentialVault(vaultCtx, nt.backendForPush(client), nil, owner); err != nil {
 			return nil, err
 		}
 	}

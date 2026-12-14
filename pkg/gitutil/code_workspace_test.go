@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,8 +67,8 @@ func TestCodeWorkspaceCreateCommitted(t *testing.T) {
 	if a.Root == b.Root || a.InvocationDir != filepath.Join(a.Root, "sub") {
 		t.Fatal("paths not isolated")
 	}
-	if DetectBranch(a.Root) != "" {
-		t.Fatal("not detached")
+	if DetectBranch(a.Root) != a.WorkspaceBranch || !strings.HasPrefix(a.WorkspaceBranch, WorkspaceBranchPrefix) {
+		t.Fatal("workspace not on managed branch", DetectBranch(a.Root))
 	}
 	workspaceTestWrite(t, a.Root, "file.txt", []byte("a\n"))
 	workspaceTestGit(t, a.Root, "add", ".")

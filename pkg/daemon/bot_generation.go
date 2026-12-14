@@ -21,6 +21,16 @@ type botGenerationModel struct {
 	price          func(int64, int64) (*int64, error)
 }
 
+func (m *botGenerationModel) EstimateInputTokens(ctx context.Context, req *model.LLMRequest) (int64, error) {
+	return provider.EstimateModelInput(ctx, m.LLM, req)
+}
+
+// The worker installs observation inside botGenerationModel; it must preserve
+// request-local accounting without generating model-observation events.
+func (m *botObservedModel) EstimateInputTokens(ctx context.Context, req *model.LLMRequest) (int64, error) {
+	return provider.EstimateModelInput(ctx, m.inner, req)
+}
+
 // Price returns the construction-time tariff, never a live provider lookup.
 func (m *botGenerationModel) Price(in, out int64) (*int64, error) {
 	if m.price == nil {

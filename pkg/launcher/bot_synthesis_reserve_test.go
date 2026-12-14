@@ -39,29 +39,10 @@ func TestBotSynthesisReserveAccountingIgnoresHistoricCaps(t *testing.T) {
 	if outcome, ok := bot.TakeToolOutcome(base, ctx.FunctionCallID()); ok {
 		t.Fatalf("accounting minted nonexecution receipt: %+v", outcome)
 	}
-	r.authorityDeadline = time.Now().Add(time.Minute)
-	out, final, err = r.prepare(context.Background(), req, nil)
-	if err != nil || final || len(out.Contents) != len(req.Contents)+1 {
-		t.Fatalf("authority guidance missing: final=%v err=%v request=%+v", final, err, out)
+	if r != nil {
+		t.Fatal("production accounting constructed synthesis budget gate")
 	}
-	guidance := out.Contents[len(out.Contents)-1].Parts[0].Text
-	if !strings.Contains(guidance, "authority deadline") || strings.Contains(guidance, "tokens") || strings.Contains(guidance, "budget") {
-		t.Fatalf("authority guidance implied execution quota: %q", guidance)
-	}
-	r.reserveTime = 20 * time.Second
-	r.now = func() time.Time { return r.authorityDeadline.Add(-10 * time.Second) }
-	out, final, err = r.prepare(context.Background(), req, nil)
-	if err != nil || !final || len(out.Config.Tools) != 0 {
-		t.Fatalf("accounting bypassed authority synthesis: final=%v err=%v request=%+v", final, err, out)
-	}
-	if strings.Contains(out.Contents[len(out.Contents)-1].Parts[0].Text, "budget") {
-		t.Fatal("authority-only final synthesis resurrected budget guidance")
-	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, err := r.prepare(canceled, req, nil); err != context.Canceled {
-		t.Fatalf("cancellation bypassed: %v", err)
-	}
+
 }
 
 type accountingSynthesisProbe struct {

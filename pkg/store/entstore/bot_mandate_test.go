@@ -56,6 +56,19 @@ func TestBotMandateAdmissionDurable(t *testing.T) {
 			if err := runtime.CreateBotMandate(ctx, store.BotMandateRecord{Mandate: m}); err == nil {
 				t.Fatal("arbitrary record accepted")
 			}
+			// Historic daily counts cannot refuse an authorized assignment.
+			record, err := repo.db.GetBot(ctx, ref.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			usage := mandateUsage{Day: repo.clock().Format("2006-01-02"), DailyRuns: m.Limits.MaxDailyRuns + 1, Active: map[string]mandateRunUsage{}}
+			if record.Metadata == nil {
+				record.Metadata = map[string]any{}
+			}
+			record.Metadata[mandateUsageKey] = usage
+			if err := saveMandateMetadata(ctx, repo.db, record); err != nil {
+				t.Fatal(err)
+			}
 			if err := runtime.ReserveBotMandateRun(context.Background(), ref, first.Run.ID); err != nil {
 				t.Fatal(err)
 			}

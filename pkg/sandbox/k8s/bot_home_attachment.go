@@ -36,7 +36,7 @@ func botHomeFenceName(h *sandbox.BotHomeBinding) string {
 // mutateBotHomeFence serializes attachment admission with future deletion via
 // resourceVersion CAS. No owner references/TTL: losing this state is unsafe.
 func (b *K8sBackend) mutateBotHomeFence(ctx context.Context, h *sandbox.BotHomeBinding, change func(botHomeFenceState, map[string]botHomeReservation) error) error {
-	return b.mutateBotHomeFenceMode(ctx, h, false, change)
+	return b.mutateBotHomeFenceMode(ctx, h, true, change)
 }
 
 // Existing-only recovery must not reconstruct a lost attachment fence.
@@ -114,9 +114,9 @@ func (b *K8sBackend) cancelUnsubmittedBotHome(ctx context.Context, h *sandbox.Bo
 	if h == nil {
 		return nil
 	}
-	return b.mutateBotHomeFence(ctx, h, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
+	return b.mutateBotHomeFenceMode(ctx, h, true, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
 		r, ok := rs[token]
-		if state != botHomeActive || !ok || !r.Pending {
+		if (state != botHomeActive && state != botHomeDeleting) || !ok || !r.Pending {
 			return fmt.Errorf("sandbox/k8s: cannot cancel unsubmitted home reservation")
 		}
 		delete(rs, token)
@@ -132,25 +132,31 @@ func (b *K8sBackend) settleBotHomeMode(ctx context.Context, h *sandbox.BotHomeBi
 	if h == nil {
 		return nil
 	}
-	return b.mutateBotHomeFenceMode(ctx, h, existingOnly, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
+	closed := false
+	err := b.mutateBotHomeFenceMode(ctx, h, true, func(state botHomeFenceState, rs map[string]botHomeReservation) error {
 		r, ok := rs[token]
 		if !ok {
 			return fmt.Errorf("sandbox/k8s: missing home reservation")
 		}
-		if state != botHomeActive {
-			return fmt.Errorf("sandbox/k8s: home fenced while attached")
+		if state == botHomeDeleted {
+			return fmt.Errorf("sandbox/k8s: deleted home fenced")
 		}
+		closed = state == botHomeDeleting
 		r.Pending = false
 		// Coalesce only completed attempts for the same physical pod name.
 		// Never erase another invocation's unresolved right to create.
 		for other, prior := range rs {
-			if other != token && prior.Pod == r.Pod && !prior.Pending {
+			if !closed && other != token && prior.Pod == r.Pod && !prior.Pending {
 				delete(rs, other)
 			}
 		}
 		rs[token] = r
 		return nil
 	})
+	if err == nil && closed {
+		return fmt.Errorf("sandbox/k8s: home fenced while attached")
+	}
+	return err
 }
 
 // Called only once the creating invocation has finished. A successful DELETE
@@ -163,7 +169,7 @@ func (b *K8sBackend) releaseBotHomePodMode(ctx context.Context, h *sandbox.BotHo
 	if h == nil {
 		return nil
 	}
-	return b.mutateBotHomeFenceMode(ctx, h, existingOnly, func(_ botHomeFenceState, rs map[string]botHomeReservation) error {
+	return b.mutateBotHomeFenceMode(ctx, h, true, func(_ botHomeFenceState, rs map[string]botHomeReservation) error {
 		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, pod, metav1.GetOptions{})
 		if !apierrors.IsNotFound(err) {
 			if err != nil {

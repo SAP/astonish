@@ -75,23 +75,24 @@ const (
 // Bot linkage is a server-owned projection. Ordinary metadata writes cannot
 // attach a session to a Bot or remove its retention classification.
 type SessionMeta struct {
-	BotID        string           `json:"botId,omitempty"`
-	BotRunID     string           `json:"botRunId,omitempty"`
-	Purpose      SessionPurpose   `json:"purpose,omitempty"`
-	Retention    SessionRetention `json:"retention,omitempty"`
-	ID           string           `json:"id"`
-	AppName      string           `json:"appName"`
-	UserID       string           `json:"userId"`
-	CreatedAt    time.Time        `json:"createdAt"`
-	UpdatedAt    time.Time        `json:"updatedAt"`
-	Title        string           `json:"title,omitempty"`
-	MessageCount int              `json:"messageCount"`
-	ParentID     string           `json:"parentId,omitempty"`
-	FleetKey     string           `json:"fleetKey,omitempty"`
-	FleetName    string           `json:"fleetName,omitempty"`
-	IssueNumber  int              `json:"issueNumber,omitempty"`
-	Repo         string           `json:"repo,omitempty"`
-	WorkspaceDir string           `json:"workspaceDir,omitempty"`
+	FileStorage  *FileStorageBinding `json:"-"`
+	BotID        string              `json:"botId,omitempty"`
+	BotRunID     string              `json:"botRunId,omitempty"`
+	Purpose      SessionPurpose      `json:"purpose,omitempty"`
+	Retention    SessionRetention    `json:"retention,omitempty"`
+	ID           string              `json:"id"`
+	AppName      string              `json:"appName"`
+	UserID       string              `json:"userId"`
+	CreatedAt    time.Time           `json:"createdAt"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+	Title        string              `json:"title,omitempty"`
+	MessageCount int                 `json:"messageCount"`
+	ParentID     string              `json:"parentId,omitempty"`
+	FleetKey     string              `json:"fleetKey,omitempty"`
+	FleetName    string              `json:"fleetName,omitempty"`
+	IssueNumber  int                 `json:"issueNumber,omitempty"`
+	Repo         string              `json:"repo,omitempty"`
+	WorkspaceDir string              `json:"workspaceDir,omitempty"`
 }
 
 // HasBotLinkage includes incomplete records so malformed metadata fails closed.

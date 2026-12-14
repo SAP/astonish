@@ -105,6 +105,41 @@ func TestEmployeeSpeechProvenance(t *testing.T) {
 	}
 }
 
+// A failed run without an eligible Employee answer still carries the exact
+// canonical explanation in its terminal state, so it never ends silently. That
+// fallback never becomes Employee speech, and altered text is never shown.
+func TestNeutralTerminalMessageNeverSilent(t *testing.T) {
+	run := BotRun{ID: uuid.New(), BotID: uuid.New(), Version: 1, SessionID: uuid.New(), UserEventID: "user", Status: RunFailed, StateSequence: 32, TerminalReason: BotTerminalNoAnswer, Report: BotReport{Summary: "I couldn't continue.", Failure: &BotReportFailure{Kind: BotReportFailureOperational}}}
+	m := NewBotEmployeeFallback(run.Status, run.Report, BotEmployeeReasonAgentUnverifiedEffects)
+	run.Report.EmployeeMessage = &m
+	if text := NeutralTerminalMessage(run); text != m.Text || text == "" {
+		t.Fatal("failed run without Employee speech stayed silent")
+	}
+	if state := BuildBotRunState(Bot{ID: run.BotID}, run); state.TerminalMessage != m.Text || state.NeutralTerminalLabel() == "" {
+		t.Fatalf("terminal state lacks explanation: %+v", state)
+	}
+	if _, ok := EmployeeSpeech(run, nil, nil); ok {
+		t.Fatal("fallback became Employee speech")
+	}
+	tampered := run
+	altered := m
+	altered.Text += " tampered"
+	tampered.Report.EmployeeMessage = &altered
+	if NeutralTerminalMessage(tampered) != "" {
+		t.Fatal("altered fallback shown")
+	}
+	succeeded := run
+	succeeded.Status = RunSucceeded
+	if NeutralTerminalMessage(succeeded) != "" {
+		t.Fatal("explanation shown for a non-failed run")
+	}
+	answered := run
+	answered.TerminalReason = ""
+	if BuildBotRunState(Bot{}, answered).TerminalMessage != "" {
+		t.Fatal("explanation duplicated beside an Employee answer")
+	}
+}
+
 func TestBotAgentWorkEmployeeBinding(t *testing.T) {
 	for _, disposition := range []AgentWorkDisposition{AgentWorkAnswered, AgentWorkComplete, AgentWorkPartial, AgentWorkBlocked} {
 		w := NewBotAgentWorkState(attachmentWorkContract())

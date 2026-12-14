@@ -98,6 +98,7 @@ func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string
 		metas[0] = *meta
 		seen := map[string]bool{id: true}
 		legacy := map[string]persistentsession.SessionMeta{}
+		preHandoff := map[string]string{}
 		for i := 0; i < len(metas); i++ {
 			children, err := b.fileStore.ListChildren(metas[i].ID)
 			if err != nil {
@@ -114,6 +115,12 @@ func (b *localAgentBackend) deleteCodeSessionData(ctx context.Context, id string
 							}
 							validated, ok = legacy[child.ID]
 						}
+					}
+					// Delegates created before immutable handoffs existed carry
+					// no provenance; accept them only via the strict structural
+					// rule in validatePreHandoffDelegate.
+					if !ok && b.validatePreHandoffDelegate(ctx, child, metas[i], meta.UserID, preHandoff, true) == nil {
+						validated, ok = child, true
 					}
 					if !ok || !deletionMetaIdentityEqual(validated, child) {
 						return fmt.Errorf("child Code session ownership mismatch: %s", child.ID)

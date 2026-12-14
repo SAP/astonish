@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/ysmood/gson"
@@ -117,8 +119,9 @@ type BrowserPDFArgs struct {
 }
 
 type BrowserPDFResult struct {
-	Path      string `json:"path"`
-	SizeBytes int    `json:"size_bytes"`
+	Path      string                           `json:"path"`
+	SizeBytes int                              `json:"size_bytes"`
+	Artifact  *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
 }
 
 func BrowserPDF(mgr *browser.Manager) func(tool.Context, BrowserPDFArgs) (BrowserPDFResult, error) {
@@ -186,6 +189,13 @@ func BrowserPDF(mgr *browser.Manager) func(tool.Context, BrowserPDFArgs) (Browse
 		}
 		if err := callCtx.Err(); err != nil {
 			return BrowserPDFResult{}, err
+		}
+		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+			receipt, err := sink.Produce(ctx, common.GeneratedArtifactInput{Producer: "browser_pdf", CallID: ctx.FunctionCallID(), Basename: filepath.Base(savePath), MediaType: "application/pdf", SizeBytes: int64(len(data)), Body: bytes.NewReader(data)})
+			if err != nil {
+				return BrowserPDFResult{}, err
+			}
+			return BrowserPDFResult{Path: receipt.Path, SizeBytes: len(data), Artifact: receipt}, nil
 		}
 		if mgr.SandboxEnabled {
 			if mgr.SessionID() != sessionID {

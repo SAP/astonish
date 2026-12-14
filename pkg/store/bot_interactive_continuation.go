@@ -37,3 +37,9 @@ type BotContinuationAdmission interface {
 	RegisterContinuation(context.Context, execution.BotRunIdentity, execution.BotCallerCeiling) (execution.BotTurnAuthorization, error)
 	Cancel(execution.BotRunIdentity)
 }
+
+// BotContinuationRenewal is optional: an authenticated owner answer replaces
+// live caller authority with fresh, equally narrowed request authority.
+type BotContinuationRenewal interface {
+	RenewContinuation(context.Context, execution.BotRunIdentity, execution.BotCallerCeiling) (execution.BotTurnAuthorization, error)
+}

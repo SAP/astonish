@@ -121,6 +121,35 @@ func renderMemoryIndex(prefix, suffix string, section memoryIndexSection) string
 	return prefix + memoryIndexStart + "```json\n" + string(raw) + "\n```\n" + memoryIndexEnd + suffix
 }
 
+// SplitMemoryNotes separates the Bot's own free-text notes in MEMORY.md from the
+// managed run index block. notes is everything outside the block; block is the
+// exact managed block text (empty when absent). It never edits the index.
+func SplitMemoryNotes(text string) (notes, block string, err error) {
+	prefix, suffix, _, err := splitMemoryIndex(text)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.Contains(text, memoryIndexStart) {
+		return text, "", nil
+	}
+	return prefix + suffix, text[len(prefix) : len(text)-len(suffix)], nil
+}
+
+// JoinMemoryNotes rebuilds MEMORY.md from the Bot's notes and an unchanged
+// managed index block, so note edits never rewrite the index.
+func JoinMemoryNotes(notes, block string) string {
+	notes = strings.TrimSpace(notes)
+	switch {
+	case block == "" && notes == "":
+		return ""
+	case block == "":
+		return notes + "\n"
+	case notes == "":
+		return block + "\n"
+	}
+	return notes + "\n\n" + block + "\n"
+}
+
 func validMemoryIndexEntry(entry *MemoryIndexEntry, key MemoryIndexReceipt) bool {
 	if entry == nil || entry.RunID != key.RunID || entry.Publication != key.Publication || key.RunID == uuid.Nil || key.Publication < 0 || entry.Date.IsZero() || len(entry.Goal) > 512 || len(entry.Outcome) > 1024 || strings.TrimSpace(entry.Goal) == "" || strings.TrimSpace(entry.Outcome) == "" || len(entry.Paths) > 16 || len(entry.PublishedRefs) > 16 {
 		return false

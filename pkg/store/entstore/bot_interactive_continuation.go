@@ -222,8 +222,18 @@ func (r *botRepository) ContinueInteractive(ctx context.Context, q store.BotCont
 			// Progress and definition-consent continuations may reuse live,
 			// bounded authority without extending expiry. Ordinary queue recovery
 			// still requires lost authority before fresh registration.
-			if (!progressContinuation && !q.ApprovedPlanExecution) || r.interactiveAnswerAuthority(ctx, *run) != nil {
-				auth, err := admission.RegisterContinuation(ctx, id, *run.CallerCeiling)
+			// An authenticated owner answer to a waiting question or plan
+			// definition renews the caller window from this request.
+			renewal, renew := admission.(store.BotContinuationRenewal)
+			renew = renew && approval != nil
+			if renew || (!progressContinuation && !q.ApprovedPlanExecution) || r.interactiveAnswerAuthority(ctx, *run) != nil {
+				var auth execution.BotTurnAuthorization
+				var err error
+				if renew {
+					auth, err = renewal.RenewContinuation(ctx, id, *run.CallerCeiling)
+				} else {
+					auth, err = admission.RegisterContinuation(ctx, id, *run.CallerCeiling)
+				}
 				if err != nil {
 					return store.ErrBotForbidden
 				}

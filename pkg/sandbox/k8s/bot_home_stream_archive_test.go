@@ -1,23 +1,28 @@
 package k8s
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/remotecommand"
@@ -36,64 +41,237 @@ func archiveFixture(t *testing.T) (*K8sBackend, *sandbox.BotHomeBinding) {
 	return b, h
 }
 func TestK8sArchiveAdmission(t *testing.T) {
-	b, h := archiveFixture(t)
-	if err := b.archiveFence(t.Context(), h, "owned", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.reserveBotHome(t.Context(), h, "late-session"); err == nil {
-		t.Fatal("archive admitted writer")
-	}
-	if err := b.DeleteBotHome(t.Context(), h); err == nil {
-		t.Fatal("archive admitted purge")
-	}
-	if err := b.archiveFence(t.Context(), h, "other", true); err == nil {
-		t.Fatal("archive admitted competitor")
-	}
-	if err := b.archiveFence(t.Context(), h, "other", false); err == nil {
-		t.Fatal("foreign release")
-	}
-	if err := b.archiveFence(t.Context(), h, "owned", false); err != nil {
-		t.Fatal(err)
-	}
-	token, err := b.reserveBotHome(t.Context(), h, "pending")
-	if err != nil || token == "" {
-		t.Fatal(err)
-	}
-	if err := b.archiveFence(t.Context(), h, "archive", true); err == nil {
-		t.Fatal("pending attachment ignored")
-	}
+	t.Run("configmap-control", func(t *testing.T) {
+		var dispatch atomic.Int32
+		shared, h := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceArchive, func(w http.ResponseWriter, _ *http.Request, _ *bufio.Reader, _ sandbox.FileServiceGrant) {
+			dispatch.Add(1)
+			t.Error("ConfigMap control unexpectedly dispatched shared archive")
+			http.Error(w, "unexpected archive", http.StatusForbidden)
+		})
+		// Only this second backend may exercise the existing ConfigMap helper.
+		// ConfigMap state is not public shared-service archive/purge authority.
+		control, client := newBackendWithFakeClient(t)
+		control.botStorage = shared.botStorage
+		control.execExecutorFactory = shared.execExecutorFactory
+		cs := client.(*fake.Clientset)
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cs.Tracker().Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: botHomeFenceName(h), Namespace: control.cfg.Namespace}, Data: map[string]string{"binding": string(raw), "state": string(botHomeActive), "reservations": "{}"}}); err != nil {
+			t.Fatal(err)
+		}
+		check := func(state botHomeFenceState, operation string, expected map[string]botHomeReservation) {
+			t.Helper()
+			cm, err := cs.CoreV1().ConfigMaps(control.cfg.Namespace).Get(t.Context(), botHomeFenceName(h), metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored sandbox.BotHomeBinding
+			var reservations map[string]botHomeReservation
+			if json.Unmarshal([]byte(cm.Data["binding"]), &stored) != nil || !stored.Equal(h) || json.Unmarshal([]byte(cm.Data["reservations"]), &reservations) != nil || !reflect.DeepEqual(reservations, expected) || cm.Data["state"] != string(state) || cm.Data[archiveOperationKey] != operation {
+				t.Fatalf("control fence changed: %+v", cm.Data)
+			}
+			if operation == "" {
+				if _, exists := cm.Data[archiveOperationKey]; exists {
+					t.Fatal("released operation key retained")
+				}
+			}
+		}
+		empty := map[string]botHomeReservation{}
+		if err := control.archiveFence(t.Context(), h, "owned", true); err != nil {
+			t.Fatal(err)
+		}
+		check(botHomeArchiving, "owned", empty)
+		if _, err := control.reserveBotHome(t.Context(), h, "late-session"); err == nil {
+			t.Fatal("archive control admitted writer")
+		}
+		check(botHomeArchiving, "owned", empty)
+		if err := control.archiveFence(t.Context(), h, "other", true); err == nil {
+			t.Fatal("archive control admitted competitor")
+		}
+		check(botHomeArchiving, "owned", empty)
+		if err := control.archiveFence(t.Context(), h, "other", false); err == nil {
+			t.Fatal("archive control admitted foreign release")
+		}
+		check(botHomeArchiving, "owned", empty)
+		if err := control.archiveFence(t.Context(), h, "owned", false); err != nil {
+			t.Fatal(err)
+		}
+		check(botHomeActive, "", empty)
+		token, err := control.reserveBotHome(t.Context(), h, "pending")
+		if err != nil || token == "" {
+			t.Fatalf("pending reservation: token=%q err=%v", token, err)
+		}
+		pending := map[string]botHomeReservation{token: {Pod: "pending", Pending: true}}
+		check(botHomeActive, "", pending)
+		if err := control.archiveFence(t.Context(), h, "archive", true); err == nil {
+			t.Fatal("pending attachment ignored")
+		}
+		check(botHomeActive, "", pending)
+		for _, action := range cs.Actions() {
+			if action.GetResource().Resource != "configmaps" {
+				t.Fatalf("control helper used non-ConfigMap API: %+v", action)
+			}
+		}
+		if dispatch.Load() != 0 {
+			t.Fatal("control helper dispatched archive")
+		}
+		// The displaced DeleteBotHome assertion cannot be inferred from this
+		// obsolete control state: public purge is generation-scoped service work.
+	})
+	t.Run("shared-service-admission", func(t *testing.T) {
+		var dispatch atomic.Int32
+		var h *sandbox.BotHomeBinding
+		b, binding := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceArchive, func(w http.ResponseWriter, _ *http.Request, reader *bufio.Reader, g sandbox.FileServiceGrant) {
+			dispatch.Add(1)
+			signedK8sArchivePayload(t, w, reader, g, h)
+			sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+		})
+		h = binding
+		// Test-local callback-contract evidence only, not SQL/cluster detachment.
+		detached, authorized := false, false
+		callbacks := 0
+		barrier := func(c context.Context, admitted *sandbox.BotHomeBinding, op func(context.Context) error) error {
+			callbacks++
+			if !admitted.Equal(h) || !detached || !authorized {
+				return sandbox.ErrFileServiceDenied
+			}
+			return op(c)
+		}
+		for _, evidence := range []string{"attached", "unauthorized"} {
+			if evidence == "unauthorized" {
+				detached = true
+			}
+			var out bytes.Buffer
+			m, err := b.ExportBotHomeArchive(t.Context(), h, &out, barrier)
+			if !errors.Is(err, sandbox.ErrFileServiceDenied) || errors.Is(err, sandbox.ErrBotHomeUnsupported) || m != nil || out.Len() != 0 || dispatch.Load() != 0 {
+				t.Fatalf("%s admission: manifest=%v output=%q dispatch=%d err=%v", evidence, m, out.String(), dispatch.Load(), err)
+			}
+		}
+		if callbacks != 2 {
+			t.Fatalf("denied callbacks=%d", callbacks)
+		}
+		authorized = true
+		callbacks = 0
+		var out bytes.Buffer
+		m, err := b.ExportBotHomeArchive(t.Context(), h, &out, barrier)
+		if err != nil || !reflect.DeepEqual(m, k8sArchiveControlExpectedManifest(h)) || m.Validate() != nil || out.String() != "abc" || callbacks != 1 || dispatch.Load() != 1 {
+			t.Fatalf("authorized admission: manifest=%v output=%q callbacks=%d dispatch=%d err=%v", m, out.String(), callbacks, dispatch.Load(), err)
+		}
+	})
 }
+
+// Exact transport-fixture manifest; this does not claim physical archive evidence.
+func k8sArchiveControlExpectedManifest(h *sandbox.BotHomeBinding) *sandbox.BotHomeArchiveManifest {
+	return &sandbox.BotHomeArchiveManifest{Version: 1, Binding: h.Scope.Key(), Entries: []sandbox.BotHomeArchiveEntry{{Root: sandbox.BotHomeArchiveHome, Path: "exact.txt", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Mode: 0600}}}
+}
+
 func TestK8sArchiveBarrier(t *testing.T) {
-	for _, mode := range []string{"missing", "swallow", "repeat", "cancel", "escape"} {
+	for _, mode := range []string{"missing", "swallow", "repeat", "cancel", "escape", "positive"} {
 		t.Run(mode, func(t *testing.T) {
-			b, h := archiveFixture(t)
-			b.execExecutorFactory = func(*rest.Config, string, *url.URL) (remoteExecutor, error) { return nil, errors.New("unused") }
+			var dispatch atomic.Int32
+			var h *sandbox.BotHomeBinding
+			b, binding := sharedHomeFilesBackendForDomain(t, sandbox.FileServiceArchive, func(w http.ResponseWriter, _ *http.Request, reader *bufio.Reader, g sandbox.FileServiceGrant) {
+				dispatch.Add(1)
+				if mode == "swallow" {
+					http.Error(w, "denied archive grant", http.StatusForbidden)
+					return
+				}
+				signedK8sArchivePayload(t, w, reader, g, h)
+				sharedHomeTerminal(w, g, sandbox.FileServiceDurable)
+			})
+			h = binding
 			var escaped func(context.Context) error
-			barrier := func(c context.Context, _ *sandbox.BotHomeBinding, op func(context.Context) error) error {
+			var firstErr, secondErr error
+			callbacks, attempts := 0, 0
+			barrier := func(c context.Context, admitted *sandbox.BotHomeBinding, op func(context.Context) error) error {
+				callbacks++
+				if !admitted.Equal(h) {
+					t.Error("barrier admitted a different binding")
+					return sandbox.ErrFileServiceDenied
+				}
 				switch mode {
 				case "missing":
 					return nil
 				case "swallow":
-					_ = op(c)
+					attempts++
+					firstErr = op(c)
 					return nil
 				case "repeat":
-					_ = op(c)
-					return op(c)
+					attempts++
+					firstErr = op(c)
+					attempts++
+					secondErr = op(c)
+					return secondErr
 				case "cancel":
 					ctx, cancel := context.WithCancel(c)
 					cancel()
-					return op(ctx)
+					attempts++
+					firstErr = op(ctx)
+					return firstErr
 				case "escape":
 					escaped = op
 					return nil
+				case "positive":
+					attempts++
+					return archiveAllow(c, admitted, op)
 				}
-				return nil
+				return sandbox.ErrFileServiceDenied
 			}
-			if err := b.archiveBarrier(t.Context(), h, barrier, func(context.Context) error { return errors.New("operation rejected") }); err == nil {
-				t.Fatal("unsafe barrier accepted")
+			var out bytes.Buffer
+			m, err := b.ExportBotHomeArchive(t.Context(), h, &out, barrier)
+			if callbacks != 1 {
+				t.Fatalf("callbacks=%d", callbacks)
 			}
-			if escaped != nil && escaped(t.Context()) == nil {
-				t.Fatal("escaped callback accepted")
+			if mode == "positive" {
+				if err != nil || !reflect.DeepEqual(m, k8sArchiveControlExpectedManifest(h)) || m.Validate() != nil || out.String() != "abc" || attempts != 1 || dispatch.Load() != 1 {
+					t.Fatalf("positive export: manifest=%v output=%q attempts=%d dispatch=%d err=%v", m, out.String(), attempts, dispatch.Load(), err)
+				}
+				return
+			}
+			if err == nil || m != nil || errors.Is(err, sandbox.ErrBotHomeUnsupported) {
+				t.Fatalf("unsafe barrier accepted/unsupported: manifest=%v err=%v", m, err)
+			}
+			expectedErr := sandbox.ErrFileServiceDenied
+			if mode == "cancel" {
+				expectedErr = context.Canceled
+			}
+			if !errors.Is(err, expectedErr) {
+				t.Fatalf("expected typed %v, got %v", expectedErr, err)
+			}
+			wantDispatch, wantAttempts, wantOutput := int32(0), 0, ""
+			switch mode {
+			case "swallow":
+				wantDispatch, wantAttempts = 1, 1
+				if !errors.Is(firstErr, sandbox.ErrFileServiceDenied) {
+					t.Fatalf("swallowed operation error=%v", firstErr)
+				}
+			case "repeat":
+				wantDispatch, wantAttempts, wantOutput = 1, 2, "abc"
+				if firstErr != nil || !errors.Is(secondErr, sandbox.ErrFileServiceDenied) {
+					t.Fatalf("repeat first=%v second=%v", firstErr, secondErr)
+				}
+			case "cancel":
+				wantAttempts = 1
+				if !errors.Is(firstErr, context.Canceled) {
+					t.Fatalf("cancelled operation=%v", firstErr)
+				}
+			case "escape":
+				if dispatch.Load() != 0 || out.Len() != 0 || attempts != 0 {
+					t.Fatalf("escaped operation ran before return: dispatch=%d output=%q attempts=%d", dispatch.Load(), out.String(), attempts)
+				}
+				if escaped == nil {
+					t.Fatal("escaped operation not captured")
+				}
+				attempts++
+				wantAttempts = 1
+				if err := escaped(t.Context()); !errors.Is(err, sandbox.ErrFileServiceDenied) || errors.Is(err, sandbox.ErrBotHomeUnsupported) {
+					t.Fatalf("escaped callback error=%v", err)
+				}
+			}
+			if dispatch.Load() != wantDispatch || attempts != wantAttempts || out.String() != wantOutput {
+				t.Fatalf("barrier replay/output: dispatch=%d attempts=%d output=%q", dispatch.Load(), attempts, out.String())
 			}
 		})
 	}

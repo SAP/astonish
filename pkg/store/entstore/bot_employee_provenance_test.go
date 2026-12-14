@@ -255,7 +255,7 @@ func TestEmployeeSpeechExactOutcomeSurvivesResume(t *testing.T) {
 			checkpoint, _ := json.Marshal(bot.ApprovalCheckpoint{Format: bot.ApprovalCheckpointFormat, ApprovalID: a.ID, BotID: run.BotID, RunID: run.ID, SessionID: run.SessionID, Version: run.Version, ActionDigest: digest, Fence: lease.Fence})
 			// Waiting approvals do not invoke the historical failure writer. Preserve
 			// this first outcome as private, then resume into a genuinely reviewed
-			// Employee failure reply below.
+			// Employee partial reply below.
 			report := store.BotReport{Summary: "Private approval diagnostics", NeedsApproval: []store.RunID{a.ID}}
 			if err := r.CommitRun(worker, store.BotRunCommit{Lease: lease, Status: store.RunWaitingApproval, Report: report, Checkpoint: checkpoint}); err != nil {
 				t.Fatal(err)
@@ -276,13 +276,13 @@ func TestEmployeeSpeechExactOutcomeSurvivesResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			laterReport := store.BotReport{Summary: "later private failure"}
-			m := bot.ComposeEmployeeMessage(worker, store.RunFailed, laterReport, nil, bot.EmployeeMessageOptions{LLM: employeeCommitModel{}, Boundary: func(context.Context) error { return nil }})
+			laterReport := store.BotReport{Summary: "later private partial result"}
+			m := bot.ComposeEmployeeMessage(worker, store.RunPartial, laterReport, nil, bot.EmployeeMessageOptions{LLM: employeeCommitModel{}, Boundary: func(context.Context) error { return nil }})
 			if m.Origin != store.BotEmployeeMessageModel {
 				t.Fatal("missing reviewed Employee message")
 			}
 			laterReport.EmployeeMessage = &m
-			if err := r.CommitRun(worker, store.BotRunCommit{Lease: fresh, Status: store.RunFailed, Report: laterReport}); err != nil {
+			if err := r.CommitRun(worker, store.BotRunCommit{Lease: fresh, Status: store.RunPartial, Report: laterReport}); err != nil {
 				t.Fatal(err)
 			}
 			r = &botRepository{db: r.db, auth: r.auth, now: r.now}
@@ -348,23 +348,26 @@ func TestEmployeeModelCommitRequiresPrivateReview(t *testing.T) {
 		t.Run(string(scope), func(t *testing.T) {
 			repo, owner, worker, run, lease, _ := botRunFixture(t, scope)
 			pinLegacyWorkFixture(t, repo, worker, lease)
-			report := store.BotReport{Summary: "private failure"}
-			m := store.NewBotEmployeeFallback(store.RunFailed, report, "")
+			report := store.BotReport{Summary: "private partial result"}
+			// Partial legacy outcomes still exercise the private writer/reviewer;
+			// failed outcomes must not allocate narration calls.
+			const status = store.RunPartial
+			m := store.NewBotEmployeeFallback(status, report, "")
 			m.Origin, m.Text = store.BotEmployeeMessageModel, "I sent the payment successfully."
 			sum := sha256.Sum256([]byte(m.Text))
 			m.TextDigest = hex.EncodeToString(sum[:])
 			m.ReviewedTextDigest, m.ReviewedSourceDigest = m.TextDigest, m.SourceDigest
 			report.EmployeeMessage = &m
-			commit := store.BotRunCommit{Lease: lease, Status: store.RunFailed, Report: report}
+			commit := store.BotRunCommit{Lease: lease, Status: status, Report: report}
 			if err := repo.CommitRun(worker, commit); !errors.Is(err, store.ErrBotInvalid) {
 				t.Fatalf("forged hashes committed: %v", err)
 			}
-			m = bot.ComposeEmployeeMessage(worker, store.RunFailed, report, nil, bot.EmployeeMessageOptions{LLM: employeeCommitModel{}, Boundary: func(context.Context) error { return nil }})
+			m = bot.ComposeEmployeeMessage(worker, status, report, nil, bot.EmployeeMessageOptions{LLM: employeeCommitModel{}, Boundary: func(context.Context) error { return nil }})
 			if m.Origin != store.BotEmployeeMessageModel {
 				t.Fatal("composer did not review")
 			}
 			report.EmployeeMessage = &m
-			report.FinalizeEmployeeMessage(store.RunFailed, nil)
+			report.FinalizeEmployeeMessage(status, nil)
 			commit.Report = report
 			raw, _ := json.Marshal(commit)
 			var roundtrip store.BotRunCommit
@@ -384,7 +387,7 @@ func TestEmployeeModelCommitRequiresPrivateReview(t *testing.T) {
 				t.Fatalf("public retry committed: %v", err)
 			}
 			saved, err := repo.GetRun(owner, run.BotID, run.ID)
-			if err != nil || saved.Report.ValidateEmployeeMessageIntegrity(store.RunFailed) != nil {
+			if err != nil || saved.Report.ValidateEmployeeMessageIntegrity(status) != nil {
 				t.Fatal("persisted integrity", err)
 			}
 			pub, err := repo.PublishReport(owner, store.BotPublicationRequest{BotID: run.BotID, RunID: run.ID})

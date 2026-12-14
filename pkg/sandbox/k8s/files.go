@@ -210,6 +210,7 @@ func (b *K8sBackend) PullFile(ctx context.Context, sessionID, filePath string) (
 	// goroutine reads the tar header, then copies the body through
 	// to the caller-facing pipe.
 	stdoutR, stdoutW := io.Pipe()
+	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 
 	var stderr bytes.Buffer
@@ -254,6 +255,7 @@ func (b *K8sBackend) PullFile(ctx context.Context, sessionID, filePath string) (
 		extractDone: extractDone,
 		stderrBuf:   &stderr,
 		sessionID:   sessionID,
+		parent:      parent,
 	}, nil
 }
 
@@ -268,6 +270,7 @@ type pullFileReader struct {
 	extractDone <-chan error
 	stderrBuf   *bytes.Buffer
 	sessionID   string
+	parent      context.Context
 
 	closed bool
 }
@@ -306,10 +309,12 @@ func (r *pullFileReader) Close() error {
 	}
 
 	code, err := decodeExitError(streamErr)
-	// If the extractor finished cleanly, we don't care that the
-	// stream goroutine got ErrClosedPipe on our deliberate Close
-	// (the tar body and header were already delivered). Swallow it.
-	if err != nil && errors.Is(err, io.ErrClosedPipe) && extractErr == nil {
+	// If the extractor finished cleanly, we don't care that the stream
+	// goroutine got ErrClosedPipe or our own cancellation on this deliberate
+	// Close (the tar body and header were already delivered). Swallow it.
+	// A caller-side cancellation (parent context) still surfaces.
+	ownCancel := errors.Is(err, context.Canceled) && (r.parent == nil || r.parent.Err() == nil)
+	if err != nil && (errors.Is(err, io.ErrClosedPipe) || ownCancel) && extractErr == nil {
 		err = nil
 		code = 0
 	}

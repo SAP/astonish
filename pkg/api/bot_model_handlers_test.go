@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -19,7 +20,7 @@ import (
 )
 
 // Exercises production routes, tenant middleware and scoped SQLite stores. No
-// provider is constructed and the only HTTP traffic is to the local test server.
+// provider is constructed; HTTP traffic stays local to the API and private-content endpoint.
 func TestBotHomeModelSAPCredentialsHTTP(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -28,6 +29,9 @@ func TestBotHomeModelSAPCredentialsHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err := botfiles.NewMemory(t, nil).Install(db); err != nil {
+		t.Fatal(err)
+	}
 	org := &store.Organization{ID: uuid.NewString(), Slug: "sap-status", Name: "SAP status", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
 		t.Fatal(err)

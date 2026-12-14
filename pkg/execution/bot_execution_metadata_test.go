@@ -20,7 +20,7 @@ func TestBotMandateExecutionCapsAreHistoricalMetadata(t *testing.T) {
 		func(l *BotMandateLimits) { l.MaxTotalToolCalls = -1 },
 		func(l *BotMandateLimits) { l.MaxRuntimeSeconds = -1 },
 		func(l *BotMandateLimits) { l.MaxConcurrentRuns = 0 },
-		func(l *BotMandateLimits) { l.MaxDailyRuns = 0 },
+		func(l *BotMandateLimits) { l.MaxDailyRuns = -1 },
 		func(l *BotMandateLimits) { l.MaxSpendMicros = 1 },
 	} {
 		bad := ceiling

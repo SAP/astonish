@@ -88,6 +88,7 @@ func TestBotActivationConfiguredRuntime(t *testing.T) {
 			}
 			v := store.DefaultBotVersion()
 			v.Charter = "Require explicit reviewed activation"
+			installDaemonPrivateContentFixture(t, db)
 			b, err := repo.Create(auth, store.BotCreateRequest{Name: "Activation", OwnerID: owner, Version: v, IdempotencyKey: "activation"})
 			if err != nil {
 				t.Fatal(err)

@@ -10,18 +10,23 @@ import (
 
 func TestBotDocumentsPromptFileFirst(t *testing.T) {
 	text := BotDocumentsPrompt([]bot.Document{
-		{Name: bot.DocumentSoul, Content: "Actual soul {not_a_variable}"},
+		{Name: bot.DocumentIdentity, Content: "Actual identity {not_a_variable}"},
+		{Name: "SOUL.md", Content: "LEGACY_SOUL_BODY"},
 		{Name: bot.DocumentMemory, Content: strings.Repeat("memory detail ", 2000)},
 		{Name: bot.DocumentMemory, Content: "DUPLICATE_INDEX"},
 		{Name: "reports/prior.md", Content: "OLD_REPORT_BODY"},
 	})
-	for _, want := range []string{"Actual soul", "MEMORY.md", "Content omitted", "read_file", "not full historical work", "permission authority"} {
+	for _, want := range []string{"Actual identity", "IDENTITY.md is your own file", "update it with bot_self_update (target identity", "target memory_notes", "target reference", "change it forward only", "MEMORY.md", "Content omitted", "read_file", "permission authority", "approvals still apply"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(text, "OLD_REPORT_BODY") || strings.Contains(text, "DUPLICATE_INDEX") || len(text) > bot.BotMemoryBootstrapBytes+2000 {
-		t.Fatal("unbounded or historical prompt")
+	if strings.Contains(text, "OLD_REPORT_BODY") || strings.Contains(text, "DUPLICATE_INDEX") || strings.Contains(text, "LEGACY_SOUL_BODY") || len(text) > bot.BotMemoryBootstrapBytes+3000 {
+		t.Fatal("unbounded, legacy or historical prompt")
+	}
+	empty := BotDocumentsPrompt([]bot.Document{{Name: bot.DocumentIdentity}, {Name: bot.DocumentMemory, Content: "# Memory"}})
+	if !strings.Contains(empty, "### IDENTITY.md\n(empty — you have not written your identity yet)") || !strings.Contains(empty, "IDENTITY.md is your own file") {
+		t.Fatalf("empty identity guidance missing: %q", empty)
 	}
 	if BotDocumentsPrompt(nil) != "" {
 		t.Fatal("empty prompt")

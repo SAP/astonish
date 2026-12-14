@@ -214,7 +214,7 @@ func TestCodeSessionDeletionDurableTreeRetry(t *testing.T) {
 			}
 			root := w.record.Root
 			workspaceLaunchGit(t, dir, "branch", "keep-durable-retry")
-			branches := workspaceLaunchGit(t, dir, "show-ref", "--heads")
+			branches := userBranches(t, dir)
 			status := workspaceLaunchGit(t, dir, "status", "--porcelain")
 			files := workspaceLaunchGit(t, dir, "diff", "HEAD")
 			w.close()
@@ -287,7 +287,7 @@ func TestCodeSessionDeletionDurableTreeRetry(t *testing.T) {
 			if _, err := os.Stat(root); !os.IsNotExist(err) {
 				t.Fatalf("workspace retained: %v", err)
 			}
-			if workspaceLaunchGit(t, dir, "show-ref", "--heads") != branches || workspaceLaunchGit(t, dir, "diff", "HEAD") != files || workspaceLaunchGit(t, dir, "status", "--porcelain") != status {
+			if userBranches(t, dir) != branches || workspaceLaunchGit(t, dir, "diff", "HEAD") != files || workspaceLaunchGit(t, dir, "status", "--porcelain") != status {
 				t.Fatal("original branches/files/index changed")
 			}
 			// Unknown IDs cannot be used as arbitrary cleanup requests.

@@ -1,6 +1,9 @@
 package backend
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // WorkspaceMode selects local checkout isolation; it is not a sandbox policy.
 type WorkspaceMode string
@@ -33,27 +36,6 @@ type WorkspaceLaunchRequest struct {
 	// it is never forwarded as a CLI flag.
 	DeleteSessionID string
 }
-type WorkspaceSummary struct {
-	ID          string
-	ProjectRoot string
-	WorkingDir  string
-	Mode        WorkspaceMode
-	State       string
-	Active      bool
-	Retained    bool
-	Label       string
-	// SessionID is the validated conversation root, not a compaction tip.
-	SessionID string
-	// ResumeError keeps invalid/orphan rows visible for review and removal.
-	ResumeError string
-}
-type WorkspaceReview struct {
-	WorkspaceID string
-	Digest      string
-	Summary     string
-	Files       []string
-	Conflicts   []string
-}
 type WorkspaceHandoffError struct{ Request WorkspaceLaunchRequest }
 
 func (e *WorkspaceHandoffError) Error() string {
@@ -64,14 +46,46 @@ func (e *WorkspaceHandoffError) Error() string {
 // PrepareWorkspaceLaunch creates/validates a destination, but never changes CWD.
 // A caller exits tui.Run with WorkspaceHandoffError after successful preparation.
 type CodeWorkspaceBackend interface {
-	ListCodeWorkspaces(context.Context) ([]WorkspaceSummary, error)
 	PrepareWorkspaceLaunch(context.Context, WorkspaceLaunchRequest) (WorkspaceLaunchRequest, error)
 }
 
-// Management is deliberately optional and independent of launch support.
-type CodeWorkspaceManagementBackend interface {
-	ReviewCodeWorkspace(context.Context, string) (WorkspaceReview, error)
-	ApplyCodeWorkspace(context.Context, WorkspaceReview) error
-	CreateCodeWorkspaceBranch(context.Context, string, string) error
-	RemoveCodeWorkspace(context.Context, string) error
+// ReintegrationPhase is the typed outcome of one /reintegrate step.
+type ReintegrationPhase string
+
+const (
+	ReintegrateReady              ReintegrationPhase = "ready"
+	ReintegrateWorkspaceConflicts ReintegrationPhase = "workspace-conflicts"
+	ReintegratePopConflicts       ReintegrationPhase = "pop-conflicts"
+	ReintegrateDone               ReintegrationPhase = "done"
+	ReintegrateNoChanges          ReintegrationPhase = "no-changes"
+)
+
+// ErrReintegrateSourceMoved reports that the source branch advanced after
+// Prepare; the caller syncs again.
+var ErrReintegrateSourceMoved = errors.New("source branch moved")
+
+type ReintegrationStatus struct {
+	Phase           ReintegrationPhase
+	SourceBranch    string
+	WorkspaceBranch string
+	SourceTip       string
+	Conflicts       []string
+	TargetDirty     []string
+	CommitSHA       string
+	Subject         string
+	StashRef        string
+	OriginalRoot    string
+	WorkspaceRoot   string
+	// NeedsStash is set when the original checkout has uncommitted changes and
+	// stashing was not yet allowed by the user.
+	NeedsStash bool
+}
+
+// CodeReintegrationBackend is implemented only by local Code sessions that own
+// a managed workspace. Git steps are deterministic; conflict resolution runs
+// as ordinary agent turns between calls.
+type CodeReintegrationBackend interface {
+	PrepareReintegration(context.Context) (ReintegrationStatus, error)
+	FinishReintegration(ctx context.Context, allowStash bool, expectedSourceTip string) (ReintegrationStatus, error)
+	CompleteReintegrationStashPop(context.Context) (ReintegrationStatus, error)
 }

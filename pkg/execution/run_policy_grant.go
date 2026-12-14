@@ -10,5 +10,5 @@ func (p *RunPolicy) WithGrant(g ScopedGrant) (*RunPolicy, error) {
 	if p == nil || p.child {
 		return nil, errApprovalGrantPolicy
 	}
-	return NewRunPolicy(RunPolicySpec{Identity: p.identity, Level: p.level, AllowedTools: p.allowed, DeniedTools: p.denied, Grants: append(append([]ScopedGrant(nil), p.grants...), g)})
+	return NewRunPolicy(RunPolicySpec{Identity: p.identity, Level: p.level, ToolExecutionMode: p.toolExecutionMode, AllowedTools: p.allowed, DeniedTools: p.denied, RequireApprovalTools: p.requireApproval, Grants: append(append([]ScopedGrant(nil), p.grants...), g)})
 }

@@ -216,6 +216,13 @@ type Manager struct {
 	// session ID, so EnsureSessionID resolves them to the same container.
 	sessionAliases map[string]string
 
+	// ContainerBindRunFunc pins launch callbacks to authority admitted by Chat.
+	// It never acquires compute and returns an exact-run joined closer.
+	ContainerBindRunFunc func(context.Context, string) (func(context.Context) error, error)
+	runMu                sync.Mutex
+	runs                 map[string]*managerRun
+	runCtx               context.Context
+
 	// ContainerEnsureReadyFunc waits for background sandbox provisioning before
 	// browser launch resolves the session container. It is optional for backends
 	// whose resolver already performs synchronous provisioning. The context
@@ -286,6 +293,113 @@ type Manager struct {
 
 	// demoOverlay tracks tutorial highlight boxes and the visible demo cursor.
 	demoOverlay *demoOverlayState
+}
+
+type managerRun struct {
+	close   func(context.Context) error
+	done    chan struct{}
+	err     error
+	closing bool
+}
+
+// BindRun must be called by the Chat run hook with its immutable RunContext,
+// before dispatch. Tool request contexts never replace this authority.
+func (m *Manager) BindRun(ctx context.Context, sessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runMu.Lock()
+	defer m.runMu.Unlock()
+	if m.ContainerBindRunFunc == nil {
+		return nil
+	}
+	if previous := m.runs[sessionID]; previous != nil {
+		select {
+		case <-previous.done:
+		default:
+			return fmt.Errorf("browser run already bound: %s", sessionID)
+		}
+	}
+	closer, err := m.ContainerBindRunFunc(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if m.runs == nil {
+		m.runs = make(map[string]*managerRun)
+	}
+	m.runCtx = ctx
+	m.runs[sessionID] = &managerRun{close: closer, done: make(chan struct{})}
+	return nil
+}
+
+// CloseRun fences callbacks before waiting on Manager's launch lock. A failed
+// or timed-out join is returned to the compute lifecycle, never warm proof.
+// RunCloser captures the current registration, so a delayed predecessor close
+// cannot clean up a successor registered under the same session ID.
+func (m *Manager) RunCloser(sessionID string) func(context.Context) error {
+	m.runMu.Lock()
+	run := m.runs[sessionID]
+	m.runMu.Unlock()
+	return func(ctx context.Context) error { return m.closeRun(ctx, sessionID, run) }
+}
+
+func (m *Manager) CloseRun(ctx context.Context, sessionID string) error {
+	return m.RunCloser(sessionID)(ctx)
+}
+
+func (m *Manager) closeRun(ctx context.Context, sessionID string, run *managerRun) error {
+	// BindRun and CloseRun are serialized by the run owner before dispatch/after
+	// tool joins; the closer itself also fences concurrent callback admission.
+	if run == nil {
+		return nil
+	}
+	joinedErr := run.close(ctx)
+	if ctx.Err() != nil {
+		return errors.Join(joinedErr, ctx.Err())
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runMu.Lock()
+	current := m.runs[sessionID] == run
+	m.runMu.Unlock()
+	if !current {
+		return nil
+	}
+	if run.closing {
+		return run.err
+	}
+	run.closing = true
+	run.err = errors.Join(run.err, joinedErr)
+	if m.sessionID == sessionID || m.containerName == sessionID {
+		if m.recording != nil {
+			rec := m.recording
+			m.recording = nil
+			if rec.stopFn != nil {
+				run.err = errors.Join(run.err, rec.stopFn())
+			}
+		}
+		for _, capture := range m.responseCaptures {
+			run.err = errors.Join(run.err, capture.Stop())
+		}
+		if m.handoff != nil {
+			run.err = errors.Join(run.err, m.handoff.Stop())
+			m.handoff = nil
+		}
+		if m.containerDisconnect != nil {
+			run.err = errors.Join(run.err, m.containerDisconnect())
+			m.containerDisconnect = nil
+			m.browser = nil
+		}
+		if m.browserProcess != nil {
+			run.err = errors.Join(run.err, m.browserProcess.Close())
+			m.browserProcess = nil
+		}
+		if m.containerName != "" {
+			GetHandoffTokenRegistry().Revoke(m.containerName)
+		}
+		m.clearBrowserConnectionLocked()
+	}
+	close(run.done)
+	return run.err
 }
 
 // ErrResponseCaptureSuperseded means another Start or Stop owns the capture now.
@@ -542,12 +656,19 @@ func (m *Manager) clearBrowserConnectionLocked() {
 	m.pages = make(map[proto.TargetTargetID]*PageState)
 	m.pagesMu.Unlock()
 	m.detachLocalBrowserLocked()
+	// The container CDP socket is owned separately from Chromium's process.
+	// Detach it instead of sending Browser.close over a dead (or shared) socket.
+	if m.containerDisconnect != nil {
+		_ = m.containerDisconnect()
+		m.containerDisconnect = nil
+		m.browser = nil
+	}
 	if m.browser != nil {
 		b := m.browser
 		m.browser = nil
 		func() {
 			defer func() { _ = recover() }()
-			_ = b.Close()
+			_ = b.Timeout(2 * time.Second).Close()
 		}()
 	}
 	if m.browserProcess != nil {
@@ -634,8 +755,11 @@ func (m *Manager) isBrowserDead(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "closed pipe") ||
+	if strings.Contains(msg, "file already closed") || strings.Contains(msg, "closed pipe") ||
 		strings.Contains(msg, "broken pipe") ||
 		strings.Contains(msg, "connection reset") ||
 		strings.Contains(msg, "use of closed network connection") ||
@@ -776,7 +900,7 @@ func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 			// Health check: verify the CDP connection is still alive.
 			// Browser.Version() is a lightweight CDP call (Browser.getVersion)
 			// that exercises the full pipe/WebSocket without side effects.
-			if _, err := m.browser.Version(); err != nil {
+			if _, err := m.browser.Timeout(2 * time.Second).Version(); err != nil {
 				if m.isBrowserDead(err) {
 					m.logger.Printf("Browser CDP connection is dead (%v), reconnecting...", err)
 					m.resetBrowserLocked()
@@ -1008,6 +1132,8 @@ func (m *Manager) resolveCDPURL(containerName, ip string) (string, error) {
 func (m *Manager) launchInContainer() (*rod.Browser, error) {
 	b, err := m.launchInContainerInner()
 	if err != nil {
+		// Failed startup must not retain its debugger GUID or leak an exec stream.
+		m.clearBrowserConnectionLocked()
 		return nil, err
 	}
 
@@ -1144,7 +1270,11 @@ func (m *Manager) connectContainerCDP() (*rod.Browser, error) {
 		},
 	}
 
-	if err := ws.Connect(context.Background(), cdpURL, nil); err != nil {
+	connectCtx := context.Background()
+	if m.runCtx != nil {
+		connectCtx = m.runCtx
+	}
+	if err := ws.Connect(connectCtx, cdpURL, nil); err != nil {
 		return nil, fmt.Errorf("failed to connect CDP WebSocket via tunnel to %s: %w", cdpURL, err)
 	}
 
@@ -1636,6 +1766,16 @@ func (m *Manager) NavigationTimeout() time.Duration {
 // For container mode, this disconnects the CDP connection and destroys the
 // container if it's a dedicated (per-session) container.
 func (m *Manager) Cleanup() {
+	m.runMu.Lock()
+	var closers []func(context.Context) error
+	for id, run := range m.runs {
+		id, run := id, run
+		closers = append(closers, func(ctx context.Context) error { return m.closeRun(ctx, id, run) })
+	}
+	m.runMu.Unlock()
+	for _, closer := range closers {
+		_ = closer(context.Background())
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

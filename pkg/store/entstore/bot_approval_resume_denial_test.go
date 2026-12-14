@@ -51,6 +51,43 @@ func TestEmployeeWorkerDurableApprovalBinding(t *testing.T) {
 	}
 }
 
+func TestEmployeeWorkerDurableApprovalBindingControlStop(t *testing.T) {
+	digest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	a := store.BotApproval{ID: uuid.New(), BotID: uuid.New(), RunID: uuid.New(), ActionDigest: digest}
+	worker, dispatch := "worker", "dispatch"
+	trace := func(phase store.BotPrivateWorkerPhase) *session.Event {
+		v := store.BotPrivateWorkerTrace{WorkerID: worker, DispatchID: dispatch, Phase: phase}
+		if phase == store.BotPrivateWorkerApproval {
+			v.ApprovalID = a.ID
+			v.ActionDigest = digest
+		}
+		return &session.Event{Author: "bot_runtime", Actions: session.EventActions{StateDelta: map[string]any{store.BotPrivateWorkerTraceKey: v}}}
+	}
+	control := func(seq int64, event store.BotWorkerControlEvent, settle store.BotWorkerSettlement) *session.Event {
+		v := store.BotPrivateWorkerControlEnvelope{SchemaVersion: 1, BotID: a.BotID, RunID: a.RunID, WorkerID: worker, DispatchID: dispatch, Fence: 1, Sequence: seq, Event: event, Settlement: settle}
+		if event == store.BotWorkerStartAccepted || event == store.BotWorkerStopAccepted {
+			v.Command = &store.BotWorkerCommandReceipt{CommandID: string(event), ReceiptID: string(event), Sequence: seq, RequestDigest: digest}
+		}
+		if event == store.BotWorkerApprovalWaiting {
+			v.ApprovalID = a.ID
+			v.ActionDigest = digest
+		}
+		return &session.Event{Author: "bot_runtime", Actions: session.EventActions{StateDelta: map[string]any{store.BotPrivateWorkerControlKey: v}}}
+	}
+	events := []*session.Event{control(1, store.BotWorkerStartAccepted, store.BotWorkerEffectsKnown), trace(store.BotPrivateWorkerStarted), control(2, store.BotWorkerDispatchStarted, store.BotWorkerEffectsUnsettled), trace(store.BotPrivateWorkerApproval), control(3, store.BotWorkerApprovalWaiting, store.BotWorkerEffectsKnown)}
+	if err := matchPrivateWorkerApproval(events, a); err != nil {
+		t.Fatal(err)
+	}
+	stopped := append(append([]*session.Event(nil), events...), control(4, store.BotWorkerStopAccepted, store.BotWorkerEffectsKnown), control(5, store.BotWorkerStopJoined, store.BotWorkerEffectsKnown))
+	if err := matchPrivateWorkerApproval(stopped, a); !errors.Is(err, store.ErrBotForbidden) {
+		t.Fatal("stopped old approval accepted", err)
+	}
+	fenced := append(append([]*session.Event(nil), events...), control(4, store.BotWorkerDispatchFenced, store.BotWorkerEffectsUnknown))
+	if err := matchPrivateWorkerApproval(fenced, a); !errors.Is(err, store.ErrBotForbidden) {
+		t.Fatal("fenced old approval accepted", err)
+	}
+}
+
 func TestBotApprovalResumePreDispatchDenial(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {

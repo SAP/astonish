@@ -41,6 +41,8 @@ import (
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	k8sexec "k8s.io/client-go/util/exec"
@@ -178,9 +180,21 @@ func (b *K8sBackend) Exec(ctx context.Context, sessionID string, opts sandbox.Ex
 		return nil, fmt.Errorf("sandbox/k8s: Exec: session %q has no pod", sessionID)
 	}
 
-	opts.Command, opts.WorkDir, err = b.homeExecCommand(ctx, sessionID, opts.Command, opts.WorkDir)
+	opCtx, finish, managed, err := b.beginComputeOperation(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	ctx = opCtx
+	defer finish()
+
+	opts.Command, opts.WorkDir, err = b.runExecCommand(ctx, sessionID, managed, opts.Command, opts.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	if managed != nil {
+		opts.Command = supervisorCommand(managed, sandbox.RunSupervisorLaunch, opts.Command, opts.WorkDir, opts.Env)
+		opts.WorkDir, opts.Env = "", nil
+		ctx = context.WithValue(ctx, computeRunDispatchKey{}, true)
 	}
 	res, err := b.execInPod(ctx, rec.PodName, opts)
 	if err != nil {
@@ -206,6 +220,18 @@ func (b *K8sBackend) execInPod(ctx context.Context, podName string, opts sandbox
 	}
 	if len(opts.Command) == 0 {
 		return nil, errors.New("sandbox/k8s: execInPod: Command is required")
+	}
+
+	// Internal builder/persistence helpers cannot bypass a managed run. Only
+	// supervised dispatch or explicit trusted control carries this marker.
+	if allowed, _ := ctx.Value(computeRunDispatchKey{}).(bool); !allowed && b.client != nil {
+		pod, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podName, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		if err == nil && pod.Annotations[annotationComputeRun] != "" {
+			return nil, errors.New("sandbox/k8s: unmanaged exec helper cannot enter managed pod")
+		}
 	}
 
 	// Wrap the command with a shell that honours WorkDir and Env, since
@@ -262,6 +288,9 @@ func (b *K8sBackend) ExecInteractive(ctx context.Context, sessionID string, opts
 	if len(opts.Command) == 0 {
 		return nil, errors.New("sandbox/k8s: ExecInteractive: Command is required")
 	}
+	if opts.Rows < 0 || opts.Cols < 0 || opts.Rows > 65535 || opts.Cols > 65535 {
+		return nil, errors.New("sandbox/k8s: ExecInteractive: terminal size out of range")
+	}
 
 	rec, err := b.sessions.GetSession(sessionID)
 	if err != nil {
@@ -271,11 +300,29 @@ func (b *K8sBackend) ExecInteractive(ctx context.Context, sessionID string, opts
 		return nil, fmt.Errorf("sandbox/k8s: ExecInteractive: session %q has no pod", sessionID)
 	}
 
-	opts.Command, opts.WorkDir, err = b.homeExecCommand(ctx, sessionID, opts.Command, opts.WorkDir)
+	opCtx, finish, managed, err := b.beginComputeOperation(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	ctx = opCtx
+	started := false
+	defer func() {
+		if !started {
+			finish()
+		}
+	}()
+
+	opts.Command, opts.WorkDir, err = b.runExecCommand(ctx, sessionID, managed, opts.Command, opts.WorkDir)
 	if err != nil {
 		return nil, err
 	}
 	command := wrapCommand(opts.Command, opts.WorkDir, opts.Env)
+	if managed != nil {
+		// The Kubernetes outer PTY delivers SIGWINCH/terminal size updates
+		// to the trusted CLI, which forwards them to the isolated workload PTY.
+		command = supervisorCommand(managed, sandbox.RunSupervisorLaunch, opts.Command, opts.WorkDir, opts.Env)
+		command = append(command[:3], append([]string{"--tty"}, command[3:]...)...)
+	}
 
 	wantStderr := opts.SeparateStderr != nil
 	method, u, err := b.buildExecURL(rec.PodName, command, true /*tty*/, true, true, wantStderr)
@@ -313,8 +360,23 @@ func (b *K8sBackend) ExecInteractive(ctx context.Context, sessionID string, opts
 		stderrW = opts.SeparateStderr
 	}
 
+	stopDone := make(chan struct{})
+	stopPipes := context.AfterFunc(streamCtx, func() {
+		defer close(stopDone)
+		_ = stdinR.CloseWithError(streamCtx.Err())
+		_ = stdoutW.CloseWithError(streamCtx.Err())
+	})
+	stream.resizeDone = streamCtx.Done()
+	started = true
 	go func() {
 		defer close(stream.done)
+		defer finish()
+		defer cancel()
+		defer func() {
+			if !stopPipes() {
+				<-stopDone
+			}
+		}()
 		defer stdoutW.Close()
 		defer stdinR.Close()
 		err := execr.StreamWithContext(streamCtx, remotecommand.StreamOptions{
@@ -354,11 +416,26 @@ func (b *K8sBackend) ExecStreaming(ctx context.Context, sessionID string, opts s
 		return nil, fmt.Errorf("sandbox/k8s: ExecStreaming: session %q has no pod", sessionID)
 	}
 
-	opts.Command, opts.WorkDir, err = b.homeExecCommand(ctx, sessionID, opts.Command, opts.WorkDir)
+	opCtx, finish, managed, err := b.beginComputeOperation(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	ctx = opCtx
+	started := false
+	defer func() {
+		if !started {
+			finish()
+		}
+	}()
+
+	opts.Command, opts.WorkDir, err = b.runExecCommand(ctx, sessionID, managed, opts.Command, opts.WorkDir)
 	if err != nil {
 		return nil, err
 	}
 	command := wrapCommand(opts.Command, opts.WorkDir, opts.Env)
+	if managed != nil {
+		command = supervisorCommand(managed, sandbox.RunSupervisorLaunch, opts.Command, opts.WorkDir, opts.Env)
+	}
 
 	wantStderr := opts.SeparateStderr != nil
 	method, u, err := b.buildExecURL(rec.PodName, command, false /*tty*/, true, true, wantStderr)
@@ -389,8 +466,22 @@ func (b *K8sBackend) ExecStreaming(ctx context.Context, sessionID string, opts s
 		stderrW = opts.SeparateStderr
 	}
 
+	stopDone := make(chan struct{})
+	stopPipes := context.AfterFunc(streamCtx, func() {
+		defer close(stopDone)
+		_ = stdinR.CloseWithError(streamCtx.Err())
+		_ = stdoutW.CloseWithError(streamCtx.Err())
+	})
+	started = true
 	go func() {
 		defer close(stream.done)
+		defer finish()
+		defer cancel()
+		defer func() {
+			if !stopPipes() {
+				<-stopDone
+			}
+		}()
 		defer stdoutW.Close()
 		defer stdinR.Close()
 		err := execr.StreamWithContext(streamCtx, remotecommand.StreamOptions{
@@ -421,9 +512,10 @@ type k8sExecStream struct {
 	stdinW  *io.PipeWriter
 	stdoutR *io.PipeReader
 
-	cancel   context.CancelFunc
-	done     chan struct{}
-	resizeCh chan remotecommand.TerminalSize
+	cancel     context.CancelFunc
+	done       chan struct{}
+	resizeCh   chan remotecommand.TerminalSize
+	resizeDone <-chan struct{}
 
 	mu       sync.Mutex
 	exitCode int
@@ -447,8 +539,8 @@ func (s *k8sExecStream) Write(p []byte) (int, error) {
 // best-effort semantics — terminal sizes are idempotent and the next
 // resize will reconcile.
 func (s *k8sExecStream) Resize(rows, cols int) error {
-	if rows <= 0 || cols <= 0 {
-		return fmt.Errorf("sandbox/k8s: Resize: rows and cols must be positive")
+	if rows <= 0 || cols <= 0 || rows > 65535 || cols > 65535 {
+		return fmt.Errorf("sandbox/k8s: Resize: rows and cols must be in 1..65535")
 	}
 	sz := remotecommand.TerminalSize{Width: uint16(cols), Height: uint16(rows)}
 	select {
@@ -474,6 +566,8 @@ func (s *k8sExecStream) Next() *remotecommand.TerminalSize {
 	select {
 	case sz := <-s.resizeCh:
 		return &sz
+	case <-s.resizeDone:
+		return nil
 	case <-s.done:
 		return nil
 	}
@@ -606,4 +700,21 @@ func sortStrings(s []string) {
 			s[j-1], s[j] = s[j], s[j-1]
 		}
 	}
+}
+
+// Managed commands already execute inside the supervisor rootfs. Do not insert
+// the legacy outer chroot wrapper into a restricted workload namespace.
+func (b *K8sBackend) runExecCommand(ctx context.Context, id string, managed *k8sComputeRun, command []string, dir string) ([]string, string, error) {
+	if managed == nil {
+		return b.homeExecCommand(ctx, id, command, dir)
+	}
+	home, err := b.sessionBotHome(ctx, id, nil, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if home != nil && dir == "" {
+		dir = "/root"
+	}
+	command = sandbox.ManagedOverlayCommand(command)
+	return command, dir, nil
 }

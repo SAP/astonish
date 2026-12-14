@@ -13,10 +13,12 @@ import (
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
+	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/genai"
 )
 
@@ -53,6 +55,40 @@ func progressBindingForTest(p *progressDispatchProbe) *botFactoryBinding {
 	ctx, _ := bot.WithToolOutcomes(context.Background())
 	return &botFactoryBinding{owner: bot.WithProgressDispatch(ctx, p), progress: &botProgressBridge{}, req: bot.RunRequest{Version: store.BotVersion{Budget: store.BudgetSpec{RuntimePolicy: execution.NewBotProgressRuntimePolicy()}}}}
 }
+func TestBotProgressWorkerDispatchActivity(t *testing.T) {
+	p := &progressDispatchProbe{}
+	b := progressBindingForTest(p)
+	activity := []bool{}
+	b.owner = agent.WithBotWorkerBoundary(b.owner, &agent.BotWorkerBoundary{Activity: func(_ context.Context, kind store.BotProgressDispatchKind, active bool) {
+		if kind != store.BotProgressDispatchTool {
+			t.Fatal("wrong dispatch kind")
+		}
+		// Callbacks run outside bridge lock and may inspect the joined boundary.
+		b.progress.mu.Lock()
+		joinedActive := b.progress.active
+		pending := len(b.progress.pending)
+		b.progress.mu.Unlock()
+		if active && (joinedActive != 1 || pending != 0) || !active && (joinedActive != 0 || pending != 1) {
+			t.Fatalf("activity callback observed unjoined boundary: active=%t joined=%d pending=%d", active, joinedActive, pending)
+		}
+		activity = append(activity, active)
+	}})
+	finish, err := b.beginProgress(b.owner, store.BotProgressDispatchTool, "operation", store.BotUsage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(activity) != 1 || !activity[0] || p.began != 1 {
+		t.Fatal("activity before durable begin")
+	}
+	finish(store.BotProgressDispatchSettled, store.BotUsage{}, "joined")
+	if len(activity) != 2 || activity[1] || p.settled != 0 {
+		t.Fatal("activity treated as durable settlement")
+	}
+	if err := b.progress.drain(b.owner, nil); err != nil || p.settled != 1 {
+		t.Fatal("missing joined settlement", err)
+	}
+}
+
 func TestBotProgressDispatchToolWaitsForPersistedBoundary(t *testing.T) {
 	p := &progressDispatchProbe{}
 	b := progressBindingForTest(p)
@@ -124,7 +160,16 @@ func TestBotProgressModelKnownPriceAndUnknownCost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &progressDispatchProbe{}
 			b := progressBindingForTest(p)
-			llm := &botProgressLLM{LLM: &pricedProgressModel{response: tc.response, unknown: tc.unknown}, binding: b}
+			ledger, err := bot.NewRunAccounting(store.BudgetSpec{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			priced := &pricedProgressModel{response: tc.response, unknown: tc.unknown}
+			inner, err := provider.NewAccountingLLM(priced, ledger, provider.BudgetLLMOptions{Price: priced.Price})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := &botProgressLLM{LLM: inner, binding: b}
 			for _, err := range llm.GenerateContent(b.owner, &model.LLMRequest{}, false) {
 				if err != nil {
 					t.Fatal(err)
@@ -210,6 +255,23 @@ func TestBotProgressDispatchInteractiveNative(t *testing.T) {
 	}
 	if p.settled != 1 || p.outcome != store.BotProgressDispatchSettled {
 		t.Fatalf("read classified as uncertain write: %+v", p)
+	}
+}
+
+// Live regression (run b6e4fbaa): a failed skill_lookup (missing bundled
+// file) settled as an uncertain possibly-effectful dispatch, poisoning the
+// progress boundary and failing the whole assignment. The scoped skill lookup
+// adapter is a pinned read; an untrusted tool with the same name is not.
+func TestBotProgressPinnedSkillLookupRead(t *testing.T) {
+	fn, err := functiontool.New(functiontool.Config{Name: "skill_lookup"}, func(tool.Context, struct{}) (map[string]any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !botProgressPinnedRead(&botSkillLookupTool{fn.(botRunnableTool)}, nil) {
+		t.Fatal("scoped skill_lookup not pinned as read")
+	}
+	if botProgressPinnedRead(progressNamedTool{name: "skill_lookup"}, nil) {
+		t.Fatal("untrusted skill_lookup name acquired read semantics")
 	}
 }
 

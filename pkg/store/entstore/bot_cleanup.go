@@ -198,7 +198,7 @@ func requireExecutorTeardownReceipt(db botDB, run *botStoredRun, fence int64) er
 	if _, production := db.(botExecutorDB); !production {
 		return nil
 	}
-	if run.ExecutorControlVersion != 1 {
+	if run.ExecutorControlVersion != 1 && run.ExecutorControlVersion != 2 {
 		return store.ErrBotConflict
 	}
 	matched := false

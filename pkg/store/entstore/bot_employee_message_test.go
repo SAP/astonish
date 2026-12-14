@@ -125,6 +125,16 @@ func TestBotEmployeeRecoveryAndQuiescence(t *testing.T) {
 			if err != nil || pub.EmployeeSpeech || pub.Text != "" || pub.ReportDigest != saved.Report.EmployeeMessageSourceDigest(saved.Status) || len(pub.Notifications) != 0 {
 				t.Fatalf("recovery publication: %+v %v", pub, err)
 			}
+			// Live run b7051983: the worker lost its lease while the host slept and
+			// the chat went silent. Interruption must leave a visible neutral notice.
+			published, err := repo.GetRun(ctx, run.BotID, run.ID)
+			if err != nil || published.TerminalReason != store.BotTerminalNoAnswer {
+				t.Fatalf("interrupted run left no terminal notice: %+v %v", published, err)
+			}
+			state := store.BuildBotRunState(store.Bot{ID: run.BotID}, *published)
+			if state.NeutralTerminalLabel() == "" || state.TerminalMessage == "" {
+				t.Fatalf("interrupted notice not visible: %+v", state)
+			}
 		})
 	}
 	for _, status := range []store.RunStatus{store.RunRunning, store.RunQueued} {

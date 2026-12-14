@@ -169,6 +169,68 @@ func (s *filePreviewCredentialStore) Get(context.Context, string) *store.Credent
 	return &store.Credential{Type: store.CredAPIKey, Value: s.value}
 }
 
+// emptyArtifactRepo is a registry with no committed artifacts. It returns a
+// page whose Artifacts slice is nil, the shape a real empty store produces.
+type emptyArtifactRepo struct {
+	*fileDeliveryRepo
+}
+
+func (s *emptyArtifactRepo) ListArtifacts(ctx context.Context, id store.BotID, _ store.BotPage) (*store.BotArtifactPage, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	return &store.BotArtifactPage{}, nil
+}
+func (*emptyArtifactRepo) GetArtifact(context.Context, store.BotID, uuid.UUID) (*store.BotArtifactRecord, error) {
+	return nil, store.ErrBotNotFound
+}
+func (*emptyArtifactRepo) CommitArtifact(context.Context, store.BotArtifactCommit) (*store.BotArtifactRecord, error) {
+	return nil, store.ErrBotUnsupported
+}
+func (*emptyArtifactRepo) UpdateArtifactReview(context.Context, store.BotArtifactReviewUpdate) (*store.BotArtifactRecord, error) {
+	return nil, store.ErrBotUnsupported
+}
+
+func TestBotArtifactsHandlerEmptyRegistry(t *testing.T) {
+	owner, bid := uuid.New(), uuid.New()
+	home := store.BotHomeBinding{ID: uuid.New(), BotID: bid, Scope: store.BotScopePersonal, Revision: 1}
+	repo := &emptyArtifactRepo{fileDeliveryRepo: &fileDeliveryRepo{b: store.Bot{ID: bid, OwnerID: owner, Scope: store.BotScopePersonal, Home: home, HomeSessionID: uuid.New()}}}
+	files := &fileDeliveryFiles{data: map[string][]byte{}}
+	svc := &store.Services{Credentials: &mockCredentialStore{}, PersonalBots: repo, BotFilesFactory: func(context.Context, *store.Services, store.BotScope) (store.BotFiles, error) {
+		return files, nil
+	}}
+	router := mux.NewRouter()
+	registerBotRoutes(router)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := owner.String()
+		p := execution.Principal{Kind: execution.PrincipalKindUser, Subject: user, OrgSlug: "org", TeamSlug: "team", Authenticated: true, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio}
+		ctx, err := execution.WithPrincipal(r.Context(), p)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		ctx = store.WithTenantContext(ctx, &store.TenantContext{UserID: user, OrgSlug: "org", TeamSlug: "team"})
+		router.ServeHTTP(w, r.WithContext(store.WithServices(ctx, svc)))
+	}))
+	defer server.Close()
+	base := "/api/studio/bots/" + bid.String()
+	res, err := server.Client().Get(server.URL + base + "/artifacts?scope=personal&limit=100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", res.StatusCode, body)
+	}
+	if !bytes.Contains(body, []byte(`"artifacts":[]`)) {
+		t.Fatalf("empty registry must serialize artifacts as [], got %s", body)
+	}
+}
+
 func TestBotFileDeliveryHTTP(t *testing.T) {
 	owner, bid, rid := uuid.New(), uuid.New(), uuid.New()
 	large := bytes.Repeat([]byte{0, 255, 18, 201, 7, 44, 63}, (17<<20)/7+1)

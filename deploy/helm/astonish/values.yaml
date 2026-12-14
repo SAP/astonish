@@ -528,3 +528,26 @@ openshell:
   # We manage our own NetworkPolicies (templates/openshell/networkpolicy.yaml).
   networkPolicy:
     enabled: false
+
+# Always-running shared storage, independent of sandbox.enabled.
+fileService:
+  enabled: false
+  storageInstanceID: astonish-shared
+  audience: astonish-files
+  namespace: "" # defaults to sandbox namespace; must match compute namespace
+  signingKeySecret: "" # signing-key, >=32 bytes; never generated on upgrade
+  tlsSecret: "" # tls.crt and tls.key
+  caSecret: "" # ca.crt for API and worker
+  # uid:gid owning protected storage. Empty means 0:0. Root-squashed NFS
+  # exports stamp service-created objects with the anonymous identity and
+  # must set it explicitly (for example "65534:65534"); never guessed.
+  protectedOwner: ""
+  storage:
+    pvcName: astonish-files
+    existingClaim: ""
+    storageClassName: ""
+    size: 50Gi
+    accessMode: ReadWriteMany
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi}

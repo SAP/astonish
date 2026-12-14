@@ -69,6 +69,18 @@ func testCodePlanExecutionPTY(t *testing.T, reviseReview bool) {
 					t.Error(err)
 					return
 				}
+				var messages []struct {
+					Role string `json:"role"`
+				}
+				if err := json.Unmarshal(req.Messages, &messages); err != nil {
+					t.Error(err)
+					return
+				}
+				if len(req.Tools) > 0 && len(messages) > 0 && messages[len(messages)-1].Role == "assistant" {
+					t.Error("Code dispatched unsupported assistant prefill after a final response")
+					http.Error(w, "This model does not support assistant message prefill. The conversation must end with a user message.", http.StatusBadRequest)
+					return
+				}
 				name, text := "", "Verified cadence execution finished"
 				var args any
 				n := int32(0)

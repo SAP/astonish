@@ -11,3 +11,9 @@ it('renders neutral outcome once outside assistant speech and remains empty for 
  for (const status of ['succeeded', 'waiting_approval'] as const) { rerender(<BotTerminalStatus states={{ r: { ...terminal, status } }} />); expect(screen.queryByRole('status')).toBeNull() }
  rerender(<BotTerminalStatus states={{}} />); expect(screen.queryByRole('status')).toBeNull()
 })
+it('shows the canonical explanation so a failed run never ends silently', () => {
+ const message = 'Some tool outcomes are not confirmed. Check the destination before retrying.'
+ render(<BotTerminalStatus states={{ r: { ...terminal, status: 'failed', terminal_message: message } }} />)
+ expect(screen.getByText('Failed — no Employee answer available')).toBeTruthy()
+ expect(screen.getByText(message)).toBeTruthy()
+})

@@ -47,3 +47,23 @@ func (r *BotTurnAuthorizationRegistry) RegisterContinuation(ctx context.Context,
 	r.entries[id] = a.Clone()
 	return a.Clone(), nil
 }
+
+// RenewContinuation replaces any live entry with fresh request authority. It is
+// only reached from an authenticated owner answer; the same narrowing checks
+// as RegisterContinuation apply and failure leaves the existing entry intact.
+func (r *BotTurnAuthorizationRegistry) RenewContinuation(ctx context.Context, id BotRunIdentity, original BotCallerCeiling) (BotTurnAuthorization, error) {
+	fresh := NewBotTurnAuthorizationRegistry(1)
+	defer fresh.Close()
+	a, err := fresh.RegisterContinuation(ctx, id, original)
+	if err != nil {
+		return BotTurnAuthorization{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prune()
+	if _, exists := r.entries[id]; r.closed || (!exists && len(r.entries) >= r.capacity) {
+		return BotTurnAuthorization{}, errors.New("caller authority unavailable")
+	}
+	r.entries[id] = a.Clone()
+	return a.Clone(), nil
+}

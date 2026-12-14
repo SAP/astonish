@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"reflect"
@@ -299,7 +300,42 @@ func TestBotHomeWorkspaceRejectInputs(t *testing.T) {
 	if _, e := db.SnapshotBotHomeWorkspace(t.Context(), nil, "x", 0); e == nil {
 		t.Fatal("snapshot limit")
 	}
-	if _, e := db.ResolveBotHomeWorkspaceReceipt(t.Context(), nil, "x"); e == nil {
-		t.Fatal("missing binding")
+	if _, e := db.ResolveBotHomeWorkspaceReceipt(t.Context(), nil, "x"); !errors.Is(e, sandbox.ErrBotHomeUnsupported) {
+		t.Fatalf("missing binding: %v", e)
+	}
+}
+
+type nilBindingCountingTransport struct {
+	calls int
+}
+
+func (rt *nilBindingCountingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	rt.calls++
+	return nil, errors.New("unexpected nil-binding HTTP dispatch")
+}
+
+func TestBotHomeWorkspaceNilBindingFailsClosed(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		name := "unconfigured"
+		if configured {
+			name = "configured"
+		}
+		t.Run(name, func(t *testing.T) {
+			transport := &nilBindingCountingTransport{}
+			db := &DockerBackend{}
+			if configured {
+				db.SetFileService(&sandbox.FileServiceClient{
+					URL:  "http://file-service.invalid",
+					HTTP: &http.Client{Transport: transport},
+				}, "nil-binding-test", "nil-binding-test", "nil-binding-test", bytes.Repeat([]byte("k"), 32))
+			}
+			data, err := db.ReadBotHomeWorkspace(t.Context(), nil, "tasks/checkpoint.json", 1024)
+			if data != nil || !errors.Is(err, sandbox.ErrBotHomeUnsupported) {
+				t.Fatalf("nil binding read: data=%q error=%v", data, err)
+			}
+			if transport.calls != 0 {
+				t.Fatalf("nil binding dispatched %d HTTP requests", transport.calls)
+			}
+		})
 	}
 }

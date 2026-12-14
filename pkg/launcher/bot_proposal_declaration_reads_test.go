@@ -22,6 +22,9 @@ func TestBotProposalDeclarationSharesRequestReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	proposal := raw.(*botProposalTool)
+	// Custom/resource-aware processors still share request-scoped immutable reads.
+	// Genuine native packing is covered by the full Employee catalog regression.
+	proposal.botRunnableTool = &runtimeLifetimeTool{chatRuntimeRunnable: proposal.botRunnableTool, check: func(context.Context) {}}
 	ctx := proposalTestContext{botFactoryToolContext: botFactoryToolContext{base: f.ctx}, sid: f.req.Run.SessionID.String()}
 	request := &model.LLMRequest{}
 	first := b.declarations.bind(b, request)

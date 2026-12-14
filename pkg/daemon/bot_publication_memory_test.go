@@ -21,6 +21,7 @@ func TestBotPublicationMemorySettledInterruptions(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			db, owner := setupChannelResolverFixture(t, "memory-interrupt", "team", "telegram", "linked")
+			installDaemonPrivateContentFixture(t, db)
 			org, err := db.ForOrg("memory-interrupt")
 			if err != nil {
 				t.Fatal(err)

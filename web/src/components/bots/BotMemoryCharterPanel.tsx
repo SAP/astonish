@@ -10,44 +10,45 @@ import { getBotDocuments, getBotMemoryHealth, saveBotDocument, submitBotCorrecti
 
 export interface BotMemoryCharterPanelProps { enabled?: boolean; bot: Bot; readOnly: boolean; onChange?: () => void }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
-const editableDocuments = new Set(['SOUL.md', 'IDENTITY.md', 'USER.md', 'CHARTER.md'])
+const editableDocuments = new Set(['IDENTITY.md'])
 const Stage = { Edit: 'edit', Review: 'review', Saving: 'saving', Conflict: 'conflict', Saved: 'saved' } as const
 type DocumentStage = typeof Stage[keyof typeof Stage]
+// Bot-owned files use a plain compare-and-swap save: no reason or review step.
+const EditStage = { Edit: Stage.Edit, Saving: Stage.Saving, Conflict: Stage.Conflict, Saved: Stage.Saved } as const
+type EditStage = typeof EditStage[keyof typeof EditStage]
 
 function DocumentEditor({ bot, document, revision, readOnly, onChange }: BotMemoryCharterPanelProps & { document: BotDocument; revision: number }) {
-  const [content, setContent] = useState(document.content), [reason, setReason] = useState('')
-  const [base, setBase] = useState({ revision, content: document.content })
-  const [stage, setStage] = useState<DocumentStage>(Stage.Edit), [error, setError] = useState('')
+  const [content, setContent] = useState(document.content)
+  const [base, setBase] = useState({ sourceVersion: document.source_version ?? '', content: document.content })
+  const [stage, setStage] = useState<EditStage>(EditStage.Edit), [error, setError] = useState('')
   const [latest, setLatest] = useState<BotDocuments>(), [loading, setLoading] = useState(false)
-  const locked = readOnly || stage === Stage.Saving || loading
+  const locked = readOnly || stage === EditStage.Saving || loading
   const editable = !document.read_only && editableDocuments.has(document.name)
-  const edit = () => { if (stage !== Stage.Conflict) setStage(Stage.Edit); setError('') }
+  const edit = () => { if (stage !== EditStage.Conflict) setStage(EditStage.Edit); setError('') }
   const compare = async () => {
-    setLoading(true); setError(''); setStage(Stage.Conflict)
+    setLoading(true); setError(''); setStage(EditStage.Conflict)
     try { setLatest(await getBotDocuments(bot)) } catch (e) { setError(message(e)) } finally { setLoading(false) }
   }
   const save = async () => {
-    if (locked || stage !== Stage.Review || !reason.trim()) return
-    setStage(Stage.Saving); setError('')
+    if (locked || stage !== EditStage.Edit || content === base.content) return
+    setStage(EditStage.Saving); setError('')
     try {
-      await saveBotDocument(bot, document.name, { expected_revision: base.revision, content, reason, confirmed: true })
-      setStage(Stage.Saved); onChange?.()
-    } catch (e) { setError(message(e)); setStage(e instanceof BotAPIError && e.status === 409 ? Stage.Conflict : Stage.Review) }
+      const saved = await saveBotDocument(bot, document.name, { expected_source_version: base.sourceVersion, content })
+      setBase({ sourceVersion: saved?.source_version ?? base.sourceVersion, content }); setStage(EditStage.Saved); onChange?.()
+    } catch (e) { setError(message(e)); setStage(e instanceof BotAPIError && e.status === 409 ? EditStage.Conflict : EditStage.Edit) }
   }
   const remote = latest?.documents.find(d => d.name === document.name)
   return <article className="space-y-3 rounded border border-border bg-card p-4">
     <h3 className="font-medium">{document.name}</h3>
-    <p className="text-sm text-muted-foreground">Source: {document.source_version || `Bot revision ${base.revision}`}</p>
     {editable ? <>
-      <Textarea aria-label={`Content ${document.name}`} value={content} disabled={locked || stage === Stage.Saved} onChange={e => { setContent(e.target.value); edit() }} rows={6} />
-      <Input aria-label={`Reason ${document.name}`} placeholder="Reason for this change" value={reason} disabled={locked || stage === Stage.Saved} onChange={e => { setReason(e.target.value); edit() }} />
-      {stage === Stage.Review && <section aria-label={`Review ${document.name}`} className="space-y-2"><p>Review before saving. This changes descriptive content only, not permissions.</p><h4>Before</h4><pre className="whitespace-pre-wrap break-words">{base.content || '(empty)'}</pre><h4>After</h4><pre className="whitespace-pre-wrap break-words">{content || '(empty)'}</pre><Button disabled={locked} onClick={() => void save()}>Confirm save {document.name}</Button></section>}
-      {stage !== Stage.Review && <Button disabled={locked || stage === Stage.Conflict || stage === Stage.Saved || !reason.trim() || content === base.content} onClick={() => setStage(Stage.Review)}>{stage === Stage.Saving ? 'Saving…' : `Review ${document.name}`}</Button>}
-      {stage === Stage.Saved && <p role="status">Saved. Reload and compare before editing again.</p>}
+      <p className="text-sm text-muted-foreground">Written by the Bot as it learns; your edits are saved directly. File text never grants permissions.</p>
+      <Textarea aria-label={`Content ${document.name}`} value={content} disabled={locked || stage === EditStage.Saved} onChange={e => { setContent(e.target.value); edit() }} rows={6} />
+      <Button disabled={locked || stage === EditStage.Conflict || stage === EditStage.Saved || content === base.content} onClick={() => void save()}>{stage === EditStage.Saving ? 'Saving…' : `Save ${document.name}`}</Button>
+      {stage === EditStage.Saved && <p role="status">Saved. Reload and compare before editing again.</p>}
       <Button variant="outline" disabled={locked} onClick={() => void compare()}>{loading ? 'Loading comparison…' : `Reload and compare ${document.name}`}</Button>
-      {stage === Stage.Conflict && <p role="status">Local edits are preserved. Compare the current server version and explicitly choose a new baseline before reviewing again.</p>}
-      {latest && <section className="space-y-2" aria-label={`Latest ${document.name}`}><p>Latest revision: {latest.revision}</p><pre className="whitespace-pre-wrap break-words">{remote?.content ?? 'Document is no longer available.'}</pre><Button variant="outline" disabled={locked || !remote || remote.read_only} onClick={() => { if (remote) { setBase({ revision: latest.revision, content: remote.content }); setLatest(undefined); setStage(Stage.Edit); setError('') } }}>Use latest revision; keep my edits {document.name}</Button></section>}
-    </> : <><p className="text-sm text-muted-foreground">{document.write_unsupported_reason || 'Read-only projection; use reviewed record operations, not raw Markdown imports.'}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words">{document.content || 'Empty document.'}</pre>{document.record_mappings?.length ? <details><summary>Record mappings and fingerprints</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(document.record_mappings, null, 2)}</pre></details> : null}</>}
+      {stage === EditStage.Conflict && <p role="status">Local edits are preserved. Compare the current file and explicitly choose it as the new baseline before saving again.</p>}
+      {latest && <section className="space-y-2" aria-label={`Latest ${document.name}`}><p>Latest file</p><pre className="whitespace-pre-wrap break-words">{remote?.content ?? 'Document is no longer available.'}</pre><Button variant="outline" disabled={locked || !remote || remote.read_only} onClick={() => { if (remote) { setBase({ sourceVersion: remote.source_version ?? '', content: remote.content }); setLatest(undefined); setStage(EditStage.Edit); setError('') } }}>Use latest version; keep my edits {document.name}</Button></section>}
+    </> : <><p className="text-sm text-muted-foreground">Source: {document.source_version || `Bot revision ${revision}`}</p><p className="text-sm text-muted-foreground">{document.write_unsupported_reason || 'Read-only projection; use reviewed record operations, not raw Markdown imports.'}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words">{document.content || 'Empty document.'}</pre>{document.record_mappings?.length ? <details><summary>Record mappings and fingerprints</summary><pre className="overflow-auto whitespace-pre-wrap">{JSON.stringify(document.record_mappings, null, 2)}</pre></details> : null}</>}
     {!editable && !!document.record_mappings?.length && <details><summary>Prepare reviewed record ingest</summary><BotMemoryReviewEditor bot={{ ...bot, revision }} readOnly={readOnly} kind="document" document={document.name} sources={document.record_mappings} onChange={onChange} /></details>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </article>

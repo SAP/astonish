@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/gitutil"
@@ -169,6 +168,18 @@ func ValidateCodeWorkspaceOptions(mode backend.WorkspaceMode, base string, copy 
 	return nil
 }
 
+func codeWorkspaceFileStore() (*persistentsession.FileStore, error) {
+	app, err := config.LoadAppConfig()
+	if err != nil {
+		return nil, err
+	}
+	storage, err := codeSessionsDir(app)
+	if err != nil {
+		return nil, err
+	}
+	return persistentsession.NewFileStore(storage)
+}
+
 // resolveCodeWorkspace executes before factory/tool initialization in both launch paths.
 func resolveCodeWorkspace(ctx context.Context, cfg *CodeConfig) (*codeWorkspaceContext, error) {
 	if err := ValidateCodeWorkspaceOptions(cfg.Workspace, cfg.WorkspaceBase, cfg.WorkspaceCopy); err != nil {
@@ -212,15 +223,7 @@ func resolveCodeWorkspace(ctx context.Context, cfg *CodeConfig) (*codeWorkspaceC
 		return nil, e
 	}
 	if cfg.SessionID != "" {
-		app, err := config.LoadAppConfig()
-		if err != nil {
-			return nil, err
-		}
-		storage, err := codeSessionsDir(app)
-		if err != nil {
-			return nil, err
-		}
-		store, err := persistentsession.NewFileStore(storage)
+		store, err := codeWorkspaceFileStore()
 		if err != nil {
 			return nil, err
 		}
@@ -290,6 +293,20 @@ func resolveCodeWorkspace(ctx context.Context, cfg *CodeConfig) (*codeWorkspaceC
 		if err == nil {
 			w.record = r
 			w.project = r.Project
+			// One workspace belongs to one conversation: opening a managed
+			// checkout without --resume returns to its owner, never a second one.
+			if cfg.SessionID == "" && len(r.Sessions) > 0 {
+				store, err := codeWorkspaceFileStore()
+				if err != nil {
+					return nil, err
+				}
+				root, err := resolveWorkspaceConversation(ctx, w, store, *r)
+				if err != nil {
+					return nil, err
+				}
+				cfg.SessionID = root.ID
+				w.owner = root.UserID
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
@@ -319,62 +336,49 @@ func (b *localAgentBackend) bindCodeWorkspaceSession(ctx context.Context, id str
 		return nil
 	}
 	if w.record != nil {
-		return w.manager.BindSession(ctx, w.project, w.record.ID, gitutil.SessionBinding{SessionID: id, UserID: b.effectiveUserID(), AppName: codeAppName})
+		binding := gitutil.SessionBinding{SessionID: id, UserID: b.effectiveUserID(), AppName: codeAppName}
+		if err := b.checkWorkspaceOwner(ctx, binding); err != nil {
+			return err
+		}
+		return w.manager.BindSession(ctx, w.project, w.record.ID, binding)
 	}
 	_, err := w.owners(ctx, codeWorkspaceOwner{b.effectiveUserID(), b.workingDir})
 	return err
 }
-func (b *localAgentBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.WorkspaceSummary, error) {
+
+// checkWorkspaceOwner refuses binding a second conversation to a workspace
+// that already belongs to another root conversation. Compaction descendants
+// of the owner resolve to the same root and remain allowed.
+func (b *localAgentBackend) checkWorkspaceOwner(ctx context.Context, binding gitutil.SessionBinding) error {
 	w := b.workspace
-	if w == nil {
-		return nil, fmt.Errorf("Independent workspace requires a non-bare Git project; Current workspace remains available")
+	if w == nil || w.record == nil || b.fileStore == nil {
+		return nil
 	}
-	records, e := w.manager.List(ctx, w.project)
-	if e != nil {
-		return nil, e
+	r, err := w.manager.Get(ctx, w.project, w.record.ID)
+	if err != nil {
+		return err
 	}
-	// The list contains only managed independent workspaces. "Work in current
-	// branch" is offered by the /new prompt and the Create-new row, so no
-	// synthetic "current" entry is listed here. Removed tombstones are kept in
-	// the registry for retryable cleanup but are not shown to the user.
-	out := []backend.WorkspaceSummary{}
-	for _, r := range records {
-		if r.State == gitutil.WorkspaceRemoved {
+	if len(r.Sessions) == 0 {
+		return nil
+	}
+	root, err := workspaceConversationRoot(b.fileStore, binding)
+	if err != nil {
+		return err
+	}
+	// Bindings whose transcripts are already gone (interrupted rollback or
+	// deletion retries) cannot own the checkout; only live roots count.
+	for _, existing := range r.Sessions {
+		owner, err := workspaceConversationRoot(b.fileStore, existing)
+		if err != nil {
 			continue
 		}
-		active := w.record != nil && r.ID == w.record.ID && w.lease != nil
-		// One workspace maps to one session; the row label is that session's
-		// title, falling back to the branch name. Avoid cryptic internal states
-		// like "detached" — the branch (or title) is enough.
-		label := ""
-		if r.State == gitutil.WorkspaceReady || r.State == gitutil.WorkspaceRetained {
-			if !active {
-				lease, err := w.manager.AcquireLease(ctx, w.project, r.ID)
-				if errors.Is(err, gitutil.ErrWorkspaceBusy) {
-					active = true
-				} else if err == nil {
-					_ = lease.Close()
-				}
-			}
-			label = gitutil.DetectBranch(r.Root)
+		if owner.ID != root.ID {
+			return fmt.Errorf("workspace already belongs to another conversation (%s)", owner.ID)
 		}
-		root, resolveErr := resolveWorkspaceConversation(ctx, w, b.fileStore, r)
-		if resolveErr == nil && root.Title != "" {
-			label = root.Title
-		}
-		if label == "" {
-			label = r.ID
-		}
-		sessionID, resumeError := "", ""
-		if resolveErr != nil {
-			resumeError = resolveErr.Error()
-		} else {
-			sessionID = root.ID
-		}
-		out = append(out, backend.WorkspaceSummary{ID: r.ID, ProjectRoot: w.project.OriginalRoot, WorkingDir: r.InvocationDir, Mode: backend.WorkspaceIndependent, State: string(r.State), Retained: r.State == gitutil.WorkspaceRetained, Active: active, Label: label, SessionID: sessionID, ResumeError: resumeError})
 	}
-	return out, nil
+	return nil
 }
+
 func (b *localAgentBackend) PrepareWorkspaceLaunch(ctx context.Context, req backend.WorkspaceLaunchRequest) (backend.WorkspaceLaunchRequest, error) {
 	b.workspacePrompt = false
 	if req.Mode == backend.WorkspaceAsk {
@@ -525,123 +529,11 @@ func (b *localAgentBackend) validateWorkspaceHandoff(ctx context.Context, r gitu
 	return lease.Close()
 }
 
-func (b *lazyCodeBackend) ListCodeWorkspaces(ctx context.Context) ([]backend.WorkspaceSummary, error) {
-	if inner, ok := b.inner.(backend.CodeWorkspaceBackend); ok {
-		return inner.ListCodeWorkspaces(ctx)
-	}
-	return nil, fmt.Errorf("Code backend not opened")
-}
 func (b *lazyCodeBackend) PrepareWorkspaceLaunch(ctx context.Context, r backend.WorkspaceLaunchRequest) (backend.WorkspaceLaunchRequest, error) {
 	if inner, ok := b.inner.(backend.CodeWorkspaceBackend); ok {
 		return inner.PrepareWorkspaceLaunch(ctx, r)
 	}
 	return r, fmt.Errorf("Code backend not opened")
-}
-
-var _ backend.CodeWorkspaceManagementBackend = (*localAgentBackend)(nil)
-var _ backend.CodeWorkspaceManagementBackend = (*lazyCodeBackend)(nil)
-
-func (b *localAgentBackend) codeWorkspaceManagementContext() (*codeWorkspaceContext, error) {
-	if b.workspace == nil || b.workspace.manager == nil {
-		return nil, fmt.Errorf("Independent workspace requires a non-bare Git project")
-	}
-	return b.workspace, nil
-}
-
-func (b *localAgentBackend) ReviewCodeWorkspace(ctx context.Context, id string) (backend.WorkspaceReview, error) {
-	w, err := b.codeWorkspaceManagementContext()
-	if err != nil {
-		return backend.WorkspaceReview{}, err
-	}
-	review, err := w.manager.Review(ctx, w.project, id, w.project.OriginalRoot)
-	if err != nil {
-		return backend.WorkspaceReview{}, err
-	}
-	out := backend.WorkspaceReview{WorkspaceID: review.WorkspaceID, Digest: review.Digest}
-	for _, change := range review.Changes {
-		out.Files = append(out.Files, change.Path)
-		if change.Conflict || change.Unsupported != "" {
-			out.Conflicts = append(out.Conflicts, change.Path)
-		}
-	}
-	out.Summary = fmt.Sprintf("%d changed files, %d conflicts or unsupported files. Target: %s. Apply preserves current staging; no commit is created.", len(out.Files), len(out.Conflicts), review.TargetRoot)
-	return out, nil
-}
-
-func (b *localAgentBackend) ApplyCodeWorkspace(ctx context.Context, review backend.WorkspaceReview) error {
-	w, err := b.codeWorkspaceManagementContext()
-	if err != nil {
-		return err
-	}
-	if review.Digest == "" {
-		return fmt.Errorf("review workspace changes before applying")
-	}
-	return w.manager.Apply(ctx, w.project, review.WorkspaceID, gitutil.WorkspaceApplyOptions{ReviewDigest: review.Digest, TargetDir: w.project.OriginalRoot, Paths: review.Files})
-}
-
-// Recovery is explicit: never roll back a pending apply merely by opening a picker.
-func (b *localAgentBackend) RecoverCodeWorkspaceApply(ctx context.Context) error {
-	w, err := b.codeWorkspaceManagementContext()
-	if err != nil {
-		return err
-	}
-	return w.manager.RecoverApply(ctx, w.project)
-}
-
-func (b *localAgentBackend) CreateCodeWorkspaceBranch(ctx context.Context, id, name string) error {
-	w, err := b.codeWorkspaceManagementContext()
-	if err != nil {
-		return err
-	}
-	return w.manager.CreateBranch(ctx, w.project, id, name)
-}
-
-// The management interface dispatches this only after the picker confirms removal.
-// Both the eligibility review and removal retain the manager's exclusive lease guards.
-func (b *localAgentBackend) RemoveCodeWorkspace(ctx context.Context, id string) error {
-	w, err := b.codeWorkspaceManagementContext()
-	if err != nil {
-		return err
-	}
-	review, err := w.manager.ReviewRemoval(ctx, w.project, id)
-	if err != nil {
-		return err
-	}
-	if !review.Eligible {
-		return fmt.Errorf("%w: %s", gitutil.ErrWorkspaceConflict, strings.Join(review.Reasons, "; "))
-	}
-	return w.manager.Remove(ctx, w.project, id, review.Digest, true)
-}
-
-func (b *lazyCodeBackend) ReviewCodeWorkspace(ctx context.Context, id string) (backend.WorkspaceReview, error) {
-	if inner, ok := b.inner.(backend.CodeWorkspaceManagementBackend); ok {
-		return inner.ReviewCodeWorkspace(ctx, id)
-	}
-	return backend.WorkspaceReview{}, fmt.Errorf("Code backend not opened")
-}
-func (b *lazyCodeBackend) ApplyCodeWorkspace(ctx context.Context, review backend.WorkspaceReview) error {
-	if inner, ok := b.inner.(backend.CodeWorkspaceManagementBackend); ok {
-		return inner.ApplyCodeWorkspace(ctx, review)
-	}
-	return fmt.Errorf("Code backend not opened")
-}
-func (b *lazyCodeBackend) CreateCodeWorkspaceBranch(ctx context.Context, id, name string) error {
-	if inner, ok := b.inner.(backend.CodeWorkspaceManagementBackend); ok {
-		return inner.CreateCodeWorkspaceBranch(ctx, id, name)
-	}
-	return fmt.Errorf("Code backend not opened")
-}
-func (b *lazyCodeBackend) RemoveCodeWorkspace(ctx context.Context, id string) error {
-	if inner, ok := b.inner.(backend.CodeWorkspaceManagementBackend); ok {
-		return inner.RemoveCodeWorkspace(ctx, id)
-	}
-	return fmt.Errorf("Code backend not opened")
-}
-func (b *lazyCodeBackend) RecoverCodeWorkspaceApply(ctx context.Context) error {
-	if inner, ok := b.inner.(interface{ RecoverCodeWorkspaceApply(context.Context) error }); ok {
-		return inner.RecoverCodeWorkspaceApply(ctx)
-	}
-	return fmt.Errorf("Code backend not opened")
 }
 
 func (b *localAgentBackend) legacyWorkspaceResumeRequest(ctx context.Context, id string) (backend.WorkspaceLaunchRequest, error) {

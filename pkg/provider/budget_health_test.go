@@ -135,6 +135,38 @@ func TestBudgetGenerationHealthSixHoursAndFinalUsage(t *testing.T) {
 	}
 }
 
+// Live regression (run c1e5c8e0): a private worker's non-streaming model call
+// drafting a long narration produced no bytes for 2 minutes and the streaming
+// idle window killed it, fencing the worker and failing the whole assignment.
+// A single-response generation may stay silent past the streaming window;
+// authority checks still apply on cadence.
+func TestBudgetGenerationHealthNonStreamingSilenceIsNotStall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := healthMeter(t)
+		ctx := provider.WithGenerationHealthCheck(context.Background(), func(context.Context) error { return nil })
+		m := &budgetTestLLM{generate: func(c context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+			return func(y func(*model.LLMResponse, error) bool) {
+				select {
+				case <-c.Done():
+					y(nil, c.Err())
+				case <-time.After(5 * time.Minute):
+					y(usageResponse(10, 5), nil)
+				}
+			}
+		}}
+		responses, err := consume(wrap(t, m, b, budgetOptions()), ctx, &model.LLMRequest{}, false)
+		if err != nil || len(responses) != 1 {
+			t.Fatalf("healthy single-response generation killed: %v", err)
+		}
+		// Streaming silence still stalls at the policy window.
+		_, err = consume(wrap(t, m, b, budgetOptions()), ctx, &model.LLMRequest{}, true)
+		var stalled *streaming.GenerationStalledError
+		if !errors.As(err, &stalled) || stalled.IdleTimeout != 2*time.Minute {
+			t.Fatalf("streaming stall window changed: %v", err)
+		}
+	})
+}
+
 func TestBudgetGenerationHealthStallJoinsBlockedAuthority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := healthMeter(t)

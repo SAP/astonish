@@ -14,6 +14,7 @@ import (
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
 	"google.golang.org/adk/tool"
+	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/adk/tool/toolconfirmation"
 	"google.golang.org/genai"
 
@@ -70,6 +71,46 @@ func TestNodeToolRun_AliasedHTTPVaultUsesCanonicalOwner(t *testing.T) {
 	}
 	if backend.owner != "parent" || policyOwner != "parent" || !client.called || client.args["_caller"] != "agent-1" {
 		t.Fatalf("vault=%q policy=%q client=%+v", backend.owner, policyOwner, client)
+	}
+}
+
+type admittedVaultKey struct{}
+
+type admittedVaultBackend struct {
+	aliasVaultBackend
+	bound bool
+}
+
+func (b *admittedVaultBackend) PushFile(ctx context.Context, id, p string, r io.Reader, m os.FileMode) error {
+	b.bound = ctx.Value(admittedVaultKey{}) == "run"
+	return b.aliasVaultBackend.PushFile(ctx, id, p, r, m)
+}
+
+type admittedVaultPool struct {
+	aliasVaultPool
+	owner    string
+	finished bool
+}
+
+func (p *admittedVaultPool) BotComputeRunContext(ctx context.Context, id string) (context.Context, func(), error) {
+	p.owner = id
+	return context.WithValue(ctx, admittedVaultKey{}, "run"), func() { p.finished = true }, nil
+}
+
+// Live regression: an admitted Bot run rejected the http_request vault push
+// with "missing or stale dispatch token" because the push used the bare tool
+// context instead of the admitted run's dispatch-bound context.
+func TestNodeToolRun_AdmittedBotVaultPushUsesRunContext(t *testing.T) {
+	backend := &admittedVaultBackend{}
+	client := &aliasVaultClient{}
+	pool := &admittedVaultPool{aliasVaultPool: aliasVaultPool{client: client, backend: backend}}
+	nt := NewNodeToolWithPool(testTool{name: "http_request"}, pool)
+	ctx := store.WithCredentialStore(context.Background(), &aliasVaultStore{})
+	if _, err := nt.Run(testToolContext{Context: ctx, sessionID: "child"}, map[string]any{"url": "https://example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.bound || pool.owner != "parent" || !pool.finished || !client.called {
+		t.Fatalf("vault push not bound to admitted run: bound=%v owner=%q finished=%v called=%v", backend.bound, pool.owner, pool.finished, client.called)
 	}
 }
 
@@ -314,9 +355,11 @@ type preseedSpyClient struct {
 	bound   bool
 	ready   bool
 	called  bool
+	events  []string
 }
 
 func (c *preseedSpyClient) SetNetworkAllowEndpoints(endpoints []NetworkAllowEndpoint) {
+	c.events = append(c.events, "allow")
 	c.allowed = append([]NetworkAllowEndpoint(nil), endpoints...)
 }
 
@@ -325,20 +368,23 @@ func (c *preseedSpyClient) BindSession(string) {
 }
 
 func (c *preseedSpyClient) EnsureReady(string) error {
+	c.events = append(c.events, "ready")
 	c.ready = true
 	return nil
 }
 
 func (c *preseedSpyClient) Call(string, string, map[string]interface{}) (json.RawMessage, error) {
+	c.events = append(c.events, "call")
 	c.called = true
 	return json.RawMessage(`{"ok":true}`), nil
 }
 
 type preseedSpyPool struct {
-	client *preseedSpyClient
+	client   *preseedSpyClient
+	acquired int
 }
 
-func (s *preseedSpyPool) GetOrCreate(string) ToolNodeClient                     { return s.client }
+func (s *preseedSpyPool) GetOrCreate(string) ToolNodeClient                     { s.acquired++; return s.client }
 func (s *preseedSpyPool) GetOrCreateWithTemplate(string, string) ToolNodeClient { return s.client }
 func (s *preseedSpyPool) GetOrCreateWithChain(string, string, []string) ToolNodeClient {
 	return s.client
@@ -353,10 +399,12 @@ func (s *preseedSpyPool) Remove(_ string)                {}
 func (s *preseedSpyPool) SetSessionScope(_, _, _ string) {}
 
 type testNetworkPolicyStore struct {
-	rules []store.NetworkPolicyRule
+	rules     []store.NetworkPolicyRule
+	listCalls int
 }
 
 func (s *testNetworkPolicyStore) List(context.Context) ([]store.NetworkPolicyRule, error) {
+	s.listCalls++
 	return s.rules, nil
 }
 
@@ -411,7 +459,9 @@ func TestNodeToolRun_AppliesAndPreSeedsNetworkPolicyFromContext(t *testing.T) {
 
 	var preSeedCalled bool
 	var preSeedSession string
+	client := &preseedSpyClient{}
 	NetworkPolicyPreSeeder = func(ctx context.Context, sessionID string) {
+		client.events = append(client.events, "preseed")
 		preSeedCalled = true
 		preSeedSession = sessionID
 		if nps := store.NetworkPolicyStoresFromContext(ctx); nps == nil || nps.Team == nil {
@@ -419,7 +469,6 @@ func TestNodeToolRun_AppliesAndPreSeedsNetworkPolicyFromContext(t *testing.T) {
 		}
 	}
 
-	client := &preseedSpyClient{}
 	nt := &NodeTool{Tool: testTool{name: "http_request"}, pool: &preseedSpyPool{client: client}}
 	teamStore := &testNetworkPolicyStore{rules: []store.NetworkPolicyRule{{
 		Host:   "*.cloud.sap",
@@ -442,30 +491,60 @@ func TestNodeToolRun_AppliesAndPreSeedsNetworkPolicyFromContext(t *testing.T) {
 	if !client.ready || !client.called {
 		t.Fatalf("expected client to be readied and called, ready=%v called=%v", client.ready, client.called)
 	}
+	if !reflect.DeepEqual(client.events, []string{"allow", "ready", "preseed", "call"}) {
+		t.Fatalf("execution provisioning order = %v", client.events)
+	}
 	if !preSeedCalled || preSeedSession != "flow-run-openstack" {
 		t.Fatalf("expected network policy pre-seed for flow session, called=%v session=%q", preSeedCalled, preSeedSession)
 	}
 }
 
-func TestNodeToolProcessRequest_AppliesNetworkPolicyBeforeBind(t *testing.T) {
+func TestNodeToolProcessRequest_DeclarationOnly(t *testing.T) {
+	original, err := functiontool.New(functiontool.Config{Name: "http_request", Description: "fixture", IsLongRunning: true}, func(tool.Context, struct{ URL string }) (map[string]any, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := &preseedSpyClient{}
-	nt := &NodeTool{Tool: testTool{name: "http_request"}, pool: &preseedSpyPool{client: client}}
-	teamStore := &testNetworkPolicyStore{rules: []store.NetworkPolicyRule{{
-		Host:   "identity-3.qa-de-1.cloud.sap",
-		Port:   443,
-		Action: store.NetworkPolicyAllow,
-	}}}
+	pool := &preseedSpyPool{client: client}
+	nt := NewNodeToolWithPool(original, pool)
+	teamStore := &testNetworkPolicyStore{rules: []store.NetworkPolicyRule{{Host: "identity-3.qa-de-1.cloud.sap", Port: 443, Action: store.NetworkPolicyAllow}}}
 	baseCtx := store.WithNetworkPolicyStores(context.Background(), &store.NetworkPolicyStores{Team: teamStore})
-	ctx := testToolContext{Context: baseCtx, sessionID: "flow-run-bind"}
-
-	if err := nt.ProcessRequest(ctx, &model.LLMRequest{Config: &genai.GenerateContentConfig{}}); err != nil {
-		t.Fatalf("ProcessRequest returned error: %v", err)
+	ctx := testToolContext{Context: baseCtx, sessionID: "declaration-only"}
+	previous := NetworkPolicyPreSeeder
+	t.Cleanup(func() { NetworkPolicyPreSeeder = previous })
+	preSeeds := 0
+	NetworkPolicyPreSeeder = func(context.Context, string) { preSeeds++ }
+	for _, configured := range []bool{false, true} {
+		want, actual := &model.LLMRequest{}, &model.LLMRequest{}
+		if configured {
+			want.Config = &genai.GenerateContentConfig{Tools: []*genai.Tool{nil, {GoogleSearch: &genai.GoogleSearch{}}, {FunctionDeclarations: []*genai.FunctionDeclaration{}}}}
+			actual.Config = &genai.GenerateContentConfig{Tools: []*genai.Tool{nil, {GoogleSearch: &genai.GoogleSearch{}}, {FunctionDeclarations: []*genai.FunctionDeclaration{}}}}
+		}
+		if err := original.(interface {
+			ProcessRequest(tool.Context, *model.LLMRequest) error
+		}).ProcessRequest(ctx, want); err != nil {
+			t.Fatal(err)
+		}
+		if err := nt.ProcessRequest(ctx, actual); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(want.Config, actual.Config) || actual.Tools[nt.Name()] != nt || !nt.IsLongRunning() {
+			t.Fatal("declaration or executable identity changed")
+		}
+		if err := nt.ProcessRequest(ctx, actual); err == nil || err.Error() != `duplicate tool: "http_request"` {
+			t.Fatalf("duplicate = %v", err)
+		}
 	}
-	if len(client.allowed) != 1 || client.allowed[0].Host != "identity-3.qa-de-1.cloud.sap" {
-		t.Fatalf("expected policy allow endpoint before bind, got %+v", client.allowed)
+	if pool.acquired != 0 || teamStore.listCalls != 0 || preSeeds != 0 || len(client.allowed) != 0 || client.bound || client.ready || client.called {
+		t.Fatalf("declaration touched sandbox: acquisitions=%d policy reads=%d preSeeds=%d client=%+v", pool.acquired, teamStore.listCalls, preSeeds, client)
 	}
-	if !client.bound {
-		t.Fatal("expected session to be bound")
+	noSchema := NewNodeToolWithPool(testTool{name: "no_schema"}, pool)
+	request := &model.LLMRequest{}
+	if err := noSchema.ProcessRequest(ctx, request); err != nil || request.Tools[noSchema.Name()] != noSchema || request.Config != nil {
+		t.Fatalf("no schema packing = %+v, %v", request, err)
+	}
+	if pool.acquired != 0 {
+		t.Fatal("missing declaration acquired a client")
 	}
 }
 

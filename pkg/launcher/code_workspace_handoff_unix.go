@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"github.com/SAP/astonish/pkg/secretenv"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"os"
 	"syscall"
@@ -27,7 +28,7 @@ func RunCodeWorkspaceHandoff(ctx context.Context, cfg *CodeConfig, request backe
 	if err != nil {
 		return err
 	}
-	if err = syscall.Exec(exe, append([]string{exe}, args...), os.Environ()); err != nil {
+	if err = syscall.Exec(exe, append([]string{exe}, args...), secretenv.Environ()); err != nil {
 		return fmt.Errorf("workspace retained at %s; recover with astonish code --dir %q: %w", request.WorkingDir, request.WorkingDir, err)
 	}
 	return nil

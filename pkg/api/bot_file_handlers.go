@@ -1,11 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -30,7 +38,8 @@ type botPublicationReader interface {
 func registerBotFileRoutes(r *mux.Router) {
 	root := "/api/studio/bots/{botID}"
 	r.HandleFunc(root+"/files", BotFilesHandler).Methods(http.MethodGet)
-	for _, base := range []string{root + "/files", root + "/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}"} {
+	r.HandleFunc(root+"/artifacts", BotArtifactsHandler).Methods(http.MethodGet)
+	for _, base := range []string{root + "/artifacts/{artifactID}", root + "/files", root + "/runs/{runID}/reports/{reportSequence}/artifacts/{artifactID}"} {
 		r.HandleFunc(base+"/stat", BotFileStatHandler).Methods(http.MethodGet)
 		r.HandleFunc(base+"/preview", BotFilePreviewHandler).Methods(http.MethodGet)
 		r.HandleFunc(base+"/download", BotFileDownloadHandler).Methods(http.MethodGet, http.MethodHead)
@@ -199,8 +208,9 @@ func BotFilesHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type botFileObject struct {
-	entry store.BotFileEntry
-	open  func(store.BotFileRange) (*store.BotFileStream, error)
+	entry     store.BotFileEntry
+	mediaType string
+	open      func(store.BotFileRange) (*store.BotFileStream, error)
 }
 
 func botResolveFile(w http.ResponseWriter, r *http.Request) (*botFileObject, bool) {
@@ -209,6 +219,47 @@ func botResolveFile(w http.ResponseWriter, r *http.Request) (*botFileObject, boo
 		return nil, false
 	}
 	v := mux.Vars(r)
+	if v["artifactID"] != "" && v["runID"] == "" {
+		aid, err := uuid.Parse(v["artifactID"])
+		if err != nil || aid == uuid.Nil {
+			botFileError(w, store.ErrBotInvalid)
+			return nil, false
+		}
+		registry, ok := repo.(store.BotArtifactStore)
+		if !ok {
+			botFileError(w, store.ErrBotUnsupported)
+			return nil, false
+		}
+		record, err := registry.GetArtifact(r.Context(), b.ID, aid)
+		if err != nil {
+			botFileError(w, err)
+			return nil, false
+		}
+		tc := store.TenantContextFrom(r.Context())
+		if record == nil || record.Validate() != nil || b.Home.ID == uuid.Nil || record.BotID != b.ID || record.ID != aid || record.HomeID != b.Home.ID || record.HomeSessionID != b.HomeSessionID || tc == nil || record.ContentRef.Scope.OwnerID != b.OwnerID.String() || record.ContentRef.Scope.OrgID != tc.OrgSlug || !store.BotContentTeamMatches(b.Scope, b.OwnerID.String(), record.ContentRef.Scope.TeamID, tc.TeamSlug) || !botPublicFilePath(record.RelativePath, false) {
+			botFileError(w, store.ErrBotNotFound)
+			return nil, false
+		}
+		ref := *record.ContentRef
+		entry := botSafeFileEntry(store.BotFileEntry{Path: record.RelativePath, Kind: store.BotFileRegular, SizeBytes: record.SizeBytes, SHA256: record.SHA256, Freshness: record.SHA256})
+		return &botFileObject{entry: entry, mediaType: record.MediaType, open: func(br store.BotFileRange) (*store.BotFileStream, error) {
+			stream, err := files.OpenContent(r.Context(), ref, br)
+			if err != nil {
+				return nil, err
+			}
+			if stream == nil || stream.ReadCloser == nil {
+				return nil, store.ErrBotNotFound
+			}
+			if stream.Entry.SizeBytes != ref.SizeBytes || (stream.Entry.SHA256 != "" && stream.Entry.SHA256 != ref.SHA256) {
+				_ = stream.Close()
+				return nil, store.ErrBotConflict
+			}
+			if br.Offset == 0 && br.Length == 0 {
+				stream.ReadCloser = &botArtifactDigestReader{ReadCloser: stream.ReadCloser, hash: sha256.New(), digest: ref.SHA256, size: ref.SizeBytes}
+			}
+			return stream, nil
+		}}, true
+	}
 	if v["artifactID"] != "" {
 		aid, e1 := uuid.Parse(v["artifactID"])
 		rid, e2 := uuid.Parse(v["runID"])
@@ -237,13 +288,13 @@ func botResolveFile(w http.ResponseWriter, r *http.Request) (*botFileObject, boo
 			}
 			ref := a.ContentRef
 			tc := store.TenantContextFrom(r.Context())
-			if ref == nil || ref.Validate() != nil || ref.Kind != store.BotContentArtifact || ref.Scope.BotID != b.ID || ref.Scope.OwnerID != b.OwnerID.String() || tc == nil || ref.Scope.OrgID != tc.OrgSlug || ref.Scope.TeamID != tc.TeamSlug || a.HomeID != b.Home.ID || a.SHA256 != ref.SHA256 || a.SizeBytes != ref.SizeBytes || !botPublicFilePath(a.RelativePath, false) {
+			if ref == nil || ref.Validate() != nil || ref.Kind != store.BotContentArtifact || ref.Scope.BotID != b.ID || ref.Scope.OwnerID != b.OwnerID.String() || tc == nil || ref.Scope.OrgID != tc.OrgSlug || !store.BotContentTeamMatches(b.Scope, b.OwnerID.String(), ref.Scope.TeamID, tc.TeamSlug) || a.HomeID != b.Home.ID || a.SHA256 != ref.SHA256 || a.SizeBytes != ref.SizeBytes || !botPublicFilePath(a.RelativePath, false) {
 				botFileError(w, store.ErrBotNotFound)
 				return nil, false
 			}
 			exact := *ref
 			e := botSafeFileEntry(store.BotFileEntry{Path: a.RelativePath, Kind: store.BotFileRegular, SizeBytes: ref.SizeBytes, SHA256: ref.SHA256, Freshness: ref.SHA256})
-			return &botFileObject{entry: e, open: func(br store.BotFileRange) (*store.BotFileStream, error) {
+			return &botFileObject{entry: e, mediaType: a.MediaType, open: func(br store.BotFileRange) (*store.BotFileStream, error) {
 				return files.OpenContent(r.Context(), exact, br)
 			}}, true
 		}
@@ -308,6 +359,10 @@ func botFilePreviewRedactor(r *http.Request) (*credentials.Redactor, error) {
 func BotFilePreviewHandler(w http.ResponseWriter, r *http.Request) {
 	o, ok := botResolveFile(w, r)
 	if !ok {
+		return
+	}
+	if o.mediaType == "image/png" || o.mediaType == "image/jpeg" {
+		botArtifactImagePreview(w, r, o)
 		return
 	}
 	if o.entry.Kind != store.BotFileRegular || o.entry.Preview != store.BotFilePreviewText {
@@ -533,4 +588,135 @@ func botCopyDownload(w io.Writer, stream *store.BotFileStream, size int64) error
 	}
 	_, err := w.Write(last[:])
 	return err
+}
+
+// botArtifactRecordVisible is the per-record identity check shared by listing.
+func botArtifactRecordVisible(a store.BotArtifactRecord, b *store.Bot, tc *store.TenantContext) bool {
+	return a.Validate() == nil && a.ContentRef != nil && a.BotID == b.ID && a.HomeID == b.Home.ID && a.HomeSessionID == b.HomeSessionID && a.ContentRef.Scope.OwnerID == b.OwnerID.String() && a.ContentRef.Scope.OrgID == tc.OrgSlug && store.BotContentTeamMatches(b.Scope, b.OwnerID.String(), a.ContentRef.Scope.TeamID, tc.TeamSlug) && botPublicFilePath(a.RelativePath, false)
+}
+
+// Registry listing is availability, not report publication or permission to execute.
+func BotArtifactsHandler(w http.ResponseWriter, r *http.Request) {
+	_, repo, b, ok := botFileService(w, r)
+	if !ok {
+		return
+	}
+	registry, ok := repo.(store.BotArtifactStore)
+	if !ok {
+		botFileError(w, store.ErrBotUnsupported)
+		return
+	}
+	limit := 100
+	if value := r.URL.Query().Get("limit"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > 100 {
+			botFileError(w, store.ErrBotInvalid)
+			return
+		}
+		limit = n
+	}
+	page, err := registry.ListArtifacts(r.Context(), b.ID, store.BotPage{After: r.URL.Query().Get("cursor"), Limit: limit})
+	if err != nil {
+		botFileError(w, err)
+		return
+	}
+	if page == nil {
+		botFileError(w, store.ErrBotNotFound)
+		return
+	}
+	// ContentRef carries a private storage key. Public clients select only artifact ID.
+	public := *page
+	// Never nil: clients require a JSON array even when the registry is empty.
+	public.Artifacts = append(make([]store.BotArtifactRecord, 0, len(page.Artifacts)), page.Artifacts...)
+	tc := store.TenantContextFrom(r.Context())
+	if tc == nil {
+		botFileError(w, store.ErrBotNotFound)
+		return
+	}
+	// One malformed or foreign record must not hide every valid artifact:
+	// skip (and log) it, never expose it. The cursor still comes from the store.
+	public.Artifacts = public.Artifacts[:0]
+	for _, a := range page.Artifacts {
+		if !botArtifactRecordVisible(a, b, tc) {
+			slog.Warn("bot artifact registry record skipped", "bot_id", b.ID, "artifact_id", a.ID)
+			continue
+		}
+		a.ContentRef = nil
+		public.Artifacts = append(public.Artifacts, a)
+	}
+	botWriteJSON(w, http.StatusOK, public)
+}
+
+const botArtifactImagePreviewMaxBytes int64 = 16 << 20
+
+// botArtifactImagePreviewMaxPixels bounds one full decode to ≈64 MiB RGBA.
+const botArtifactImagePreviewMaxPixels int64 = 16 * 1024 * 1024
+
+// botArtifactImageDecodeSlots bounds concurrent full decodes (≈256 MiB peak).
+var botArtifactImageDecodeSlots = make(chan struct{}, 4)
+
+func botArtifactImagePreview(w http.ResponseWriter, r *http.Request, o *botFileObject) {
+	if o.entry.SizeBytes <= 0 || o.entry.SizeBytes > botArtifactImagePreviewMaxBytes {
+		http.Error(w, "Download required", http.StatusUnsupportedMediaType)
+		return
+	}
+	stream, err := o.open(store.BotFileRange{})
+	if err != nil {
+		botFileError(w, err)
+		return
+	}
+	if stream == nil || stream.ReadCloser == nil {
+		botFileError(w, store.ErrBotNotFound)
+		return
+	}
+	closeStream := botOwnFileStream(r.Context(), stream)
+	defer closeStream()
+	data, err := io.ReadAll(io.LimitReader(stream, botArtifactImagePreviewMaxBytes+1))
+	closeErr := stream.Close()
+	digest := sha256.Sum256(data)
+	if err != nil || closeErr != nil || int64(len(data)) != o.entry.SizeBytes || hex.EncodeToString(digest[:]) != o.entry.SHA256 || stream.Entry.SizeBytes != o.entry.SizeBytes {
+		botFileError(w, store.ErrBotConflict)
+		return
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > botArtifactImagePreviewMaxPixels || (o.mediaType == "image/png" && format != "png") || (o.mediaType == "image/jpeg" && format != "jpeg") {
+		http.Error(w, "Invalid image", http.StatusUnsupportedMediaType)
+		return
+	}
+	// Decode the complete bounded image, not just its header, before exposing
+	// bytes. Full decodes are memory-heavy (≈4 bytes/pixel), so they are capped
+	// in size and in concurrency; excess callers wait or give up with the request.
+	select {
+	case botArtifactImageDecodeSlots <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	_, _, err = image.Decode(bytes.NewReader(data))
+	<-botArtifactImageDecodeSlots
+	if err != nil {
+		http.Error(w, "Invalid image", http.StatusUnsupportedMediaType)
+		return
+	}
+	w.Header().Set("Content-Type", o.mediaType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// Full-object downloads hold the last byte until this EOF validation succeeds.
+type botArtifactDigestReader struct {
+	io.ReadCloser
+	hash       hash.Hash
+	digest     string
+	size, read int64
+}
+
+func (r *botArtifactDigestReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	_, _ = r.hash.Write(p[:n])
+	r.read += int64(n)
+	if r.read > r.size || (err == io.EOF && (r.read != r.size || hex.EncodeToString(r.hash.Sum(nil)) != r.digest)) {
+		return n, store.ErrBotConflict
+	}
+	return n, err
 }

@@ -168,6 +168,7 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 			// Create a request-scoped clone with tenant-specific stores
 			reqSvc := &store.Services{
 				BotContentStagingFactory:      baseSvc.BotContentStagingFactory,
+				SessionFilesFactory:           baseSvc.SessionFilesFactory,
 				BotFilesFactory:               baseSvc.BotFilesFactory,
 				BotAuthorizedOperationFactory: baseSvc.BotAuthorizedOperationFactory,
 				BotHomeSetup:                  baseSvc.BotHomeSetup,
@@ -265,10 +266,15 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 					return
 				}
 				reqSvc.PersonalBots = personalStore.Bots()
+				reqSvc.PersonalSessions = personalStore.Sessions()
 			}
 
-			// Inject into request context
-			ctx := store.WithServices(r.Context(), reqSvc)
+			// Project the authenticated tenant into the identity keys consumed by
+			// scoped persistence as well as ADK runtime callers. Client bindings
+			// never supply these values.
+			ctx := store.WithOrgSlug(r.Context(), tc.OrgSlug)
+			ctx = store.WithTeamSlug(ctx, tc.TeamSlug)
+			ctx = store.WithServices(ctx, reqSvc)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

@@ -48,6 +48,18 @@ func TestBotHomeWorkspaceCommitGuard(t *testing.T) {
 		})
 	}
 }
+func TestBotHomeWorkspaceCommitFinishCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &WorkspaceCommitStream{Context: ctx, Approve: &workspaceApproval{}, Output: io.Discard}
+	if _, err := s.Write([]byte("WORKSPACE_READY\n")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := s.Finish(); !errors.Is(err, ErrFileServiceUncertain) {
+		t.Fatal("late cancellation must be uncertain", err)
+	}
+}
 func TestBotHomeWorkspaceCommitStreamBoundedAndIncomplete(t *testing.T) {
 	a := &workspaceApproval{}
 	s := &WorkspaceCommitStream{Context: t.Context(), Approve: a, Output: io.Discard}

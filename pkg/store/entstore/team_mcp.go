@@ -41,7 +41,13 @@ func (s *teamMCPServerStore) List(ctx context.Context) ([]store.MCPServer, error
 }
 
 func (s *teamMCPServerStore) Get(ctx context.Context, name string) (*store.MCPServer, error) {
-	srv, err := s.client.McpServer.Query().
+	// Cached tool declarations use exact-name reads as well as the config list.
+	// Keep both reads bound to the current owning Bot transaction.
+	client := s.client
+	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
+		client = tx.current
+	}
+	srv, err := client.McpServer.Query().
 		Where(mcpserver.NameEQ(name)).
 		Only(ctx)
 	if err != nil {

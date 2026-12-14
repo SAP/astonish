@@ -103,10 +103,16 @@ func TestBotPreexecutionPublicationHTTP(t *testing.T) {
 				t.Fatal("public HTTP response exposed private technical details")
 			}
 			history := string(f.request("GET", f.path+"/sessions/"+f.b.HomeSessionID.String()+"/stream", "", 200))
-			if strings.Contains(history, m.Text) || strings.Contains(history, "PRIVATE_MALFORMED_ORIENTATION") || strings.Contains(history, "incomplete result") {
+			if strings.Contains(history, "PRIVATE_MALFORMED_ORIENTATION") || strings.Contains(history, "incomplete result") {
 				t.Fatalf("unsafe owner history: %s", history)
 			}
-			t.Logf("%s: exhausted orientation (%d attempts), zero tools/candidate/artifacts; HTTP history suppresses manufactured fallback; terminal is neutral and diagnostics preserve setup failure", scope, llm.orientations)
+			// The run must never end silently: the canonical server-built
+			// explanation is shown as neutral terminal status, not Employee speech.
+			explanation, _ := json.Marshal(map[string]string{"terminal_message": m.Text})
+			if !strings.Contains(history, strings.Trim(string(explanation), "{}")) || !strings.Contains(history, `"terminal_reason":"no_eligible_answer"`) {
+				t.Fatalf("owner history lacks the canonical explanation: %s", history)
+			}
+			t.Logf("%s: exhausted orientation (%d attempts), zero tools/candidate/artifacts; HTTP history shows the canonical explanation as neutral status; diagnostics preserve setup failure", scope, llm.orientations)
 		})
 	}
 }

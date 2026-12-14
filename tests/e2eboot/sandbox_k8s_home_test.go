@@ -6,16 +6,22 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/sandbox"
+	dockerbackend "github.com/SAP/astonish/pkg/sandbox/docker"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -155,5 +161,152 @@ func TestRetainedHomeLifecycleNoGenerationHasNoFallback(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "must not generate") {
 			t.Fatalf("unexpected generation: %v", err)
 		}
+	}
+}
+
+func TestSharedKubernetesAcceptancePreflight(t *testing.T) {
+	valid := map[string]string{
+		"ASTONISH_E2E_DEDICATED": "1", "ASTONISH_BOTS_K8S_ISOLATED": "1", "KUBECONFIG": "/dedicated/kubeconfig", "ASTONISH_BOTS_K8S_CONTEXT": "dedicated",
+		"ASTONISH_E2E_SANDBOX_NAMESPACE": "dedicated-files", "ASTONISH_E2E_CONTROL_PLANE_NAMESPACE": "dedicated-files", "ASTONISH_E2E_HOMES_PVC": "shared-files",
+		"ASTONISH_E2E_LAYERS_PVC": "layers", "ASTONISH_E2E_UPPERS_PVC": "uppers", "ASTONISH_E2E_RUNTIME_CLASS": "delegated", "ASTONISH_SANDBOX_IMAGE": "candidate@sha256:abc",
+		"ASTONISH_E2E_RUNTIME_CONTAINMENT": "protected-supervisor",
+	}
+	get := func(k string) string { return valid[k] }
+	cfg, err := sharedKubernetesAcceptanceConfig(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PrivilegedPods || cfg.HostUsers == nil || !*cfg.HostUsers || cfg.Context != "dedicated" {
+		t.Fatal("containment/context weakened")
+	}
+	for key := range valid {
+		if key == "ASTONISH_E2E_RUNTIME_CLASS" {
+			continue
+		}
+		t.Run("missing-"+key, func(t *testing.T) {
+			_, err := sharedKubernetesAcceptanceConfig(func(k string) string {
+				if k == key {
+					return ""
+				}
+				return valid[k]
+			})
+			if err == nil {
+				t.Fatal("missing prerequisite accepted")
+			}
+		})
+	}
+	cfg, err = sharedKubernetesAcceptanceConfig(func(k string) string {
+		if k == "ASTONISH_E2E_RUNTIME_CLASS" {
+			return ""
+		}
+		return valid[k]
+	})
+	if err != nil || cfg.RuntimeClassName != "" {
+		t.Fatalf("default runtime rejected: %v", err)
+	}
+	for key, value := range map[string]string{"ASTONISH_E2E_CONTROL_PLANE_NAMESPACE": "foreign", "ASTONISH_E2E_HOMES_PVC": "layers", "ASTONISH_E2E_RUNTIME_CONTAINMENT": "privileged", "ASTONISH_E2E_RUNTIME_CLASS": "../../ambient", "KUBECONFIG": "relative"} {
+		t.Run("unsafe-"+key, func(t *testing.T) {
+			_, err := sharedKubernetesAcceptanceConfig(func(k string) string {
+				if k == key {
+					return value
+				}
+				return valid[k]
+			})
+			if err == nil {
+				t.Fatal("unsafe prerequisite accepted")
+			}
+		})
+	}
+}
+
+func TestSharedKubernetesDriverBlocksWithoutAuthentication(t *testing.T) {
+	// This verifies Python's public preflight without invoking any actual cluster.
+	script := `import importlib.util, pathlib, tempfile
+from unittest import mock
+p=pathlib.Path('bots_acceptance_driver.py')
+s=importlib.util.spec_from_file_location('driver',p); d=importlib.util.module_from_spec(s); s.loader.exec_module(d)
+with mock.patch.object(d.subprocess,'run',side_effect=AssertionError('cluster call forbidden')):
+ assert d.shared_kubernetes_preflight({})
+with tempfile.NamedTemporaryFile() as f:
+ env=dict(KUBECONFIG=f.name, PATH='/usr/bin', ASTONISH_BOTS_K8S_CONTEXT='dedicated', ASTONISH_E2E_SANDBOX_NAMESPACE='dedicated', ASTONISH_E2E_CONTROL_PLANE_NAMESPACE='dedicated', ASTONISH_E2E_HOMES_PVC='files', ASTONISH_E2E_LAYERS_PVC='layers', ASTONISH_E2E_UPPERS_PVC='uppers', ASTONISH_E2E_RUNTIME_CLASS='delegated', ASTONISH_SANDBOX_IMAGE='candidate', ASTONISH_E2E_FILE_SERVICE_IMAGE='candidate-files', ASTONISH_E2E_ARCH='amd64', ASTONISH_E2E_DEDICATED='1', ASTONISH_BOTS_K8S_ISOLATED='1', ASTONISH_E2E_RUNTIME_CONTAINMENT='protected-supervisor')
+ with mock.patch.object(d.shutil,'which',return_value='/usr/bin/kubectl'), mock.patch.object(d.subprocess,'run',return_value=type('P',(),dict(returncode=1,stderr='Unauthorized',stdout=''))()) as run:
+  assert 'Unauthorized' in str(d.shared_kubernetes_preflight(env))
+  assert run.call_count==1
+  assert run.call_args.args[0][-4:] == ['get','namespace','dedicated','-o=json']
+`
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", "-c", script)
+	cmd.Dir = filepath.Dir("bots_acceptance_driver.py")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Python preflight regression: %s %v", out, err)
+	}
+}
+
+func TestSharedKubernetesAcceptanceReadOnlyClusterPreflight(t *testing.T) {
+	cfg := config.SandboxKubernetesConfig{Namespace: "dedicated", HomesPVCName: "files", LayersPVCName: "layers", UppersPVCName: "uppers", RuntimeClassName: "delegated"}
+	for _, scenario := range []string{"valid", "unauthorized", "unlabelled", "rwo", "unbound"} {
+		t.Run(scenario, func(t *testing.T) {
+			client := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cfg.Namespace, Labels: map[string]string{"astonish.acceptance.dedicated": "true"}}}, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: cfg.RuntimeClassName}, Handler: "delegated"})
+			if scenario == "unauthorized" {
+				client.PrependReactor("get", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, fmt.Errorf("Unauthorized") })
+			}
+			if scenario == "unlabelled" {
+				ns, _ := client.CoreV1().Namespaces().Get(t.Context(), cfg.Namespace, metav1.GetOptions{})
+				ns.Labels = nil
+				_, _ = client.CoreV1().Namespaces().Update(t.Context(), ns, metav1.UpdateOptions{})
+			}
+			for _, name := range []string{"files", "layers", "uppers"} {
+				pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cfg.Namespace}, Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+				if scenario == "rwo" {
+					pvc.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+				}
+				if scenario == "unbound" {
+					pvc.Status.Phase = corev1.ClaimPending
+				}
+				_, _ = client.CoreV1().PersistentVolumeClaims(cfg.Namespace).Create(t.Context(), pvc, metav1.CreateOptions{})
+			}
+			client.ClearActions()
+			err := checkSharedKubernetesAcceptanceCluster(t.Context(), client, cfg)
+			if (err == nil) != (scenario == "valid") {
+				t.Fatalf("scenario %s: %v", scenario, err)
+			}
+			for _, action := range client.Actions() {
+				if action.GetVerb() != "get" {
+					t.Fatalf("preflight wrote to cluster: %v", action)
+				}
+			}
+		})
+	}
+}
+
+// These assertions exercise the entire common harness contract, not a fake
+// runtime. Optional capabilities remain optional on production Backend.
+var _ sharedAcceptanceBackend = sharedKubernetesBackend{}
+var _ sharedAcceptanceBackend = (*dockerbackend.DockerBackend)(nil)
+
+func TestSharedKubernetesAcceptanceOptionalRuntimeClass(t *testing.T) {
+	for _, name := range []string{"", "optional-runtime"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.SandboxKubernetesConfig{Namespace: "dedicated", HomesPVCName: "files", LayersPVCName: "layers", UppersPVCName: "uppers", RuntimeClassName: name}
+			client := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cfg.Namespace, Labels: map[string]string{"astonish.acceptance.dedicated": "true"}}})
+			for _, claim := range []string{"files", "layers", "uppers"} {
+				_, err := client.CoreV1().PersistentVolumeClaims(cfg.Namespace).Create(t.Context(), &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claim}, Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}, metav1.CreateOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkSharedKubernetesAcceptanceCluster(t.Context(), client, cfg)
+			if (err != nil) != (name != "") {
+				t.Fatalf("optional RuntimeClass probe: %v", err)
+			}
+			count := 0
+			for _, a := range client.Actions() {
+				if a.GetResource().Resource == "runtimeclasses" {
+					count++
+				}
+			}
+			if count != map[bool]int{true: 1, false: 0}[name != ""] {
+				t.Fatal("probed absent runtime class")
+			}
+		})
 	}
 }

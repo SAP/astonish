@@ -59,6 +59,7 @@ func TestEmployeeTerminalFailureFeedbackWithoutSchedule(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer db.Close()
+				installDaemonPrivateContentFixture(t, db)
 				org := &store.Organization{ID: uuid.NewString(), Slug: "feedback", Name: "Feedback", Status: "active"}
 				if err = db.Organizations().Create(ctx, org); err != nil {
 					t.Fatal(err)

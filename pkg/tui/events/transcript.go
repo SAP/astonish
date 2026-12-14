@@ -40,6 +40,7 @@ type ToolStep struct {
 
 // Item is one visual block in the transcript.
 type Item struct {
+	BotArtifactReady   *store.BotArtifactReady
 	BotFilePublication *store.BotFilePublication
 	PlanSnapshot       *agent.PlanSnapshot
 	InvocationID       string // canonical publication boundary, when present
@@ -295,6 +296,10 @@ func (t *Transcript) Apply(ev Event) {
 		return
 	}
 	switch ev.Kind {
+	case KindBotFinalOutcome:
+		t.applyBotFinalOutcome(ev)
+	case KindBotArtifactReady:
+		t.appendBotArtifactReady(ev)
 	case KindBotReport:
 		t.appendBotReport(ev)
 	case KindSession:

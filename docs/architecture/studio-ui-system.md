@@ -1,8 +1,79 @@
 # Studio UI System
 
+## Bot floating title and files-only workspace
+
+`BotFilesWorkspaceShell` is shared by the Bot conversation and the dev-only
+`src/test/fixtures/bot-files-workspace.html` fixture. Its centered 40px title pill
+sits in a 56px top region; opening it adds a 320px independently scrolling right
+pane at desktop widths (768px+), without a scrim. Smaller workspaces use a
+workspace-contained modal sheet, inert conversation and contained keyboard focus.
+Preview replaces the list; Escape anywhere in the workspace returns to Files before
+closing and restoring title focus (after removing mobile inert state). Closing or
+changing Bot/team/Home clears selection. Loading is not
+empty, errors mark last-known rows non-actionable, and unavailable/deleted state
+never exposes stale previews. Semantic tokens preserve light/dark and brand packs.
+
+This entry point intentionally no longer mounts the mixed Details modal, settings,
+personality files or activity management, and does not eagerly fetch version,
+runs or goals. Run hashes still resolve to their Bot Home conversation, initially
+with Files closed. Conversation questions, approvals, sends, ownership and progress
+continuation retain their existing contracts. Exported work-detail projections
+remain available for other consumers. The library accepts typed ready-artifact
+entries from the paged committed artifact registry across runs. Opening reconstructs
+the list from the scoped API, closing only aborts pending reads, and committed ready,
+review/reconnect refreshes reload an open library. Stable IDs keep revisions independently
+selectable; path labels disambiguate duplicate basenames and Back restores list position.
+Chat and library use `BotArtifactView` for the same immutable ID/hash and native
+download tickets. Raster previews use authenticated Blob URLs, aborted/revoked on
+replacement, unmount or scoped workspace invalidation. Review failure does not remove
+availability; HTTP authorization/deletion failures disable stale file actions.
+It is not a filesystem browser and contains no hidden-file toggle or breadcrumbs.
+
+Live headful acceptance (installed Chrome only, no browser downloads): the runner
+keeps its inspected headed tab focused via CDP so Escape/Tab reach the DOM across
+fixture navigations. Artifact mode first generates the fixture from the exact scoped
+Go API contract test; it compares Chat/library/restored image SHA-256 before final
+Employee text is released, and checks both native download-ticket destinations.
+
+```sh
+node tests/scenarios/bot-files-ui.mjs --fixture --start-vite --port 5178 --artifact-events --restore --viewports 1440x900,390x844 --themes dark,light
+```
+
+
 ## Bot Chat interaction contract — 2026-11-07
 
 A simple title creates and starts one durable Chat turn without an activation panel. Queued/running persisted run state drives the existing thinking indicator, including before tokens and after reload; connectivity never signals completion. Waiting `ask_user` replaces thinking with shared Chat question cards (yes/no, selected option IDs and supported custom text), never prose-derived controls. No is input, not permission denial. Empty Home is idle unless queued state exists; terminal state clears thinking; failed submissions retain retryable answers and read-only views cannot submit. Retries reconcile canonical events rather than duplicating titles/questions. Terminal clients consume the same durable run/question contract. Legacy control-only turns and ordinary Chat remain compatible; schedules retain separate consent. Fresh real-provider title-first acceptance remains pending, independent of historical control-conversation receipts.
+
+## Bot action approval presentation
+
+Saved action approvals in `BotReviewCard` use `BotActionDescription` in both the
+Home transcript and recovery inbox. The default view names the action in plain
+language (for example, “Load skill verify-live-with-drill” or “Resize browser to
+1440 × 900”) and shows labelled saved parameters, not a JSON block. Generic tools
+use a readable tool name; missing or malformed parameters are stated neutrally.
+An unknown effect is not presented as a danger classification. Parameters are
+bounded to eight rows and 240 characters per label/value, with full public values
+available in a collapsed, keyboard-accessible **Technical details** disclosure.
+The same public-field/redaction projection supplies both views, including encoded
+arguments; private checkpoints and credential fields never become display data.
+Friendly text never substitutes for the server's saved descriptor or digest.
+Pending, approved, consumed, expired and read-only decisions retain their existing
+controls and receipts. Typed questions and durable answers retain the shared Chat
+question presentation, without action-approval chrome.
+
+For isolated browser verification without changing a Bot or restarting a daemon:
+
+```sh
+cd web
+npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
+```
+
+Open `http://127.0.0.1:5178/src/test/fixtures/bot-approval-review.html`. Verify the
+skill and resize descriptions, all technical disclosures initially collapsed,
+all decision buttons disabled, and expansion reveals the exact public tool and
+arguments while `SECRET_FIXTURE` is absent. This is a dev-only source fixture,
+not a shipped route or backend approval test. Terminal approval rendering also
+consumes saved actions; its parity formatter belongs to `pkg/tui/bots.go`.
 
 ## Shared Chat and Bot sidebar
 

@@ -2,11 +2,14 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"time"
 
+	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
 )
 
@@ -25,6 +28,17 @@ func ensureBrowserSessionAndContext(mgr *browser.Manager, ctx tool.Context) {
 	if reqCtx, ok := any(ctx).(context.Context); ok {
 		mgr.SetRequestContext(reqCtx)
 	}
+}
+
+// recordBrowserGuardRejection attests that the navigation guard refused the
+// exact invocation before any browser operation started. Bot progress then
+// settles the call as not executed instead of uncertain, so a blocked URL is
+// ordinary tool feedback rather than a run-stopping unsettled dispatch.
+func recordBrowserGuardRejection(ctx tool.Context, name string, args any) {
+	if ctx == nil || !bot.ToolOutcomesEnabled(ctx) || ctx.FunctionCallID() == "" {
+		return
+	}
+	bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(ctx, ctx.FunctionCallID(), name, args, bot.ToolFeedbackCorrectCall))
 }
 
 // browserToolTimeout is the maximum time any single browser tool call can take.
@@ -48,6 +62,10 @@ const browserToolTimeout = 4 * time.Minute
 //
 //	functiontool.New(cfg, safeBrowserFunc(BrowserNavigate(mgr, guard)))
 func safeBrowserFunc[TArgs, TResults any](fn func(tool.Context, TArgs) (TResults, error)) func(tool.Context, TArgs) (TResults, error) {
+	return safeBrowserFuncWithTimeout(fn, browserToolTimeout)
+}
+
+func safeBrowserFuncWithTimeout[TArgs, TResults any](fn func(tool.Context, TArgs) (TResults, error), timeout time.Duration) func(tool.Context, TArgs) (TResults, error) {
 	return func(ctx tool.Context, args TArgs) (result TResults, err error) {
 		type outcome struct {
 			result TResults
@@ -72,10 +90,46 @@ func safeBrowserFunc[TArgs, TResults any](fn func(tool.Context, TArgs) (TResults
 
 		select {
 		case out := <-ch:
+			var condition *browserConditionTimeout
+			if errors.As(out.err, &condition) && errors.Is(out.err, context.DeadlineExceeded) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
+				out.err = &joinedBrowserWaitTimeout{cause: out.err}
+			}
+			var protected *protectedWaitCondition
+			if errors.As(out.err, &protected) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
+				out.err = &joinedProtectedWaitCondition{cause: out.err}
+			}
 			return out.result, out.err
-		case <-time.After(browserToolTimeout):
+		case <-time.After(timeout):
 			var zero TResults
-			return zero, fmt.Errorf("browser tool timed out after %s", browserToolTimeout)
+			return zero, fmt.Errorf("browser tool timed out after %s: %w: %w", timeout, common.ErrToolInvocationUnsettled, context.DeadlineExceeded)
 		}
 	}
+}
+
+// browserConditionTimeout is minted only by BrowserWaitFor after a page condition
+// operation returns. Startup deadlines do not carry this provenance.
+type browserConditionTimeout struct{ cause error }
+
+func (e *browserConditionTimeout) Error() string { return e.cause.Error() }
+func (e *browserConditionTimeout) Unwrap() error { return e.cause }
+
+func browserWaitConditionError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		return &browserConditionTimeout{cause: err}
+	}
+	return err
+}
+
+// joinedBrowserWaitTimeout can only be minted after safeBrowserFunc receives the
+// built-in condition handler's result. Neither error text nor a deadline suffices.
+type joinedBrowserWaitTimeout struct{ cause error }
+
+func (e *joinedBrowserWaitTimeout) Error() string { return e.cause.Error() }
+func (e *joinedBrowserWaitTimeout) Unwrap() error { return e.cause }
+
+// IsJoinedBrowserWaitTimeout recognizes sealed first-party joined provenance.
+// It says nothing about whether the requested expression is read-only.
+func IsJoinedBrowserWaitTimeout(err error) bool {
+	var joined *joinedBrowserWaitTimeout
+	return errors.As(err, &joined) && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !errors.Is(err, common.ErrToolInvocationUnsettled)
 }

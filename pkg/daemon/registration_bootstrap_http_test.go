@@ -34,6 +34,7 @@ func TestRegistrationBootstrapHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
+			installDaemonPrivateContentFixture(t, db)
 			cfg := config.PlatformAuthConfig{Mode: "builtin", JWTSecret: "registration-http-test-secret", DefaultOrgSlug: "bootstrap", DefaultOrgName: "Bootstrap"}
 			pa := api.NewPlatformAuth(cfg, db, config.StorageConfig{Backend: "sqlite"})
 			router := mux.NewRouter()

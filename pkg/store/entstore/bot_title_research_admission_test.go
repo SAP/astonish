@@ -2,11 +2,14 @@ package entstore
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	botdomain "github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"google.golang.org/adk/model"
@@ -53,10 +56,15 @@ func TestBotTitleConfirmationProcessRestart(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			dir := t.TempDir()
+			// Private content lives in the parent-owned file service, which
+			// outlives both database processes exactly like a deployed service.
+			files := botfiles.NewMemory(t, nil)
 			for _, stage := range []string{"wait", "answer"} {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				cmd := exec.CommandContext(ctx, executable, "-test.run=^TestBotTitleConfirmationProcessRestart$", "-test.v", "-test.count=1")
-				cmd.Env = append(os.Environ(), "ASTONISH_TITLE_RESTART_STAGE="+stage, "ASTONISH_TITLE_RESTART_DIR="+dir, "ASTONISH_TITLE_RESTART_SCOPE="+string(scope))
+				cmd.Env = append(os.Environ(), "ASTONISH_TITLE_RESTART_STAGE="+stage, "ASTONISH_TITLE_RESTART_DIR="+dir, "ASTONISH_TITLE_RESTART_SCOPE="+string(scope),
+					"ASTONISH_TITLE_RESTART_FILES_URL="+files.Client.URL, "ASTONISH_TITLE_RESTART_FILES_KEY="+base64.StdEncoding.EncodeToString(files.SigningKey()),
+					"ASTONISH_TITLE_RESTART_FILES_INSTANCE="+files.Instance, "ASTONISH_TITLE_RESTART_FILES_AUDIENCE="+files.Audience)
 				output, err := cmd.CombinedOutput()
 				cancel()
 				t.Logf("process stage=%s scope=%s:\n%s", stage, scope, output)
@@ -90,6 +98,14 @@ func botTitleConfirmationRestartProcess(t *testing.T, stage, dir string, scope s
 		t.Fatal(err)
 	}
 	defer db.Close()
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("ASTONISH_TITLE_RESTART_FILES_KEY"))
+	if err != nil || len(key) == 0 {
+		t.Fatal("parent file service signing key missing", err)
+	}
+	if err := db.InstallBotContentFileService(&sandbox.FileServiceClient{URL: os.Getenv("ASTONISH_TITLE_RESTART_FILES_URL")}, os.Getenv("ASTONISH_TITLE_RESTART_FILES_INSTANCE"), os.Getenv("ASTONISH_TITLE_RESTART_FILES_AUDIENCE"),
+		func(g sandbox.FileServiceGrant) (string, error) { return sandbox.SignFileServiceGrant(key, g) }); err != nil {
+		t.Fatal(err)
+	}
 	evidencePath := filepath.Join(dir, "restart-evidence.json")
 	var evidence botTitleRestartEvidence
 	if stage == "wait" {

@@ -162,7 +162,7 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				targetDir = m.info.ProjectRoot
 			}
 			if targetDir != "" && filepath.Clean(targetDir) != filepath.Clean(m.info.WorkingDir) {
-				next, _ := m.openWorkspacePicker(false)
+				next, _ := m.openWorkspacePicker()
 				n := next.(model)
 				n.sessions = sessionsState{}
 				n.workspacePicker.request = backend.WorkspaceLaunchRequest{Mode: backend.WorkspaceCurrent, WorkspaceID: item.WorkspaceID, WorkingDir: targetDir, ProjectRoot: m.info.ProjectRoot, SessionID: id}
@@ -193,7 +193,7 @@ func (m model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m model) startNewSession() (tea.Model, tea.Cmd) {
 	if m.workspaceCap() != nil {
-		return m.openWorkspacePicker(false)
+		return m.openWorkspacePicker()
 	}
 	return m.startCurrentSession()
 }
@@ -354,7 +354,7 @@ func (m model) renderSessionsOverlay() string {
 		s := m.sessions.items[m.sessions.cursor]
 		if m.info.Mode == "code" && s.WorkspaceID != "" {
 			body.WriteString(th.Danger.Render("Delete this session and its workspace? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
-			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards the workspace's files, uncommitted changes, and detached commits.\nThe original checkout and named branches are preserved.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
+			body.WriteString(th.Muted.Render("This removes the saved transcript and permanently discards the workspace's files, uncommitted changes, and detached commits.\nThe original checkout and your branches are preserved; the workspace's managed branch is removed.\nIf this is the active workspace, Code returns to the original checkout.\nPress y to delete or Esc to cancel."))
 		} else {
 			body.WriteString(th.Danger.Render("Delete this session? ") + th.Text.Render(first(s.Title, "(untitled)")) + "\n")
 			body.WriteString(th.Muted.Render("This removes the saved transcript. Press y to delete or Esc to cancel."))

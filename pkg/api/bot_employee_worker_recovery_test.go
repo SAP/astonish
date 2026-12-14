@@ -93,7 +93,10 @@ func TestEmployeeWorkerRecoveredEvidenceMerge(t *testing.T) {
 			}
 			parent := ChatCompletion{Final: true, FinalEventID: "employee-final", FinalText: "Employee's own useful limited answer", Report: store.BotReport{EffectState: store.BotReportEffectsReadOnly}}
 			mergeBotEmployeeCompletion(&parent, c)
-			wantSafe := mode == "denied-browser" || mode == "read-feedback" || mode == "pending-schedule-denial" || mode == "pending-schedule-confirmed-denial"
+			wantSafe := mode == "denied-browser" || mode == "read-feedback" || mode == "missing-final" || mode == "pending-schedule-denial" || mode == "pending-schedule-confirmed-denial"
+			if mode == "missing-final" && botEmployeeWorkerEstablishedFinal(c) {
+				t.Fatal("settled read without a final became successful worker evidence")
+			}
 			if got := parent.Report.EffectState != store.BotReportEffectsUncertain; got != wantSafe {
 				t.Fatalf("safe=%v want=%v worker=%+v merged=%+v", got, wantSafe, c, parent)
 			}

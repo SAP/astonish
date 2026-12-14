@@ -17,6 +17,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/provider"
+	k8sbackend "github.com/SAP/astonish/pkg/sandbox/k8s"
 	"github.com/SAP/astonish/pkg/scheduler"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -29,11 +30,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -912,7 +916,7 @@ func (f *RetainedHomeLifecycle) ColdBackupRestore(t *testing.T) {
 	if err := retainedHomeArchiveFixture(manifest); err != nil {
 		t.Fatal(err)
 	}
-	target, err := backend.CreateBotHomeRestoreTarget(ctx, source.Scope)
+	target, err := f.Backend.(sandbox.BotHomeSourceRestoreBackend).CreateBotHomeRestoreTargetFromSourceJournaled(ctx, source, func(*sandbox.BotHomeBinding) error { return nil })
 	if err != nil {
 		t.Fatalf("fresh Kubernetes generation: %v", err)
 	}
@@ -1105,3 +1109,211 @@ func retainedHomeArchiveFixture(m *sandbox.BotHomeArchiveManifest) error {
 }
 
 func (f *RetainedHomeLifecycle) RuntimePlatform() *entstore.Store { return f.platform }
+
+// Shared-PVC acceptance never uses the retained-home PostgreSQL bootstrap. It
+// pins an explicit kubeconfig/context and uses the common SQLite HTTP harness.
+func sharedKubernetesAcceptanceConfig(get func(string) string) (config.SandboxKubernetesConfig, error) {
+	c := config.SandboxKubernetesConfig{}
+	if get("ASTONISH_E2E_DEDICATED") != "1" || get("ASTONISH_BOTS_K8S_ISOLATED") != "1" {
+		return c, errors.New("dedicated isolated Kubernetes acknowledgement required")
+	}
+	required := []string{"KUBECONFIG", "ASTONISH_BOTS_K8S_CONTEXT", "ASTONISH_E2E_SANDBOX_NAMESPACE", "ASTONISH_E2E_CONTROL_PLANE_NAMESPACE", "ASTONISH_E2E_HOMES_PVC", "ASTONISH_E2E_LAYERS_PVC", "ASTONISH_E2E_UPPERS_PVC", "ASTONISH_SANDBOX_IMAGE"}
+	for _, k := range required {
+		if strings.TrimSpace(get(k)) == "" {
+			return c, fmt.Errorf("%s required; no ambient defaults", k)
+		}
+	}
+	for _, k := range []string{"ASTONISH_E2E_SANDBOX_NAMESPACE", "ASTONISH_E2E_CONTROL_PLANE_NAMESPACE", "ASTONISH_E2E_HOMES_PVC", "ASTONISH_E2E_LAYERS_PVC", "ASTONISH_E2E_UPPERS_PVC"} {
+		if len(validation.IsDNS1123Label(get(k))) != 0 {
+			return c, fmt.Errorf("%s must be an explicit DNS label", k)
+		}
+	}
+	if name := get("ASTONISH_E2E_RUNTIME_CLASS"); name != "" && len(validation.IsDNS1123Subdomain(name)) != 0 {
+		return c, errors.New("ASTONISH_E2E_RUNTIME_CLASS must be a DNS subdomain when supplied")
+	}
+	if !filepath.IsAbs(get("KUBECONFIG")) {
+		return c, errors.New("absolute dedicated kubeconfig required")
+	}
+	if get("ASTONISH_E2E_SANDBOX_NAMESPACE") != get("ASTONISH_E2E_CONTROL_PLANE_NAMESPACE") {
+		return c, errors.New("shared PVC requires same explicit namespace")
+	}
+	if get("ASTONISH_E2E_HOMES_PVC") == get("ASTONISH_E2E_LAYERS_PVC") || get("ASTONISH_E2E_HOMES_PVC") == get("ASTONISH_E2E_UPPERS_PVC") {
+		return c, errors.New("public/private shared claim must be separate from overlay claims")
+	}
+	if get("ASTONISH_E2E_RUNTIME_CONTAINMENT") != "protected-supervisor" {
+		return c, errors.New("explicit protected-supervisor containment acknowledgement required; supervisor still probes enforcement")
+	}
+	c.KubeconfigPath = get("KUBECONFIG")
+	c.Context = get("ASTONISH_BOTS_K8S_CONTEXT")
+	c.Namespace = get("ASTONISH_E2E_SANDBOX_NAMESPACE")
+	c.ControlPlaneNamespace = c.Namespace
+	c.HomesPVCName = get("ASTONISH_E2E_HOMES_PVC")
+	c.LayersPVCName = get("ASTONISH_E2E_LAYERS_PVC")
+	c.UppersPVCName = get("ASTONISH_E2E_UPPERS_PVC")
+	c.RuntimeClassName = get("ASTONISH_E2E_RUNTIME_CLASS")
+	c.SandboxImage = get("ASTONISH_SANDBOX_IMAGE")
+	// Kernel overlay first: fuse-overlayfs cannot copy up from root-squashed
+	// NFS lower layers (owned by the anonymous identity); fuse stays fallback.
+	c.OverlayMode = "auto"
+	c.FuseDeviceResource = get("ASTONISH_E2E_FUSE_DEVICE_RESOURCE")
+	yes := true
+	c.PrivilegedPods = true
+	c.HostUsers = &yes
+	return c, nil
+}
+
+// Read-only checks also protect direct Go invocations that bypass the driver.
+func checkSharedKubernetesAcceptanceCluster(ctx context.Context, client kubernetes.Interface, cfg config.SandboxKubernetesConfig) error {
+	ns, err := client.CoreV1().Namespaces().Get(ctx, cfg.Namespace, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if ns.Labels["astonish.acceptance.dedicated"] != "true" {
+		return errors.New("namespace must carry astonish.acceptance.dedicated=true")
+	}
+	for _, name := range []string{cfg.HomesPVCName, cfg.LayersPVCName, cfg.UppersPVCName} {
+		pvc, err := client.CoreV1().PersistentVolumeClaims(cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		rwx := false
+		for _, mode := range pvc.Spec.AccessModes {
+			rwx = rwx || mode == corev1.ReadWriteMany
+		}
+		if pvc.Status.Phase != corev1.ClaimBound || !rwx {
+			return fmt.Errorf("claim %s must be preprovisioned Bound RWX", name)
+		}
+	}
+	if cfg.RuntimeClassName != "" {
+		_, err = client.NodeV1().RuntimeClasses().Get(ctx, cfg.RuntimeClassName, metav1.GetOptions{})
+		return err
+	}
+	return nil
+}
+
+func newSharedKubernetesAcceptanceBackend(t *testing.T, registry *sandbox.SessionRegistry) sharedAcceptanceBackend {
+	t.Helper()
+	cfg, err := sharedKubernetesAcceptanceConfig(os.Getenv)
+	if err != nil {
+		t.Fatalf("BLOCKED before network: %v", err)
+	}
+	rules := &clientcmd.ClientConfigLoadingRules{ExplicitPath: cfg.KubeconfigPath}
+	restCfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: cfg.Context}).ClientConfig()
+	if err != nil {
+		t.Fatalf("BLOCKED before network: %v", err)
+	}
+	restCfg.Timeout = 15 * time.Second
+	client, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := checkSharedKubernetesAcceptanceCluster(ctx, client, cfg); err != nil {
+		t.Fatalf("BLOCKED read-only Kubernetes preflight: %v", err)
+	}
+	b, err := sandbox.NewBackend(sandbox.BackendFactoryConfig{Kind: sandbox.BackendKindK8s, Sessions: registry, K8s: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sharedKubernetesBackend{b.(*k8sbackend.K8sBackend)}
+}
+
+func sharedAcceptanceIdleState(b sandbox.Backend) sandbox.SessionState {
+	if b.Kind() == sandbox.BackendKindK8s {
+		return sandbox.SessionStateGone
+	}
+	return sandbox.SessionStateStopped
+}
+
+func sharedKubernetesCommand(ctx context.Context, args ...string) *exec.Cmd {
+	base := []string{"--kubeconfig=" + os.Getenv("KUBECONFIG"), "--context=" + os.Getenv("ASTONISH_BOTS_K8S_CONTEXT"), "--namespace=" + os.Getenv("ASTONISH_E2E_SANDBOX_NAMESPACE")}
+	return exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+}
+func sharedAcceptancePhysicalID(t *testing.T, ctx context.Context, b sandbox.Backend, id string) string {
+	t.Helper()
+	var out []byte
+	var err error
+	if b.Kind() == sandbox.BackendKindK8s {
+		out, err = sharedKubernetesCommand(ctx, "get", "pod", DerivePodName(id), "-o=jsonpath={.metadata.uid}").CombinedOutput()
+	} else {
+		out, err = exec.CommandContext(ctx, "docker", "ps", "-a", "--no-trunc", "--filter", "label=astonish.session_id="+id, "--format", "{{.ID}}").CombinedOutput()
+	}
+	if err != nil || len(strings.Fields(string(out))) != 1 {
+		t.Fatalf("immutable physical identity: %q %v", out, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+func assertSharedKubernetesPhysicalState(t *testing.T, ctx context.Context, id, uid string, want sandbox.SessionState) {
+	t.Helper()
+	// Session pods keep a 90s termination grace period (persisted-overlay
+	// flush); exact deletion must settle within that bound plus API latency.
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		out, err := sharedKubernetesCommand(ctx, "get", "pod", DerivePodName(id), "--ignore-not-found", "-o=json").CombinedOutput()
+		if err != nil {
+			t.Fatalf("pod absence query: %s %v", out, err)
+		}
+		if len(bytes.TrimSpace(out)) == 0 {
+			return
+		}
+		var pod corev1.Pod
+		if json.Unmarshal(out, &pod) != nil || string(pod.UID) != uid || pod.DeletionTimestamp == nil {
+			t.Fatalf("exact pod %s UID %s not deleting (%s): %s", id, uid, want, out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("exact pod deletion did not settle")
+}
+func verifySharedKubernetesClaim(t *testing.T, ctx context.Context) {
+	t.Helper()
+	out, err := sharedKubernetesCommand(ctx, "get", "pvc", os.Getenv("ASTONISH_E2E_HOMES_PVC"), "-o=jsonpath={.metadata.uid}").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != os.Getenv("ASTONISH_SHARED_FILES_PVC_UID") {
+		t.Fatalf("shared claim changed/removed: %s %v", out, err)
+	}
+}
+func restartSharedKubernetesService(t *testing.T, ctx context.Context) {
+	t.Helper()
+	pod := os.Getenv("ASTONISH_SHARED_FILES_CONTAINER")
+	before, err := sharedKubernetesCommand(ctx, "get", "pod", pod, "-o=json").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p corev1.Pod
+	if err := json.Unmarshal(before, &p); err != nil {
+		t.Fatal(err)
+	}
+	if string(p.UID) != os.Getenv("ASTONISH_SHARED_FILES_SERVICE_UID") || len(p.Status.ContainerStatuses) != 1 {
+		t.Fatal("unowned file service")
+	}
+	count := p.Status.ContainerStatuses[0].RestartCount
+	// Restart the container, not the Pod/PVC. The forwarding supervisor reconnects.
+	out, err := sharedKubernetesCommand(ctx, "exec", pod, "--", "/bin/sh", "-c", "kill -TERM 1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("service restart: %s %v", out, err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		raw, e := sharedKubernetesCommand(ctx, "get", "pod", pod, "-o=json").Output()
+		var next corev1.Pod
+		if e == nil && json.Unmarshal(raw, &next) == nil && next.UID == p.UID && len(next.Status.ContainerStatuses) == 1 && next.Status.ContainerStatuses[0].RestartCount > count && next.Status.ContainerStatuses[0].Ready {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatal("same-UID service restart not observed")
+}
+
+// Bridge the existing optional context binder to the harness context interface.
+// Production dispatch still validates the complete token against the exact Pod.
+type sharedKubernetesBackend struct{ *k8sbackend.K8sBackend }
+
+func (b sharedKubernetesBackend) ComputeRunContext(ctx context.Context, id string, token sandbox.ComputeRunToken) (context.Context, error) {
+	if err := token.Validate(); err != nil {
+		return nil, err
+	}
+	if id == "" {
+		return nil, sandbox.ErrComputeScopeToken
+	}
+	return b.BindComputeRunContext(ctx, token), nil
+}

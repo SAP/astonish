@@ -10,6 +10,17 @@
 # Production external adapter remains blocked despite four controlled cases in
 # .tmp/employee-external-uncertainty-acceptance.md; Kubernetes remains unverified.
 # Evidence comments below are exact partial references, not qualifying test_refs.
+# Save-first bounded live acceptance (not a full deployed scenario test_ref):
+# pkg/daemon/bot_chat_tools_acceptance_test.go::TestBotChatNavigateScreenshotDockerAcceptance
+# pkg/api/bot_file_workspace_browser_test.go::TestBotFileWorkspaceBrowserAcceptance
+# node tests/scenarios/bot-files-ui.mjs --live-evidence --require-all-live-tests --restore
+# Require fresh source-hashed receipts; missing/skipped Docker or headed browser is blocked.
+# Controlled ownership anchor (not a deployed BOTS-001–010 test_ref):
+# pkg/daemon/bot_employee_ownership_docker_test.go::TestEmployeeOwnershipDockerAcceptance
+# scripts/verify-employee-ownership.sh requires existing image/base/layers and an
+# installed headed browser. Normal and same-worker correction exercise immutable
+# capture/inspection/download, early availability, canonical final and DB reopen.
+# Passing evidence must be fresh; source presence is not physical acceptance.
 scenarios:
   # Quality follow-up (outside the fixed BOTS-001–010 release contract):
   # local_bot_smoke_launcher.py --verify-bot-quality --config CONFIG.

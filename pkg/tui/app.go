@@ -168,22 +168,25 @@ func (m *model) closeBackends() error {
 type model struct {
 	workspacePicker     workspacePickerState
 	workspaceGeneration uint64
-	workspaceHandoff    *backend.WorkspaceHandoffError
-	verification        planVerificationState
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	backend             backend.Backend
-	info                backend.Info
-	theme               Theme
-	tr                  *events.Transcript
-	vp                  viewport.Model
-	ta                  textarea.Model
-	spin                spinner.Model
-	width               int
-	height              int
-	ready               bool
-	err                 string
-	quitting            bool
+	// reintegrate drives /reintegrate; generation guards stale Git replies.
+	reintegrate           reintegrateState
+	reintegrateGeneration uint64
+	workspaceHandoff      *backend.WorkspaceHandoffError
+	verification          planVerificationState
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	backend               backend.Backend
+	info                  backend.Info
+	theme                 Theme
+	tr                    *events.Transcript
+	vp                    viewport.Model
+	ta                    textarea.Model
+	spin                  spinner.Model
+	width                 int
+	height                int
+	ready                 bool
+	err                   string
+	quitting              bool
 	// history of sent prompts for Up/Down.
 	history    []string
 	historyIdx int // -1 = not browsing
@@ -520,6 +523,20 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 	}()
 	if msg, ok := msg.(workspaceResultMsg); ok {
 		return m.applyWorkspaceResult(msg)
+	}
+	if msg, ok := msg.(reintegrateResultMsg); ok {
+		return m.applyReintegrateResult(msg)
+	}
+	if m.reintegrate.stage == reintegrateConfirmStash {
+		switch key := msg.(type) {
+		case tea.KeyPressMsg:
+			return m.handleReintegrateKey(key)
+		case tea.MouseMsg, tea.PasteMsg:
+			return m, nil
+		}
+		if _, ok := textareaPasteMsg(msg); ok {
+			return m, nil
+		}
 	}
 	if m.workspacePicker.open {
 		switch key := msg.(type) {
@@ -1187,7 +1204,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 			m.tr.Apply(events.NewDone())
 		}
 		m.refreshViewport()
-		return m, nil
+		return m.afterReintegrateTurn(false)
 
 	case turnErrMsg:
 		m.eventCh = nil
@@ -1211,7 +1228,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 		}
 		m.tr.Apply(events.NewError(msg.err.Error()))
 		m.refreshViewport()
-		return m, nil
+		return m.afterReintegrateTurn(true)
 
 	case compactDoneMsg:
 		return m.applyCompactDone(msg)
@@ -1312,8 +1329,8 @@ func (m *model) syncSlashCompletion() {
 		return
 	}
 	var extra []slashCommand
-	if m.workspaceCap() != nil {
-		extra = append(extra, workspacesSlashCommand)
+	if m.reintegrateCap() != nil {
+		extra = append(extra, reintegrateSlashCommand)
 	}
 	if m.codeThemePreferencesCap() != nil {
 		extra = append(extra, themesSlashCommand)
@@ -2424,20 +2441,27 @@ func (m model) submit() (tea.Model, tea.Cmd) {
 	}
 
 	m.userScrolledUp = false
-	m.tr.Apply(events.NewUser(text))
-	m.refreshViewport()
-
-	turnCtx, cancel := context.WithCancel(m.ctx)
-	m.turnCancel = cancel
-
 	opts := m.turnOptions()
 	opts.Attachments = attachments
+	return m.startAgentTurn(text, message, opts)
+}
+
+// startAgentTurn shows display as the user bubble and runs message as a turn.
+// /reintegrate uses it for visible conflict-resolution turns.
+func (m model) startAgentTurn(display, message string, opts backend.TurnOptions) (tea.Model, tea.Cmd) {
+	m.tr.Apply(events.NewUser(display))
+	m.refreshViewport()
+	turnCtx, cancel := context.WithCancel(m.ctx)
+	m.turnCancel = cancel
 	ch, err := m.backend.RunTurn(turnCtx, message, opts)
 	if err != nil {
 		cancel()
 		m.turnCancel = nil
 		m.tr.Apply(events.NewError(err.Error()))
 		m.refreshViewport()
+		if m.reintegrate.stage == reintegrateResolvingWorkspace || m.reintegrate.stage == reintegrateResolvingPop {
+			return m.reintegrateIdleWith(events.NewSystem("Reintegration paused; run /reintegrate to continue."))
+		}
 		return m, nil
 	}
 	m.eventCh = ch
@@ -2473,9 +2497,6 @@ func (m model) collectSubmitAttachments(composerValue string) []backend.Attachme
 }
 
 func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
-	if text == "/workspaces" {
-		return m.openWorkspacePicker(true)
-	}
 	if text == "/themes" {
 		return m.openThemePicker()
 	}
@@ -2486,9 +2507,11 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 	switch {
 	case text == "/bots" || strings.HasPrefix(text, "/bots "):
 		return m.botCommand(text)
+	case text == "/reintegrate":
+		return m.startReintegrate()
 	case text == "/help" || text == "/?":
-		if m.workspaceCap() != nil {
-			m.tr.Apply(events.NewSystem("/workspaces — browse, review, apply and retain independent Code workspaces"))
+		if m.reintegrateCap() != nil {
+			m.tr.Apply(events.NewSystem("/reintegrate — sync the source branch into this workspace, then squash-merge it back (AI resolves conflicts)"))
 		}
 		if m.codeThemePreferencesCap() != nil {
 			m.tr.Apply(events.NewSystem("/themes — choose and save a Code color palette"))
@@ -2528,21 +2551,7 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 	default:
 		// Pass through to backend as a normal message so server/local slash handlers can run later.
 		m.history = append(m.history, text)
-		m.tr.Apply(events.NewUser(text))
-		m.refreshViewport()
-		turnCtx, cancel := context.WithCancel(m.ctx)
-		m.turnCancel = cancel
-		ch, err := m.backend.RunTurn(turnCtx, text, m.turnOptions())
-		if err != nil {
-			cancel()
-			m.turnCancel = nil
-			m.tr.Apply(events.NewError(err.Error()))
-			m.refreshViewport()
-			return m, nil
-		}
-		m.eventCh = ch
-		m.timerStart()
-		return m, tea.Batch(waitEvent(ch), timerTick())
+		return m.startAgentTurn(text, text, m.turnOptions())
 	}
 	m.refreshViewport()
 	return m, nil
@@ -4563,6 +4572,9 @@ func (m model) viewContent() string {
 	if m.workspacePicker.open {
 		return m.paintBackground(lipgloss.Place(m.width, m.screenHeight(), lipgloss.Center, lipgloss.Center, m.renderWorkspacePicker(), lipgloss.WithWhitespaceStyle(m.theme.Background)))
 	}
+	if m.reintegrate.stage == reintegrateConfirmStash {
+		return m.paintBackground(lipgloss.Place(m.width, m.screenHeight(), lipgloss.Center, lipgloss.Center, m.renderReintegratePrompt(), lipgloss.WithWhitespaceStyle(m.theme.Background)))
+	}
 	if m.permissions.open {
 		return m.paintBackground(lipgloss.Place(m.width, m.screenHeight(), lipgloss.Center, lipgloss.Center, m.renderCodePermissions()))
 	}
@@ -5967,6 +5979,10 @@ func (m model) cancelInFlightTurn() (tea.Model, tea.Cmd, bool) {
 	m.tr.Status = ""
 	m.tr.Apply(events.NewSystem("Turn cancelled."))
 	m.refreshViewport()
+	if m.reintegrate.stage == reintegrateResolvingWorkspace || m.reintegrate.stage == reintegrateResolvingPop {
+		next, _ := m.reintegrateIdleWith(events.NewSystem("Reintegration paused; run /reintegrate to continue."))
+		return next, nil, true
+	}
 	return m, nil, true
 }
 

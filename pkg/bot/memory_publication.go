@@ -19,6 +19,10 @@ type PublicationMemoryResolver struct {
 	Files store.BotFiles
 }
 
+// ErrMemoryIndexNotSettled marks a publication that is not a settled outcome
+// (e.g. waiting for an owner answer). Callers skip indexing it; it is not a failure.
+var ErrMemoryIndexNotSettled = errors.New("bot memory index: run not settled")
+
 func memoryBrief(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) <= n {
@@ -60,7 +64,11 @@ func (r PublicationMemoryResolver) ResolveMemoryIndexReceipt(ctx context.Context
 		entry.Status = MemoryIndexCompleted
 	case store.RunInterrupted, store.RunCancelled:
 		entry.Status = MemoryIndexInterrupted
-	case store.RunPartial, store.RunFailed, store.RunWaitingApproval:
+	case store.RunPartial, store.RunFailed:
+	case store.RunWaitingApproval:
+		// An interim question publication is not a settled outcome. MEMORY.md
+		// indexes only settled runs; the Bot keeps in-progress notes itself.
+		return nil, ErrMemoryIndexNotSettled
 	default:
 		return nil, store.ErrBotConflict
 	}

@@ -1,5 +1,7 @@
-import { BotPublicationDelivery } from './bots/BotFilesPanel'
-import { isBotFilePublication } from '@/api/botFiles'
+import { isBotFinalOutcome, BotFinalOutcomeEvent } from '@/api/botFinalOutcome'
+import { BotPublicationDelivery, publicationMarkdownComponents, publicationMarkdownUrlTransform, imageOnlyPublication } from './bots/BotFilesPanel'
+import BotArtifactView from './bots/BotArtifactView'
+import { isBotArtifactReady, BotArtifactEvent, isBotFilePublication } from '@/api/botFiles'
 import { BotStatus } from '../api/bots'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Send, Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Square, Copy, Check, Code, RotateCcw, Clock, Search, Users, User, Info, FileText, Globe, ListChecks, AppWindow, Brain, Paperclip, X, Bug } from 'lucide-react'
@@ -305,7 +307,7 @@ interface StudioChatProps {
   hideSidebar?: boolean
   botRoute?: import('./bots/botRoute').BotRoute
   userId?: string
-  botThread?: { botId: string; scope: import('../api/bots').BotScope; readOnly: boolean; status?: import('../api/bots').BotStatusValue; toolFree?: boolean; pendingApprovalIds?: string[]; questionApprovalIds?: string[]; questionApprovalAnchors?: { reviewId: string; questionId: string }[]; renderReview?: (kind: 'proposal' | 'approval', id: string, question?: import('@/api/questions').Question) => React.ReactNode; operations?: BotOperationView[]; decisionsReadOnly?: boolean; runStates?: BotRunState[]; onOperationsChange?: (operations: BotOperationView[]) => void; onSend: (text: string, attachments?: AttachmentPayload[], operations?: BotOperationView[]) => Promise<import('../api/botReviews').BotMessageReceipt | void> }
+  botThread?: { artifacts?: import('@/api/botFiles').BotArtifactRecord[]; homeId?: string; onArtifactsChange?: () => void; botId: string; scope: import('../api/bots').BotScope; readOnly: boolean; status?: import('../api/bots').BotStatusValue; toolFree?: boolean; pendingApprovalIds?: string[]; questionApprovalIds?: string[]; questionApprovalAnchors?: { reviewId: string; questionId: string }[]; renderReview?: (kind: 'proposal' | 'approval', id: string, question?: import('@/api/questions').Question) => React.ReactNode; operations?: BotOperationView[]; decisionsReadOnly?: boolean; runStates?: BotRunState[]; onOperationsChange?: (operations: BotOperationView[]) => void; onSend: (text: string, attachments?: AttachmentPayload[], operations?: BotOperationView[]) => Promise<import('../api/botReviews').BotMessageReceipt | void> }
   initialSessionId?: string | null
   pendingChatMessage?: { message: string; systemContext?: string } | null
   onPendingChatMessageConsumed?: () => void
@@ -1203,6 +1205,33 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       setGenerationProgress(null)
       setMessages(finalizeStreamingAgentText)
     }
+    if (botThreadRef.current && eventType === BotFinalOutcomeEvent) {
+      const thread = botThreadRef.current
+      // Canonical transport metadata is not part of the strict outcome DTO.
+      const { _projection, timestamp, invocationId, ...payload } = data
+      if (!isBotFinalOutcome(payload) || payload.bot_id !== thread.botId || payload.home_session_id !== sessionId || (thread.homeId && payload.home_id !== thread.homeId)) return
+      const outcome = payload
+      // React batches these updates in this sole live/replay callback. Only the
+      // ordered matching run advances; never set generic transport Done.
+      setBotRunStates(prev => mergeBotRunState(prev, outcome.run_state, thread.botId, sessionId))
+      setGenerationProgress(null)
+      setMessages(prev => {
+        if (prev.some(m => (m as ChatMsg & { eventId?: string }).eventId === outcome.event_id || m.type === 'bot_file_publication' && m.publication.event_id === outcome.event_id)) return prev
+        const finalized = finalizeStreamingAgentText(prev)
+        return outcome.file_publication
+          ? [...finalized, { type: 'bot_file_publication', publication: outcome.file_publication, eventId: outcome.event_id, invocationId: `bot-report:${outcome.run_id}`, timestamp: outcome.run_state.committed_at }]
+          : [...finalized, { type: 'agent', content: outcome.final_text, eventId: outcome.event_id, invocationId: `bot-report:${outcome.run_id}`, timestamp: outcome.run_state.committed_at, _streaming: false }]
+      })
+      if (outcome.file_publication) thread.onArtifactsChange?.()
+      return
+    }
+    if (botThreadRef.current && eventType === BotArtifactEvent.Ready) {
+      if (!isBotArtifactReady(data) || data.bot_id !== botThreadRef.current.botId || data.home_session_id !== sessionId || (botThreadRef.current.homeId && data.home_id !== botThreadRef.current.homeId)) return
+      const ready = data
+      setMessages(prev => prev.some(m => m.type === 'bot_artifact_ready' && m.ready.artifact_id === ready.artifact_id) ? prev : [...finalizeStreamingAgentText(prev), { type: 'bot_artifact_ready', ready }])
+      botThreadRef.current.onArtifactsChange?.()
+      return
+    }
     if (botThreadRef.current && eventType === 'bot_operation') {
       const botId = botThreadRef.current.botId
       if (!isBotOperation(data) || data.bot_id !== botId || data.home_session_id !== sessionId) return
@@ -1221,6 +1250,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       return
     }
     if (botThreadRef.current && eventType === 'bot_review') {
+      botThreadRef.current.onArtifactsChange?.()
       if (data.kind !== 'proposal' && data.kind !== 'approval') return
       const kind = data.kind
       const reviewId = String(data.review_id || data.reviewId || '')
@@ -1230,7 +1260,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
     // Bot ADK envelopes feed this same reducer, never a second transcript store.
     if (botThreadRef.current && eventType === 'user_message') {
-      setMessages(prev => [...finalizeStreamingAgentText(prev), { type: 'user', content: String(data.text || ''), eventId: String(data.eventId || '') }])
+      const attachments = Array.isArray(data.attachments) ? (data.attachments as AttachmentInfo[]).filter(a => a && typeof a.mimeType === 'string') : undefined
+      setMessages(prev => [...finalizeStreamingAgentText(prev), { type: 'user', content: String(data.text || ''), eventId: String(data.eventId || ''), ...(attachments?.length ? { attachments } : {}) }])
       return
     }
     if (botThreadRef.current && eventType === 'turn_complete') { setMessages(finalizeStreamingAgentText); return }
@@ -1242,7 +1273,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       case 'bot_file_publication':
         if (botThreadRef.current && isBotFilePublication(data) && data.bot_id === botThreadRef.current.botId) {
           const publication = data
-          setMessages(prev => prev.some(m => m.type === 'bot_file_publication' && m.publication.event_id === publication.event_id) ? prev : [...prev, { type: 'bot_file_publication', publication }])
+          setMessages(prev => prev.some(m => m.type === 'bot_file_publication' && m.publication.event_id === publication.event_id) ? prev : [...prev, { type: 'bot_file_publication', publication, timestamp: validAgentTimestamp(data.timestamp), invocationId: typeof data.invocationId === 'string' ? data.invocationId : undefined }])
         }
         break
 
@@ -2553,7 +2584,10 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     return running ? liveActivityHint(running) : generationProgress || 'Thinking…'
   }, [isStreaming, botThread, botBusy, botRunStates, activityByStart, lastActivityStart, generationProgress])
 
-  const renderAgentMessage = (msg: AgentMessage & { invocationId?: string }, index: number, placement: 'transcript' | 'activity') => {
+  const renderAgentMessage = (msg: AgentMessage & { invocationId?: string }, index: number, placement: 'transcript' | 'activity', publication?: import('@/api/botFiles').BotFilePublication, deliveryAlreadyRendered = false) => {
+                const imageOnly = !!publication && !deliveryAlreadyRendered && imageOnlyPublication(publication)
+                const messageMarkdownComponents = publication ? publicationMarkdownComponents(publication, markdownComponents) : markdownComponents
+                const messageUrlTransform = publication ? publicationMarkdownUrlTransform(publication) : undefined
                 const deliveryTimestamp = validAgentTimestamp(msg.timestamp)
                 // Collect web source URLs for citation pill
                 const sourceUrls = !(msg as AgentMessage)._streaming ? collectSourceUrls(messages, index) : []
@@ -2592,7 +2626,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                             <Bug size={14} className={debugOpenIndices.has(index) ? 'text-primary' : 'text-gray-500'} />
                           </button>
                         )}
-                        <button
+                        {!imageOnly && <><button
                           onClick={() => toggleRawView(index)}
                           className="p-1 rounded hover:bg-white/10 transition-colors"
                           title={rawViewIndices.has(index) ? 'Show formatted' : 'Show raw markdown'}
@@ -2609,7 +2643,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                           ) : (
                             <Copy size={14} className="text-gray-500" />
                           )}
-                        </button>
+                        </button></>}
                       </div>
                     </div>
                     <div
@@ -2620,7 +2654,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                         border: '1px solid var(--border-color)',
                       }}
                     >
-                      {rawViewIndices.has(index) ? (
+                      {!imageOnly && (rawViewIndices.has(index) ? (
                         <pre className="text-sm whitespace-pre-wrap break-words font-mono" style={{ color: 'var(--text-primary)' }}>
                           {msg.content}
                         </pre>
@@ -2643,7 +2677,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                         if (!match) {
                           return (
                             <div style={{ color: 'var(--text-primary)' }} className="markdown-body text-sm">
-                              {botThread ? <BotEmployeeMessage components={markdownComponents}>{cleanedContent}</BotEmployeeMessage> : <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{cleanedContent}</ReactMarkdown>}
+                              {botThread ? <BotEmployeeMessage components={messageMarkdownComponents} urlTransform={messageUrlTransform}>{cleanedContent}</BotEmployeeMessage> : <ReactMarkdown remarkPlugins={[remarkGfm]} components={messageMarkdownComponents} urlTransform={messageUrlTransform}>{cleanedContent}</ReactMarkdown>}
                             </div>
                           )
                         }
@@ -2656,7 +2690,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                           <>
                             {before && (
                               <div style={{ color: 'var(--text-primary)' }} className="markdown-body text-sm">
-                                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{before}</ReactMarkdown>
+                                <ReactMarkdown remarkPlugins={[remarkGfm]} components={messageMarkdownComponents} urlTransform={messageUrlTransform}>{before}</ReactMarkdown>
                               </div>
                             )}
                             <AppCodeIndicator
@@ -2672,12 +2706,13 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                             />
                             {after && (
                               <div style={{ color: 'var(--text-primary)' }} className="markdown-body text-sm">
-                                <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{after}</ReactMarkdown>
+                                <ReactMarkdown remarkPlugins={[remarkGfm]} components={messageMarkdownComponents} urlTransform={messageUrlTransform}>{after}</ReactMarkdown>
                               </div>
                             )}
                           </>
                         )
-                      })()}
+                      })())}
+                      {publication && !deliveryAlreadyRendered && botThread && <BotPublicationDelivery publication={publication} scope={botThread.scope} />}
                     </div>
                     {canDebug && activeSessionId && msg.invocationId && debugOpenIndices.has(index) && (
                       <div ref={el => { if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }}>
@@ -3290,8 +3325,21 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                 )
               }
 
+              if (msg.type === 'bot_artifact_ready') {
+                // Legacy ready rows remain raw transcript records, but final acceptance owns delivery.
+                if (messages.some(m => m.type === 'bot_file_publication' && m.publication.artifacts.some(a => a.id === msg.ready.artifact_id))) return null
+                return botThread ? <BotArtifactView key={msg.ready.event_id} artifact={msg.ready.artifact} botId={msg.ready.bot_id} scope={botThread.scope} reviewState={botThread.artifacts?.find(a => a.id === msg.ready.artifact_id)?.review_state || msg.ready.review_state} reviewSummary={botThread.artifacts?.find(a => a.id === msg.ready.artifact_id)?.review_summary} /> : null
+              }
               if (msg.type === 'bot_file_publication') {
-                return botThread ? <BotPublicationDelivery key={msg.publication.event_id} publication={msg.publication} scope={botThread.scope} /> : null
+                if (!botThread) return null
+                const answer: AgentMessage = { type: 'agent', content: msg.publication.summary, invocationId: msg.invocationId, timestamp: msg.timestamp }
+                // One durable publication renders two adjacent surfaces without changing
+                // transcript order: a floating image, then the Employee's own explanation.
+                if (imageOnlyPublication(msg.publication)) return <div key={msg.publication.event_id} className="space-y-3 min-w-0" data-message-index={index}>
+                  <BotPublicationDelivery publication={msg.publication} scope={botThread.scope} />
+                  {msg.publication.summary.trim() && renderAgentMessage(answer, index, 'transcript', msg.publication, true)}
+                </div>
+                return renderAgentMessage(answer, index, 'transcript', msg.publication)
               }
 
               if (msg.type === 'artifact') {

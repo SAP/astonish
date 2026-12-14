@@ -164,7 +164,9 @@ func (r *botRepository) AdmitMessage(ctx context.Context, q store.BotMessageRequ
 		}
 		parts := []*genai.Part{genai.NewPartFromText(q.Instructions)}
 		for _, file := range q.Attachments {
-			parts = append(parts, genai.NewPartFromBytes(file.Data, file.MimeType))
+			part := genai.NewPartFromBytes(file.Data, file.MimeType)
+			part.InlineData.DisplayName = file.Filename
+			parts = append(parts, part)
 		}
 		event := &session.Event{ID: run.UserEventID, Author: "user", Timestamp: now, LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "user", Parts: parts}}}
 		run.HistoryCursor, err = adapter.appendAdmittedMessage(ctx, rec.Bot, event)

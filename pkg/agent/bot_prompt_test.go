@@ -19,6 +19,26 @@ import (
 )
 
 // Prompt contracts prove guidance delivery, not live-model research quality.
+func TestBotEmployeeWorkerControlPromptIsolation(t *testing.T) {
+	req := bot.RunRequest{Bot: store.Bot{ID: uuid.New()}, Run: store.BotRun{ID: uuid.New()}, Version: store.BotVersion{Version: 1}}
+	b := &SystemPromptBuilder{}
+	b.applyBotPrompt(NewBotPromptOverrides(nil, req))
+	if !strings.Contains(b.Build(), botEmployeeWorkerControlGuidance) {
+		t.Fatal("Employee missing event-driven control guidance")
+	}
+	worker := &SystemPromptBuilder{}
+	worker.applyBotPrompt(NewBotWorkerPromptOverrides(req))
+	if strings.Contains(worker.Build(), botEmployeeWorkerControlGuidance) {
+		t.Fatal("worker acquired Employee controls")
+	}
+	req.Run.Intent = store.BotIntentConversation
+	control := &SystemPromptBuilder{}
+	control.applyBotPrompt(NewBotPromptOverrides(nil, req))
+	if strings.Contains(control.Build(), botEmployeeWorkerControlGuidance) {
+		t.Fatal("control mode acquired worker orchestration")
+	}
+}
+
 func TestBotPromptResearchEvidenceRoles(t *testing.T) {
 	for _, role := range []string{"employee-interactive", "employee-background", "worker"} {
 		t.Run(role, func(t *testing.T) {
@@ -645,5 +665,145 @@ func TestBotPromptInteractiveAndCode(t *testing.T) {
 	code := &SystemPromptBuilder{CodeMode: true}
 	if code.applyBotPrompt(po) {
 		t.Fatal("Bot overrides changed Code mode")
+	}
+}
+
+// These tests prove prompt rendering and mode boundaries, not model adherence.
+func TestBotPromptEmployeeResponsibilities(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		run         store.BotRun
+		interactive bool
+	}{
+		{"chat", store.BotRun{ExecutionMode: execution.BotExecutionModeChatInteractive}, false},
+		{"home", store.BotRun{Intent: store.BotIntentRegular, Presentation: store.BotRunPresentationHomeInteractive}, false},
+		{"interactive", store.BotRun{}, true},
+		{"manual-background", store.BotRun{}, false},
+		{"scheduled", store.BotRun{Trigger: store.TriggerCron}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, runID := uuid.New(), uuid.New()
+			tc.run.ID = runID
+			req := bot.RunRequest{Bot: store.Bot{ID: id}, Run: tc.run, Version: store.BotVersion{Version: 1}, Interactive: tc.interactive, Instructions: "Prepare the requested deliverable"}
+			req.Work = store.NewBotAgentWorkState(store.BotWorkContract{BotID: id, RunID: runID, Version: 1, Instructions: req.Instructions})
+			po := NewBotPromptOverrides(nil, req)
+			b := &SystemPromptBuilder{}
+			b.applyBotPrompt(po)
+			reads := 0
+			ctx := bot.WithBotWorkServices(context.Background(), botPromptWorkReader{read: func(context.Context, bot.BotWorkReadRequest) (*bot.BotWorkReadResult, error) {
+				reads++
+				return &bot.BotWorkReadResult{Work: store.BuildBotWorkProjection(req.Work), Notes: "current retained progress"}, nil
+			}})
+			before := b.Build()
+			for mode, prompt := range map[string]string{"initial": before, "refreshed": b.BuildBotPrompt(ctx, po), "clone": b.Clone().Build()} {
+				t.Run(mode, func(t *testing.T) {
+					if strings.Count(prompt, "Employee responsibilities:") != 1 {
+						t.Error("generic Employee responsibility guidance must render exactly once")
+					}
+					for _, want := range []string{
+						"complete, useful and usable outcome", "Clarify only material ambiguity",
+						"anticipated defects derived from the request", "not invented owner demands",
+						"actual deliverable and available evidence", "worker success, a completion message or metadata alone",
+						"same exact worker_id", "specific feedback", "preserve useful work and re-evaluate the corrected result",
+						"Describing a known defect or limitation does not resolve it",
+						"do not redefine an unmet outcome as successful completion",
+						"Recognizing a defect that prevents the requested outcome requires refinement and re-evaluation before successful delivery",
+						"Within current authority and remaining budget, request a targeted correction",
+						"report the unmet outcome honestly as partial or blocked, not completed",
+						"faithfully organize, trim or refine content", "delegate modifications beyond your capabilities",
+						"Retain finalized work through existing available tools", "Saved intermediates and file availability are not acceptance",
+						"personality", "truthful about complete or partial outcomes", "adaptable preferences", "current evidence",
+						"not a universal checklist or authority", "no mandatory extra review calls, research or fixed workflow",
+						"Never replay unresolved effects",
+					} {
+						if !strings.Contains(prompt, want) {
+							t.Errorf("missing responsibility contract %q", want)
+						}
+					}
+				})
+			}
+			if reads != 1 || b.Build() != before || buildTurnContextContent(po, "", "") != nil || req.Instructions != req.Work.Contract.Instructions {
+				t.Fatal("guidance mutated the builder or owner turn, or added refresh calls")
+			}
+		})
+	}
+}
+
+func TestBotPromptEmployeeResponsibilitiesAreGeneric(t *testing.T) {
+	for _, scenario := range []string{"screenshot", "image", "cnn", "news", "article", "browser", "mime", "base64"} {
+		if strings.Contains(strings.ToLower(botEmployeeResponsibilitiesGuidance), scenario) {
+			t.Errorf("generic responsibility guidance contains scenario-specific term %q", scenario)
+		}
+	}
+}
+
+func TestBotPromptEmployeeResponsibilitiesExclusions(t *testing.T) {
+	for _, mode := range []string{"worker", "control", "title", "worker-title", "code", "ordinary-chat"} {
+		t.Run(mode, func(t *testing.T) {
+			req := bot.RunRequest{}
+			if mode == "control" {
+				req.Run.Intent = store.BotIntentConversation
+			}
+			if mode == "title" || mode == "worker-title" {
+				req.Run.TitleConfirmation = &store.BotTitleConfirmation{State: store.BotTitleConfirmationNeedsQuestion}
+			}
+			po := NewBotPromptOverrides(nil, req)
+			if mode == "worker" || mode == "worker-title" {
+				po = NewBotWorkerPromptOverrides(req)
+			}
+			if mode == "ordinary-chat" {
+				po = nil
+			}
+			b := &SystemPromptBuilder{CodeMode: mode == "code"}
+			before := b.Build()
+			applied := b.applyBotPrompt(po)
+			for _, prompt := range []string{b.Build(), b.BuildBotPrompt(context.Background(), po)} {
+				if strings.Contains(prompt, "Employee responsibilities:") {
+					t.Fatal("execution ownership leaked into an excluded mode")
+				}
+			}
+			if (mode == "code" || mode == "ordinary-chat") && (applied || b.Build() != before) {
+				t.Fatal("ordinary Chat or Code changed")
+			}
+		})
+	}
+}
+
+func TestBotPromptSavedArtifactActualResultResponsibility(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		po := NewBotPromptOverrides(nil, bot.RunRequest{})
+		if worker {
+			po = NewBotWorkerPromptOverrides(bot.RunRequest{})
+		}
+		b := &SystemPromptBuilder{}
+		b.applyBotPrompt(po)
+		prompt := b.Build()
+		for _, want := range []string{"Assess actual results against the requested outcome", "inspect the same saved bytes when content inspection is needed", "availability alone is not quality acceptance"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("worker=%v missing actual-result contract %q", worker, want)
+			}
+		}
+		if strings.Contains(prompt, "When inspection is requested") {
+			t.Error("inspection responsibility remains gated on an explicit owner request")
+		}
+	}
+}
+
+func TestBotPromptSavedArtifactReferences(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		req := bot.RunRequest{Bot: store.Bot{Name: "Designer"}, Version: store.DefaultBotVersion()}
+		po := NewBotPromptOverrides(nil, req)
+		if worker {
+			po = NewBotWorkerPromptOverrides(req)
+		}
+		b := &SystemPromptBuilder{}
+		if !b.applyBotPrompt(po) {
+			t.Fatal("missing Bot guidance")
+		}
+		for _, want := range []string{"saved artifact references", "do not transport base64", "new immutable revisions", "already ready file", "Do not add compulsory review calls"} {
+			if !strings.Contains(b.Build(), want) {
+				t.Errorf("worker=%v missing %q", worker, want)
+			}
+		}
 	}
 }

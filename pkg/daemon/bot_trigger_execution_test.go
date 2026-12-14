@@ -55,6 +55,7 @@ func (m *triggerExecutionModel) GenerateContent(_ context.Context, r *model.LLMR
 
 func TestChannelBotServices(t *testing.T) {
 	backend, owner := setupChannelResolverFixture(t, "triggers", "team", "telegram", "linked")
+	installDaemonPrivateContentFixture(t, backend)
 	resolver := &channelPlatformResolver{backend: backend}
 	ctx, _, _, err := resolver.ResolveChannelUser(context.Background(), "telegram", "linked")
 	if err != nil {

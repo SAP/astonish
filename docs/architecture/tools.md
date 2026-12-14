@@ -27,12 +27,23 @@ bypassed. See [canonical construction](bots.md#capability-boundaries).
 Metadata enumeration requires `BotMetadataOnlyToolset.BotMetadataOnly()`.
 Sanitizing/filtering/shared runtime wrappers forward the underlying attestation;
 only genuinely metadata-only lazy declarations can be enumerated without process
-or credential startup. Wrapped executable identity and all dispatch checks survive
-core-only child selection, discovery and filtering.
+or credential startup. This is not a pure-declaration exemption: zero-authority-read
+request packing requires closed exact concrete metadata-only types and recursively
+proven internal forwarding wrappers. Public claims, embeddings and unknown wrappers
+cannot supply that proof. Actual model/tool authorization remains fresh; wrapped
+executable identity and dispatch checks survive core-only child selection,
+discovery and filtering. Only first-party identity names may be cached by feature
+flags; scoped settings/disables and dynamic MCP/A2A metadata are discovered once
+afresh per mandate resolution, not once per declaration. See
+[prompt submission](bots.md#prompt-submission-preparation-contract).
 
 Bot runs now have working scoped `memory_save/search/get/delete`, `announce_plan`, `update_plan`, `announce_completion` and `read_task_result` adapters. Memory reads prefilter to the Bot's sessions; mutations require the current run lease and protect prior-run evidence. Plans persist in session state and project `PLAN.md` through the bound sandbox tool; verify commands pass through guarded `shell_command`, not a daemon-host verifier. Delegated results are request-local. The production classifier recognizes constrained memory save/delete and read effects for memory retrieval, plan bookkeeping, result retrieval, `filter_json` and `git_diff_add_line_numbers`; other tools remain unknown unless a trusted classifier proves their constraints. Discoverability is neither implementation nor permission, and plan authorization never authorizes its verification command's effects.
 
 Trusted result evidence uses a per-attempt server-side ledger, not model prose or remote result JSON. ChatRunner consumes observations by actual function-call ID, validates captured report artifact bytes/path/digest and home ownership, and preserves unverified effects explicitly. Scoped Bot notifications require live destination authority immediately before transport: only the owner's enabled, verified private Telegram link is currently supported; Slack rooms fail closed because member/workspace linkage does not prove room authority. See [runtime evidence and notification limits](bots.md#publication-and-delivery) and [exact unsupported tools and fixture limits](bots.md#capability-boundaries). Ordinary Chat's catalogue is unchanged. The named two-run runtime acceptance and latest main-thread six-package suite passed; final full Phase 3 verification, real sandbox/provider coverage and full Bot Studio/terminal acceptance remain pending.
+
+## Save-before-display producer contract
+
+Eligible concrete binary producers use `common.GeneratedArtifactSink`, not generic tool-result JSON parsing. Bot screenshots/PDFs and supported provider raster images save/snapshot/register synchronously before returning their compact artifact references; finalized recordings read through an owner-bound backend adapter after stop/stat. The separate `GeneratedImageObserver` transports image bytes in memory, never through SQL or control metadata. With no sink, ordinary Chat/Code result behavior is unchanged. Publication errors remain producer errors; availability is independent of Employee review and final report completion. See [save-first generated outputs](bots.md#save-first-generated-outputs).
 
 ## Key Design Decisions
 
@@ -126,7 +137,7 @@ NodeTool.Run():
   4. Deserialize and return result
 ```
 
-The `NodeTool` also implements `ProcessRequest()` which eagerly triggers container creation before the LLM call completes, so the container is ready by the time the first tool call arrives.
+`NodeTool.ProcessRequest()` registers declaration metadata only; it does not eagerly launch a sandbox during LLM request preparation. `Run()` (and guarded `RunWithTransport`) validates arguments and performs client acquisition and exact-generation readiness for the actual authorized executable call. Cancellation, network policy, lease/isolation, credentials and accounting remain enforced; there is no host fallback.
 
 ### Reading Versus File Publication
 
@@ -241,3 +252,37 @@ Helpers are installed once, initial declarations are deduplicated, and discovery
 - **Memory**: `memory_save/search/get/delete` tools provide direct memory access. `memory_delete` deletes by exact ID and scope through tenant-scoped stores, using the same ownership/admin authorization as Studio memory management. Tool descriptions are indexed in the ToolIndex for semantic discovery.
 - **Browser**: Browser tools run in the host process and manage a shared go-rod session. With sandbox enabled they launch Chromium+KasmVNC inside the session container and connect over CDP; sandboxed drills refuse host Chrome.
 - **Drills**: The drill runner uses a composite executor that routes different tool categories to different backends.
+
+### Save-first generated-output boundary
+
+Bot producers carry an owner/run-bound `common.GeneratedArtifactSink`. A successful
+screenshot, model raster image, PDF or finalized recording saves exact bytes into
+retained `outputs/generated/`, snapshots them immutably, and commits the versioned
+artifact registry before returning a compact reference. The memory-only image
+observer preserves model inspection without base64 in control metadata. Without a
+Bot sink ordinary Chat/Code result behavior is unchanged.
+
+The producer/run/call/output-index determines a stable snapshot and artifact identity.
+Runtime reconstruction reuses the saved create-only bytes; existing registry records
+are lease-rechecked through idempotent commit, and receipt accumulation deduplicates
+by saved path and digest. Trusted revision adapters may supply `SupersedesID`; the
+registry validates that relationship. Retained `saved_file` corrections namespace
+the saved-path/digest call identity with the exact inspected registry artifact ID,
+not a model call UUID. Retries within that revision remain deterministic, while
+A → B → A creates three immutable receipts with exact consecutive supersession.
+If verified saved bytes equal the inspected artifact (digest, size and MIME), the
+adapter recommits the original producer/call/index and supersession relationship,
+rechecking current lease and authorization rather than self-superseding. This reuse
+creates no replacement-inspection obligation: the existing exact inspection and
+normal final quality gates remain required. Changed revisions still require exact
+replacement inspection before acceptance. Registry failure returns an error without a
+ready receipt, retaining working bytes for recovery rather than repeating capture.
+
+Only the pinned built-in NodeTool's independently verified `load_file` or
+`write_file` receipt can register retained `outputs/` files at shared dispatch.
+Read tools, source edits, arbitrary sandbox paths and model/MCP path claims are not
+eligible. Explicit `publish_file` uses a stable saved-path/digest identity so loading
+or publishing the same saved bytes does not create another artifact. Completion
+report recovery registers its deterministic immutable snapshot when the registry is
+available, while preserving existing report/review gates. Recording start/status
+never publish; failed finalization never opens the recording stream.

@@ -22,6 +22,21 @@ async function receive(events: [string, object][]) {
 }
 const state: BotRunState = { schema_version: 1, bot_id: 'bot', run_id: 'r', session_id: 'trace', home_session_id: 'home', presentation: 'home_interactive', status: 'running', state_sequence: 3 }
 const merge = (s: Parameters<typeof mergeBotRunState>[0], patch: Partial<BotRunState> = {}) => mergeBotRunState(s, { ...state, ...patch }, 'bot', 'home')
+it('one final outcome payload ends only its ordered run and preserves B during replay', async () => {
+  const outcome = { run_state: { ...state, status: RunStatus.Succeeded, state_sequence: 4 }, final_text: 'Committed result' }
+  const frames = await receive([['bot_final_outcome_v1', outcome]])
+  expect(frames).toHaveLength(1)
+  expect(frames[0][0]).toBe('bot_final_outcome_v1')
+  const b = { ...state, run_id: 'b', state_sequence: 1 }
+  let heads = mergeBotRunState(merge({}, {}), b, 'bot', 'home')
+  heads = mergeBotRunState(heads, frames[0][1].run_state, 'bot', 'home')
+  expect(heads.r.status).toBe(RunStatus.Succeeded)
+  expect(botRunsBusy(heads)).toBe(true)
+  expect(mergeBotRunState(heads, frames[0][1].run_state, 'bot', 'home')).toBe(heads)
+  const newer = merge(heads, { state_sequence: 5 })
+  expect(mergeBotRunState(newer, outcome.run_state, 'bot', 'home')).toBe(newer)
+})
+
 it('keeps public work identical across replay and rejects cross-run, session and revision regressions', () => {
   const work: NonNullable<BotRunState['work']> = { schema_version: 1, protocol: 'agent_led_v1', bot_id: 'bot', run_id: 'r', work_revision: 3, phase: 'working', items: [] }
   const live = merge({}, { work })

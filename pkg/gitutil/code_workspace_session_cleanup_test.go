@@ -30,9 +30,7 @@ func TestCodeWorkspaceSessionCleanupDirtyRetryAndForget(t *testing.T) {
 	workspaceTestGit(t, r.Root, "add", "file.txt")
 	workspaceTestGit(t, r.Root, "commit", "-m", "unique")
 	privateHEAD := workspaceTestGit(t, r.Root, "rev-parse", "HEAD")
-	if err := m.CreateBranch(ctx, r.Project, r.ID, "private-preserved"); err != nil {
-		t.Fatal(err)
-	}
+	workspaceTestGit(t, root, "branch", "private-preserved", privateHEAD)
 	workspaceTestWrite(t, r.Root, "file.txt", []byte("staged"))
 	workspaceTestGit(t, r.Root, "add", "file.txt")
 	workspaceTestWrite(t, r.Root, "file.txt", []byte("unstaged"))
@@ -335,5 +333,36 @@ func TestCodeWorkspaceSessionCleanupGuards(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSessionDeleteRemovesManagedBranch(t *testing.T) {
+	ctx := context.Background()
+	root, m, r := integrationFixture(t)
+	binding := SessionBinding{SessionID: "session", AppName: "code", UserID: "user"}
+	sessionCleanupBind(t, m, r, binding)
+	workspaceTestGit(t, root, "branch", "keep-me")
+	if err := m.DeleteSessionWorkspaces(ctx, r.Project, []SessionBinding{binding}); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspaceTestGit(t, root, "branch", "--list", WorkspaceBranchPrefix+"*"); got != "" {
+		t.Fatal("managed branch retained", got)
+	}
+	workspaceTestGit(t, root, "rev-parse", "--verify", "refs/heads/keep-me")
+}
+
+func TestSessionDeleteBlockedByPendingStash(t *testing.T) {
+	ctx := context.Background()
+	_, m, r := integrationFixture(t)
+	binding := SessionBinding{SessionID: "session", AppName: "code", UserID: "user"}
+	sessionCleanupBind(t, m, r, binding)
+	if err := workspaceWriteJSON(m.reintegrateJournalPath(r.Project, r.ID), reintegrateJournal{Version: 1, WorkspaceID: r.ID, StashSHA: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteSessionWorkspaces(ctx, r.Project, []SessionBinding{binding}); !errors.Is(err, ErrWorkspaceBusy) {
+		t.Fatal("deletion with pending stash", err)
+	}
+	if _, err := os.Stat(r.Root); err != nil {
+		t.Fatal("checkout removed", err)
 	}
 }

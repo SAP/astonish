@@ -1,4 +1,4 @@
-{{- if and .Values.sandbox.enabled .Values.sandbox.storage.homes.enabled }}
+{{- if and .Values.sandbox.enabled .Values.sandbox.storage.homes.enabled (not .Values.fileService.enabled) }}
 {{- if ne .Values.sandbox.backend "k8s" }}
 {{- fail "sandbox.storage.homes is supported only by the k8s backend" }}
 {{- end }}

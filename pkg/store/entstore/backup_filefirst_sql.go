@@ -384,7 +384,7 @@ func validateFileFirstRootMetadata(metadata map[string]any) error {
 			if !admission.valid() {
 				return store.ErrBotInvalid
 			}
-		case botContentHomeSelectionKey, botMemoryHeadKey:
+		case botContentHomeSelectionKey, botMemoryHeadKey, store.BotArtifactRegistryKey:
 			// Strict typed decoders below validate these reference-only records.
 		case "previous_status":
 			v, ok := value.(string)

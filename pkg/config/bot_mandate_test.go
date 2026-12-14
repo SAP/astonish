@@ -114,7 +114,7 @@ func TestBotMandateConfigInvalidOverrides(t *testing.T) {
 		name   string
 		change func(*BotMandateConfig)
 	}{
-		{"zero daily runs", func(c *BotMandateConfig) { c.MaxDailyRuns = 0 }},
+		{"negative daily runs", func(c *BotMandateConfig) { c.MaxDailyRuns = -1 }},
 		{"zero concurrency", func(c *BotMandateConfig) { c.MaxConcurrentRuns = 0 }},
 		{"negative tokens", func(c *BotMandateConfig) { c.MaxTokens = -1 }},
 		{"negative aggregate tokens", func(c *BotMandateConfig) { c.MaxTotalTokens = -1 }},
@@ -143,16 +143,40 @@ func TestBotMandateConfigInvalidOverrides(t *testing.T) {
 	}
 }
 
-func TestBotDelegationOperatorCeiling(t *testing.T) {
-	c := DefaultBotMandateConfig()
-	r := c
-	r.MaxDailyRuns++
-	if r.ValidateWithin(c) == nil {
-		t.Fatal("raised operator ceiling")
+func TestBotMandateConfigDailyRunsAreHistoricalMetadata(t *testing.T) {
+	for _, dailyRuns := range []int64{0, DefaultBotMandateConfig().MaxDailyRuns + 1} {
+		t.Run(fmt.Sprintf("daily_runs_%d", dailyRuns), func(t *testing.T) {
+			want := DefaultBotMandateConfig()
+			want.MaxDailyRuns = dailyRuns
+			got, err := (&AppConfig{BotMandates: &want}).EffectiveBotMandateConfig()
+			if err != nil || got != want {
+				t.Fatalf("daily-run metadata must remain explicit: got %+v, want %+v, err %v", got, want, err)
+			}
+			if err := got.ValidateWithin(DefaultBotMandateConfig()); err != nil {
+				t.Fatalf("daily-run metadata must not impose an operator ceiling: %v", err)
+			}
+		})
 	}
-	r = c
-	r.MinScheduleIntervalSeconds--
-	if r.ValidateWithin(c) == nil {
-		t.Fatal("lowered minimum")
+}
+
+func TestBotDelegationOperatorCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*BotMandateConfig)
+	}{
+		{"raised concurrency", func(c *BotMandateConfig) { c.MaxConcurrentRuns++ }},
+		{"raised schedules", func(c *BotMandateConfig) { c.MaxSchedules++ }},
+		{"lowered minimum interval", func(c *BotMandateConfig) { c.MinScheduleIntervalSeconds-- }},
+		{"external delivery", func(c *BotMandateConfig) { c.AllowExternalDelivery = true }},
+		{"destructive actions", func(c *BotMandateConfig) { c.AllowDestructiveActions = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := DefaultBotMandateConfig()
+			r := c
+			tc.change(&r)
+			if err := r.ValidateWithin(c); err == nil {
+				t.Fatal("raised resource or authorization ceiling")
+			}
+		})
 	}
 }

@@ -36,8 +36,10 @@ package k8s
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -49,6 +51,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // Label and annotation keys used on sandbox pods. These are part of the
@@ -334,6 +337,9 @@ func (b *K8sBackend) buildPodManifest(spec sandbox.SessionSpec) (*corev1.Pod, er
 		return nil, err
 	}
 	b.applyBotHome(pod, spec.BotHome)
+	if err := b.applySessionWorkspace(pod, spec); err != nil {
+		return nil, err
+	}
 	b.applyPodSecurityHardening(pod)
 	return pod, nil
 }
@@ -452,6 +458,14 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 	// and resume instead of deleting the metadata that points to persisted
 	// upper data.
 	if existing, err := b.sessions.GetSession(spec.SessionID); err == nil && existing != nil {
+		saved, workspaceErr := persistedSessionWorkspace(existing)
+		if workspaceErr != nil {
+			return nil, workspaceErr
+		}
+		if spec.Workspace != nil && (saved == nil || *saved != *spec.Workspace) {
+			return nil, fmt.Errorf("sandbox/k8s: recovery workspace mismatch; storage retained")
+		}
+		spec.Workspace = saved
 		if home != nil && existing.PodName != "" && existing.PodName != podNameForSession(spec.SessionID) {
 			return nil, fmt.Errorf("sandbox/k8s: retained session pod name conflict")
 		}
@@ -461,7 +475,7 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 		}
 		pod, getErr := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podName, metav1.GetOptions{})
 		if getErr == nil {
-			if err := b.validatePodBotHome(pod, spec.BotHome); err != nil {
+			if err := b.validatePodSessionWorkspace(pod, spec.Workspace, spec.BotHome); err != nil {
 				return nil, err
 			}
 			return sessionFromStore(existing, spec.Type), nil
@@ -545,6 +559,36 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 		return nil, &sessionPodPreflightError{err: err}
 	}
 
+	if managed, ok := ctx.Value(computeRunLaunchKey{}).(sandbox.ComputeRunToken); ok {
+		if err := validateManagedOuterNamespaces(pod); err != nil {
+			return nil, &sessionPodPreflightError{err: err}
+		}
+		// Pin trusted outer identity; unprivileged workload identity is owned by the
+		// supervisor, never the image default or caller environment. No API authority
+		// is needed inside a managed compute pod.
+		no, yes := false, true
+		pod.Spec.AutomountServiceAccountToken = &no
+		pod.Spec.HostUsers = &yes
+		c := &pod.Spec.Containers[0]
+		if c.SecurityContext == nil {
+			c.SecurityContext = &corev1.SecurityContext{}
+		}
+		c.SecurityContext.RunAsUser = int64Ptr(0)
+		c.SecurityContext.RunAsGroup = int64Ptr(0)
+		reserved := make(map[string]bool)
+		for _, env := range pod.Spec.Containers[0].Env {
+			reserved[env.Name] = true
+		}
+		for key, value := range spec.Env {
+			if reserved[key] || strings.HasPrefix(key, "ASTONISH_RUN_SUPERVISOR_") {
+				return nil, &sessionPodPreflightError{err: fmt.Errorf("reserved managed environment %q", key)}
+			}
+			pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: key, Value: value})
+		}
+		pod.Annotations[annotationComputeRun] = computeTokenJSON(managed)
+		pod.Spec.Containers[0].Env = upsertEnv(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: envSupervisorIncarnation, Value: uuid.UUID(managed.Incarnation).String()})
+	}
+
 	if admitted, _ := ctx.Value(botRunExecutorLaunchKey{}).(bool); admitted {
 		// Keep ordinary recovery unchanged. Admitted Bot launch environment is
 		// fresh, but cannot override the compiled mount/handoff control variables.
@@ -570,7 +614,12 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 			return nil, fmt.Errorf("CreateSession: fetch existing pod: %w", err)
 		}
 	}
-	if err := b.validatePodBotHome(created, spec.BotHome); err != nil {
+	if _, managed := ctx.Value(computeRunLaunchKey{}).(sandbox.ComputeRunToken); managed {
+		if err := validateManagedOuterNamespaces(created); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.validatePodSessionWorkspace(created, spec.Workspace, spec.BotHome); err != nil {
 		return nil, err
 	}
 
@@ -595,7 +644,7 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 	}
 	rec.Backend = string(sandbox.BackendKindK8s)
 	rec.TemplateID = spec.TemplateID
-	rec.UpperLayerID = encodePersistedLayerChain(created.Annotations[annotationLayerChain])
+	rec.UpperLayerID = encodeSessionWorkspaceRecipe(created.Annotations[annotationLayerChain], spec.Workspace)
 	rec.State = store.SandboxSessionStateCreating
 	rec.PodName = created.Name
 	rec.NodeName = created.Spec.NodeName
@@ -641,6 +690,14 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	if rec == nil {
 		return errors.New("session record is required")
 	}
+	savedWorkspace, workspaceErr := persistedSessionWorkspace(rec)
+	if workspaceErr != nil {
+		return workspaceErr
+	}
+	if override.Workspace != nil && (savedWorkspace == nil || *override.Workspace != *savedWorkspace) {
+		return fmt.Errorf("sandbox/k8s: recovery workspace mismatch; storage retained")
+	}
+	override.Workspace = savedWorkspace
 	originalLayerChain := persistedLayerChain(rec)
 	if override.SessionID == "" {
 		override.SessionID = rec.SessionID
@@ -681,7 +738,10 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 		if err != nil {
 			return err
 		}
-		return b.validatePodBotHome(pod, home)
+		if err := b.validatePodSessionWorkspace(pod, override.Workspace, home); err != nil {
+			return err
+		}
+		return nil
 	case sandbox.SessionStateStopped:
 		name := rec.PodName
 		if name == "" {
@@ -741,6 +801,13 @@ func layerChainFromSessionRecord(rec *store.SandboxSession) []string {
 }
 
 func persistedLayerChain(rec *store.SandboxSession) string {
+	if rec != nil && strings.HasPrefix(rec.UpperLayerID, sessionWorkspaceRecipePrefix) {
+		var r sessionWorkspaceRecipe
+		if json.Unmarshal([]byte(strings.TrimPrefix(rec.UpperLayerID, sessionWorkspaceRecipePrefix)), &r) == nil {
+			return r.LayerChain
+		}
+		return ""
+	}
 	if rec == nil || !strings.HasPrefix(rec.UpperLayerID, sessionLayerChainPrefix) {
 		return ""
 	}
@@ -1241,4 +1308,139 @@ func storeStateToSessionState(s store.SandboxSessionState) sandbox.SessionState 
 	default:
 		return sandbox.SessionStateCreating
 	}
+}
+
+const sessionWorkspaceRecipePrefix = "session-workspace-v1:"
+
+type sessionWorkspaceRecipe struct {
+	LayerChain string                    `json:"layer_chain"`
+	Workspace  *sandbox.SessionWorkspace `json:"workspace,omitempty"`
+}
+
+func encodeSessionWorkspaceRecipe(chain string, w *sandbox.SessionWorkspace) string {
+	if w == nil {
+		return encodePersistedLayerChain(chain)
+	}
+	raw, _ := json.Marshal(sessionWorkspaceRecipe{chain, w})
+	return sessionWorkspaceRecipePrefix + string(raw)
+}
+func persistedSessionWorkspace(rec *store.SandboxSession) (*sandbox.SessionWorkspace, error) {
+	if rec == nil || !strings.HasPrefix(rec.UpperLayerID, sessionWorkspaceRecipePrefix) {
+		return nil, nil
+	}
+	var r sessionWorkspaceRecipe
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(rec.UpperLayerID, sessionWorkspaceRecipePrefix)), &r); err != nil {
+		return nil, err
+	}
+	if r.Workspace == nil || r.LayerChain == "" {
+		return nil, fmt.Errorf("sandbox/k8s: invalid workspace recovery recipe")
+	}
+	if err := r.Workspace.Validate(); err != nil {
+		return nil, err
+	}
+	return r.Workspace, nil
+}
+func (b *K8sBackend) applySessionWorkspace(pod *corev1.Pod, spec sandbox.SessionSpec) error {
+	w := spec.Workspace
+	if w == nil {
+		return nil
+	}
+	if err := w.Validate(); err != nil {
+		return err
+	}
+	if spec.BotHome != nil || b.botStorage == nil || b.botStorage.Volume == "" || w.Binding.BackendID != string(sandbox.BackendKindK8s) || w.Binding.StorageInstanceID != b.botStorage.StorageInstanceID || w.Binding.ResourceID != spec.SessionID {
+		return fmt.Errorf("sandbox/k8s: incompatible session workspace")
+	}
+	scope := "users"
+	if w.Binding.ResourceScope == store.FileResourceTeam {
+		scope = "teams"
+	}
+	binding := w.Binding
+	subpath := strings.Join([]string{"v1", "orgs", binding.OrgID, scope, binding.OwnerID, "sessions", binding.ResourceID, binding.Generation, "public"}, "/")
+	raw, _ := json.Marshal(w)
+	if pod.Annotations == nil {
+		pod.Annotations = make(map[string]string)
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return fmt.Errorf("sandbox/k8s: missing workspace container")
+	}
+	if _, exists := spec.Env["ASTONISH_SESSION_WORKSPACE"]; exists {
+		return fmt.Errorf("sandbox/k8s: reserved workspace environment")
+	}
+	pod.Annotations["astonish.io/session-workspace"] = string(raw)
+	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: "session-workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: b.botStorage.Volume}}})
+	pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "session-workspace", MountPath: "/astonish/session-workspace", SubPath: subpath})
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "ASTONISH_SESSION_WORKSPACE", Value: w.MountPath})
+	return nil
+}
+
+func (b *K8sBackend) validatePodSessionWorkspace(pod *corev1.Pod, expected *sandbox.SessionWorkspace, home *sandbox.BotHomeBinding) error {
+	if pod == nil {
+		return fmt.Errorf("sandbox/k8s: missing workspace pod")
+	}
+	if expected != nil && home != nil {
+		return fmt.Errorf("sandbox/k8s: incompatible session workspace")
+	}
+	// Only a retained, fully validated Bot public attachment may share this
+	// claim without being a Chat workspace. Never exempt a volume by name alone.
+	if err := b.validatePodBotHome(pod, home); err != nil {
+		return err
+	}
+	raw := pod.Annotations["astonish.io/session-workspace"]
+	if expected != nil {
+		if err := expected.Validate(); err != nil {
+			return err
+		}
+		var actual sandbox.SessionWorkspace
+		if json.Unmarshal([]byte(raw), &actual) != nil || actual != *expected || b.botStorage == nil || b.botStorage.Volume == "" || expected.Binding.BackendID != string(sandbox.BackendKindK8s) || expected.Binding.StorageInstanceID != b.botStorage.StorageInstanceID {
+			return fmt.Errorf("sandbox/k8s: workspace mount identity mismatch")
+		}
+	} else if raw != "" {
+		return fmt.Errorf("sandbox/k8s: unexpected workspace mount")
+	}
+	volumeCount, mountCount, envCount := 0, 0, 0
+	for _, v := range pod.Spec.Volumes {
+		shared := b.botStorage != nil && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == b.botStorage.Volume
+		if home != nil && v.Name == volumeBotHome {
+			continue // validatePodBotHome proved the exact public-only attachment.
+		}
+		if v.Name == "session-workspace" || shared {
+			volumeCount++
+			if expected == nil || v.Name != "session-workspace" || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != b.botStorage.Volume || v.PersistentVolumeClaim.ReadOnly || v.VolumeSource != (corev1.VolumeSource{PersistentVolumeClaim: v.PersistentVolumeClaim}) {
+				return fmt.Errorf("sandbox/k8s: conflicting shared workspace volume")
+			}
+		}
+	}
+	containers := append(append([]corev1.Container{}, pod.Spec.Containers...), pod.Spec.InitContainers...)
+	for i, c := range containers {
+		for _, m := range c.VolumeMounts {
+			if m.Name == "session-workspace" || m.MountPath == "/astonish/session-workspace" {
+				mountCount++
+				if expected == nil || i != 0 || !reflect.DeepEqual(m, corev1.VolumeMount{Name: "session-workspace", MountPath: "/astonish/session-workspace", SubPath: sessionWorkspacePublicSubpath(expected)}) {
+					return fmt.Errorf("sandbox/k8s: conflicting shared workspace mount")
+				}
+			}
+		}
+		for _, e := range c.Env {
+			if e.Name == "ASTONISH_SESSION_WORKSPACE" {
+				envCount++
+				if expected == nil || i != 0 || e.Value != expected.MountPath || e.ValueFrom != nil {
+					return fmt.Errorf("sandbox/k8s: conflicting workspace environment")
+				}
+			}
+		}
+	}
+	if expected != nil && (volumeCount != 1 || mountCount != 1 || envCount != 1) {
+		return fmt.Errorf("sandbox/k8s: missing or duplicate workspace attachment")
+	}
+	return nil
+}
+
+func sessionWorkspacePublicSubpath(w *sandbox.SessionWorkspace) string {
+	binding := w.Binding
+	scope := "users"
+	if binding.ResourceScope == store.FileResourceTeam {
+		scope = "teams"
+	}
+	return strings.Join([]string{"v1", "orgs", binding.OrgID, scope, binding.OwnerID, "sessions", binding.ResourceID, binding.Generation, "public"}, "/")
 }

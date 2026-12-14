@@ -28,6 +28,18 @@ func NewBotProposalCaptureTool(t tool.Tool) (tool.Tool, error) {
 	}
 	return &botProposalCapture{r}, nil
 }
+
+// BotProposalDeclarationSource exposes the nested processor only for the sealed
+// proposal adapter. Composition must recursively prove declaration purity; this
+// neither attests an arbitrary supplied processor is pure nor authorizes Run.
+func BotProposalDeclarationSource(t tool.Tool) (tool.Tool, bool) {
+	capture, ok := t.(*botProposalCapture)
+	if !ok || capture == nil {
+		return nil, false
+	}
+	return capture.proposalCaptureRunnable, true
+}
+
 func (t *botProposalCapture) ProcessRequest(ctx tool.Context, r *model.LLMRequest) error {
 	if err := t.proposalCaptureRunnable.ProcessRequest(ctx, r); err != nil {
 		return err

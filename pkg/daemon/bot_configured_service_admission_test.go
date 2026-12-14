@@ -21,6 +21,7 @@ import (
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/SAP/astonish/pkg/tools"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -40,7 +41,7 @@ func TestBotConfiguredServiceAdmissionHTTP(t *testing.T) {
 	defer tools.SetAllowPrivateNetworks(false)
 	for _, service := range []string{"a2a", "email", "drill"} {
 		for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
-			modes := []string{"interactive", "scheduled-exact-resume"}
+			modes := []string{"interactive", "scheduled-exact-resume", "durable-interactive"}
 			// Studio HTTP fixes ResourceScopePersonal independently of memoryScope;
 			// team memory is not a team-owned mailbox/session admission.
 			if scope == store.BotScopePersonal {
@@ -52,6 +53,11 @@ func TestBotConfiguredServiceAdmissionHTTP(t *testing.T) {
 				})
 			}
 		}
+	}
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		t.Run("revoked/"+string(scope), func(t *testing.T) {
+			runConfiguredServiceAdmissionVariant(t, "a2a", scope, "durable-interactive", "revoked")
+		})
 	}
 }
 
@@ -82,10 +88,11 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 		repo, pin = personal.Bots(), personal.SetSessionPin
 	}
 	var calls, prepared, cleaned atomic.Int32
+	const trustedCard = `{"name":"configured-service","description":"Controlled peer","url":"","version":"1","capabilities":{},"defaultInputModes":["text"],"defaultOutputModes":["text"],"skills":[]}`
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(r.URL.Path, ".well-known") {
-			fmt.Fprint(w, `{"name":"configured-service","description":"Controlled peer","url":"","version":"1","capabilities":{},"defaultInputModes":["text"],"defaultOutputModes":["text"],"skills":[]}`)
+			fmt.Fprint(w, trustedCard)
 			return
 		}
 		var req map[string]any
@@ -109,7 +116,9 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 			}
 		}
 	}
-	if err := team.A2AAgents().Save(auth, &store.A2AAgent{Name: "configured_service", URL: peer.URL, Timeout: "5s"}); err != nil {
+	// Settings Test/Refresh persists the trusted card before Bot catalog admission;
+	// ordinary Studio discovery serves the identical card from the peer above.
+	if err := team.A2AAgents().Save(auth, &store.A2AAgent{Name: "configured_service", URL: peer.URL, Timeout: "5s", CachedCard: []byte(trustedCard)}); err != nil {
 		t.Fatal(err)
 	}
 	home := testRetainedContentBackend(t, backend)
@@ -183,7 +192,11 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 	svc := &store.Services{Mode: store.ModePlatform, Platform: backend, TenantRouter: backend, Bots: team.Bots(), PersonalBots: personal.Bots(), Sessions: team.Sessions(), PersonalSessions: personal.Sessions(), PlatformMCPServers: backend.PlatformMCPServers(), TeamMCPServers: team.MCPServers(), A2AAgents: org.OrgA2AAgents(), TeamA2AAgents: team.A2AAgents(), PlatformSettings: backend.PlatformSettings(), Settings: team.Settings(), PersonalSettings: personal.PersonalSettings(), BotTurnRegistry: turns, BotInteractiveReady: true}
 	svc.Flows, svc.PersonalFlows = team.Flows(), personal.Flows()
 	svc.Credentials, svc.PersonalCredentials = team.Credentials(), personal.Credentials()
-	worker, err := NewBotWorker(BotWorkerConfig{Backend: backend, Sandbox: home, Pool: pool, WorkerID: "service-" + mode, TurnRegistry: turns, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+	mandatePolicy := newProductionBotMandatePolicy(backend, &config.AppConfig{})
+	if mode == "durable-interactive" {
+		svc.BotMandatePolicy = mandatePolicy
+	}
+	worker, err := NewBotWorker(BotWorkerConfig{ToolExecutionMode: classifiedBotExecutionMode(), MandatePolicy: mandatePolicy, Backend: backend, Sandbox: home, Pool: pool, WorkerID: "service-" + mode, TurnRegistry: turns, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 		return llm, nil
 	}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		prepared.Add(1)
@@ -199,7 +212,7 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 			return nil, err
 		}
 		copy := *shared
-		return &launcher.BotChatSafeResources{ChatConfig: local, ProviderFactory: provider.GetProvider, Catalog: &copy, WorkspaceDir: "/workspace", PolicyRuntime: productionBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned.Add(1) }}, nil
+		return &launcher.BotChatSafeResources{ChatConfig: local, ProviderFactory: provider.GetProvider, Catalog: &copy, WorkspaceDir: "/workspace", PolicyRuntime: classifiedBotPolicyRuntime(botLiveGuard{repo: repo, request: q}), VerifyIsolation: func(context.Context) error { return nil }, Cleanup: func() { cleaned.Add(1) }}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -212,15 +225,28 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 	router.HandleFunc("/bots/{botID}/approvals/{approvalID}/decision", api.BotApprovalDecisionHandler).Methods("POST")
 	router.HandleFunc("/bots/{botID}/runs/{runID}/resume", api.BotResumeRunHandler).Methods("POST")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, e := execution.WithPrincipal(r.Context(), principal)
+		requestPrincipal := principal
+		if r.Header.Get("X-Test-Actor") == "wrong" {
+			requestPrincipal.Subject = uuid.NewString()
+		}
+		c, e := execution.WithPrincipal(r.Context(), requestPrincipal)
 		if e != nil {
 			t.Error(e)
 			return
 		}
-		c, e = execution.WithAuthenticationEvidence(c, execution.AuthenticationEvidence{Method: execution.AuthMethodPlatformJWT, ExpiresAt: time.Now().Add(time.Hour)})
+		expires := time.Now().Add(time.Hour)
+		if r.Header.Get("X-Test-Evidence") == "expired" {
+			expires = time.Now().Add(10 * time.Millisecond)
+		}
+		c, e = execution.WithAuthenticationEvidence(c, execution.AuthenticationEvidence{Method: execution.AuthMethodPlatformJWT, ExpiresAt: expires})
 		if e != nil {
 			t.Error(e)
 			return
+		}
+		if r.Header.Get("X-Test-Evidence") == "expired" {
+			// The constructor rejects already-expired evidence. Let valid
+			// evidence expire before it reaches the approval transaction.
+			time.Sleep(20 * time.Millisecond)
 		}
 		c = store.WithServices(c, svc)
 		c = store.WithTenantContext(c, &store.TenantContext{UserID: owner, OrgSlug: "admission", TeamSlug: "team"})
@@ -237,6 +263,25 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 			t.Fatal(e)
 		}
 		r.Header.Set("Content-Type", "application/json")
+		if mode == "durable-interactive" && strings.Contains(path, "/approve-and-continue") && !strings.Contains(string(raw), "altered") && want == 202 {
+			for _, header := range []string{"X-Test-Actor", "X-Test-Evidence"} {
+				denied, _ := http.NewRequestWithContext(t.Context(), "POST", server.URL+path, strings.NewReader(string(raw)))
+				denied.Header.Set("Content-Type", "application/json")
+				if header == "X-Test-Actor" {
+					denied.Header.Set(header, "wrong")
+				} else {
+					denied.Header.Set(header, "expired")
+				}
+				response, err := server.Client().Do(denied)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response.Body.Close()
+				if response.StatusCode != 403 {
+					t.Fatalf("%s accepted: %d", header, response.StatusCode)
+				}
+			}
+		}
 		resp, e := server.Client().Do(r)
 		if e != nil {
 			t.Fatal(e)
@@ -295,13 +340,19 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 			t.Fatal(e)
 		}
 		var run store.BotRun
-		if mode == "interactive" {
+		if mode == "interactive" || mode == "durable-interactive" {
 			raw := post("/bots/"+b.ID.String()+"/messages?scope="+string(scope), map[string]any{"version": b.Version, "idempotency_key": mode, "instructions": task}, 202)
 			var receipt store.BotMessageReceipt
 			if e = json.Unmarshal(raw, &receipt); e != nil {
 				t.Fatal(e)
 			}
 			run = receipt.Run
+			if mode == "durable-interactive" {
+				persisted, err := repo.GetRun(auth, b.ID, run.ID)
+				if err != nil || persisted.MandateRef == nil {
+					t.Fatalf("production durable admission: %+v %v", persisted, err)
+				}
+			}
 		} else {
 			raw := admitConfiguredContinuousSchedule(t, auth, worker, repo, b, task)
 			if e = json.Unmarshal(raw, &run); e != nil {
@@ -405,7 +456,24 @@ func runConfiguredServiceAdmissionVariant(t *testing.T, service string, scope st
 				t.Fatal("approved service replayed")
 			}
 			wantAttempts = 2
-		} else if mode == "interactive" {
+		} else if mode == "interactive" || mode == "durable-interactive" {
+			if variant == "revoked" {
+				runtime, err := entstore.NewBotMandateRuntime(repo, mandatePolicy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := runtime.RevokeBotMandate(auth, *saved.MandateRef); err != nil {
+					t.Fatal(err)
+				}
+				if len(approvals) != 1 {
+					t.Fatal("missing pending exact action")
+				}
+				post("/bots/"+b.ID.String()+"/approvals/"+approvals[0].ID.String()+"/approve-and-continue?scope="+string(scope), map[string]any{"action_digest": approvals[0].ActionDigest}, 403)
+				if calls.Load() != 0 {
+					t.Fatal("revoked action dispatched")
+				}
+				return
+			}
 			saved, wantAttempts = configuredFixtureInteractiveActions(t, auth, worker, repo, b, run, scope, llm, llm.script, post)
 		} else if len(approvals) != 0 {
 			t.Fatalf("interactive approval mismatch: %+v", approvals)

@@ -47,6 +47,12 @@ func (s *SwappableLLM) Name() string {
 	return s.inner.Name()
 }
 
+// EstimateInputTokens snapshots the delegate without holding the swap lock
+// during provider work, just as generation does.
+func (s *SwappableLLM) EstimateInputTokens(ctx context.Context, req *model.LLMRequest) (int64, error) {
+	return EstimateModelInput(ctx, s.Inner(), req)
+}
+
 // GenerateContent implements model.LLM.
 func (s *SwappableLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	s.mu.RLock()

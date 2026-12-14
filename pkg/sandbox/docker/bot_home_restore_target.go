@@ -33,21 +33,37 @@ func (db *DockerBackend) CreateBotHomeRestoreTarget(ctx context.Context, scope s
 // CreateBotHomeRestoreTargetJournaled records the exact generation before Docker
 // can allocate it, including ambiguous transport failures.
 func (db *DockerBackend) CreateBotHomeRestoreTargetJournaled(ctx context.Context, scope sandbox.BotHomeScope, reserve func(*sandbox.BotHomeBinding) error) (*sandbox.BotHomeBinding, error) {
-	if err := scope.Validate(); err != nil {
-		return nil, err
+	if reserve == nil {
+		return nil, sandbox.ErrBotHomeUnsupported
 	}
-	b := &sandbox.BotHomeBinding{Scope: scope, Backend: sandbox.BackendKindDocker, Ref: botHomeVolume(scope) + "-restore-" + uuid.NewString()}
-	if err := reserve(b); err != nil {
-		return nil, err
-	}
-	// Unpredictable generation identity plus backend restore's empty-volume check
-	// means this never adopts either source storage or an interrupted target.
-	_, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "volume", "create", "--driver=local", "--label="+botHomeScopeLabel+"="+scope.Key(), "--label="+botHomeVersionLabel+"=1", b.Ref)
+	h, err := db.botStorage.NewBinding(scope, uuid.NewString())
 	if err != nil {
 		return nil, err
 	}
-	if err = db.validateBotHome(ctx, b); err != nil {
+	if err = reserve(h.Clone()); err != nil {
 		return nil, err
 	}
-	return b, nil
+	if err = db.botStorage.Ensure(ctx, h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// CreateBotHomeRestoreTargetFromSourceJournaled preserves the canonical session
+// identity and reserves a fresh exact generation before any service allocation.
+func (db *DockerBackend) CreateBotHomeRestoreTargetFromSourceJournaled(ctx context.Context, source *sandbox.BotHomeBinding, reserve func(*sandbox.BotHomeBinding) error) (*sandbox.BotHomeBinding, error) {
+	if reserve == nil {
+		return nil, sandbox.ErrBotHomeUnsupported
+	}
+	h, err := db.botStorage.NewRestoreBinding(source)
+	if err != nil {
+		return nil, err
+	}
+	if err = reserve(h.Clone()); err != nil {
+		return nil, err
+	}
+	if err = db.botStorage.Ensure(ctx, h); err != nil {
+		return nil, err
+	}
+	return h, nil
 }

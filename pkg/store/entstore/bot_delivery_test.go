@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/channels"
 	"github.com/SAP/astonish/pkg/execution"
@@ -43,6 +44,9 @@ func TestBotNotificationsScopedConfigurationAndRevokedDeferredSend(t *testing.T)
 					t.Fatal(err)
 				}
 				defer backend.Close()
+				if err := botfiles.NewMemory(t, nil).Install(backend); err != nil {
+					t.Fatal(err)
+				}
 				owner := uuid.New()
 				org := &store.Organization{ID: uuid.NewString(), Slug: "org-a", Name: "A", Status: "active"}
 				if err := backend.Organizations().Create(ctx, org); err != nil {

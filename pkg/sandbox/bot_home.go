@@ -77,6 +77,34 @@ func (b *BotHomeBinding) Equal(other *BotHomeBinding) bool {
 	return *b == *other
 }
 
+type botHomeCleanupScopeKey struct{}
+type botHomeCleanupScope struct {
+	binding BotHomeBinding
+	scope   store.BotScope
+}
+
+// WithBotHomeCleanupScope projects service-authorized SQL ownership for exact
+// retirement only. Tenant metadata on a personal Home is not team ownership.
+func WithBotHomeCleanupScope(ctx context.Context, binding *BotHomeBinding, scope store.BotScope) (context.Context, error) {
+	if binding == nil || binding.Validate() != nil || (scope != store.BotScopePersonal && scope != store.BotScopeTeam) || (scope == store.BotScopeTeam && binding.Scope.TeamID == "") {
+		return nil, store.ErrBotConflict
+	}
+	return context.WithValue(ctx, botHomeCleanupScopeKey{}, botHomeCleanupScope{*binding, scope}), nil
+}
+
+// BotHomeCleanupScopeFromContext rejects projections for another generation or
+// owner. Absence does not assert ownership; trusted callers may use their binding.
+func BotHomeCleanupScopeFromContext(ctx context.Context, binding *BotHomeBinding) (store.BotScope, bool, error) {
+	value, ok := ctx.Value(botHomeCleanupScopeKey{}).(botHomeCleanupScope)
+	if !ok {
+		return "", false, nil
+	}
+	if binding == nil || value.binding != *binding {
+		return "", true, store.ErrBotConflict
+	}
+	return value.scope, true, nil
+}
+
 // BotHomeBackend is optional. Ensure is idempotent and never adopts storage with
 // conflicting ownership. DestroySession must not delete the independent home.
 // Purging a home is deliberately not part of run/session cleanup.
@@ -84,6 +112,24 @@ func (b *BotHomeBinding) Equal(other *BotHomeBinding) bool {
 // replacement storage or starting compute. Ensure remains explicit provisioning.
 type BotHomeRecoveryBackend interface {
 	RecoverBotHome(context.Context, *BotHomeBinding) error
+}
+
+// BotHomeSourceRestoreBackend reserves a fresh generation of the exact source
+// canonical session before any allocation, without adopting source storage.
+type BotHomeSourceRestoreBackend interface {
+	CreateBotHomeRestoreTargetFromSourceJournaled(context.Context, *BotHomeBinding, func(*BotHomeBinding) error) (*BotHomeBinding, error)
+}
+
+// BotHomeOwnedSessionBackend provisions managed storage using the just-authorized
+// Bot ownership, independently of its tenant locator. It is optional; callers
+// must not fall back to inferred ownership when this capability fails.
+type BotHomeOwnedSessionBackend interface {
+	EnsureBotHomeOwnedSession(context.Context, BotHomeScope, store.BotScope, string) (*BotHomeBinding, error)
+}
+
+// BotHomeSessionBackend binds a newly provisioned Home to its durable session identity.
+type BotHomeSessionBackend interface {
+	EnsureBotHomeSession(context.Context, BotHomeScope, string) (*BotHomeBinding, error)
 }
 
 type BotHomeBackend interface {

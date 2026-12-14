@@ -24,6 +24,9 @@ func newPersonalClient(t *testing.T) *personalent.Client {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// Match the production SQLite router (and newTeamClient): concurrent
+	// writers queue on one connection instead of failing with SQLITE_BUSY.
+	db.SetMaxOpenConns(1)
 
 	for _, pragma := range []string{
 		"PRAGMA journal_mode=WAL",

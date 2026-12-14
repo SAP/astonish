@@ -2,19 +2,25 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
+	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
 	"google.golang.org/genai"
 )
 
 func TestBotEmployeeCapturePrivateContent(t *testing.T) {
-	ctx, service, _ := privateEvidenceService(t, privateEvidenceEvents(t))
+	ctx, service, reader := privateEvidenceService(t, privateEvidenceEvents(t))
 	w := store.NewBotAgentWorkState(store.BotWorkContract{BotID: service.req.Bot.ID, RunID: service.req.Run.ID, Version: service.req.Run.Version, Instructions: service.req.Instructions})
 	w.Candidate = &store.BotWorkCandidate{Text: "exact private bytes", Bodies: map[string]string{}}
 	if err := botEmployeeCaptureEvidence(ctx, service.req, service.resources, w); err != nil {
 		t.Fatal(err)
+	}
+	if reader.reads != 1 {
+		t.Fatalf("duplicate private hydration: transcript reads=%d want=1", reader.reads)
 	}
 	in := botContentInput(w)
 	if len(in.Sources) != 1 || in.Sources["source_1"] != "exact private bytes" {
@@ -61,5 +67,38 @@ func TestBotEmployeeCapturePrivateContentRejectsUntrusted(t *testing.T) {
 				t.Fatalf("untrusted private source captured: %+v", w)
 			}
 		})
+	}
+}
+
+func TestBotEmployeeCapturePrivateContentLongAndUntrustedBody(t *testing.T) {
+	events := privateEvidenceEvents(t)
+	ctx, service, reader := privateEvidenceService(t, events)
+	// Ordinary durable response: private binding scans once, then full resolver
+	// scans once regardless of how many public 16KiB chunks the body would need.
+	payload := strings.Repeat("verified bytes ", 5000)
+	response := map[string]any{"content": payload}
+	reader.rows = []store.BotTranscriptEvent{{Cursor: 1, Event: &session.Event{ID: "long-response", LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "tool", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "long", Name: "read_file", Response: response}}}}}}}}
+	raw, err := botCapturedResponseJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := store.BotWorkEvidenceReference{Ref: "capture:long", RunID: service.req.Run.ID, EventID: "long-response", CallID: "long", Digest: botAgentDigest(raw)}
+	w := store.NewBotAgentWorkState(store.BotWorkContract{BotID: service.req.Bot.ID, RunID: service.req.Run.ID, Version: service.req.Run.Version, Instructions: service.req.Instructions})
+	w.AgentWork.Evidence = []store.BotWorkEvidenceReference{ref, ref}
+	w.Candidate = &store.BotWorkCandidate{Text: "useful draft", Bodies: map[string]string{"tool-response:long": "forged cached summary"}}
+	serializations, hydrations := int64(0), int64(0)
+	ctx = entstore.WithBotExecutionCounterObserver(ctx, func(v entstore.BotExecutionCount) {
+		switch v.Counter {
+		case entstore.BotCounterResponseSerialization:
+			serializations += v.Count
+		case entstore.BotCounterEvidenceHydration:
+			hydrations += v.Count
+		}
+	})
+	if err := botEmployeeCaptureEvidence(ctx, service.req, service.resources, w); err != nil {
+		t.Fatal(err)
+	}
+	if reader.reads != 2 || serializations != 1 || hydrations != 1 || w.Candidate.Bodies["tool-response:long"] != string(raw) || w.Candidate.Digest != w.Candidate.ContentDigest() {
+		t.Fatalf("full response repeated or forged body reused: pages=%d serializations=%d hydrations=%d", reader.reads, serializations, hydrations)
 	}
 }

@@ -89,8 +89,11 @@ func (r *botRepository) progressMutation(ctx context.Context, tx botDB, m store.
 	if err != nil {
 		return nil, nil, err
 	}
-	if !progressBinding(saved).Matches(m.Binding) || progressRevision(saved) != m.ExpectedRevision {
-		return nil, nil, store.ErrBotConflict
+	if !progressBinding(saved).Matches(m.Binding) {
+		return nil, nil, fmt.Errorf("progress mutation binding (work current=%d requested=%d): %w", progressBinding(saved).WorkRevision, m.Binding.WorkRevision, store.ErrBotConflict)
+	}
+	if progressRevision(saved) != m.ExpectedRevision {
+		return nil, nil, fmt.Errorf("progress mutation checkpoint revision (current=%d requested=%d): %w", progressRevision(saved), m.ExpectedRevision, store.ErrBotConflict)
 	}
 	v, err := tx.ReadVersion(ctx, m.Binding.BotID, m.Binding.Version)
 	if err != nil {

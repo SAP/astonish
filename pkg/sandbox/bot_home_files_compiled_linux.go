@@ -24,11 +24,17 @@ import (
 // by trusted transport, never supplied by a model tool. It does not own the roots.
 // Errors after binary framing are returned only as process exit errors, never
 // appended to the body. Callers MUST join process exit even after consuming bytes.
-func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) (err error) {
-	p := &compiledHomeFiles{home: home, private: private, in: bufio.NewReaderSize(input, 65537), out: output}
+func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) error {
+	return runBotHomeFilesWithPolicy(home, private, input, output, RootIDMapV1)
+}
+func runBotHomeFilesWithPolicy(home, private *os.File, input io.Reader, output io.Writer, policy publicOwnershipPolicy) (err error) {
+	p := &compiledHomeFiles{policy: policy, home: home, private: private, in: bufio.NewReaderSize(input, 65537), out: output}
 	defer func() {
 		if err != nil && !p.streaming {
 			code := BotHomeFileFailed
+			if errors.Is(err, errHomeFileConflict) || errors.Is(err, unix.EEXIST) {
+				code = BotHomeFileConflict
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				code = BotHomeFileNotFound
 			}
@@ -38,6 +44,11 @@ func RunBotHomeFiles(home, private *os.File, input io.Reader, output io.Writer) 
 			err = errors.Join(err, p.emit(map[string]any{"error": BotHomeFileError{Code: code}}))
 		}
 	}()
+	if policy == NativeWorkloadV1 {
+		if err = validatePublicTree(home, policy, false); err != nil {
+			return err
+		}
+	}
 	line, e := p.in.ReadSlice('\n')
 	if e != nil || len(line) > 65536 {
 		return errors.New("invalid file request frame")
@@ -126,6 +137,7 @@ func OpenBotHomeFileRoots(mount *os.File, owner string, needPrivate, createPriva
 }
 
 var errHomeForbidden = errors.New("forbidden retained path")
+var errHomeFileConflict = errors.New("conflict")
 
 type homeFileRequest struct {
 	Op         string  `json:"op"`
@@ -157,6 +169,7 @@ type compiledHomeFiles struct {
 	out           io.Writer
 	q             homeFileRequest
 	streaming     bool
+	policy        publicOwnershipPolicy
 }
 
 func (p *compiledHomeFiles) emit(v any) error { return json.NewEncoder(p.out).Encode(v) }
@@ -168,7 +181,11 @@ func homeOpen(root *os.File, name string, flags int, mode uint32) (*os.File, err
 	if root == nil {
 		return nil, errHomeForbidden
 	}
-	fd, err := unix.Openat2(int(root.Fd()), name, &unix.OpenHow{Flags: uint64(flags | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK), Mode: uint64(mode), Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	flags |= unix.O_CLOEXEC | unix.O_NOFOLLOW
+	if flags&unix.O_PATH == 0 {
+		flags |= unix.O_NONBLOCK
+	}
+	fd, err := unix.Openat2(int(root.Fd()), name, &unix.OpenHow{Flags: uint64(flags), Mode: uint64(mode), Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +627,11 @@ func (p *compiledHomeFiles) write() error {
 	if err != nil {
 		return err
 	}
-	d, err := homeDir(root, parts[:len(parts)-1], true)
+	dirPolicy := RootIDMapV1
+	if !immutable {
+		dirPolicy = p.policy
+	}
+	d, err := publicDir(root, parts[:len(parts)-1], true, dirPolicy, p.private)
 	if err != nil {
 		return err
 	}
@@ -633,6 +654,9 @@ func (p *compiledHomeFiles) write() error {
 	}
 	defer f.Close()
 	defer unix.Unlinkat(int(d.Fd()), tmp, 0)
+	if err = assignNewPublic(f, dirPolicy); err != nil {
+		return err
+	}
 	h := sha256.New()
 	var reader io.Reader = p.in
 	if src != nil {
@@ -662,7 +686,7 @@ func (p *compiledHomeFiles) write() error {
 			if e != nil {
 				return e
 			}
-			return errors.New("conflict")
+			return errHomeFileConflict
 		}
 		if len(p.q.Expected) != 64 {
 			return errors.New("precondition required")
@@ -672,6 +696,9 @@ func (p *compiledHomeFiles) write() error {
 			return e
 		}
 		defer old.Close()
+		if e = checkPublicOwner(old, dirPolicy, false); e != nil {
+			return e
+		}
 		s, e := homeStat(old, true)
 		if e != nil {
 			return e
@@ -681,21 +708,21 @@ func (p *compiledHomeFiles) write() error {
 			return e
 		}
 		if got != p.q.Expected {
-			return errors.New("conflict")
+			return errHomeFileConflict
 		}
 		return homeUnchanged(old, s)
 	}
 	if err = precondition(); err != nil {
 		return err
 	}
-	if err = p.emit(map[string]bool{"commit": true}); err != nil {
+	if err = fileServiceEngineReady(p.out, []byte("{\"commit\":true}\n")); err != nil {
 		return err
 	}
 	commit, err := p.in.ReadSlice('\n')
 	if err != nil || string(commit) != "commit\n" {
 		return errors.New("commit denied")
 	}
-	again, err := homeDir(root, parts[:len(parts)-1], false)
+	again, err := publicDir(root, parts[:len(parts)-1], false, dirPolicy)
 	if err != nil {
 		return err
 	}
@@ -718,10 +745,19 @@ func (p *compiledHomeFiles) write() error {
 	if err != nil {
 		return err
 	}
+	if err = checkPublicOwner(staged, dirPolicy, false); err != nil {
+		staged.Close()
+		return err
+	}
 	s, err := homeStat(staged, true)
 	if err != nil {
 		staged.Close()
 		return err
+	}
+	original, e := homeStat(f, true)
+	if e != nil || original.Dev != s.Dev || original.Ino != s.Ino {
+		staged.Close()
+		return errHomeForbidden
 	}
 	got, err := homeDigest(staged)
 	if err == nil {
@@ -738,7 +774,12 @@ func (p *compiledHomeFiles) write() error {
 	if immutable || p.q.CreateOnly {
 		flags = unix.RENAME_NOREPLACE
 	}
-	if err = unix.Renameat2(int(d.Fd()), tmp, int(d.Fd()), base, flags); err != nil {
+	if flags == unix.RENAME_NOREPLACE {
+		err = renameNoReplace(int(d.Fd()), tmp, int(d.Fd()), base)
+	} else {
+		err = unix.Renameat2(int(d.Fd()), tmp, int(d.Fd()), base, flags)
+	}
+	if err != nil {
 		return err
 	}
 	if err = d.Sync(); err != nil {
@@ -784,7 +825,7 @@ func (p *compiledHomeFiles) write() error {
 // gcBarrier requests exactly one commit decision from the trusted caller. A
 // denied or malformed reply aborts the operation before anything is removed.
 func (p *compiledHomeFiles) gcBarrier() error {
-	if err := p.emit(map[string]bool{"commit": true}); err != nil {
+	if err := fileServiceEngineReady(p.out, []byte("{\"commit\":true}\n")); err != nil {
 		return err
 	}
 	reply, err := p.in.ReadSlice('\n')

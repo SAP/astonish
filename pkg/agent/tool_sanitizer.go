@@ -55,6 +55,44 @@ type sanitizedTool struct {
 	debugMode bool
 }
 
+// IsPureDeclarationTool reports whether request packing is known to use only
+// cached metadata. It is a closed concrete-type check, not an implementable
+// trust interface, and never invokes methods on the supplied tool.
+//
+// This attests declaration packing only: Run still requires all normal
+// authorization, credential, and sandbox checks. Unknown wrappers are rejected
+// even when they embed a recognized tool or advertise metadata-only behavior.
+func IsPureDeclarationTool(t tool.Tool) bool {
+	var seen map[*sanitizedTool]struct{}
+	for {
+		switch concrete := t.(type) {
+		case *sanitizedTool:
+			if concrete == nil {
+				return false
+			}
+			if _, exists := seen[concrete]; exists {
+				return false
+			}
+			if seen == nil {
+				seen = make(map[*sanitizedTool]struct{})
+			}
+			seen[concrete] = struct{}{}
+			t = concrete.Tool
+		case *executeToolBridge:
+			// Packs only its locally constructed static schema; resolving the
+			// deferred target and authorization happen exclusively in Run.
+			return concrete != nil
+		case *lazyProxyTool:
+			// Name and Declaration read only the private cached entry;
+			// Declaration decodes fresh schema maps on every call. Neither
+			// request processor calls Run or consults the supplied context.
+			return concrete != nil && concrete.entry != nil && concrete.toolset != nil
+		default:
+			return false
+		}
+	}
+}
+
 // Declaration returns a sanitized function declaration.
 func (t *sanitizedTool) Declaration() *genai.FunctionDeclaration {
 	dt, ok := t.Tool.(interface {

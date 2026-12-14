@@ -45,6 +45,9 @@ func marshalBotTranscriptEvent(event *session.Event, botID, sessionID uuid.UUID)
 	if event == nil {
 		return nil, store.ErrBotInvalid
 	}
+	if event.Actions.StateDelta[store.BotArtifactReadyKey] != nil {
+		return nil, store.ErrBotInvalid
+	}
 	if value, ok := event.Actions.StateDelta[store.BotFilePublicationKey]; ok {
 		return marshalBotFilePublication(event, value, botID, sessionID)
 	}

@@ -465,3 +465,22 @@ func TestWaitForShellSession_NilContext(t *testing.T) {
 		t.Fatalf("expected output 'done', got %q", result.Stdout)
 	}
 }
+
+// Review item 1: agent shell commands must never inherit the file-service
+// signing key, which grants cross-tenant file authority.
+func TestProcessManagerShellNeverSeesFileServiceKey(t *testing.T) {
+	t.Setenv("ASTONISH_FILE_SERVICE_KEY", "leak-canary-0123456789abcdef0123456789")
+	pm := NewProcessManager()
+	sess, err := pm.Start(`printf 'KEY=[%s]\n' "$ASTONISH_FILE_SERVICE_KEY"; env | grep -c ASTONISH_FILE_SERVICE_KEY || true`, "", 24, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && sess.IsRunning() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	out := string(sess.Output.Bytes())
+	if strings.Contains(out, "leak-canary") || !strings.Contains(out, "KEY=[]") {
+		t.Fatalf("shell environment exposed the signing key: %q", out)
+	}
+}

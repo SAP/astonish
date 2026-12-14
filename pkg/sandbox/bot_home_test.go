@@ -6,7 +6,45 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/store"
 )
+
+func TestBotHomeCleanupScopeExactBinding(t *testing.T) {
+	h := &BotHomeBinding{Scope: BotHomeScope{OrgID: "org", TeamID: "team", UserID: "user", BotID: "bot"}, Backend: BackendKindK8s, Ref: "generation-one"}
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		ctx, err := WithBotHomeCleanupScope(context.Background(), h, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, supplied, err := BotHomeCleanupScopeFromContext(ctx, h.Clone())
+		if err != nil || !supplied || got != scope {
+			t.Fatalf("scope projection: %s %v %v", got, supplied, err)
+		}
+		for _, mutate := range []func(*BotHomeBinding){
+			func(b *BotHomeBinding) { b.Ref = "generation-two" },
+			func(b *BotHomeBinding) { b.Scope.UserID = "foreign" },
+			func(b *BotHomeBinding) { b.Scope.TeamID = "foreign" },
+		} {
+			foreign := h.Clone()
+			mutate(foreign)
+			if _, supplied, err := BotHomeCleanupScopeFromContext(ctx, foreign); !supplied || !errors.Is(err, store.ErrBotConflict) {
+				t.Fatal("foreign cleanup projection accepted", err)
+			}
+		}
+	}
+	for _, scope := range []store.BotScope{"", "invalid"} {
+		if _, err := WithBotHomeCleanupScope(context.Background(), h, scope); !errors.Is(err, store.ErrBotConflict) {
+			t.Fatal("invalid cleanup scope accepted", err)
+		}
+	}
+	if _, err := WithBotHomeCleanupScope(context.Background(), nil, store.BotScopePersonal); !errors.Is(err, store.ErrBotConflict) {
+		t.Fatal("nil binding accepted", err)
+	}
+	if _, supplied, err := BotHomeCleanupScopeFromContext(context.Background(), h); supplied || err != nil {
+		t.Fatal("absent context asserted ownership")
+	}
+}
 
 func TestBotHomeScopeKeys(t *testing.T) {
 	scopes := []BotHomeScope{

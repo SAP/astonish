@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -146,6 +147,9 @@ func TestBotEmployeeHeldTextReleasePersistedProjection(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			env := setupMemoryHTTPAcceptance(t, &MockLLM{}, nil)
+			if err := botfiles.NewMemory(t, nil).Install(env.Store); err != nil {
+				t.Fatal(err)
+			}
 			org, err := env.Store.ForOrg(env.OrgSlug)
 			if err != nil {
 				t.Fatal(err)
@@ -316,7 +320,15 @@ func TestEmployeeWorkerApprovalOwnership(t *testing.T) {
 		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) { testEmployeeWorkerApprovalOwnership(t, interactive) })
 	}
 }
+func TestEmployeeWorkerControlApprovalOwnership(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) { testEmployeeWorkerApprovalOwnershipMode(t, interactive, true) })
+	}
+}
 func testEmployeeWorkerApprovalOwnership(t *testing.T, interactive bool) {
+	testEmployeeWorkerApprovalOwnershipMode(t, interactive, false)
+}
+func testEmployeeWorkerApprovalOwnershipMode(t *testing.T, interactive, controlled bool) {
 	ctx, req, _ := botChatTestRequest(t)
 	id := req.Policy.Identity()
 	if interactive {
@@ -348,9 +360,22 @@ func testEmployeeWorkerApprovalOwnership(t *testing.T, interactive bool) {
 		}
 		return &BotChatResources{Agent: agent.NewChatAgent(llm, []tool.Tool{read}, nil, r.Sessions, &agent.SystemPromptBuilder{}, false, false), AppName: studioChatAppName, Cleanup: func() {}}, nil
 	}
-	s := &botEmployeeChatService{req: req, resources: resources, capture: capture, workers: make(map[string]*botEmployeeWorker)}
+	s := &botEmployeeChatService{req: req, owner: ctx, resources: resources, capture: capture, workers: make(map[string]*botEmployeeWorker)}
 	defer s.close()
-	paused, err := s.Send(ctx, bot.EmployeeChatRequest{Message: "send exact"})
+	var paused *bot.EmployeeChatResult
+	if controlled {
+		receipt, e := s.Start(bot.WithEmployeeWorkerInvocation(ctx, bot.EmployeeWorkerInvocation{FunctionCallID: "approval-start", OriginalRun: &req}), bot.EmployeeWorkerStartRequest{Message: "send exact"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		snapshot, e := s.Await(ctx, bot.EmployeeWorkerAwaitRequest{WorkerID: receipt.Snapshot.WorkerID, ExpectedSequence: receipt.Snapshot.Sequence, Condition: bot.EmployeeWorkerWaitBoundary, WaitMillis: 1000})
+		if e != nil || snapshot.Lifecycle != store.BotWorkerWaitingApproval {
+			t.Fatalf("controlled approval %+v %v", snapshot, e)
+		}
+		paused = snapshot.Result
+	} else {
+		paused, err = s.Send(ctx, bot.EmployeeChatRequest{Message: "send exact"})
+	}
 	if err != nil || paused.Status != bot.EmployeeChatNeedsInput || calls.Load() != 0 {
 		t.Fatalf("pause %+v %v calls=%d", paused, err, calls.Load())
 	}
@@ -424,6 +449,12 @@ func testEmployeeWorkerApprovalOwnership(t *testing.T, interactive bool) {
 	result, err := restored.resumeWorker(ctx, w, repo.a.Action, nil)
 	if err != nil || result.Status != store.RunSucceeded || calls.Load() != 1 || repo.consumed != 1 {
 		t.Fatalf("resume %+v %v calls=%d consumed=%d", result, err, calls.Load(), repo.consumed)
+	}
+	if controlled {
+		state := restored.ledger.Workers[w.id]
+		if state.Lifecycle != store.BotWorkerCompleted {
+			t.Fatalf("approved control dispatch never settled: %+v", state)
+		}
 	}
 	if _, err := restored.resumeWorker(ctx, w, repo.a.Action, nil); !errors.Is(err, store.ErrBotForbidden) {
 		t.Fatalf("repeated resume %v", err)
@@ -767,7 +798,11 @@ func testEmployeeWorkerHistoryAndScope(t *testing.T, inheritedOverride bool) {
 	if service.workers[first.WorkerID].resources.Agent.LLM != llm {
 		t.Fatal("worker model decorator was not restored")
 	}
+	retained := service.workers[first.WorkerID].resources
 	second, err := service.Send(ctx, bot.EmployeeChatRequest{WorkerID: first.WorkerID, Message: "Explain the same source"})
+	if second != nil && (second.WorkerID != first.WorkerID || service.workers[first.WorkerID].resources != retained) {
+		t.Fatal("legacy follow-up rebuilt the original Chat resources")
+	}
 	if err != nil || second.PrivateText != "PRIVATE_FOLLOWUP" || calls.Load() != 1 {
 		t.Fatalf("follow-up %+v %v calls=%d", second, err, calls.Load())
 	}

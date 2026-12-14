@@ -41,10 +41,14 @@ func (b Bots) filePath(ref BotFileRef, action string) (string, error) {
 	}
 	suffix := "/" + ref.BotID.String() + "/files/" + action
 	if ref.ArtifactID != uuid.Nil {
-		if ref.RunID == uuid.Nil || ref.ReportSequence < 1 {
-			return "", store.ErrBotInvalid
+		if ref.ReportSequence == 0 {
+			suffix = fmt.Sprintf("/%s/artifacts/%s/%s", ref.BotID, ref.ArtifactID, action)
+		} else {
+			if ref.RunID == uuid.Nil || ref.ReportSequence < 1 {
+				return "", store.ErrBotInvalid
+			}
+			suffix = fmt.Sprintf("/%s/runs/%s/reports/%d/artifacts/%s/%s", ref.BotID, ref.RunID, ref.ReportSequence, ref.ArtifactID, action)
 		}
-		suffix = fmt.Sprintf("/%s/runs/%s/reports/%d/artifacts/%s/%s", ref.BotID, ref.RunID, ref.ReportSequence, ref.ArtifactID, action)
 	}
 	return b.path(suffix) + "&path=" + url.QueryEscape(ref.Path), nil
 }
@@ -65,6 +69,9 @@ func (b Bots) ReadBotFilePreview(ctx context.Context, ref BotFileRef) (*BotFileP
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &BotResponseError{StatusCode: resp.StatusCode, Cause: parseErrorResponse(resp)}
+	}
+	if ct := resp.Header.Get("Content-Type"); ct == "image/png" || ct == "image/jpeg" {
+		return &BotFilePreview{Content: "Image available (" + ct + "). Save to view with an image viewer."}, nil
 	}
 	// JSON may escape every byte, but no response may force an unbounded allocation.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 6*store.BotFilePreviewMaxBytes+65537))
@@ -162,4 +169,10 @@ func (b Bots) DownloadBotFile(ctx context.Context, ref BotFileRef, destination s
 		return err
 	}
 	return os.Link(f.Name(), destination)
+}
+
+func (b Bots) ListBotArtifacts(ctx context.Context, id uuid.UUID, cursor string) (*store.BotArtifactPage, error) {
+	var page store.BotArtifactPage
+	err := b.request(ctx, "GET", b.path("/"+id.String()+"/artifacts")+"&cursor="+url.QueryEscape(cursor)+"&limit=100", nil, &page)
+	return &page, err
 }

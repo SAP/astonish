@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
 	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -30,11 +32,12 @@ type RunDrillArgs struct {
 
 // RunDrillResult is the result of the run_drill tool.
 type RunDrillResult struct {
-	Status        string   `json:"status"`                   // "passed", "failed", "error"
-	Summary       string   `json:"summary"`                  // Human-readable summary line
-	Report        string   `json:"report"`                   // Full formatted report text
-	ManifestPath  string   `json:"manifest_path,omitempty"`  // tutorial scene_manifest.json when present
-	ArtifactPaths []string `json:"artifact_paths,omitempty"` // scene MP4s + manifest for Studio Files
+	Status        string                             `json:"status"`                  // "passed", "failed", "error"
+	Summary       string                             `json:"summary"`                 // Human-readable summary line
+	Report        string                             `json:"report"`                  // Full formatted report text
+	ManifestPath  string                             `json:"manifest_path,omitempty"` // tutorial scene_manifest.json when present
+	Artifacts     []*common.GeneratedArtifactReceipt `json:"artifacts,omitempty"`
+	ArtifactPaths []string                           `json:"artifact_paths,omitempty"` // scene MP4s + manifest for Studio Files
 }
 
 // ScopedDrillExecution supplies only invocation-local authority. NewExecutor must
@@ -428,6 +431,78 @@ func executeScopedDrillSuite(ctx tool.Context, deps *ScopedDrillExecution, suite
 	guard := &scopedDrillExecutor{ToolExecutor: executor, cancel: cancel}
 	runner := adrill.NewSuiteRunner(guard, nil, verbose)
 	runner.SetVars(map[string]string{"CONTAINER_IP": "localhost"})
+	var artifacts []*common.GeneratedArtifactReceipt
+	outputIndex := 0
+	if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+		runner.SetTutorialOutputCallback(func(finalCtx context.Context, output adrill.FinalizedTutorialOutput) error {
+			// Only paths returned by successful recorder completion enter this
+			// reader; no host filesystem or model-supplied output-path discovery.
+			paths := map[string]string{}
+			for _, recording := range output.Recordings {
+				if err := finalCtx.Err(); err != nil {
+					return err
+				}
+				if recording.Artifact != nil {
+					artifacts = append(artifacts, recording.Artifact)
+					paths[recording.Scene.Path] = recording.Artifact.Path
+					continue
+				}
+				if recording.Scene.Path == "" {
+					return fmt.Errorf("completed scene has no recording path")
+				}
+				open := common.CompletedRecordingReaderFromContext(finalCtx)
+				if open == nil {
+					return fmt.Errorf("scoped tutorial recording stream unavailable")
+				}
+				body, err := open(finalCtx, recording.Scene.Path)
+				if err != nil {
+					return err
+				}
+				data, readErr := io.ReadAll(io.LimitReader(body, (32<<20)+1))
+				closeErr := body.Close()
+				if readErr != nil {
+					return readErr
+				}
+				if closeErr != nil {
+					return closeErr
+				}
+				if len(data) == 0 || len(data) > 32<<20 {
+					return fmt.Errorf("tutorial recording exceeds size limit or is empty")
+				}
+				if err := finalCtx.Err(); err != nil {
+					return err
+				}
+				receipt, err := sink.Produce(finalCtx, common.GeneratedArtifactInput{Producer: "run_drill", CallID: ctx.FunctionCallID(), OutputIndex: outputIndex, Basename: adrill.SanitizeSceneFilename(recording.Scene.ID), MediaType: "video/mp4", SizeBytes: int64(len(data)), Body: bytes.NewReader(data)})
+				if err != nil {
+					return err
+				}
+				outputIndex++
+				artifacts = append(artifacts, receipt)
+				paths[recording.Scene.Path] = receipt.Path
+			}
+			// The final manifest refers to the saved immutable scene revisions.
+			output.Manifest.Scenes = append([]adrill.SceneClip(nil), output.Manifest.Scenes...)
+			for i := range output.Manifest.Scenes {
+				if saved, ok := paths[output.Manifest.Scenes[i].Path]; ok {
+					output.Manifest.Scenes[i].Path = saved
+				}
+			}
+			data, err := json.MarshalIndent(output.Manifest, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := finalCtx.Err(); err != nil {
+				return err
+			}
+			receipt, err := sink.Produce(finalCtx, common.GeneratedArtifactInput{Producer: "run_drill", CallID: ctx.FunctionCallID(), OutputIndex: outputIndex, Basename: "scene_manifest.json", MediaType: "application/json", SizeBytes: int64(len(data)), Body: bytes.NewReader(data)})
+			if err != nil {
+				return err
+			}
+			outputIndex++
+			artifacts = append(artifacts, receipt)
+			return nil
+		})
+	}
 	runner.SetLLMProvider(&scopedDrillLLM{provider: deps.LLM, guard: guard})
 	report, err := runner.RunSuite(runCtx, suite, tests)
 	if guard.terminal != nil {
@@ -449,7 +524,7 @@ func executeScopedDrillSuite(ctx tool.Context, deps *ScopedDrillExecution, suite
 	if report.Status != "passed" {
 		enrichReportWithFailureContext(&buf, report)
 	}
-	return RunDrillResult{Status: report.Status, Summary: report.Summary, Report: buf.String()}, nil
+	return RunDrillResult{Status: report.Status, Summary: report.Summary, Report: buf.String(), Artifacts: artifacts}, nil
 }
 
 // Executor failures (including policy and budget refusal) stop the whole suite,

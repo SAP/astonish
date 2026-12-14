@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,7 +228,7 @@ func (db *DockerBackend) resolveBotFileTarget(ctx context.Context, id string, b 
 // BindBotHomeSession deliberately performs no SQL or Docker IO. Codec callers
 // can bind a transaction-derived record without re-entering their repository.
 func (db *DockerBackend) BindBotHomeSession(b *sandbox.BotHomeBinding, id string) error {
-	if err := validateBotHomeReference(b); err != nil {
+	if _, err := db.botStorage.Binding(b); err != nil {
 		return err
 	}
 	if id == "" {
@@ -370,4 +371,51 @@ func (db *DockerBackend) botSessionExecCommand(ctx context.Context, target strin
 		return err
 	}
 	return cmd
+}
+
+func (db *DockerBackend) BotComputeAdmissionSpec(ctx context.Context, r store.BotExecutorReservation, spec sandbox.SessionSpec) (sandbox.SessionSpec, store.BotExecutorSubmissionIntent, error) {
+	h, err := sandbox.BotExecutorHome(r)
+	if err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	}
+	spec.SessionID, spec.BotHome = r.CanonicalSessionID, h
+	if spec.TemplateID == "" {
+		spec.TemplateID = sandbox.BaseTemplateID
+	}
+	if spec.Image == "" {
+		spec.Image = db.cfg.SandboxImage
+	}
+	chain, err := db.resolveLayerChain(spec.LayerChain, spec.TemplateID)
+	if err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	}
+	spec.LayerChain = strings.Split(chain, ",")
+	if meta, err := db.readSessionMetadata(spec.SessionID); err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	} else if meta != nil {
+		if err := db.validateBotExecutorRecipe(meta, spec); err != nil {
+			return spec, store.BotExecutorSubmissionIntent{}, err
+		}
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return spec, store.BotExecutorSubmissionIntent{}, err
+	}
+	owner := r.HomeScope.UserID
+	if r.Home.Scope == store.BotScopeTeam {
+		owner = r.HomeScope.TeamID
+	}
+	intent := store.BotExecutorSubmissionIntent{BotID: r.BotID, OrgID: r.HomeScope.OrgID, Scope: r.Home.Scope, OwnerID: owner, Backend: "docker", DeploymentLocator: db.executorDeployment(), ResourceName: containerName(spec.SessionID), RecipeDigest: fmt.Sprintf("%x", sha256.Sum256(raw)), Incarnation: uuid.New()}
+	spec.Labels = sandbox.BotExecutorLabels(r)
+	return spec, intent, nil
+}
+func (db *DockerBackend) BotComputeIdentity(ctx context.Context, r store.BotExecutorReservation, token sandbox.ComputeRunToken) (*store.BotExecutorIdentity, error) {
+	current, err := db.exactCompute(r.CanonicalSessionID, token)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.verifyComputePhysical(ctx, current); err != nil {
+		return nil, err
+	}
+	return &store.BotExecutorIdentity{Reservation: r, Backend: "docker", DeploymentLocator: db.executorDeployment(), ResourceName: containerName(r.CanonicalSessionID), ResourceID: current.physicalID}, nil
 }

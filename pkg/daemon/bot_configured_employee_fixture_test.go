@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -79,7 +80,7 @@ func configuredFixtureInteractiveActions(t *testing.T, ctx context.Context, work
 		post(path, map[string]any{"action_digest": "altered"}, 409)
 		post(path, body, 202)
 		if err := worker.Poll(ctx); err != nil {
-			t.Fatal(err)
+			t.Fatalf("approved continuation poll: %v", err)
 		}
 		saved, err = repo.GetRun(ctx, b.ID, run.ID)
 		if err != nil {
@@ -99,8 +100,8 @@ func configuredFixtureInteractiveActions(t *testing.T, ctx context.Context, work
 			t.Fatalf("interactive consume: run=%+v approvals=%+v", saved, approvals)
 		}
 		post(path, body, 409)
-		if err := worker.Poll(ctx); err != nil {
-			t.Fatal(err)
+		if err := worker.Poll(ctx); err != nil && !errors.Is(err, store.ErrBotConflict) {
+			t.Fatalf("no-replay poll: %v", err)
 		}
 	}
 	return saved, int32(2 * len(actions))

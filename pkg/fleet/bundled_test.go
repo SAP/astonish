@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,48 @@ func TestSoftwareDevelopmentSetupProfileUsesRawContentForFileCredentials(t *test
 	} {
 		if strings.Contains(credentialsPrompt, old) {
 			t.Fatalf("credentials prompt still contains old api_key file guidance %q\n\nPrompt:\n%s", old, credentialsPrompt)
+		}
+	}
+}
+
+func TestIsBundledYAMLNameSkipsHiddenSidecars(t *testing.T) {
+	cases := map[string]bool{
+		"software-dev.yaml":   true,
+		"generic.yml":         true,
+		"._software-dev.yaml": false,
+		".hidden.yaml":        false,
+		"_draft.yaml":         false,
+		"README.md":           false,
+	}
+	for name, want := range cases {
+		if got := isBundledYAMLName(name); got != want {
+			t.Errorf("isBundledYAMLName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestEnsureBundledWritesOnlyBundledYAML(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	written, err := EnsureBundled(dir)
+	if err != nil {
+		t.Fatalf("EnsureBundled: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written == 0 || written != len(entries) {
+		t.Fatalf("written=%d entries=%d", written, len(entries))
+	}
+	for _, entry := range entries {
+		if !isBundledYAMLName(entry.Name()) {
+			t.Fatalf("EnsureBundled wrote non-template entry %q", entry.Name())
+		}
+	}
+	for key := range BundledKeys() {
+		if strings.HasPrefix(key, ".") || strings.HasPrefix(key, "_") {
+			t.Fatalf("hidden sidecar loaded as bundled key %q", key)
 		}
 	}
 }

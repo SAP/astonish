@@ -44,7 +44,7 @@ func Execute() error {
 	// Check for updates — skip for non-interactive / structured-stdout
 	// subcommands where stdout is a protocol channel (e.g. "node" emits
 	// NDJSON) or already handles its own output ("version").
-	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "bots" {
+	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "bots" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" {
 		checkForUpdates()
 	}
 
@@ -108,6 +108,10 @@ func Execute() error {
 	case "sandbox":
 		mustNotBeRemote("sandbox")
 		return handleSandboxCommand(os.Args[2:])
+	case "run-supervisor":
+		return handleRunSupervisorCommand(os.Args[2:])
+	case "file-service":
+		return handleFileServiceCommand(os.Args[2:])
 	case "node":
 		return handleNodeCommand(os.Args[2:])
 	case "demo":

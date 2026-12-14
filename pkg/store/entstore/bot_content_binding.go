@@ -2,6 +2,7 @@ package entstore
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"path/filepath"
 
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -21,12 +22,17 @@ func botContentDirectory(dataDir string) string {
 }
 
 func newScopedBotContentCodec(directory, org, team string, homeBackend ...func() sandbox.BotHomeFilesBackend) *botContentCodec {
-	return &botContentCodec{OpenIntake: newBotIntakeOpener(directory, org, team), Open: func(ctx context.Context, id store.BotID) (store.BotContentStaging, error) {
+	return newScopedBotContentCodecWithStaging(org, team, func(ctx context.Context, scope store.BotContentScope) (store.BotContentStaging, error) {
+		return newBotDiskContent(directory, scope)
+	}, homeBackend...)
+}
+
+func newScopedBotContentCodecWithStaging(org, team string, open func(context.Context, store.BotContentScope) (store.BotContentStaging, error), homeBackend ...func() sandbox.BotHomeFilesBackend) *botContentCodec {
+	return &botContentCodec{OpenIntake: func(ctx context.Context, id, owner uuid.UUID, scope store.BotScope) (store.BotContentStaging, error) {
+		return open(ctx, botIntakeScope(org, team, id, owner, scope))
+	}, Open: func(ctx context.Context, id store.BotID) (store.BotContentStaging, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		if directory == "" {
-			return nil, store.ErrBotUnsupported
 		}
 		lookup, ok := ctx.Value(botContentLookupKey{}).(botContentLookup)
 		if !ok {
@@ -45,7 +51,7 @@ func newScopedBotContentCodec(directory, org, team string, homeBackend ...func()
 		if row.Bot.ID != id {
 			return nil, store.ErrBotForbidden
 		}
-		staging, err := newBotDiskContent(directory, scope)
+		staging, err := open(ctx, scope)
 		if err != nil {
 			return nil, err
 		}

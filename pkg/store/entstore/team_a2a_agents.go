@@ -21,7 +21,13 @@ type teamA2AAgentStore struct {
 var _ store.A2AAgentStore = (*teamA2AAgentStore)(nil)
 
 func (s *teamA2AAgentStore) List(ctx context.Context) ([]store.A2AAgent, error) {
-	agents, err := s.client.A2aAgent.Query().
+	// Mandate catalog reads must see the current Bot transaction without
+	// reentering its single-connection pool. Never route another team's client.
+	client := s.client
+	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
+		client = tx.current
+	}
+	agents, err := client.A2aAgent.Query().
 		Order(a2aagent.ByName()).
 		All(ctx)
 	if err != nil {

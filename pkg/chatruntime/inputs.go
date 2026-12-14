@@ -37,6 +37,7 @@ const (
 // BuildOptions contains already-authenticated identity and explicitly scoped dependencies.
 // FallbackForbidden never consults host credentials, config, or tool caches.
 type BuildOptions struct {
+	SessionWorkspaceBinding *store.FileStorageBinding
 	// ProviderFactory is request-scoped; nil in strict mode never resolves host providers.
 	ProviderFactory        func(context.Context, string, string, *config.AppConfig) (model.LLM, error)
 	Principal              execution.Principal
@@ -82,7 +83,15 @@ func Build(ctx context.Context, o BuildOptions) (*Inputs, error) {
 	return BuildScopedChatRuntimeInputs(ctx, o)
 }
 
-func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs, error) {
+// PreflightAuthority validates identity and current directory authority without
+// preparing credentials, tools, models, or compute. Build and Bind still recheck
+// authority; a successful preflight is not a reusable authorization grant.
+func PreflightAuthority(ctx context.Context, o BuildOptions) error {
+	_, err := preflightAuthority(ctx, o)
+	return err
+}
+
+func preflightAuthority(ctx context.Context, o BuildOptions) (*liveAuthority, error) {
 	if err := o.Principal.Validate(); err != nil {
 		return nil, err
 	}
@@ -101,7 +110,11 @@ func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs,
 	if o.Services == nil && o.FallbackPolicy == FallbackForbidden {
 		return nil, fmt.Errorf("scoped services required")
 	}
-	authority, err := newLiveAuthority(ctx, o.Services, o.ResourceScope, o.Principal)
+	return newLiveAuthority(ctx, o.Services, o.ResourceScope, o.Principal)
+}
+
+func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs, error) {
+	authority, err := preflightAuthority(ctx, o)
 	if err != nil {
 		return nil, err
 	}

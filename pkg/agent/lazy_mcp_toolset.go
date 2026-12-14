@@ -38,6 +38,14 @@ const (
 	mcpRetryBackoff = 2 * time.Second
 )
 
+type mcpSessionWork struct {
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closing   bool
+	closeDone chan struct{}
+	closeErr  error
+}
+
 // sessionMCPState holds MCP server state for a single session.
 // In sandbox mode, each logical session gets its own MCP process, but delegates
 // can share the parent's physical sandbox. State and cleanup stay logical.
@@ -140,7 +148,12 @@ type LazyMCPToolset struct {
 	// --- Sandbox mode state (per-session MCP servers) ---
 	// perSession is keyed by session ID and holds the MCP state for each session.
 	// Protected by mu. Only populated when sandboxBackend is set.
-	perSession map[string]*sessionMCPState
+	perSession   map[string]*sessionMCPState
+	workMu       sync.Mutex
+	sessionWork  map[string]*mcpSessionWork
+	closingAll   bool
+	closeAllDone chan struct{}
+	closeAllErr  error
 }
 
 // NewLazyMCPToolset creates a toolset that uses cached metadata for declarations
@@ -270,6 +283,50 @@ func (l *LazyMCPToolset) Tools(_ adkagent.ReadonlyContext) ([]tool.Tool, error) 
 // automatically retry up to maxMCPRetries times with mcpRetryBackoff between
 // attempts. Permanent errors are returned immediately without retry.
 func (l *LazyMCPToolset) ensureServerStarted(ctx context.Context, sessionID string) error {
+	if l.isSandboxMode() {
+		for {
+			l.workMu.Lock()
+			if l.closingAll {
+				l.workMu.Unlock()
+				return fmt.Errorf("MCP toolset is closing")
+			}
+			if l.sessionWork == nil {
+				l.sessionWork = make(map[string]*mcpSessionWork)
+			}
+			work := l.sessionWork[sessionID]
+			if work != nil && work.closing {
+				l.workMu.Unlock()
+				return fmt.Errorf("MCP session is closing")
+			}
+			if work != nil && work.done != nil {
+				done := work.done
+				l.workMu.Unlock()
+				select {
+				case <-done:
+					continue
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if work == nil {
+				work = &mcpSessionWork{}
+				l.sessionWork[sessionID] = work
+			}
+			startupCtx, cancel := context.WithCancel(ctx)
+			work.cancel, work.done = cancel, make(chan struct{})
+			done := work.done
+			l.workMu.Unlock()
+			defer func() {
+				cancel()
+				l.workMu.Lock()
+				work.cancel, work.done = nil, nil
+				close(done)
+				l.workMu.Unlock()
+			}()
+			ctx = startupCtx
+			break
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -348,7 +405,10 @@ func (l *LazyMCPToolset) readySandboxTools(ctx context.Context, logicalID, owner
 			return nil
 		}
 		if state.transport != nil {
-			_ = state.transport.Close()
+			if err := state.transport.CloseRun(ctx); err != nil {
+				state.permanent, state.startErr = true, err
+				return err
+			}
 		}
 	}
 	for attempt := 0; ; attempt++ {
@@ -495,28 +555,28 @@ func (l *LazyMCPToolset) startInSandbox(ctx context.Context, sessionID, ownerID 
 		Transport: transport,
 	})
 	if err != nil {
-		transport.Close()
+		closeErr := transport.CloseRun(ctx)
 		stderr := mcp.DiagnosticStderrForServer(stderrBuf, serverCfg)
 		stdout := mcp.DiagnosticOutputForServer(transport.StdoutDiagnostics, serverCfg)
 		startErr := fmt.Errorf("failed to create toolset for MCP server '%s' in sandbox: %w (stderr: %s, stdout: %s)", l.serverName, err, stderr, stdout)
 		attrs := mcp.FailureLogAttrs(l.serverName, serverCfg, startErr, stderrBuf)
 		attrs = append(attrs, "stdout", stdout)
 		slog.Warn("sandbox MCP server startup failed", attrs...)
-		return l.setSessionError(sessionID, startErr)
+		return l.recordSandboxStartFailure(sessionID, transport, errors.Join(startErr, closeErr), closeErr)
 	}
 
 	// Resolve all tools from the live server
 	minCtx := &minimalReadonlyContext{Context: ctx}
 	liveToolList, err := toolset.Tools(minCtx)
 	if err != nil {
-		transport.Close()
+		closeErr := transport.CloseRun(ctx)
 		stderr := mcp.DiagnosticStderrForServer(stderrBuf, serverCfg)
 		stdout := mcp.DiagnosticOutputForServer(transport.StdoutDiagnostics, serverCfg)
 		toolsErr := fmt.Errorf("failed to get tools from MCP server '%s' in sandbox: %w (stderr: %s, stdout: %s)", l.serverName, err, stderr, stdout)
 		attrs := mcp.FailureLogAttrs(l.serverName, serverCfg, toolsErr, stderrBuf)
 		attrs = append(attrs, "stdout", stdout)
 		slog.Warn("sandbox MCP server tool listing failed", attrs...)
-		return l.setSessionError(sessionID, toolsErr)
+		return l.recordSandboxStartFailure(sessionID, transport, errors.Join(toolsErr, closeErr), closeErr)
 	}
 
 	liveTools := make(map[string]tool.Tool, len(liveToolList))
@@ -540,6 +600,14 @@ func (l *LazyMCPToolset) startInSandbox(ctx context.Context, sessionID, ownerID 
 	}
 
 	return nil
+}
+
+// Failed cleanup remains attached to the logical session and blocks retries.
+func (l *LazyMCPToolset) recordSandboxStartFailure(sessionID string, transport *sandbox.BackendMCPTransport, err, closeErr error) error {
+	l.setSessionError(sessionID, err)
+	l.perSession[sessionID].transport = transport
+	l.perSession[sessionID].permanent = closeErr != nil
+	return err
 }
 
 // setSessionError records a startup error for a session. Caller must hold l.mu.
@@ -585,41 +653,123 @@ func (l *LazyMCPToolset) getLiveTool(ctx context.Context, name string, sessionID
 	return t, nil
 }
 
-// Cleanup closes all MCP server connections.
+// Cleanup preserves the legacy best-effort API. Release decisions must use CloseRun.
 func (l *LazyMCPToolset) Cleanup() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	// Host mode cleanup
-	if l.manager != nil {
-		l.manager.Cleanup()
-		l.manager = nil
+	if err := l.CloseRun(context.Background()); err != nil {
+		slog.Warn("MCP cleanup failed", "component", "lazy-mcp", "server", l.serverName, "error", err)
 	}
-
-	// Sandbox mode cleanup: close all per-session transports
-	for sid, state := range l.perSession {
-		if state.transport != nil {
-			if err := state.transport.Close(); err != nil {
-				slog.Warn("failed to close container transport", "component", "lazy-mcp", "server", l.serverName, "session", sid, "error", err)
-			}
-		}
-	}
-	l.perSession = nil
 }
 
-// CleanupSession closes the MCP server connection for a specific session.
-// Used when a session is deleted or its container is being destroyed.
-func (l *LazyMCPToolset) CleanupSession(sessionID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if state, ok := l.perSession[sessionID]; ok {
-		if state.transport != nil {
-			if err := state.transport.Close(); err != nil {
-				slog.Warn("failed to close container transport", "component", "lazy-mcp", "server", l.serverName, "session", sessionID, "error", err)
+// CloseRun cancels and joins sandbox startup and transport work. Host manager
+// cleanup has no error-returning join contract and cannot attest safe release.
+func (l *LazyMCPToolset) CloseRun(ctx context.Context) error {
+	l.workMu.Lock()
+	l.closingAll = true
+	if l.closeAllDone == nil {
+		l.closeAllDone = make(chan struct{})
+		ids := make(map[string]bool)
+		for id, work := range l.sessionWork {
+			ids[id] = true
+			if work.cancel != nil {
+				work.cancel()
 			}
 		}
-		delete(l.perSession, sessionID)
+		go func() {
+			l.mu.Lock()
+			for id := range l.perSession {
+				ids[id] = true
+			}
+			host := l.manager != nil
+			if host {
+				l.manager.Cleanup()
+				l.manager = nil
+			}
+			l.mu.Unlock()
+			var err error
+			for id := range ids {
+				err = errors.Join(err, l.CleanupSessionRun(context.Background(), id))
+			}
+			if host {
+				err = errors.Join(err, fmt.Errorf("host MCP cleanup cannot attest joined shutdown"))
+			}
+			l.workMu.Lock()
+			l.closeAllErr = err
+			close(l.closeAllDone)
+			l.workMu.Unlock()
+		}()
+	}
+	done := l.closeAllDone
+	l.workMu.Unlock()
+	select {
+	case <-done:
+		l.workMu.Lock()
+		defer l.workMu.Unlock()
+		return l.closeAllErr
+	case <-ctx.Done():
+		return fmt.Errorf("MCP toolset shutdown not joined: %w", ctx.Err())
+	}
+}
+
+// CleanupSession retains the existing callback signature for legacy callers.
+func (l *LazyMCPToolset) CleanupSession(sessionID string) {
+	if err := l.CleanupSessionRun(context.Background(), sessionID); err != nil {
+		slog.Warn("MCP session cleanup failed", "component", "lazy-mcp", "server", l.serverName, "session", sessionID, "error", err)
+	}
+}
+
+// CleanupSessionRun seals this logical session, cancels startup and joins it
+// outside the startup mutex. Failed joins retain state and prohibit replacement.
+// A successful host-side join is not descendant-containment proof.
+func (l *LazyMCPToolset) CleanupSessionRun(ctx context.Context, sessionID string) error {
+	l.workMu.Lock()
+	if l.sessionWork == nil {
+		l.sessionWork = make(map[string]*mcpSessionWork)
+	}
+	work := l.sessionWork[sessionID]
+	if work == nil {
+		work = &mcpSessionWork{}
+		l.sessionWork[sessionID] = work
+	}
+	if work.closeDone == nil {
+		work.closing, work.closeDone = true, make(chan struct{})
+		if work.cancel != nil {
+			work.cancel()
+		}
+		startupDone := work.done
+		go func() {
+			if startupDone != nil {
+				<-startupDone
+			}
+			l.mu.Lock()
+			state := l.perSession[sessionID]
+			l.mu.Unlock()
+			var err error
+			if state != nil && state.transport != nil {
+				err = state.transport.Close()
+			}
+			if err == nil {
+				l.mu.Lock()
+				delete(l.perSession, sessionID)
+				l.mu.Unlock()
+			}
+			l.workMu.Lock()
+			work.closeErr = err
+			close(work.closeDone)
+			if err == nil {
+				delete(l.sessionWork, sessionID)
+			}
+			l.workMu.Unlock()
+		}()
+	}
+	done := work.closeDone
+	l.workMu.Unlock()
+	select {
+	case <-done:
+		l.workMu.Lock()
+		defer l.workMu.Unlock()
+		return work.closeErr
+	case <-ctx.Done():
+		return fmt.Errorf("MCP session shutdown not joined: %w", ctx.Err())
 	}
 }
 
@@ -890,7 +1040,7 @@ func (p *lazyProxyTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 	}
 	result, err := runner.Run(ctx, args)
 	if transport != nil && (transport.IsClosed() || isTransientMCPError(err)) {
-		_ = transport.Close()
+		err = errors.Join(err, transport.CloseRun(ctx))
 	}
 	return result, err
 }

@@ -3,6 +3,7 @@ package entstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -35,18 +36,43 @@ func (c *botContentCodec) intakeContent(ctx context.Context, b *store.BotUnfinis
 	if c == nil || c.OpenIntake == nil {
 		return nil, store.ErrBotUnsupported
 	}
-	disk, err := c.OpenIntake(ctx, b.ID, b.OwnerID, b.Scope)
+	probe, err := c.OpenIntake(ctx, b.ID, b.OwnerID, b.Scope)
 	if err != nil {
+		if probe != nil {
+			err = errors.Join(err, probe.Close())
+		}
 		return nil, err
 	}
-	scoped, ok := disk.(*botDiskContent)
-	if !ok {
-		disk.Close()
+	if probe == nil {
 		return nil, store.ErrBotUnsupported
 	}
-	scope := scoped.scope
-	if err := disk.Close(); err != nil {
-		return nil, err
+	var scope store.BotContentScope
+	switch scoped := probe.(type) {
+	case *botDiskContent:
+		scope = scoped.scope
+	case *botServiceContent:
+		scope = scoped.scope
+	default:
+		return nil, errors.Join(store.ErrBotUnsupported, probe.Close())
+	}
+	closeErr := probe.Close()
+	if b.ID == uuid.Nil || b.OwnerID == uuid.Nil || scope.Validate() != nil || scope.IntakeID != b.ID || scope.OwnerID != b.OwnerID.String() || scope.BotID != uuid.Nil {
+		return nil, errors.Join(store.ErrBotInvalid, closeErr)
+	}
+	switch b.Scope {
+	case store.BotScopePersonal:
+		if scope.OrgID != "" && scope.TeamID != personalSchemaName(scope.OwnerID) {
+			return nil, errors.Join(store.ErrBotInvalid, closeErr)
+		}
+	case store.BotScopeTeam:
+		if scope.OrgID == "" || scope.TeamID == personalSchemaName(scope.OwnerID) {
+			return nil, errors.Join(store.ErrBotInvalid, closeErr)
+		}
+	default:
+		return nil, errors.Join(store.ErrBotInvalid, closeErr)
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	return &botIndependentContent{Scope: scope, Open: func(ctx context.Context) (store.BotContentStaging, error) {
 		return c.OpenIntake(ctx, b.ID, b.OwnerID, b.Scope)

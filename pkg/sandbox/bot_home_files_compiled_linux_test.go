@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/pkg/store"
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
@@ -872,5 +873,30 @@ func TestCompiledHomeFilesProtocol(t *testing.T) {
 		if err == nil || !bytes.Contains(out, []byte(`"forbidden"`)) {
 			t.Fatalf("unsafe %s: %q %v", name, out, err)
 		}
+	}
+}
+
+func TestCompiledHomeFilesCreateOnlyConflictFrame(t *testing.T) {
+	home, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer home.Close()
+	q := "{\"op\":\"write\",\"path\":\"proof.txt\",\"size\":3,\"create_only\":true}\n"
+	var out bytes.Buffer
+	if err := RunBotHomeFiles(home, nil, strings.NewReader(q+"abccommit\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := RunBotHomeFiles(home, nil, strings.NewReader(q+"xyzcommit\n"), &out); err == nil {
+		t.Fatal("existing file replaced")
+	}
+	var ready BotHomeFileCommitReady
+	if err := DecodeBotHomeFileLine(out.Bytes(), &ready); !errors.Is(err, store.ErrBotConflict) {
+		t.Fatalf("conflict frame: %q %v", out.Bytes(), err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home.Name(), "proof.txt"))
+	if err != nil || string(raw) != "abc" {
+		t.Fatalf("changed original: %q %v", raw, err)
 	}
 }

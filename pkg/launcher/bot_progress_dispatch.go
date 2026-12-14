@@ -118,7 +118,9 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	if !bot.ProgressExecutionEnabled(b.req) {
 		result, err := run(ctx, args)
 		provenance := bot.ToolInvocationUnknown
-		if botProgressReadOnly(ctx, t, args) {
+		if replaced, ok := botComputeReplacedResult(t, err); ok {
+			result, err, provenance = replaced, nil, bot.ToolInvocationComputeReplaced
+		} else if botProgressReadOnly(ctx, t, args) {
 			provenance = bot.ToolInvocationPinnedRead
 		} else if botShellProcessExited(t, args, result, err) {
 			provenance = bot.ToolInvocationExitedProcess
@@ -138,6 +140,13 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	entstore.EndImmutableReadWindow(ctx)
 	observe := entstore.ObserveBotExecutionStage(ctx, entstore.BotStageTool)
 	result, callErr := run(preserveBotToolBinding(ctx, botProgressToolContext{Context: ctx, call: call}), args)
+	computeReplaced := false
+	if replaced, ok := botComputeReplacedResult(t, callErr); ok && call.Err() == nil {
+		// The effect was confined to the Bot's own sandbox and files, which
+		// remain inspectable on the replacement compute. Settle the dispatch and
+		// return feedback the agent can act on instead of fencing the run.
+		result, callErr, computeReplaced = replaced, nil, true
+	}
 	observe(errors.Join(callErr, call.Err()))
 	if ctx.Err() == nil && callErr == nil {
 		entstore.BeginImmutableReadWindow(ctx)
@@ -156,7 +165,9 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	// A completed failed invocation is recoverable only with typed read provenance.
 	provenance := bot.ToolInvocationUnknown
-	if outcome == store.BotProgressDispatchSettled {
+	if computeReplaced {
+		provenance = bot.ToolInvocationComputeReplaced
+	} else if outcome == store.BotProgressDispatchSettled {
 		provenance = bot.ToolInvocationPinnedRead
 	} else if botShellProcessExited(t, args, result, callErr) {
 		// A one-shot sandbox shell whose process exited (or was killed at its
@@ -260,6 +271,29 @@ func botProgressPinnedRead(t botRunnableTool, args any) bool {
 		return method == "" || method == "GET" || method == "HEAD"
 	}
 	return false
+}
+
+// botComputeRestartedMessage is the feedback the agent receives when its
+// sandbox compute was lost during a call and replaced.
+const botComputeRestartedMessage = "The compute environment was restarted; /workspace and installed packages are preserved. This command did not finish and may have partly run - check its outputs before re-running it."
+
+// botComputeReplacedResult converts the in-process typed replacement error of a
+// trusted sandbox tool into agent feedback. Result JSON can never mint it.
+func botComputeReplacedResult(t botRunnableTool, err error) (map[string]any, bool) {
+	if err == nil || !errors.Is(err, sandbox.ErrComputeReplaced) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, false
+	}
+	switch t.(type) {
+	case *botSandboxTool, *sandbox.NodeTool, *botHTTPTool:
+	default:
+		return nil, false
+	}
+	result := map[string]any{"compute_restarted": true, "completed": false, "success": false, "message": botComputeRestartedMessage}
+	var replaced *sandbox.ComputeReplacedError
+	if errors.As(err, &replaced) {
+		result["cause"] = string(replaced.Cause)
+	}
+	return result, true
 }
 
 // botShellProcessExited proves only that the trusted sandbox shell transport

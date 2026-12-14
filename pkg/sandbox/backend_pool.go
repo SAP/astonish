@@ -110,6 +110,9 @@ type backendNodeClient struct {
 	lifecycle     *ComputeLifecycle
 	lease         ComputeLease
 	computeConfig BackendPoolComputeConfig
+	// successors maps a replaced (lost) run token to its replacement lease, so
+	// views captured before replacement follow the same admitted run.
+	successors map[ComputeRunToken]ComputeLease
 
 	mu                    sync.Mutex
 	state                 backendReadinessState
@@ -373,7 +376,20 @@ func (c *backendNodeClient) Call(sessionID, toolName string, args map[string]int
 	return c.callRun(sessionID, toolName, args, managed, lease)
 }
 
+// callRun dispatches once. When a managed Bot run's compute is lost (gone,
+// unresponsive or out of processes), the exact incarnation is replaced after
+// this call's operation has been released, and the caller receives
+// ErrComputeReplaced. The interrupted command is never replayed.
 func (c *backendNodeClient) callRun(sessionID, toolName string, args map[string]interface{}, managed bool, lease ComputeLease) (json.RawMessage, error) {
+	raw, err := c.callRunOnce(sessionID, toolName, args, managed, lease)
+	var lost *ComputeLostError
+	if managed && errors.As(err, &lost) {
+		return nil, c.replaceLost(lost)
+	}
+	return raw, err
+}
+
+func (c *backendNodeClient) callRunOnce(sessionID, toolName string, args map[string]interface{}, managed bool, lease ComputeLease) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), backendExecTimeout)
 	defer cancel()
 	if managed {
@@ -419,7 +435,11 @@ func (c *backendNodeClient) callRun(sessionID, toolName string, args map[string]
 	c.mu.Unlock()
 	res, err := c.backend.Exec(ctx, owner, spec)
 	if err != nil {
-		return nil, fmt.Errorf("backend exec: %w", err)
+		err = fmt.Errorf("backend exec: %w", err)
+		if managed {
+			return nil, c.classifyComputeLoss(ctx, owner, lease, err, nil, nil)
+		}
+		return nil, err
 	}
 
 	if len(res.Stderr) > 0 {
@@ -434,7 +454,110 @@ func (c *backendNodeClient) callRun(sessionID, toolName string, args map[string]
 	//   {"id":"1","result":...}  OR  {"id":"1","error":"..."}\n
 	// Skip any line that lacks an "id" field (so the ready line is ignored
 	// regardless of ordering), take the first line that has one.
-	return parseNodeResponse(res.Stdout, res.ExitCode)
+	raw, err := parseNodeResponse(res.Stdout, res.ExitCode)
+	if err != nil && managed && errors.Is(err, errNoNodeResponse) {
+		return nil, c.classifyComputeLoss(ctx, owner, lease, err, res.Stdout, res.Stderr)
+	}
+	return raw, err
+}
+
+// computeProbeTimeout bounds the liveness probe that separates an ordinary
+// failed command from compute that can no longer run anything.
+const computeProbeTimeout = 5 * time.Second
+
+// classifyComputeLoss returns execErr unchanged unless the session is gone or
+// stopped, or a bounded /bin/true probe also fails. It never retries the call.
+func (c *backendNodeClient) classifyComputeLoss(ctx context.Context, owner string, lease ComputeLease, execErr error, stdout, stderr []byte) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return execErr // the run was cancelled or released, not lost
+	}
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeProbeTimeout)
+	defer cancel()
+	var cause ComputeLostCause
+	if state, err := c.backend.SessionState(probeCtx, owner); err == nil && (state == SessionStateGone || state == SessionStateStopped) {
+		cause = ComputeLostGone
+	} else {
+		res, perr := c.backend.Exec(probeCtx, owner, ExecSpec{Command: []string{"/bin/true"}})
+		if perr == nil && res != nil && res.ExitCode == 0 {
+			return execErr // compute answers: an ordinary tool failure
+		}
+		cause = ComputeLostUnresponsive
+		parts := []string{string(stdout), string(stderr), execErr.Error()}
+		if res != nil {
+			parts = append(parts, string(res.Stdout), string(res.Stderr))
+		}
+		if perr != nil {
+			parts = append(parts, perr.Error())
+		}
+		if processLimitText(parts...) {
+			cause = ComputeLostProcessLimit
+		}
+	}
+	processes := 0
+	if counter, ok := c.backend.(SessionProcessCounter); ok && cause != ComputeLostGone {
+		countCtx, countCancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		if n, err := counter.SessionProcessCount(countCtx, owner); err == nil {
+			processes = n
+			c.mu.Lock()
+			limit := c.limits.PIDs
+			c.mu.Unlock()
+			if limit > 0 && n >= limit*3/4 { // near the cap: forks are failing
+				cause = ComputeLostProcessLimit
+			}
+		} else {
+			slog.Debug("sandbox process count unavailable", "component", "sandbox", "session", shortSession(owner), "error", err)
+		}
+		countCancel()
+	}
+	slog.Warn("sandbox compute lost", "component", "sandbox", "session", shortSession(owner), "cause", cause, "processes", processes, "error", truncate(execErr.Error(), 256))
+	return &ComputeLostError{Cause: cause, Processes: processes, Err: execErr, token: lease.Token}
+}
+
+// replaceLost replaces the exact lost incarnation of an admitted Bot run. Other
+// managed compute (Chat turns) only reports the loss; their turn leases are
+// owned by the Chat runtime and are not rebound here.
+func (c *backendNodeClient) replaceLost(lost *ComputeLostError) error {
+	c.mu.Lock()
+	lifecycle, e := c.lifecycle, c.executor
+	c.mu.Unlock()
+	if lifecycle == nil || e == nil || e.admissionStore == nil {
+		return lost
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	lease, err := lifecycle.ReplaceActive(ctx, lost.token)
+	if err != nil {
+		slog.Warn("sandbox compute replacement failed", "component", "sandbox", "session", shortSession(c.SandboxSessionID()), "cause", lost.Cause, "error", err)
+		return fmt.Errorf("%w: replacement failed: %v", lost, err)
+	}
+	c.mu.Lock()
+	if c.successors == nil {
+		c.successors = make(map[ComputeRunToken]ComputeLease)
+	}
+	if lease.Token != lost.token {
+		c.successors[lost.token] = lease
+	}
+	if c.lease.Token == lost.token {
+		c.lease = lease
+	}
+	c.mu.Unlock()
+	slog.Info("sandbox compute replaced", "component", "sandbox", "session", shortSession(c.SandboxSessionID()), "cause", lost.Cause)
+	return &ComputeReplacedError{Cause: lost.Cause, Processes: lost.Processes}
+}
+
+// followLease maps a lease captured before replacement to the run's current
+// replacement lease. Unrelated or newer leases are returned unchanged.
+func (c *backendNodeClient) followLease(l ComputeLease) ComputeLease {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for range 64 {
+		next, ok := c.successors[l.Token]
+		if !ok {
+			return l
+		}
+		l = next
+	}
+	return l
 }
 
 // close is called by the pool on Cleanup. It destroys the backend session.
@@ -574,8 +697,8 @@ func parseNodeResponse(stdout []byte, exitCode int) (json.RawMessage, error) {
 	if len(sample) > 256 {
 		sample = sample[:256] + "..."
 	}
-	return nil, fmt.Errorf("backend exec: no node response in stdout (exit=%d, %d bytes, sample=%q)",
-		exitCode, len(stdout), sample)
+	return nil, fmt.Errorf("%w in stdout (exit=%d, %d bytes, sample=%q)",
+		errNoNodeResponse, exitCode, len(stdout), sample)
 }
 
 func shortSession(s string) string {
@@ -629,6 +752,9 @@ type botPoolExecutor struct {
 	admissionContext context.Context
 	intent           store.BotExecutorSubmissionIntent
 	confirmRelease   func(context.Context, store.BotExecutorReleaseProof) error
+	// replaced records a mid-run compute replacement. The durable identity
+	// names the lost object, so only destructive release is valid afterwards.
+	replaced bool
 }
 
 func (p *backendPool) BindBotRunExecutor(sessionID string, r store.BotExecutorReservation, commit BotExecutorCommit) error {
@@ -1089,7 +1215,7 @@ func (v *computeRunClient) EnsureReady(id string) error {
 	return v.EnsureReadyContext(context.Background(), id)
 }
 func (v *computeRunClient) EnsureReadyContext(ctx context.Context, _ string) error {
-	ctx, finish, err := v.client.runContext(ctx, v.lease)
+	ctx, finish, err := v.client.runContext(ctx, v.client.followLease(v.lease))
 	if err != nil {
 		return err
 	}
@@ -1100,7 +1226,7 @@ func (v *computeRunClient) SetNetworkAllowEndpoints(e []NetworkAllowEndpoint) {
 	v.client.SetNetworkAllowEndpoints(e)
 }
 func (v *computeRunClient) Call(id, tool string, args map[string]interface{}) (json.RawMessage, error) {
-	return v.client.callRun(id, tool, args, true, v.lease)
+	return v.client.callRun(id, tool, args, true, v.client.followLease(v.lease))
 }
 
 func (c *backendNodeClient) runContext(ctx context.Context, lease ComputeLease) (context.Context, func(), error) {
@@ -1241,6 +1367,25 @@ func (c *backendNodeClient) lifecycleLocked() (*ComputeLifecycle, error) {
 					e.intent.Incarnation = uuid.UUID(previous.Incarnation)
 				}
 				defer e.mu.Unlock()
+				if isComputeReplacement(ctx) && previous == nil {
+					// Mid-run replacement of lost compute reuses the run's committed
+					// admission under its current lease fence. No new durable
+					// submission is made; only a fresh incarnation is launched.
+					if !e.submitted || e.identity == nil {
+						return provisional, store.ErrBotConflict
+					}
+					if _, err := e.admissionStore.GetBotRunExecutorAdmission(e.admissionContext, e.reservation.BotID, e.reservation.RunID, e.reservation.Fence); err != nil {
+						return provisional, fmt.Errorf("replacement admission: %w", err)
+					}
+					admitted := ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: provisional.Incarnation, Epoch: provisional.Epoch, RunID: e.reservation.RunID}
+					if err := b.AcquireComputeRun(ctx, spec.SessionID, spec, admitted, nil); err != nil {
+						return admitted, err
+					}
+					// The durable identity still names the admitted (lost) object;
+					// warm release cannot be proven for a replacement.
+					e.replaced = true
+					return admitted, nil
+				}
 				if e.submitted {
 					return provisional, store.ErrBotConflict
 				}
@@ -1561,6 +1706,16 @@ func (p *backendPool) ReleaseBotComputeAdmission(ctx context.Context, identity s
 	if e == nil || e.admissionStore == nil || e.identity == nil || *e.identity != identity || lifecycle == nil || confirm == nil {
 		c.mu.Unlock()
 		return ErrComputeLifecycleStale
+	}
+	e.mu.Lock()
+	replaced := e.replaced
+	e.mu.Unlock()
+	if replaced {
+		c.mu.Unlock()
+		// The admitted object was lost and replaced mid-run; its warm release
+		// proof cannot match the durable identity. Callers fall back to the
+		// destructive release, which keeps overlay and files.
+		return ErrComputeReplaced
 	}
 	e.confirmRelease = confirm
 	c.mu.Unlock()

@@ -772,7 +772,7 @@ fi
 # Unsupported idmapped filesystems fail closed, leaving persisted identity intact.
 if [ "$SUPERVISOR_MANAGED" = 1 ] && [ "${ASTONISH_BOT_HOME:-}" = 1 ]; then
   /usr/local/bin/astonish-host run-supervisor mount-public \
-    --source=/mnt/astonish-bot-home --target="$MOUNT_POINT/root" \
+    --source=/mnt/astonish-bot-home --target="$MOUNT_POINT/workspace" \
     --uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"
 fi
 `)
@@ -797,10 +797,11 @@ fi
 if [ "$SUPERVISOR_MANAGED" = 1 ]; then
   # Kernel overlayfs has no FUSE presentation mapping, so the composed home is
   # still the image's root-owned 0700 /root. Give the workload identity its own
-  # Chat home directory only: a single non-recursive owner change that copies
-  # up just that inode into this session's upper layer. Bot Homes are public
-  # mounts with service-established ownership and are never modified here.
-  if [ "${ASTONISH_BOT_HOME:-}" != 1 ] && [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
+  # home directory: a single non-recursive owner change that copies up just
+  # that inode into this session's upper layer. Bot files are presented at
+  # /workspace by a public mount with service-established ownership and are
+  # never modified here; a Bot's /root is an ordinary overlay directory.
+  if [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
     chown "$SUPERVISOR_UID:$SUPERVISOR_GID" "$MOUNT_POINT/root" && chmod 0700 "$MOUNT_POINT/root" || {
       echo "astonish-entrypoint: workload home ownership could not be established" >&2; exit 1;
     }

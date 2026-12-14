@@ -604,3 +604,34 @@ func TestK8sComputeRunSupervisorBootFailureRequiresDestruction(t *testing.T) {
 		t.Fatal("failed compute not destructively removed")
 	}
 }
+
+// A pod deleted out from under an active run (kubectl delete pod, eviction)
+// is exact-destroyed by observation, and the tombstone then admits a fresh
+// incarnation for the same owner over the same retained storage.
+func TestK8sComputeRunReplacementAfterRemoval(t *testing.T) {
+	b, r, id := k8sRunFixture(t)
+	if err := b.client.CoreV1().Pods(b.cfg.Namespace).Delete(context.Background(), r.podName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DestroyComputeRun(context.Background(), id, r.token); err != nil {
+		t.Fatalf("destroy of already-gone pod: %v", err)
+	}
+	if !r.removed {
+		t.Fatal("gone pod must leave a removed tombstone")
+	}
+	if err := b.StopComputeRun(context.Background(), id, r.token); err == nil {
+		t.Fatal("idle stop must still require a clean exact pod")
+	}
+	fresh := r.token
+	fresh.Incarnation = sandbox.ComputeIncarnation(uuid.New())
+	client := b.client.(*fake.Clientset)
+	client.ClearActions()
+	_ = b.AcquireComputeRun(context.Background(), id, sandbox.SessionSpec{SessionID: id}, fresh, nil)
+	created := false
+	for _, a := range client.Actions() {
+		created = created || (a.GetVerb() == "create" && a.GetResource().Resource == "pods")
+	}
+	if !created {
+		t.Fatal("replacement after removal did not submit a fresh pod")
+	}
+}

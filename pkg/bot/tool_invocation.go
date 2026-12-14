@@ -56,6 +56,11 @@ const (
 	// failure is concrete feedback the agent can diagnose and correct; it is
 	// never success evidence and never certifies external effects.
 	ToolInvocationExitedProcess
+	// ToolInvocationComputeReplaced means the trusted sandbox transport lost
+	// its compute during the call and replaced it over the same overlay and
+	// files. The call did not finish and may have partly run inside the Bot's
+	// own sandbox; it is recoverable feedback, never success evidence.
+	ToolInvocationComputeReplaced
 )
 
 // RecordToolInvocationCompletion is called only after the authorized continuation
@@ -80,7 +85,7 @@ func RecordToolInvocationCompletion(ctx context.Context, callID, target string, 
 	}
 	// A joined failed consequential invocation has not settled its effects.
 	// Only pinned read-only provenance permits recovery without an independent outcome.
-	pinnedRead := len(provenance) == 1 && (provenance[0] == ToolInvocationPinnedRead || provenance[0] == ToolInvocationExitedProcess)
+	pinnedRead := len(provenance) == 1 && (provenance[0] == ToolInvocationPinnedRead || provenance[0] == ToolInvocationExitedProcess || provenance[0] == ToolInvocationComputeReplaced)
 	if !ToolInvocationSucceeded(result, err) && !pinnedRead {
 		return false
 	}

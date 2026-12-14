@@ -981,11 +981,38 @@ Platform mode local/self-hosted deployments set `sandbox.backend: docker` (or le
 ### 4.1 Durable Bot HOME acceptance
 
 Docker implements the optional `BotHomeBackend.EnsureBotHome` capability. A
-server-derived organization/team/user/Bot scope selects an independently retained,
-label-validated local named volume. Each run mounts it at `/root` inside the
-composed overlay (`HOME=/root`); scratch and the run's overlay volume remain
-run-specific. `DestroySession` removes the run resources, **not** this home.
-Volume ownership or driver mismatches fail closed rather than adopting storage.
+server-derived organization/team/user/Bot scope selects the Bot's retained file
+storage. Like a Chat session, compute presents it at `/workspace` inside the
+composed overlay; everything else, including `HOME=/root` and installed
+packages, lives in the per-session overlay upper layer, which also survives
+container recreation. `DestroySession` removes the run resources, **not** this
+home. Volume ownership or driver mismatches fail closed rather than adopting
+storage. Kubernetes binds the same storage at `$MOUNT_POINT/workspace` (the
+supervised `run-supervisor mount-public` path in managed mode).
+
+#### Compute loss and replacement
+
+Bot compute is disposable. A managed Bot dispatch that fails with an exec
+transport error or no node response triggers a bounded classification in
+`backendNodeClient.classifyComputeLoss`: a session reported Gone/Stopped is
+`gone`; otherwise a 5-second `/bin/true` probe must also fail (`unresponsive`),
+and `resource temporarily unavailable` output or a process count at three
+quarters of the pids limit makes it `process_limit`. The process count comes
+from the Engine (`docker stats`/`docker top`), never an exec into the exhausted
+container. An ordinary failing command whose probe succeeds is returned
+unchanged.
+
+On `sandbox.ErrComputeLost` the pool calls `ComputeLifecycle.ReplaceActive`
+once: it seals and best-effort joins the lost run scope, exact-destroys that
+incarnation (overlay and files retained; Kubernetes accepts an already-deleted
+pod as observed destruction) and acquires a fresh incarnation for the same
+owner. The Bot executor reuses the run's committed admission under its current
+lease fence and never submits a new durable admission. Views captured before
+replacement follow the successor lease. The interrupted command is never
+replayed; the caller receives `sandbox.ErrComputeReplaced`. Because the durable
+identity names the lost object, warm release is not claimed afterwards and run
+cleanup uses destructive release. Unadmitted managed (Chat turn) compute only
+reports `ErrComputeLost`.
 
 The designated live harness accepts `ASTONISH_PERSISTENCE_SCENARIO=bot-home`:
 

@@ -663,9 +663,9 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 			panic("validated Bot Home binding required: " + err.Error())
 		}
 		args = append(args, eqFlag("--label", botHomeScopeLabel+"="+spec.BotHome.Scope.Key()), eqFlag("--mount", "type=volume,source="+db.botStorage.Volume+",target="+botHomeMount+",volume-subpath="+subpath+",volume-nocopy"), eqFlag("--env", "HOME=/root"),
-			// The canonical entrypoint binds the retained Home over the composed
-			// /root (and its supervised public view) only when told one exists.
-			// Without it supervised runs write to disposable compute instead.
+			// The canonical entrypoint binds the retained Bot files at the
+			// composed /workspace (and its supervised public view) only when
+			// told one exists. /root (HOME) stays in the overlay upper layer.
 			eqFlag("--env", "ASTONISH_BOT_HOME=1"))
 	}
 	for k, v := range db.cfg.Labels {

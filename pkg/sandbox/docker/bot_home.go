@@ -665,7 +665,9 @@ func (db *DockerBackend) validateBotHomeContainer(ctx context.Context, id string
 
 // Mount after composition, never below the overlay before it is mounted. Both
 // source and target are fixed; reject symlink targets and mismatched existing
-// mounts. chroot exec uses /root as HOME. The separate volume never enters the
+// mounts. The retained Bot files are presented at /workspace exactly like a
+// Chat session workspace; /root (HOME) is an ordinary overlay directory that
+// persists in the upper layer. The separate volume never enters the
 // upper-layer capture or run-volume destruction path.
 func botHomeMountScript() string {
 	return strings.Join([]string{
@@ -675,16 +677,19 @@ func botHomeMountScript() string {
 		"mountpoint -q " + botHomeMount,
 		"mountpoint -q /sandbox/rootfs",
 		"test -x /sandbox/rootfs/bin/sh",
-		"test ! -L /sandbox/rootfs/root",
-		"mkdir -p /sandbox/rootfs/root",
-		"if mountpoint -q /sandbox/rootfs/root; then",
-		"  test \"$(stat -c '%d:%i' /sandbox/rootfs/root)\" = \"$(stat -c '%d:%i' " + botHomeMount + ")\"",
+		"test ! -L " + botWorkspaceTarget,
+		"mkdir -p " + botWorkspaceTarget,
+		"if mountpoint -q " + botWorkspaceTarget + "; then",
+		"  test \"$(stat -c '%d:%i' " + botWorkspaceTarget + ")\" = \"$(stat -c '%d:%i' " + botHomeMount + ")\"",
 		"else",
 		"  chmod 0700 " + botHomeMount,
-		"  mount --bind " + botHomeMount + " /sandbox/rootfs/root",
+		"  mount --bind " + botHomeMount + " " + botWorkspaceTarget,
 		"fi",
 	}, "\n")
 }
+
+// botWorkspaceTarget is the composed-rootfs path of the Bot's /workspace.
+const botWorkspaceTarget = "/sandbox/rootfs" + sandbox.DefaultSessionWorkspaceMount
 
 func (db *DockerBackend) prepareBotHomeExec(ctx context.Context, id string) error {
 	m, err := db.readSessionMetadata(id)

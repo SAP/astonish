@@ -713,7 +713,7 @@ func (b *K8sBackend) runExecCommand(ctx context.Context, id string, managed *k8s
 		return nil, "", err
 	}
 	if home != nil && dir == "" {
-		dir = "/root"
+		dir = sandbox.DefaultSessionWorkspaceMount
 	}
 	command = sandbox.ManagedOverlayCommand(command)
 	return command, dir, nil

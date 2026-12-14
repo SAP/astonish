@@ -151,7 +151,7 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 					if bridgeOK && releaseOK && verifyOK && admissionOK {
 						a, lookupErr := admissions.GetBotRunExecutorAdmission(c, id, rid, run.Lease.Fence)
 						if lookupErr == nil {
-							return bridge.ReleaseBotComputeAdmission(c, identity, func(verifyCtx context.Context, proof store.BotExecutorReleaseProof) error {
+							releaseErr := bridge.ReleaseBotComputeAdmission(c, identity, func(verifyCtx context.Context, proof store.BotExecutorReleaseProof) error {
 								ownership, bindErr := a.Intent.Bind(identity)
 								if bindErr != nil || proof.Ownership != ownership || proof.Epoch != a.Epoch || proof.RunID != rid || proof.RunFence != run.Lease.Fence || proof.Generation != identity.Reservation.Generation {
 									return store.ErrBotConflict
@@ -171,6 +171,12 @@ func (w *BotWorker) confirmCancelledRun(ctx context.Context, repo store.BotStore
 								}
 								return nil
 							})
+							// Compute replaced mid-run cannot prove warm release of the
+							// admitted object; fall through to destructive release, which
+							// keeps the overlay and the Bot's files.
+							if !errors.Is(releaseErr, sandbox.ErrComputeReplaced) {
+								return releaseErr
+							}
 						}
 					}
 				}

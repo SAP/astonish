@@ -616,9 +616,10 @@ func TestEntrypointScript_HostTreeSitterLibBindMount(t *testing.T) {
 // would result in pods that only work on one kind of cluster.
 func TestEntrypointScript_KernelOverlayManagedHome(t *testing.T) {
 	s := EntrypointScript(EntrypointScriptOptions{Mode: OverlayModeAuto})
-	// Kernel overlay keeps the image's root-owned /root; only that single
-	// Chat home inode is reassigned, never recursively and never a Bot Home.
-	want := `if [ "${ASTONISH_BOT_HOME:-}" != 1 ] && [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
+	// Kernel overlay keeps the image's root-owned /root; only that single home
+	// inode is reassigned, never recursively. Bot files are a public mount at
+	// /workspace, so a Bot's /root is an ordinary overlay directory too.
+	want := `if [ "$(stat -f -c %T "$MOUNT_POINT")" = overlayfs ] && [ "$(stat -c %u "$MOUNT_POINT/root")" = 0 ]; then
     chown "$SUPERVISOR_UID:$SUPERVISOR_GID" "$MOUNT_POINT/root" && chmod 0700 "$MOUNT_POINT/root"`
 	if !strings.Contains(s, want) {
 		t.Fatalf("managed kernel-overlay home ownership missing:\n%s", s)

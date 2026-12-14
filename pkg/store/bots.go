@@ -51,6 +51,24 @@ type BotContentScope struct {
 	IntakeID uuid.UUID `json:"intake_id,omitzero"`
 }
 
+// PersonalBotContentTeamID is the stable content namespace for a personal
+// Bot's data inside its organization. Personal data belongs to the org/user,
+// never to whichever team the viewer currently has selected.
+func PersonalBotContentTeamID(ownerID string) string {
+	return "personal_" + strings.ReplaceAll(ownerID, "-", "_")
+}
+
+// BotContentTeamMatches reports whether a content scope's TeamID belongs to the
+// Bot as viewed from the request's current team. Personal Bot content lives in
+// PersonalBotContentTeamID(owner); records written before that namespace used
+// the request team and remain readable by the same owner.
+func BotContentTeamMatches(botScope BotScope, ownerID, contentTeamID, requestTeam string) bool {
+	if botScope == BotScopePersonal && contentTeamID == PersonalBotContentTeamID(ownerID) {
+		return true
+	}
+	return contentTeamID == requestTeam
+}
+
 func (s BotContentScope) Validate() error {
 	if (s.OrgID == "") != (s.TeamID == "") {
 		return ErrBotInvalid

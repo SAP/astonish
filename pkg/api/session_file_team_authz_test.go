@@ -104,3 +104,45 @@ func TestTeamSessionFilesOwnerOnlyMatrix(t *testing.T) {
 		t.Fatalf("denial body reveals authorization: %q", body)
 	}
 }
+
+// slugCheckingStore models the store used without a tenant router: owner
+// validation reads the admitted org/team scope keys from the context and fails
+// closed when they are absent.
+type slugCheckingStore struct{ *sessionFilesHTTPStore }
+
+func (s slugCheckingStore) GetSessionFileBinding(ctx context.Context, id string) (*store.FileStorageBinding, error) {
+	if store.OrgSlugFromContext(ctx) == "" || store.TeamSlugFromContext(ctx) == "" {
+		return nil, store.ErrBotForbidden
+	}
+	return s.sessionFilesHTTPStore.GetSessionFileBinding(ctx, id)
+}
+
+// Review item 7: the session files API must set the admitted scope from the
+// principal (as the chat handler does) instead of relying on middleware.
+func TestSessionFilesSetsAdmittedScopeWithoutTenantRouter(t *testing.T) {
+	id := uuid.NewString()
+	b := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "service", OrgID: "acme", ResourceScope: store.FileResourceUser, OwnerID: "owner", ResourceID: id, Generation: uuid.NewString()}
+	ss := slugCheckingStore{&sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}, binding: &b}}
+	files := &sessionMatrixFiles{sessionHTTPFiles{content: []byte("hi")}}
+	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return files, nil }}
+	router := mux.NewRouter()
+	router.HandleFunc("/api/studio/sessions/{id}/files/{action:stat|preview|download}", StudioSessionFilesHandler)
+	// sessionHTTPPrincipal installs principal + platform user only: no org/team slug keys.
+	r := sessionHTTPPrincipal(t, httptest.NewRequest(http.MethodGet, "/api/studio/sessions/"+id+"/files/stat?path=result.txt", nil), svc, "owner", "eng")
+	if store.OrgSlugFromContext(r.Context()) != "" {
+		t.Fatal("fixture unexpectedly carries scope keys")
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, r)
+	if w.Code != 200 || files.calls == 0 {
+		t.Fatalf("owner stat without tenant router: %d %q", w.Code, w.Body.String())
+	}
+	// Content endpoint (artifact interceptor) takes the same path.
+	files.calls = 0
+	r = sessionHTTPPrincipal(t, httptest.NewRequest(http.MethodGet, "/?session="+id+"&path=/workspace/result.txt", nil), svc, "owner", "eng")
+	w = httptest.NewRecorder()
+	StudioArtifactContentHandler(w, r)
+	if w.Code != 200 || files.calls == 0 {
+		t.Fatalf("artifact content without tenant router: %d %q", w.Code, w.Body.String())
+	}
+}

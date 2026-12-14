@@ -142,7 +142,7 @@ func teamSchemaName(teamSlug string) string {
 // personalSchemaName returns the PG schema name for a user's personal space
 // within the org database. Matches old pgstore convention: personal_{uuid_underscored}
 func personalSchemaName(userID string) string {
-	return "personal_" + strings.ReplaceAll(userID, "-", "_")
+	return store.PersonalBotContentTeamID(userID)
 }
 
 const postgresSchemaChangeSafeQueryMode = "exec"

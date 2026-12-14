@@ -762,3 +762,13 @@ restarts occur. Controlled provider counts do not prove paid-provider latency.
 Production Bot parent, worker, auxiliary search/knowledge and Employee narration calls use `provider.NewAccountingLLM` with the original shared ledger. Dispatch does not estimate media/text tokens, require a known model tariff, reserve estimated usage, clamp output, or construct a synthesis budget reserve. Historic token, tool, model-cost and whole-run runtime caps do not block execution or correction. Actual cumulative provider usage is reconciled once per call; unknown cost remains unknown. The dedicated knowledge extractor likewise creates a zero-valued accounting identity, not a maximum-output hold. Generic `NewRunBudget` and ordinary provider budget contracts remain available outside production Bot execution.
 
 Cancellation, live membership/mandate authorization, authority expiry, lease fencing, explicit operational call timeouts, effect uncertainty and durable receipts remain enforced. Mandate model settlement preserves the original local actual usage even when revocation prevents a durable write; it does not grant permission to dispatch again. External action-spend authority and scheduler daily/concurrent admission are not model operating budgets and remain unchanged. `TestEmployeeSavedRasterNoBudgetHTTP` proves saved PNG/JPEG through real SAP `gpt-6.1-sol` Responses HTTP and a same-ledger correction with zero historic caps and an estimator callback that must never execute.
+
+### Artifact registry delivery
+
+Personal Bot content lives in the owner's stable personal namespace inside the
+organization (`store.PersonalBotContentTeamID(owner)`), never in whichever team
+the viewer has selected; the artifact list, stat, preview and download accept
+that namespace for personal Bots (and the request team for records written
+before it), and nothing else. A malformed or foreign registry record is skipped
+and logged rather than hiding the whole list. PNG/JPEG previews are capped at
+16 MiB and 16 Mpx and at most four full decodes run concurrently.

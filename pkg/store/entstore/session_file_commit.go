@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
@@ -11,9 +12,10 @@ import (
 
 // sessionFileScope is supplied only by the trusted tenant router. Authority lives
 // in different databases: retain a transaction in each, in platform -> org ->
-// session order. No-op UPDATEs take durable row locks on Postgres and writer
-// locks on SQLite, synchronizing with ordinary membership removal/status changes
-// without relying on process-local mutexes or introducing a schema.
+// session order. For uploads, no-op UPDATEs take durable row locks on Postgres
+// and writer locks on SQLite, synchronizing with ordinary membership
+// removal/status changes without process-local mutexes or a schema. Reads only
+// check the same rows (see sessionFileAuthority).
 type sessionFileScope struct {
 	db         *sql.DB
 	org        *orgDataStore
@@ -35,6 +37,26 @@ func sessionFileLock(ctx context.Context, tx *sql.Tx, query string, args ...any)
 	return nil
 }
 
+// sessionFileAuthority checks one authority row. Writes (the upload commit
+// barrier) take a durable row lock with a no-op UPDATE so membership removal
+// or status changes wait for the in-flight commit. Reads only need a
+// consistent check: they hold no lock across the file-service operation, so a
+// write lock would only serialize every concurrent read in the organization
+// (and take the SQLite writer lock). Reads use a plain SELECT instead.
+func sessionFileAuthority(ctx context.Context, tx *sql.Tx, write bool, table, set, where string, args ...any) error {
+	if write {
+		return sessionFileLock(ctx, tx, "UPDATE "+table+" SET "+set+" WHERE "+where, args...)
+	}
+	var one int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE "+where, args...).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.ErrBotForbidden
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected *store.FileStorageBinding, commit func(*store.FileStorageBinding) error) error {
 	if s == nil || s.db == nil || s.org == nil || s.org.parentStore == nil {
 		return store.ErrBotUnsupported
@@ -46,6 +68,8 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 	if s.team == "" && p.Subject != s.user || s.team != "" && p.TeamSlug != s.team {
 		return store.ErrBotForbidden
 	}
+	// Only the upload commit barrier (expected != nil) locks authority rows.
+	write := expected != nil
 	// Transaction lifetimes must outlive request cancellation: database/sql
 	// otherwise rolls back asynchronously while the transport is still joining
 	// an uncertain write. Statements still use ctx so admission can cancel.
@@ -55,17 +79,17 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		return err
 	}
 	defer platform.Rollback()
-	if err = sessionFileLock(ctx, platform, `UPDATE users SET status = status WHERE id = $1 AND status = 'active'`, p.Subject); err != nil {
+	if err = sessionFileAuthority(ctx, platform, write, "users", "status = status", `id = $1 AND status = 'active'`, p.Subject); err != nil {
 		return err
 	}
 	var orgID string
 	if err = platform.QueryRowContext(ctx, `SELECT id FROM organizations WHERE slug = $1`, s.org.orgSlug).Scan(&orgID); err != nil {
 		return store.ErrBotForbidden
 	}
-	if err = sessionFileLock(ctx, platform, `UPDATE organizations SET status = status WHERE id = $1 AND status = 'active'`, orgID); err != nil {
+	if err = sessionFileAuthority(ctx, platform, write, "organizations", "status = status", `id = $1 AND status = 'active'`, orgID); err != nil {
 		return err
 	}
-	if err = sessionFileLock(ctx, platform, `UPDATE org_memberships SET role = role WHERE org_id = $1 AND user_id = $2 AND role IN ('owner','admin','member')`, orgID, p.Subject); err != nil {
+	if err = sessionFileAuthority(ctx, platform, write, "org_memberships", "role = role", `org_id = $1 AND user_id = $2 AND role IN ('owner','admin','member')`, orgID, p.Subject); err != nil {
 		return err
 	}
 	if s.team != "" {
@@ -78,12 +102,12 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		if e = orgTx.QueryRowContext(ctx, `SELECT id FROM teams WHERE slug = $1`, s.team).Scan(&teamID); e != nil {
 			return store.ErrBotForbidden
 		}
-		if e = sessionFileLock(ctx, orgTx, `UPDATE teams SET slug = slug WHERE id = $1 AND slug = $2`, teamID, s.team); e != nil {
+		if e = sessionFileAuthority(ctx, orgTx, write, "teams", "slug = slug", `id = $1 AND slug = $2`, teamID, s.team); e != nil {
 			return e
 		}
 		// Team files require write-capable membership for reads too: viewers
 		// cannot read session history, so they must not read its files.
-		if e = sessionFileLock(ctx, orgTx, `UPDATE team_memberships SET role = role WHERE team_id = $1 AND user_id = $2 AND role IN ('admin','member')`, teamID, p.Subject); e != nil {
+		if e = sessionFileAuthority(ctx, orgTx, write, "team_memberships", "role = role", `team_id = $1 AND user_id = $2 AND role IN ('admin','member')`, teamID, p.Subject); e != nil {
 			return e
 		}
 	}
@@ -92,7 +116,7 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		return err
 	}
 	defer sessionTx.Rollback()
-	if err = sessionFileLock(ctx, sessionTx, `UPDATE sessions SET metadata = metadata WHERE id = $1`, id); err != nil {
+	if err = sessionFileAuthority(ctx, sessionTx, write, "sessions", "metadata = metadata", `id = $1`, id); err != nil {
 		return err
 	}
 	var raw []byte

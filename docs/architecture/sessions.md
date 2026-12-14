@@ -34,6 +34,12 @@ it grants no other team member access, and team file access additionally
 requires `admin`/`member` team membership (viewers are denied reads and writes).
 Every authorization failure, including store-level denial, returns the same
 404 as an unknown session ID, so status codes do not reveal which IDs exist.
+The handlers install the admitted org/team scope from the authenticated
+principal before any store call, so the API behaves identically with or without
+the tenant router. Reads (list/stat/preview/download) re-check user, org,
+membership and session rows without locking them; only the upload commit
+barrier takes the durable no-op-UPDATE row locks that serialize with membership
+removal, so concurrent reads never contend on the organization row.
 Team-wide file sharing, if introduced, needs its own explicit grant. Uploads require the trusted `WithSessionFileCommit` seam holding
 binding/current-authority locks through the durable service receipt and closure;
 create-only and exact expected-digest replacement remain distinct operations.

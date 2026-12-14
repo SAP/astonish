@@ -149,3 +149,68 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 		})
 	}
 }
+
+// Review item 3: file reads must not take write locks on org-wide authority
+// rows. Reads must issue no row-modifying statements (no-op UPDATEs count as
+// changes in SQLite and take row locks on Postgres); uploads still do.
+func TestSessionFileReadsDoNotTakeAuthorityWriteLocks(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	_, db, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	org := &store.Organization{ID: uuid.NewString(), Slug: "files", Name: "Files", Status: "active"}
+	must(db.Organizations().Create(ctx, org))
+	must(db.ProvisionOrg(ctx, org.ID, org.Slug))
+	ods, err := db.ForOrg(org.Slug)
+	must(err)
+	user := &store.User{ID: uuid.NewString(), Email: "reader@example.com", DisplayName: "Reader", Status: "active"}
+	must(db.Users().Create(ctx, user))
+	must(db.Organizations().AddMember(ctx, user.ID, org.ID, "member"))
+	must(ods.ProvisionPersonalSchema(ctx, user.ID))
+	sessions := ods.ForUser(user.ID).Sessions()
+	ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, org.Slug), "eng")
+	ctx, err = execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user.ID, OrgSlug: org.Slug, TeamSlug: "eng", Authenticated: true})
+	must(err)
+	id := uuid.NewString()
+	_, err = sessions.Create(ctx, &adksession.CreateRequest{AppName: "chat", UserID: user.ID, SessionID: id})
+	must(err)
+	b := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "files", OrgID: org.Slug, ResourceScope: store.FileResourceUser, OwnerID: user.ID, ResourceID: id, Generation: uuid.NewString()}
+	bs := sessions.(store.SessionFileBindingStore)
+	_, err = bs.BindSessionFiles(ctx, id, b)
+	must(err)
+	scope := sessions.(*personalSessionStore).fileScope
+	// SQLite pools here hold one connection, so total_changes() observes every
+	// statement the scope ran (including no-op UPDATE "locks").
+	changes := func() (int64, int64) {
+		var platform, session int64
+		must(scope.org.parentStore.platformDB.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&platform))
+		must(scope.db.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&session))
+		return platform, session
+	}
+	p0, s0 := changes()
+	for i := 0; i < 3; i++ {
+		got, err := bs.GetSessionFileBinding(ctx, id)
+		if err != nil || got == nil || *got != b {
+			t.Fatalf("read failed: %v %+v", err, got)
+		}
+	}
+	if p1, s1 := changes(); p1 != p0 || s1 != s0 {
+		t.Fatalf("reads modified authority rows: platform %d->%d session %d->%d", p0, p1, s0, s1)
+	}
+	gate := sessions.(interface {
+		WithSessionFileCommit(context.Context, store.FileStorageBinding, func() error) error
+	})
+	must(gate.WithSessionFileCommit(ctx, b, func() error { return nil }))
+	if p2, s2 := changes(); p2 == p0 || s2 == s0 {
+		t.Fatal("upload commit barrier no longer locks authority rows")
+	}
+}

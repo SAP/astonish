@@ -194,6 +194,13 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 	}
 	p, ok := execution.PrincipalFromContext(r.Context())
 	principalOK := ok && p.Validate() == nil
+	// Store-level owner validation consumes the admitted scope keys, never
+	// ambient middleware values (the same rule the chat handler applies).
+	// Without a tenant router those keys would otherwise be missing and every
+	// binding read would fail closed.
+	if principalOK {
+		*r = *r.WithContext(store.WithTeamSlug(store.WithOrgSlug(r.Context(), p.OrgSlug), p.TeamSlug))
+	}
 	for _, ss := range []store.SessionStore{svc.PersonalSessions, svc.Sessions} {
 		if ss == nil {
 			continue

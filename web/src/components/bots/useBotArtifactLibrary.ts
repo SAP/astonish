@@ -12,6 +12,8 @@ export function useBotArtifactLibrary(bot: Bot, revision: number) {
   const controller = useRef<AbortController | null>(null)
   const generation = useRef(0)
   const loadedPages = useRef(1)
+  const identity = `${bot.id}/${bot.scope}/${bot.home?.id || ''}/${bot.home_session_id || ''}`
+  const loadedIdentity = useRef(identity)
   const load = useCallback(async (cursor?: string) => {
     controller.current?.abort()
     const request = new AbortController(); controller.current = request
@@ -45,10 +47,16 @@ export function useBotArtifactLibrary(bot: Bot, revision: number) {
   const refresh = useCallback(() => { if (open.current) void load() }, [load])
   useEffect(() => {
     // Last-known rows are scoped to one immutable Home, never a new owner/Home.
+    // Reset only on an actual identity change, never on the mount pass:
+    // passive effects can flush after a fast first interaction (opening the
+    // library), and resetting then aborts that load and marks the panel
+    // closed, leaving "No files yet" with no further fetch.
+    if (loadedIdentity.current === identity) return
+    loadedIdentity.current = identity
     controller.current?.abort(); generation.current++
     open.current = false; loadedPages.current = 1
     setArtifacts([]); setNext(undefined); setError(''); setStatus(BotLibraryStatus.Ready)
-  }, [bot.id, bot.scope, bot.home?.id, bot.home_session_id])
+  }, [identity])
   useEffect(() => {
     refresh()
     window.addEventListener('astonish:bots-updated', refresh)

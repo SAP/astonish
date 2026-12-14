@@ -21,7 +21,9 @@ func TestBotHomeHelmOptIn(t *testing.T) {
 		{name: "disabled"},
 		{name: "retained", enabled: true, pvc: true},
 		{name: "existing", set: []string{"fileService.storage.existingClaim=existing-files"}, enabled: true},
-		{name: "compute-disabled", set: []string{"sandbox.enabled=false"}, enabled: true, pvc: true},
+		// The daemon refuses file_service without a sandbox; render-time rejection
+		// surfaces that at install time instead of a crash-looping pod.
+		{name: "compute-disabled", set: []string{"sandbox.enabled=false"}, enabled: true, rejected: true},
 		{name: "aliased", set: []string{"fileService.storage.pvcName=astonish-uppers"}, enabled: true, rejected: true},
 		{name: "missing-secrets", set: []string{"fileService.signingKeySecret="}, enabled: true, rejected: true},
 		{name: "single-writer", set: []string{"fileService.storage.accessMode=ReadWriteOnce"}, enabled: true, rejected: true},

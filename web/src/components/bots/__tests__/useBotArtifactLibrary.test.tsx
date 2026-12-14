@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { BotFilesWorkspaceShell } from '../BotFileLibrary'
 import { useBotArtifactLibrary } from '../useBotArtifactLibrary'
@@ -64,4 +65,25 @@ it('successful disappearance clears selection and a Home change discards last-kn
  fireEvent.click(screen.getByRole('button', { name: 'Watcher details' }))
  expect(await screen.findByRole('alert')).toHaveTextContent('Temporary')
  expect(screen.queryByTitle('capture.png · 12 B')).toBeNull()
+})
+
+// Regression (CI flake "Show more" / "No files yet"): the identity-reset effect
+// must not run on mount. When the first open happened before React flushed
+// passive effects, the reset aborted that load and marked the library closed,
+// so the panel stayed empty and never refetched.
+it('opening before mount effects flush still loads, and a real Home change still resets', async () => {
+ vi.mocked(listBotArtifacts).mockResolvedValue({ artifacts: [artifact] })
+ function Probe({ owner }: { owner: Bot }) {
+  const api = useBotArtifactLibrary(owner, 0)
+  const opened = useRef(false)
+  // Layout effects run before passive effects: this is the user opening the
+  // library before React has flushed the hook's mount effects.
+  useLayoutEffect(() => { if (!opened.current) { opened.current = true; api.onOpen() } })
+  return <p data-testid="count">{api.artifacts.length}</p>
+ }
+ const view = render(<Probe owner={bot} />)
+ await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('1'))
+ // A genuine identity change still clears last-known rows.
+ view.rerender(<Probe owner={{ ...bot, home_session_id: 'other', home: { id: 'other-home' } } as Bot} />)
+ await waitFor(() => expect(screen.getByTestId('count')).toHaveTextContent('0'))
 })

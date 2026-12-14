@@ -20,6 +20,9 @@ Checks:
 {{- define "astonish.validate" -}}
 {{- if .Values.fileService.enabled -}}
 {{- $f := .Values.fileService -}}
+{{- if not .Values.sandbox.enabled -}}
+{{- fail "fileService.enabled requires sandbox.enabled: without a sandbox, agent tools run as the daemon user and could read the file-service signing key (the daemon refuses to start in this configuration)" -}}
+{{- end -}}
 {{- if or (not $f.signingKeySecret) (not $f.tlsSecret) (not $f.caSecret) -}}
 {{- fail "fileService requires signingKeySecret, tlsSecret and caSecret references" -}}
 {{- end -}}

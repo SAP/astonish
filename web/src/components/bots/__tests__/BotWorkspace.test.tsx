@@ -154,6 +154,8 @@ beforeEach(() => {
   vi.mocked(api.listBotActivity).mockResolvedValue({ activity: [] })
   vi.mocked(api.listBotApprovals).mockResolvedValue({ approvals: [] })
   vi.mocked(api.listBots).mockResolvedValue({ bots: [bot] })
+  // Tests that page the registry install their own implementation; never leak it.
+  vi.mocked(filesApi.listBotArtifacts).mockReset().mockResolvedValue({ artifacts: [] })
 })
 it.each(['personal', 'team'] as const)('keeps consumed %s questions in the display list, not the pending-action list', async scope => {
   vi.mocked(api.getBot).mockResolvedValue({ ...bot, scope })

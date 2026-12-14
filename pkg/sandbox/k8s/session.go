@@ -462,6 +462,11 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 		if workspaceErr != nil {
 			return nil, workspaceErr
 		}
+		if saved == nil && adoptsSharedWorkspace(spec) {
+			// A Chat created before shared storage keeps its retained upper and
+			// gains the shared workspace mounted over it.
+			saved = spec.Workspace
+		}
 		if spec.Workspace != nil && (saved == nil || *saved != *spec.Workspace) {
 			return nil, fmt.Errorf("sandbox/k8s: recovery workspace mismatch; storage retained")
 		}
@@ -693,6 +698,9 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	savedWorkspace, workspaceErr := persistedSessionWorkspace(rec)
 	if workspaceErr != nil {
 		return workspaceErr
+	}
+	if savedWorkspace == nil && adoptsSharedWorkspace(override) {
+		savedWorkspace = override.Workspace
 	}
 	if override.Workspace != nil && (savedWorkspace == nil || *override.Workspace != *savedWorkspace) {
 		return fmt.Errorf("sandbox/k8s: recovery workspace mismatch; storage retained")
@@ -1443,4 +1451,11 @@ func sessionWorkspacePublicSubpath(w *sandbox.SessionWorkspace) string {
 		scope = "teams"
 	}
 	return strings.Join([]string{"v1", "orgs", binding.OrgID, scope, binding.OwnerID, "sessions", binding.ResourceID, binding.Generation, "public"}, "/")
+}
+
+// adoptsSharedWorkspace reports a Chat launch that may add shared session
+// storage to a session recorded before shared storage. Bot homes keep their
+// exact recovery contract.
+func adoptsSharedWorkspace(spec sandbox.SessionSpec) bool {
+	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
 }

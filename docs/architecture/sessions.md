@@ -44,14 +44,26 @@ Team-wide file sharing, if introduced, needs its own explicit grant. Uploads req
 binding/current-authority locks through the durable service receipt and closure;
 create-only and exact expected-digest replacement remain distinct operations.
 
-Released Chats retain explicit `legacy_chat_sandbox_v1` or
-`legacy_local_chat_v1` adapters. Resume uses their authoritative recorded recipe
-and storage; missing recipe/storage fails rather than silently mounting an empty
-shared replacement. Legacy arbitrary rootfs reads may still require historical
-compute-dependent access and are not covered by the new zero-start guarantee.
-Adapter selection is not an error-driven fallback. There is no bulk Chat migration,
-Bot migration or deletion/adoption of existing development Bot data. Local Code
-host workspaces and transcript paths stay unchanged.
+Existing bindings are never relabeled. A Chat created before shared storage
+(no binding) is bound to `shared_files_v1` for its recorded owner on its next
+message, exactly like a new Chat; a foreign caller is denied before any write.
+The overlay and `/workspace` are complementary: the retained overlay keeps OS
+changes made by compute (installed packages, files outside `/workspace`) across
+container recreation, while `/workspace` is readable and writable through the
+file service with no container. On the next compute start the backend resumes a
+usable retained overlay on its own recorded layer chain and mounts `/workspace`
+over it, persisting that recipe for later incarnations (Docker
+`docker-session.json`, Kubernetes registry recipe). An overlay with a data
+problem — unknown/unreadable recorded chain, a missing lower layer, or an
+overlay composed over a different chain — can never mount; Docker deletes that
+overlay volume and upper directory (nothing unusable is retained) and the Chat
+continues on a fresh incarnation of the current template with `/workspace`.
+Lock contention or a running container is not a data problem and fails without
+deletion. Bot homes and unbound launches keep their exact fail-closed recovery.
+Existing `legacy_chat_sandbox_v1`/`legacy_local_chat_v1` bindings keep their
+recorded recipe. Retention of overlays for Chats that are never resumed is a
+separate lifecycle concern. Local Code host workspaces and transcript paths stay
+unchanged.
 
 Studio and terminal preserve their file delivery contracts: loading, empty,
 error, populated, read-only and deleted states do not grant startup authority;

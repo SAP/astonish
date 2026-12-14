@@ -257,8 +257,9 @@ func hideSessionFileDenial(err error) error {
 	return err
 }
 
-// admitSessionFiles runs after creation/resumption, before runtime Build. Old
-// sessions are not relabeled from current configuration or a failed file read.
+// admitSessionFiles runs after creation/resumption, before runtime Build. An
+// existing binding is never relabeled; an unbound (pre-shared-storage) Chat is
+// bound to shared storage for its recorded owner, exactly like a new Chat.
 func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh bool) error {
 	svc := store.FromRequest(r)
 	if svc == nil || svc.SessionFilesFactory == nil {
@@ -275,26 +276,12 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 	if b != nil {
 		return b.Validate()
 	}
+	owner := ""
 	if !fresh {
-
-		reg := sandboxRegistryFromRequest(r)
-		if reg == nil {
-			var e error
-			reg, e = sandboxSessionRegistryForRequest(r)
-			if e != nil {
-				return e
-			}
-		}
-		if reg == nil {
-			return errors.New("authoritative legacy launch recipe unavailable")
-		}
-		row, e := reg.GetSession(id)
-		if e != nil {
-			return e
-		}
-		if row == nil || row.Backend == "" || (row.TemplateID == "" && row.Image == "") {
-			return errors.New("authoritative legacy launch recipe unavailable")
-		}
+		// A resumed Chat created before shared storage has no binding. It gains
+		// the same shared workspace as a new Chat on its next message; the
+		// backend keeps its retained overlay (OS changes) when that overlay is
+		// usable and mounts /workspace over it. Ownership is the recorded owner.
 		meta, e := ss.GetSessionMeta(r.Context(), id)
 		if e != nil {
 			return e
@@ -302,17 +289,7 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 		if meta == nil || !sessionOwnerAllowed(r, meta.UserID) {
 			return store.ErrBotNotFound
 		}
-		p, ok := execution.PrincipalFromContext(r.Context())
-		if !ok {
-			return store.ErrBotForbidden
-		}
-		org := p.OrgSlug
-		if org == "" {
-			org = "local"
-		}
-		legacy := store.FileStorageBinding{Version: 1, Adapter: store.LegacyChatSandboxV1, BackendID: row.Backend, StorageInstanceID: "legacy", OrgID: org, ResourceScope: store.FileResourceUser, OwnerID: meta.UserID, ResourceID: id, Generation: uuid.NewSHA1(uuid.NameSpaceOID, []byte("legacy\x00"+id)).String()}
-		_, e = bs.BindSessionFiles(r.Context(), id, legacy)
-		return e
+		owner = meta.UserID
 	}
 	p, ok := execution.PrincipalFromContext(r.Context())
 	if !ok {
@@ -329,7 +306,10 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 	if files == nil {
 		return store.ErrBotUnsupported
 	}
-	b, err = files.NewBinding(r.Context(), store.FileStorageBinding{OrgID: org, ResourceScope: store.FileResourceUser, OwnerID: p.Subject, ResourceID: id})
+	if owner == "" {
+		owner = p.Subject
+	}
+	b, err = files.NewBinding(r.Context(), store.FileStorageBinding{OrgID: org, ResourceScope: store.FileResourceUser, OwnerID: owner, ResourceID: id})
 	if err != nil {
 		return err
 	}

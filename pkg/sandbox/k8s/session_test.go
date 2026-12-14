@@ -1295,3 +1295,45 @@ func TestLabelSelector(t *testing.T) {
 		}
 	}
 }
+
+// A Chat recorded before shared storage resumes on its original chain (its
+// retained upper) and gains the shared /workspace mount on its next message.
+func TestCreateSessionPreSharedChatAdoptsWorkspaceOverRetainedUpper(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	b, err := New(Config{Client: cs, Sessions: newRegistry(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.botStorage = &sandbox.BotFileService{Volume: "shared-files", StorageInstanceID: "files"}
+	ctx := context.Background()
+	id := "11111111-1111-4111-8111-111111111111"
+	if _, err := b.CreateSession(ctx, sandbox.SessionSpec{SessionID: id, Type: sandbox.SessionTypeChat, TemplateID: "old-template", LayerChain: []string{"@base", "old-layer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, podNameForSession(id), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := b.sessions.GetSession(id)
+	rec.State, rec.PodName, rec.UpperLayerID = store.SandboxSessionStateEvicted, "", encodePersistedLayerChain("@base,old-layer")
+	if err := b.sessions.PutSession(rec); err != nil {
+		t.Fatal(err)
+	}
+	w := &sandbox.SessionWorkspace{Binding: store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "k8s", StorageInstanceID: "files", OrgID: "org", ResourceScope: store.FileResourceUser, OwnerID: "alice", ResourceID: id, Generation: "22222222-2222-4222-8222-222222222222"}, MountPath: "/workspace"}
+	if _, err := b.CreateSession(ctx, sandbox.SessionSpec{SessionID: id, Type: sandbox.SessionTypeChat, TemplateID: "new-template", LayerChain: []string{"@base", "new-layer"}, Workspace: w}); err != nil {
+		t.Fatalf("pre-shared Chat refused: %v", err)
+	}
+	pod, err := cs.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podNameForSession(id), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pod.Annotations[annotationLayerChain]; got != "@base,old-layer" {
+		t.Fatalf("retained upper resumed on chain %q", got)
+	}
+	if err := b.validatePodSessionWorkspace(pod, w, nil); err != nil {
+		t.Fatalf("workspace not mounted over retained upper: %v", err)
+	}
+	rec, _ = b.sessions.GetSession(id)
+	if saved, err := persistedSessionWorkspace(rec); err != nil || saved == nil || *saved != *w {
+		t.Fatalf("workspace not persisted: %v %v", saved, err)
+	}
+}

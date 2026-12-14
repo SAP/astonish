@@ -126,6 +126,24 @@ type ComputeRunPool interface {
 	Shutdown(context.Context) error
 }
 
+// ManagedComputeView is implemented by narrowed pool views (e.g. a Chat
+// turn's owner-pinned pool) that front a ComputeRunPool without exposing its
+// admission methods. Consumers that must fence dispatch to an admitted run
+// (browser launch) treat such views exactly like the managed pool itself.
+type ManagedComputeView interface {
+	ManagedCompute() bool
+}
+
+// IsManagedComputePool reports whether dispatch through pool requires an
+// admitted run context (dispatch token).
+func IsManagedComputePool(pool any) bool {
+	if _, ok := pool.(ComputeRunPool); ok {
+		return true
+	}
+	view, ok := pool.(ManagedComputeView)
+	return ok && view.ManagedCompute()
+}
+
 // BackendPoolComputeConfig supplies a daemon clock; file access never updates it.
 // EvictIdleRuns also permits deterministic watchdog ticks in tests.
 type BackendPoolComputeConfig struct {

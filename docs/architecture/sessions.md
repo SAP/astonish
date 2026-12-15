@@ -64,16 +64,20 @@ problem, and then continues on a fresh incarnation of the current template with
 `/workspace`. Proven data problems are:
 - recovery metadata that does not decode, or that is at the current version
   with required fields missing;
-- a recorded lower layer that does not exist (`ENOENT`);
+- a recorded non-base lower layer that does not exist (`ENOENT`) while `@base`
+  is present (an empty or unmounted layers directory, or a missing `@base`, is
+  a storage problem);
 - an overlay marker naming a different chain or session.
+
+Deletion also requires that the overlay is this user's Chat: stored metadata
+and the registry row must not belong to a Bot home or a non-Chat session, and a
+recorded user or creator must match the workspace owner.
 
 Everything else fails without deletion: unreadable metadata or layers (I/O,
 permissions, unmounted storage), metadata from a newer or unknown version (so a
 rollback cannot wipe overlays), Docker errors, lock contention, and a running
 container. The marker is read with the current sandbox image and `--pull=never`;
-only a missing marker file counts as a pre-marker overlay. Stored metadata or a
-registry row belonging to a Bot home or a non-Chat session is never deleted
-through a Chat launch.
+only `cat` reporting the marker path missing counts as a pre-marker overlay.
 
 Kubernetes adopts but does not delete: an evicted Chat whose recorded chain can
 no longer mount fails closed and keeps its upper. Bot homes and unbound launches

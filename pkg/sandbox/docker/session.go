@@ -60,7 +60,7 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 		if !errors.Is(err, errCorruptRecoveryMetadata) || !sharedChatSpec(spec) || state != sandbox.SessionStateGone {
 			return nil, err
 		}
-		owned, ownErr := db.registryChatOwned(spec.SessionID)
+		owned, ownErr := db.registryChatOwned(spec)
 		if ownErr != nil {
 			return nil, ownErr
 		}
@@ -75,7 +75,7 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 		}
 		meta = nil
 	}
-	if meta != nil && sharedChatSpec(spec) && chatOwnedMetadata(meta) && state == sandbox.SessionStateGone {
+	if meta != nil && sharedChatSpec(spec) && chatOwnedMetadata(meta, spec) && state == sandbox.SessionStateGone {
 		reason, problemErr := db.chatOverlayDataProblem(ctx, spec.SessionID, meta.LayerChain, meta.Workspace == nil)
 		if problemErr != nil {
 			return nil, problemErr
@@ -106,9 +106,12 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 	} else {
 		raw, readErr := os.ReadFile(filepath.Join(db.upperPath(spec.SessionID), layerChainFile))
 		if readErr == nil && sharedChatSpec(spec) && state == sandbox.SessionStateGone {
-			owned, ownErr := db.registryChatOwned(spec.SessionID)
+			owned, ownErr := db.registryChatOwned(spec)
 			if ownErr != nil {
 				return nil, ownErr
+			}
+			if !owned {
+				return nil, fmt.Errorf("sandbox/docker: legacy recovery owner mismatch; storage retained")
 			}
 			chain := strings.Split(strings.TrimSpace(string(raw)), ",")
 			if owned {
@@ -1259,27 +1262,57 @@ var errCorruptRecoveryMetadata = errors.New("sandbox/docker: corrupt recovery me
 // chatOwnedMetadata reports stored metadata that belongs to a Chat compute.
 // Overlays recorded for a Bot home or another session type are never deleted
 // through a Chat-shaped launch.
-func chatOwnedMetadata(m *dockerSessionMetadata) bool {
-	return m != nil && m.BotHome == nil && (m.Type == "" || m.Type == sandbox.SessionTypeChat)
+func chatOwnedMetadata(m *dockerSessionMetadata, spec sandbox.SessionSpec) bool {
+	if m == nil || m.BotHome != nil || (m.Type != "" && m.Type != sandbox.SessionTypeChat) {
+		return false
+	}
+	owner := chatWorkspaceOwner(spec)
+	return owner == "" || m.UserID == "" || m.UserID == owner
+}
+
+// chatWorkspaceOwner is the user who owns a user-scoped Chat workspace, or "".
+func chatWorkspaceOwner(spec sandbox.SessionSpec) string {
+	if spec.Workspace != nil && spec.Workspace.Binding.ResourceScope == store.FileResourceUser {
+		return spec.Workspace.Binding.OwnerID
+	}
+	return ""
 }
 
 // registryChatOwned reports whether the registry row, when present, allows a
-// Chat-shaped launch to delete this session's overlay. A Bot-home row never does.
-func (db *DockerBackend) registryChatOwned(id string) (bool, error) {
+// Chat-shaped launch to adopt or delete this session's overlay: never for a
+// Bot-home row, and a recorded creator must be the launching/owning user.
+// Without a registry (single-user local mode) ownership is the API's check.
+func (db *DockerBackend) registryChatOwned(spec sandbox.SessionSpec) (bool, error) {
 	if db.cfg.Sessions == nil {
 		return true, nil
 	}
-	rec, err := db.cfg.Sessions.GetSession(id)
+	rec, err := db.cfg.Sessions.GetSession(spec.SessionID)
 	if err != nil {
 		return false, err
 	}
-	return rec == nil || rec.BotHomeBinding == nil, nil
+	if rec == nil {
+		return true, nil
+	}
+	if rec.BotHomeBinding != nil {
+		return false, nil
+	}
+	if rec.CreatedBy != "" {
+		if spec.UserID != "" && spec.UserID != rec.CreatedBy {
+			return false, nil
+		}
+		if owner := chatWorkspaceOwner(spec); owner != "" && owner != rec.CreatedBy {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
-// chatOverlayMarkerAbsent reports the reader exit for a missing marker file
-// (pre-marker overlay), as opposed to any Docker or image failure.
+const chatOverlayMarkerPath = "/overlay/.astonish-overlay-v1"
+
+// chatOverlayMarkerAbsent reports cat's own "missing file" message for the
+// marker path (pre-marker overlay), as opposed to any Docker or image failure.
 func chatOverlayMarkerAbsent(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "No such file or directory")
+	return err != nil && strings.Contains(err.Error(), "/bin/cat: "+chatOverlayMarkerPath+": No such file or directory")
 }
 
 // chatOverlayDataProblem returns why a retained Chat overlay can never mount,
@@ -1298,10 +1331,19 @@ func (db *DockerBackend) chatOverlayDataProblem(ctx context.Context, id string, 
 			return "empty layer in recorded chain", nil
 		}
 		if _, err := os.Stat(db.layerRootfs(layer)); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Sprintf("lower layer %q missing", layer), nil
+			if !errors.Is(err, fs.ErrNotExist) {
+				return "", fmt.Errorf("sandbox/docker: check lower layer %q: %w; storage retained", layer, err)
 			}
-			return "", fmt.Errorf("sandbox/docker: check lower layer %q: %w; storage retained", layer, err)
+			// ENOENT is only proof of a deleted layer when the layer store
+			// itself is present: an unmounted or empty layers directory has
+			// no @base either, and is a storage problem, not a data problem.
+			if layer == sandbox.BaseTemplateID {
+				return "", fmt.Errorf("sandbox/docker: base layer missing; layer storage unavailable, storage retained")
+			}
+			if _, baseErr := os.Stat(db.layerRootfs(sandbox.BaseTemplateID)); baseErr != nil {
+				return "", fmt.Errorf("sandbox/docker: layer storage unavailable (%v); storage retained", baseErr)
+			}
+			return fmt.Sprintf("lower layer %q missing", layer), nil
 		}
 	}
 	if !adopting {
@@ -1312,7 +1354,7 @@ func (db *DockerBackend) chatOverlayDataProblem(ctx context.Context, id string, 
 	}
 	// Read the marker with the current sandbox image (only /bin/cat is
 	// needed) and never pull: the overlay's historical image may be gone.
-	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "run", "--rm", "--pull=never", "--network", "none", "--entrypoint", "/bin/cat", eqFlag("--volume", overlayVolumeName(id)+":/overlay:ro"), db.cfg.SandboxImage, "/overlay/.astonish-overlay-v1")
+	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "run", "--rm", "--pull=never", "--network", "none", "--entrypoint", "/bin/cat", eqFlag("--volume", overlayVolumeName(id)+":/overlay:ro"), db.cfg.SandboxImage, chatOverlayMarkerPath)
 	if err != nil {
 		if chatOverlayMarkerAbsent(err) {
 			return "", nil // pre-marker overlay: the entrypoint decides

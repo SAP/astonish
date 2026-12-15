@@ -254,6 +254,25 @@ func TestChatOverlayKeptOnNonDataProblems(t *testing.T) {
 				return s
 			},
 		},
+		"empty layers directory": {setup: func(t *testing.T, db *DockerBackend) {
+			// Layer storage not mounted yet: every layer, @base included, is ENOENT.
+			writePreSharedMetadata(t, db, sandbox.BaseTemplateID, "old-layer")
+			if err := os.RemoveAll(db.cfg.LayersDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(db.cfg.LayersDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"base layer missing": {setup: func(t *testing.T, db *DockerBackend) {
+			writePreSharedMetadata(t, db, sandbox.BaseTemplateID)
+			if err := os.RemoveAll(db.layerRootfs(sandbox.BaseTemplateID)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"metadata owned by another user": {setup: func(t *testing.T, db *DockerBackend) {
+			writeMeta(t, db, func(m map[string]any) { m["user_id"] = "mallory" })
+		}},
 		"marker image missing": {setup: func(t *testing.T, db *DockerBackend) {
 			writePreSharedMetadata(t, db, sandbox.BaseTemplateID, "old-layer")
 			t.Setenv("VOLUME_EXISTS", "1")
@@ -294,6 +313,46 @@ func TestChatOverlayKeptForBotHomeRegistryRow(t *testing.T) {
 		t.Fatal("Chat launch accepted over a Bot-home overlay")
 	}
 	assertOverlayKept(t, db, log)
+}
+
+// A registry row recorded by another user is never adopted or deleted
+// through a Chat launch, on either recovery path.
+func TestChatOverlayKeptForForeignRegistryCreator(t *testing.T) {
+	for name, setup := range map[string]func(*testing.T, *DockerBackend){
+		"corrupt metadata": func(t *testing.T, db *DockerBackend) {
+			writePreSharedMetadata(t, db, sandbox.BaseTemplateID)
+			if err := os.WriteFile(filepath.Join(db.upperPath(adoptSession), dockerSessionMetadataFile), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"layer chain only": func(t *testing.T, db *DockerBackend) {
+			if err := os.MkdirAll(db.upperPath(adoptSession), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for f, v := range map[string]string{layerChainFile: "@base,deleted-layer\n", "keep-marker": "x"} {
+				if err := os.WriteFile(filepath.Join(db.upperPath(adoptSession), f), []byte(v), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, log := adoptionBackend(t)
+			st, err := sandbox.NewLocalSessionStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.cfg.Sessions = sandbox.NewSessionRegistryFromStore(st)
+			if err := db.cfg.Sessions.PutSession(&store.SandboxSession{SessionID: adoptSession, Backend: "docker", CreatedBy: "mallory"}); err != nil {
+				t.Fatal(err)
+			}
+			setup(t, db)
+			if _, err := db.CreateSession(t.Context(), adoptionSpec()); err == nil {
+				t.Fatal("Chat launch accepted over another user's overlay")
+			}
+			assertOverlayKept(t, db, log)
+		})
+	}
 }
 
 func TestChatOverlayMarkerUsesCurrentImageWithoutPull(t *testing.T) {

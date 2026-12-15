@@ -309,3 +309,19 @@ func TestSharedSessionFilesServiceContract(t *testing.T) {
 		})
 	}
 }
+
+// A platform admin may inspect another user's Chat, but must not create its
+// permanent file binding (it would record the admin's org for the owner).
+func TestResumedUnboundChatAdminDoesNotBind(t *testing.T) {
+	id := uuid.NewString()
+	ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
+	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return &sessionHTTPFiles{}, nil }}
+	r := sessionHTTPPrincipal(t, httptest.NewRequest("POST", "/", nil), svc, "admin", "eng")
+	r = r.WithContext(WithPlatformUser(r.Context(), &PlatformUser{ID: "admin", OrgSlug: "other-org", TeamSlug: "eng", PlatformRole: "superadmin"}))
+	if !sessionOwnerAllowed(r, "owner") {
+		t.Fatal("precondition: admin override expected")
+	}
+	if err := admitSessionFiles(r, ss, id, false); err == nil || ss.binding != nil {
+		t.Fatalf("admin bound another user's Chat: err=%v binding=%+v", err, ss.binding)
+	}
+}

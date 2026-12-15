@@ -1337,3 +1337,42 @@ func TestCreateSessionPreSharedChatAdoptsWorkspaceOverRetainedUpper(t *testing.T
 		t.Fatalf("workspace not persisted: %v %v", saved, err)
 	}
 }
+
+// A registry row created by another user, or owned by a Bot home, never adopts
+// a shared workspace; its retained upper stays and the launch fails closed.
+func TestCreateSessionPreSharedChatAdoptionRequiresOwner(t *testing.T) {
+	for name, mutate := range map[string]func(*store.SandboxSession){
+		"other creator": func(r *store.SandboxSession) { r.CreatedBy = "mallory" },
+		"bot home row":  func(r *store.SandboxSession) { r.BotHomeBinding = &store.BotHomeBinding{StorageKey: "home"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := fake.NewSimpleClientset()
+			b, err := New(Config{Client: cs, Sessions: newRegistry(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.botStorage = &sandbox.BotFileService{Volume: "shared-files", StorageInstanceID: "files"}
+			ctx := context.Background()
+			id := "11111111-1111-4111-8111-111111111111"
+			if _, err := b.CreateSession(ctx, sandbox.SessionSpec{SessionID: id, Type: sandbox.SessionTypeChat, TemplateID: "old-template", LayerChain: []string{"@base", "old-layer"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, podNameForSession(id), metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := b.sessions.GetSession(id)
+			rec.State, rec.PodName, rec.UpperLayerID = store.SandboxSessionStateEvicted, "", encodePersistedLayerChain("@base,old-layer")
+			mutate(rec)
+			if err := b.sessions.PutSession(rec); err != nil {
+				t.Fatal(err)
+			}
+			w := &sandbox.SessionWorkspace{Binding: store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "k8s", StorageInstanceID: "files", OrgID: "org", ResourceScope: store.FileResourceUser, OwnerID: "alice", ResourceID: id, Generation: "22222222-2222-4222-8222-222222222222"}, MountPath: "/workspace"}
+			if _, err := b.CreateSession(ctx, sandbox.SessionSpec{SessionID: id, Type: sandbox.SessionTypeChat, TemplateID: "new-template", Workspace: w}); err == nil {
+				t.Fatal("foreign or Bot-home row adopted the shared workspace")
+			}
+			if got, _ := b.sessions.GetSession(id); got == nil || got.UpperLayerID == "" {
+				t.Fatal("retained upper reference lost")
+			}
+		})
+	}
+}

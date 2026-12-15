@@ -462,7 +462,7 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 		if workspaceErr != nil {
 			return nil, workspaceErr
 		}
-		if saved == nil && adoptsSharedWorkspace(spec) {
+		if saved == nil && adoptsSharedWorkspace(spec) && recordOwnedBy(existing, spec.Workspace) {
 			// A Chat created before shared storage keeps its retained upper and
 			// gains the shared workspace mounted over it.
 			saved = spec.Workspace
@@ -699,7 +699,7 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	if workspaceErr != nil {
 		return workspaceErr
 	}
-	if savedWorkspace == nil && adoptsSharedWorkspace(override) {
+	if savedWorkspace == nil && adoptsSharedWorkspace(override) && recordOwnedBy(rec, override.Workspace) {
 		savedWorkspace = override.Workspace
 	}
 	if override.Workspace != nil && (savedWorkspace == nil || *override.Workspace != *savedWorkspace) {
@@ -1458,4 +1458,17 @@ func sessionWorkspacePublicSubpath(w *sandbox.SessionWorkspace) string {
 // exact recovery contract.
 func adoptsSharedWorkspace(spec sandbox.SessionSpec) bool {
 	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
+}
+
+// recordOwnedBy reports whether a pre-shared-storage registry row may adopt
+// this user-scoped workspace: a Bot-home row never does, and a recorded
+// creator must be the binding's owner.
+func recordOwnedBy(rec *store.SandboxSession, ws *sandbox.SessionWorkspace) bool {
+	if rec == nil || ws == nil || rec.BotHomeBinding != nil {
+		return false
+	}
+	if ws.Binding.ResourceScope == store.FileResourceUser && rec.CreatedBy != "" && rec.CreatedBy != ws.Binding.OwnerID {
+		return false
+	}
+	return true
 }

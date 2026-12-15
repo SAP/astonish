@@ -46,20 +46,38 @@ create-only and exact expected-digest replacement remain distinct operations.
 
 Existing bindings are never relabeled. A Chat created before shared storage
 (no binding) is bound to `shared_files_v1` for its recorded owner on its next
-message, exactly like a new Chat; a foreign caller is denied before any write.
+message, exactly like a new Chat. Only the recorded owner creates that
+permanent binding: a foreign caller is denied before any write, and a platform
+admin inspecting another user's Chat does not bind it.
 The overlay and `/workspace` are complementary: the retained overlay keeps OS
 changes made by compute (installed packages, files outside `/workspace`) across
 container recreation, while `/workspace` is readable and writable through the
 file service with no container. On the next compute start the backend resumes a
 usable retained overlay on its own recorded layer chain and mounts `/workspace`
 over it, persisting that recipe for later incarnations (Docker
-`docker-session.json`, Kubernetes registry recipe). An overlay with a data
-problem — unknown/unreadable recorded chain, a missing lower layer, or an
-overlay composed over a different chain — can never mount; Docker deletes that
-overlay volume and upper directory (nothing unusable is retained) and the Chat
-continues on a fresh incarnation of the current template with `/workspace`.
-Lock contention or a running container is not a data problem and fails without
-deletion. Bot homes and unbound launches keep their exact fail-closed recovery.
+`docker-session.json`, Kubernetes registry recipe). Adoption requires a Chat
+spec whose workspace binding names this session; Kubernetes also requires the
+registry row to have no Bot home and, for a user workspace, the same creator.
+
+Docker deletes the overlay volume and upper directory only for a proven data
+problem, and then continues on a fresh incarnation of the current template with
+`/workspace`. Proven data problems are:
+- recovery metadata that does not decode, or that is at the current version
+  with required fields missing;
+- a recorded lower layer that does not exist (`ENOENT`);
+- an overlay marker naming a different chain or session.
+
+Everything else fails without deletion: unreadable metadata or layers (I/O,
+permissions, unmounted storage), metadata from a newer or unknown version (so a
+rollback cannot wipe overlays), Docker errors, lock contention, and a running
+container. The marker is read with the current sandbox image and `--pull=never`;
+only a missing marker file counts as a pre-marker overlay. Stored metadata or a
+registry row belonging to a Bot home or a non-Chat session is never deleted
+through a Chat launch.
+
+Kubernetes adopts but does not delete: an evicted Chat whose recorded chain can
+no longer mount fails closed and keeps its upper. Bot homes and unbound launches
+keep their exact fail-closed recovery.
 Existing `legacy_chat_sandbox_v1`/`legacy_local_chat_v1` bindings keep their
 recorded recipe. Retention of overlays for Chats that are never resumed is a
 separate lifecycle concern. Local Code host workspaces and transcript paths stay

@@ -286,7 +286,10 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 		if e != nil {
 			return e
 		}
-		if meta == nil || !sessionOwnerAllowed(r, meta.UserID) {
+		// Only the recorded owner binds: the binding is permanent and records
+		// the caller's org, so an admin acting on another user's Chat (allowed
+		// by sessionOwnerAllowed for inspection) must not create it.
+		if meta == nil || meta.UserID == "" || meta.UserID != effectiveUserID(r) {
 			return store.ErrBotNotFound
 		}
 		owner = meta.UserID

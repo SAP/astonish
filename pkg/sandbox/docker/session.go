@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -53,19 +54,33 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 	// Read durable configuration before resolving a potentially newer template.
 	meta, err := db.readSessionMetadata(spec.SessionID)
 	if err != nil {
-		if !sharedChatSpec(spec) || state != sandbox.SessionStateGone {
+		// Only metadata proven corrupt (undecodable, or the current version
+		// with required fields missing) makes the overlay unusable. Read
+		// errors and unknown/newer versions are returned with storage kept.
+		if !errors.Is(err, errCorruptRecoveryMetadata) || !sharedChatSpec(spec) || state != sandbox.SessionStateGone {
 			return nil, err
 		}
-		// Unreadable recovery metadata cannot reproduce the overlay's lower
+		owned, ownErr := db.registryChatOwned(spec.SessionID)
+		if ownErr != nil {
+			return nil, ownErr
+		}
+		if !owned {
+			return nil, err
+		}
+		// Corrupt recovery metadata cannot reproduce the overlay's lower
 		// chain, so the retained overlay is unusable. Delete it and continue on
 		// a fresh incarnation; the shared /workspace is unaffected.
-		if err := db.resetUnusableChatOverlay(ctx, spec.SessionID, err.Error()); err != nil {
+		if err := db.resetUnusableChatOverlay(ctx, spec.SessionID, "corrupt recovery metadata"); err != nil {
 			return nil, err
 		}
 		meta = nil
 	}
-	if meta != nil && sharedChatSpec(spec) && state == sandbox.SessionStateGone {
-		if reason := db.chatOverlayDataProblem(ctx, spec.SessionID, meta.LayerChain, meta.Image, meta.Workspace == nil); reason != "" {
+	if meta != nil && sharedChatSpec(spec) && chatOwnedMetadata(meta) && state == sandbox.SessionStateGone {
+		reason, problemErr := db.chatOverlayDataProblem(ctx, spec.SessionID, meta.LayerChain, meta.Workspace == nil)
+		if problemErr != nil {
+			return nil, problemErr
+		}
+		if reason != "" {
 			if err := db.resetUnusableChatOverlay(ctx, spec.SessionID, reason); err != nil {
 				return nil, err
 			}
@@ -91,12 +106,22 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 	} else {
 		raw, readErr := os.ReadFile(filepath.Join(db.upperPath(spec.SessionID), layerChainFile))
 		if readErr == nil && sharedChatSpec(spec) && state == sandbox.SessionStateGone {
+			owned, ownErr := db.registryChatOwned(spec.SessionID)
+			if ownErr != nil {
+				return nil, ownErr
+			}
 			chain := strings.Split(strings.TrimSpace(string(raw)), ",")
-			if reason := db.chatOverlayDataProblem(ctx, spec.SessionID, chain, spec.Image, true); reason != "" {
-				if err := db.resetUnusableChatOverlay(ctx, spec.SessionID, reason); err != nil {
-					return nil, err
+			if owned {
+				reason, problemErr := db.chatOverlayDataProblem(ctx, spec.SessionID, chain, true)
+				if problemErr != nil {
+					return nil, problemErr
 				}
-				readErr = os.ErrNotExist
+				if reason != "" {
+					if err := db.resetUnusableChatOverlay(ctx, spec.SessionID, reason); err != nil {
+						return nil, err
+					}
+					readErr = os.ErrNotExist
+				}
 			}
 		}
 		if readErr == nil {
@@ -944,10 +969,21 @@ func (db *DockerBackend) readSessionMetadata(id string) (*dockerSessionMetadata,
 	}
 	var m dockerSessionMetadata
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("sandbox/docker: invalid recovery metadata: %w", err)
+		return nil, fmt.Errorf("%w: %v", errCorruptRecoveryMetadata, err)
 	}
-	if m.Version != dockerSessionMetadataVersion || m.SessionID != id || m.TemplateID == "" || len(m.LayerChain) == 0 || m.Image == "" {
-		return nil, fmt.Errorf("sandbox/docker: incompatible recovery metadata for %s; storage retained", id)
+	if m.Version > dockerSessionMetadataVersion || m.Version < 0 {
+		// Written by a newer (or unknown) release: never treat as corrupt,
+		// so a rollback cannot delete overlays.
+		return nil, fmt.Errorf("sandbox/docker: recovery metadata version %d unsupported for %s; storage retained", m.Version, id)
+	}
+	if m.SessionID != "" && m.SessionID != id {
+		return nil, fmt.Errorf("sandbox/docker: recovery metadata names session %q, not %s; storage retained", m.SessionID, id)
+	}
+	if m.Version != dockerSessionMetadataVersion || m.SessionID == "" || m.TemplateID == "" || len(m.LayerChain) == 0 || m.Image == "" {
+		if m.BotHome != nil || (m.Type != "" && m.Type != sandbox.SessionTypeChat) {
+			return nil, fmt.Errorf("sandbox/docker: incomplete recovery metadata for non-Chat session %s; storage retained", id)
+		}
+		return nil, fmt.Errorf("%w: required fields missing for %s", errCorruptRecoveryMetadata, id)
 	}
 	return &m, nil
 }
@@ -980,11 +1016,11 @@ func (db *DockerBackend) writeSessionMetadata(m *dockerSessionMetadata) error {
 	return os.Rename(file.Name(), filepath.Join(dir, dockerSessionMetadataFile))
 }
 func (db *DockerBackend) recoverySpec(m *dockerSessionMetadata, current sandbox.SessionSpec, recreating bool) (sandbox.SessionSpec, error) {
-	if current.Workspace != nil && (m.Workspace == nil || *current.Workspace != *m.Workspace) {
-		return current, fmt.Errorf("sandbox/docker: recovery workspace mismatch; storage retained")
-	}
 	if m.CleanupPending {
 		return current, fmt.Errorf("sandbox/docker: session cleanup pending; cannot restart")
+	}
+	if current.Workspace != nil && (m.Workspace == nil || *current.Workspace != *m.Workspace) {
+		return current, fmt.Errorf("sandbox/docker: recovery workspace mismatch; storage retained")
 	}
 	if (current.BotHome != nil || current.Type != "") && !current.BotHome.Equal(m.BotHome) {
 		return current, fmt.Errorf("sandbox/docker: recovery bot home mismatch; storage retained")
@@ -1213,46 +1249,87 @@ func (db *DockerBackend) validateLegacySessionMounts(ctx context.Context, id str
 // Only these launches may adopt or replace a retained overlay: Bot homes and
 // unbound legacy launches keep their exact fail-closed recovery contract.
 func sharedChatSpec(spec sandbox.SessionSpec) bool {
-	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat)
+	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
+}
+
+// errCorruptRecoveryMetadata marks recovery metadata whose content is proven
+// bad. It is the only metadata error that may lead to deleting an overlay.
+var errCorruptRecoveryMetadata = errors.New("sandbox/docker: corrupt recovery metadata")
+
+// chatOwnedMetadata reports stored metadata that belongs to a Chat compute.
+// Overlays recorded for a Bot home or another session type are never deleted
+// through a Chat-shaped launch.
+func chatOwnedMetadata(m *dockerSessionMetadata) bool {
+	return m != nil && m.BotHome == nil && (m.Type == "" || m.Type == sandbox.SessionTypeChat)
+}
+
+// registryChatOwned reports whether the registry row, when present, allows a
+// Chat-shaped launch to delete this session's overlay. A Bot-home row never does.
+func (db *DockerBackend) registryChatOwned(id string) (bool, error) {
+	if db.cfg.Sessions == nil {
+		return true, nil
+	}
+	rec, err := db.cfg.Sessions.GetSession(id)
+	if err != nil {
+		return false, err
+	}
+	return rec == nil || rec.BotHomeBinding == nil, nil
+}
+
+// chatOverlayMarkerAbsent reports the reader exit for a missing marker file
+// (pre-marker overlay), as opposed to any Docker or image failure.
+func chatOverlayMarkerAbsent(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "No such file or directory")
 }
 
 // chatOverlayDataProblem returns why a retained Chat overlay can never mount,
 // or "" when it is usable. An overlay is a diff over an exact lower chain: it
-// is unusable when that chain is unknown, a lower layer is gone, or the
-// overlay records a different chain. Lock contention is not a data problem.
-func (db *DockerBackend) chatOverlayDataProblem(ctx context.Context, id string, chain []string, image string, adopting bool) string {
+// is unusable when that chain is unknown, a lower layer does not exist, or the
+// overlay records a different chain or session. Any other failure (lock
+// contention, unreadable layers directory, Docker or image errors) is not a
+// data problem and is returned as an error, so nothing is deleted.
+func (db *DockerBackend) chatOverlayDataProblem(ctx context.Context, id string, chain []string, adopting bool) (string, error) {
 	if len(chain) == 0 {
-		return "empty recorded layer chain"
+		return "empty recorded layer chain", nil
 	}
 	for _, layer := range chain {
 		layer = strings.TrimSpace(layer)
 		if layer == "" {
-			return "empty layer in recorded chain"
+			return "empty layer in recorded chain", nil
 		}
 		if _, err := os.Stat(db.layerRootfs(layer)); err != nil {
-			return fmt.Sprintf("lower layer %q missing", layer)
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Sprintf("lower layer %q missing", layer), nil
+			}
+			return "", fmt.Errorf("sandbox/docker: check lower layer %q: %w; storage retained", layer, err)
 		}
 	}
 	if !adopting {
-		return "" // a shared-storage overlay was composed by this recipe
+		return "", nil // a shared-storage overlay was composed by this recipe
 	}
 	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "volume", "inspect", overlayVolumeName(id)); err != nil {
-		return "" // no retained volume: the recorded chain starts a new upper
+		return "", nil // no retained volume: the recorded chain starts a new upper
 	}
-	if image == "" {
-		image = db.cfg.SandboxImage
-	}
-	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "run", "--rm", "--network", "none", "--entrypoint", "/bin/cat", eqFlag("--volume", overlayVolumeName(id)+":/overlay:ro"), image, "/overlay/.astonish-overlay-v1")
+	// Read the marker with the current sandbox image (only /bin/cat is
+	// needed) and never pull: the overlay's historical image may be gone.
+	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "run", "--rm", "--pull=never", "--network", "none", "--entrypoint", "/bin/cat", eqFlag("--volume", overlayVolumeName(id)+":/overlay:ro"), db.cfg.SandboxImage, "/overlay/.astonish-overlay-v1")
 	if err != nil {
-		return "" // marker absent (pre-marker overlay) or unreadable: entrypoint decides
+		if chatOverlayMarkerAbsent(err) {
+			return "", nil // pre-marker overlay: the entrypoint decides
+		}
+		return "", fmt.Errorf("sandbox/docker: read overlay marker: %w; storage retained", err)
 	}
 	want := "chain=" + strings.Join(chain, ",")
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "chain=") && strings.TrimSpace(line) != want {
-			return "overlay was composed over a different layer chain"
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "chain=") && line != want {
+			return "overlay was composed over a different layer chain", nil
+		}
+		if strings.HasPrefix(line, "session=") && line != "session="+id {
+			return "overlay was composed for a different session", nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // resetUnusableChatOverlay deletes a Chat overlay that can never mount, so no

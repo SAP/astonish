@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -74,6 +75,7 @@ func testBotNotifications(t *testing.T, reopen bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, platform)
 				defer func() { _ = platform.Close() }()
 				org := &store.Organization{ID: uuid.NewString(), Slug: "notifications", Name: "Notifications", Status: "active"}
 				if err := platform.Organizations().Create(ctx, org); err != nil {
@@ -288,6 +290,7 @@ func testBotNotifications(t *testing.T, reopen bool) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					botfiles.InstallForTest(t, platform)
 					ods, err = platform.ForOrg(org.Slug)
 					if err != nil {
 						t.Fatal(err)

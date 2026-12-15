@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,7 @@ func TestDaemonBotStartupOrder(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				err = db.PlatformSettings().Save(t.Context(), &store.PlatformSettings{Channels: &store.PlatformChannelSettings{Telegram: &store.PlatformTelegramConfig{Enabled: enabled}}})
 				_ = db.Close()
 				if err != nil {

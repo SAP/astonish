@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -88,6 +89,7 @@ func TestBotEmployeeOperationsHTTPAcceptance(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				defer db.Close()
 				org := &store.Organization{ID: uuid.NewString(), Slug: "routine", Name: "Routine", Status: "active"}
 				if err = db.Organizations().Create(ctx, org); err != nil {

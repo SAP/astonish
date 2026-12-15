@@ -161,6 +161,7 @@ func TestEmployeePrivateChatHTTPAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer func() { _ = db.Close() }()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "private-chat", Name: "Private", Status: "active"}
 			if err = db.Organizations().Create(ctx, org); err != nil {
@@ -311,6 +312,7 @@ func TestEmployeePrivateChatHTTPAcceptance(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				ods, err = db.ForOrg(org.Slug)
 				if err != nil {
 					t.Fatal(err)

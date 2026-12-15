@@ -385,7 +385,12 @@ func TestBotComputeDurableManagerSQLiteAdmission(t *testing.T) {
 			}
 			b, err := repo.Get(ctx, f.req.Bot.ID)
 			must(err)
-			home := store.BotHomeBinding{ID: uuid.New(), BotID: b.ID, Scope: scope, Backend: "docker", StorageKey: "shared-files-v1:durable-test", Revision: 1}
+			// A canonical shared-files reference: Home selection validates its
+			// encoded ownership against the Bot row.
+			homeScope := sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: p.Subject, BotID: b.ID.String()}
+			shared, err := (&sandbox.BotFileService{Client: &sandbox.FileServiceClient{}, Backend: sandbox.BackendKindDocker, StorageInstanceID: "durable-test"}).NewOwnedSessionBinding(homeScope, scope, b.HomeSessionID.String(), "")
+			must(err)
+			home := store.BotHomeBinding{ID: uuid.New(), BotID: b.ID, Scope: scope, Backend: "docker", StorageKey: shared.Ref, Revision: 1}
 			service, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindService, ClientID: "durable-test", Authentication: execution.AuthMethod("internal"), Surface: execution.SurfaceCode, OrgSlug: p.OrgSlug, TeamSlug: p.TeamSlug, Authenticated: true, Scopes: []string{entstore.BotHomeRegistrationScope, store.BotCleanupScope}})
 			must(err)
 			must(entstore.RegisterBotHomeBinding(service, repo, entstore.BotHomeRegistration{BotID: b.ID, ExpectedRevision: b.Revision, Home: home}, func(context.Context, entstore.BotHomeRegistration) error { return nil }))

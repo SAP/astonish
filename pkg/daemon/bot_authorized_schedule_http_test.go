@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net/http"
@@ -697,6 +698,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer func() { db.Close() }()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "scheduling", Name: "Scheduling", Status: "active"}
 			if err = db.Organizations().Create(ctx, org); err != nil {
@@ -1202,6 +1204,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if e != nil {
 					t.Fatal(e)
 				}
+				botfiles.InstallForTest(t, db)
 				if e = db.InstallBotContentHomeBackend(backend); e != nil {
 					t.Fatal(e)
 				}
@@ -1515,6 +1518,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if e != nil {
 					t.Fatal(e)
 				}
+				botfiles.InstallForTest(t, db)
 				if e := db.InstallBotContentHomeBackend(backend); e != nil {
 					t.Fatal(e)
 				}
@@ -1747,6 +1751,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				if err = db.InstallBotContentHomeBackend(backend); err != nil {
 					t.Fatal(err)
 				}
@@ -1880,6 +1885,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if e != nil {
 					t.Fatal(e)
 				}
+				botfiles.InstallForTest(t, db)
 				if e = db.InstallBotContentHomeBackend(backend); e != nil {
 					t.Fatal(e)
 				}
@@ -2186,6 +2192,7 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			if err := db.InstallBotContentHomeBackend(backend); err != nil {
 				t.Fatal(err)
 			}

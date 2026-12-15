@@ -431,3 +431,31 @@ func matchesScope(g sandbox.FileServiceGrant, s store.BotContentScope) bool {
 	}
 	return g.Binding.OrgID == org && g.Binding.OwnerID == owner && g.Binding.ResourceScope == scope && g.Namespace == ns && g.Binding.ResourceID == id
 }
+
+var (
+	testStates    sync.Map // test name -> *MemoryState
+	testInstalled sync.Map // installed target -> struct{}
+)
+
+// InstallForTest installs a memory file service on a platform store opened by
+// a test. It is idempotent per store, so shared fixtures and the tests that use
+// them may both call it. Stores reopened by the same test share one
+// MemoryState, so private Bot content survives a simulated restart exactly as
+// it does in production.
+func InstallForTest(t testing.TB, target interface {
+	InstallBotContentFileService(*sandbox.FileServiceClient, string, string, func(sandbox.FileServiceGrant) (string, error)) error
+}) {
+	t.Helper()
+	if _, done := testInstalled.LoadOrStore(target, struct{}{}); done {
+		return
+	}
+	t.Cleanup(func() { testInstalled.Delete(target) })
+	state, loaded := testStates.LoadOrStore(t.Name(), NewMemoryState())
+	if !loaded {
+		name := t.Name()
+		t.Cleanup(func() { testStates.Delete(name) })
+	}
+	if err := NewMemory(t, state.(*MemoryState)).Install(target); err != nil {
+		t.Fatalf("install test bot file service: %v", err)
+	}
+}

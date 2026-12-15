@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -19,6 +20,7 @@ func TestBotWorkerInteractivePrincipalPreservesCallerCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, backend)
 	defer backend.Close()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "interactive-worker", Name: "interactive", Status: "active"}
 	if err := backend.Organizations().Create(ctx, org); err != nil {

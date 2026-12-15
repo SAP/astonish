@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/bot"
@@ -129,6 +130,7 @@ func testBotAgentContinuityRestartHTTP(t *testing.T, cancel bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	org, err := db.ForOrg(p.OrgSlug)
 	if err != nil {

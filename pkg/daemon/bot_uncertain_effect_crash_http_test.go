@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"net"
 	"net/http"
@@ -72,6 +73,7 @@ func openUncertainCrashFixture(t *testing.T, q uncertainCrashCoordinates, child 
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	f := &uncertainCrashFixture{clock: clock, restoreClock: restoreClock, t: t, q: q, db: db, backend: &regressionHomeBackend{fileFirstHTTPBackend{setupHomeFilesBackend: setupHomeFilesBackend{documentsRoot: q.Home}}}, llm: &uncertainRestartHTTPModel{text: "Do not replay the write; independently reconcile the provider receipt."}, pool: &uncertainRestartHTTPPool{writeURL: q.Endpoint + "/effects", receiptURL: q.Endpoint + "/receipts/" + q.Key}}
 	if err := db.InstallBotContentHomeBackend(f.backend); err != nil {
 		t.Fatal(err)
@@ -302,6 +304,7 @@ func TestBotUncertainEffectCrashHTTPNoReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			org := &store.Organization{ID: uuid.NewString(), Slug: q.Org, Name: "Owned crash", Status: "active"}
 			if err := db.Organizations().Create(ctx, org); err != nil {
 				t.Fatal(err)

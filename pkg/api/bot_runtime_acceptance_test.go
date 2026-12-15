@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net/http"
@@ -591,6 +592,7 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer func() { _ = db.Close() }()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "runtime-journey", Name: "Journey", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
@@ -1017,6 +1019,7 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
 		t.Fatal(err)
 	}
@@ -1222,6 +1225,7 @@ func TestBotChatFirstConversationHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer func() { _ = db.Close() }()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "chat-first", Name: "Chat first", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {
@@ -1338,6 +1342,7 @@ func TestBotChatFirstConversationHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	if err := db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: files.disk}); err != nil {
 		t.Fatal(err)
 	}

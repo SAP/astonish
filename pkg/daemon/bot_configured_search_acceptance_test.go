@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net"
@@ -84,6 +85,7 @@ func TestBotConfiguredSearchHTTPAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer db.Close()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "search", Name: "Search", Status: "active"}
 			if err = db.Organizations().Create(ctx, org); err != nil {
@@ -261,6 +263,7 @@ func TestBotConfiguredSearchHTTPAcceptance(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, restoredDB)
 				defer restoredDB.Close()
 				if err := restoredDB.InstallBotContentHomeBackend(backend); err != nil {
 					t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"io/fs"
 	"iter"
@@ -192,6 +193,7 @@ func testAuthorizedScheduleCrashContracts(t *testing.T, parent context.Context, 
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				if err = db.InstallBotContentHomeBackend(home); err != nil {
 					t.Fatal(err)
 				}
@@ -498,6 +500,7 @@ func testAuthorizedScheduleOriginalExpiry(t *testing.T, parent context.Context, 
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			if err = db.InstallBotContentHomeBackend(home); err != nil {
 				t.Fatal(err)
 			}

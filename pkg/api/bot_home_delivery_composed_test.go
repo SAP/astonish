@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net/http"
@@ -197,6 +198,7 @@ func TestBotHomeDeliveryComposedHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "home-composed", Name: "Home composed", Status: "active"}
 	if err = db.Organizations().Create(ctx, org); err != nil {

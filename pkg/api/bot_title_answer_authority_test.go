@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,7 @@ func TestBotTitleAnswerAuthorityHTTPRegression(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					botfiles.InstallForTest(t, db)
 					defer db.Close()
 					org := &store.Organization{ID: uuid.NewString(), Slug: "my-org", Name: "My Org", Status: "active"}
 					if err := db.Organizations().Create(ctx, org); err != nil {

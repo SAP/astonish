@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"iter"
 	"os"
 	"os/exec"
@@ -459,6 +460,7 @@ func newRunProcessChild(t *testing.T, stage string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	principal := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio, Subject: e.Bot.OwnerID.String(), OrgSlug: "interactive", TeamSlug: "team", Authenticated: true, Scopes: []string{"chat", "tool:execute"}}
 	ctx, err := execution.WithPrincipal(context.Background(), principal)

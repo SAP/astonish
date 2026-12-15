@@ -1355,8 +1355,17 @@ func (c *backendNodeClient) lifecycleLocked() (*ComputeLifecycle, error) {
 			}
 			return verifier.VerifyComputeRunRevoked(ctx, spec.SessionID, t)
 		},
-		Destroy: func(ctx context.Context, t ComputeRunToken) error { return b.DestroyComputeRun(ctx, spec.SessionID, t) },
-		Stop:    func(ctx context.Context, t ComputeRunToken) error { return b.StopComputeRun(ctx, spec.SessionID, t) },
+		Destroy: func(ctx context.Context, t ComputeRunToken) error {
+			err := b.DestroyComputeRun(ctx, spec.SessionID, t)
+			// The session browser lived in this compute; it is gone with it.
+			ResetSessionBrowser(c.backend, spec.SessionID)
+			return err
+		},
+		Stop: func(ctx context.Context, t ComputeRunToken) error {
+			err := b.StopComputeRun(ctx, spec.SessionID, t)
+			ResetSessionBrowser(c.backend, spec.SessionID)
+			return err
+		},
 	}})
 	if err == nil {
 		if c.executor != nil {

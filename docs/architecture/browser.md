@@ -4,7 +4,7 @@
 
 Astonish includes a comprehensive browser automation system built on Chrome DevTools Protocol (CDP) via the go-rod library. It provides the AI agent with the ability to navigate websites, fill forms, take screenshots, read page content, and interact with web applications -- all while employing extensive anti-detection measures to avoid being blocked as a bot.
 
-In sandboxed Studio chat, fleet, and drill sessions, installed standard Chromium runs **inside the session overlay** at `/usr/bin/chromium`, launched through `astonish-shell`. The mandatory headed stack is KasmVNC on `:0`, Chromium CDP on `9223` bridged by socat to `9222`, and web VNC on `6901`. Missing Chromium, KasmVNC, or socat fails with actionable diagnostics; sandbox launch never downloads a browser or falls back to Xvfb/headless. Inspect the executable and PATH inside the composed overlay, not just the outer container or host. `browser_navigate` provides live proof beyond installation evidence. The host drives go-rod over CDP, not host Chrome for sandboxed work.
+In sandboxed Studio chat, fleet, and drill sessions, installed standard Chromium runs **inside the session overlay** at `/usr/bin/chromium`. Unmanaged sessions launch it through `astonish-shell`; managed Chat sessions launch it in the run supervisor's session service (see [Session-owned browser](#session-owned-browser-managed-sandboxes)). The mandatory headed stack is KasmVNC on `:0`, Chromium CDP on `9223` bridged by socat to `9222`, and web VNC on `6901`. Missing Chromium, KasmVNC, or socat fails with actionable diagnostics; sandbox launch never downloads a browser or falls back to Xvfb/headless. Inspect the executable and PATH inside the composed overlay, not just the outer container or host. `browser_navigate` provides live proof beyond installation evidence. The host drives go-rod over CDP, not host Chrome for sandboxed work.
 
 Chromium and its dependencies are installed at base-layer/image build time. Rebuild old base layers and OpenShell images, then create new sessions using them; existing live sessions are not automatically mutated. Local non-sandbox launch uses an explicit executable or auto-discovers installed Chromium/Chrome without runtime downloads. Unsupported legacy engine selections must be reset through Browser Settings; engine selection and fingerprint-seed fields are removed from the supported configuration contract.
 
@@ -179,6 +179,39 @@ boundary, not physical sandbox/browser deployment or website reliability.
 - Full-page capture uses `Page.getLayoutMetrics.CSSContentSize` plus CDP `Page.captureScreenshot` with the **entire document clip**, `captureBeyondViewport`, and a scale accounting for device pixel ratio. Chromium produces at most 2000px on either side (at most 4 million output pixels) **before** image encoding/Go decoding. It never expands the layout viewport: responsive/resize-sensitive pages keep their normal layout. Very tall documents become reduced-resolution whole-page previews, not silently cropped images.
 - Viewport and element/ref capture retain their existing Rod behavior and post-capture 2000px resize. Encoded images must fit 5MiB; JPEG quality is reduced progressively, while oversized PNG, invalid/unsupported geometry (including subpixel results), capture, and compression failures return explicit errors with no uncompressed-success fallback. Capture diagnostics include CSS dimensions, scale, and limit.
 - `TestBoundedScreenshotHeadedAcceptance` is an opt-in installed headed-browser fixture (`ASTONISH_SCREENSHOT_ACCEPTANCE=1`); `ASTONISH_SCREENSHOT_CDP` targets an **isolated** overlay browser. It checks a resize-sensitive 120,000px-tall document's top/bottom pixels, output bounds, unchanged viewport/DPR, and viewport/element compatibility. It does not use user sessions or download browsers.
+- Screenshots are extracted from tool results by the `AfterToolCallback` and delivered via a side-channel (images in Telegram, attachments in email) rather than keeping base64 blobs in the conversation history.
+
+## Key Files
+
+| File | Purpose |
+|---|---|
+| `pkg/browser/manager.go` | Singleton browser management, page state tracking, launch logic |
+| `pkg/browser/recording.go` | ffmpeg x11grab session recording (start/stop/status) |
+| `pkg/browser/demo_overlay.go` | Tutorial highlight overlays, demo cursor, fullscreen helper |
+| `pkg/browser/stealth.go` | Anti-detection: go-rod/stealth evasions, automation flag removal, UA/Client Hints |
+| `pkg/browser/stealth_webgl.go` | WebGL fingerprint patching (Intel Iris GPU profile) |
+| `pkg/browser/xvfb.go` | Virtual display management for headed Chrome on Linux |
+| `pkg/browser/snapshot.go` | Accessibility tree snapshots with DOM fallback |
+| `pkg/browser/refs.go` | Ref ID system for element resolution |
+| `pkg/browser/handoff.go` | CDP WebSocket proxy for human-in-the-loop |
+| `pkg/browser/captcha.go` | CAPTCHA detection (reCAPTCHA, hCaptcha, Turnstile) |
+| `pkg/browser/humanize.go` | Human-like typing and delay patterns |
+| `pkg/browser/navigation_guard.go` | SSRF prevention for browser navigation |
+| `pkg/browser/accounts.go` | Web portal account registry |
+| `pkg/browser/emulation.go` | Device emulation, geolocation, timezone, locale |
+| `pkg/browser/events.go` | Console/network event collection with ring buffer |
+| `pkg/browser/screenshot.go` | Screenshot capture with auto-compression |
+| `pkg/browser/storage.go` | Cookie/localStorage/sessionStorage manipulation |
+| `pkg/tools/browser_*.go` | 8 files implementing the 35+ browser tools |
+
+## Interactions
+
+- **Agent Engine**: Browser tools are invoked from the host process; with sandbox enabled Chromium runs in-container over CDP. Screenshots are extracted from tool results via image side-channels.
+- **Channels**: Screenshots are delivered as photos (Telegram) or attachments (email).
+- **Credentials**: Browser credential tools (`browser_set_credentials`) handle HTTP auth. Account store references the credential store.
+- **Drills**: Browser tools run inside the sandbox session container (same Chromium + KasmVNC path as Studio chat).
+- **Skills**: The web registration skill teaches the agent how to use browser tools for form filling and account creation.
+lay browser. It checks a resize-sensitive 120,000px-tall document's top/bottom pixels, output bounds, unchanged viewport/DPR, and viewport/element compatibility. It does not use user sessions or download browsers.
 - Screenshots are extracted from tool results by the `AfterToolCallback` and delivered via a side-channel (images in Telegram, attachments in email) rather than keeping base64 blobs in the conversation history.
 
 ## Key Files

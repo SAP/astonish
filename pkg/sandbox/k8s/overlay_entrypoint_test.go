@@ -218,6 +218,7 @@ func TestEntrypointScript_Defaults(t *testing.T) {
 		{"pre-seed loop", `for _d in "$BOTTOM_LAYER"/*/`},
 		{"pre-seed symlink guard", `[ -L "${_d%/}" ] && continue`},
 		{"pre-seed mkdir", `mkdir -p "$UPPER_DIR/$_name"`},
+		{"pre-seed keeps lower mode", `chmod "$_mode" "$UPPER_DIR/$_name"`},
 		{"kernel helper defined", "mount_overlay_kernel() {"},
 		{"fuse helper defined", "mount_overlay_fuse() {"},
 		{"fuse invocation", "fuse-overlayfs \\"},

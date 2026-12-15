@@ -189,6 +189,10 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/store/entstore', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRotationFreshAuthority', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
     ('./pkg/sandbox/docker', 'TestBotKnowledgeRotationDockerPhysical', 'pkg/sandbox/docker/bot_knowledge_workspace_test.go'),
+    ('./pkg/api', 'TestSessionBrowserDocker', 'pkg/api/session_browser_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionPortRelayManaged', 'pkg/sandbox/docker/session_port_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionServiceLifecycle', 'pkg/sandbox/docker/session_port_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionBrowserAcrossTurns', 'pkg/sandbox/docker/session_port_docker_test.go'),
 })
 
 

@@ -121,6 +121,17 @@ func WireBackendBrowserManager(mgr *browser.Manager, backend Backend, sessReg *S
 		return startBackendRecording(context.Background(), backend, containerName, display, outPath)
 	}
 	if IsManagedComputePool(pool) {
+		browserViewport := Viewport{W: bcfg.ViewportWidth, H: bcfg.ViewportHeight}
+		if _, ok := backend.(SessionServiceBackend); ok {
+			// API proxies dial through this backend: Docker managed runs are
+			// keyed by backend instance, so a per-request backend cannot see them.
+			SetSessionDialBackend(backend)
+			mgr.BrowserUseFunc = func(sessionID string) {
+				if sb := LookupSessionBrowser(backend, canonicalOwner(sessionID)); sb != nil {
+					sb.Touch()
+				}
+			}
+		}
 		deny := func() error { return fmt.Errorf("browser requires an admitted Chat run context") }
 		mgr.ContainerEnsureReadyFunc = func(ctx context.Context, id string) error { return deny() }
 		mgr.ContainerStartBrowserFunc = func(string) (io.Closer, error) { return nil, deny() }
@@ -142,6 +153,23 @@ func WireBackendBrowserManager(mgr *browser.Manager, backend Backend, sessReg *S
 					return nil, err
 				}
 				defer run.end()
+				// The browser belongs to the session: it is started (or reused)
+				// in the supervisor's session service and survives this turn.
+				if sb := GetSessionBrowser(backend, canonicalOwner(sessionID), browserViewport, bcfg.IdleTimeout); sb != nil {
+					reused := sb.Status().State == SessionBrowserRunning
+					restarted, err := sb.Ensure(run.ctx)
+					if err != nil {
+						return nil, err
+					}
+					if restarted {
+						mgr.NoteBrowserRestarted()
+					}
+					if reused {
+						// Keep the tabs a previous turn or the user left open.
+						mgr.NoteBrowserReused()
+					}
+					return sessionBrowserHandle{}, nil
+				}
 				h, err := startBackendBrowser(run.ctx, backend, sessionID, bcfg)
 				if err == nil {
 					run.track(h.Close)
@@ -372,6 +400,19 @@ func (h *backendBrowserHandle) Close() error {
 	return h.err
 }
 
+// BackendBrowserLaunchScript is the fixed headed browser launch script used by
+// the supervisor session service. It takes only the viewport; no caller-supplied
+// command, proxy or environment reaches it.
+func BackendBrowserLaunchScript(width, height int) string {
+	if width <= 0 {
+		width = 1920
+	}
+	if height <= 0 {
+		height = 1080
+	}
+	return buildBackendBrowserLaunchScript(browser.BrowserConfig{}, width, height)
+}
+
 func buildBackendBrowserLaunchScript(cfg browser.BrowserConfig, width, height int) string {
 	kasmPort := cfg.KasmVNCPort
 	if kasmPort <= 0 {
@@ -424,6 +465,8 @@ export XAUTHORITY=/tmp/.Xauthority
 touch /tmp/.Xauthority
 mkdir -p /tmp/.X11-unix
 if ! proc_running 'Xkasmvnc.*:%s'; then
+    # A display stopped by idle release or compute loss can leave its lock.
+    rm -f /tmp/.X%s-lock /tmp/.X11-unix/X%s
     mkdir -p /tmp/astonish-kasmvnc/.vnc
     cat > /tmp/astonish-kasmvnc/.vnc/kasmvnc.yaml << 'KASMCFG'
 %s
@@ -463,6 +506,8 @@ BROWSER_BIN=$(command -v chromium)
 
 echo "STEP 3: Launch browser (bin=$BROWSER_BIN)" >&2
 if ! proc_running 'remote-debugging-port'; then
+  # A browser stopped while running leaves profile singleton locks behind.
+  rm -f /tmp/chromium/SingletonLock /tmp/chromium/SingletonSocket /tmp/chromium/SingletonCookie
   BROWSER_LOG=/tmp/astonish-browser.log
   setsid "$BROWSER_BIN" \
     --no-sandbox \
@@ -514,6 +559,7 @@ echo "DONE: browser ready"
 exec sleep infinity
 `,
 		backendBrowserKasmDisplay,
+		backendBrowserKasmDisplay, backendBrowserKasmDisplay,
 		backendKasmVNCConfigYAML(width, height),
 		backendBrowserKasmDisplay, width, height, kasmPort,
 		backendBrowserKasmDisplay, backendBrowserKasmDisplay,
@@ -523,19 +569,36 @@ exec sleep infinity
 }
 
 func dialBackendSessionPort(ctx context.Context, backend Backend, sessionID string, port int) (net.Conn, error) {
+	// Managed sessions refuse the in-overlay shell wrapper. Reach their ports
+	// through the trusted outer relay, which needs no run token.
+	if trusted, ok := backend.(SessionPortDialer); ok {
+		conn, err := trusted.DialSessionPortTrusted(ctx, sessionID, port)
+		if err == nil {
+			return conn, nil
+		}
+		if !errors.Is(err, ErrComputeContainmentUnsupported) {
+			return nil, fmt.Errorf("backend browser: dial session %s:%d: %w", shortSession(sessionID), port, err)
+		}
+	}
 	stream, err := backend.ExecStreaming(ctx, sessionID, ExecStreamSpec{
 		Command: []string{"/usr/local/bin/astonish-shell", "sh", "-c", fmt.Sprintf("exec socat STDIO TCP:127.0.0.1:%d", port)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("backend browser: dial session %s:%d: %w", shortSession(sessionID), port, err)
 	}
+	return NewExecStreamConn(stream, sessionID, port), nil
+}
+
+// NewExecStreamConn exposes a streaming exec relay as a net.Conn to the given
+// session port. Close terminates the relay process and joins it.
+func NewExecStreamConn(stream ExecStream, sessionID string, port int) net.Conn {
 	return &backendExecConn{
 		stream: stream,
 		closer: &backendBrowserHandle{stream: stream},
 		reader: bufio.NewReader(stream),
 		local:  backendExecAddr{sessionID: sessionID, port: 0},
 		remote: backendExecAddr{sessionID: sessionID, port: port},
-	}, nil
+	}
 }
 
 // backendShellCommand wraps a raw shell command for execution in backend containers.
@@ -753,3 +816,10 @@ func shellQuoteBackend(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// sessionBrowserHandle is the per-turn handle for a session-owned browser.
+// Closing it ends nothing: the browser outlives the turn and is released by
+// the session browser controller (idle, compute loss or removal).
+type sessionBrowserHandle struct{}
+
+func (sessionBrowserHandle) Close() error { return nil }

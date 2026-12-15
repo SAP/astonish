@@ -1273,6 +1273,7 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	router.HandleFunc("/api/browser/vnc-info/{container}", BrowserVNCInfoHandler).Methods("GET")
 	router.HandleFunc("/api/browser/vnc/{container}/{path:.*}", BrowserVNCProxyHandler)
 	router.HandleFunc("/api/browser/handoff-done", BrowserHandoffDoneHandler).Methods("POST")
+	router.HandleFunc("/api/sessions/{id}/browser", SessionBrowserStatusHandler).Methods("GET")
 
 	// Scheduler endpoints
 	router.HandleFunc("/api/scheduler/jobs", SchedulerJobsHandler).Methods("GET", "POST")

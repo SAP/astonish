@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net"
@@ -208,6 +209,7 @@ func TestBotUncertainEffectRestartHTTPNoReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer func() { _ = db.Close() }()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "uncertain-restart", Name: "Uncertain restart", Status: "active"}
 			if err := db.Organizations().Create(ctx, org); err != nil {
@@ -418,6 +420,7 @@ func TestBotUncertainEffectRestartHTTPNoReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			bindStores()
 			llm = &uncertainRestartHTTPModel{text: "Unexpected replay"}
 			pool = &uncertainRestartHTTPPool{writeURL: pool.writeURL, receiptURL: pool.receiptURL}

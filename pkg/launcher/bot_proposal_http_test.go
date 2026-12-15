@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net/http"
@@ -80,6 +81,7 @@ func TestBotConversationalControlHTTPAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer db.Close()
 			db.SetBotActivationReadiness(func(context.Context, store.Bot, store.BotVersion) error { return nil })
 			org := &store.Organization{ID: uuid.NewString(), Slug: "proposal", Name: "Proposal", Status: "active"}

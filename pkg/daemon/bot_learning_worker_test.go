@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/launcher"
@@ -34,6 +35,7 @@ func TestBotLearningRefillDeletedCursorStartedWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "refill", Name: "Refill", Status: "active"}
 	if err = db.Organizations().Create(c, org); err != nil {

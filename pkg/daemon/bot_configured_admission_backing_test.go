@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func newConfiguredAdmissionBacking(t *testing.T) *configuredAdmissionBacking {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, backend)
 	t.Cleanup(func() {
 		if err := backend.Close(); err != nil {
 			t.Error(err)

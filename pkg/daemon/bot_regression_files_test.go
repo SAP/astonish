@@ -25,9 +25,7 @@ func installDaemonPrivateContentFixture(t *testing.T, db store.PlatformBackend) 
 	if !ok {
 		t.Fatal("fixture store lacks private content file service installer")
 	}
-	if err := botfiles.NewMemory(t, nil).Install(installer); err != nil {
-		t.Fatal(err)
-	}
+	botfiles.InstallForTest(t, installer)
 }
 
 // regressionHomeBackend uses temporary retained files for HTTP workflow fixtures.

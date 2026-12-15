@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -281,6 +282,7 @@ func TestBotCostDeliveryDurabilityHTTP(t *testing.T) {
 				unlock()
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, reopened)
 			db = reopened
 			if err = reopened.InstallBotContentHomeBackend(home); err != nil {
 				t.Fatal(err)
@@ -329,6 +331,7 @@ func TestBotCostDeliveryDurabilityHTTP(t *testing.T) {
 				unlock()
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, recovered)
 			t.Cleanup(func() { recovered.Close() })
 			if err = recovered.InstallBotContentHomeBackend(home); err != nil {
 				unlock()

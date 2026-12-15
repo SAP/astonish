@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"iter"
 	"net/http"
@@ -76,6 +77,7 @@ func testBotHTTPWorkerApprovalExactOnce(t *testing.T, combined bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			botfiles.InstallForTest(t, db)
 			defer db.Close()
 			org := &store.Organization{ID: uuid.NewString(), Slug: "draft-approval", Name: "Draft approval", Status: "active"}
 			if err := db.Organizations().Create(ctx, org); err != nil {

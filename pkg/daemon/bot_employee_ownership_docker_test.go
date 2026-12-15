@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"image"
 	"image/color"
 	_ "image/png"
@@ -805,6 +806,7 @@ func employeeOwnershipDocker(t *testing.T, bin string, correction bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	botfiles.InstallForTest(t, reopened)
 	defer reopened.Close()
 	ods, e := reopened.ForOrg(f.org)
 	if e != nil {

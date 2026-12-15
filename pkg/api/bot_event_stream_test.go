@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -386,6 +387,7 @@ func TestBotEventsHTTPAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	org := &store.Organization{ID: uuid.NewString(), Slug: "live-org", Name: "Live", Status: "active"}
 	if err := db.Organizations().Create(ctx, org); err != nil {

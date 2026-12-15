@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"image"
 	"image/color"
 	"image/png"
@@ -62,6 +63,7 @@ func artifactN2FollowupHTTP(t *testing.T, scope store.BotScope, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	defer db.Close()
 	if err = db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
 		t.Fatal(err)

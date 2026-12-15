@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/execution"
@@ -41,6 +42,7 @@ func TestEmployeeWorkerControlHTTPAcceptance(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				botfiles.InstallForTest(t, db)
 				defer func() { _ = db.Close() }()
 				org := &store.Organization{ID: uuid.NewString(), Slug: "private-chat", Name: "Private", Status: "active"}
 				if err = db.Organizations().Create(ctx, org); err != nil {

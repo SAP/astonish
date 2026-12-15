@@ -660,7 +660,9 @@ func (m *postTeardownKnowledgeExtractionModel) GenerateContent(ctx context.Conte
 }
 
 type postTeardownKnowledgeGuard struct{}
-type postTeardownKnowledgeClassifier struct{ launcher.BotCatalogueClassifier }
+type postTeardownKnowledgeClassifier struct {
+	launcher.BotCatalogueClassifier
+}
 
 func (c postTeardownKnowledgeClassifier) DescribeAction(ctx context.Context, name string, args json.RawMessage) (execution.ActionDescriptor, error) {
 	if name == "shell_command" {

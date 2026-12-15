@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"io"
 	"net"
 	"net/http"
@@ -42,6 +43,7 @@ func taskContinuityOpen(t *testing.T, q taskContinuityConfig) (*entstore.Store, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	botfiles.InstallForTest(t, db)
 	org, err := db.ForOrg("continuity")
 	if err != nil {
 		t.Fatal(err)

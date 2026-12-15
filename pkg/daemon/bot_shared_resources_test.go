@@ -287,7 +287,7 @@ func TestBotSharedResourcesResetHTTP(t *testing.T) {
 	if err := config.SaveAppConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	db, owner := setupChannelResolverFixture(t, "reset-http", "team", "telegram", "linked")
+	db, owner := setupChannelResolverFixtureWithoutContent(t, "reset-http", "team", "telegram", "linked")
 	closeContent := resetHTTPPrivateContent(t, db.(*entstore.Store), owner)
 	defer closeContent() // owner closes private service after worker and Chat borrowers join
 	org, err := db.ForOrg("reset-http")

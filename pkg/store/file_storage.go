@@ -17,7 +17,10 @@ const FileStorageMetadataKey = "file_storage_v1"
 type FileStorageAdapter string
 
 const (
-	SharedFilesV1       FileStorageAdapter = "shared_files_v1"
+	SharedFilesV1 FileStorageAdapter = "shared_files_v1"
+	// LegacyChatSandboxV1 is read-only: existing bindings are still accepted,
+	// but new bindings are never created with it (unbound Chats now bind to
+	// SharedFilesV1). Do not reintroduce its creation.
 	LegacyChatSandboxV1 FileStorageAdapter = "legacy_chat_sandbox_v1"
 	LegacyLocalChatV1   FileStorageAdapter = "legacy_local_chat_v1"
 )

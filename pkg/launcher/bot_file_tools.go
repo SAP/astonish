@@ -488,7 +488,7 @@ func (a *botFileAdapter) publish(ctx tool.Context, args BotPublishFileArgs) (Bot
 		return result, fmt.Errorf("%w: %s; nothing was published, correct the call and retry", err, hint)
 	}
 	if err := botToolFilePath(args.Path, false, true); err != nil {
-		return reject(err, "path must be relative to the Bot Home below outputs/, for example outputs/example.png (not an absolute path such as /root/outputs/example.png)")
+		return reject(err, "path must be relative to the Bot Home below outputs/, for example outputs/example.png (not an absolute path such as /workspace/outputs/example.png)")
 	}
 	if strings.TrimSpace(args.Title) == "" || len(args.Title) > 200 || strings.TrimSpace(args.Purpose) == "" || len(args.Purpose) > 1000 || strings.TrimSpace(args.MemorySummary) == "" || len(args.MemorySummary) > 1000 {
 		return reject(store.ErrBotInvalid, "title (≤200 chars), purpose and memory_summary (≤1000 chars each) are required")

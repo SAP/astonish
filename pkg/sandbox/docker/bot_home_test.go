@@ -420,10 +420,13 @@ func TestBotHomeMountOutsideOverlayAndOrdinaryUnchanged(t *testing.T) {
 		t.Fatalf("ordinary changed: %s", ordinary)
 	}
 	script := botHomeMountScript()
-	for _, s := range []string{"mountpoint -q /sandbox/rootfs", "test ! -L /sandbox/rootfs/root", "mount --bind " + botHomeMount + " /sandbox/rootfs/root", "stat -c '%d:%i'", "chmod 0700"} {
+	for _, s := range []string{"mountpoint -q /sandbox/rootfs", "test ! -L /sandbox/rootfs/workspace", "mount --bind " + botHomeMount + " /sandbox/rootfs/workspace", "stat -c '%d:%i'", "chmod 0700"} {
 		if !strings.Contains(script, s) {
 			t.Errorf("missing guard %q", s)
 		}
+	}
+	if strings.Contains(script, "/sandbox/rootfs/root") {
+		t.Fatal("Bot files must be presented at /workspace, not bound over /root")
 	}
 	if strings.Contains(persistUpperScript(), botHomeMount) {
 		t.Fatal("home included in capture")

@@ -941,6 +941,15 @@ Visual browser sharing has a session lifetime, not a model-turn lifetime. The St
 
 Scoped Studio turn cleanup closes its CDP socket without sending `Browser.close` to session-owned Chromium. An active handoff transfers its manager to the owner-scoped handoff registry until the authenticated owner's Done action or the existing 30-minute expiry; later turns can reconnect to the same browser without revoking the viewer token. Done ends sharing, not the browser session. Turn tool authority remains canceled, and detached managers cannot start new tool work. `TestScopedBrowserSharingSurvivesTurnCleanup` covers token/Done ownership after cancellation, and the Docker live acceptance checks page survival across cleanup and a second scoped turn.
 
+**Managed sessions: supervisor session service (Status: shipped).** With managed compute, a turn's processes live in the run's cgroup and die at `TerminateAndRevoke`. The browser therefore runs in a second, separate process group of the run supervisor — the *session service* (`service-start`, `service-stop`, `service-status`, cgroup `<CgroupRoot>/service-browser`):
+
+- **Fixed program only.** The only service is `SessionServiceBrowser`, which runs the fixed `BackendBrowserLaunchScript`. Requests carrying argv, env, secret files or authority IDs are rejected. It uses the same isolated worker as a run (namespaces, non-root UID, seccomp, no capabilities) with an empty grant directory; it never receives a run's credentials grant. `Open` refuses a run whose cgroup name collides with the service.
+- **Lifetime.** Run `Open`/`TerminateAndRevoke` never touch the service cgroup. The service is stopped by the daemon-side `SessionBrowser` controller after the idle window with no tool use and no open viewer (default 10 minutes, `browser.session_idle_minutes`), and ends with the container on remove, destroy or compute replacement (the controller is reset to `stopped`; the next use starts it again on the new compute).
+- **Trusted port relay.** `astonish-host run-supervisor port-relay --port=N` is a subcommand of the immutable outer binary, never an executable from the session overlay. It validates 1–65535, dials only `127.0.0.1:N`, reads no environment and execs nothing; its diagnostics go to the caller's log, never into the byte stream. Docker runs it with `docker exec -i` on the exact verified container; Kubernetes execs it on the exact compute pod outside the overlay chroot. It needs no run token, so the shared view and exposed ports work between turns. Port policy stays at the caller: the VNC proxy dials only 6901 and the generic sandbox proxy only registry-exposed ports, both after `authorizeSandboxSession`.
+- **`SessionPortDialer` and the shared dial backend.** Backends implementing `SessionPortDialer` (`DialSessionPortTrusted`) are preferred by `DialSessionPort`; `ErrComputeContainmentUnsupported` (not a managed session) falls back to the legacy exec relay. Docker managed runs are keyed by backend instance, so a per-request backend built by an API handler cannot see them; `WireBackendBrowserManager` registers the runtime backend with `SetSessionDialBackend`, and the Studio proxies use it for the trusted dial and the session-browser lookup *after* the request was authorized against its tenant-scoped registry.
+
+`TestSessionBrowserDocker` (pkg/api, real Docker) drives the production VNC, status and sandbox-proxy handlers through a managed session across turn release, viewer-held idle and idle release; `TestK8sSessionBrowserLive` proves the relay and service on astonishdev.
+
 Template creation, refresh, and deletion are interface operations on `SandboxBackend` (§3.3). Scope-aware default resolution (§5.13) is implemented in calling code over the interface, not in the backend itself -- backends do not know about orgs/teams/users.
 
 ### 3.9 The `@base` template
@@ -981,11 +990,38 @@ Platform mode local/self-hosted deployments set `sandbox.backend: docker` (or le
 ### 4.1 Durable Bot HOME acceptance
 
 Docker implements the optional `BotHomeBackend.EnsureBotHome` capability. A
-server-derived organization/team/user/Bot scope selects an independently retained,
-label-validated local named volume. Each run mounts it at `/root` inside the
-composed overlay (`HOME=/root`); scratch and the run's overlay volume remain
-run-specific. `DestroySession` removes the run resources, **not** this home.
-Volume ownership or driver mismatches fail closed rather than adopting storage.
+server-derived organization/team/user/Bot scope selects the Bot's retained file
+storage. Like a Chat session, compute presents it at `/workspace` inside the
+composed overlay; everything else, including `HOME=/root` and installed
+packages, lives in the per-session overlay upper layer, which also survives
+container recreation. `DestroySession` removes the run resources, **not** this
+home. Volume ownership or driver mismatches fail closed rather than adopting
+storage. Kubernetes binds the same storage at `$MOUNT_POINT/workspace` (the
+supervised `run-supervisor mount-public` path in managed mode).
+
+#### Compute loss and replacement
+
+Bot compute is disposable. A managed Bot dispatch that fails with an exec
+transport error or no node response triggers a bounded classification in
+`backendNodeClient.classifyComputeLoss`: a session reported Gone/Stopped is
+`gone`; otherwise a 5-second `/bin/true` probe must also fail (`unresponsive`),
+and `resource temporarily unavailable` output or a process count at three
+quarters of the pids limit makes it `process_limit`. The process count comes
+from the Engine (`docker stats`/`docker top`), never an exec into the exhausted
+container. An ordinary failing command whose probe succeeds is returned
+unchanged.
+
+On `sandbox.ErrComputeLost` the pool calls `ComputeLifecycle.ReplaceActive`
+once: it seals and best-effort joins the lost run scope, exact-destroys that
+incarnation (overlay and files retained; Kubernetes accepts an already-deleted
+pod as observed destruction) and acquires a fresh incarnation for the same
+owner. The Bot executor reuses the run's committed admission under its current
+lease fence and never submits a new durable admission. Views captured before
+replacement follow the successor lease. The interrupted command is never
+replayed; the caller receives `sandbox.ErrComputeReplaced`. Because the durable
+identity names the lost object, warm release is not claimed afterwards and run
+cleanup uses destructive release. Unadmitted managed (Chat turn) compute only
+reports `ErrComputeLost`.
 
 The designated live harness accepts `ASTONISH_PERSISTENCE_SCENARIO=bot-home`:
 

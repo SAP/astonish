@@ -166,7 +166,7 @@ func validateSupervisorPublicPaths(source, target, workspace, botHome string, eu
 			return errors.New("sandbox: public target overlaps workload authority")
 		}
 	case "/mnt/astonish-bot-home":
-		if botHome != "1" || target != "/sandbox/rootfs/root" {
+		if botHome != "1" || target != "/sandbox/rootfs"+DefaultSessionWorkspaceMount {
 			return errors.New("sandbox: public target differs from declared Bot Home")
 		}
 	default:

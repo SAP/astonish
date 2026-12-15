@@ -1551,6 +1551,9 @@ type BrowserAppConfig struct {
 	// KasmVNCPassword is the VNC password for handoff sessions. If empty, a random
 	// password is generated per handoff session.
 	KasmVNCPassword string `yaml:"kasmvnc_password,omitempty" json:"kasmvnc_password,omitempty"`
+	// SessionIdleMinutes releases a sandbox session's browser after this many
+	// minutes with no browser tool use and no open shared view. Default: 10.
+	SessionIdleMinutes int `yaml:"session_idle_minutes,omitempty" json:"session_idle_minutes,omitempty"`
 }
 
 // AgentIdentityConfig holds the agent's persona for web portal registrations.

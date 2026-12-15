@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -649,5 +650,57 @@ func TestStartBackendRecording_K8sUsesAstonishShell(t *testing.T) {
 		if !strings.Contains(call, "/usr/local/bin/astonish-shell") {
 			t.Errorf("call %d = %q; expected to contain /usr/local/bin/astonish-shell", i, call)
 		}
+	}
+}
+
+// trustedDialBackend records which dial path dialBackendSessionPort takes.
+type trustedDialBackend struct {
+	interfaceTestStub
+	trustedErr   error
+	trustedCalls int
+	execCalls    int
+	execCommand  []string
+}
+
+func (b *trustedDialBackend) DialSessionPortTrusted(_ context.Context, _ string, _ int) (net.Conn, error) {
+	b.trustedCalls++
+	if b.trustedErr != nil {
+		return nil, b.trustedErr
+	}
+	c, _ := net.Pipe()
+	return c, nil
+}
+
+func (b *trustedDialBackend) ExecStreaming(_ context.Context, _ string, spec ExecStreamSpec) (ExecStream, error) {
+	b.execCalls++
+	b.execCommand = spec.Command
+	return &failedBrowserStream{stdout: strings.NewReader("")}, nil
+}
+
+func TestDialBackendSessionPortPrefersTrustedDialer(t *testing.T) {
+	b := &trustedDialBackend{}
+	conn, err := dialBackendSessionPort(context.Background(), b, "session", 6901)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if b.trustedCalls != 1 || b.execCalls != 0 {
+		t.Fatalf("trusted=%d exec=%d; managed sessions must not use the shell wrapper", b.trustedCalls, b.execCalls)
+	}
+	b = &trustedDialBackend{trustedErr: errors.New("managed compute is not running")}
+	if _, err := dialBackendSessionPort(context.Background(), b, "session", 6901); err == nil || b.execCalls != 0 {
+		t.Fatalf("managed dial failure fell back to the shell wrapper: err=%v exec=%d", err, b.execCalls)
+	}
+}
+
+func TestDialBackendSessionPortFallsBackWhenUnmanaged(t *testing.T) {
+	b := &trustedDialBackend{trustedErr: ErrComputeContainmentUnsupported}
+	conn, err := dialBackendSessionPort(context.Background(), b, "session", 6901)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if b.trustedCalls != 1 || b.execCalls != 1 || len(b.execCommand) == 0 || b.execCommand[0] != "/usr/local/bin/astonish-shell" {
+		t.Fatalf("unmanaged session did not use the legacy path: trusted=%d exec=%d cmd=%q", b.trustedCalls, b.execCalls, b.execCommand)
 	}
 }

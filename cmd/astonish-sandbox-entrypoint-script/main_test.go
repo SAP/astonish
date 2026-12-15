@@ -151,7 +151,7 @@ func TestRun_ManagedPublicSubtreeUsesIDMappedMount(t *testing.T) {
 		`--source=/astonish/session-workspace`,
 		`--source=/mnt/astonish-bot-home`,
 		`--target="$WORKSPACE_TARGET"`,
-		`--target="$MOUNT_POINT/root"`,
+		`--target="$MOUNT_POINT/workspace"`,
 		`--uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"`,
 	} {
 		if !strings.Contains(script, want) {

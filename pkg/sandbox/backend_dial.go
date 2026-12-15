@@ -10,6 +10,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"sync"
 )
 
 // DialSessionPort creates a net.Conn to 127.0.0.1:port inside the session
@@ -36,4 +37,31 @@ func BackendHTTPTransport(backend Backend, sessionID string, port int) *http.Tra
 		},
 		MaxIdleConnsPerHost: 2,
 	}
+}
+
+var sessionDialBackends sync.Map // BackendKind -> Backend
+
+// SetSessionDialBackend registers the process's runtime backend for its kind.
+// Managed compute runs are owned by that backend instance; per-request
+// backends built by API handlers cannot see them, so trusted port dials and
+// session browser lookups go through this one after the request has been
+// authorized against its tenant-scoped registry.
+func SetSessionDialBackend(b Backend) {
+	if b != nil {
+		sessionDialBackends.Store(b.Kind(), b)
+	}
+}
+
+// SessionDialBackend returns the registered runtime backend for kind, or nil.
+func SessionDialBackend(kind BackendKind) Backend {
+	if v, ok := sessionDialBackends.Load(kind); ok {
+		return v.(Backend)
+	}
+	return nil
+}
+
+// ClearSessionDialBackend removes the registered runtime backend for kind.
+// The backend's session browsers are left to its own lifecycle.
+func ClearSessionDialBackend(kind BackendKind) {
+	sessionDialBackends.Delete(kind)
 }

@@ -22,7 +22,7 @@ func TestSupervisorPublicPaths(t *testing.T) {
 		ok                             bool
 	}{
 		{"/astonish/session-workspace", "/sandbox/rootfs/workspace", "/workspace", "", 0, 1000, 1000, true},
-		{"/mnt/astonish-bot-home", "/sandbox/rootfs/root", "", "1", 0, 1000, 1000, true},
+		{"/mnt/astonish-bot-home", "/sandbox/rootfs/workspace", "", "1", 0, 1000, 1000, true},
 		{"/astonish/session-workspace", "/sandbox/rootfs/workspace", "/workspace", "", 1000, 1000, 1000, false},
 		{"/astonish/session-workspace", "/sandbox/rootfs/workspace", "/workspace", "", 0, 0, 1000, false},
 		{"/astonish/session-workspace", "/sandbox/rootfs/workspace", "/workspace", "", 0, 1000, ^uint32(0), false},
@@ -31,8 +31,8 @@ func TestSupervisorPublicPaths(t *testing.T) {
 		{"/astonish/session-workspace", "/sandbox/rootfs/proc", "/proc", "", 0, 1000, 1000, false},
 		{"/astonish/session-workspace", "/sandbox/rootfs/workspace2", "/workspace", "", 0, 1000, 1000, false},
 		{"/astonish/session-workspace", "/sandbox/rootfs", "/", "", 0, 1000, 1000, false},
-		{"/mnt/astonish-bot-home", "/sandbox/rootfs/root", "", "", 0, 1000, 1000, false},
-		{"/mnt/astonish-bot-home", "/sandbox/rootfs/workspace", "", "1", 0, 1000, 1000, false},
+		{"/mnt/astonish-bot-home", "/sandbox/rootfs/workspace", "", "", 0, 1000, 1000, false},
+		{"/mnt/astonish-bot-home", "/sandbox/rootfs/root", "", "1", 0, 1000, 1000, false},
 		{"/astonish/shared-files", "/sandbox/rootfs/workspace", "/workspace", "", 0, 1000, 1000, false},
 		{"/astonish/session-workspace/private", "/sandbox/rootfs/workspace", "/workspace", "", 0, 1000, 1000, false},
 	} {
@@ -227,23 +227,25 @@ func TestSupervisorPublicIDMapLive(t *testing.T) {
 	if err != nil || string(created) != "workload-created" {
 		t.Fatalf("API/root backing read: %q %v", created, err)
 	}
-	if err := os.MkdirAll("/mnt/astonish-bot-home", 0755); err != nil {
+	// The Bot Home takes the same /workspace target as Chat; release the Chat
+	// view first so this exercises the Bot source on its own mount point.
+	if err := unix.Unmount("/sandbox/rootfs/workspace", unix.MNT_DETACH); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll("/sandbox/rootfs/root", 0755); err != nil {
+	if err := os.MkdirAll("/mnt/astonish-bot-home", 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Mount(public, "/mnt/astonish-bot-home", "", unix.MS_BIND, ""); err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Unmount("/mnt/astonish-bot-home", unix.MNT_DETACH)
-	bot := exec.Command(binary, "run-supervisor", "mount-public", "--source=/mnt/astonish-bot-home", "--target=/sandbox/rootfs/root", "--uid=1000", "--gid=1000")
+	bot := exec.Command(binary, "run-supervisor", "mount-public", "--source=/mnt/astonish-bot-home", "--target=/sandbox/rootfs/workspace", "--uid=1000", "--gid=1000")
 	bot.Env = append(os.Environ(), "ASTONISH_BOT_HOME=1")
 	if output, err := bot.CombinedOutput(); err != nil {
 		t.Fatalf("Bot Home public mount: %v %s", err, output)
 	}
-	defer unix.Unmount("/sandbox/rootfs/root", unix.MNT_DETACH)
-	botRead := exec.Command("/bin/cat", "/sandbox/rootfs/root/exact")
+	defer unix.Unmount("/sandbox/rootfs/workspace", unix.MNT_DETACH)
+	botRead := exec.Command("/bin/cat", "/sandbox/rootfs/workspace/exact")
 	botRead.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
 	if output, err := botRead.CombinedOutput(); err != nil || !bytes.Equal(output, exact) {
 		t.Fatalf("Bot Home exact bytes: %q %v", output, err)

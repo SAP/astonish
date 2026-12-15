@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,26 +18,14 @@ import (
 	"github.com/google/uuid"
 )
 
-type workspaceProbeBackend struct {
-	sandbox.Backend
-	result  *sandbox.ExecResult
-	err     error
-	session string
-}
-
-func (b *workspaceProbeBackend) Exec(_ context.Context, id string, _ sandbox.ExecSpec) (*sandbox.ExecResult, error) {
-	b.session = id
-	return b.result, b.err
-}
-func TestProductionBotWorkspaceUsesBoundHome(t *testing.T) {
-	for _, home := range []string{"/root", "/home/astonish"} {
-		b := &workspaceProbeBackend{result: &sandbox.ExecResult{Stdout: []byte(home)}}
-		got, err := productionBotWorkspaceDir(context.Background(), b, "physical-run")
-		if err != nil || got != home || b.session != "physical-run" {
-			t.Fatalf("home=%q got=%q session=%q err=%v", home, got, b.session, err)
-		}
+// The retained Bot files are presented at /workspace, like a Chat session
+// workspace; /root stays an ordinary overlay directory (HOME).
+func TestBotProductionWorkspaceIsSessionWorkspace(t *testing.T) {
+	if sandbox.DefaultSessionWorkspaceMount != "/workspace" {
+		t.Fatalf("Bot workspace target changed: %q", sandbox.DefaultSessionWorkspaceMount)
 	}
 }
+
 func TestProductionBotWorkspaceDockerLive(t *testing.T) {
 	if os.Getenv("ASTONISH_TEST_DOCKER") != "1" {
 		t.Skip("requires explicit real Docker opt-in")
@@ -90,12 +77,10 @@ func TestProductionBotWorkspaceDockerLive(t *testing.T) {
 	if err := sandbox.EnsureToolClientReady(ctx, client, id); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := productionBotWorkspaceDir(ctx, b, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if workspace != "/root" {
-		t.Fatalf("workspace=%q", workspace)
+	workspace := sandbox.DefaultSessionWorkspaceMount
+	probe, err := b.Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", `mountpoint -q /workspace && test "$HOME" = /root && test "$PWD" = /workspace`}})
+	if err != nil || probe == nil || probe.ExitCode != 0 {
+		t.Fatalf("Bot files not presented at /workspace: %+v %v", probe, err)
 	}
 	container, err := exec.CommandContext(ctx, "docker", "ps", "-q", "--filter", "label=astonish.session_id="+id).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(container)) == "" {
@@ -177,26 +162,9 @@ func TestProductionBotWorkspaceDockerLive(t *testing.T) {
 	if err := sandbox.EnsureToolClientReady(ctx, next, nextID); err != nil {
 		t.Fatal(err)
 	}
-	result, err := b.Exec(ctx, nextID, sandbox.ExecSpec{Command: []string{"sh", "-c", "test \"$(cat /root/outputs/large.bin)\" = changed && test -f /root/production-workspace-marker"}})
+	result, err := b.Exec(ctx, nextID, sandbox.ExecSpec{Command: []string{"sh", "-c", `test "$(cat /workspace/outputs/large.bin)" = changed && test -f /workspace/production-workspace-marker`}})
 	if err != nil || result == nil || result.ExitCode != 0 {
 		t.Fatalf("replacement session retained files: %+v %v", result, err)
 	}
 	t.Logf("physical=%s workspace=%s streamed=%d sha256=%s; offline listing, immutable range and replacement-session remount verified", strings.TrimSpace(string(container)), workspace, n, wantDigest)
-}
-
-func TestProductionBotWorkspaceFailsClosed(t *testing.T) {
-	for _, b := range []*workspaceProbeBackend{
-		{err: errors.New("sandbox unavailable")},
-		{},
-		{result: &sandbox.ExecResult{ExitCode: 1, Stdout: []byte("/root")}},
-		{result: &sandbox.ExecResult{Stdout: []byte("")}},
-		{result: &sandbox.ExecResult{Stdout: []byte("relative")}},
-		{result: &sandbox.ExecResult{Stdout: []byte("/")}},
-		{result: &sandbox.ExecResult{Stdout: []byte("/root/../workspace")}},
-		{result: &sandbox.ExecResult{Stdout: []byte("/root\n/workspace")}},
-	} {
-		if got, err := productionBotWorkspaceDir(context.Background(), b, "physical-run"); err == nil || got != "" {
-			t.Fatalf("unexpected fallback %q: %v", got, err)
-		}
-	}
 }

@@ -126,47 +126,65 @@ func TestSessionFileStorageHTTPAcceptance(t *testing.T) {
 		t.Fatal("private denial fell through")
 	}
 }
-func TestLegacySessionStorageCompatibilityHTTPAcceptance(t *testing.T) {
-	id := uuid.NewString()
-	ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
-	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) {
-		t.Fatal("legacy admission called shared factory")
-		return nil, nil
-	}}
-	st, e := sandbox.NewLocalSessionStore(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
-	reg := sandbox.NewSessionRegistryFromStore(st)
-	if e = reg.PutSession(&store.SandboxSession{SessionID: id, ChatSessionID: id, CreatedBy: "owner", Backend: "docker", Image: "released-image"}); e != nil {
-		t.Fatal(e)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = withSandboxRegistry(sessionHTTPPrincipal(t, r, svc, "owner", "eng"), reg)
-		if e := admitSessionFiles(r, ss, id, false); e != nil {
-			http.Error(w, e.Error(), 500)
-			return
+
+// Live regression: resuming a Chat created before shared storage failed every
+// message with "authoritative legacy launch recipe unavailable" when its
+// sandbox registry row was gone. A resumed unbound Chat is bound to shared
+// storage for its recorded owner (the backend keeps a usable overlay and mounts
+// /workspace over it); a foreign caller is denied; an existing binding stays.
+func TestResumedUnboundChatAdoptsSharedStorageHTTPAcceptance(t *testing.T) {
+	for _, withRegistryRow := range []bool{false, true} {
+		id := uuid.NewString()
+		ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
+		files := &sessionHTTPFiles{}
+		svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return files, nil }}
+		st, e := sandbox.NewLocalSessionStore(t.TempDir())
+		if e != nil {
+			t.Fatal(e)
 		}
-		w.Write([]byte(string(ss.binding.Adapter)))
-	}))
-	defer server.Close()
-	res, e := server.Client().Get(server.URL)
-	if e != nil {
-		t.Fatal(e)
-	}
-	raw, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if res.StatusCode != 200 || !strings.Contains(string(raw), string(store.LegacyChatSandboxV1)) {
-		t.Fatal(res.StatusCode, string(raw))
-	}
-	original := *ss.binding
-	res, e = server.Client().Get(server.URL)
-	if e != nil {
-		t.Fatal(e)
-	}
-	res.Body.Close()
-	if *ss.binding != original {
-		t.Fatal("legacy binding changed")
+		reg := sandbox.NewSessionRegistryFromStore(st)
+		if withRegistryRow {
+			if e = reg.PutSession(&store.SandboxSession{SessionID: id, ChatSessionID: id, CreatedBy: "owner", Backend: "docker", Image: "released-image"}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		user := "intruder"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r = withSandboxRegistry(sessionHTTPPrincipal(t, r, svc, user, "eng"), reg)
+			if e := admitSessionFiles(r, ss, id, false); e != nil {
+				http.Error(w, e.Error(), 500)
+				return
+			}
+			w.Write([]byte(string(ss.binding.Adapter)))
+		}))
+		res, e := server.Client().Get(server.URL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode == 200 || ss.binding != nil {
+			t.Fatal("foreign caller bound another user's Chat")
+		}
+		user = "owner"
+		res, e = server.Client().Get(server.URL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 || string(raw) != string(store.SharedFilesV1) || ss.binding.OwnerID != "owner" || ss.binding.ResourceID != id {
+			t.Fatalf("registry=%v: %d %s %+v", withRegistryRow, res.StatusCode, raw, ss.binding)
+		}
+		original := *ss.binding
+		res, e = server.Client().Get(server.URL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 || *ss.binding != original {
+			t.Fatal("resume changed the binding")
+		}
+		server.Close()
 	}
 }
 
@@ -289,5 +307,21 @@ func TestSharedSessionFilesServiceContract(t *testing.T) {
 				t.Fatal("foreign binding accepted")
 			}
 		})
+	}
+}
+
+// A platform admin may inspect another user's Chat, but must not create its
+// permanent file binding (it would record the admin's org for the owner).
+func TestResumedUnboundChatAdminDoesNotBind(t *testing.T) {
+	id := uuid.NewString()
+	ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
+	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return &sessionHTTPFiles{}, nil }}
+	r := sessionHTTPPrincipal(t, httptest.NewRequest("POST", "/", nil), svc, "admin", "eng")
+	r = r.WithContext(WithPlatformUser(r.Context(), &PlatformUser{ID: "admin", OrgSlug: "other-org", TeamSlug: "eng", PlatformRole: "superadmin"}))
+	if !sessionOwnerAllowed(r, "owner") {
+		t.Fatal("precondition: admin override expected")
+	}
+	if err := admitSessionFiles(r, ss, id, false); err == nil || ss.binding != nil {
+		t.Fatalf("admin bound another user's Chat: err=%v binding=%+v", err, ss.binding)
 	}
 }

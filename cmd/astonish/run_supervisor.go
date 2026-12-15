@@ -21,7 +21,7 @@ import (
 // UID, never login state or possession of the public run token.
 func handleRunSupervisorCommand(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: astonish run-supervisor {serve,hello,open,launch,seal,terminate,mount-public}")
+		return errors.New("usage: astonish run-supervisor {serve,hello,open,launch,seal,terminate,mount-public,port-relay,service-start,service-stop,service-status}")
 	}
 	if args[0] == "idmap-userns" {
 		return sandbox.RunSupervisorIDMapUserNS()
@@ -31,6 +31,9 @@ func handleRunSupervisorCommand(args []string) error {
 	}
 	if args[0] == "exec-worker" {
 		return sandbox.RunSupervisorExecWorker()
+	}
+	if args[0] == "port-relay" {
+		return runSupervisorPortRelay(args[1:], os.Stdin, os.Stdout)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -65,6 +68,9 @@ func runSupervisorCommand(ctx context.Context, args []string, in io.Reader, out,
 	framed := fs.Bool("framed", false, "typed input/resize and output/result JSON frames")
 	secretFiles := fs.String("secret-files-json", "", "Open-only map of ephemeral secret filenames to base64 bytes")
 	authorityIDs := fs.String("authority-ids-json", "", "Open-only IDs of explicitly revocable scoped grants")
+	service := fs.String("service", "", "fixed session service (service-* operations only)")
+	width := fs.Int("width", 0, "session service viewport width")
+	height := fs.Int("height", 0, "session service viewport height")
 	var env supervisorEnvironment
 	fs.Var(&env, "env", "explicit workload KEY=VALUE (repeatable)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -92,6 +98,13 @@ func runSupervisorCommand(ctx context.Context, args []string, in io.Reader, out,
 			return err
 		}
 		return service.Serve(ctx)
+	}
+	switch args[0] {
+	case sandbox.RunSupervisorServiceStart, sandbox.RunSupervisorServiceStop, sandbox.RunSupervisorServiceStatus:
+		return runSupervisorServiceCommand(ctx, args[0], *socket, *boot, *service, *width, *height, len(fs.Args()) != 0 || len(env) != 0, out, errOut)
+	}
+	if *service != "" {
+		return errors.New("--service requires a service-* operation")
 	}
 	if *rows == 0 || *cols == 0 || *rows > 65535 || *cols > 65535 {
 		return errors.New("invalid PTY size")
@@ -293,4 +306,43 @@ func (w supervisorFrameWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// runSupervisorPortRelay relays stdio to one loopback port. It is executed by
+// the trusted outer binary only; it reads no environment and execs nothing.
+func runSupervisorPortRelay(args []string, in io.Reader, out io.Writer) error {
+	fs := flag.NewFlagSet("run-supervisor port-relay", flag.ContinueOnError)
+	port := fs.Int("port", 0, "loopback port (1-65535)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(fs.Args()) != 0 {
+		return errors.New("port-relay accepts no command")
+	}
+	return sandbox.RunSupervisorPortRelay(*port, in, out)
+}
+
+// runSupervisorServiceCommand starts, stops or reports the fixed session
+// service. Callers cannot pass a command or environment to it.
+func runSupervisorServiceCommand(ctx context.Context, op, socket, boot, service string, width, height int, extra bool, out, errOut io.Writer) error {
+	if extra {
+		return errors.New("session service accepts no command or environment")
+	}
+	if sandbox.SessionServiceID(service) != sandbox.SessionServiceBrowser {
+		return errors.New("--service=browser required")
+	}
+	id, err := uuid.Parse(boot)
+	if err != nil {
+		return fmt.Errorf("boot-id: %w", err)
+	}
+	req := sandbox.RunSupervisorRequest{Operation: op, BootID: id, Service: sandbox.SessionServiceBrowser, Viewport: sandbox.Viewport{W: width, H: height}}
+	frame, err := sandbox.CallRunSupervisor(ctx, socket, req, nil, nil, errOut)
+	if err != nil {
+		return err
+	}
+	if op == sandbox.RunSupervisorServiceStatus {
+		_, err = fmt.Fprintln(out, frame.ServiceState)
+		return err
+	}
+	return nil
 }

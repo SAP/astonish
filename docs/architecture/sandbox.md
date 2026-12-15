@@ -53,7 +53,10 @@ composed at /sandbox/rootfs
 
 - **@base**: content-addressed layer with Debian + core tools + optional
   browser stack (installed Chromium at `/usr/bin/chromium` inside the overlay,
-  with mandatory headed KasmVNC `:0`, CDP `9223` → `9222`, VNC `6901`).
+  with mandatory headed KasmVNC `:0`, CDP `9223` → `9222`, VNC `6901`). In
+  managed sessions the browser runs in the run supervisor's session service and
+  CDP/VNC are reached through the trusted outer `run-supervisor port-relay`,
+  never through `astonish-shell` (see `browser.md`, "Session-owned browser").
 - **Custom templates**: additional layers stacked on `@base`.
 - **Session**: writes go to the per-session upper. Templates are shared.
 

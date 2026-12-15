@@ -488,6 +488,10 @@ if [ -d "$BOTTOM_LAYER" ]; then
     # and avoid clobbering existing upper entries (resume path).
     if [ ! -d "$UPPER_DIR/$_name" ]; then
       mkdir -p "$UPPER_DIR/$_name"
+      # Keep the lower directory's mode (e.g. /tmp 1777): a 0755 copy in the
+      # upper would hide it and break non-root users such as the browser.
+      _mode="$(stat -c %a "$_d" 2>/dev/null || true)"
+      [ -z "$_mode" ] || chmod "$_mode" "$UPPER_DIR/$_name"
     fi
   done
 fi

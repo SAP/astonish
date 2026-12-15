@@ -36,6 +36,8 @@ type RunSupervisorRequest struct {
 	Cols         uint16            `json:"cols,omitempty"`
 	SecretFiles  map[string][]byte `json:"secret_files,omitempty"`
 	AuthorityIDs []string          `json:"authority_ids,omitempty"`
+	Service      SessionServiceID  `json:"service,omitempty"`
+	Viewport     Viewport          `json:"viewport,omitempty"`
 }
 
 type RunSupervisorFrameType string
@@ -70,6 +72,8 @@ type RunSupervisorFrame struct {
 	Rows     uint16                          `json:"rows,omitempty"`
 	Cols     uint16                          `json:"cols,omitempty"`
 	Receipt  *RunSupervisorRevocationReceipt `json:"receipt,omitempty"`
+	// ServiceState answers service-status ("running" or "stopped").
+	ServiceState string `json:"service_state,omitempty"`
 }
 
 const (
@@ -133,4 +137,14 @@ func (*RunSupervisor) TerminateAndRevoke(context.Context, RunSupervisorRequest) 
 }
 func CallRunSupervisorFrames(context.Context, string, RunSupervisorRequest, <-chan RunSupervisorFrame, io.Writer, io.Writer) (RunSupervisorFrame, error) {
 	return RunSupervisorFrame{}, ErrRunSupervisorUnsupported
+}
+
+func (*RunSupervisor) StartService(context.Context, RunSupervisorRequest) error {
+	return ErrRunSupervisorUnsupported
+}
+func (*RunSupervisor) StopService(context.Context, RunSupervisorRequest) error {
+	return ErrRunSupervisorUnsupported
+}
+func (*RunSupervisor) ServiceStatus(RunSupervisorRequest) (SessionServiceState, error) {
+	return "", ErrRunSupervisorUnsupported
 }

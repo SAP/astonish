@@ -45,7 +45,7 @@ func TestRetainedBotHomeCommandShell(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(work, "marker")); !os.IsNotExist(err) {
 		t.Fatalf("missing mount wrote marker: %v", err)
 	}
-	if !strings.Contains(command[2], "mountpoint -q /sandbox/rootfs/root") {
+	if !strings.Contains(command[2], "mountpoint -q /sandbox/rootfs/workspace") {
 		t.Fatal("home guard missing")
 	}
 }
@@ -55,10 +55,10 @@ func TestRetainedBotHomeCommand(t *testing.T) {
 		name, dir, want string
 		command         []string
 	}{
-		{"default", "", "/root", []string{"sh", "-c", "pwd"}},
+		{"default", "", "/workspace", []string{"sh", "-c", "pwd"}},
 		{"explicit", "/tmp/with 'quote", "/tmp/with 'quote", []string{"pwd"}},
-		{"wrapped MCP browser", "", "/root", []string{"/usr/local/bin/astonish-shell", "sh", "-c", "pwd"}},
-		{"interactive", "", "/root", nil},
+		{"wrapped MCP browser", "", "/workspace", []string{"/usr/local/bin/astonish-shell", "sh", "-c", "pwd"}},
+		{"interactive", "", "/workspace", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := RetainedBotHomeCommand(tc.command, tc.dir)

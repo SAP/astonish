@@ -183,6 +183,15 @@ func BrowserVNCProxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Opening the shared view brings an idle-released session browser back.
+	sb := sessionBrowserForRequest(r, sessionID)
+	if sb != nil {
+		if _, err := sb.Ensure(r.Context()); err != nil {
+			respondError(w, http.StatusBadGateway, "session browser unavailable: "+err.Error())
+			return
+		}
+	}
+
 	dialFn, httpTransport, err := getVNCDialFunc(r, sessionID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -213,6 +222,12 @@ func BrowserVNCProxyHandler(w http.ResponseWriter, r *http.Request) {
 
 	// WebSocket upgrade — use tunnel proxy for the VNC stream
 	if isWebSocketUpgrade(r) {
+		// An open viewer keeps the session browser alive: it is never
+		// released while the user is watching.
+		if sb != nil {
+			sb.ViewerOpened()
+			defer sb.ViewerClosed()
+		}
 		proxyWebSocket(w, r, dialFn, proxyPath)
 		return
 	}
@@ -287,6 +302,13 @@ func BrowserVNCInfoHandler(w http.ResponseWriter, r *http.Request) {
 	sessionID, ok := authorizeVNCContainer(w, r, containerName)
 	if !ok {
 		return
+	}
+
+	if sb := sessionBrowserForRequest(r, sessionID); sb != nil {
+		if _, err := sb.Ensure(r.Context()); err != nil {
+			respondError(w, http.StatusBadGateway, "session browser unavailable: "+err.Error())
+			return
+		}
 	}
 
 	mgr := GetBrowserManager()
@@ -456,6 +478,9 @@ func BrowserHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
 		target.expiry.Stop()
 	}
 	target.manager.StopHandoff()
+	if sb := sessionBrowserForRequest(r, target.sessionID); sb != nil {
+		sb.Touch()
+	}
 	dispose := target.dispose
 	detached := target.detached
 	scopedBrowserHandoffs.Unlock()

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"path"
-	"strings"
 	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
@@ -183,14 +181,15 @@ func newProductionBotWorker(backend store.PlatformBackend, cfg *config.AppConfig
 			return nil, store.ErrBotConflict
 		}
 		catalog := *shared
-		// These are the retained Home mount targets installed by the backends,
-		// not the daemon HOME or ephemeral /workspace. Resolve the target from
-		// the validated binding rather than Exec: catalog construction must stay
-		// lazy and must not create compute merely to discover its working path.
+		// The retained Bot files are mounted by the backends at /workspace,
+		// the same place as a Chat session workspace; /root (HOME) is an
+		// ordinary overlay directory. Resolve the target from the validated
+		// binding rather than Exec: catalog construction must stay lazy and
+		// must not create compute merely to discover its working path.
 		var workspaceDir string
 		switch exact.Backend {
 		case sandbox.BackendKindDocker, sandbox.BackendKindK8s:
-			workspaceDir = "/root"
+			workspaceDir = sandbox.DefaultSessionWorkspaceMount
 		case sandbox.BackendKindOpenShell:
 			workspaceDir = "/home/astonish"
 		default:
@@ -320,26 +319,6 @@ func (w *BotWorker) filesForRequest(ctx context.Context, services *store.Service
 		return nil, store.ErrBotUnsupported
 	}
 	return productionBotFiles(ctx, w.config.Sandbox, services, scope)
-}
-
-// productionBotWorkspaceDir probes the already home-bound physical sandbox.
-// /workspace is ephemeral on Docker; advertising it as the Bot workspace loses
-// files on cleanup. Never use the daemon HOME or rewrite exact approved paths.
-func productionBotWorkspaceDir(ctx context.Context, b sandbox.Backend, id string) (string, error) {
-	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	result, err := b.Exec(probe, id, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", `test -n "$HOME" && test -d "$HOME" && printf '%s' "$HOME"`}})
-	if err != nil {
-		return "", err
-	}
-	if result == nil || result.ExitCode != 0 {
-		return "", fmt.Errorf("%w: Bot sandbox home unavailable", store.ErrBotUnsupported)
-	}
-	home := string(result.Stdout)
-	if !path.IsAbs(home) || home == "/" || path.Clean(home) != home || strings.ContainsAny(home, "\x00\r\n") {
-		return "", fmt.Errorf("%w: invalid Bot sandbox home", store.ErrBotUnsupported)
-	}
-	return home, nil
 }
 
 // productionBotResearchEpisode is also used by shared Chat preparation: no second

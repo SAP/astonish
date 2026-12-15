@@ -1830,6 +1830,7 @@ func browserConfigFromApp(appCfg *config.AppConfig) browser.BrowserConfig {
 		HandoffPort:        b.HandoffPort,
 		KasmVNCPort:        b.KasmVNCPort,
 		KasmVNCPassword:    b.KasmVNCPassword,
+		SessionIdleMinutes: b.SessionIdleMinutes,
 	})
 }
 

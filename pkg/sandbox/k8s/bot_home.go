@@ -130,7 +130,8 @@ func (b *K8sBackend) applyBotHome(pod *corev1.Pod, h *sandbox.BotHomeBinding) {
 
 // Metadata is outside data/, so workload writes cannot alter the owner marker.
 // A crash mid-initialization fails closed for operator review, never adopts data.
-const botHomeMountScript = `# Retained Bot HOME: fixed source and fixed chroot destination only.
+const botHomeMountScript = `# Retained Bot files: fixed source presented at /workspace (like a Chat
+# session workspace). /root stays an ordinary overlay directory (HOME).
 # This bind is outside upperdir; eviction and template captures never include it.
 case "${ASTONISH_BOT_HOME:-}" in
   "") ;;
@@ -138,11 +139,11 @@ case "${ASTONISH_BOT_HOME:-}" in
     [ "${HOME:-/root}" = /root ] || { echo "unsafe Bot HOME" >&2; exit 1; }
     [ ! -L /mnt/astonish-bot-home ] && [ -d /mnt/astonish-bot-home ] || exit 1
     mountpoint -q /mnt/astonish-bot-home || { echo "Bot HOME volume missing" >&2; exit 1; }
-    [ ! -L "$MOUNT_POINT/root" ] || { echo "unsafe Bot HOME target" >&2; exit 1; }
-    mkdir -p "$MOUNT_POINT/root"
-    [ "$(readlink -f "$MOUNT_POINT/root")" = "$(readlink -f "$MOUNT_POINT")/root" ] || exit 1
-    mount --bind /mnt/astonish-bot-home "$MOUNT_POINT/root"
-    mountpoint -q "$MOUNT_POINT/root" || exit 1
+    [ ! -L "$MOUNT_POINT/workspace" ] || { echo "unsafe Bot workspace target" >&2; exit 1; }
+    mkdir -p "$MOUNT_POINT/workspace"
+    [ "$(readlink -f "$MOUNT_POINT/workspace")" = "$(readlink -f "$MOUNT_POINT")/workspace" ] || exit 1
+    mount --bind /mnt/astonish-bot-home "$MOUNT_POINT/workspace"
+    mountpoint -q "$MOUNT_POINT/workspace" || exit 1
     export HOME=/root
     ;;
   *) echo "invalid retained Bot HOME mode" >&2; exit 1 ;;

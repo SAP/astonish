@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -74,6 +75,22 @@ func studioBackendDial(r *http.Request, sessionID string, port int) (net.Conn, e
 	if sessionID == "" {
 		return nil, fmt.Errorf("container not found")
 	}
+	// Managed compute runs belong to the process's runtime backend instance;
+	// a per-request backend cannot see them. The caller has already
+	// authorized sessionID against the tenant-scoped registry, so reaching
+	// the port through the trusted relay of the shared backend is safe.
+	if shared := sandbox.SessionDialBackend(effectiveVNCBackendKind(r)); shared != nil {
+		if trusted, ok := shared.(sandbox.SessionPortDialer); ok {
+			conn, err := trusted.DialSessionPortTrusted(r.Context(), sessionID, port)
+			if err == nil {
+				return conn, nil
+			}
+			if !errors.Is(err, sandbox.ErrComputeContainmentUnsupported) {
+				return nil, err
+			}
+			// Not a managed session: keep the request-scoped path below.
+		}
+	}
 	b, cleanup, err := sandboxBackendForAuthorizedRequest(r)
 	if err != nil {
 		return nil, err
@@ -82,6 +99,15 @@ func studioBackendDial(r *http.Request, sessionID string, port int) (net.Conn, e
 		defer cleanup()
 	}
 	return sandbox.DialSessionPort(r.Context(), b, sessionID, port)
+}
+
+// sessionBrowserForRequest returns the session-owned browser controller for
+// an already authorized session, or nil when the session has none.
+func sessionBrowserForRequest(r *http.Request, sessionID string) *sandbox.SessionBrowser {
+	if sessionID == "" {
+		return nil
+	}
+	return sandbox.LookupSessionBrowser(sandbox.SessionDialBackend(effectiveVNCBackendKind(r)), sessionID)
 }
 
 func studioProxyTransport(r *http.Request, sessionID string, port int) *http.Transport {

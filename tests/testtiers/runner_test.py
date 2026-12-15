@@ -120,7 +120,7 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/launcher', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'pkg/launcher/chat_construction_test.go'),
     ('./pkg/launcher', 'TestChatComputeTurnModeAndFinalLifecycle', 'pkg/launcher/chat_construction_test.go'),
     ('./pkg/api', 'TestSessionFileStorageHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
-    ('./pkg/api', 'TestLegacySessionStorageCompatibilityHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
+    ('./pkg/api', 'TestResumedUnboundChatAdoptsSharedStorageHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
     ('./pkg/api', 'TestSharedSessionFilesServiceContract', 'pkg/api/session_file_storage_test.go'),
     ('./pkg/sandbox', 'TestFileServiceHTTPAcceptance', 'pkg/sandbox/file_service_test.go'),
     ('./pkg/daemon', 'TestBotRetentionK8sReleasedComputeRetirement', 'pkg/daemon/bot_retention_k8s_test.go'),
@@ -189,6 +189,10 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/store/entstore', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
     ('./pkg/store/entstore', 'TestBotKnowledgeRotationFreshAuthority', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
     ('./pkg/sandbox/docker', 'TestBotKnowledgeRotationDockerPhysical', 'pkg/sandbox/docker/bot_knowledge_workspace_test.go'),
+    ('./pkg/api', 'TestSessionBrowserDocker', 'pkg/api/session_browser_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionPortRelayManaged', 'pkg/sandbox/docker/session_port_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionServiceLifecycle', 'pkg/sandbox/docker/session_port_docker_test.go'),
+    ('./pkg/sandbox/docker', 'TestDockerSessionBrowserAcrossTurns', 'pkg/sandbox/docker/session_port_docker_test.go'),
 })
 
 
@@ -512,7 +516,7 @@ class TierSelectorTests(unittest.TestCase):
         roots = {
             './pkg/store/entstore': ['TestBotExecutorAdmissionBootstrap', 'TestComputeOwnershipHTTPAcceptance'],
             './pkg/launcher': ['TestBotComputeDurableManagerSQLiteAdmission', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'TestChatComputeTurnModeAndFinalLifecycle'],
-            './pkg/api': ['TestSessionFileStorageHTTPAcceptance', 'TestLegacySessionStorageCompatibilityHTTPAcceptance', 'TestSharedSessionFilesServiceContract'],
+            './pkg/api': ['TestSessionFileStorageHTTPAcceptance', 'TestResumedUnboundChatAdoptsSharedStorageHTTPAcceptance', 'TestSharedSessionFilesServiceContract'],
             './pkg/sandbox': ['TestFileServiceHTTPAcceptance'],
         }
         guards = {

@@ -195,6 +195,9 @@ type ComputeLifecycle struct {
 	done      chan struct{}
 	opCancel  context.CancelFunc
 	result    error
+	// replaceMu serializes replacements; concurrent callers observing the same
+	// lost token converge on the single fresh incarnation.
+	replaceMu sync.Mutex
 }
 
 func NewComputeLifecycle(cfg ComputeLifecycleConfig) (*ComputeLifecycle, error) {
@@ -484,6 +487,89 @@ func (c *ComputeLifecycle) cleanup(ctx context.Context, token ComputeRunToken, w
 	err := c.result
 	c.mu.Unlock()
 	return err
+}
+
+// ReplaceActive retires the exact lost incarnation and admits a fresh one for
+// the same owner and recipe. It is the mid-run recovery for compute that died
+// or stopped answering: the overlay volume and the retained file storage are
+// not touched by Destroy, so the replacement boots over the same filesystem.
+// Only the exact active token may be replaced; a concurrent caller that lost
+// the race receives the replacement already admitted. Nothing is replayed.
+func (c *ComputeLifecycle) ReplaceActive(ctx context.Context, lost ComputeRunToken) (ComputeLease, error) {
+	if ctx == nil {
+		return ComputeLease{}, errors.New("sandbox: nil compute replacement context")
+	}
+	c.replaceMu.Lock()
+	defer c.replaceMu.Unlock()
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ComputeLease{}, ErrComputeLifecycleClosed
+	}
+	if c.token != lost {
+		current := ComputeLease{Token: c.token, Scope: c.scope}
+		active := c.state == ComputeActive && c.done == nil && current.Token.Owner == lost.Owner && current.Token.Incarnation != lost.Incarnation
+		c.mu.Unlock()
+		if active {
+			return current, nil // already replaced by a concurrent caller
+		}
+		return ComputeLease{}, ErrComputeLifecycleStale
+	}
+	if c.state != ComputeActive || c.done != nil {
+		c.mu.Unlock()
+		return ComputeLease{}, ErrComputeLifecycleBusy
+	}
+	c.state = ComputeSealing
+	scope := c.scope
+	closers := append([]func(context.Context) error(nil), c.closers...)
+	// Publish the in-flight operation so concurrent cleanup/shutdown wait for
+	// the exact destroy instead of observing a half-sealed slot.
+	c.done = make(chan struct{})
+	done := c.done
+	c.mu.Unlock()
+	if scope != nil {
+		_ = scope.Seal(lost)
+		// Compute is already lost: in-flight operations (for example a run-long
+		// browser binding) are cancelled and joined best effort, briefly.
+		joinTimeout := min(c.cfg.CleanupTimeout, 5*time.Second)
+		joinCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinTimeout)
+		results := make(chan error, len(closers)+1)
+		go func() { results <- scope.CancelAndJoin(joinCtx, lost) }()
+		for _, closeRun := range closers {
+			go func() { results <- closeRun(joinCtx) }()
+		}
+		for range len(closers) + 1 {
+			<-results // dead compute: joins are best effort, destroy is exact
+		}
+		cancel()
+	}
+	destroyErr := c.destroy(lost)
+	c.mu.Lock()
+	c.result = destroyErr
+	close(done)
+	c.done = nil
+	closed := c.closed
+	c.mu.Unlock()
+	if destroyErr != nil {
+		return ComputeLease{}, fmt.Errorf("sandbox: destroy lost compute: %w", destroyErr)
+	}
+	if closed {
+		return ComputeLease{}, ErrComputeLifecycleClosed
+	}
+	return c.Acquire(withComputeReplacement(ctx), c.cfg.Owner, c.cfg.Recipe)
+}
+
+type computeReplacementKey struct{}
+
+func withComputeReplacement(ctx context.Context) context.Context {
+	return context.WithValue(ctx, computeReplacementKey{}, true)
+}
+
+// isComputeReplacement reports an Acquire issued by ReplaceActive: the run's
+// durable admission already exists and must be reused, never resubmitted.
+func isComputeReplacement(ctx context.Context) bool {
+	v, _ := ctx.Value(computeReplacementKey{}).(bool)
+	return v
 }
 
 func (c *ComputeLifecycle) destroy(token ComputeRunToken) error {

@@ -411,17 +411,27 @@ func (b *K8sBackend) removeComputeRun(ctx context.Context, id string, token sand
 		return err
 	}
 	p, err := b.exactComputePod(ctx, r)
-	if err != nil {
+	gone := apierrors.IsNotFound(err) && !stop
+	if err != nil && !gone {
 		return err
 	}
-	// ResourceVersion CAS protects the current epoch, UID protects physical identity.
-	rv := p.ResourceVersion
-	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &r.uid, ResourceVersion: &rv}})
-	if err != nil {
-		return err
-	}
-	if err := r.scope.CancelAndJoin(ctx, token); err != nil {
-		return err
+	if gone {
+		// The pod is already gone (deleted or evicted): exact destruction is
+		// observed by the API. Join and tombstone so a fresh incarnation may be
+		// admitted over the same PVC subpaths.
+		if err := r.scope.CancelAndJoin(ctx, token); err != nil {
+			return err
+		}
+	} else {
+		// ResourceVersion CAS protects the current epoch, UID protects physical identity.
+		rv := p.ResourceVersion
+		err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &r.uid, ResourceVersion: &rv}})
+		if err != nil {
+			return err
+		}
+		if err := r.scope.CancelAndJoin(ctx, token); err != nil {
+			return err
+		}
 	}
 	for {
 		p, err = b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, r.podName, metav1.GetOptions{})

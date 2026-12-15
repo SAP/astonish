@@ -53,6 +53,9 @@ type RunSupervisorRequest struct {
 	Cols         uint16            `json:"cols,omitempty"`
 	SecretFiles  map[string][]byte `json:"secret_files,omitempty"`
 	AuthorityIDs []string          `json:"authority_ids,omitempty"`
+	// Service and Viewport are used only by the session service operations.
+	Service  SessionServiceID `json:"service,omitempty"`
+	Viewport Viewport         `json:"viewport,omitempty"`
 }
 
 type RunSupervisorFrameType string
@@ -87,6 +90,8 @@ type RunSupervisorFrame struct {
 	Rows     uint16                          `json:"rows,omitempty"`
 	Cols     uint16                          `json:"cols,omitempty"`
 	Receipt  *RunSupervisorRevocationReceipt `json:"receipt,omitempty"`
+	// ServiceState answers service-status ("running" or "stopped").
+	ServiceState string `json:"service_state,omitempty"`
 }
 
 const (
@@ -119,6 +124,9 @@ type RunSupervisor struct {
 	mu       sync.Mutex
 	run      *supervisorRun
 	previous ComputeRunToken
+	// The session service is independent of runs: its own lock and cgroup.
+	svcMu   sync.Mutex
+	service *supervisorService
 }
 
 func NewRunSupervisor(c RunSupervisorConfig) (*RunSupervisor, error) {
@@ -1089,6 +1097,19 @@ func (s *RunSupervisor) serveConnection(ctx context.Context, c *net.UnixConn) {
 		receipt, err = s.TerminateAndRevoke(timeout, req)
 		if err == nil {
 			_ = send(RunSupervisorFrame{Type: RunSupervisorFrameOK, BootID: s.boot, Receipt: receipt})
+			return
+		}
+	case RunSupervisorServiceStart:
+		err = s.StartService(ctx, req)
+	case RunSupervisorServiceStop:
+		timeout, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		err = s.StopService(timeout, req)
+	case RunSupervisorServiceStatus:
+		var state SessionServiceState
+		state, err = s.ServiceStatus(req)
+		if err == nil {
+			_ = send(RunSupervisorFrame{Type: RunSupervisorFrameOK, BootID: s.boot, ServiceState: string(state)})
 			return
 		}
 	case RunSupervisorLaunch:

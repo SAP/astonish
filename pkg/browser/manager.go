@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -65,6 +66,10 @@ type BrowserConfig struct {
 	// KasmVNCPort is the port KasmVNC listens on inside the container. Default: 6901.
 	KasmVNCPort     int
 	KasmVNCPassword string // VNC password for handoff. Empty = auto-generated.
+
+	// IdleTimeout releases a sandbox session's browser after this long with no
+	// browser use and no open shared view. 0 = sandbox default (10 minutes).
+	IdleTimeout time.Duration
 }
 
 // HandoffCfg holds resolved handoff configuration for external use.
@@ -108,6 +113,7 @@ type ConfigOverrides struct {
 	HandoffPort        int
 	KasmVNCPort        int
 	KasmVNCPassword    string
+	SessionIdleMinutes int // 0 = use default
 }
 
 // OverrideConfig applies optional overrides to the default config.
@@ -153,6 +159,9 @@ func OverrideConfig(o ConfigOverrides) BrowserConfig {
 	}
 	if o.KasmVNCPassword != "" {
 		cfg.KasmVNCPassword = o.KasmVNCPassword
+	}
+	if o.SessionIdleMinutes > 0 {
+		cfg.IdleTimeout = time.Duration(o.SessionIdleMinutes) * time.Minute
 	}
 	return cfg
 }
@@ -259,6 +268,10 @@ type Manager struct {
 	// never triggers Call()-based activity tracking).
 	ActivityTouchFunc func(sessionID string)
 
+	// BrowserUseFunc, when set, records use of the session-owned browser on
+	// every browser call so its idle window restarts. Wired by the sandbox.
+	BrowserUseFunc func(sessionID string)
+
 	// ContainerStartRecordingFunc starts ffmpeg x11grab inside the session
 	// container after probing the live X display size. Wired by the sandbox
 	// package when SandboxEnabled is true.
@@ -293,7 +306,29 @@ type Manager struct {
 
 	// demoOverlay tracks tutorial highlight boxes and the visible demo cursor.
 	demoOverlay *demoOverlayState
+
+	// restartNotice is set when the session-owned browser had to be started
+	// again (idle release or compute loss): open tabs and page state are gone.
+	restartNotice atomic.Bool
+	// reusedBrowser marks a connection to an already-running session browser,
+	// whose existing tabs must not be closed as startup tabs.
+	reusedBrowser atomic.Bool
 }
+
+// NoteBrowserReused records that the next connection reuses a running session
+// browser; its open tabs belong to the session and are kept.
+func (m *Manager) NoteBrowserReused() { m.reusedBrowser.Store(true) }
+
+// NoteBrowserRestarted records that the session browser was started again.
+func (m *Manager) NoteBrowserRestarted() {
+	m.restartNotice.Store(true)
+	if m.logger != nil {
+		m.logger.Printf("Session browser was restarted; open tabs were closed (profile and cookies kept)")
+	}
+}
+
+// ConsumeRestartNotice reports and clears a pending browser restart notice.
+func (m *Manager) ConsumeRestartNotice() bool { return m.restartNotice.Swap(false) }
 
 type managerRun struct {
 	close   func(context.Context) error
@@ -887,6 +922,15 @@ func (m *Manager) SetRequestContext(ctx context.Context) {
 func (m *Manager) GetOrLaunch() (*rod.Browser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Every browser call is use of the session browser, not only launches.
+	if m.SandboxEnabled && m.sessionID != "" {
+		if m.ActivityTouchFunc != nil {
+			m.ActivityTouchFunc(m.sessionID)
+		}
+		if m.BrowserUseFunc != nil {
+			m.BrowserUseFunc(m.sessionID)
+		}
+	}
 
 	if m.browser != nil {
 		// Sandbox mode must never reuse a host-launched browser (e.g. Chrome
@@ -1143,7 +1187,9 @@ func (m *Manager) launchInContainer() (*rod.Browser, error) {
 	// exactly what is open. This is only done for container-launched
 	// browsers — not for connectRemote() with external anti-detect browsers
 	// whose tab state we should not touch.
-	m.closeExtraTabs(b)
+	if !m.reusedBrowser.Swap(false) {
+		m.closeExtraTabs(b)
+	}
 
 	return b, nil
 }

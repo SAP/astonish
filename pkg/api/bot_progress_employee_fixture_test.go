@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
@@ -18,8 +19,9 @@ import (
 // requests retain their own protocols. No source response is manufactured.
 type progressEmployeeModel struct {
 	model.LLM
-	started bool
-	final   string
+	started         bool
+	restoreDispatch bool
+	final           string
 }
 
 // progressEmployeeReviewObserver is an optional fixture capability. Observing a
@@ -29,6 +31,14 @@ type progressEmployeeReviewObserver interface {
 }
 
 func progressEmployeeFixture(llm model.LLM) model.LLM { return &progressEmployeeModel{LLM: llm} }
+
+// progressEmployeeRestoringFixture treats a restored employee_chat response as
+// the completed private dispatch, so a fresh worker resumes instead of
+// re-dispatching. Since #684 the private worker completes before the Employee
+// yields at its own progress boundary.
+func progressEmployeeRestoringFixture(llm model.LLM) model.LLM {
+	return &progressEmployeeModel{LLM: llm, restoreDispatch: true}
+}
 
 func (m *progressEmployeeModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
@@ -72,9 +82,34 @@ func (m *progressEmployeeModel) GenerateContent(ctx context.Context, req *model.
 			return
 		}
 		if employee {
+			// A fresh worker restores the Employee transcript; an employee_chat
+			// response already in history means the private dispatch completed.
+			// Opt-in: process-restart journeys deliberately dispatch again.
+			if !m.started && m.restoreDispatch {
+				for _, c := range req.Contents {
+					for _, p := range c.Parts {
+						if p.FunctionResponse != nil && p.FunctionResponse.Name == "employee_chat" {
+							m.started = true
+							if text, ok := p.FunctionResponse.Response["private_text"].(string); ok && text != "" {
+								m.final = text
+							}
+						}
+					}
+				}
+			}
 			if !m.started {
 				m.started = true
-				yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "progress-private", Name: "employee_chat", Args: map[string]any{"message": "Carry out the original assignment using the scoped source tools and saved evidence."}}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, nil)
+				// A fresh worker may re-dispatch after a restored dispatch; reusing
+				// the transcript's call ID would be a duplicate model call identity.
+				callID := "progress-private"
+				for _, c := range req.Contents {
+					for _, p := range c.Parts {
+						if p.FunctionCall != nil && p.FunctionCall.Name == "employee_chat" && p.FunctionCall.ID == callID {
+							callID = "progress-private-" + uuid.NewString()
+						}
+					}
+				}
+				yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: callID, Name: "employee_chat", Args: map[string]any{"message": "Carry out the original assignment using the scoped source tools and saved evidence."}}}}}, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, nil)
 			} else {
 				yield(&model.LLMResponse{Content: genai.NewContentFromText(m.final, "model"), TurnComplete: true, UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5, CandidatesTokenCount: 3, TotalTokenCount: 8}}, nil)
 			}

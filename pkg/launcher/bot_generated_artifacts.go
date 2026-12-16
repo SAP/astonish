@@ -189,8 +189,16 @@ func (s *botGeneratedArtifactSink) Produce(ctx context.Context, in common.Genera
 func botSavedFileMediaType(name string, prefix []byte) string {
 	// Raster/PDF/video types must be established from actual saved bytes.
 	media := http.DetectContentType(prefix)
-	if media == "application/octet-stream" || strings.HasPrefix(media, "text/plain") {
+	if media == "application/octet-stream" {
 		media = mime.TypeByExtension(path.Ext(name))
+	} else if strings.HasPrefix(media, "text/plain") {
+		// Sniffed text may be refined by extension (text/markdown, JSON...), but
+		// never turned binary: host mime tables map e.g. ".mmd" (Mermaid) to
+		// application/vnd.chipnuts.karaoke-mmd and ".ts" to video/mp2t, which
+		// would mark readable text as uninspectable binary in review.
+		if byExt := mime.TypeByExtension(path.Ext(name)); botTextualMediaType(byExt) {
+			media = byExt
+		}
 	}
 	if media == "" {
 		media = http.DetectContentType(prefix)
@@ -200,6 +208,18 @@ func botSavedFileMediaType(name string, prefix []byte) string {
 		return "application/octet-stream"
 	}
 	return parsed
+}
+
+func botTextualMediaType(media string) bool {
+	parsed, _, err := mime.ParseMediaType(media)
+	if err != nil {
+		return false
+	}
+	switch parsed {
+	case "application/json", "application/xml", "application/yaml", "application/javascript", "image/svg+xml":
+		return true
+	}
+	return strings.HasPrefix(parsed, "text/")
 }
 
 // registerBotBuiltinOutput is called only inside the successful, pinned NodeTool

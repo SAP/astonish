@@ -346,9 +346,8 @@ func newInteractiveHTTPDatabase(t *testing.T) *interactiveHTTPDatabase {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	// Private immutable staging is explicit and independent of the Home/tool mock.
-	if err = botfiles.NewMemory(t, botfiles.NewMemoryState()).Install(db); err != nil {
-		t.Fatal(err)
-	}
+	// Share state with stores this test reopens (simulated restart).
+	botfiles.InstallForTest(t, db)
 	if err = db.InstallBotContentHomeBackend(synthesisHTTPBackend{files: &synthesisHTTPFiles{root: dir}}); err != nil {
 		t.Fatal(err)
 	}

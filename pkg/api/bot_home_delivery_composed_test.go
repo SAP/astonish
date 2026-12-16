@@ -107,7 +107,10 @@ func (m *composedHomeModel) GenerateContent(_ context.Context, req *model.LLMReq
 					advertised[d.Name] = true
 				}
 			}
-			if !advertised["describe_tools"] || !advertised["execute_tool"] || advertised["schedule_job"] {
+			// Since #684 private workers receive the guarded catalog as direct
+			// declarations (bot_shared_runtime.go workerOnly view); the shared
+			// progressive bridge stays available and is what this journey uses.
+			if !advertised["describe_tools"] || !advertised["execute_tool"] {
 				m.t.Errorf("expected shared progressive schedule catalog, got %v", advertised)
 			}
 			part.Text = "Review the disabled every-minute Boston weather schedule for this Home chat."

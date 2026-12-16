@@ -158,12 +158,16 @@ func testAuthorizedScheduleCrashContracts(t *testing.T, parent context.Context, 
 		}
 	}
 	seedEpoch := seedClock.Now()
+	// Each row copies the seed SQL/Home fixture; give it a matching private
+	// Bot content copy too (#684 moved Bot content into the file service).
+	seedFiles := botfiles.StateForTest(t)
 	for _, tc := range cases {
 		name := tc.boundary
 		if tc.mutation != "" {
 			name += "/" + tc.mutation
 		}
 		t.Run(name, func(t *testing.T) {
+			botfiles.UseStateForTest(t, seedFiles.Clone())
 			ctx, finish := authorizedScheduleHTTPStage(t, parent, "durable boundary and recovery")
 			defer finish()
 			// Freeze observation time during copy/open and deliberate boundaries;
@@ -472,7 +476,9 @@ func testAuthorizedScheduleCrashContracts(t *testing.T, parent context.Context, 
 // as in the former model callback, after durable verification rejects the expiry.
 func testAuthorizedScheduleOriginalExpiry(t *testing.T, parent context.Context, seed entstore.Config, seedHome *regressionHomeBackend, seedObservation time.Time, workerConfig BotWorkerConfig, scope store.BotScope, owner uuid.UUID, orgSlug, teamSlug string, b *store.Bot, source *store.BotRun, pending store.BotOperation) {
 	t.Helper()
+	seedFiles := botfiles.StateForTest(t)
 	t.Run("original_expiry", func(t *testing.T) {
+		botfiles.UseStateForTest(t, seedFiles.Clone())
 		ctx, finish := authorizedScheduleHTTPStage(t, parent, "original expiry durable denial and recovery")
 		defer finish()
 		var rowTime atomic.Value
@@ -547,7 +553,11 @@ func testAuthorizedScheduleOriginalExpiry(t *testing.T, parent context.Context, 
 			t.Fatal("seed lost exact running lease or expiry ordering", err)
 		}
 		quota := scheduleCrashQuota(t, ctx, repo, b.ID, source.ID)
-		if quota[0] != 1 || quota[2] < 1 || quota[3] < 1 {
+		// Since #684 Bot model dispatch is accounting-only (docs/architecture/
+		// bots.md "Bot model usage is accounting-only"): no estimated token hold
+		// exists and the controlled model reports no usage, so tokens may be zero.
+		// The daily-run reservation and real tool charge remain required.
+		if quota[0] != 1 || quota[2] < 1 || quota[3] < 0 {
 			t.Fatal("seed lacks real charged capture", quota)
 		}
 		events, err := sessions.ReadTranscriptEvents(ctx, "astonish", owner.String(), b.HomeSessionID.String())

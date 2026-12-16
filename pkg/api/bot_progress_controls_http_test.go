@@ -29,7 +29,7 @@ func newProgressHTTPFixture(t *testing.T, scope store.BotScope) *interactiveHTTP
 	f := newInteractiveHTTPFixture(t, "", nil, []string{"chat", "tool:execute"}, scope)
 	f.worker.Stop()
 	f.workerConfig.ResolveModel = func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
-		return progressEmployeeFixture(progressMeteredModel(f.model)), nil
+		return progressEmployeeRestoringFixture(progressMeteredModel(f.model)), nil
 	}
 	var err error
 	f.worker, err = daemon.NewBotWorker(f.workerConfig)

@@ -147,7 +147,11 @@ func TestBotProgressSixHourClockAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			run := progressGetRun(t, f, receipt.Run.ID)
-			if run.Status != store.RunSucceeded || evaluations != 3 || f.pool.calls != 3 || run.Usage.ToolCalls != 3 || run.Usage.InputTokens < previous.InputTokens || run.Usage.OutputTokens < previous.OutputTokens {
+			// Private workers do not run the owner's progress evaluator (#684,
+			// bots.md "Only the Employee evaluates assignment progress"). The clock
+			// steps happen inside the single private dispatch, so the Employee
+			// evaluates once, after employee_chat returns, with the full six hours.
+			if run.Status != store.RunSucceeded || evaluations != 1 || f.pool.calls != 3 || run.Usage.ToolCalls != 3 || run.Usage.InputTokens < previous.InputTokens || run.Usage.OutputTokens < previous.OutputTokens {
 				t.Fatalf("six-hour run failed: %+v failure=%+v evaluations=%d reads=%d", run, run.Report.Failure, evaluations, f.pool.calls)
 			}
 			if clock.now.Sub(start) < 6*time.Hour {

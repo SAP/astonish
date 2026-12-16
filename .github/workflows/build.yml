@@ -77,11 +77,16 @@ jobs:
         # Fast tier excludes manifest-listed controlled integration and physical
         # Docker journeys. Those roots run only in their dedicated provisioned
         # lanes; an ordinary runner must not fail merely because Docker opt-in is absent.
+        # The full main run keeps every other root but skips the physical Docker
+        # journeys, which fail closed without ASTONISH_TEST_DOCKER=1 and a Docker
+        # daemon; the test-runner container provides neither.
+        env:
+          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder)$'
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
             TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'
           else
-            TEST_CMD='go test -v -timeout=20m -coverprofile=coverage.out ./...'
+            TEST_CMD="go test -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS' ./..."
           fi
           mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/gobuild"
           status=0

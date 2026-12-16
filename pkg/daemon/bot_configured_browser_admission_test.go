@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -355,6 +356,7 @@ func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode stri
 		return out
 	}
 	var sid, download string
+	wantPushes := int32(1) // Studio Chat writes /workspace through PushFile
 	if mode == "studio" {
 		sandbox.RegisterBackendFactory(sandbox.BackendKindMock, func(sandbox.BackendFactoryConfig) (sandbox.Backend, error) { return transport, nil })
 		defer sandbox.RegisterBackendFactory(sandbox.BackendKindMock, func(sandbox.BackendFactoryConfig) (sandbox.Backend, error) { return sandboxmock.New(), nil })
@@ -487,17 +489,28 @@ func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode stri
 		if e = worker.Poll(auth); e != nil {
 			t.Fatal(e)
 		}
-		if printed.Load() != 1 || transport.pushes.Load() != 1 {
-			t.Fatal("completed browser action replayed")
+		// Since #684 Bot browser_pdf output goes through the run-bound
+		// GeneratedArtifactSink into retained outputs/generated/<identity>/
+		// (bots.md "Bot producers carry an owner/run-bound GeneratedArtifactSink"),
+		// not a sandbox PushFile to /workspace. Download the receipt's path.
+		if printed.Load() != 1 || transport.pushes.Load() != 0 {
+			t.Fatalf("completed browser action replayed: printed=%d pushes=%d", printed.Load(), transport.pushes.Load())
 		}
-		download = "/bots/" + b.ID.String() + "/files/download?scope=" + string(scope) + "&path=proof.pdf"
+		llm.mu.Lock()
+		generated := regexp.MustCompile(`outputs/generated/[0-9a-f]+/proof\.pdf`).FindString(strings.Join(llm.responses, "\n"))
+		llm.mu.Unlock()
+		if generated == "" {
+			t.Fatal("browser_pdf receipt lacks the retained generated artifact path")
+		}
+		download = "/bots/" + b.ID.String() + "/files/download?scope=" + string(scope) + "&path=" + url.QueryEscape(generated)
 		wrong := store.BotScopePersonal
 		if scope == wrong {
 			wrong = store.BotScopeTeam
 		}
-		request("GET", "/bots/"+b.ID.String()+"/files/download?scope="+string(wrong)+"&path=proof.pdf", nil, 404)
+		request("GET", "/bots/"+b.ID.String()+"/files/download?scope="+string(wrong)+"&path="+url.QueryEscape(generated), nil, 404)
+		wantPushes = 0
 	}
-	if printed.Load() != 1 || transport.pushes.Load() != 1 || transport.starts.Load() != 1 || pool.ready.Load() < 1 {
+	if printed.Load() != 1 || transport.pushes.Load() != wantPushes || transport.starts.Load() != 1 || pool.ready.Load() < 1 {
 		t.Fatalf("browser execution missing printed=%d pushes=%d starts=%d ready=%d", printed.Load(), transport.pushes.Load(), transport.starts.Load(), pool.ready.Load())
 	}
 	if out := request("GET", download, nil, 200); !bytes.Equal(out, payload) {
@@ -518,7 +531,7 @@ func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode stri
 	llm.mu.Lock()
 	responses := strings.Join(llm.responses, "\n")
 	llm.mu.Unlock()
-	if !strings.Contains(responses, "/workspace/proof.pdf") || !strings.Contains(responses, "size_bytes") {
+	if !strings.Contains(responses, "proof.pdf") || !strings.Contains(responses, "size_bytes") || (mode == "studio" && !strings.Contains(responses, "/workspace/proof.pdf")) {
 		t.Fatalf("typed browser receipt missing: %s", responses)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -528,7 +541,7 @@ func runConfiguredBrowserAdmission(t *testing.T, scope store.BotScope, mode stri
 	if cleaned.Load() != prepared.Load() {
 		t.Fatalf("cleanup prepared=%d cleaned=%d", prepared.Load(), cleaned.Load())
 	}
-	if printed.Load() != 1 || transport.starts.Load() != 1 || transport.pushes.Load() != 1 {
+	if printed.Load() != 1 || transport.starts.Load() != 1 || transport.pushes.Load() != wantPushes {
 		t.Fatal("download triggered browser execution")
 	}
 	wantAttempts := int32(1)

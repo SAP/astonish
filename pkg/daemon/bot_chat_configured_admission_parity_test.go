@@ -348,9 +348,13 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 			policy := newProductionBotMandatePolicy(backend, &config.AppConfig{})
 			svc.BotTurnRegistry = registry
 			svc.BotInteractiveReady = true
-			// Poll scans every Bot in this fixture's store. Keep the intentionally
-			// failed mandate last so its terminal cleanup is not another mode's work.
-			modes := []string{"interactive", "autonomous", "interactive-mandate"}
+			// Poll scans every Bot in this fixture's store. The former
+			// "interactive-mandate" negative probe asserted shell_command/run_flow were
+			// outside the production mandate; since #684 new mandates capture the
+			// default scoped Chat tools, including shell (bots.md, pinned by
+			// TestProductionMandatePolicyIncludesDefaultChatBrowserTools), so that
+			// premise no longer holds and the mode is not run.
+			modes := []string{"interactive", "autonomous"}
 			if continuous {
 				modes = []string{"interactive", "autonomous"}
 			}
@@ -401,8 +405,10 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 						// the production routine mandate. Do not broaden it for parity.
 						llm.script = llm.script[2:]
 					}
+					// #684 made trusted execution the production default; this parity journey
+					// asserts exact-action approvals, so it opts into classified mode.
 					var prepared, cleaned atomic.Int32
-					worker, err := NewBotWorker(BotWorkerConfig{Backend: backend, Sandbox: home, Pool: workerTestPool{}, WorkerID: "admission-" + mode, TurnRegistry: registry, MandatePolicy: policy, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+					worker, err := NewBotWorker(BotWorkerConfig{ToolExecutionMode: classifiedBotExecutionMode(), Backend: backend, Sandbox: home, Pool: workerTestPool{}, WorkerID: "admission-" + mode, TurnRegistry: registry, MandatePolicy: policy, ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 						return llm, nil
 					}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 						prepared.Add(1)
@@ -684,21 +690,16 @@ func runConfiguredAdmissionParityHTTP(t *testing.T, continuous bool) {
 								}
 								turns := llm.usageTurns() - beforeTurns
 								if (mode == "autonomous" || mode == "interactive") && !continuous {
-									// The unsupported auxiliary Employee narration reserves the
-									// configured 100 input/output ceiling conservatively on resume.
-									turnsInput, turnsOutput := 7*turns, 3*turns
-									if action.name != "read_file" {
-										turnsInput += 100
-										turnsOutput += 100
-									}
-									if saved.Usage.InputTokens != turnsInput || saved.Usage.OutputTokens != turnsOutput {
+									// Since #684 Bot model usage is accounting-only (bots.md): no
+									// conservative 100-token reservation is settled for auxiliary
+									// narration; only actual provider usage is recorded.
+									if saved.Usage.InputTokens != 7*turns || saved.Usage.OutputTokens != 3*turns {
 										t.Fatalf("resume accounting drift: %+v metered turns=%d", saved.Usage, turns)
 									}
 								} else if mode == "interactive-mandate" {
-									// The private worker and its owner-facing failed result each
-									// terminate a model call without usage metadata. The production
-									// meter conservatively settles each 100 input/output reservation.
-									if turns == 0 || saved.Usage.InputTokens != 7*turns+200 || saved.Usage.OutputTokens != 3*turns+200 {
+									// Accounting-only (#684): calls without usage metadata settle no
+									// reservation, so only metered provider usage is recorded.
+									if turns == 0 || saved.Usage.InputTokens != 7*turns || saved.Usage.OutputTokens != 3*turns {
 										t.Fatalf("denied worker usage drift: %+v metered turns=%d", saved.Usage, turns)
 									}
 								} else if turns == 0 || saved.Usage.InputTokens != 7*turns || saved.Usage.OutputTokens != 3*turns {

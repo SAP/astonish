@@ -426,36 +426,66 @@ func newExecStream(ctx context.Context, cmd *exec.Cmd, separateStderr io.Writer,
 	if err != nil {
 		return nil, fmt.Errorf("sandbox/docker: exec stdin pipe: %w", err)
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
+	// Own the read ends with os.Pipe rather than cmd.StdoutPipe/StderrPipe:
+	// exec.Cmd.Wait closes those pipes as soon as the process exits, and Wait
+	// runs in the background here, so a consumer could lose unread output and
+	// fail with "read |0: file already closed". With *os.File writers the
+	// child gets the fds directly; the reader sees EOF once the child (and any
+	// inherited copies) exit, and Close releases it.
+	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
+		_ = stdinPipe.Close()
 		return nil, fmt.Errorf("sandbox/docker: exec stdout pipe: %w", err)
 	}
+	cmd.Stdout = stdoutWrite
 
 	es := &execStream{
 		cmd:    cmd,
 		stdin:  stdinPipe,
-		stdout: stdoutPipe,
+		stdout: stdoutRead,
 		doneCh: make(chan struct{}),
 	}
 
+	var stderrWrite *os.File
 	if separateStderr != nil {
-		stderrPipe, err := cmd.StderrPipe()
+		var stderrRead *os.File
+		stderrRead, stderrWrite, err = os.Pipe()
 		if err != nil {
+			_ = stdinPipe.Close()
+			_ = stdoutRead.Close()
+			_ = stdoutWrite.Close()
 			return nil, fmt.Errorf("sandbox/docker: exec stderr pipe: %w", err)
 		}
-		es.stderr = stderrPipe
+		cmd.Stderr = stderrWrite
+		es.stderr = stderrRead
 		es.stderrDone = make(chan struct{})
 	} else if !pty {
 		// Merge stderr into stdout for non-PTY non-separated case.
-		cmd.Stderr = cmd.Stdout
+		cmd.Stderr = stdoutWrite
 	}
 
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("sandbox/docker: start exec subprocess: %w", err)
+	startErr := cmd.Start()
+	// The child holds its own copies; the parent must drop the write ends so
+	// readers observe EOF when the child exits.
+	_ = stdoutWrite.Close()
+	if stderrWrite != nil {
+		_ = stderrWrite.Close()
+	}
+	if startErr != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutRead.Close()
+		if es.stderr != nil {
+			_ = es.stderr.Close()
+		}
+		return nil, fmt.Errorf("sandbox/docker: start exec subprocess: %w", startErr)
 	}
 
 	if es.stderr != nil {
-		go func() { defer close(es.stderrDone); _, _ = io.Copy(separateStderr, es.stderr) }()
+		go func() {
+			defer close(es.stderrDone)
+			_, _ = io.Copy(separateStderr, es.stderr)
+			_ = es.stderr.Close()
+		}()
 	}
 	// Wait in background; signal only after the owned stderr worker joins.
 	go func() {
@@ -547,6 +577,10 @@ func (es *execStream) Close() error {
 		_ = es.cmd.Process.Kill()
 	}
 	<-es.doneCh
+	if es.terminal == nil {
+		// The read end is owned here (not by exec.Cmd.Wait); release it.
+		_ = es.stdout.Close()
+	}
 	return nil
 }
 

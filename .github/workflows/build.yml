@@ -74,20 +74,13 @@ jobs:
         run: docker build -t astonish-test-runner:ci docker/test-runner
 
       - name: Run tests
-        # Fast tier excludes manifest-listed controlled integration and physical
-        # Docker journeys. Those roots run only in their dedicated provisioned
-        # lanes; an ordinary runner must not fail merely because Docker opt-in is absent.
-        # The full main run keeps every other root but skips the physical Docker
-        # journeys, which fail closed without ASTONISH_TEST_DOCKER=1 and a Docker
-        # daemon; the test-runner container provides neither.
-        env:
-          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder|TestEmployeeTitleResumeWorkerStartupDocker)$'
+        # Pull requests and non-main pushes run the fast tier: it excludes
+        # manifest-listed controlled integration and physical Docker journeys,
+        # which run only in their dedicated provisioned lanes. Main pushes run
+        # the full untagged suite in the parallel `full-go-tests` shards below.
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: |
-          if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
-            TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'
-          else
-            TEST_CMD="go test -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS' ./..."
-          fi
+          TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'
           mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/gobuild"
           status=0
           docker run --rm --privileged \
@@ -109,16 +102,100 @@ jobs:
           exit "$status"
 
       - name: Display coverage summary
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: go tool cover -func=coverage.out | tail -1
+
+      - name: Upload test evidence
+        if: always() && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-test-fast-evidence
+          path: |
+            coverage.out
+            test-tier-results.json
+          if-no-files-found: warn
+
+  # Full untagged Go suite on main, split into parallel shards so wall time is
+  # bounded by the slowest shard instead of the sum of the heaviest packages.
+  # scripts/ci-go-test-shard.sh partitions top-level tests of pkg/daemon,
+  # pkg/api and pkg/launcher; `rest` runs every other package. Each test runs in
+  # exactly one shard.
+  full-go-tests:
+    name: Full Go tests (${{ matrix.shard }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['rest', 'pkg/daemon:1/3', 'pkg/daemon:2/3', 'pkg/daemon:3/3', 'pkg/api:1/2', 'pkg/api:2/2', 'pkg/launcher:1/2', 'pkg/launcher:2/2']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        # The Go binary embeds web/dist; tests compile it.
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build Linux test-runner image
+        run: docker build -t astonish-test-runner:ci docker/test-runner
+
+      - name: Run tests
+        # Physical Docker journeys fail closed without ASTONISH_TEST_DOCKER=1 and
+        # a Docker daemon, which the test-runner container does not provide.
+        env:
+          SHARD: ${{ matrix.shard }}
+          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder|TestEmployeeTitleResumeWorkerStartupDocker)$'
+        run: |
+          TEST_CMD="scripts/ci-go-test-shard.sh '$SHARD' -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS'"
+          mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/gobuild"
+          status=0
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/work" -w /work \
+            -v "$RUNNER_TEMP/gomod:/go/pkg/mod" \
+            -v "$RUNNER_TEMP/gobuild:/root/.cache/go-build" \
+            -e CI=1 -e GITHUB_ACTIONS \
+            -e ASTONISH_TREESITTER_LIB=/opt/treesitter/libastonish-treesitter.so \
+            astonish-test-runner:ci bash -euo pipefail -c "
+              git config --global --add safe.directory '*'
+              make -C pkg/codeintel/native OUT_DIR=/opt/treesitter
+              helm dependency build deploy/helm/astonish
+              $TEST_CMD
+            " || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+          exit "$status"
+
+      - name: Display coverage summary
+        run: go tool cover -func=coverage.out | tail -1
+
+      - name: Shard artifact name
+        if: always()
+        id: artifact
+        run: echo "name=go-test-full-evidence-$(echo '${{ matrix.shard }}' | tr '/:' '--')" >> "$GITHUB_OUTPUT"
 
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: go-test-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'full' || 'fast' }}-evidence
-          path: |
-            coverage.out
-            test-tier-results.json
+          name: ${{ steps.artifact.outputs.name }}
+          path: coverage.out
           if-no-files-found: warn
 
   build-extension:

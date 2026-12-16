@@ -1300,14 +1300,31 @@ class ReviewBuildWiringTests(unittest.TestCase):
         cls.makefile = (cls.root / 'Makefile').read_text()
 
     def test_review_branch_conditions_and_unchanged_full_main_command(self):
-        condition = ('if [[ "${{ github.event_name }}" == "pull_request" ]] || '
-                     '[[ "${{ github.event_name }}" == "push" && '
-                     '"${{ github.ref }}" != "refs/heads/main" ]]; then')
-        block = re.search(r'        run: \|\n          if .*?\n          fi', self.workflow, re.S)
+        review = "if: github.event_name != 'push' || github.ref != 'refs/heads/main'"
+        self.assertIn('      - name: Run tests\n', self.workflow)
+        block = re.search(r'      - name: Run tests\n(.*?)\n      - name: Display coverage summary', self.workflow, re.S)
         self.assertIsNotNone(block)
-        self.assertIn(condition, block.group())
-        self.assertIn("            TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'\n"
-                      "          else\n            TEST_CMD=\"go test -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS' ./...\"\n", block.group())
+        self.assertIn(review, block.group(1))
+        self.assertIn("          TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'\n", block.group(1))
+        # Main runs the full untagged suite in parallel shards; every package is
+        # covered by exactly one of `rest` or a pkg:i/n partition.
+        self.assertIn("  full-go-tests:\n", self.workflow)
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", self.workflow)
+        self.assertIn('TEST_CMD="scripts/ci-go-test-shard.sh \'$SHARD\' -v -timeout=20m -coverprofile=coverage.out -skip \'$DOCKER_ONLY_TESTS\'"', self.workflow)
+        matrix = re.search(r"shard: \[(.*?)\]", self.workflow)
+        self.assertIsNotNone(matrix)
+        shards = [x.strip().strip("'") for x in matrix.group(1).split(',')]
+        self.assertIn('rest', shards)
+        script = (self.root / 'scripts/ci-go-test-shard.sh').read_text()
+        sharded = re.search(r'^SHARDED_PACKAGES="([^"]+)"', script, re.M).group(1).split()
+        for package in sharded:
+            parts = sorted(s for s in shards if s.startswith(package + ':'))
+            with self.subTest(package=package):
+                self.assertTrue(parts, 'sharded package has no shards')
+                total = int(parts[0].split('/')[-1])
+                self.assertEqual(parts, sorted(f'{package}:{i}/{total}' for i in range(1, total + 1)))
+        self.assertFalse([s for s in shards if s != 'rest' and s.split(':')[0] not in sharded])
+        self.assertIn('fail-fast: false', self.workflow)
         # The full main run skips only physical Docker journeys; each must stay a
         # registered controlled root so its provisioned lane still selects it.
         skip = re.search(r"DOCKER_ONLY_TESTS: '\^\(([A-Za-z0-9_|]+)\)\$'", self.workflow)
@@ -1319,18 +1336,19 @@ class ReviewBuildWiringTests(unittest.TestCase):
         # Selected commands run unchanged inside the privileged Linux runner
         # (root-owned file-service fixtures), and its exit status is preserved.
         self.assertIn('docker build -t astonish-test-runner:ci docker/test-runner', self.workflow)
-        self.assertIn('docker run --rm --privileged', self.workflow)
-        self.assertIn('              $TEST_CMD\n            " || status=$?', self.workflow)
-        self.assertIn('          exit "$status"', self.workflow)
+        self.assertEqual(self.workflow.count('docker run --rm --privileged'), 2)
+        self.assertEqual(self.workflow.count('              $TEST_CMD\n            " || status=$?'), 2)
+        self.assertEqual(self.workflow.count('          exit "$status"'), 2)
         self.assertIn("branches: ['**']", self.workflow)
         self.assertIn('branches: [main, goadk_migration]', self.workflow)
         self.assertNotIn('continue-on-error', self.workflow)
 
     def test_selector_checks_and_tier_labeled_optional_report_artifact(self):
         self.assertIn("run: python3 -m unittest discover -s tests/testtiers -p '*_test.py'", self.workflow)
-        self.assertIn('run: go tool cover -func=coverage.out | tail -1', self.workflow)
-        self.assertIn('if: always()\n        uses: actions/upload-artifact@v7', self.workflow)
-        self.assertIn("name: go-test-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'full' || 'fast' }}-evidence", self.workflow)
+        self.assertEqual(self.workflow.count('run: go tool cover -func=coverage.out | tail -1'), 2)
+        self.assertIn('uses: actions/upload-artifact@v7', self.workflow)
+        self.assertIn('name: go-test-fast-evidence', self.workflow)
+        self.assertIn('go-test-full-evidence-', self.workflow)
         self.assertIn('path: |\n            coverage.out\n            test-tier-results.json\n          if-no-files-found: warn', self.workflow)
 
     def test_existing_frontend_native_build_extension_and_cache_checks(self):

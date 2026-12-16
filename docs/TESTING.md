@@ -58,7 +58,7 @@ cd web && npm run test:coverage
 
 ## Untagged execution tiers
 
-Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes retain `go test -v -timeout=20m -coverprofile=coverage.out ./...`; plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
+Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes run the full untagged suite in the parallel `full-go-tests` job: `scripts/ci-go-test-shard.sh <shard> -v -timeout=20m -coverprofile=coverage.out -skip <physical Docker roots>` per shard, where `pkg/daemon`, `pkg/api` and `pkg/launcher` are split by top-level test name and `rest` runs every other package (each test runs in exactly one shard; physical Docker journeys are skipped because the runner has no Docker daemon). Plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
 
 Fast is the exact complement of `tests/testtiers/manifest.json`, initially 105 package-qualified controlled roots across four packages. Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
 
@@ -71,7 +71,7 @@ python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
 
 `make test-pr` also runs selector self-tests and frontend Vitest. `make test-controlled` runs all complementary controlled journeys; use full `make test` when full untagged coverage is needed. Existing `integration`, `e2e` and `pty` infrastructure tags/targets remain separate and unchanged.
 
-This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence` on main contains full untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
+This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence-<shard>` artifacts on main contain that shard's untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
 
 ### Bot lifecycle and learning acceptance boundaries
 

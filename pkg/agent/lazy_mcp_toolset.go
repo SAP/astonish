@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -236,7 +237,7 @@ func (l *LazyMCPToolset) CloneForFleet(client *sandbox.LazyNodeClient, backend s
 
 // ErrMCPCredentialsWithheld is returned when a credentialed MCP server is
 // started for a runtime that withholds credentials (Code Cloud).
-var ErrMCPCredentialsWithheld = errors.New("MCP servers that use stored credentials are not available in Code Cloud sessions")
+var ErrMCPCredentialsWithheld = errors.New("MCP servers configured with credentials are not available in Code Cloud sessions")
 
 // SetWithholdCredentials makes servers with credential placeholders in their
 // env fail to start instead of receiving resolved secrets.
@@ -249,10 +250,26 @@ func (l *LazyMCPToolset) SetWithholdCredentials(withhold bool) {
 // WithholdsCredentials reports whether credentialed servers are refused.
 func (l *LazyMCPToolset) WithholdsCredentials() bool { return l != nil && l.withholdCredentials }
 
-// NeedsCredentials reports whether the server env references stored credentials.
+// NeedsCredentials reports whether the server env carries credentials: a
+// stored-credential placeholder, or a non-empty value under a secret-looking
+// key (TOKEN, KEY, SECRET, PASSWORD, AUTH, ...) written in plain text.
 func (l *LazyMCPToolset) NeedsCredentials() bool {
-	return l != nil && mcp.EnvNeedsCredentialResolution(l.serverCfg.Env)
+	if l == nil {
+		return false
+	}
+	if mcp.EnvNeedsCredentialResolution(l.serverCfg.Env) {
+		return true
+	}
+	for k, v := range l.serverCfg.Env {
+		if strings.TrimSpace(v) != "" && secretEnvKeyRE.MatchString(k) {
+			return true
+		}
+	}
+	return false
 }
+
+// secretEnvKeyRE matches env names that conventionally hold secrets.
+var secretEnvKeyRE = regexp.MustCompile(`(?i)(TOKEN|SECRET|PASSWORD|PASSWD|PASS$|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_KEY$|^KEY$|AUTH|CREDENTIAL|COOKIE|SESSION)`)
 
 // resolvedServerConfig expands credential placeholders in the stored server
 // config for process start. Prefers the context credential store when set.

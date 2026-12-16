@@ -162,8 +162,16 @@ func previewDomain(r *http.Request) string {
 	case "", "localhost", "127.0.0.1", "::1":
 		return "localhost"
 	}
+	sharedPreviewDomainWarning.Do(func() {
+		slog.Warn("Code Cloud previews share a site with Studio; set "+codePreviewEnvDomain+" to a dedicated domain",
+			"component", "code-preview", "studio_host", host, "preview_domain", "preview."+host)
+	})
 	return "preview." + host
 }
+
+// sharedPreviewDomainWarning logs once when a non-loopback Studio serves
+// previews on preview.<studio-host> (same site as Studio).
+var sharedPreviewDomainWarning sync.Once
 
 func previewScheme(r *http.Request) string {
 	if isSecureRequest(r) {
@@ -208,8 +216,19 @@ func IsCodePreviewHost(host string) bool {
 	if d := configuredPreviewDomain(); d != "" && rest == d {
 		return true
 	}
-	return rest == "localhost" || strings.HasPrefix(rest, "preview.")
+	if rest == "localhost" {
+		return true
+	}
+	// preview.<studio-host> is only a preview domain once this process has
+	// issued previews under it; a Studio whose own hostname happens to look
+	// like "<name>-<n>.preview.<corp>" must stay reachable.
+	_, issued := issuedPreviewDomains.Load(rest)
+	return issued
 }
+
+// issuedPreviewDomains records the preview base domains this process has
+// registered hosts under (see registerCodePreview).
+var issuedPreviewDomains sync.Map // domain -> struct{}
 
 func writePreviewPage(w http.ResponseWriter, status int, title, msg string) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -341,12 +360,18 @@ func closeCodePreviewTransports(sessionID string, port int) {
 
 // releaseCodePreviews unregisters every preview host of a session's
 // container, closes pooled upstream connections and revokes all
-// outstanding tokens/cookies. Used by pause and delete.
-func releaseCodePreviews(sessionID, container string) {
+// outstanding tokens/cookies. Used by pause and delete. On delete the
+// revocation counter is dropped too: the hosts are gone and session IDs are
+// never reused, so no token can become valid again.
+func releaseCodePreviews(sessionID, container string, deleted bool) {
 	if container != "" {
 		GetSubdomainRouter().UnregisterAllForContainer(container)
 	}
 	closeCodePreviewTransports(sessionID, 0)
+	if deleted {
+		previewGenerations.Delete(sessionID)
+		return
+	}
 	RevokeCodePreviews(sessionID)
 }
 
@@ -479,6 +504,7 @@ type CodePreviewPort struct {
 // token-gated host, returning the API view.
 func registerCodePreview(r *http.Request, container, sessionID string, port int) CodePreviewPort {
 	domain := previewDomain(r)
+	issuedPreviewDomains.Store(domain, struct{}{})
 	hostname := SubdomainHostname(container, port, domain)
 	router := GetSubdomainRouter()
 	// Registry writes only when the route is new: polling must stay

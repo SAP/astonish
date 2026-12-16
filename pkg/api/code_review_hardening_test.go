@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,7 +102,10 @@ func TestPruneCodePreviewsRemovesVanishedPorts(t *testing.T) {
 // container prefix, and honours a configured dedicated preview domain.
 func TestIsCodePreviewHostBackendAgnostic(t *testing.T) {
 	t.Setenv(codePreviewEnvDomain, "astonish-preview.example")
+	issuedPreviewDomains.Store("preview.studio.example", struct{}{})
+	t.Cleanup(func() { issuedPreviewDomains.Delete("preview.studio.example") })
 	for host, want := range map[string]bool{
+		"studio-1.preview.corp.example":            false, // never issued: Studio stays reachable
 		"astonish-session-abc-5173.localhost:9393": true,
 		"sbx-pod-1234-8080.preview.studio.example": true,
 		"sess-abc-3000.astonish-preview.example":   true,
@@ -126,5 +131,47 @@ func TestCodeConfinedPathScriptChecksRealpath(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("script %q missing %q", s, want)
 		}
+	}
+}
+
+// Delete drops the revocation counter; pause keeps (and bumps) it.
+func TestReleaseCodePreviewsGenerationLifecycle(t *testing.T) {
+	sid := "sess-release-" + time.Now().Format("150405.000000000")
+	releaseCodePreviews(sid, "", false)
+	if previewGeneration(sid) != 1 {
+		t.Fatalf("pause generation = %d, want 1", previewGeneration(sid))
+	}
+	releaseCodePreviews(sid, "", true)
+	if _, ok := previewGenerations.Load(sid); ok {
+		t.Fatal("delete kept the revocation counter")
+	}
+}
+
+// One Transport per (session, port) is reused and dropped on release.
+func TestCodePreviewTransportPooled(t *testing.T) {
+	dial := func() (net.Conn, error) { return nil, errors.New("unused") }
+	a := codePreviewTransport("sess-tr", 5173, dial)
+	if b := codePreviewTransport("sess-tr", 5173, dial); a != b {
+		t.Fatal("transport not reused for the same session/port")
+	}
+	if a.IdleConnTimeout != codePreviewIdleTimeout {
+		t.Fatalf("IdleConnTimeout = %v", a.IdleConnTimeout)
+	}
+	if c := codePreviewTransport("sess-tr", 8080, dial); c == a {
+		t.Fatal("ports share a transport")
+	}
+	closeCodePreviewTransports("sess-tr", 0)
+	if _, ok := codePreviewTransports.Load(codePreviewTransportKey{"sess-tr", 5173}); ok {
+		t.Fatal("transport not dropped on release")
+	}
+}
+
+// Without a dedicated domain a non-loopback Studio falls back to
+// preview.<host> (and warns once).
+func TestPreviewDomainFallback(t *testing.T) {
+	t.Setenv(codePreviewEnvDomain, "")
+	r := httptest.NewRequest(http.MethodGet, "http://studio.example:9393/", nil)
+	if d := previewDomain(r); d != "preview.studio.example" {
+		t.Fatalf("previewDomain = %q", d)
 	}
 }

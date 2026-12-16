@@ -44,6 +44,12 @@ export default function PreviewPane({ sessionId, visible, refreshSignal }: Previ
 
   const current = ports.find(p => p.port === selected)
   const src = current ? (exchanged[current.port] ? current.url : current.previewUrl) : ''
+  // Reload always re-exchanges a fresh token: the preview cookie may have
+  // been revoked (pause/resume) or expired while the pane stayed mounted.
+  const reload = () => {
+    if (current) setExchanged(prev => ({ ...prev, [current.port]: false }))
+    setReloadKey(k => k + 1)
+  }
 
   if (!loaded) {
     return <div className="flex h-full items-center justify-center"><Loader2 className="size-5 animate-spin text-primary" aria-label="Scanning ports" /></div>
@@ -90,7 +96,7 @@ export default function PreviewPane({ sessionId, visible, refreshSignal }: Previ
           <Lock className="size-3 shrink-0 text-muted-foreground" aria-hidden />
           <span className="truncate font-mono text-[11px] text-muted-foreground" title={current.url}>{current.url}</span>
         </div>
-        <button type="button" title="Reload" aria-label="Reload preview" onClick={() => setReloadKey(k => k + 1)}
+        <button type="button" title="Reload" aria-label="Reload preview" onClick={reload}
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RotateCw className="size-3.5" aria-hidden />
         </button>

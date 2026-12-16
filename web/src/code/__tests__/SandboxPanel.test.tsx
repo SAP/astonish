@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const fetchCodePorts = vi.fn()
@@ -37,6 +37,11 @@ describe('SandboxPanel', () => {
     const frame = await screen.findByTitle('Preview of port 5173')
     expect(frame.getAttribute('src')).toBe('http://c-5173.localhost:9393/__astonish_preview?t=x')
     expect(screen.getByText('http://c-5173.localhost:9393/')).toBeInTheDocument()
+    fireEvent.load(frame)
+    await waitFor(() => expect(screen.getByTitle('Preview of port 5173').getAttribute('src')).toBe('http://c-5173.localhost:9393/'))
+    await userEvent.click(screen.getByRole('button', { name: 'Reload preview' }))
+    // Reload re-exchanges a fresh token (cookie may have been revoked by pause/resume).
+    expect(screen.getByTitle('Preview of port 5173').getAttribute('src')).toBe('http://c-5173.localhost:9393/__astonish_preview?t=x')
   })
 
   it('shows a Container stopped card with Resume when paused', async () => {

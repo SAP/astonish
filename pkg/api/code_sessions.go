@@ -347,7 +347,7 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
 	}
-	releaseCodePreviews(m.ID, container)
+	releaseCodePreviews(m.ID, container, false)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -400,7 +400,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if runner := getChatRunnerRegistry().Get(m.ID); runner != nil && !runner.IsDone() {
 		runner.Stop()
 	}
-	releaseCodePreviews(m.ID, codeContainerName(r, m.ID))
+	releaseCodePreviews(m.ID, codeContainerName(r, m.ID), true)
 	if pool, err := codeSandboxPool(r); err == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 		if err := pool.GetBackend().DestroySession(ctx, m.ID); err != nil {

@@ -1,0 +1,551 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/SAP/astonish/pkg/sandbox"
+)
+
+// Code Cloud live previews. Every listening user port inside a cloud
+// session container is registered on the SubdomainRouter as a token-gated
+// host "<container>-<port>.<previewDomain>". The Studio UI receives a
+// short-lived signed URL; opening it on the preview host exchanges the token
+// for a host-only HttpOnly cookie, and every later request (including
+// WebSocket/HMR upgrades) must carry that cookie. Legacy (non-Code) subdomain
+// hosts keep their historical unauthenticated behavior.
+
+const (
+	previewCookieName = "astonish_preview"
+	// previewEmbedCookieName is the iframe variant: the Preview tab embeds a
+	// different site (*.localhost / *.preview.<host>), where browsers neither
+	// set nor send SameSite=Lax cookies. A SameSite=None; Secure; Partitioned
+	// (CHIPS) cookie is allowed there and stays keyed to the Studio top-level
+	// site. *.localhost counts as a secure context, so Secure works on http.
+	previewEmbedCookieName = "astonish_preview_embed"
+	previewExchangePath    = "/__astonish_preview"
+	previewURLTokenTTL     = 10 * time.Minute
+	previewCookieTTL       = 12 * time.Hour
+)
+
+var (
+	previewKeyOnce sync.Once
+	previewKey     []byte
+)
+
+// previewSigningKey returns the process-random HMAC key. Tokens therefore
+// do not survive a daemon restart, which only forces a new exchange.
+func previewSigningKey() []byte {
+	previewKeyOnce.Do(func() {
+		previewKey = make([]byte, 32)
+		if _, err := rand.Read(previewKey); err != nil {
+			panic(fmt.Sprintf("preview key: %v", err))
+		}
+	})
+	return previewKey
+}
+
+type previewClaims struct {
+	Session string `json:"s"`
+	Host    string `json:"h"`
+	User    string `json:"u"`
+	Gen     uint64 `json:"g"`
+	Exp     int64  `json:"exp"`
+}
+
+// previewGenerations holds a per-session revocation counter. Pause and
+// delete bump it, which invalidates every outstanding preview URL token and
+// cookie for that session (tokens and cookies are bearer credentials on the
+// preview host, where Studio auth cookies are not sent).
+var previewGenerations sync.Map // sessionID -> *atomic.Uint64
+
+func previewGeneration(sessionID string) uint64 {
+	if v, ok := previewGenerations.Load(sessionID); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
+}
+
+// RevokeCodePreviews invalidates all preview tokens/cookies of a session.
+func RevokeCodePreviews(sessionID string) {
+	v, _ := previewGenerations.LoadOrStore(sessionID, new(atomic.Uint64))
+	v.(*atomic.Uint64).Add(1)
+}
+
+func previewSign(payload []byte) []byte {
+	mac := hmac.New(sha256.New, previewSigningKey())
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
+// issuePreviewToken signs a token granting access to hostname for sessionID.
+func issuePreviewToken(sessionID, hostname, userID string, ttl time.Duration) string {
+	payload, _ := json.Marshal(previewClaims{
+		Session: sessionID,
+		Host:    strings.ToLower(hostname),
+		User:    userID,
+		Gen:     previewGeneration(sessionID),
+		Exp:     time.Now().Add(ttl).Unix(),
+	})
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString(payload) + "." + enc.EncodeToString(previewSign(payload))
+}
+
+// verifyPreviewToken checks signature, exact host binding, expiry and the
+// session's revocation generation.
+func verifyPreviewToken(tok, hostname string) (string, bool) {
+	c, ok := parsePreviewToken(tok, hostname)
+	return c.Session, ok
+}
+
+func parsePreviewToken(tok, hostname string) (previewClaims, bool) {
+	var none previewClaims
+	body, sig, found := strings.Cut(tok, ".")
+	if !found || body == "" || sig == "" {
+		return none, false
+	}
+	enc := base64.RawURLEncoding
+	payload, err := enc.DecodeString(body)
+	if err != nil {
+		return none, false
+	}
+	gotSig, err := enc.DecodeString(sig)
+	if err != nil || !hmac.Equal(gotSig, previewSign(payload)) {
+		return none, false
+	}
+	var c previewClaims
+	if err := json.Unmarshal(payload, &c); err != nil {
+		return none, false
+	}
+	if c.Session == "" || c.Host != strings.ToLower(hostname) || time.Now().Unix() >= c.Exp || c.Gen != previewGeneration(c.Session) {
+		return none, false
+	}
+	return c, true
+}
+
+// stripHostPort returns the lower-cased host without a port.
+func stripHostPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.ToLower(strings.Trim(host, "[]"))
+}
+
+// previewDomain derives the preview base domain from the Studio request:
+// loopback hosts use *.localhost (resolved to loopback by browsers, no DNS
+// needed); any other host uses preview.<host>.
+func previewDomain(r *http.Request) string {
+	if d := configuredPreviewDomain(); d != "" {
+		return d
+	}
+	host := stripHostPort(r.Host)
+	switch host {
+	case "", "localhost", "127.0.0.1", "::1":
+		return "localhost"
+	}
+	sharedPreviewDomainWarning.Do(func() {
+		slog.Warn("Code Cloud previews share a site with Studio; set "+codePreviewEnvDomain+" to a dedicated domain",
+			"component", "code-preview", "studio_host", host, "preview_domain", "preview."+host)
+	})
+	return "preview." + host
+}
+
+// sharedPreviewDomainWarning logs once when a non-loopback Studio serves
+// previews on preview.<studio-host> (same site as Studio).
+var sharedPreviewDomainWarning sync.Once
+
+func previewScheme(r *http.Request) string {
+	if isSecureRequest(r) {
+		return "https"
+	}
+	return "http"
+}
+
+// previewBaseURL builds "<scheme>://<hostname>[:<studioPort>]/".
+func previewBaseURL(r *http.Request, hostname string) string {
+	u := previewScheme(r) + "://" + hostname
+	if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "" {
+		u += ":" + port
+	}
+	return u + "/"
+}
+
+// codePreviewEnvDomain names the environment variable that moves previews
+// to a dedicated base domain (for example "astonish-preview.example.com").
+// Recommended for non-loopback deployments: preview code is untrusted and
+// should not share a registrable domain (site) with Studio.
+const codePreviewEnvDomain = "ASTONISH_CODE_PREVIEW_DOMAIN"
+
+func configuredPreviewDomain() string {
+	return strings.Trim(strings.ToLower(strings.TrimSpace(os.Getenv(codePreviewEnvDomain))), ".")
+}
+
+// codePreviewLabelRE matches the "<container>-<port>" first label minted for
+// Code Cloud previews (container names differ per backend).
+var codePreviewLabelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]{1,5}$`)
+
+// IsCodePreviewHost reports whether host has the shape of a Code Cloud
+// preview host (whether or not it is currently registered): a
+// "<container>-<port>" label under the configured preview domain,
+// *.localhost or *.preview.<host>.
+func IsCodePreviewHost(host string) bool {
+	h := stripHostPort(host)
+	label, rest, ok := strings.Cut(h, ".")
+	if !ok || !codePreviewLabelRE.MatchString(label) {
+		return false
+	}
+	if d := configuredPreviewDomain(); d != "" && rest == d {
+		return true
+	}
+	if rest == "localhost" {
+		return true
+	}
+	// preview.<studio-host> is only a preview domain once this process has
+	// issued previews under it; a Studio whose own hostname happens to look
+	// like "<name>-<n>.preview.<corp>" must stay reachable.
+	_, issued := issuedPreviewDomains.Load(rest)
+	return issued
+}
+
+// issuedPreviewDomains records the preview base domains this process has
+// registered hosts under (see registerCodePreview).
+var issuedPreviewDomains sync.Map // domain -> struct{}
+
+func writePreviewPage(w http.ResponseWriter, status int, title, msg string) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><title>%s</title></head>`+
+		`<body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color:#666">`+
+		`<div style="text-align:center"><h2>%s</h2><p>%s</p></div></body></html>`,
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(msg))
+}
+
+// ServeCodePreviewUnavailable answers requests for a preview host that is
+// not (or no longer) registered, e.g. after the session was paused.
+func ServeCodePreviewUnavailable(w http.ResponseWriter, _ *http.Request) {
+	writePreviewPage(w, http.StatusServiceUnavailable, "Preview not running",
+		"This preview is not running. Resume the session in Astonish Code and open it again.")
+}
+
+// ServeCodePreview serves a token-gated Code Cloud preview host.
+func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget) {
+	host := stripHostPort(r.Host)
+	if r.URL.Path == previewExchangePath {
+		// The exchange URL carries a bearer token: never leak it via Referer.
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		claims, ok := parsePreviewToken(r.URL.Query().Get("t"), host)
+		if !ok || claims.Session != t.SessionID {
+			writePreviewPage(w, http.StatusForbidden, "Preview link expired",
+				"Open this preview from Astonish Code.")
+			return
+		}
+		sid := claims.Session
+		value := issuePreviewToken(sid, host, claims.User, previewCookieTTL)
+		http.SetCookie(w, &http.Cookie{
+			Name:     previewCookieName,
+			Value:    value,
+			Path:     "/",
+			MaxAge:   int(previewCookieTTL.Seconds()),
+			HttpOnly: true,
+			Secure:   isSecureRequest(r),
+			SameSite: http.SameSiteLaxMode,
+		})
+		http.SetCookie(w, &http.Cookie{
+			Name:        previewEmbedCookieName,
+			Value:       value,
+			Path:        "/",
+			MaxAge:      int(previewCookieTTL.Seconds()),
+			HttpOnly:    true,
+			Secure:      true,
+			SameSite:    http.SameSiteNoneMode,
+			Partitioned: true,
+		})
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
+	if !hasValidPreviewCookie(r, host, t.SessionID) {
+		writePreviewPage(w, http.StatusForbidden, "Preview access required", "Open this preview from Astonish Code.")
+		return
+	}
+	stripPreviewCookie(r)
+	serveCodePreviewProxy(w, r, t)
+}
+
+// serveCodePreviewProxy forwards to the container through the shared chat
+// sandbox backend that created the session (its registry knows the session);
+// it falls back to the legacy config-built backend when none is available.
+func serveCodePreviewProxy(w http.ResponseWriter, r *http.Request, t SubdomainTarget) {
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		ServeSubdomainProxy(w, r, t.SessionID, t.ContainerPort)
+		return
+	}
+	backend := pool.GetBackend()
+	if state, _ := backend.SessionState(r.Context(), t.SessionID); state != sandbox.SessionStateRunning {
+		ServeCodePreviewUnavailable(w, r)
+		return
+	}
+	dial := func() (net.Conn, error) {
+		return dialCodePreviewPort(context.Background(), backend, t.SessionID, t.ContainerPort)
+	}
+	serveSubdomainProxyWith(w, r, t.ContainerPort, dial, codePreviewTransport(t.SessionID, t.ContainerPort, dial))
+}
+
+// codePreviewIdleTimeout bounds how long an idle upstream connection (and
+// its exec tunnel inside the container) is kept for reuse.
+const codePreviewIdleTimeout = 30 * time.Second
+
+type codePreviewTransportKey struct {
+	session string
+	port    int
+}
+
+// codePreviewTransports keeps one Transport per (session, port) so keep-alive
+// connections — each backed by an exec tunnel — are pooled, reused and closed
+// after codePreviewIdleTimeout instead of leaking with a per-request
+// Transport. Pause/delete close them (closeCodePreviewTransports).
+var codePreviewTransports sync.Map // codePreviewTransportKey -> *http.Transport
+
+func codePreviewTransport(sessionID string, port int, dial func() (net.Conn, error)) *http.Transport {
+	key := codePreviewTransportKey{sessionID, port}
+	if v, ok := codePreviewTransports.Load(key); ok {
+		return v.(*http.Transport)
+	}
+	tr := &http.Transport{
+		DialContext:         func(context.Context, string, string) (net.Conn, error) { return dial() },
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     codePreviewIdleTimeout,
+	}
+	actual, loaded := codePreviewTransports.LoadOrStore(key, tr)
+	if loaded {
+		tr.CloseIdleConnections()
+	}
+	return actual.(*http.Transport)
+}
+
+// closeCodePreviewTransports drops pooled upstream connections of a session
+// (all ports, or one port when port > 0).
+func closeCodePreviewTransports(sessionID string, port int) {
+	codePreviewTransports.Range(func(k, v any) bool {
+		key := k.(codePreviewTransportKey)
+		if key.session == sessionID && (port <= 0 || key.port == port) {
+			codePreviewTransports.Delete(k)
+			v.(*http.Transport).CloseIdleConnections()
+		}
+		return true
+	})
+}
+
+// releaseCodePreviews unregisters every preview host of a session's
+// container, closes pooled upstream connections and revokes all
+// outstanding tokens/cookies. Used by pause and delete. On delete the
+// revocation counter is dropped too: the hosts are gone and session IDs are
+// never reused, so no token can become valid again.
+func releaseCodePreviews(sessionID, container string, deleted bool) {
+	if container != "" {
+		GetSubdomainRouter().UnregisterAllForContainer(container)
+	}
+	closeCodePreviewTransports(sessionID, 0)
+	if deleted {
+		previewGenerations.Delete(sessionID)
+		return
+	}
+	RevokeCodePreviews(sessionID)
+}
+
+// dialCodePreviewPort opens a byte stream to 127.0.0.1:port inside the
+// session. Managed sessions use the backend's trusted relay; otherwise an
+// exec tunnel is used that prefers socat and falls back to bash /dev/tcp so
+// previews work in images without socat. Tunnel stderr is discarded so
+// diagnostics never corrupt the proxied stream.
+func dialCodePreviewPort(ctx context.Context, backend sandbox.Backend, sessionID string, port int) (net.Conn, error) {
+	if trusted, ok := backend.(sandbox.SessionPortDialer); ok {
+		conn, err := trusted.DialSessionPortTrusted(ctx, sessionID, port)
+		if err == nil {
+			return conn, nil
+		}
+		if !errors.Is(err, sandbox.ErrComputeContainmentUnsupported) {
+			return nil, fmt.Errorf("dial preview port %d: %w", port, err)
+		}
+	}
+	stream, err := backend.ExecStreaming(ctx, sessionID, sandbox.ExecStreamSpec{
+		Command: []string{"sh", "-c", codePreviewTunnelScript(port)},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("dial preview port %d: %w", port, err)
+	}
+	return sandbox.NewExecStreamConn(stream, sessionID, port), nil
+}
+
+func codePreviewTunnelScript(port int) string {
+	return fmt.Sprintf("if command -v socat >/dev/null 2>&1; then exec socat STDIO TCP:127.0.0.1:%[1]d 2>/dev/null; "+
+		"else exec bash -c 'exec 3<>/dev/tcp/127.0.0.1/%[1]d || exit 1; cat <&3 & cat >&3; wait' 2>/dev/null; fi", port)
+}
+
+// hasValidPreviewCookie accepts either the top-level (Lax) or the embed
+// (None/Partitioned) cookie when it is bound to this host and session.
+func hasValidPreviewCookie(r *http.Request, host, sessionID string) bool {
+	for _, c := range r.Cookies() {
+		if c.Name != previewCookieName && c.Name != previewEmbedCookieName {
+			continue
+		}
+		if sid, ok := verifyPreviewToken(c.Value, host); ok && sid == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+// stripPreviewCookie removes the preview cookies before forwarding so the
+// container app never sees the access token.
+func stripPreviewCookie(r *http.Request) {
+	cookies := r.Cookies()
+	r.Header.Del("Cookie")
+	var kept []string
+	for _, c := range cookies {
+		if c.Name != previewCookieName && c.Name != previewEmbedCookieName {
+			kept = append(kept, c.Name+"="+c.Value)
+		}
+	}
+	if len(kept) > 0 {
+		r.Header.Set("Cookie", strings.Join(kept, "; "))
+	}
+}
+
+// parseListeningPorts extracts LISTEN (state 0A) local ports from the
+// concatenated contents of /proc/net/tcp and /proc/net/tcp6, deduplicated
+// and sorted.
+func parseListeningPorts(raw string) []int {
+	seen := map[int]bool{}
+	sc := bufio.NewScanner(strings.NewReader(raw))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 4 || f[3] != "0A" {
+			continue
+		}
+		i := strings.LastIndex(f[1], ":")
+		if i < 0 {
+			continue
+		}
+		p, err := strconv.ParseUint(f[1][i+1:], 16, 16)
+		if err != nil || p == 0 {
+			continue
+		}
+		seen[int(p)] = true
+	}
+	out := make([]int, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// codeCloudReservedPort reports ports used by in-container infrastructure
+// (SSH, VNC/KasmVNC, noVNC, CDP, file service) or privileged ports, which
+// are never offered as previews. Port 80 is allowed.
+func codeCloudReservedPort(p int) bool {
+	switch {
+	case p == 80:
+		return false
+	case p < 1024:
+		return true
+	case p >= 5900 && p <= 5999:
+		return true
+	}
+	switch p {
+	case 6080, 6901, 9222, 9223, 9394:
+		return true
+	}
+	return false
+}
+
+// codeUserPorts returns the user-facing listening ports from raw proc data.
+func codeUserPorts(raw string) []int {
+	var out []int
+	for _, p := range parseListeningPorts(raw) {
+		if !codeCloudReservedPort(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// CodePreviewPort is one detected preview in the ports response.
+type CodePreviewPort struct {
+	Port       int    `json:"port"`
+	URL        string `json:"url"`
+	PreviewURL string `json:"previewUrl"`
+}
+
+// registerCodePreview records the exposed port and registers the
+// token-gated host, returning the API view.
+func registerCodePreview(r *http.Request, container, sessionID string, port int) CodePreviewPort {
+	domain := previewDomain(r)
+	issuedPreviewDomains.Store(domain, struct{}{})
+	hostname := SubdomainHostname(container, port, domain)
+	router := GetSubdomainRouter()
+	// Registry writes only when the route is new: polling must stay
+	// side-effect free once a port is known.
+	if t, ok := router.LookupTarget(hostname); !ok || !t.RequireToken || t.SessionID != sessionID || t.ContainerPort != port {
+		if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+			if _, err := reg.ExposePort(container, port); err != nil {
+				slog.Warn("code preview expose port", "container", container, "port", port, "error", err)
+			}
+			if err := reg.SetBaseDomain(container, domain); err != nil {
+				slog.Warn("code preview base domain", "container", container, "error", err)
+			}
+		}
+		router.RegisterTokenHost(hostname, container, sessionID, port)
+	}
+	base := previewBaseURL(r, hostname)
+	tok := issuePreviewToken(sessionID, hostname, effectiveUserID(r), previewURLTokenTTL)
+	return CodePreviewPort{Port: port, URL: base, PreviewURL: base + strings.TrimPrefix(previewExchangePath, "/") + "?t=" + tok}
+}
+
+// pruneCodePreviews unregisters preview hosts of the container whose port is
+// no longer listening, closing their pooled upstream connections.
+func pruneCodePreviews(r *http.Request, container, sessionID string, listening []int) {
+	keep := make(map[int]bool, len(listening))
+	for _, p := range listening {
+		keep[p] = true
+	}
+	router := GetSubdomainRouter()
+	for port, host := range router.ListForContainer(container) {
+		if keep[port] {
+			continue
+		}
+		if t, ok := router.LookupTarget(host); !ok || !t.RequireToken {
+			continue // legacy (non-Code) routes are not managed here
+		}
+		router.UnregisterHost(host)
+		closeCodePreviewTransports(sessionID, port)
+		if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+			if _, err := reg.UnexposePort(container, port); err != nil {
+				slog.Warn("code preview unexpose port", "container", container, "port", port, "error", err)
+			}
+		}
+	}
+}

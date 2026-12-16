@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import { CODE_CLOUD_APP } from '@/api/code'
+import {
+  connectChat,
+  connectChatStream,
+  fetchSessionHistory,
+  fetchSessionStatus,
+  stopChat,
+} from '@/api/studioChat'
+import type { AgentMessage, ChatMsg, PlanMessage, PlanSnapshot } from '@/components/chat/chatTypes'
+import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress } from '@/components/chat/planState'
+import { interruptActiveDelegations, normalizeDelegationHistory, reduceDelegationProgress } from '@/components/chat/toolActivity'
+import { CodeMode, modeRequestFlags, type CodeModeId } from './codeModes'
+import { takePendingTurn } from './pendingTurn'
+
+/** Same text the `astonish code` TUI sends when a plan is approved. */
+export const PLAN_APPROVAL_MESSAGE = 'I approve this plan. Please start implementing it now, phase by phase.'
+
+/** Transcript-producing events that close a streaming text segment (mirrors Studio chat). */
+const CODE_TEXT_BOUNDARY_EVENTS = new Set([
+  'tool_call', 'tool_result', 'approval', 'auto_approved', 'retry',
+  'system', 'error', 'error_info', 'done', 'new_session', 'subtask_progress',
+])
+
+function finalizeStreaming(messages: ChatMsg[]): ChatMsg[] {
+  const last = messages[messages.length - 1]
+  if (last?.type !== 'agent' || !(last as AgentMessage)._streaming) return messages
+  return [...messages.slice(0, -1), { ...(last as AgentMessage), _streaming: false }]
+}
+
+/**
+ * Pure reducer for one SSE event. Live streaming, reconnect and tests share it,
+ * so the transcript has a single ordered source of truth.
+ */
+export function applyCodeEvent(messages: ChatMsg[], type: string, data: Record<string, unknown>): ChatMsg[] {
+  if (type === 'text') {
+    const chunk = typeof data.text === 'string' ? data.text : ''
+    if (!chunk) return messages
+    const last = messages[messages.length - 1]
+    if (last?.type === 'agent' && (last as AgentMessage)._streaming) {
+      return [...messages.slice(0, -1), { ...(last as AgentMessage), content: (last as AgentMessage).content + chunk }]
+    }
+    return [...messages, { type: 'agent', content: chunk, _streaming: true, invocationId: data.invocationId as string | undefined }]
+  }
+  const base = CODE_TEXT_BOUNDARY_EVENTS.has(type) ? finalizeStreaming(messages) : messages
+  switch (type) {
+    case 'tool_call':
+      return [...base, { type: 'tool_call', toolName: data.name, toolArgs: data.args }]
+    case 'tool_result':
+      return [...base, { type: 'tool_result', toolName: data.name, toolResult: data.result }]
+    case 'approval':
+      return [...base, { type: 'approval', toolName: data.tool ?? data.name, options: data.options }]
+    case 'auto_approved':
+      return [...base, { type: 'auto_approved', toolName: data.tool ?? data.name }]
+    case 'retry':
+      return [...base, { type: 'retry', attempt: data.attempt, maxRetries: data.maxRetries, reason: data.reason }]
+    case 'system':
+      return data.content ? [...base, { type: 'system', content: String(data.content) }] : base
+    case 'error':
+      return [...interruptActiveDelegations(base), { type: 'error', content: String(data.error || data.message || 'Unknown error') }]
+    case 'error_info':
+      return [...base, { type: 'error_info', title: data.title, reason: data.reason, suggestion: data.suggestion, originalError: data.originalError }]
+    case 'subtask_progress':
+      return isPlanEvent(data.event_type) ? reducePlanProgress(base, data) : reduceDelegationProgress(base, data)
+    case 'done':
+      return interruptActiveDelegations(base)
+    default:
+      return base
+  }
+}
+
+/**
+ * Message types the Code transcript renders. Anything else (artifact receipts,
+ * delegation records, images…) is dropped on restore: unknown types are hard
+ * breaks for activity folding and would split one tool group into several.
+ */
+const CODE_TRANSCRIPT_TYPES = new Set<string>([
+  'user', 'agent', 'tool_call', 'tool_result', 'plan', 'plan_snapshot', 'flow_output',
+  'approval', 'auto_approved', 'retry', 'system', 'error', 'error_info',
+])
+
+/** Maps restored session history into transcript messages (same shapes as live). */
+export function historyToCodeMessages(history: Array<Record<string, unknown>>): ChatMsg[] {
+  const mapped: ChatMsg[] = history.filter(m => CODE_TRANSCRIPT_TYPES.has(String(m.type))).map(m => {
+    if ((m.type === 'plan' || m.type === 'plan_snapshot') && m.snapshot) return planFromSnapshot(m.snapshot as PlanSnapshot)
+    if (m.type === 'plan') {
+      return { type: 'plan', goal: String(m.goal || ''), steps: (m.steps as PlanMessage['steps']) ?? [] } as PlanMessage
+    }
+    if (m.type === 'flow_output') return { type: 'agent', content: String(m.content || '') }
+    return m as unknown as ChatMsg
+  })
+  return normalizePlanHistory(normalizeDelegationHistory(mapped))
+}
+
+export interface SendOptions {
+  mode: CodeModeId
+  autoApprove: boolean
+  approvedPlanExecution?: boolean
+}
+
+export interface CodeChat {
+  messages: ChatMsg[]
+  isStreaming: boolean
+  loading: boolean
+  error: string | null
+  lastUserText: string | null
+  send: (text: string, opts: SendOptions) => void
+  stop: () => void
+  approvePlan: (autoApprove: boolean) => void
+  respondApproval: (option: string, autoApprove: boolean) => void
+}
+
+export default function useCodeChat(sessionId: string, onTurnDone?: () => void): CodeChat {
+  const [messages, setMessages] = useState<ChatMsg[]>([])
+  const [isStreaming, setIsStreaming] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [lastUserText, setLastUserText] = useState<string | null>(null)
+  const controllerRef = useRef<AbortController | null>(null)
+  const onDoneRef = useRef(onTurnDone)
+  useEffect(() => { onDoneRef.current = onTurnDone }, [onTurnDone])
+
+  const onEvent = useCallback((type: string, data: Record<string, unknown>) => {
+    setMessages(prev => applyCodeEvent(prev, type, data))
+    if (type === 'done') {
+      setIsStreaming(false)
+      onDoneRef.current?.()
+    }
+  }, [])
+
+  const finish = useCallback(() => {
+    setIsStreaming(false)
+    setMessages(finalizeStreaming)
+    controllerRef.current = null
+  }, [])
+
+  const fail = useCallback((err: Error) => {
+    setError(err.message)
+    setMessages(prev => [...finalizeStreaming(prev), { type: 'error', content: err.message }])
+    finish()
+  }, [finish])
+
+  const send = useCallback((text: string, opts: SendOptions) => {
+    const message = text.trim()
+    if (!message) return
+    controllerRef.current?.abort()
+    setError(null)
+    setLastUserText(message)
+    setMessages(prev => [...finalizeStreaming(prev), { type: 'user', content: message }])
+    setIsStreaming(true)
+    controllerRef.current = connectChat({
+      sessionId,
+      message,
+      appName: CODE_CLOUD_APP,
+      autoApprove: opts.autoApprove,
+      ...modeRequestFlags(opts.mode),
+      ...(opts.approvedPlanExecution ? { approvedPlanExecution: true } : {}),
+      onEvent,
+      onError: fail,
+      onDone: finish,
+    })
+  }, [sessionId, onEvent, fail, finish])
+
+  // Load history, re-attach to an active runner, then send the pending first turn once.
+  useEffect(() => {
+    let cancelled = false
+    setMessages([])
+    setLoading(true)
+    setError(null)
+    const pending = takePendingTurn(sessionId)
+    const run = async () => {
+      if (pending) {
+        setLoading(false)
+        send(pending.text, { mode: pending.mode, autoApprove: pending.autoApprove })
+        return
+      }
+      try {
+        const history = await fetchSessionHistory(sessionId, CODE_CLOUD_APP)
+        if (cancelled) return
+        setMessages(historyToCodeMessages((history.messages || []) as Array<Record<string, unknown>>))
+      } catch {
+        // A brand-new session has no history yet.
+      }
+      try {
+        const status = await fetchSessionStatus(sessionId)
+        if (cancelled || !status.running) return
+        setIsStreaming(true)
+        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: fail, onDone: finish })
+      } catch {
+        // Status is best-effort.
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+      controllerRef.current?.abort()
+      controllerRef.current = null
+    }
+    // send is stable for a session; re-run only when the session changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId])
+
+  const stop = useCallback(() => {
+    void stopChat(sessionId)
+    controllerRef.current?.abort()
+    finish()
+  }, [sessionId, finish])
+
+  const approvePlan = useCallback((autoApprove: boolean) => {
+    send(PLAN_APPROVAL_MESSAGE, { mode: CodeMode.Normal, autoApprove, approvedPlanExecution: true })
+  }, [send])
+
+  const respondApproval = useCallback((option: string, autoApprove: boolean) => {
+    send(option, { mode: CodeMode.Normal, autoApprove })
+  }, [send])
+
+  return { messages, isStreaming, loading, error, lastUserText, send, stop, approvePlan, respondApproval }
+}

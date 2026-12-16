@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, renderHook, waitFor } from '@testing-library/react'
+
+import type { ChatMsg, PlanSnapshot } from '@/components/chat/chatTypes'
+
+const connectChat = vi.fn()
+const fetchSessionHistory = vi.fn()
+const fetchSessionStatus = vi.fn()
+vi.mock('@/api/studioChat', () => ({
+  connectChat: (...args: unknown[]) => connectChat(...args),
+  connectChatStream: vi.fn(() => new AbortController()),
+  fetchSessionHistory: (...args: unknown[]) => fetchSessionHistory(...args),
+  fetchSessionStatus: (...args: unknown[]) => fetchSessionStatus(...args),
+  stopChat: vi.fn(),
+}))
+
+import useCodeChat, { PLAN_APPROVAL_MESSAGE, applyCodeEvent, historyToCodeMessages } from '../useCodeChat'
+import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
+import { setPendingTurn } from '../pendingTurn'
+import { CodeMode } from '../codeModes'
+
+function snapshot(sequence: number, status: 'pending' | 'running' = 'pending'): PlanSnapshot {
+  return {
+    plan_id: 'p1', revision: 1, sequence, goal: 'Add index.html',
+    document: { context: 'ctx', what_not_to_do: 'none', verification: 'curl' },
+    steps: [{ name: 'write', description: 'Write index.html', details: 'd', files: [], status }],
+  } as unknown as PlanSnapshot
+}
+
+function run(events: Array<[string, Record<string, unknown>]>): ChatMsg[] {
+  return events.reduce<ChatMsg[]>((m, [t, d]) => applyCodeEvent(m, t, d), [])
+}
+
+describe('applyCodeEvent', () => {
+  it('segments text across tool boundaries', () => {
+    const msgs = run([
+      ['text', { text: 'Hello ' }], ['text', { text: 'world' }],
+      ['tool_call', { name: 'shell_command', args: { command: 'ls' } }],
+      ['tool_result', { name: 'shell_command', result: 'ok' }],
+      ['text', { text: 'Done' }], ['done', {}],
+    ])
+    expect(msgs.map(m => m.type)).toEqual(['agent', 'tool_call', 'tool_result', 'agent'])
+    expect((msgs[0] as { content: string }).content).toBe('Hello world')
+    expect((msgs[3] as { content: string }).content).toBe('Done')
+  })
+
+  it('keeps one plan per plan_id across snapshots', () => {
+    const msgs = run([
+      ['subtask_progress', { event_type: 'plan_snapshot', snapshot: snapshot(1) }],
+      ['subtask_progress', { event_type: 'plan_snapshot', snapshot: snapshot(2, 'running') }],
+    ])
+    const plans = msgs.filter(m => m.type === 'plan')
+    expect(plans).toHaveLength(1)
+    expect((plans[0] as { steps: { status: string }[] }).steps[0].status).toBe('running')
+  })
+
+  it('live reducer and history restore yield the same plan message', () => {
+    const live = run([['subtask_progress', { event_type: 'plan_snapshot', snapshot: snapshot(2) }]])
+    const restored = historyToCodeMessages([
+      { type: 'plan', snapshot: snapshot(1) },
+      { type: 'plan', snapshot: snapshot(2) },
+    ])
+    expect(restored).toEqual(live)
+  })
+})
+
+describe('historyToCodeMessages grouping', () => {
+  it('drops artifact receipts so interleaved tool results stay in one fold', () => {
+    const restored = historyToCodeMessages([
+      { type: 'user', content: 'Create a web tetris game' },
+      { type: 'agent', content: 'Writing files' },
+      ...['a', 'b', 'c', 'd'].map(f => ({ type: 'tool_call', toolName: 'write_file', toolArgs: { path: f } })),
+      ...['a', 'b', 'c', 'd'].flatMap(f => [
+        { type: 'tool_result', toolName: 'write_file', toolResult: 'ok' },
+        { type: 'artifact', content: `/root/workspace/${f}` },
+      ]),
+      { type: 'tool_call', toolName: 'shell_command', toolArgs: { command: 'ls' } },
+      { type: 'tool_result', toolName: 'shell_command', toolResult: 'ok' },
+      { type: 'agent', content: 'Done' },
+    ])
+    expect(restored.some(m => m.type === 'artifact')).toBe(false)
+    const { activityByStart } = buildChronologicalActivityRenderIndex(restored)
+    expect(activityByStart.size).toBe(1)
+    const [fold] = [...activityByStart.values()]
+    expect(fold.steps).toHaveLength(5)
+  })
+})
+
+describe('useCodeChat', () => {
+  beforeEach(() => {
+    connectChat.mockReset().mockReturnValue(new AbortController())
+    fetchSessionHistory.mockReset().mockResolvedValue({ id: 's', title: '', messages: [] })
+    fetchSessionStatus.mockReset().mockResolvedValue({ sessionId: 's', running: false })
+  })
+
+  it.each([
+    [CodeMode.Normal, {}, ['planMode', 'graphPlanMode']],
+    [CodeMode.Plan, { graphPlanMode: true }, ['planMode']],
+  ] as const)('send in %s mode passes the Code Cloud app and mode flags', async (mode, flags, absent) => {
+    const { result } = renderHook(() => useCodeChat('s1'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.send('build it', { mode, autoApprove: true }))
+    const params = connectChat.mock.calls[0][0]
+    expect(params).toMatchObject({ sessionId: 's1', message: 'build it', appName: 'astonish_cloud', autoApprove: true, ...flags })
+    for (const key of absent) expect(params[key]).toBeUndefined()
+    expect(result.current.messages[0]).toEqual({ type: 'user', content: 'build it' })
+  })
+
+  it('approvePlan sends the TUI approval text with approvedPlanExecution', async () => {
+    const { result } = renderHook(() => useCodeChat('s2'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.approvePlan(false))
+    expect(connectChat.mock.calls[0][0]).toMatchObject({ message: PLAN_APPROVAL_MESSAGE, approvedPlanExecution: true, autoApprove: false })
+    expect(connectChat.mock.calls[0][0].planMode).toBeUndefined()
+  })
+
+  it('sends the pending first turn exactly once', async () => {
+    setPendingTurn({ sessionId: 's3', text: 'first', mode: CodeMode.Plan, autoApprove: true })
+    const { result, rerender } = renderHook(() => useCodeChat('s3'))
+    rerender()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(connectChat).toHaveBeenCalledTimes(1)
+    expect(connectChat.mock.calls[0][0]).toMatchObject({ message: 'first', graphPlanMode: true })
+    expect(fetchSessionHistory).not.toHaveBeenCalled()
+  })
+})

@@ -84,3 +84,34 @@ describe('parseHash', () => {
     expect(parseHash('#/slides/q3%20review')).toEqual({ view: 'slides', params: { deckSlug: 'q3 review' } })
   })
 })
+
+describe('code routes', () => {
+  it('parses #/code to the code home', () => {
+    expect(parseHash('#/code')).toEqual({ view: 'code', params: { sessionId: '' } })
+  })
+
+  it('parses #/code/s/:id to a code session', () => {
+    expect(parseHash('#/code/s/abc-123')).toEqual({ view: 'code', params: { sessionId: 'abc-123' } })
+  })
+
+  it('decodes the code session id', () => {
+    expect(parseHash('#/code/s/a%2Fb')).toEqual({ view: 'code', params: { sessionId: 'a/b' } })
+  })
+
+  it('falls back to an empty session id on malformed encoding', () => {
+    expect(parseHash('#/code/s/%E0%A4%A')).toEqual({ view: 'code', params: { sessionId: '' } })
+  })
+
+  it('treats #/code/s without an id as home', () => {
+    expect(parseHash('#/code/s')).toEqual({ view: 'code', params: { sessionId: '' } })
+  })
+
+  it('builds code paths', () => {
+    expect(buildPath('code')).toBe('/code')
+    expect(buildPath('code', { sessionId: 'a/b' })).toBe('/code/s/a%2Fb')
+  })
+
+  it('round-trips a session path', () => {
+    expect(parseHash(`#${buildPath('code', { sessionId: 'x y' })}`)).toEqual({ view: 'code', params: { sessionId: 'x y' } })
+  })
+})

@@ -5,20 +5,41 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 
-	"github.com/gorilla/websocket"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/gorilla/websocket"
 )
 
 // terminalUpgrader upgrades HTTP connections to WebSocket for the terminal.
+// WebSocket upgrades are GET requests: they bypass CSRF checks and browsers
+// attach same-site cookies from any origin on the site (including preview
+// hosts serving untrusted code). Only same-origin upgrades are accepted.
 var terminalUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Same-origin enforced by auth middleware
-	},
+	CheckOrigin:     terminalOriginAllowed,
+}
+
+// terminalOriginAllowed accepts requests without an Origin header (non-browser
+// clients, e.g. the CLI) and browser requests whose Origin host equals the
+// request host. Code Cloud preview hosts are always refused.
+func terminalOriginAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if IsCodePreviewHost(u.Host) {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 // terminalResizeMsg is a JSON message from the client requesting a terminal resize.
@@ -112,7 +133,13 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer stream.Close()
+	bridgeTerminal(ws, stream)
+}
 
+// bridgeTerminal pumps a PTY stream over a WebSocket until either side ends.
+// Binary frames carry raw bytes both ways; client text frames carry JSON
+// control messages ({"type":"resize",...}). Closes the stream on return.
+func bridgeTerminal(ws *websocket.Conn, stream sandbox.ExecStream) {
 	var wg sync.WaitGroup
 
 	// Goroutine: session stdout → WebSocket (binary frames)

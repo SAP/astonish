@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+const fetchCodePorts = vi.fn()
+vi.mock('@/api/code', async (orig) => ({
+  ...(await orig<typeof import('@/api/code')>()),
+  fetchCodePorts: (...a: unknown[]) => fetchCodePorts(...a),
+  listCodeFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
+  fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
+}))
+const terminalMounts = vi.fn()
+vi.mock('@/components/SandboxTerminal', () => ({
+  default: ({ wsUrl }: { wsUrl: string }) => { terminalMounts(wsUrl); return <div data-testid="terminal">{wsUrl}</div> },
+}))
+
+import SandboxPanel from '../SandboxPanel'
+
+const base = { sessionId: 's1', container: 'astn-sess-s1', theme: 'dark' as const, refreshSignal: 0, onResume: vi.fn() }
+
+describe('SandboxPanel', () => {
+  beforeEach(() => {
+    fetchCodePorts.mockReset()
+    terminalMounts.mockReset()
+  })
+
+  it('shows the empty preview state', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    expect(await screen.findByText('No app running yet')).toBeInTheDocument()
+    expect(screen.getByText('from @base · isolated')).toBeInTheDocument()
+  })
+
+  it('renders a detected port in an iframe using the token preview URL', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [{ port: 5173, url: 'http://c-5173.localhost:9393/', previewUrl: 'http://c-5173.localhost:9393/__astonish_preview?t=x' }] })
+    render(<SandboxPanel {...base} running />)
+    const frame = await screen.findByTitle('Preview of port 5173')
+    expect(frame.getAttribute('src')).toBe('http://c-5173.localhost:9393/__astonish_preview?t=x')
+    expect(screen.getByText('http://c-5173.localhost:9393/')).toBeInTheDocument()
+    fireEvent.load(frame)
+    await waitFor(() => expect(screen.getByTitle('Preview of port 5173').getAttribute('src')).toBe('http://c-5173.localhost:9393/'))
+    await userEvent.click(screen.getByRole('button', { name: 'Reload preview' }))
+    // Reload re-exchanges a fresh token (cookie may have been revoked by pause/resume).
+    expect(screen.getByTitle('Preview of port 5173').getAttribute('src')).toBe('http://c-5173.localhost:9393/__astonish_preview?t=x')
+  })
+
+  it('shows a Container stopped card with Resume when paused', async () => {
+    const onResume = vi.fn()
+    render(<SandboxPanel {...base} running={false} onResume={onResume} />)
+    expect(screen.getByText('Container stopped')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Resume/ }))
+    expect(onResume).toHaveBeenCalledOnce()
+    expect(fetchCodePorts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the terminal mounted when switching tabs', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
+    expect(screen.getByTestId('terminal').textContent).toContain('/api/code/sessions/s1/terminal')
+    await userEvent.click(screen.getByRole('tab', { name: /Files/ }))
+    await waitFor(() => expect(screen.getByText('No files yet')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
+    expect(screen.getByTestId('terminal')).toBeInTheDocument()
+    expect(terminalMounts.mock.calls.length).toBeGreaterThanOrEqual(1)
+    // Same instance: the mock function component re-renders, but never unmounted → one data-testid.
+    expect(screen.getAllByTestId('terminal')).toHaveLength(1)
+  })
+})

@@ -69,6 +69,10 @@ export interface ConnectChatParams {
   attachments?: AttachmentPayload[]
   systemContext?: string
   planMode?: boolean
+  /** Graph-Optimized Plan mode (Code Cloud only). Suppresses planMode. */
+  graphPlanMode?: boolean
+  /** Session app name, e.g. 'astonish_cloud'. Omitted for regular Studio chat. */
+  appName?: string
   pinnedToolGroups?: string[]
   autoApprove?: boolean
   provider?: string
@@ -90,8 +94,9 @@ export async function fetchSessions(): Promise<ChatSession[]> {
   return response.json()
 }
 
-export async function fetchSessionHistory(id: string): Promise<SessionHistory> {
-  const response = await teamFetch(`${API_BASE}/sessions/${encodeURIComponent(id)}`)
+export async function fetchSessionHistory(id: string, app?: string): Promise<SessionHistory> {
+  const query = app ? `?${new URLSearchParams({ app }).toString()}` : ''
+  const response = await teamFetch(`${API_BASE}/sessions/${encodeURIComponent(id)}${query}`)
   if (!response.ok) {
     throw new Error(`Failed to fetch session: ${response.statusText}`)
   }
@@ -327,7 +332,7 @@ function dispatchChatFrame(frame: SSEFrame, onEvent: SSEEventCallback): void {
   onEvent(frame.event, data)
 }
 
-export function connectChat({ sessionId, message, approvedPlanExecution, attachments, systemContext, planMode, pinnedToolGroups, autoApprove, provider, model, memoryScope, debug, onEvent, onError, onDone }: ConnectChatParams): AbortController {
+export function connectChat({ sessionId, message, approvedPlanExecution, attachments, systemContext, planMode, graphPlanMode, appName, pinnedToolGroups, autoApprove, provider, model, memoryScope, debug, onEvent, onError, onDone }: ConnectChatParams): AbortController {
   const controller = new AbortController()
 
   const run = async () => {
@@ -348,7 +353,12 @@ export function connectChat({ sessionId, message, approvedPlanExecution, attachm
       if (systemContext) {
         body.systemContext = systemContext
       }
-      if (planMode) {
+      if (appName) {
+        body.appName = appName
+      }
+      if (graphPlanMode) {
+        body.graphPlanMode = true
+      } else if (planMode) {
         body.planMode = true
       }
       if (pinnedToolGroups && pinnedToolGroups.length > 0) {

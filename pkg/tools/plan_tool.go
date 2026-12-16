@@ -150,7 +150,9 @@ func announcePlan(ctx tool.Context, args AnnouncePlanArgs) (result AnnouncePlanR
 		}
 	}
 	acc := ""
-	if graphPlanAcceptanceLookup != nil {
+	if gp := agent.GraphPlanStateFromContext(toolContext(ctx)); gp != nil {
+		acc = gp.Acceptance()
+	} else if graphPlanAcceptanceLookup != nil {
 		acc = graphPlanAcceptanceLookup()
 	}
 	if msg := agent.GraphPlanAnnounceMessage(graphMode, args.Verification, acc); msg != "" {

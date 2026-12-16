@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -25,11 +26,24 @@ func SetGraphPlanAdvanceCallback(fn func(to agent.GraphPlanPhase) error) {
 	graphPlanAdvanceCallback = fn
 }
 
+// toolContext converts a possibly-nil tool.Context to a context.Context
+// (tests call the handlers with a nil tool context).
+func toolContext(ctx tool.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return ctx
+}
+
 func SetGraphPlanAcceptanceCallback(fn func(acceptance string) error) {
 	graphPlanAcceptanceCallback = fn
 }
 
-func advanceGraphPlan(to agent.GraphPlanPhase) string {
+func advanceGraphPlan(ctx context.Context, to agent.GraphPlanPhase) string {
+	if gp := agent.GraphPlanStateFromContext(ctx); gp != nil {
+		gp.Advance(to)
+		return "ok"
+	}
 	if graphPlanAdvanceCallback == nil {
 		return "no_active_graph_plan"
 	}
@@ -61,7 +75,7 @@ type GraphPlanReadsResult struct {
 	Missing []string `json:"missing,omitempty"`
 }
 
-func graphPlanReads(_ tool.Context, args GraphPlanReadsArgs) (GraphPlanReadsResult, error) {
+func graphPlanReads(ctx tool.Context, args GraphPlanReadsArgs) (GraphPlanReadsResult, error) {
 	// Validate that every listed path exists before committing to the READ phase.
 	// If any paths are missing, return bad_paths without advancing — the model
 	// must correct the list (e.g. via find_files) and retry.
@@ -83,7 +97,7 @@ func graphPlanReads(_ tool.Context, args GraphPlanReadsArgs) (GraphPlanReadsResu
 		}, nil
 	}
 
-	status := advanceGraphPlan(agent.GraphPlanPhaseRead)
+	status := advanceGraphPlan(toolContext(ctx), agent.GraphPlanPhaseRead)
 	if status != "ok" {
 		return GraphPlanReadsResult{Status: status}, nil
 	}
@@ -126,14 +140,14 @@ type GraphPlanGapsResult struct {
 	Count  int    `json:"count,omitempty"`
 }
 
-func graphPlanGaps(_ tool.Context, args GraphPlanGapsArgs) (GraphPlanGapsResult, error) {
+func graphPlanGaps(ctx tool.Context, args GraphPlanGapsArgs) (GraphPlanGapsResult, error) {
 	// An empty gap list is a legitimate "skip" — there is nothing codegraph
 	// missed, so jump straight to the PLAN phase.
 	target := agent.GraphPlanPhaseGap
 	if len(args.Gaps) == 0 {
 		target = agent.GraphPlanPhasePlan
 	}
-	status := advanceGraphPlan(target)
+	status := advanceGraphPlan(toolContext(ctx), target)
 	if status != "ok" {
 		return GraphPlanGapsResult{Status: status}, nil
 	}
@@ -172,7 +186,7 @@ type GraphPlanFinalizeResult struct {
 	Message string `json:"message,omitempty"`
 }
 
-func graphPlanFinalize(_ tool.Context, args GraphPlanFinalizeArgs) (GraphPlanFinalizeResult, error) {
+func graphPlanFinalize(ctx tool.Context, args GraphPlanFinalizeArgs) (GraphPlanFinalizeResult, error) {
 	acc := strings.TrimSpace(args.Acceptance)
 	if acc == "" {
 		return GraphPlanFinalizeResult{
@@ -180,12 +194,14 @@ func graphPlanFinalize(_ tool.Context, args GraphPlanFinalizeArgs) (GraphPlanFin
 			Message: "acceptance is required: the user-visible sequence that proves the whole job.",
 		}, nil
 	}
-	if graphPlanAcceptanceCallback != nil {
+	if gp := agent.GraphPlanStateFromContext(toolContext(ctx)); gp != nil {
+		gp.SetAcceptance(acc)
+	} else if graphPlanAcceptanceCallback != nil {
 		if err := graphPlanAcceptanceCallback(acc); err != nil {
 			return GraphPlanFinalizeResult{Status: "error", Message: err.Error()}, nil
 		}
 	}
-	status := advanceGraphPlan(agent.GraphPlanPhasePlan)
+	status := advanceGraphPlan(toolContext(ctx), agent.GraphPlanPhasePlan)
 	if status != "ok" {
 		return GraphPlanFinalizeResult{Status: status}, nil
 	}

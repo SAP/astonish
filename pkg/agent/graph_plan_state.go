@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"sync"
 )
@@ -146,4 +147,26 @@ func GraphPlanPhaseTools(phase GraphPlanPhase) map[string]bool {
 	// plan phase: unlock recording the finalized plan.
 	add("announce_plan", "update_plan")
 	return allowed
+}
+
+type graphPlanStateKey struct{}
+
+// WithGraphPlanState binds the turn's Graph-Optimized Plan state to ctx so
+// the gplan_* transition tools and announce_plan drive the same per-session
+// state the runtime gate reads. Request-scoped runtimes (Studio / Code Cloud)
+// must use this: the process-wide active graph plan is only set by the TUI.
+func WithGraphPlanState(ctx context.Context, g *GraphPlanState) context.Context {
+	if g == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, graphPlanStateKey{}, g)
+}
+
+// GraphPlanStateFromContext returns the bound GraphPlanState, or nil.
+func GraphPlanStateFromContext(ctx context.Context) *GraphPlanState {
+	if ctx == nil {
+		return nil
+	}
+	g, _ := ctx.Value(graphPlanStateKey{}).(*GraphPlanState)
+	return g
 }

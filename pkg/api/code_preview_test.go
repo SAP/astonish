@@ -1,0 +1,255 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testPreviewHost = "astonish-session-abc-8765.localhost"
+
+func TestCodePreviewTokenRoundTrip(t *testing.T) {
+	tok := issuePreviewToken("sess-1", testPreviewHost, "user-1", time.Minute)
+	sid, ok := verifyPreviewToken(tok, testPreviewHost)
+	if !ok || sid != "sess-1" {
+		t.Fatalf("verify = (%q, %v), want (sess-1, true)", sid, ok)
+	}
+	if _, ok := verifyPreviewToken(tok+"x", testPreviewHost); ok {
+		t.Fatal("tampered signature accepted")
+	}
+	if _, ok := verifyPreviewToken("garbage", testPreviewHost); ok {
+		t.Fatal("garbage token accepted")
+	}
+}
+
+func TestCodePreviewTokenWrongHostRejected(t *testing.T) {
+	tok := issuePreviewToken("sess-1", testPreviewHost, "", time.Minute)
+	if _, ok := verifyPreviewToken(tok, "astonish-session-abc-9999.localhost"); ok {
+		t.Fatal("token accepted for a different host")
+	}
+}
+
+func TestCodePreviewTokenExpired(t *testing.T) {
+	tok := issuePreviewToken("sess-1", testPreviewHost, "", -time.Second)
+	if _, ok := verifyPreviewToken(tok, testPreviewHost); ok {
+		t.Fatal("expired token accepted")
+	}
+}
+
+func previewTarget(session string) SubdomainTarget {
+	return SubdomainTarget{ContainerName: "astonish-session-abc", SessionID: session, ContainerPort: 8765, RequireToken: true}
+}
+
+func TestServeCodePreviewExchangeSetsCookieAndRedirects(t *testing.T) {
+	tok := issuePreviewToken("sess-1", testPreviewHost, "", time.Minute)
+	req := httptest.NewRequest(http.MethodGet, "http://"+testPreviewHost+":9393"+previewExchangePath+"?t="+tok, nil)
+	rr := httptest.NewRecorder()
+	ServeCodePreview(rr, req, previewTarget("sess-1"))
+	if rr.Code != http.StatusFound || rr.Header().Get("Location") != "/" {
+		t.Fatalf("got %d Location=%q, want 302 /", rr.Code, rr.Header().Get("Location"))
+	}
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 2 || cookies[0].Name != previewCookieName || cookies[1].Name != previewEmbedCookieName {
+		t.Fatalf("cookies = %+v", cookies)
+	}
+	c := cookies[0]
+	if !c.HttpOnly || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie attributes = %+v", c)
+	}
+	if sid, ok := verifyPreviewToken(c.Value, testPreviewHost); !ok || sid != "sess-1" {
+		t.Fatal("cookie does not carry a valid host-bound token")
+	}
+	// The iframe (cross-site to Studio) needs a SameSite=None; Secure;
+	// Partitioned cookie — browsers drop Lax cookies in third-party frames.
+	e := cookies[1]
+	if !e.HttpOnly || e.Domain != "" || !e.Secure || !e.Partitioned || e.SameSite != http.SameSiteNoneMode {
+		t.Fatalf("embed cookie attributes = %+v", e)
+	}
+	if !strings.Contains(rr.Header().Values("Set-Cookie")[1], "Partitioned") {
+		t.Fatalf("Set-Cookie lacks Partitioned: %q", rr.Header().Values("Set-Cookie")[1])
+	}
+
+	// A token for another session must not be exchanged on this host.
+	other := issuePreviewToken("sess-2", testPreviewHost, "", time.Minute)
+	req = httptest.NewRequest(http.MethodGet, "http://"+testPreviewHost+previewExchangePath+"?t="+other, nil)
+	rr = httptest.NewRecorder()
+	ServeCodePreview(rr, req, previewTarget("sess-1"))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("foreign token exchange = %d, want 403", rr.Code)
+	}
+}
+
+func TestServeCodePreviewAcceptsEmbedCookie(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://"+testPreviewHost+"/", nil)
+	req.AddCookie(&http.Cookie{Name: previewEmbedCookieName, Value: issuePreviewToken("sess-1", testPreviewHost, "", time.Hour)})
+	req.AddCookie(&http.Cookie{Name: "app", Value: "keep"})
+	if !hasValidPreviewCookie(req, testPreviewHost, "sess-1") {
+		t.Fatal("embed cookie rejected")
+	}
+	if hasValidPreviewCookie(req, testPreviewHost, "sess-2") {
+		t.Fatal("embed cookie accepted for another session")
+	}
+	stripPreviewCookie(req)
+	if got := req.Header.Get("Cookie"); got != "app=keep" {
+		t.Fatalf("forwarded Cookie = %q, want only app cookie", got)
+	}
+}
+
+func TestServeCodePreviewRejectsMissingCookie(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://"+testPreviewHost+"/", nil)
+	rr := httptest.NewRecorder()
+	ServeCodePreview(rr, req, previewTarget("sess-1"))
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "Open this preview from Astonish Code") {
+		t.Fatalf("got %d %q, want 403 with guidance", rr.Code, rr.Body.String())
+	}
+}
+
+func TestServeCodePreviewRejectsOtherSessionCookie(t *testing.T) {
+	tests := []struct {
+		name, cookie string
+	}{
+		{"other session", issuePreviewToken("sess-2", testPreviewHost, "", time.Hour)},
+		{"other host", issuePreviewToken("sess-1", "astonish-session-zzz-8765.localhost", "", time.Hour)},
+		{"expired", issuePreviewToken("sess-1", testPreviewHost, "", -time.Second)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://"+testPreviewHost+"/", nil)
+			req.AddCookie(&http.Cookie{Name: previewCookieName, Value: tc.cookie})
+			rr := httptest.NewRecorder()
+			ServeCodePreview(rr, req, previewTarget("sess-1"))
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("got %d, want 403", rr.Code)
+			}
+		})
+	}
+}
+
+func TestCodePreviewStripsCookie(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Cookie", "a=1; "+previewCookieName+"=secret; b=2")
+	stripPreviewCookie(req)
+	if got := req.Header.Get("Cookie"); got != "a=1; b=2" {
+		t.Fatalf("Cookie = %q", got)
+	}
+}
+
+func TestLegacySubdomainHostUnchanged(t *testing.T) {
+	sr := GetSubdomainRouter()
+	legacy := "legacy-ctr-3000.example.com"
+	sr.RegisterHost(legacy, "legacy-ctr", "legacy-sess", 3000)
+	defer sr.UnregisterHost(legacy)
+	tgt, ok := sr.LookupTarget(legacy + ":9393")
+	if !ok || tgt.RequireToken || tgt.SessionID != "legacy-sess" || tgt.ContainerPort != 3000 {
+		t.Fatalf("legacy LookupTarget = %+v, %v", tgt, ok)
+	}
+	if cn, sid, port, ok := sr.Lookup(legacy); !ok || cn != "legacy-ctr" || sid != "legacy-sess" || port != 3000 {
+		t.Fatalf("legacy Lookup changed: %q %q %d %v", cn, sid, port, ok)
+	}
+
+	sr.RegisterTokenHost(testPreviewHost, "astonish-session-abc", "sess-1", 8765)
+	defer sr.UnregisterHost(testPreviewHost)
+	tgt, ok = sr.LookupTarget(testPreviewHost + ":9393")
+	if !ok || !tgt.RequireToken || tgt.SessionID != "sess-1" {
+		t.Fatalf("token LookupTarget = %+v, %v", tgt, ok)
+	}
+	if n := sr.UnregisterAllForContainer("astonish-session-abc"); n != 1 {
+		t.Fatalf("UnregisterAllForContainer = %d", n)
+	}
+	if _, ok := sr.LookupTarget(testPreviewHost); ok {
+		t.Fatal("token host still registered")
+	}
+	if !IsCodePreviewHost(testPreviewHost+":9393") || IsCodePreviewHost(legacy) {
+		t.Fatal("IsCodePreviewHost misclassifies hosts")
+	}
+}
+
+func TestCodePortsParseProcNetTCP(t *testing.T) {
+	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	tests := []struct {
+		name string
+		raw  string
+		want []int
+	}{
+		{"empty", "", []int{}},
+		{"v4 listen", header + "   0: 00000000:223D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1\n", []int{8765}},
+		{"v6 listen", header + "   0: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 0 0 0 0 0 0\n", []int{3000}},
+		{"non-listen ignored", header + "   1: 0100007F:1F90 0100007F:D431 01 0 0 0 0 0 0\n", []int{}},
+		{"dedupe v4+v6 and sort", header +
+			"   0: 00000000:1F90 00000000:0000 0A 0 0 0 0 0 0\n" +
+			"   1: 00000000:0BB8 00000000:0000 0A 0 0 0 0 0 0\n" +
+			"   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 0 0 0 0 0 0\n", []int{3000, 8080}},
+		{"reserved filtered", header +
+			"   0: 00000000:0016 00000000:0000 0A 0 0 0 0 0 0\n" + // 22
+			"   1: 00000000:170C 00000000:0000 0A 0 0 0 0 0 0\n" + // 5900
+			"   2: 00000000:1AF5 00000000:0000 0A 0 0 0 0 0 0\n" + // 6901
+			"   3: 00000000:240E 00000000:0000 0A 0 0 0 0 0 0\n" + // 9230 (user port)
+			"   4: 00000000:2406 00000000:0000 0A 0 0 0 0 0 0\n" + // 9222
+			"   5: 00000000:2407 00000000:0000 0A 0 0 0 0 0 0\n" + // 9223
+			"   6: 00000000:0050 00000000:0000 0A 0 0 0 0 0 0\n" + // 80
+			"   7: 00000000:01BB 00000000:0000 0A 0 0 0 0 0 0\n", // 443
+			[]int{80, 9230}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := codeUserPorts(tc.raw)
+			if got == nil {
+				got = []int{}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("codeUserPorts = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCodePreviewDomainAndURL(t *testing.T) {
+	tests := []struct {
+		host, proto, wantDomain, wantURL string
+	}{
+		{"localhost:9393", "", "localhost", "http://h.localhost:9393/"},
+		{"127.0.0.1:9393", "", "localhost", "http://h.localhost:9393/"},
+		{"[::1]:9393", "", "localhost", "http://h.localhost:9393/"},
+		{"studio.example.com", "https", "preview.studio.example.com", "https://h.preview.studio.example.com/"},
+	}
+	for _, tc := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = tc.host
+		if tc.proto != "" {
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
+		}
+		d := previewDomain(req)
+		if d != tc.wantDomain {
+			t.Errorf("%s: domain = %q, want %q", tc.host, d, tc.wantDomain)
+		}
+		if got := previewBaseURL(req, "h."+d); got != tc.wantURL {
+			t.Errorf("%s: url = %q, want %q", tc.host, got, tc.wantURL)
+		}
+	}
+}
+
+func TestCSPFrameSrcIncludesPreview(t *testing.T) {
+	handler := CSPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	for _, tc := range []struct {
+		host, want string
+	}{
+		{"localhost:9393", "frame-src 'self' http://*.localhost:* https://*.localhost:*;"},
+		{"studio.example.com:8443", "https://*.preview.studio.example.com:8443"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = tc.host
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		csp := rr.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, tc.want) {
+			t.Fatalf("%s: CSP %q missing %q", tc.host, csp, tc.want)
+		}
+		if !strings.Contains(csp, "default-src 'self'; ") || !strings.Contains(csp, "object-src 'none'") {
+			t.Fatalf("CSP lost other directives: %q", csp)
+		}
+	}
+}

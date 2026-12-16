@@ -514,6 +514,34 @@ func (m *PortProxyManager) GetHostPort(containerName string, containerPort int) 
 	return 0
 }
 
+// LookupTarget is Lookup returning the full target, including whether the
+// host is token-gated. The host may include a port, which is stripped.
+func (sr *SubdomainRouter) LookupTarget(host string) (SubdomainTarget, bool) {
+	hostname := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostname = h
+	}
+	sr.mu.RLock()
+	defer sr.mu.RUnlock()
+	target, found := sr.hostMap[hostname]
+	if !found {
+		target, found = sr.hostMap[strings.ToLower(hostname)]
+		if !found || !target.requireToken {
+			return SubdomainTarget{}, false
+		}
+	}
+	sessionID := target.sessionID
+	if sessionID == "" {
+		sessionID = target.containerName
+	}
+	return SubdomainTarget{
+		ContainerName: target.containerName,
+		SessionID:     sessionID,
+		ContainerPort: target.containerPort,
+		RequireToken:  target.requireToken,
+	}, true
+}
+
 // ListForContainer returns a map of containerPort → hostPort for all active
 // proxies for the given container.
 func (m *PortProxyManager) ListForContainer(containerName string) map[int]int {
@@ -542,6 +570,17 @@ type subdomainTarget struct {
 	containerName string
 	sessionID     string
 	containerPort int
+	// requireToken marks Code Cloud preview hosts, which are served only to
+	// requests carrying a valid preview cookie (see ServeCodePreview).
+	requireToken bool
+}
+
+// SubdomainTarget is the exported view of a registered subdomain route.
+type SubdomainTarget struct {
+	ContainerName string
+	SessionID     string
+	ContainerPort int
+	RequireToken  bool
 }
 
 // SubdomainRouter maps hostnames to container proxy targets.
@@ -584,6 +623,26 @@ func (sr *SubdomainRouter) RegisterHost(hostname, containerName, sessionID strin
 		containerPort: port,
 	}
 	slog.Info("registered subdomain route", "component", "sandbox-proxy", "hostname", hostname, "container", containerName, "session", sessionID, "port", port)
+}
+
+// RegisterTokenHost adds a token-gated Code Cloud preview mapping.
+func (sr *SubdomainRouter) RegisterTokenHost(hostname, containerName, sessionID string, port int) {
+	if sessionID == "" {
+		sessionID = containerName
+	}
+	hostname = strings.ToLower(hostname)
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	if t, ok := sr.hostMap[hostname]; ok && t.requireToken && t.containerName == containerName && t.sessionID == sessionID && t.containerPort == port {
+		return
+	}
+	sr.hostMap[hostname] = &subdomainTarget{
+		containerName: containerName,
+		sessionID:     sessionID,
+		containerPort: port,
+		requireToken:  true,
+	}
+	slog.Info("registered code preview route", "component", "sandbox-proxy", "hostname", hostname, "container", containerName, "session", sessionID, "port", port)
 }
 
 // UnregisterHost removes a hostname mapping.
@@ -657,11 +716,23 @@ func ServeSubdomainProxy(w http.ResponseWriter, r *http.Request, sessionID strin
 		respondError(w, http.StatusBadGateway, fmt.Sprintf("cannot reach sandbox: %s", err))
 		return
 	}
+	serveSubdomainProxyVia(w, r, containerPort, func() (net.Conn, error) {
+		return studioNamedBackendDial(sessionID, containerPort)
+	})
+}
 
+// serveSubdomainProxyVia reverse-proxies r (HTTP or WebSocket) to
+// containerPort, opening backend connections with dial.
+func serveSubdomainProxyVia(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error)) {
+	serveSubdomainProxyWith(w, r, containerPort, dial, nil)
+}
+
+// serveSubdomainProxyWith is serveSubdomainProxyVia with an optional shared
+// Transport (nil = a per-request Transport, the legacy behavior). Code Cloud
+// previews pass a pooled per-(session, port) Transport with an idle timeout.
+func serveSubdomainProxyWith(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error), transport http.RoundTripper) {
 	if isWebSocketUpgrade(r) {
-		proxyWebSocket(w, r, func() (net.Conn, error) {
-			return studioNamedBackendDial(sessionID, containerPort)
-		}, r.URL.Path)
+		proxyWebSocket(w, r, dial, r.URL.Path)
 		return
 	}
 
@@ -688,10 +759,18 @@ func ServeSubdomainProxy(w http.ResponseWriter, r *http.Request, sessionID strin
 			req.Header.Set("X-Forwarded-Host", r.Host)
 			req.Header.Set("X-Forwarded-Proto", "http")
 		},
-		Transport: studioNamedProxyTransport(sessionID, containerPort),
+		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			respondError(w, http.StatusBadGateway, fmt.Sprintf("proxy error: %s", err))
 		},
+	}
+	if transport == nil {
+		proxy.Transport = &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return dial()
+			},
+			MaxIdleConnsPerHost: 2,
+		}
 	}
 	proxy.ServeHTTP(w, r)
 }

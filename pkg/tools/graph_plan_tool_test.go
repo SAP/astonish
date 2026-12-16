@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -199,5 +200,25 @@ func TestGraphPlanFinalize_RequiresAcceptance(t *testing.T) {
 	}
 	if advanced {
 		t.Fatal("empty acceptance must not advance the phase")
+	}
+}
+
+// Request-scoped runtimes (Studio / Code Cloud) bind the turn's plan state to
+// the context; the transition tools must drive it without any global callback.
+func TestGraphPlanTransitionTools_UseContextBoundState(t *testing.T) {
+	orig, origAcc := graphPlanAdvanceCallback, graphPlanAcceptanceCallback
+	graphPlanAdvanceCallback, graphPlanAcceptanceCallback = nil, nil
+	defer func() { graphPlanAdvanceCallback, graphPlanAcceptanceCallback = orig, origAcc }()
+
+	gp := agent.NewGraphPlanState()
+	ctx := agent.WithGraphPlanState(context.Background(), gp)
+	if s := advanceGraphPlan(ctx, agent.GraphPlanPhasePlan); s != "ok" {
+		t.Fatalf("advance with bound state = %q", s)
+	}
+	if gp.Phase() != agent.GraphPlanPhasePlan {
+		t.Fatalf("phase = %q, want plan", gp.Phase())
+	}
+	if s := advanceGraphPlan(context.Background(), agent.GraphPlanPhasePlan); s != "no_active_graph_plan" {
+		t.Fatalf("advance without state = %q", s)
 	}
 }

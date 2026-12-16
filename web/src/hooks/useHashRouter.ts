@@ -140,6 +140,16 @@ export function parseHash(hash: string): RouterPath {
     return { view: 'slides', params: { deckSlug: parts[1] ? decodeURIComponent(parts[1]) : '' } }
   }
 
+  if (view === 'code') {
+    // Routes: #/code (home) · #/code/s/:sessionId (session workspace)
+    if (parts[1] === 's' && parts[2]) {
+      try {
+        return { view: 'code', params: { sessionId: decodeURIComponent(parts[2]) } }
+      } catch { return { view: 'code', params: { sessionId: '' } } }
+    }
+    return { view: 'code', params: { sessionId: '' } }
+  }
+
   if (view === 'home') {
     return { view: 'chat', params: {} }
   }
@@ -212,6 +222,11 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
       return '/chat'
     case 'canvas':
       return '/canvas'
+    case 'code':
+      if (params.sessionId) {
+        return `/code/s/${encodeURIComponent(params.sessionId)}`
+      }
+      return '/code'
     case 'fleet':
       if (params.subView && params.subKey) {
         return `/fleet/${params.subView}/${encodeURIComponent(params.subKey)}`

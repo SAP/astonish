@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"strings"
 )
@@ -41,6 +42,21 @@ const cspPolicy = "default-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'self'; " +
 	"form-action 'self'"
+
+// studioCSP returns cspPolicy with Code Cloud preview origins added to
+// frame-src: *.localhost on any port for loopback Studio, plus
+// <scheme>://*.preview.<host> for the requesting Studio host. Nothing else
+// in the policy changes.
+func studioCSP(r *http.Request) string {
+	frame := "frame-src 'self' http://*.localhost:* https://*.localhost:*"
+	if d := previewDomain(r); d != "localhost" {
+		frame += " " + previewScheme(r) + "://*." + d
+		if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "" {
+			frame += " " + previewScheme(r) + "://*." + d + ":" + port
+		}
+	}
+	return strings.Replace(cspPolicy, "frame-src 'self'", frame, 1)
+}
 
 // sandboxCSP is the Content-Security-Policy for the generative UI sandbox
 // iframe served at /api/app-preview/sandbox-full. It is intentionally
@@ -91,7 +107,7 @@ func CSPMiddleware(next http.Handler) http.Handler {
 		if r.URL.Path == "/api/app-preview/sandbox-full" {
 			w.Header().Set("Content-Security-Policy", sandboxCSP)
 		} else {
-			w.Header().Set("Content-Security-Policy", cspPolicy)
+			w.Header().Set("Content-Security-Policy", studioCSP(r))
 		}
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")

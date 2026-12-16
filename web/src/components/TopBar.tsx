@@ -1,5 +1,5 @@
 import { useEffect, useState, type ElementType } from 'react'
-import { Moon, Sun, Settings, Cpu, Grid, MessageSquare, Rocket, ShieldCheck, ShieldAlert, Crosshair, AppWindow, Presentation, ChevronDown, LogOut, MoreHorizontal, Menu } from 'lucide-react'
+import { Moon, Sun, Settings, Code2, Cpu, Grid, MessageSquare, Rocket, ShieldCheck, ShieldAlert, Crosshair, AppWindow, Presentation, ChevronDown, LogOut, MoreHorizontal, Menu } from 'lucide-react'
 
 import AstonishLogo from './AstonishLogo'
 import { Badge } from '@/components/ui/badge'
@@ -59,6 +59,7 @@ const secondaryNavItems: NavItem[] = [
   { view: 'drill', label: 'Drill', Icon: Crosshair },
   { view: 'apps', label: 'Apps', Icon: AppWindow },
   { view: 'slides', label: 'Slides', Icon: Presentation },
+  { view: 'code', label: 'Code', Icon: Code2 },
 ]
 
 const allCoreNavItems: NavItem[] = [

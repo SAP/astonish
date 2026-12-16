@@ -1156,6 +1156,9 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	router.HandleFunc("/api/sandbox/refresh", SandboxRefreshHandler).Methods("POST")
 	router.HandleFunc("/api/sandbox/terminal", SandboxTerminalHandler).Methods("GET")
 
+	// Code Cloud sessions (docs/architecture/code-cloud.md)
+	registerCodeRoutes(router)
+
 	// Team template endpoints (platform mode — per-team container customization)
 	router.HandleFunc("/api/team/template/status", TeamTemplateStatusHandler).Methods("GET")
 	router.HandleFunc("/api/team/template/create", TeamTemplateCreateHandler).Methods("POST")

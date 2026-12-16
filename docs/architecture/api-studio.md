@@ -173,6 +173,7 @@ The API is organized by domain:
 | **Settings** | `GET /settings`, `PUT /settings`, `GET/PUT /settings/platform/providers`, `GET /standard-servers`, `POST /standard-servers/{id}/install|activate`, `GET/PUT/DELETE /web-search/perplexity/*` | `settings_handlers.go`, `provider_settings_handlers.go`, `standard_servers_handler.go`, `perplexity_web_search_handler.go` |
 | **Tools** | `GET /tools`, `GET /tools/cache`, `GET /tools/web-capable` | `tools_handlers.go`, `tools_api.go` |
 | **AI Chat** | `POST /ai-chat`, `GET /ai-chat/stream` | `ai_chat_handlers.go` |
+| **Code Cloud** | `GET/POST /code/sessions`, `GET/DELETE /code/sessions/:id`, `POST /code/sessions/:id/pause|resume`, `GET /code/sessions/:id/ports`, `GET /code/sessions/:id/files[/content]`, `GET /code/sessions/:id/terminal` (WebSocket) | `code_sessions.go`, `code_preview.go` (see `code-cloud.md`) |
 | **Memory health** | `GET /memories/health`, `GET /memories/map`, `POST /memories/consolidate/preview`, `POST /memories/consolidate/apply` | `memory_health.go`, `memory_map.go`, `memory_consolidation.go` |
 
 The memory health and consolidation endpoints are platform-only and tenant-scoped. `GET /memories/health` evaluates recommendations lazily when the UI is opened and reuses fresh results for five days; it does not run on a scheduler. Consolidation drafts and upserts structured scenario cards through the existing memory stores; it does not connect directly to tenant databases. After successful card processing, incorporated raw source memories are deleted or discarded so cards remain the durable memory format.
@@ -196,6 +197,8 @@ Server: StudioChatHandler
   5. Apply credential redaction to all text events
   6. Close SSE stream
 ```
+
+`StudioChatRequest` optional mode fields: `planMode` (Plan mode, any app) and `graphPlanMode` (Graph-Optimized Plan; accepted only with `appName: "astonish_cloud"`, mutually exclusive with `planMode` — both rejected with 400). `appName` selects the session namespace; `astonish_cloud` routes the turn through the scoped runtime factory in code mode with tools in the session container (`code-cloud.md`). No new SSE event types are used.
 
 The `seenPartialText` flag is critical for preventing message duplication. ADK's streaming aggregator yields every text segment twice -- once as partial streaming chunks, and once as a non-partial aggregate. The SSE handler filters out the aggregate to prevent doubled messages in the UI.
 

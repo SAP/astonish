@@ -79,6 +79,13 @@ type ChatFactoryConfig struct {
 	// better ergonomics/size trade-off.
 	CodeMode bool
 
+	// SandboxedCode composes CodeMode with the scoped Studio runtime: the
+	// code-mode prompt, direct tools and code delegation run against the
+	// session's sandbox container instead of the host filesystem (Code Cloud,
+	// app astonish_cloud). It never installs the host folder gate; the
+	// container is the boundary. Only newStudioChatRuntimeFactory sets it.
+	SandboxedCode bool
+
 	// PlatformToolVectorStore is the vector store for tool discovery.
 	// When set, it's used for semantic tool matching via vector search.
 	// Callers should create this via backend.NewToolVectorStore().
@@ -1750,6 +1757,16 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 			BrowserTools: browserToolsSlice, FilesystemSkills: filesystemSkills,
 		}
 		runtime.RuntimeFactory = newStudioChatRuntimeFactory(*cfg, *runtime.SharedResources, runtimeDeps.OnChildSession)
+	} else if !cfg.CodeMode && resultPool != nil && backendSandbox != nil {
+		// Personal Studio: ordinary Chat keeps the bootstrap agent, but Code
+		// Cloud (app astonish_cloud) turns always use the scoped factory so
+		// the code agent executes inside the session container. The borrowed
+		// resources are not published as SharedResources (bots unchanged).
+		runtime.RuntimeFactory = newStudioChatRuntimeFactory(*cfg, ChatCatalogResources{
+			Pool: resultPool, Backend: backendSandbox, BrowserManager: browserMgr,
+			TemplateRegistry: sandboxTplRegistry, SessionRegistry: backendSessRegistry,
+			BrowserTools: browserToolsSlice, FilesystemSkills: filesystemSkills,
+		}, runtimeDeps.OnChildSession)
 	}
 	return runtime, nil
 }

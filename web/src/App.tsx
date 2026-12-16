@@ -55,6 +55,7 @@ const FlowCanvas = lazy(() => import('./components/FlowCanvas'))
 const YamlDrawer = lazy(() => import('./components/YamlDrawer'))
 const SettingsPage = lazy(() => import('./components/SettingsPage'))
 const StudioChat = lazy(() => import('./components/StudioChat'))
+const CodeApp = lazy(() => import('./code/CodeApp'))
 const FleetView = lazy(() => import('./components/FleetView'))
 const DrillView = lazy(() => import('./components/DrillView'))
 const AppsView = lazy(() => import('./components/AppsView'))
@@ -764,6 +765,8 @@ function App() {
       setView('canvas')
     } else if (path.view === 'chat') {
       setView('chat')
+    } else if (path.view === 'code') {
+      setView('code')
     } else if (path.view === 'canvas') {
       setView('canvas')
     } else if (path.view === 'fleet') {
@@ -1665,6 +1668,15 @@ layout:
                   replaceHash(buildPath('chat'))
                 }
               }}
+            />
+            </Suspense>
+          ) : view === 'code' ? (
+            <Suspense fallback={null}>
+            <CodeApp
+              key={activeTeam || 'personal'}
+              theme={theme}
+              sessionId={path.view === 'code' ? (path.params.sessionId || '') : ''}
+              onNavigate={(hashPath: string) => navigate(hashPath)}
             />
             </Suspense>
           ) : view === 'fleet' ? (

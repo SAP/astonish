@@ -280,8 +280,8 @@ func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = codeDefaultTitle
 	}
-	if len(title) > 120 {
-		title = title[:120]
+	if runes := []rune(title); len(runes) > 120 {
+		title = string(runes[:120])
 	}
 	if titles != nil {
 		if err := titles.SetSessionTitle(r.Context(), id, title); err != nil {
@@ -347,9 +347,7 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
 	}
-	if container != "" {
-		GetSubdomainRouter().UnregisterAllForContainer(container)
-	}
+	releaseCodePreviews(m.ID, container)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -402,9 +400,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if runner := getChatRunnerRegistry().Get(m.ID); runner != nil && !runner.IsDone() {
 		runner.Stop()
 	}
-	if container := codeContainerName(r, m.ID); container != "" {
-		GetSubdomainRouter().UnregisterAllForContainer(container)
-	}
+	releaseCodePreviews(m.ID, codeContainerName(r, m.ID))
 	if pool, err := codeSandboxPool(r); err == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 		if err := pool.GetBackend().DestroySession(ctx, m.ID); err != nil {
@@ -485,8 +481,10 @@ func CodeSessionPortsHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadGateway, fmt.Sprintf("scan ports: %v", err))
 		return
 	}
-	ports := make([]CodePreviewPort, 0)
-	for _, p := range codeUserPorts(string(res.Stdout)) {
+	listening := codeUserPorts(string(res.Stdout))
+	pruneCodePreviews(r, container, m.ID, listening)
+	ports := make([]CodePreviewPort, 0, len(listening))
+	for _, p := range listening {
 		ports = append(ports, registerCodePreview(r, container, m.ID, p))
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"status": CodeSessionRunning, "ports": ports})
@@ -586,7 +584,7 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
 	if mux.Vars(r)["action"] == "content" {
-		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", fmt.Sprintf("test -f %s && head -c %d %s", shellQuote(target), codeFilePreviewMax, shellQuote(target))}})
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
@@ -596,11 +594,19 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(res.Stdout)
 		return
 	}
-	cmd := fmt.Sprintf("cd %s 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%%y\\t%%s\\t%%P\\n' 2>/dev/null | head -n 500", shellQuote(target))
+	cmd := codeConfinedPathScript(codeWorkspace(pool), target, `cd "$P" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%y\t%s\t%P\n' 2>/dev/null | head -n 500`)
 	res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
 	if err != nil || res == nil {
 		respondError(w, http.StatusBadGateway, fmt.Sprintf("list files: %v", err))
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
+}
+
+// codeConfinedPathScript resolves target with symlinks (realpath) and runs
+// body with $P set to the resolved path only when it stays inside the
+// workspace; otherwise it exits 3 without touching the path.
+func codeConfinedPathScript(workspace, target, body string) string {
+	return fmt.Sprintf(`W=$(realpath -e %s 2>/dev/null) || exit 3; P=$(realpath -e %s 2>/dev/null) || exit 3; case "$P" in "$W"|"$W"/*) ;; *) exit 3;; esac; %s`,
+		shellQuote(workspace), shellQuote(target), body)
 }

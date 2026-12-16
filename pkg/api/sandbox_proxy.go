@@ -724,6 +724,13 @@ func ServeSubdomainProxy(w http.ResponseWriter, r *http.Request, sessionID strin
 // serveSubdomainProxyVia reverse-proxies r (HTTP or WebSocket) to
 // containerPort, opening backend connections with dial.
 func serveSubdomainProxyVia(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error)) {
+	serveSubdomainProxyWith(w, r, containerPort, dial, nil)
+}
+
+// serveSubdomainProxyWith is serveSubdomainProxyVia with an optional shared
+// Transport (nil = a per-request Transport, the legacy behavior). Code Cloud
+// previews pass a pooled per-(session, port) Transport with an idle timeout.
+func serveSubdomainProxyWith(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error), transport http.RoundTripper) {
 	if isWebSocketUpgrade(r) {
 		proxyWebSocket(w, r, dial, r.URL.Path)
 		return
@@ -752,15 +759,18 @@ func serveSubdomainProxyVia(w http.ResponseWriter, r *http.Request, containerPor
 			req.Header.Set("X-Forwarded-Host", r.Host)
 			req.Header.Set("X-Forwarded-Proto", "http")
 		},
-		Transport: &http.Transport{
+		Transport: transport,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			respondError(w, http.StatusBadGateway, fmt.Sprintf("proxy error: %s", err))
+		},
+	}
+	if transport == nil {
+		proxy.Transport = &http.Transport{
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
 				return dial()
 			},
 			MaxIdleConnsPerHost: 2,
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			respondError(w, http.StatusBadGateway, fmt.Sprintf("proxy error: %s", err))
-		},
+		}
 	}
 	proxy.ServeHTTP(w, r)
 }

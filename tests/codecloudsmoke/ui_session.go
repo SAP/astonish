@@ -122,6 +122,14 @@ func uiSessionStage(h *harness) error {
 	}
 	h.pass("files-traversal-400")
 
+	if _, err := h.termExec(s.ID, "ln -sf /etc/passwd /root/workspace/escape && echo linked-"+marker, "linked-"+marker, 30*time.Second); err != nil {
+		return h.fail("files-symlink", err)
+	}
+	if code, body, _ := h.request(http.MethodGet, "/api/code/sessions/"+s.ID+"/files/content?path=escape", nil); code == http.StatusOK || strings.Contains(string(body), "root:") {
+		return h.fail("files-symlink", fmt.Errorf("symlink escape readable: HTTP %d", code))
+	}
+	h.pass("files-symlink-confined")
+
 	if code, _, err := h.request(http.MethodGet, "/api/code/sessions/"+s.ID+"/ports", nil); err != nil || code != http.StatusOK {
 		return h.fail("ports", fmt.Errorf("HTTP %d %v", code, err))
 	}

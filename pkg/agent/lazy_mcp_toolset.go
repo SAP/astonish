@@ -136,6 +136,11 @@ type LazyMCPToolset struct {
 	// process start. Context-scoped stores take precedence when present.
 	credentialResolver credentials.CredentialResolver
 
+	// withholdCredentials refuses to start servers whose env needs
+	// credential resolution. Code Cloud sets it: those servers would run in
+	// a container where the agent executes arbitrary code.
+	withholdCredentials bool
+
 	// --- Host mode state (single global MCP server) ---
 	mu          sync.Mutex
 	manager     *mcp.Manager         // host-mode MCP manager
@@ -229,9 +234,32 @@ func (l *LazyMCPToolset) CloneForFleet(client *sandbox.LazyNodeClient, backend s
 	return clone
 }
 
+// ErrMCPCredentialsWithheld is returned when a credentialed MCP server is
+// started for a runtime that withholds credentials (Code Cloud).
+var ErrMCPCredentialsWithheld = errors.New("MCP servers that use stored credentials are not available in Code Cloud sessions")
+
+// SetWithholdCredentials makes servers with credential placeholders in their
+// env fail to start instead of receiving resolved secrets.
+func (l *LazyMCPToolset) SetWithholdCredentials(withhold bool) {
+	if l != nil {
+		l.withholdCredentials = withhold
+	}
+}
+
+// WithholdsCredentials reports whether credentialed servers are refused.
+func (l *LazyMCPToolset) WithholdsCredentials() bool { return l != nil && l.withholdCredentials }
+
+// NeedsCredentials reports whether the server env references stored credentials.
+func (l *LazyMCPToolset) NeedsCredentials() bool {
+	return l != nil && mcp.EnvNeedsCredentialResolution(l.serverCfg.Env)
+}
+
 // resolvedServerConfig expands credential placeholders in the stored server
 // config for process start. Prefers the context credential store when set.
 func (l *LazyMCPToolset) resolvedServerConfig(ctx context.Context) (config.MCPServerConfig, error) {
+	if l.withholdCredentials && l.NeedsCredentials() {
+		return l.serverCfg, fmt.Errorf("mcp:%s: %w", l.serverName, ErrMCPCredentialsWithheld)
+	}
 	resolver := l.credentialResolver
 	if cs := store.CredentialStoreFromContext(ctx); cs != nil {
 		resolver = credentials.NewStoreAdapter(cs)

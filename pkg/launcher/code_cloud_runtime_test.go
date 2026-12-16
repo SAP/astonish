@@ -155,3 +155,21 @@ func TestCodeCloudRuntimeRoutesMCPToSandboxPool(t *testing.T) {
 		t.Fatal("unwrapped MCP toolset not routed")
 	}
 }
+
+// Credentialed MCP servers must not receive resolved secrets inside the
+// Code Cloud container; servers without credentials start normally.
+func TestCodeCloudRuntimeWithholdsMCPCredentials(t *testing.T) {
+	secret := agent.NewLazyMCPToolset("mail", []cache.ToolEntry{{Name: "send", Source: "mail"}}, config.MCPServerConfig{Command: "mail-mcp", Env: map[string]string{"TOKEN": "{{CREDENTIAL:mail:token}}"}}, false)
+	plain := agent.NewLazyMCPToolset("codegraph", []cache.ToolEntry{{Name: "codegraph_explore", Source: "codegraph"}}, config.MCPServerConfig{Command: "npx"}, false)
+	groups := map[string]*agent.ToolGroup{
+		"mcp:mail":      {Name: "mcp:mail", Toolsets: []tool.Toolset{secret}},
+		"mcp:codegraph": {Name: "mcp:codegraph", Toolsets: []tool.Toolset{plain}},
+	}
+	routeMCPToolsetsToPool(groups, productionCapabilityPool{backend: mock.New(), client: &catalogueClient{}})
+	if !secret.NeedsCredentials() || plain.NeedsCredentials() {
+		t.Fatal("credential detection wrong")
+	}
+	if !secret.WithholdsCredentials() || !plain.WithholdsCredentials() {
+		t.Fatal("Code Cloud routing must withhold MCP credentials")
+	}
+}

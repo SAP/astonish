@@ -318,7 +318,9 @@ var (
 
 // routeMCPToolsetsToPool points every lazy stdio MCP server (including the
 // user's codegraph server) at the session sandbox pool so it starts inside
-// the session container instead of on the host.
+// the session container instead of on the host. Servers whose env references
+// stored credentials are withheld: the container runs agent-written code
+// without per-tool authorization, so resolved secrets must not enter it.
 func routeMCPToolsetsToPool(groups map[string]*agent.ToolGroup, pool sandbox.ToolNodePool) int {
 	routed := 0
 	for _, group := range groups {
@@ -329,6 +331,7 @@ func routeMCPToolsetsToPool(groups map[string]*agent.ToolGroup, pool sandbox.Too
 			for ts != nil {
 				if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
 					lazy.SetSandboxPool(pool)
+					lazy.SetWithholdCredentials(true)
 					routed++
 					break
 				}

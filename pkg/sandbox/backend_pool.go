@@ -916,7 +916,10 @@ func RetainPoolSession(pool ToolNodePool, sessionID string) {
 	}
 }
 
-// RetainSession implements SessionRetainer.
+// RetainSession implements SessionRetainer. The mark lives until Remove (the
+// explicit delete path) and only affects pool Shutdown/Cleanup. Retained
+// sessions are unmanaged clients, so the idle watchdog (EvictIdleRuns, which
+// only drives managed compute lifecycles) never evicts them.
 func (p *backendPool) RetainSession(sessionID string) {
 	if sessionID == "" {
 		return
@@ -1047,6 +1050,7 @@ func (p *backendPool) Remove(sessionID string) {
 	p.mu.Lock()
 	delete(p.homes, sessionID)
 	delete(p.workspaces, sessionID)
+	delete(p.retained, sessionID)
 	c, ok := p.clients[sessionID]
 	if !ok {
 		p.mu.Unlock()

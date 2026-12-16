@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import Sidebar from '../Sidebar'
 import TopBar from '../TopBar'
+import { buildPath } from '../../hooks/useHashRouter'
 
 const teams = [
   { slug: 'alpha', name: 'Alpha Team' },
@@ -59,6 +60,30 @@ describe('redesigned app shell', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open user menu' }))
     await userEvent.click(screen.getByRole('menuitem', { name: /Logout/ }))
     expect(onLogout).toHaveBeenCalledOnce()
+  })
+
+  it('shows a Code nav item after Slides that navigates to /code', async () => {
+    const onNavigate = vi.fn()
+    render(
+      <TopBar
+        theme="dark"
+        onToggleTheme={vi.fn()}
+        onOpenSandbox={vi.fn()}
+        defaultProvider={null}
+        defaultModel={null}
+        currentView="code"
+        onNavigate={onNavigate}
+      />
+    )
+
+    const code = screen.getByRole('button', { name: 'Code' })
+    const slides = screen.getByRole('button', { name: 'Slides' })
+    expect(slides.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(code.className).toContain('bg-[color:var(--item-active)]')
+
+    await userEvent.click(code)
+    expect(onNavigate).toHaveBeenCalledWith('code')
+    expect(buildPath(onNavigate.mock.calls[0][0])).toBe('/code')
   })
 
   it('filters, selects, and invokes Sidebar flow actions', async () => {

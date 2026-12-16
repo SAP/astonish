@@ -1,0 +1,606 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gorilla/mux"
+	"github.com/gorilla/websocket"
+	"google.golang.org/adk/session"
+
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// Code Cloud session lifecycle (/api/code/sessions). A cloud session is a chat
+// session in the CodeCloudAppName namespace whose sandbox session shares its
+// ID. Chat turns go through the ordinary /api/studio/chat endpoint; these
+// handlers only add what chat lacks: eager provisioning, pause/resume,
+// container terminal and (see code_preview.go) live previews.
+
+const (
+	codeProvisionTimeout = 120 * time.Second
+	codeExecTimeout      = 30 * time.Second
+	codeDefaultTitle     = "New session"
+)
+
+// CodeSessionResponse is the API view of a cloud session.
+type CodeSessionResponse struct {
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	Status    CodeSessionStatus `json:"status"`
+	CreatedAt string            `json:"createdAt"`
+	UpdatedAt string            `json:"updatedAt"`
+	Container string            `json:"container,omitempty"`
+	Workspace string            `json:"workspace"`
+	IsRunning bool              `json:"isRunning"`
+	Error     string            `json:"error,omitempty"`
+}
+
+type codeSessionMeta struct {
+	ID, Title, UserID    string
+	CreatedAt, UpdatedAt time.Time
+}
+
+// codeSandboxPool returns the shared chat sandbox pool. The same pool serves
+// the chat runtime, so tools of later turns reuse the provisioned container.
+func codeSandboxPool(r *http.Request) (sandbox.ToolNodePool, error) {
+	cm := GetChatManager()
+	if err := cm.ensureReady(r.Context()); err != nil {
+		return nil, err
+	}
+	if cm.components == nil || cm.components.SandboxPool == nil || cm.components.SandboxPool.GetBackend() == nil {
+		return nil, errCodeCloudNoSandbox
+	}
+	return cm.components.SandboxPool, nil
+}
+
+var errCodeCloudNoSandbox = errors.New("Code Cloud requires the sandbox to be enabled")
+
+func codeWorkspace(pool sandbox.ToolNodePool) string {
+	if pool == nil || pool.GetBackend() == nil {
+		return CodeCloudWorkspaceFor("")
+	}
+	return CodeCloudWorkspaceFor(pool.GetBackend().Kind())
+}
+
+// codeSessionServices resolves the same session store Studio chat uses.
+func codeSessionServices(r *http.Request) (session.Service, SessionTitleSetter) {
+	if svc := store.FromRequest(r); svc != nil && svc.PersonalSessions != nil {
+		return svc.PersonalSessions, svc.PersonalSessions
+	}
+	if svc := store.FromRequest(r); svc != nil && svc.Sessions != nil {
+		return svc.Sessions, svc.Sessions
+	}
+	cm := GetChatManager()
+	if cm.components == nil {
+		return nil, nil
+	}
+	if fs := cm.fileStore(); fs != nil {
+		return cm.components.SessionService, fs
+	}
+	return cm.components.SessionService, nil
+}
+
+// listCodeSessionMetas returns the caller's cloud sessions.
+func listCodeSessionMetas(r *http.Request) ([]codeSessionMeta, error) {
+	userID := effectiveUserID(r)
+	var out []codeSessionMeta
+	if svc := store.FromRequest(r); svc != nil && svc.PersonalSessions != nil {
+		metas, err := svc.PersonalSessions.ListSessionMetas(r.Context(), CodeCloudAppName, userID)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range metas {
+			out = append(out, codeSessionMeta{ID: m.ID, Title: m.Title, UserID: m.UserID, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt})
+		}
+		return out, nil
+	}
+	fs := GetChatManager().fileStore()
+	if fs == nil {
+		return nil, nil
+	}
+	metas, err := fs.ListSessionMetas(CodeCloudAppName, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range metas {
+		out = append(out, codeSessionMeta{ID: m.ID, Title: m.Title, UserID: m.UserID, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt})
+	}
+	return out, nil
+}
+
+// getCodeSessionMeta returns the owned cloud session or writes 404.
+func getCodeSessionMeta(w http.ResponseWriter, r *http.Request, id string) (*codeSessionMeta, bool) {
+	if !validSessionID.MatchString(id) {
+		respondError(w, http.StatusNotFound, "Session not found")
+		return nil, false
+	}
+	if !requireSessionIDOwner(w, r, id) {
+		return nil, false
+	}
+	metas, err := listCodeSessionMetas(r)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return nil, false
+	}
+	for i := range metas {
+		if metas[i].ID == id {
+			if pool, err := codeSandboxPool(r); err == nil {
+				codeBindScope(r, pool, id)
+			}
+			return &metas[i], true
+		}
+	}
+	respondError(w, http.StatusNotFound, "Session not found")
+	return nil, false
+}
+
+// codeBindScope pins the session's sandbox registry scope to the caller's
+// tenant. The scope lives in memory, so after a daemon restart a retained
+// session would otherwise read as "gone" (fail-closed registry) until its
+// next provision.
+func codeBindScope(r *http.Request, pool sandbox.ToolNodePool, id string) {
+	if pool == nil {
+		return
+	}
+	if tc := store.TenantContextFrom(r.Context()); tc != nil && (tc.OrgSlug != "" || tc.TeamSlug != "") {
+		pool.SetSessionScope(id, tc.OrgSlug, tc.TeamSlug)
+	}
+}
+
+func codeContainerName(r *http.Request, id string) string {
+	if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+		if name := reg.GetContainerName(id); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+func codeRunnerActive(id string) bool {
+	runner := getChatRunnerRegistry().Get(id)
+	return runner != nil && !runner.IsDone()
+}
+
+func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, m codeSessionMeta) CodeSessionResponse {
+	resp := CodeSessionResponse{
+		ID: m.ID, Title: m.Title, Status: CodeSessionGone,
+		CreatedAt: m.CreatedAt.Format(time.RFC3339), UpdatedAt: m.UpdatedAt.Format(time.RFC3339),
+		Workspace: codeWorkspace(pool), IsRunning: codeRunnerActive(m.ID),
+		Container: codeContainerName(r, m.ID),
+	}
+	if resp.Title == "" {
+		resp.Title = codeDefaultTitle
+	}
+	if pool != nil && pool.GetBackend() != nil {
+		codeBindScope(r, pool, m.ID)
+		if state, err := pool.GetBackend().SessionState(ctx, m.ID); err == nil {
+			resp.Status = codeStatusFromSandbox(state)
+		}
+	}
+	return resp
+}
+
+// codeProvision creates (or resumes) the session container and prepares the
+// workspace. It reuses the pool client so the chat runtime shares it. The
+// tenant scope is recorded first so the container row lands in the caller's
+// team registry (platform/SQLite multi-user modes fail closed otherwise).
+func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, id string) error {
+	if tc := store.TenantContextFrom(r.Context()); tc != nil && (tc.OrgSlug != "" || tc.TeamSlug != "") {
+		ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, tc.OrgSlug), tc.TeamSlug)
+	}
+	ctx = codeSandboxSelection(ctx, r)
+	// Code Cloud sessions are durable: daemon shutdown must not destroy them.
+	sandbox.RetainPoolSession(pool, id)
+	client := sandbox.GetPoolClientFromContext(ctx, pool, id)
+	if client == nil {
+		return fmt.Errorf("sandbox pool unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, codeProvisionTimeout)
+	defer cancel()
+	if err := sandbox.EnsureToolClientReady(ctx, client, id); err != nil {
+		return err
+	}
+	ws := codeWorkspace(pool)
+	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", "mkdir -p " + shellQuote(ws+"/.astonish")}})
+	if err != nil {
+		return fmt.Errorf("prepare workspace: %w", err)
+	}
+	if res != nil && res.ExitCode != 0 {
+		return fmt.Errorf("prepare workspace: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	return nil
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// codeSandboxSelection applies the same template / layer-chain / image
+// selection Studio chat uses (team template, else the configured @base
+// chain), so a cloud container has the full @base toolset (node, python,
+// ripgrep, browser). P2 project environment templates plug in here.
+func codeSandboxSelection(ctx context.Context, r *http.Request) context.Context {
+	if svc := store.FromRequest(r); svc != nil && svc.Settings != nil {
+		if settings, err := svc.Settings.Get(r.Context()); err == nil && settings.TemplateName != "" {
+			ctx = store.WithSandboxTemplate(ctx, settings.TemplateName)
+			if chain := resolveTemplateLayerChain(r.Context(), settings.TemplateName); len(chain) > 0 {
+				ctx = store.WithSandboxLayerChain(ctx, chain)
+			}
+			if img := resolveTemplateImage(r.Context(), settings.TemplateName); img != "" {
+				ctx = store.WithSandboxImage(ctx, img)
+			}
+		}
+	}
+	if store.SandboxLayerChainFromContext(ctx) == nil {
+		if chain := resolveBaseLayerChain(r.Context()); len(chain) > 0 {
+			ctx = store.WithSandboxLayerChain(ctx, chain)
+		}
+	}
+	if store.SandboxImageFromContext(ctx) == "" {
+		if img := resolveBaseImage(r.Context()); img != "" {
+			ctx = store.WithSandboxImage(ctx, img)
+		}
+	}
+	return ctx
+}
+
+// CodeSessionCreateHandler handles POST /api/code/sessions.
+func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	svc, titles := codeSessionServices(r)
+	if svc == nil {
+		respondError(w, http.StatusServiceUnavailable, "session store unavailable")
+		return
+	}
+	userID := effectiveUserID(r)
+	created, err := svc.Create(r.Context(), &session.CreateRequest{AppName: CodeCloudAppName, UserID: userID})
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "create session: "+err.Error())
+		return
+	}
+	id := created.Session.ID()
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = codeDefaultTitle
+	}
+	if len(title) > 120 {
+		title = title[:120]
+	}
+	if titles != nil {
+		if err := titles.SetSessionTitle(r.Context(), id, title); err != nil {
+			slog.Warn("code session title", "session", id, "error", err)
+		}
+	}
+	now := time.Now()
+	meta := codeSessionMeta{ID: id, Title: title, UserID: userID, CreatedAt: now, UpdatedAt: now}
+	provErr := codeProvision(r.Context(), r, pool, id)
+	resp := codeSessionView(r.Context(), r, pool, meta)
+	if provErr != nil {
+		slog.Warn("code session provisioning failed", "session", id, "error", provErr)
+		resp.Status, resp.Error = CodeSessionError, provErr.Error()
+	}
+	respondJSON(w, http.StatusCreated, resp)
+}
+
+// CodeSessionListHandler handles GET /api/code/sessions.
+func CodeSessionListHandler(w http.ResponseWriter, r *http.Request) {
+	metas, err := listCodeSessionMetas(r)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pool, _ := codeSandboxPool(r)
+	sort.Slice(metas, func(i, j int) bool { return metas[i].UpdatedAt.After(metas[j].UpdatedAt) })
+	out := make([]CodeSessionResponse, 0, len(metas))
+	for _, m := range metas {
+		out = append(out, codeSessionView(r.Context(), r, pool, m))
+	}
+	respondJSON(w, http.StatusOK, out)
+}
+
+// CodeSessionGetHandler handles GET /api/code/sessions/{id}.
+func CodeSessionGetHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, _ := codeSandboxPool(r)
+	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
+}
+
+// CodeSessionPauseHandler handles POST /api/code/sessions/{id}/pause.
+func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	if codeRunnerActive(m.ID) {
+		respondError(w, http.StatusConflict, "the agent is working; stop it before pausing")
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	container := codeContainerName(r, m.ID)
+	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
+	defer cancel()
+	if err := pool.GetBackend().StopSession(ctx, m.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
+		return
+	}
+	if container != "" {
+		GetSubdomainRouter().UnregisterAllForContainer(container)
+	}
+	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
+}
+
+// CodeSessionResumeHandler handles POST /api/code/sessions/{id}/resume.
+func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if err := codeProvision(r.Context(), r, pool, m.ID); err != nil {
+		resp := codeSessionView(r.Context(), r, pool, *m)
+		resp.Status, resp.Error = CodeSessionError, err.Error()
+		respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": "failed"})
+		return
+	}
+	bootstrap := codeRunBootstrap(r.Context(), pool, m.ID)
+	resp := codeSessionView(r.Context(), r, pool, *m)
+	respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": bootstrap})
+}
+
+// codeRunBootstrap replays the workspace run contract in the background.
+func codeRunBootstrap(ctx context.Context, pool sandbox.ToolNodePool, id string) string {
+	ws := codeWorkspace(pool)
+	script := ws + "/" + CodeCloudBootstrapScript
+	cmd := "if [ -f " + shellQuote(script) + " ]; then cd " + shellQuote(ws) +
+		" && (nohup sh " + shellQuote(CodeCloudBootstrapScript) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran; else echo absent; fi"
+	ctx, cancel := context.WithTimeout(ctx, codeExecTimeout)
+	defer cancel()
+	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
+	if err != nil || res == nil || res.ExitCode != 0 {
+		return "failed"
+	}
+	if strings.Contains(string(res.Stdout), "ran") {
+		return "ran"
+	}
+	return "absent"
+}
+
+// CodeSessionDeleteHandler handles DELETE /api/code/sessions/{id}.
+func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	if runner := getChatRunnerRegistry().Get(m.ID); runner != nil && !runner.IsDone() {
+		runner.Stop()
+	}
+	if container := codeContainerName(r, m.ID); container != "" {
+		GetSubdomainRouter().UnregisterAllForContainer(container)
+	}
+	if pool, err := codeSandboxPool(r); err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
+		if err := pool.GetBackend().DestroySession(ctx, m.ID); err != nil {
+			slog.Warn("code session destroy", "session", m.ID, "error", err)
+		}
+		cancel()
+		pool.Remove(m.ID)
+	}
+	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
+}
+
+// CodeSessionTerminalHandler handles GET /api/code/sessions/{id}/terminal
+// (WebSocket). It opens a login shell in the session workspace.
+func CodeSessionTerminalHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	backend := pool.GetBackend()
+	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+		respondError(w, http.StatusConflict, "session container is not running")
+		return
+	}
+	ws := codeWorkspace(pool)
+	shell := []string{"/bin/bash", "-lc", "mkdir -p " + shellQuote(ws) + "; cd " + shellQuote(ws) + "; exec /bin/bash -l"}
+	if backend.Kind() == sandbox.BackendKindK8s {
+		shell = []string{"/usr/local/bin/astonish-shell", "/bin/bash", "-lc", "cd " + shellQuote(ws) + " 2>/dev/null; exec /bin/bash -l"}
+	}
+	conn, err := terminalUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		slog.Error("code terminal upgrade failed", "error", err)
+		return
+	}
+	defer conn.Close()
+	stream, err := backend.ExecInteractive(context.WithoutCancel(r.Context()), m.ID, sandbox.PTYSpec{Command: shell, Rows: 24, Cols: 80})
+	if err != nil {
+		slog.Error("code terminal exec failed", "session", m.ID, "error", err)
+		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "Failed to start shell"))
+		return
+	}
+	defer stream.Close()
+	bridgeTerminal(conn, stream)
+}
+
+// CodeSessionPortsHandler handles GET /api/code/sessions/{id}/ports. It
+// scans the container's listening sockets and registers each user port as a
+// token-gated preview host.
+func CodeSessionPortsHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	backend := pool.GetBackend()
+	empty := []CodePreviewPort{}
+	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+		respondJSON(w, http.StatusOK, map[string]any{"status": CodeSessionPaused, "ports": empty})
+		return
+	}
+	container := codeContainerName(r, m.ID)
+	if container == "" {
+		respondJSON(w, http.StatusOK, map[string]any{"status": CodeSessionStarting, "ports": empty})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	defer cancel()
+	res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; true"}})
+	if err != nil || res == nil {
+		respondError(w, http.StatusBadGateway, fmt.Sprintf("scan ports: %v", err))
+		return
+	}
+	ports := make([]CodePreviewPort, 0)
+	for _, p := range codeUserPorts(string(res.Stdout)) {
+		ports = append(ports, registerCodePreview(r, container, m.ID, p))
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"status": CodeSessionRunning, "ports": ports})
+}
+
+// registerCodeRoutes wires /api/code/* onto the API router.
+func registerCodeRoutes(router *mux.Router) {
+	router.HandleFunc("/api/code/sessions", CodeSessionListHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions", CodeSessionCreateHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}", CodeSessionGetHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}", CodeSessionDeleteHandler).Methods("DELETE")
+	router.HandleFunc("/api/code/sessions/{id}/pause", CodeSessionPauseHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/resume", CodeSessionResumeHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/terminal", CodeSessionTerminalHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+}
+
+// CodeFileEntry is one workspace entry returned by the files endpoint.
+type CodeFileEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+	Size int64  `json:"size"`
+}
+
+const codeFilePreviewMax = 256 << 10
+
+// codeWorkspacePath validates a workspace-relative path. It rejects absolute
+// paths and any traversal outside the workspace.
+func codeWorkspacePath(raw string) (string, bool) {
+	p := strings.Trim(strings.TrimSpace(raw), "/")
+	if p == "" || p == "." {
+		return "", true
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", false
+		}
+	}
+	return p, true
+}
+
+// parseCodeFileListing parses `find -printf '%y\t%s\t%P\n'` output.
+func parseCodeFileListing(raw, base string) []CodeFileEntry {
+	entries := []CodeFileEntry{}
+	for _, line := range strings.Split(raw, "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 || parts[2] == "" {
+			continue
+		}
+		var size int64
+		_, _ = fmt.Sscan(parts[1], &size)
+		rel := parts[2]
+		if base != "" {
+			rel = base + "/" + rel
+		}
+		entries = append(entries, CodeFileEntry{Name: parts[2], Path: rel, Dir: parts[0] == "d", Size: size})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries
+}
+
+// CodeSessionFilesHandler handles GET /api/code/sessions/{id}/files?path=
+// (directory listing) and GET .../files/content?path= (read-only text
+// preview, capped). Both read the live container workspace.
+func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	rel, valid := codeWorkspacePath(r.URL.Query().Get("path"))
+	if !valid {
+		respondError(w, http.StatusBadRequest, "invalid path")
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	backend := pool.GetBackend()
+	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+		respondError(w, http.StatusConflict, "session container is not running")
+		return
+	}
+	target := codeWorkspace(pool)
+	if rel != "" {
+		target += "/" + rel
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	defer cancel()
+	if mux.Vars(r)["action"] == "content" {
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", fmt.Sprintf("test -f %s && head -c %d %s", shellQuote(target), codeFilePreviewMax, shellQuote(target))}})
+		if err != nil || res == nil || res.ExitCode != 0 {
+			respondError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(res.Stdout)
+		return
+	}
+	cmd := fmt.Sprintf("cd %s 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%%y\\t%%s\\t%%P\\n' 2>/dev/null | head -n 500", shellQuote(target))
+	res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
+	if err != nil || res == nil {
+		respondError(w, http.StatusBadGateway, fmt.Sprintf("list files: %v", err))
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
+}

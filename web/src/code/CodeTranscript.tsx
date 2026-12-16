@@ -1,0 +1,203 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { AlertCircle, ArrowDown, Check, Cloud, Info, Loader2, RotateCcw, ShieldQuestion } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import PlanPanel from '@/components/chat/PlanPanel'
+import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
+import { markdownComponents } from '@/components/chat/markdownComponents'
+import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
+import type { AgentMessage, ChatMsg, PlanMessage } from '@/components/chat/chatTypes'
+import { cn } from '@/lib/utils'
+
+export interface CodeTranscriptProps {
+  messages: ChatMsg[]
+  isStreaming: boolean
+  loading: boolean
+  starting: boolean
+  container?: string
+  onApprovePlan: () => void
+  onApproval: (option: string) => void
+  onRetry?: () => void
+}
+
+const STARTING_STEPS = ['Provisioning @base container', 'Preparing workspace', 'Indexing for code intelligence']
+
+function StartingCard() {
+  return (
+    <div className="mx-auto mt-10 w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-sm" role="status">
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex size-9 items-center justify-center rounded-xl bg-primary/15 text-primary"><Cloud className="size-4" aria-hidden /></span>
+        <div>
+          <p className="text-sm font-medium text-foreground">Starting your container…</p>
+          <p className="text-xs text-muted-foreground">A fresh isolated environment for this session</p>
+        </div>
+      </div>
+      <ol className="space-y-2.5">
+        {STARTING_STEPS.map((step, i) => (
+          <li key={step} className="flex items-center gap-2.5 text-xs text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin text-primary" style={{ animationDelay: `${i * 150}ms` }} aria-hidden />
+            {step}
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
+/** Shared Studio markdown typography (headings, lists, paragraphs, code). */
+function AgentMarkdown({ content }: { content: string }) {
+  return (
+    <div className="markdown-body min-w-0 text-sm text-foreground">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
+    </div>
+  )
+}
+
+/** Final agent answer: same bubble treatment as Studio chat. */
+function AgentBubble({ content }: { content: string }) {
+  return (
+    <div className="flex justify-start" data-testid="code-agent-bubble">
+      <div className="chat-bubble-agent min-w-0 max-w-[92%] overflow-x-auto px-4 py-3 [&_.markdown-body>*:last-child]:mb-0">
+        <AgentMarkdown content={content} />
+      </div>
+    </div>
+  )
+}
+
+export default function CodeTranscript({ messages, isStreaming, loading, starting, container, onApprovePlan, onApproval, onRetry }: CodeTranscriptProps) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [pinned, setPinned] = useState(true)
+  const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el && pinned) el.scrollTop = el.scrollHeight
+  }, [messages, isStreaming, pinned])
+
+  const onScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+  }
+  const jumpToLatest = () => {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+    setPinned(true)
+  }
+
+  const lastErrorIndex = messages.map(m => m.type).lastIndexOf('error')
+
+  const renderMessage = (msg: ChatMsg, index: number) => {
+    const activity = activityByStart.get(index)
+    if (activity) {
+      const trailingAgent = messages.slice(activity.end + 1).some(m => m.type === 'agent')
+      const streaming = isStreaming && activity.start === lastActivityStart && (activity.steps.some(s => s.status === 'running') || !trailingAgent)
+      return (
+        <ToolActivityBlock
+          key={`activity-${activity.start}`}
+          blockId={`code-activity-${activity.start}`}
+          entries={activity.entries}
+          streaming={streaming}
+          renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
+        />
+      )
+    }
+    if (skipIndices.has(index)) return null
+    switch (msg.type) {
+      case 'user':
+        return (
+          <div key={index} className="flex justify-end">
+            <div className="chat-bubble-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap">{msg.content}</div>
+          </div>
+        )
+      case 'agent':
+        return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} /> : null
+      case 'plan':
+        return (
+          <div key={index} className="rounded-2xl border border-border bg-card p-1 shadow-sm">
+            <PlanPanel data={msg as PlanMessage} disabled={isStreaming} onApprove={onApprovePlan} />
+          </div>
+        )
+      case 'approval': {
+        const options = Array.isArray(msg.options) ? (msg.options as unknown[]).map(String) : []
+        return (
+          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label="Tool approval">
+            <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
+              <ShieldQuestion className="size-4 text-primary" aria-hidden />
+              Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code>
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {options.map(opt => (
+                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval(opt)} disabled={isStreaming}>
+                  {opt}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )
+      }
+      case 'auto_approved':
+        return (
+          <p key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Check className="size-3" aria-hidden /> Auto-approved <code className="font-mono">{String(msg.toolName)}</code>
+          </p>
+        )
+      case 'system':
+        return (
+          <p key={index} className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden /> {msg.content}
+          </p>
+        )
+      case 'error':
+      case 'error_info': {
+        const text = msg.type === 'error' ? msg.content : `${String(msg.title || 'Error')}: ${String(msg.reason || '')}`
+        return (
+          <div key={index} className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm" role="alert">
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+            <p className="flex-1 text-foreground">{text}</p>
+            {onRetry && index === lastErrorIndex && !isStreaming && (
+              <Button size="sm" variant="outline" onClick={onRetry}><RotateCcw className="size-3.5" aria-hidden /> Retry</Button>
+            )}
+          </div>
+        )
+      }
+      default:
+        return null
+    }
+  }
+
+  return (
+    <div className="relative min-h-0 flex-1">
+      <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto" data-testid="code-transcript">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
+          {loading ? (
+            <div className="flex justify-center py-16"><Loader2 className="size-5 animate-spin text-primary" aria-label="Loading" /></div>
+          ) : messages.length === 0 && starting ? (
+            <StartingCard />
+          ) : messages.length === 0 ? (
+            <p className="py-16 text-center text-sm text-muted-foreground">Describe what to build — the agent works inside this session's container.</p>
+          ) : (
+            messages.map(renderMessage)
+          )}
+          {isStreaming && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+              <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/60" /><span className="relative inline-flex size-2 rounded-full bg-primary" /></span>
+              Astonish is working in <span className="font-mono">{container || 'the container'}</span>…
+            </p>
+          )}
+        </div>
+      </div>
+      {!pinned && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className={cn('absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-md transition hover:bg-[color:var(--item-hover)]')}
+        >
+          <ArrowDown className="size-3.5" aria-hidden /> Jump to latest
+        </button>
+      )}
+    </div>
+  )
+}

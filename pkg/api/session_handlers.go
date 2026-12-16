@@ -1020,7 +1020,6 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid session ID")
 		return
 	}
-	userID := effectiveUserID(r)
 
 	// Optional ?app= query parameter to filter by app name.
 	// Defaults to studioChatAppName for backward compatibility.
@@ -1032,6 +1031,14 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	deleteStudioSession(w, r, sessionID, appName)
+}
+
+// deleteStudioSession deletes an owned chat session of the given app namespace
+// together with its sandbox, fleet state and session-scoped data, and writes
+// the HTTP response (204 on success). Shared by Studio Chat and Code Cloud.
+func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appName string) {
+	userID := effectiveUserID(r)
 
 	// Load app config once for backend-agnostic sandbox cleanup.
 	appCfg, _ := config.LoadAppConfig()

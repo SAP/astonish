@@ -196,6 +196,9 @@ func (l *LazyMCPToolset) SetSandboxPool(pool sandbox.ToolNodePool) {
 	}
 }
 
+// SandboxPool returns the pool stdio servers start in (nil = host).
+func (l *LazyMCPToolset) SandboxPool() sandbox.ToolNodePool { return l.sandboxPool }
+
 // SetSandboxClient enables sandbox-aware MCP server startup using a specific
 // LazyNodeClient (rather than a pool). Used for fleet sessions where each
 // fleet session has its own dedicated container.

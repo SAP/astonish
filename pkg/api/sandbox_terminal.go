@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/gorilla/websocket"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/gorilla/websocket"
 )
 
 // terminalUpgrader upgrades HTTP connections to WebSocket for the terminal.
@@ -112,7 +112,13 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer stream.Close()
+	bridgeTerminal(ws, stream)
+}
 
+// bridgeTerminal pumps a PTY stream over a WebSocket until either side ends.
+// Binary frames carry raw bytes both ways; client text frames carry JSON
+// control messages ({"type":"resize",...}). Closes the stream on return.
+func bridgeTerminal(ws *websocket.Conn, stream sandbox.ExecStream) {
 	var wg sync.WaitGroup
 
 	// Goroutine: session stdout → WebSocket (binary frames)

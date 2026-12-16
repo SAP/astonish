@@ -133,6 +133,50 @@ type ChatRunner struct {
 	completionMu sync.RWMutex
 	lifecycle    *studioChatLifecycle
 	completion   ChatCompletion
+
+	// Code Cloud per-turn prompt state (set before Run).
+	graphPlanMode       bool
+	extraSessionContext string
+}
+
+// InjectGraphPlanMode enables the Graph-Optimized Plan mode prompt override
+// (PromptOverrides.GraphPlanMode + agent.GraphPlanModeSystemContext) for this
+// turn. Must be called before Run(). Mutually exclusive with planMode; the
+// handler validates the request before calling this.
+func (cr *ChatRunner) InjectGraphPlanMode(enabled bool) { cr.graphPlanMode = enabled }
+
+// InjectSessionContext appends server-owned per-turn context (e.g. the Code
+// Cloud container description) after the caller's systemContext. Must be
+// called before Run().
+func (cr *ChatRunner) InjectSessionContext(text string) { cr.extraSessionContext = text }
+
+// turnPromptOverrides builds the per-turn prompt overrides, or nil when the
+// turn needs none. GraphPlanMode and PlanMode are never both set.
+func (cr *ChatRunner) turnPromptOverrides(systemContext string, pinnedToolGroups []string, planMode bool) *agent.PromptOverrides {
+	if systemContext == "" && len(pinnedToolGroups) == 0 && !planMode && !cr.graphPlanMode && cr.extraSessionContext == "" {
+		return nil
+	}
+	sessionContext := agent.EscapeCurlyPlaceholders(systemContext)
+	graph := cr.graphPlanMode && !planMode
+	if graph {
+		sessionContext = joinSessionContext(sessionContext, agent.GraphPlanModeSystemContext)
+	}
+	if cr.extraSessionContext != "" {
+		sessionContext = joinSessionContext(sessionContext, cr.extraSessionContext)
+	}
+	return &agent.PromptOverrides{
+		SessionContext:   sessionContext,
+		PinnedToolGroups: pinnedToolGroups,
+		PlanMode:         planMode,
+		GraphPlanMode:    graph,
+	}
+}
+
+func joinSessionContext(base, extra string) string {
+	if base == "" {
+		return extra
+	}
+	return base + "\n\n" + extra
 }
 
 // SetEventSink installs a persist-before-publish hook. It must not call back into
@@ -864,12 +908,16 @@ func (cr *ChatRunner) Run(
 
 	// Inject per-turn session context via context overrides (thread-safe).
 	// Run() clones the SystemPromptBuilder and applies these on the clone.
-	if systemContext != "" || len(pinnedToolGroups) > 0 || planMode {
-		cr.ctx = agent.WithPromptOverrides(cr.ctx, &agent.PromptOverrides{
-			SessionContext:   agent.EscapeCurlyPlaceholders(systemContext),
-			PinnedToolGroups: pinnedToolGroups,
-			PlanMode:         planMode,
-		})
+	if po := cr.turnPromptOverrides(systemContext, pinnedToolGroups, planMode); po != nil {
+		cr.ctx = agent.WithPromptOverrides(cr.ctx, po)
+		if po.GraphPlanMode {
+			// Each Plan turn starts in the graph phase. Bind the same
+			// per-session state the runtime gate reads so gplan_* tools and
+			// announce_plan advance it (request-scoped, not the TUI global).
+			gp := chatAgent.GetOrCreateGraphPlanState(cr.SessionID)
+			gp.Reset()
+			cr.ctx = agent.WithGraphPlanState(cr.ctx, gp)
+		}
 	}
 
 	// Wire transparent sub-agent streaming.

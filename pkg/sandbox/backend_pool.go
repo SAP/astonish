@@ -732,11 +732,15 @@ type backendPool struct {
 	registry      *SessionRegistry
 	computeConfig BackendPoolComputeConfig
 
-	mu             sync.Mutex
-	clients        map[string]*backendNodeClient // keyed by sessionID
-	workspaces     map[string]*SessionWorkspace
-	homes          map[string]*BotHomeBinding // staged without pinning template selection
-	executors      map[string]*botPoolExecutor
+	mu         sync.Mutex
+	clients    map[string]*backendNodeClient // keyed by sessionID
+	workspaces map[string]*SessionWorkspace
+	homes      map[string]*BotHomeBinding // staged without pinning template selection
+	executors  map[string]*botPoolExecutor
+	// retained sessions outlive the pool: Shutdown/Cleanup discards their
+	// clients instead of destroying the backend session (Code Cloud
+	// sessions keep their container and overlay across daemon restarts).
+	retained       map[string]bool
 	closed         bool
 	watchdogCancel context.CancelFunc
 	watchdogDone   chan struct{}
@@ -893,7 +897,36 @@ func NewBackendPool(b Backend, limits ResourceLimits, registries ...*SessionRegi
 		limits:   limits,
 		registry: registry,
 		clients:  make(map[string]*backendNodeClient),
+		retained: make(map[string]bool),
 	}
+}
+
+// SessionRetainer is implemented by pools whose sessions can be marked to
+// survive pool shutdown.
+type SessionRetainer interface {
+	RetainSession(sessionID string)
+}
+
+// RetainPoolSession marks sessionID as durable on pools that support it:
+// pool Shutdown/Cleanup then drops the client without destroying the
+// backend session. Explicit DestroySession is unaffected.
+func RetainPoolSession(pool ToolNodePool, sessionID string) {
+	if r, ok := pool.(SessionRetainer); ok && sessionID != "" {
+		r.RetainSession(sessionID)
+	}
+}
+
+// RetainSession implements SessionRetainer.
+func (p *backendPool) RetainSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.retained == nil {
+		p.retained = make(map[string]bool)
+	}
+	p.retained[sessionID] = true
 }
 
 // SetBotHome must run before BindSession/EnsureReady. Rebinding the same value
@@ -1589,8 +1622,12 @@ func (p *backendPool) Shutdown(ctx context.Context) error {
 	}
 	watchdogDone := p.watchdogDone
 	clients := make(map[*backendNodeClient]struct{})
-	for _, c := range p.clients {
+	keep := make(map[*backendNodeClient]bool)
+	for id, c := range p.clients {
 		clients[c] = struct{}{}
+		if p.retained[id] {
+			keep[c] = true
+		}
 	}
 	p.mu.Unlock()
 	var result error
@@ -1608,6 +1645,8 @@ func (p *backendPool) Shutdown(ctx context.Context) error {
 				result = errors.Join(result, lifecycle.Shutdown(ctx))
 			}
 			c.discard()
+		} else if keep[c] {
+			c.discard() // durable session: keep container and overlay
 		} else {
 			c.close()
 		}

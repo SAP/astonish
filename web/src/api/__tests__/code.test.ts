@@ -1,0 +1,123 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import {
+  CODE_CLOUD_APP,
+  codeTerminalWsUrl,
+  createCodeSession,
+  deleteCodeSession,
+  fetchCodePorts,
+  getCodeSession,
+  listCodeSessions,
+  pauseCodeSession,
+  resumeCodeSession,
+} from '../code'
+import { setActiveTeam } from '../teamContext'
+
+function mockResponse(data: unknown, ok = true, status = 200, statusText = 'OK') {
+  return vi.fn().mockResolvedValue({
+    ok,
+    status,
+    statusText,
+    json: () => Promise.resolve(data),
+    text: () => Promise.resolve(data == null ? '' : typeof data === 'string' ? data : JSON.stringify(data)),
+  })
+}
+
+const session = {
+  id: 's1',
+  title: 'Todo app',
+  status: 'running',
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+  workspace: '/root/workspace',
+  isRunning: false,
+}
+
+function call(i = 0): [string, RequestInit] {
+  return (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[i] as [string, RequestInit]
+}
+
+describe('code API', () => {
+  const originalFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    setActiveTeam(null)
+  })
+
+  it('exports the cloud app name', () => {
+    expect(CODE_CLOUD_APP).toBe('astonish_cloud')
+  })
+
+  it('listCodeSessions GETs /api/code/sessions', async () => {
+    globalThis.fetch = mockResponse([session])
+    await expect(listCodeSessions()).resolves.toEqual([session])
+    const [url, init] = call()
+    expect(url).toBe('/api/code/sessions')
+    expect(init.method).toBeUndefined()
+  })
+
+  it('listCodeSessions tolerates a null body', async () => {
+    globalThis.fetch = mockResponse(null)
+    await expect(listCodeSessions()).resolves.toEqual([])
+  })
+
+  it('getCodeSession GETs an encoded id', async () => {
+    globalThis.fetch = mockResponse(session)
+    await expect(getCodeSession('a/b')).resolves.toEqual(session)
+    expect(call()[0]).toBe('/api/code/sessions/a%2Fb')
+  })
+
+  it('createCodeSession POSTs the title as JSON', async () => {
+    globalThis.fetch = mockResponse({ ...session, status: 'starting' }, true, 201)
+    const created = await createCodeSession('Todo app')
+    expect(created.status).toBe('starting')
+    const [url, init] = call()
+    expect(url).toBe('/api/code/sessions')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({ title: 'Todo app' })
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json')
+  })
+
+  it('pauseCodeSession POSTs /pause', async () => {
+    globalThis.fetch = mockResponse({ ...session, status: 'paused' })
+    await expect(pauseCodeSession('s1')).resolves.toMatchObject({ status: 'paused' })
+    expect(call()[0]).toBe('/api/code/sessions/s1/pause')
+    expect(call()[1].method).toBe('POST')
+  })
+
+  it('resumeCodeSession POSTs /resume and returns the envelope', async () => {
+    globalThis.fetch = mockResponse({ session, status: 'running', bootstrap: 'ran' })
+    await expect(resumeCodeSession('s1')).resolves.toMatchObject({ bootstrap: 'ran', session: { id: 's1' } })
+    expect(call()[0]).toBe('/api/code/sessions/s1/resume')
+    expect(call()[1].method).toBe('POST')
+  })
+
+  it('deleteCodeSession sends DELETE', async () => {
+    globalThis.fetch = mockResponse(null, true, 204)
+    await expect(deleteCodeSession('s1')).resolves.toBeUndefined()
+    expect(call()[0]).toBe('/api/code/sessions/s1')
+    expect(call()[1].method).toBe('DELETE')
+  })
+
+  it('fetchCodePorts GETs /ports', async () => {
+    const ports = { status: 'running', ports: [{ port: 5173, url: 'http://x', previewUrl: 'http://x/__astonish_preview?t=1' }] }
+    globalThis.fetch = mockResponse(ports)
+    await expect(fetchCodePorts('s1')).resolves.toEqual(ports)
+    expect(call()[0]).toBe('/api/code/sessions/s1/ports')
+  })
+
+  it('surfaces the server error message', async () => {
+    globalThis.fetch = mockResponse({ error: 'sandbox is disabled' }, false, 503, 'Service Unavailable')
+    await expect(createCodeSession('x')).rejects.toThrow('sandbox is disabled')
+  })
+
+  it('falls back to statusText when the body is empty', async () => {
+    globalThis.fetch = mockResponse(null, false, 404, 'Not Found')
+    await expect(deleteCodeSession('nope')).rejects.toThrow('Not Found')
+  })
+
+  it('codeTerminalWsUrl builds a ws URL with the active team', () => {
+    expect(codeTerminalWsUrl('s 1')).toBe(`ws://${window.location.host}/api/code/sessions/s%201/terminal`)
+    setActiveTeam('acme')
+    expect(codeTerminalWsUrl('s1')).toBe(`ws://${window.location.host}/api/code/sessions/s1/terminal?team=acme`)
+  })
+})

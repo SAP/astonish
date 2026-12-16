@@ -323,9 +323,18 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 	// domain and won't be sent on subdomain requests anyway.
 	studioHandler := handler
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if containerName, sessionID, port, ok := api.GetSubdomainRouter().Lookup(r.Host); ok {
-			api.ServeSubdomainProxy(w, r, sessionID, port)
-			_ = containerName
+		if target, ok := api.GetSubdomainRouter().LookupTarget(r.Host); ok {
+			if target.RequireToken {
+				// Code Cloud preview hosts are token-gated.
+				api.ServeCodePreview(w, r, target)
+				return
+			}
+			api.ServeSubdomainProxy(w, r, target.SessionID, target.ContainerPort)
+			return
+		}
+		if api.IsCodePreviewHost(r.Host) {
+			// Never serve Studio on an unregistered (e.g. paused) preview host.
+			api.ServeCodePreviewUnavailable(w, r)
 			return
 		}
 		studioHandler.ServeHTTP(w, r)

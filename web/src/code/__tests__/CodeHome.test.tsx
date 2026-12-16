@@ -1,0 +1,194 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import CodeHome from '../CodeHome'
+import { CODE_SUGGESTIONS, CodeMode, loadCodeMode, modeRequestFlags, nextCodeMode, titleFrom } from '../codeModes'
+import { setPendingTurn, takePendingTurn } from '../pendingTurn'
+import CodeApp from '../CodeApp'
+
+vi.mock('../CodeSessionView', () => ({
+  default: ({ session }: { session: { title: string } }) => <h2>{`session view ${session.title}`}</h2>,
+}))
+
+vi.mock('@/api/code', async () => {
+  const actual = await vi.importActual<typeof import('@/api/code')>('@/api/code')
+  return {
+    ...actual,
+    listCodeSessions: vi.fn().mockResolvedValue([]),
+    createCodeSession: vi.fn(),
+    getCodeSession: vi.fn(),
+  }
+})
+
+import { createCodeSession, getCodeSession, listCodeSessions } from '@/api/code'
+
+function radio(name: string) {
+  return screen.getByRole('radio', { name })
+}
+
+describe('codeModes', () => {
+  it('toggles Normal ↔ Plan (TUI parity)', () => {
+    expect(nextCodeMode(CodeMode.Normal)).toBe(CodeMode.Plan)
+    expect(nextCodeMode(CodeMode.Plan)).toBe(CodeMode.Normal)
+  })
+
+  it('maps modes to chat request flags', () => {
+    expect(modeRequestFlags(CodeMode.Normal)).toEqual({})
+    // Plan is the codegraph-guided plan mode, sent as graphPlanMode like the TUI.
+    expect(modeRequestFlags(CodeMode.Plan)).toEqual({ graphPlanMode: true })
+  })
+
+  it('ignores unknown stored modes', () => {
+    localStorage.setItem('astonish-code-mode', 'factory')
+    expect(loadCodeMode()).toBe(CodeMode.Normal)
+  })
+})
+
+describe('pendingTurn', () => {
+  it('returns the turn once and clears it', () => {
+    setPendingTurn({ sessionId: 'x', text: 'hi', mode: CodeMode.Plan, autoApprove: true })
+    expect(takePendingTurn('x')).toEqual({ sessionId: 'x', text: 'hi', mode: CodeMode.Plan, autoApprove: true })
+    expect(takePendingTurn('x')).toBeUndefined()
+  })
+})
+
+describe('titleFrom', () => {
+  it('uses the first line, capped at 60 chars', () => {
+    expect(titleFrom('  Build a todo app\nwith tests')).toBe('Build a todo app')
+    const long = 'x'.repeat(80)
+    expect(titleFrom(long).length).toBeLessThanOrEqual(60)
+  })
+})
+
+describe('CodeHome', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('renders the headline, context strip and three suggestion chips', () => {
+    render(<CodeHome onStart={vi.fn()} />)
+    expect(screen.getByRole('heading', { name: 'What should we build?' })).toBeInTheDocument()
+    expect(screen.getByText('Cloud sandbox')).toBeInTheDocument()
+    expect(screen.getByText('No project (from scratch)')).toHaveAttribute('title', 'Projects arrive with Publish to GitHub')
+    expect(screen.getByText('@base container')).toBeInTheDocument()
+    for (const s of CODE_SUGGESTIONS) {
+      expect(screen.getByRole('button', { name: s })).toBeInTheDocument()
+    }
+    expect(screen.getByRole('radiogroup', { name: 'Mode' })).toBeInTheDocument()
+    expect(radio('Normal')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: 'Auto-approve' })).toBeChecked()
+  })
+
+  it('chip starts immediately with the selected mode', async () => {
+    const onStart = vi.fn()
+    render(<CodeHome onStart={onStart} />)
+    await userEvent.click(radio('Plan'))
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[0] }))
+    expect(onStart).toHaveBeenCalledWith({ text: CODE_SUGGESTIONS[0], mode: CodeMode.Plan, autoApprove: true })
+  })
+
+  it('Shift+Tab cycles the mode and updates the placeholder', () => {
+    render(<CodeHome onStart={vi.fn()} />)
+    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+    expect(box).toHaveAttribute('placeholder', 'Describe what to build from scratch…')
+    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })
+    expect(radio('Plan')).toHaveAttribute('aria-checked', 'true')
+    expect(box).toHaveAttribute('placeholder', 'Describe the goal — Astonish plans before building…')
+    expect(screen.queryByRole('radio', { name: 'Graph Plan' })).toBeNull()
+    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })
+    expect(radio('Normal')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('Enter submits, Shift+Enter does not, empty is not submitted', async () => {
+    const onStart = vi.fn()
+    render(<CodeHome onStart={onStart} />)
+    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(onStart).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    await userEvent.type(box, 'Build a blog')
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    expect(onStart).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(onStart).toHaveBeenCalledWith({ text: 'Build a blog', mode: CodeMode.Normal, autoApprove: true })
+    expect(box).toHaveValue('')
+  })
+
+  it('passes autoApprove=false when the switch is off', async () => {
+    const onStart = vi.fn()
+    render(<CodeHome onStart={onStart} />)
+    await userEvent.click(screen.getByRole('switch', { name: 'Auto-approve' }))
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[1] }))
+    expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ autoApprove: false }))
+  })
+
+  it('persists the last mode across mounts', async () => {
+    const { unmount } = render(<CodeHome onStart={vi.fn()} />)
+    await userEvent.click(radio('Plan'))
+    unmount()
+    expect(localStorage.getItem('astonish-code-mode')).toBe('plan')
+    render(<CodeHome onStart={vi.fn()} />)
+    expect(radio('Plan')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows a creation error with Retry', async () => {
+    const onRetry = vi.fn()
+    render(<CodeHome onStart={vi.fn()} error="sandbox is disabled" onRetry={onRetry} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('sandbox is disabled')
+    await userEvent.click(screen.getByRole('button', { name: /Retry/ }))
+    expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
+
+describe('CodeApp', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.mocked(listCodeSessions).mockResolvedValue([])
+  })
+
+  it('creates a session, stores the pending turn and navigates to it', async () => {
+    vi.mocked(createCodeSession).mockResolvedValue({
+      id: 'new-1', title: 'Build a todo app with Vite and React', status: 'starting',
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    })
+    const onNavigate = vi.fn()
+    render(<CodeApp theme="dark" sessionId="" onNavigate={onNavigate} />)
+    await screen.findByText('No sessions yet')
+    await userEvent.click(radio('Plan'))
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[0] }))
+
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/new-1'))
+    expect(createCodeSession).toHaveBeenCalledWith(CODE_SUGGESTIONS[0])
+    expect(takePendingTurn('new-1')).toEqual({ sessionId: 'new-1', text: CODE_SUGGESTIONS[0], mode: CodeMode.Plan, autoApprove: true })
+  })
+
+  it('shows an inline error when creation fails', async () => {
+    vi.mocked(createCodeSession).mockRejectedValue(new Error('sandbox is disabled'))
+    const onNavigate = vi.fn()
+    render(<CodeApp theme="light" sessionId="" onNavigate={onNavigate} />)
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[2] }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('sandbox is disabled')
+    expect(onNavigate).not.toHaveBeenCalled()
+    expect(screen.getByText('No sessions yet')).toBeInTheDocument()
+  })
+
+  it('renders the session view for a session route', async () => {
+    vi.mocked(listCodeSessions).mockResolvedValue([
+      { id: 's1', title: 'Todo app', status: 'running', createdAt: '', updatedAt: '' },
+    ])
+    render(<CodeApp theme="dark" sessionId="s1" onNavigate={vi.fn()} />)
+    expect(await screen.findByRole('heading', { name: 'session view Todo app' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'What should we build?' })).not.toBeInTheDocument()
+  })
+
+  it('shows Session not found for an unknown session route', async () => {
+    vi.mocked(listCodeSessions).mockResolvedValue([])
+    vi.mocked(getCodeSession).mockRejectedValue(new Error('not found'))
+    render(<CodeApp theme="dark" sessionId="gone" onNavigate={vi.fn()} />)
+    expect(await screen.findByText('Session not found')).toBeInTheDocument()
+  })
+})

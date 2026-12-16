@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import { RotateCcw } from 'lucide-react'
+import '@xterm/xterm/css/xterm.css'
+
+export interface SandboxTerminalProps {
+  /** WebSocket URL of a PTY bridge (binary stdin/stdout, JSON resize frames). */
+  wsUrl: string
+  theme: 'dark' | 'light'
+  /** Line printed when the connection opens. */
+  banner?: string
+  /** Called when the WebSocket closes unexpectedly (shell exited / dropped). */
+  onDisconnect?: () => void
+  /** Show a Reconnect overlay after an unexpected disconnect. */
+  reconnectable?: boolean
+  className?: string
+}
+
+/**
+ * xterm.js terminal bridged to a sandbox PTY over WebSocket.
+ *
+ * Protocol:
+ * - Binary frames: stdin/stdout (raw PTY data)
+ * - Text frames from client: JSON control messages (resize)
+ */
+export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, reconnectable = false, className }: SandboxTerminalProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const terminalRef = useRef<Terminal | null>(null)
+  const wsRef = useRef<WebSocket | null>(null)
+  const fitAddonRef = useRef<FitAddon | null>(null)
+  // Keep callbacks in refs so parent re-renders do not tear down the session.
+  const onDisconnectRef = useRef(onDisconnect)
+  useEffect(() => { onDisconnectRef.current = onDisconnect }, [onDisconnect])
+  const cleaningUpRef = useRef(false)
+  const [disconnected, setDisconnected] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  const connect = useCallback(() => {
+    if (!containerRef.current) return
+    cleaningUpRef.current = false
+
+    const terminal = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, monospace',
+      theme: theme === 'dark' ? {
+        background: '#1a1a2e',
+        foreground: '#e4e4e7',
+        cursor: 'var(--brand)',
+        selectionBackground: 'color-mix(in oklab, var(--brand) 30%, transparent)',
+      } : {
+        background: '#ffffff',
+        foreground: '#1f2937',
+        cursor: 'var(--brand-strong)',
+        selectionBackground: 'color-mix(in oklab, var(--brand-strong) 20%, transparent)',
+      },
+      allowProposedApi: true,
+    })
+
+    const fitAddon = new FitAddon()
+    terminal.loadAddon(fitAddon)
+    terminal.loadAddon(new WebLinksAddon())
+    terminal.open(containerRef.current)
+    fitAddon.fit()
+    terminalRef.current = terminal
+    fitAddonRef.current = fitAddon
+
+    const ws = new WebSocket(wsUrl)
+    ws.binaryType = 'arraybuffer'
+    wsRef.current = ws
+
+    ws.onopen = () => {
+      if (banner) terminal.writeln(`\x1b[90m--- ${banner} ---\x1b[0m`)
+      const dims = fitAddon.proposeDimensions()
+      if (dims) ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }))
+    }
+    ws.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
+      else if (typeof event.data === 'string') terminal.write(event.data)
+    }
+    ws.onclose = () => {
+      terminal.writeln('\r\n\x1b[90m--- Disconnected ---\x1b[0m')
+      if (!cleaningUpRef.current) {
+        setDisconnected(true)
+        onDisconnectRef.current?.()
+      }
+    }
+    ws.onerror = () => {
+      terminal.writeln('\r\n\x1b[31m--- Connection error ---\x1b[0m')
+    }
+    terminal.onData((data) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data))
+    })
+    terminal.onResize(({ cols, rows }) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+    })
+  }, [wsUrl, theme, banner])
+
+  useEffect(() => {
+    if (!containerRef.current) return
+    const observer = new ResizeObserver(() => {
+      try { fitAddonRef.current?.fit() } catch { /* container might be hidden */ }
+    })
+    observer.observe(containerRef.current)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    setDisconnected(false)
+    connect()
+    return () => {
+      cleaningUpRef.current = true
+      wsRef.current?.close()
+      wsRef.current = null
+      terminalRef.current?.dispose()
+      terminalRef.current = null
+    }
+  }, [connect, attempt])
+
+  return (
+    <div className={className ?? 'relative h-full w-full'}>
+      <div
+        ref={containerRef}
+        className="h-full w-full min-h-[300px]"
+        style={{ background: theme === 'dark' ? '#1a1a2e' : '#ffffff', borderRadius: '8px', padding: '4px' }}
+      />
+      {reconnectable && disconnected && (
+        <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-background/70 backdrop-blur-sm">
+          <button
+            type="button"
+            onClick={() => setAttempt(a => a + 1)}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium text-foreground shadow-sm transition hover:bg-[color:var(--item-hover)]"
+          >
+            <RotateCcw className="size-4" aria-hidden /> Reconnect
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

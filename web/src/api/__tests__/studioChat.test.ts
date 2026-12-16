@@ -210,6 +210,13 @@ describe('studioChat API', () => {
       expect(result).toEqual(history)
       expect(globalThis.fetch).toHaveBeenCalledWith('/api/studio/sessions/abc', expect.objectContaining({ headers: expect.any(Headers) }))
     })
+
+    it('appends the app query when provided', async () => {
+      globalThis.fetch = mockFetch({ id: '1', title: 't', messages: [] })
+
+      await fetchSessionHistory('a/b', 'astonish_cloud')
+      expect(globalThis.fetch).toHaveBeenCalledWith('/api/studio/sessions/a%2Fb?app=astonish_cloud', expect.objectContaining({ headers: expect.any(Headers) }))
+    })
   })
 
   describe('deleteSession', () => {
@@ -408,6 +415,31 @@ describe('studioChat API', () => {
 
       const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body)
       expect(body.planMode).toBeUndefined()
+    })
+
+    it('includes graphPlanMode and appName when set', async () => {
+      const stream = new ReadableStream({ start(c) { c.close() } })
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, body: stream })
+
+      connectChat({ sessionId: 's1', message: 'hi', graphPlanMode: true, appName: 'astonish_cloud', onEvent: vi.fn() })
+      await new Promise(resolve => setTimeout(resolve, 50))
+
+      const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body)
+      expect(body.graphPlanMode).toBe(true)
+      expect(body.appName).toBe('astonish_cloud')
+    })
+
+    it('graphPlanMode suppresses planMode', async () => {
+      const stream = new ReadableStream({ start(c) { c.close() } })
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, body: stream })
+
+      connectChat({ sessionId: 's1', message: 'hi', planMode: true, graphPlanMode: true, onEvent: vi.fn() })
+      await new Promise(resolve => setTimeout(resolve, 50))
+
+      const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body)
+      expect(body.graphPlanMode).toBe(true)
+      expect(body.planMode).toBeUndefined()
+      expect(body.appName).toBeUndefined()
     })
   })
 

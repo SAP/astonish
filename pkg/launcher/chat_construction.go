@@ -162,7 +162,9 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			return nil, fmt.Errorf("scoped Chat owner mismatch")
 		}
 		cfg := base
+		cloud := api.IsCodeCloudApp(req.AppName)
 		cfg.AppConfig, cfg.CodeMode, cfg.PlatformMode = req.AppConfig, false, true
+		cfg.CodeMode, cfg.SandboxedCode = cloud, cloud
 		cfg.DebugMode, cfg.AutoApprove = req.Debug, req.AutoApprove
 		cfg.ProviderName, cfg.ModelName = req.ProviderName, req.ModelName
 		cfg.SessionService = req.SessionService
@@ -171,6 +173,9 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			if sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind()) == sandbox.BackendKindOpenShell {
 				cfg.WorkspaceDir = "/sandbox"
 			}
+		}
+		if cloud {
+			cfg.WorkspaceDir = api.CodeCloudWorkspaceFor(sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind()))
 		}
 		r := resources
 		// Resolve server-owned storage only after authenticated binding. Never
@@ -219,6 +224,10 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 					}
 				}
 			}
+		}
+		var notices []string
+		if cloud && r.Pool != nil {
+			notices = prepareCodeCloudSandbox(bound, req, r.Pool, r.Backend, cfg.WorkspaceDir)
 		}
 		r.Prepared, r.LLM = false, req.LLM
 		r.Groups = nil // request MCP/A2A groups come exclusively from Inputs
@@ -280,7 +289,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 				}
 			})
 		}
-		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup}
+		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup, Notices: notices}
 		if turn != nil {
 			api.BindStudioChatLifecycle(ctx, result, func(call context.Context, completed bool) error {
 				// Join runtime-owned delegates/flows before attested transport and
@@ -298,6 +307,68 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		transferred = true
 		return result, nil
 	}
+}
+
+// codeCloudReadyTimeout / codeCloudCodegraphTimeout bound the per-turn Code
+// Cloud container preparation (readiness + in-container codegraph index).
+var (
+	codeCloudReadyTimeout     = 120 * time.Second
+	codeCloudCodegraphTimeout = 90 * time.Second
+)
+
+// routeMCPToolsetsToPool points every lazy stdio MCP server (including the
+// user's codegraph server) at the session sandbox pool so it starts inside
+// the session container instead of on the host.
+func routeMCPToolsetsToPool(groups map[string]*agent.ToolGroup, pool sandbox.ToolNodePool) int {
+	routed := 0
+	for _, group := range groups {
+		if group == nil {
+			continue
+		}
+		for _, ts := range group.Toolsets {
+			for ts != nil {
+				if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
+					lazy.SetSandboxPool(pool)
+					routed++
+					break
+				}
+				u, ok := ts.(interface{ Unwrap() tool.Toolset })
+				if !ok {
+					break
+				}
+				ts = u.Unwrap()
+			}
+		}
+	}
+	return routed
+}
+
+// prepareCodeCloudSandbox routes MCP servers into the session container,
+// waits for the container and indexes the workspace with codegraph inside
+// it. Failures are non-fatal: they become user-visible notices.
+func prepareCodeCloudSandbox(ctx context.Context, req api.StudioChatRuntimeRequest, pool sandbox.ToolNodePool, backend sandbox.Backend, workspace string) []string {
+	if req.Inputs != nil {
+		routeMCPToolsetsToPool(req.Inputs.RequestToolGroups(), pool)
+	}
+	if backend == nil {
+		backend = pool.GetBackend()
+	}
+	if backend == nil {
+		return nil
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, codeCloudReadyTimeout)
+	defer cancel()
+	sandbox.RetainPoolSession(pool, req.SessionID) // survive daemon restarts
+	client := sandbox.GetPoolClientFromContext(ctx, pool, req.SessionID)
+	if err := sandbox.EnsureToolClientReady(readyCtx, client, req.SessionID); err != nil {
+		return []string{"The session container is not ready yet: " + err.Error()}
+	}
+	cgCtx, cgCancel := context.WithTimeout(ctx, codeCloudCodegraphTimeout)
+	defer cgCancel()
+	if notice := EnsureCodegraphInSandbox(cgCtx, backend, req.SessionID, workspace, nil); notice != "" {
+		return []string{notice}
+	}
+	return nil
 }
 
 // prepareScopedChatBrowser owns only the request's CDP connection and handoff.
@@ -482,7 +553,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		if err != nil {
 			return nil, err
 		}
-		if cfg.CodeMode || d.Catalog != nil {
+		if (cfg.CodeMode && !cfg.SandboxedCode) || d.Catalog != nil {
 			return nil, fmt.Errorf("scoped runtime cannot accept a host catalog or Code mode")
 		}
 		// All consumers below (main model, delegates, flow/drill and distillation)
@@ -705,6 +776,10 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			code := agent.NewCodeSystemPromptBuilder(prompt)
 			code.PlanFilePersistence = true
 			code.EnforceAuthorization = !cfg.AutoApprove
+			if cfg.SandboxedCode {
+				// The session container is the boundary: no host folder gate.
+				code.EnforceAuthorization = false
+			}
 		}
 		if d.Resources != nil && d.Resources.Pool != nil {
 			prompt.SandboxEnabled = true
@@ -853,7 +928,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	chat.FlowDistiller = buildChatFlowDistiller(d.LLM, engineTools, distillerToolsets)
 	chat.FlowSaveDir = cfg.AppConfig.Chat.FlowSaveDir
 	chat.KnowledgeRetrieval, chat.PlatformReflector = d.KnowledgeRetrieval, d.Reflector
-	if cfg.CodeMode && !cfg.AutoApprove {
+	if cfg.CodeMode && !cfg.SandboxedCode && !cfg.AutoApprove {
 		// Code's grant-aware folder gate remains authoritative; do not install
 		// tools.SetScopeRoot, which would reject already-approved outside paths.
 		chat.SetEnforceAuthorization(true)
@@ -905,6 +980,11 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		mgr.AppName, mgr.UserID = "astonish", store.SystemUserID
 		if cfg.CodeMode {
 			mgr.AppName = codeAppName
+			if cfg.SandboxedCode {
+				// Code delegation resolves the persisted parent under the
+				// manager's app; cloud parents live under astonish_cloud.
+				mgr.AppName = api.CodeCloudAppName
+			}
 		}
 		mgr.WorkDir = prompt.WorkspaceDir
 		mgr.SkillIndex = prompt.SkillIndex

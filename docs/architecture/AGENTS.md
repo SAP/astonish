@@ -24,6 +24,9 @@ This directory is the **authoritative reference** for cross-cutting design decis
 - `generative-ui.md` — App preview pipeline, iframe sandbox, `useAppData` / `useAppAI` / `useAppState`, SSRF-protected proxy.
 - `studio-ui-system.md` — Studio design system: dual-axis brand packs (mode × `data-theme`), shadcn vs custom surfaces, token rules (no hard-coded brand colors), preference cascade, App Canvas, and Flow/Chat/terminal boundaries.
 
+### Code Cloud
+- `code-cloud.md` — browser Code area (`#/code`): `astonish code` agent running inside an isolated per-session sandbox container (app `astonish_cloud`), Normal / Plan / Graph-Optimized Plan per turn, in-container codegraph, `/api/code/*` lifecycle, token-gated live previews, session terminal, `.astonish/start-services.sh` resume contract, forward-compat for projects/templates/process engine.
+
 ### Code Intelligence
 - `code-intelligence.md` - Tree-sitter-first structural code intelligence. Scope graphs, reference graph, PageRank, sandbox-native execution. LSP is deferred pending observed need. **Status: implemented** (`pkg/codeintel`, sandbox packaging per backend).
 

@@ -56,6 +56,7 @@ type StudioChatRequest struct {
 	Debug                 bool                               `json:"debug,omitempty"`            // platform superadmin-only diagnostics
 	SystemContext         string                             `json:"systemContext,omitempty"`    // per-turn system instructions (not shown to user)
 	PlanMode              bool                               `json:"planMode,omitempty"`         // per-turn plan-mode gate: refuse mutating tools + delegate_tasks
+	GraphPlanMode         bool                               `json:"graphPlanMode,omitempty"`    // per-turn Graph-Optimized Plan mode (Code Cloud only; exclusive with planMode)
 	PinnedToolGroups      []string                           `json:"pinnedToolGroups,omitempty"` // tool groups to always inject (wizard sessions)
 	Provider              string                             `json:"provider,omitempty"`         // per-request provider override (pre-chat picker)
 	Model                 string                             `json:"model,omitempty"`            // per-request model override (pre-chat picker)
@@ -357,6 +358,10 @@ type StudioChatRuntimeRequest struct {
 type StudioChatRuntime struct {
 	ChatAgent *agent.ChatAgent
 	Cleanup   func()
+	// Notices are non-fatal, user-visible preparation messages (e.g. the
+	// Code Cloud codegraph index could not be built). The handler emits each
+	// as a "system" event before the turn runs.
+	Notices []string
 }
 
 type StudioChatRuntimeFactory func(context.Context, StudioChatRuntimeRequest) (*StudioChatRuntime, error)
@@ -841,6 +846,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	if err := validateGraphPlanChatRequest(req, effectiveApp); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	if req.Debug && !IsPlatformAdmin(GetPlatformUser(r)) {
 		respondError(w, http.StatusForbidden, "platform superadmin access required for debug mode")
@@ -925,7 +934,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			if runtime, bound := agent.PlanRuntimeFromContext(active.ctx); bound && runtime != nil {
 				hasPlan = len(runtime.Snapshot().Steps) > 0
 			}
-			if hasPlan || req.PlanMode || req.PlanRevisionDecision != nil || req.ApprovedPlanExecution {
+			if hasPlan || req.PlanMode || req.GraphPlanMode || req.PlanRevisionDecision != nil || req.ApprovedPlanExecution {
 				respondError(w, http.StatusConflict, "session is running")
 				return
 			}
@@ -1310,9 +1319,25 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	if chatAgent.PlatformReflector != nil {
 		runtimeOptions.MemorySaveOrMerge = chatAgent.PlatformReflector.MemorySaveOrMergeFunc()
 	}
-	useScopedRuntime := requestIsPlatformMode(r) && comp.RuntimeFactory != nil
+	codeCloud := IsCodeCloudApp(effectiveApp)
+	if codeCloud && (comp.RuntimeFactory == nil || comp.SandboxPool == nil) {
+		runner.Stop()
+		SendErrorSSE(w, flusher, codeCloudSandboxRequiredMessage)
+		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+		return
+	}
+	// Code Cloud turns always use the scoped factory (even in personal mode)
+	// so the code agent executes inside the session container.
+	useScopedRuntime := (requestIsPlatformMode(r) || codeCloud) && comp.RuntimeFactory != nil
 	if useScopedRuntime {
 		runtimeOptions.FallbackPolicy = chatruntime.FallbackForbidden
+		if !requestIsPlatformMode(r) {
+			// Personal-mode Code Cloud: the operator's host config, MCP
+			// servers (incl. codegraph) and credentials remain authoritative,
+			// exactly as for ordinary personal Chat. Execution still moves
+			// into the session container via the scoped factory.
+			runtimeOptions.FallbackPolicy = chatruntime.FallbackAllowed
+		}
 		runtimeOptions.Redactor = credentials.NewRedactor()
 		runtimeOptions.Debug = req.Debug
 		runtimeOptions.LLM = requestLLM
@@ -1422,7 +1447,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	// Admit immutable storage and mount its public subtree before runtime preparation.
 	// Preflight above preserves authority-first errors without preparing tools/compute.
 	// No failed read may select another adapter.
-	if ss, ok := sessionService.(store.SessionStore); ok {
+	// Code Cloud sessions keep their workspace in the session container's own
+	// overlay (paused/resumed with it); shared session file storage is not
+	// mounted over it. The pool client was prepared by /api/code/sessions.
+	if ss, ok := sessionService.(store.SessionStore); ok && !codeCloud {
 		if err := admitSessionFiles(r, ss, sessionID, isNew); err != nil {
 			slog.Error("session file storage admission failed", "session_id", sessionID, "error", err)
 			SendErrorSSE(w, flusher, "Session file storage admission failed")
@@ -1439,7 +1467,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ss, ok := sessionService.(store.SessionFileBindingStore); ok {
+	if ss, ok := sessionService.(store.SessionFileBindingStore); ok && !codeCloud {
 		binding, err := ss.GetSessionFileBinding(r.Context(), sessionID)
 		if err != nil {
 			SendErrorSSE(w, flusher, "Session workspace resolution failed")
@@ -1554,6 +1582,19 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			attempt.ChatAgent.SetActiveApp(sessionID, activeApp)
 		}
 		chatAgent = attempt.ChatAgent
+		for _, n := range attempt.Notices {
+			if n != "" {
+				runner.emitEvent("system", map[string]any{"content": n})
+			}
+		}
+	}
+	if codeCloud {
+		runner.InjectGraphPlanMode(req.GraphPlanMode)
+		kind := sandbox.BackendKind("")
+		if requestConfig != nil {
+			kind = sandbox.BackendKind(requestConfig.Sandbox.BackendKind())
+		}
+		runner.InjectSessionContext(CodeCloudSystemContext(CodeCloudWorkspaceFor(kind)))
 	}
 
 	// Construction must supply verification before the runtime becomes authority.
@@ -1562,7 +1603,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		SendSSE(w, flusher, "done", map[string]any{"done": true})
 		return
 	}
-	if req.PlanMode {
+	if req.PlanMode || req.GraphPlanMode {
 		// Plan mode permits replacement, but never grants execution consent.
 		_ = planRuntime.AllowInitialPlanReplacement()
 	}

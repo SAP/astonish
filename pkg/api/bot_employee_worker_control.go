@@ -91,6 +91,14 @@ func (s *botEmployeeChatService) releaseParent() {
 	}
 }
 func (s *botEmployeeChatService) parentPermit(ctx context.Context) error {
+	// The model may emit several parallel tool calls; each runs this permit
+	// concurrently. Check-and-acquire must be atomic, otherwise a second call
+	// observes laneHeld=false, then blocks forever on the lane the first call
+	// already took for this same parent turn.
+	if err := s.acquireParentPermit(ctx); err != nil {
+		return err
+	}
+	defer s.releaseParentPermit()
 	s.mu.Lock()
 	held := s.laneHeld
 	s.mu.Unlock()
@@ -104,6 +112,30 @@ func (s *botEmployeeChatService) parentPermit(ctx context.Context) error {
 	s.laneHeld = true
 	s.mu.Unlock()
 	return botWorkBoundary(ctx, s.req)
+}
+
+// acquireParentPermit serializes parentPermit's check-and-acquire without
+// holding s.mu while waiting on the lane.
+func (s *botEmployeeChatService) acquireParentPermit(ctx context.Context) error {
+	s.mu.Lock()
+	if s.permit == nil {
+		s.permit = make(chan struct{}, 1)
+		s.permit <- struct{}{}
+	}
+	permit := s.permit
+	s.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-permit:
+		return nil
+	}
+}
+func (s *botEmployeeChatService) releaseParentPermit() {
+	s.mu.Lock()
+	permit := s.permit
+	s.mu.Unlock()
+	permit <- struct{}{}
 }
 func (s *botEmployeeChatService) parentBoundary() *agent.BotWorkerBoundary {
 	hook := &agent.BotWorkerBoundary{PermitTool: s.parentPermit}

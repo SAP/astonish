@@ -22,6 +22,11 @@ Other environments: copy `values-dev-proxmox.yaml` to
 `values-<env>.yaml`, adjust the overrides (StorageClass, overlay mode,
 PSA profile, secrets), and run the same command with that file.
 
+Local colima k3s (Kubernetes + PostgreSQL on the developer machine): use
+`make k8s-local-up`, which drives `deploy/helm/astonish/values-local.yaml`,
+`deploy/local/postgres.yaml`, and ttl.sh images. See the "Local development
+environments" section in the root `AGENTS.md`.
+
 ## References
 
 - `deploy/helm/astonish/values.yaml` — full list of tunables with inline docs.

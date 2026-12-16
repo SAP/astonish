@@ -1,0 +1,31 @@
+# Expose the local-dev Astonish API on the developer machine's localhost.
+#
+# k3s ships servicelb (klipper-lb): a LoadBalancer Service binds its port on
+# the colima VM, and colima's port forwarder publishes VM-listening ports on
+# macOS localhost. Result: Studio/API at http://localhost:9494 for the browser
+# and harness, with no `kubectl port-forward` process to keep alive.
+#
+# Port 9494 must match config.auth.oauthServer.issuer in
+# deploy/helm/astonish/values-local.yaml and avoids the Docker/SQLite daemon
+# on 9393. Applied by `make k8s-local-deploy`.
+#
+# sessionAffinity keeps SSE streams on one API pod if replicas are raised
+# (the cloud ingress uses cookie affinity for the same reason).
+apiVersion: v1
+kind: Service
+metadata:
+  name: astonish-api-localhost
+  labels:
+    app.kubernetes.io/part-of: astonish-local
+spec:
+  type: LoadBalancer
+  sessionAffinity: ClientIP
+  selector:
+    app.kubernetes.io/name: astonish
+    app.kubernetes.io/instance: astonish
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: 9494
+      targetPort: http
+      protocol: TCP

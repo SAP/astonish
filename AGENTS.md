@@ -31,7 +31,7 @@ Before changing a subsystem, read the nearest nested `AGENTS.md`; those files co
 - `web/src/` — Studio SPA. Entry points are `main.tsx` and `App.tsx`; `api/` contains REST/SSE clients and `components/` contains UI.
 - `tests/e2e/`, `tests/e2eboot/`, `tests/scenarios/` — tagged E2E suites, shared bootstrap harness, and scenario catalogs/reporters.
 - `docs/architecture/` — authoritative design documents. Update the relevant document when changing a documented protocol or invariant.
-- `proto/`, `deploy/`, `docker/` — protocol definitions, deployment assets, and container images.
+- `proto/`, `deploy/`, `docker/` — protocol definitions, deployment assets (Helm chart under `deploy/helm/astonish`, local-dev PostgreSQL under `deploy/local`), and container images.
 
 ## Setup, build, and run
 
@@ -59,6 +59,43 @@ make build-treesitter-lib
 ```
 
 Do not hand-edit generated Ent clients, protobuf stubs, `web/dist`, or generated sandbox artifacts. Change their source and rerun the corresponding target.
+
+### Local development environments
+
+Two local stacks cover the two product shapes. Pick the one that matches the behavior under change; changes to storage, sandbox, auth, or tenancy usually need both.
+
+| Stack | Simulates | Sandbox backend | Storage | Start | URL |
+|-------|-----------|-----------------|---------|-------|-----|
+| Docker + SQLite | End-user local install (single binary, personal mode) | Docker OverlayFS | SQLite under the user config dir | `make dev-reinstall` (rebuild, refresh sandbox image, restart daemon) or `make daemon` | `http://localhost:9393` |
+| Kubernetes + PostgreSQL | Multi-tenant cloud deployment (API + worker pods, Helm chart) | Kubernetes (`k8s`) | PostgreSQL 18 + pgvector, one database per tenant scope | `make k8s-local-up` | `http://localhost:9494` |
+
+Kubernetes stack details:
+
+- Runs on colima's single-node k3s (`colima start --kubernetes`). Every `kubectl`/`helm` call is pinned to `K8S_LOCAL_CONTEXT` (default `colima`); never point these targets at a shared cluster.
+- Images are built for the node's arch and pushed to the public ephemeral registry `ttl.sh` under a unique per-build path (`ttl.sh/astonish-<id>-<sha>-<epoch>/...:24h`), so no registry credentials are needed and each deploy rolls the pods. The refs are recorded in gitignored `.k8s-local/images.env`. Images expire after 24h — rerun `make k8s-local-images`. ttl.sh is public: never bake secrets into images.
+- PostgreSQL is a single `pgvector/pgvector:0.8.2-pg18-bookworm` StatefulSet (`deploy/local/postgres.yaml`), matching the cloud CloudNativePG cluster (PG 18, pgvector 0.8.2). Astonish connects as the superuser and auto-bootstraps `astonish_local_*` databases.
+- Values live in `deploy/helm/astonish/values-local.yaml` (no secrets). Storage is `local-path` with `ReadWriteOnce` PVCs, which is valid only because the cluster has one node. Sandbox pods run privileged fuse-overlayfs, like the dev/SAP clusters.
+- Secrets (`astonish-secrets`, `astonish-pg-superuser`) are generated in-cluster once and kept across redeploys.
+- **Default dev login** (seeded by `make k8s-local-seed`, part of `k8s-local-up`): email `dev@astonish.local`, password `AstonishDev123!`. It is the first registered user, so it owns the default organization (full admin). Use it to sign in from the browser at `http://localhost:9494` (with `make k8s-local-forward` running) and for API/harness access. The same values are written to gitignored `.k8s-local/credentials.env` (`ASTONISH_K8S_URL`, `ASTONISH_K8S_EMAIL`, `ASTONISH_K8S_PASSWORD`). These credentials are for the local colima stack only; never reuse them on shared or cloud deployments. Override with `K8S_LOCAL_DEV_EMAIL` / `K8S_LOCAL_DEV_PASSWORD` only on a fresh stack (`make k8s-local-destroy` first), because the first user can only be created once.
+- Login is real (builtin email/password + JWT), exactly like the cloud. Do not switch this stack to `auth.mode: none`; that mode is SQLite-only by design.
+
+```bash
+make k8s-local-up          # full flow: UI build, images → ttl.sh, postgres, secrets, helm deploy, seed check, localhost:9494, dev admin
+make k8s-local-images      # rebuild + push images only (K8S_LOCAL_SKIP_UI=1 reuses web/dist)
+make k8s-local-deploy      # helm upgrade with the last pushed images, then re-publish localhost:9494
+make k8s-local-expose      # (re)publish the API on http://localhost:9494 and wait for /api/readyz
+make k8s-local-seed        # ensure the dev admin exists (idempotent) and rewrite .k8s-local/credentials.env
+make k8s-local-token       # print a bearer access token for the dev admin
+make k8s-local-status      # pods/PVCs in astonish + astonish-sandbox
+make k8s-local-logs        # follow api + worker logs
+make k8s-local-psql        # psql as superuser
+make k8s-local-down        # remove Astonish, keep PostgreSQL data + secrets
+make k8s-local-destroy     # remove everything, including PostgreSQL data
+```
+
+Harness access: browser tests open `http://localhost:9494` and sign in with the dev login above. API checks use `curl -H "Authorization: Bearer $(make -s k8s-local-token)" http://localhost:9494/api/auth/me`, or `POST /api/auth/login` with `{"email","password"}` from `.k8s-local/credentials.env`.
+
+Iteration loop after a code change: `make k8s-local-images k8s-local-deploy` (or `make k8s-local-up`). Verify Kubernetes/PostgreSQL behavior on this stack before claiming cloud parity; verify local single-user behavior on the Docker/SQLite stack. Both can run at the same time (ports 9393 and 9494). The dedicated E2E infrastructure (`make e2e-k8s-up`, namespaces `astonishe2e*`) is separate and must not reuse the `astonish` namespaces.
 
 ## Test and lint commands
 
@@ -140,5 +177,12 @@ E2E tests use the `e2e` build tag and run serially through the scenario reporter
 1. Read the closest nested `AGENTS.md` and relevant architecture document before editing.
 2. Use code intelligence to trace definitions, callers, tests, and frontend/backend consumers before changing shared symbols.
 3. Keep changes scoped; do not mix visual refreshes with SSE/report behavior or unrelated generated output.
+4. Add focused tests for modified behavior. Verify the affected package/UI first, then run `make test-pr`, relevant controlled journeys (`make test-controlled` or a package/root selector), full `make test`, build checks, and linters as practical. Do not treat a fast Build pass as full integration acceptance.
+5. Do not commit local binaries, `.env*` secrets, API keys, test databases, or transient E2E output.
+generated output.
+4. Add focused tests for modified behavior. Verify the affected package/UI first, then run `make test-pr`, relevant controlled journeys (`make test-controlled` or a package/root selector), full `make test`, build checks, and linters as practical. Do not treat a fast Build pass as full integration acceptance.
+5. Do not commit local binaries, `.env*` secrets, API keys, test databases, or transient E2E output.
+s, API keys, test databases, or transient E2E output.
+generated output.
 4. Add focused tests for modified behavior. Verify the affected package/UI first, then run `make test-pr`, relevant controlled journeys (`make test-controlled` or a package/root selector), full `make test`, build checks, and linters as practical. Do not treat a fast Build pass as full integration acceptance.
 5. Do not commit local binaries, `.env*` secrets, API keys, test databases, or transient E2E output.

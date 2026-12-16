@@ -92,6 +92,8 @@ pkg/store/sqlitestore/migrations/*/.resolved/
 pkg/store/pgstore/migrations/*/999_dev.sql
 pkg/store/sqlitestore/migrations/*/999_dev.sql
 deploy/helm/astonish/values-myenv.yaml
+# Per-build ttl.sh image refs written by `make k8s-local-images`
+.k8s-local/
 astonish-boot
 webhook
 

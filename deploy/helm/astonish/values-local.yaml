@@ -1,0 +1,125 @@
+# Astonish local-dev values — single-node colima k3s on the developer machine.
+#
+# Purpose: simulate the multi-tenant cloud deployment (Kubernetes + PostgreSQL)
+# locally. The everyday single-user path stays `make daemon` / `make
+# dev-reinstall` (Docker OverlayFS sandbox + SQLite).
+#
+# Do not install this file by hand; use the Makefile, which builds and pushes
+# images to ttl.sh, provisions PostgreSQL, creates the secrets, and injects the
+# per-build image references:
+#
+#   make k8s-local-up        # images + postgres + secrets + helm deploy + localhost exposure + dev admin
+#   open http://localhost:9494
+#   login: dev@astonish.local / AstonishDev123!  (local-only dev admin, see AGENTS.md)
+#
+# Cluster profile:
+#   - colima (docker+k3s), single node, Ubuntu VM kernel with /dev/fuse.
+#   - StorageClass local-path (rancher.io/local-path): ReadWriteOnce only.
+#     RWO is sufficient because every pod schedules on the single node.
+#   - No ingress controller (colima disables traefik). The API is published on
+#     macOS localhost:9494 by a k3s servicelb LoadBalancer Service
+#     (deploy/local/api-localhost.yaml), which colima forwards to the host.
+#
+# Contains NO secrets: secret "astonish-secrets" is created by
+# `make k8s-local-secrets` (master-key, jwt-secret, platform-dsn).
+
+# Overridden by the Makefile with the per-build ttl.sh repository.
+image:
+  repository: ttl.sh/astonish-local/astonish
+  tag: 24h
+  pullPolicy: IfNotPresent
+
+namespaces:
+  prefix: astonish        # astonish + astonish-sandbox
+
+secrets:
+  existingSecret: astonish-secrets
+
+api:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+worker:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+config:
+  storage:
+    backend: postgres
+    postgres:
+      # Databases: astonish_local_platform, astonish_local_<org>, ...
+      instanceSuffix: "local"
+  auth:
+    oauthServer:
+      enabled: true
+      # Loopback HTTP issuer = the localhost URL published by
+      # deploy/local/api-localhost.yaml (port 9494, so it does not collide
+      # with the Docker/SQLite daemon on 9393).
+      issuer: "http://localhost:9494"
+      resource: "http://localhost:9494/api/mcp"
+
+ingress:
+  enabled: false
+
+autoscaling:
+  enabled: false
+
+mesh:
+  provider: ""
+
+sandbox:
+  enabled: true
+  backend: k8s
+  # Privileged fuse-overlayfs with in-container mknod — same posture as the
+  # dev/SAP clusters; colima's VM exposes /dev/fuse.
+  podSecurity: privileged
+
+  overlay:
+    mode: fuse
+    privileged: true
+    hostUsers: null
+    runtimeClassName: ""
+    fuseDeviceResource: ""
+
+  # Overridden by the Makefile with the per-build ttl.sh repository.
+  image:
+    repository: ttl.sh/astonish-local/astonish-sandbox-base
+    tag: 24h
+    pullPolicy: IfNotPresent
+
+  storage:
+    storageClassName: local-path
+    layers:
+      size: 20Gi
+      accessMode: ReadWriteOnce
+      pvcName: astonish-layers
+    uppers:
+      size: 10Gi
+      accessMode: ReadWriteOnce
+      pvcName: astonish-uppers
+
+  limits:
+    cpu: 2
+    memory: "2Gi"
+    processes: 500
+  requests:
+    cpuMillis: 50
+    memoryMiB: 128
+
+  openshell:
+    enabled: false
+
+fuseDevicePlugin:
+  enabled: false

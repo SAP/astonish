@@ -61,6 +61,18 @@ help:
 	@echo "  make create-secrets K8S_NAMESPACE=<ns> PLATFORM_DSN=<dsn>"
 	@echo "                       - Create astonish-secrets (master-key, jwt-secret, platform-dsn)"
 	@echo ""
+	@echo "Local Kubernetes + PostgreSQL (colima k3s, images via ttl.sh):"
+	@echo "  make k8s-local-up      - Build+push images, install PostgreSQL+pgvector, secrets, helm deploy, expose localhost:9494"
+	@echo "  make k8s-local-images  - Build+push astonish + sandbox-base to ttl.sh (K8S_LOCAL_SKIP_UI=1 reuses web/dist)"
+	@echo "  make k8s-local-deploy  - helm upgrade with the last pushed images (+ localhost exposure)"
+	@echo "  Studio/API: http://localhost:9494  (login dev@astonish.local / AstonishDev123!)"
+	@echo "  make k8s-local-expose  - (Re)publish the API on localhost:9494 via k3s servicelb"
+	@echo "  make k8s-local-seed    - Ensure the dev admin user exists (part of k8s-local-up)"
+	@echo "  make k8s-local-token   - Print a bearer token for the dev admin"
+	@echo "  make k8s-local-status / k8s-local-logs / k8s-local-psql"
+	@echo "  make k8s-local-down    - Remove Astonish (keep PostgreSQL data + secrets)"
+	@echo "  make k8s-local-destroy - Remove everything including PostgreSQL data"
+	@echo ""
 	@echo "Docker Production (Persistent Data):"
 	@echo "  make docker-up       - Start persistent container (maps ./.astonish-data)"
 	@echo "  make docker-down     - Stop persistent container"
@@ -875,6 +887,184 @@ push-sandbox-openshell-dev-fast: ensure-builder build-linux
 # Fast: push all dev images (single arch)
 push-all-dev-fast: push-dev-fast push-sandbox-base-dev-fast push-sandbox-openshell-dev-fast
 	@echo "All dev images pushed ($(DEV_ARCH) only)!"
+
+# ===========================================================================
+# Local Kubernetes + PostgreSQL (colima k3s) — simulates the cloud deployment.
+#
+# Pairing (see AGENTS.md "Local development environments"):
+#   Docker sandbox + SQLite      → `make daemon` / `make dev-reinstall` (end-user local mode)
+#   Kubernetes sandbox + Postgres → `make k8s-local-up` (multi-tenant cloud mode)
+#
+# Images go to ttl.sh (anonymous, ephemeral registry; the tag is the TTL, max
+# 24h). Each build gets a unique repository path, so `helm upgrade` always
+# rolls pods to the new code without registry credentials:
+#   ttl.sh/astonish-<dev-id>-<git-sha>-<epoch>/{astonish,astonish-sandbox-base}:24h
+# ttl.sh is PUBLIC — never bake secrets into these images.
+#
+# Every kubectl/helm call is pinned to K8S_LOCAL_CONTEXT so a stray kubeconfig
+# context can never receive a local-dev install.
+# ===========================================================================
+K8S_LOCAL_CONTEXT ?= colima
+K8S_LOCAL_RELEASE := astonish
+K8S_LOCAL_NS := astonish
+K8S_LOCAL_SANDBOX_NS := astonish-sandbox
+# Fixed: must match deploy/local/api-localhost.yaml and the OAuth issuer in values-local.yaml.
+K8S_LOCAL_PORT := 9494
+K8S_LOCAL_URL := http://localhost:$(K8S_LOCAL_PORT)
+K8S_LOCAL_TTL ?= 24h
+K8S_LOCAL_STATE := .k8s-local
+K8S_LOCAL_VALUES := deploy/helm/astonish/values-local.yaml
+K8S_LOCAL_PG_MANIFEST := deploy/local/postgres.yaml
+K8S_LOCAL_LB_MANIFEST := deploy/local/api-localhost.yaml
+K8S_LOCAL_KUBECTL = kubectl --context $(K8S_LOCAL_CONTEXT)
+K8S_LOCAL_HELM = helm --kube-context $(K8S_LOCAL_CONTEXT)
+# Default dev admin (first registered user = org owner). Local-only, documented
+# in AGENTS.md; never reuse outside the colima stack.
+K8S_LOCAL_DEV_EMAIL ?= dev@astonish.local
+K8S_LOCAL_DEV_PASSWORD ?= AstonishDev123!
+
+.PHONY: k8s-local-up k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-deploy k8s-local-expose k8s-local-seed k8s-local-token k8s-local-status k8s-local-logs k8s-local-psql k8s-local-down k8s-local-destroy
+
+k8s-local-check:
+	@command -v kubectl >/dev/null || { echo "ERROR: kubectl not found"; exit 1; }
+	@command -v helm >/dev/null || { echo "ERROR: helm not found"; exit 1; }
+	@command -v docker >/dev/null || { echo "ERROR: docker not found"; exit 1; }
+	@$(K8S_LOCAL_KUBECTL) --request-timeout=10s get nodes >/dev/null 2>&1 || { \
+		echo "ERROR: kube context '$(K8S_LOCAL_CONTEXT)' unreachable."; \
+		echo "  Start it with: colima start --kubernetes"; \
+		echo "  Or override:   make <target> K8S_LOCAL_CONTEXT=<context>"; exit 1; }
+	@case "$(K8S_LOCAL_TTL)" in *[0-9]m|*[0-9]h) ;; *) echo "ERROR: K8S_LOCAL_TTL must look like 30m or 24h (ttl.sh max 24h)"; exit 1;; esac
+
+# Full flow: build+push images, then postgres, secrets, helm release (+ localhost
+# exposure), dev admin.
+k8s-local-up: k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-deploy k8s-local-seed
+	@echo ""
+	@echo "Local Kubernetes stack is up:"
+	@echo "  → $(K8S_LOCAL_URL)"
+	@echo "  → login: $(K8S_LOCAL_DEV_EMAIL) / $(K8S_LOCAL_DEV_PASSWORD)  (org owner)"
+
+# Build the UI + both images for the colima node arch and push them to ttl.sh.
+# K8S_LOCAL_SKIP_UI=1 reuses the existing web/dist (faster backend-only loops).
+k8s-local-images: k8s-local-check
+	@if [ "$(K8S_LOCAL_SKIP_UI)" != "1" ] || [ ! -f $(WEB_DIR)/dist/index.html ]; then $(MAKE) build-ui; fi
+	@set -e; mkdir -p $(K8S_LOCAL_STATE); \
+	[ -s $(K8S_LOCAL_STATE)/id ] || openssl rand -hex 4 > $(K8S_LOCAL_STATE)/id; \
+	node_arch=$$($(K8S_LOCAL_KUBECTL) get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}'); \
+	repo="ttl.sh/astonish-$$(cat $(K8S_LOCAL_STATE)/id)-$$(git rev-parse --short HEAD)-$$(date +%s)"; \
+	echo "Pushing images to $$repo (linux/$$node_arch, TTL $(K8S_LOCAL_TTL))..."; \
+	$(MAKE) push-dev-fast DOCKER_REGISTRY=$$repo DEV_TAG=$(K8S_LOCAL_TTL) DEV_ARCH=$$node_arch; \
+	$(MAKE) push-sandbox-base-dev-fast DOCKER_REGISTRY=$$repo DEV_TAG=$(K8S_LOCAL_TTL) DEV_ARCH=$$node_arch; \
+	for img in astonish astonish-sandbox-base; do \
+		docker buildx imagetools inspect $$repo/$$img:$(K8S_LOCAL_TTL) >/dev/null 2>&1 \
+			|| { echo "ERROR: $$repo/$$img:$(K8S_LOCAL_TTL) is not pullable from ttl.sh after push; rerun 'make k8s-local-images'."; exit 1; }; \
+	done; \
+	{ echo "K8S_LOCAL_REPO=$$repo"; echo "K8S_LOCAL_PUSHED_AT=$$(date +%s)"; } > $(K8S_LOCAL_STATE)/images.env; \
+	echo "Image refs verified and recorded in $(K8S_LOCAL_STATE)/images.env"
+
+# Single-instance PostgreSQL 18 + pgvector (deploy/local/postgres.yaml).
+# The superuser password is generated once and kept in a Secret.
+k8s-local-postgres: k8s-local-check
+	@$(K8S_LOCAL_KUBECTL) get ns $(K8S_LOCAL_NS) >/dev/null 2>&1 || $(K8S_LOCAL_KUBECTL) create ns $(K8S_LOCAL_NS)
+	@$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get secret astonish-pg-superuser >/dev/null 2>&1 || \
+		$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) create secret generic astonish-pg-superuser \
+			--from-literal=username=postgres --from-literal=password="$$(openssl rand -hex 24)"
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) apply -f $(K8S_LOCAL_PG_MANIFEST)
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) rollout status statefulset/astonish-postgres --timeout=5m
+	@$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) exec statefulset/astonish-postgres -- \
+		psql -U postgres -tAc "SELECT 'pgvector ' || default_version FROM pg_available_extensions WHERE name='vector'" | grep -q pgvector \
+		|| { echo "ERROR: pgvector extension not available in postgres image"; exit 1; }
+	@echo "PostgreSQL ready (pgvector available)."
+
+# astonish-secrets: master-key, jwt-secret, platform-dsn. Created once and
+# reused, so encrypted credentials and sessions survive redeploys.
+k8s-local-secrets: k8s-local-check
+	@if $(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get secret astonish-secrets >/dev/null 2>&1; then \
+		echo "Secret astonish-secrets already exists (kept)."; \
+	else \
+		pw=$$($(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get secret astonish-pg-superuser -o jsonpath='{.data.password}' | base64 -d); \
+		test -n "$$pw" || { echo "ERROR: run 'make k8s-local-postgres' first"; exit 1; }; \
+		$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) create secret generic astonish-secrets \
+			--from-literal=master-key="$$(openssl rand -hex 32)" \
+			--from-literal=jwt-secret="$$(openssl rand -hex 32)" \
+			--from-literal=platform-dsn="postgres://postgres:$$pw@astonish-postgres.$(K8S_LOCAL_NS).svc.cluster.local:5432/astonish_local_platform?sslmode=disable" \
+			>/dev/null; \
+		echo "Created secret astonish-secrets."; \
+	fi
+
+# Helm install/upgrade using the last pushed images (run k8s-local-images first).
+k8s-local-deploy: k8s-local-check
+	@test -f $(K8S_LOCAL_STATE)/images.env || { echo "ERROR: no pushed images; run 'make k8s-local-images' (or k8s-local-up)"; exit 1; }
+	@ls deploy/helm/astonish/charts/*.tgz >/dev/null 2>&1 || helm dependency build deploy/helm/astonish
+	@set -e; . ./$(K8S_LOCAL_STATE)/images.env; \
+	age=$$(( $$(date +%s) - K8S_LOCAL_PUSHED_AT )); \
+	if [ $$age -gt 82800 ]; then echo "WARNING: images were pushed $$((age/3600))h ago and may have expired on ttl.sh; rerun 'make k8s-local-images'."; fi; \
+	echo "Deploying $$K8S_LOCAL_REPO to context $(K8S_LOCAL_CONTEXT)..."; \
+	$(K8S_LOCAL_HELM) upgrade --install $(K8S_LOCAL_RELEASE) deploy/helm/astonish \
+		-n $(K8S_LOCAL_NS) --create-namespace \
+		-f $(K8S_LOCAL_VALUES) \
+		--set image.repository=$$K8S_LOCAL_REPO/astonish \
+		--set image.tag=$(K8S_LOCAL_TTL) \
+		--set sandbox.image.repository=$$K8S_LOCAL_REPO/astonish-sandbox-base \
+		--set sandbox.image.tag=$(K8S_LOCAL_TTL) \
+		--history-max=3 --wait --timeout=10m
+	@KUBE_CONTEXT=$(K8S_LOCAL_CONTEXT) E2E_K8S_SANDBOX_NS=$(K8S_LOCAL_SANDBOX_NS) scripts/verify-e2e-seed.sh
+	@$(MAKE) --no-print-directory k8s-local-expose
+
+# Publish the API on macOS localhost via a k3s servicelb LoadBalancer Service
+# (deploy/local/api-localhost.yaml); colima forwards the VM port to localhost.
+# No port-forward process to keep alive. Waits until /api/readyz answers.
+k8s-local-expose: k8s-local-check
+	@$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) apply -f $(K8S_LOCAL_LB_MANIFEST) >/dev/null
+	@for i in $$(seq 1 60); do \
+		curl -fsS -o /dev/null $(K8S_LOCAL_URL)/api/readyz 2>/dev/null && { echo "API exposed on $(K8S_LOCAL_URL)"; exit 0; }; \
+		sleep 2; \
+	done; \
+	echo "ERROR: $(K8S_LOCAL_URL) not reachable after 120s."; \
+	echo "  Check: $(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get svc astonish-api-localhost (EXTERNAL-IP must be set)"; \
+	echo "  Port $(K8S_LOCAL_PORT) must be free on the host (lsof -nP -iTCP:$(K8S_LOCAL_PORT) -sTCP:LISTEN)."; \
+	exit 1
+
+# Ensure the default dev admin exists and record .k8s-local/credentials.env.
+k8s-local-seed: k8s-local-check
+	@K8S_LOCAL_URL=$(K8S_LOCAL_URL) K8S_LOCAL_STATE=$(K8S_LOCAL_STATE) \
+		K8S_LOCAL_DEV_EMAIL='$(K8S_LOCAL_DEV_EMAIL)' K8S_LOCAL_DEV_PASSWORD='$(K8S_LOCAL_DEV_PASSWORD)' \
+		scripts/k8s-local-seed-admin.sh
+
+# Print a bearer access token for the dev admin.
+#   curl -H "Authorization: Bearer $$(make -s k8s-local-token)" http://localhost:9494/api/...
+k8s-local-token:
+	@curl -fsS -H 'Content-Type: application/json' \
+		-d '{"email":"$(K8S_LOCAL_DEV_EMAIL)","password":"$(K8S_LOCAL_DEV_PASSWORD)","client_type":"cli"}' \
+		$(K8S_LOCAL_URL)/api/auth/login \
+		| python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' \
+		|| { echo "ERROR: login failed; is the stack up? (make k8s-local-status / k8s-local-expose)" >&2; exit 1; }
+
+k8s-local-status: k8s-local-check
+	@-cat $(K8S_LOCAL_STATE)/images.env 2>/dev/null
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get pods,svc,pvc
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_SANDBOX_NS) get pods,pvc
+
+k8s-local-logs: k8s-local-check
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) logs -f --tail=200 --prefix \
+		-l app.kubernetes.io/instance=$(K8S_LOCAL_RELEASE) --max-log-requests=10
+
+# Interactive psql as the superuser inside the postgres pod.
+k8s-local-psql: k8s-local-check
+	$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) exec -it statefulset/astonish-postgres -- psql -U postgres
+
+# Remove the Astonish release + sandbox pods; keep PostgreSQL data and secrets.
+k8s-local-down: k8s-local-check
+	-$(K8S_LOCAL_HELM) uninstall $(K8S_LOCAL_RELEASE) -n $(K8S_LOCAL_NS) --wait
+	-$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_SANDBOX_NS) delete pods --all --ignore-not-found
+	@echo "Astonish removed; PostgreSQL and secrets kept (make k8s-local-destroy wipes them)."
+
+# Wipe everything: release, namespaces, PostgreSQL data, secrets, local state.
+k8s-local-destroy: k8s-local-check
+	-$(K8S_LOCAL_HELM) uninstall $(K8S_LOCAL_RELEASE) -n $(K8S_LOCAL_NS) --wait
+	-$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_SANDBOX_NS) delete pods --all --force --grace-period=0 --ignore-not-found
+	-$(K8S_LOCAL_KUBECTL) delete ns $(K8S_LOCAL_SANDBOX_NS) $(K8S_LOCAL_NS) --ignore-not-found
+	rm -rf $(K8S_LOCAL_STATE)
+	@echo "Local Kubernetes stack destroyed."
 
 # Regenerate Ent client code only when a scope's schema inputs or generated
 # outputs change. Content stamps detect additions, edits, and deletions without

@@ -1,0 +1,104 @@
+# Local-dev PostgreSQL for the colima Kubernetes stack (`make k8s-local-up`).
+#
+# Smallest single-instance PostgreSQL that matches the cloud capabilities:
+#   - PostgreSQL 18 (same major as the CloudNativePG clusters)
+#   - pgvector 0.8.2 (same extension version as the cloud cluster)
+#   - Debian bookworm variant (~150 MiB, multi-arch amd64/arm64)
+#
+# No operator, no replicas, no pooler: one StatefulSet + one ClusterIP Service.
+# The superuser password lives in Secret "astonish-pg-superuser", created once
+# by `make k8s-local-postgres` (never committed). Astonish connects as the
+# superuser, like the cloud deployment, so it can create per-tenant databases,
+# roles, and the `vector` extension.
+#
+# DSN (in-cluster):
+#   postgres://postgres:<password>@astonish-postgres.astonish.svc.cluster.local:5432/<db>?sslmode=disable
+apiVersion: v1
+kind: Service
+metadata:
+  name: astonish-postgres
+  labels:
+    app.kubernetes.io/name: astonish-postgres
+    app.kubernetes.io/part-of: astonish-local
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: astonish-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: astonish-postgres
+  labels:
+    app.kubernetes.io/name: astonish-postgres
+    app.kubernetes.io/part-of: astonish-local
+spec:
+  serviceName: astonish-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astonish-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: astonish-postgres
+        app.kubernetes.io/part-of: astonish-local
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:0.8.2-pg18-bookworm
+          imagePullPolicy: IfNotPresent
+          # Astonish opens one pool per tenant database (platform/org/team/
+          # personal); the default 100 connections is exhausted quickly.
+          args:
+            - "-c"
+            - "max_connections=300"
+            - "-c"
+            - "shared_buffers=128MB"
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: astonish-pg-superuser
+                  key: password
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          volumeMounts:
+            # PostgreSQL 18 images keep PGDATA under /var/lib/postgresql/18/docker;
+            # mount the parent so major-version directories live on the PVC.
+            - name: data
+              mountPath: /var/lib/postgresql
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 5Gi

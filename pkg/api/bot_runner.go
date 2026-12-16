@@ -116,6 +116,7 @@ type botEmployeeWorker struct {
 type botEmployeeChatService struct {
 	clock       *botEmployeeWorkerClock
 	lane        chan struct{}
+	permit      chan struct{} // serializes parentPermit check-and-acquire
 	laneHeld    bool
 	closed      bool
 	cleanupOnce sync.Once

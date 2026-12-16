@@ -14,10 +14,16 @@
 # Required env:
 #   E2E_K8S_SANDBOX_NS  (default: astonishe2e-sandbox)
 #   E2E_K8S_LAYERS_PVC  (default: astonish-layers)
+# Optional env:
+#   KUBE_CONTEXT        kubeconfig context to target (default: current context)
 #
 # Usage:
 #   scripts/verify-e2e-seed.sh
 set -euo pipefail
+
+if [ -n "${KUBE_CONTEXT:-}" ]; then
+  kubectl() { command kubectl --context "$KUBE_CONTEXT" "$@"; }
+fi
 
 NS="${E2E_K8S_SANDBOX_NS:-astonishe2e-sandbox}"
 PVC="${E2E_K8S_LAYERS_PVC:-astonish-layers}"

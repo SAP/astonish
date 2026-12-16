@@ -65,8 +65,12 @@ type botArtifactDB interface {
 	contentCodec() *botContentCodec
 }
 
+// writeArtifacts is lease-fenced run bookkeeping (like mandate metadata), not an
+// owner-visible Bot change: it keeps the revision guard but does not advance the
+// Bot revision. Advancing it invalidated owner CAS and every authorized schedule
+// operation whose provenance pinned the source run's Bot revision.
 func (d personalBotDB) writeArtifacts(ctx context.Context, rec botStoredRecord, data map[string]any) error {
-	n, err := d.client.Bot.Update().Where(personalbot.IDEQ(rec.Bot.ID), personalbot.OwnerIDEQ(rec.Bot.OwnerID), personalbot.RevisionEQ(rec.Bot.Revision), personalbot.LastSeqEQ(rec.LastSequence), personalbot.FenceEQ(rec.Fence)).SetData(data).AddRevision(1).Save(ctx)
+	n, err := d.client.Bot.Update().Where(personalbot.IDEQ(rec.Bot.ID), personalbot.OwnerIDEQ(rec.Bot.OwnerID), personalbot.RevisionEQ(rec.Bot.Revision), personalbot.LastSeqEQ(rec.LastSequence), personalbot.FenceEQ(rec.Fence)).SetData(data).Save(ctx)
 	if err != nil {
 		return err
 	}
@@ -76,7 +80,7 @@ func (d personalBotDB) writeArtifacts(ctx context.Context, rec botStoredRecord, 
 	return nil
 }
 func (d teamBotDB) writeArtifacts(ctx context.Context, rec botStoredRecord, data map[string]any) error {
-	n, err := d.client.Bot.Update().Where(teambot.IDEQ(rec.Bot.ID), teambot.OwnerIDEQ(rec.Bot.OwnerID), teambot.RevisionEQ(rec.Bot.Revision), teambot.LastSeqEQ(rec.LastSequence), teambot.FenceEQ(rec.Fence)).SetData(data).AddRevision(1).Save(ctx)
+	n, err := d.client.Bot.Update().Where(teambot.IDEQ(rec.Bot.ID), teambot.OwnerIDEQ(rec.Bot.OwnerID), teambot.RevisionEQ(rec.Bot.Revision), teambot.LastSeqEQ(rec.LastSequence), teambot.FenceEQ(rec.Fence)).SetData(data).Save(ctx)
 	if err != nil {
 		return err
 	}

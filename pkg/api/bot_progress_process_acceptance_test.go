@@ -261,9 +261,15 @@ func progressProcessChild(t *testing.T, stage string) {
 		// Construct after installing the observer so transport can wait for the
 		// actual drain flag, without guessing whether its goroutine has run.
 		writer := progressFreshWorker(t, f)
+		writes := 0
 		f.model.assessment = func(req *model.LLMRequest) (*model.LLMResponse, bool) {
 			if req.Config == nil || len(req.Config.Tools) == 0 {
 				return nil, false
+			}
+			// Since #684 the private worker finishes its turn before the Employee
+			// yields at its own progress boundary, so answer after the one write.
+			if writes++; writes > 1 {
+				return &model.LLMResponse{Content: genai.NewContentFromText("The source says isolated receipt.", "model")}, true
 			}
 			return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "owned-write", Name: "http_request", Args: map[string]any{"url": os.Getenv("ASTONISH_PROGRESS_PROCESS_SINK"), "method": "POST", "body": "owned effect"}}}}}}, true
 		}
@@ -389,7 +395,7 @@ func progressProcessChild(t *testing.T, stage string) {
 		t.Fatal(err)
 	}
 	worker, err := daemon.NewBotWorker(daemon.BotWorkerConfig{Backend: db, Sandbox: synthesisHTTPBackend{files: files.disk}, Pool: pool, TurnRegistry: registry, WorkerID: uuid.NewString(), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
-		return progressEmployeeFixture(&progressProcessReviewModel{LLM: progressMeteredModel(mdl), observer: mdl}), nil
+		return progressEmployeeRestoringFixture(&progressProcessReviewModel{LLM: progressMeteredModel(mdl), observer: mdl}), nil
 	}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 		files.install(c, q, s)
 		return &launcher.BotChatSafeResources{PolicyRuntime: agent.BotPolicyRuntime{Classifier: composedWeatherClassifier{}, Guard: interactiveFixtureGuard{repo: repo, req: q}}, WorkspaceDir: "/isolated", ChatConfig: &config.AppConfig{}, Catalog: &launcher.ChatCatalogResources{Pool: pool}, VerifyIsolation: func(c context.Context) error { return c.Err() }, Cleanup: func() {}}, nil
@@ -470,6 +476,10 @@ func progressProcessChild(t *testing.T, stage string) {
 		}
 	}
 	if publications != 1 {
+		for _, event := range events {
+			t.Logf("home event id=%s invocation=%s author=%s", event.ID, event.InvocationID, event.Author)
+		}
+		t.Logf("report=%+v employee=%+v", after.Report, after.Report.EmployeeMessage)
 		t.Fatalf("final publications=%d want exactly one", publications)
 	}
 	t.Logf("same_run=%s cumulative_tool_calls=%d settled_read_replayed=false final_publications=%d", after.ID, after.Usage.ToolCalls, publications)

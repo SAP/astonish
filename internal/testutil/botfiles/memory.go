@@ -450,12 +450,53 @@ func InstallForTest(t testing.TB, target interface {
 		return
 	}
 	t.Cleanup(func() { testInstalled.Delete(target) })
+	if err := NewMemory(t, StateForTest(t)).Install(target); err != nil {
+		t.Fatalf("install test bot file service: %v", err)
+	}
+}
+
+// StateForTest returns the MemoryState InstallForTest uses for t.
+func StateForTest(t testing.TB) *MemoryState {
+	t.Helper()
 	state, loaded := testStates.LoadOrStore(t.Name(), NewMemoryState())
 	if !loaded {
 		name := t.Name()
 		t.Cleanup(func() { testStates.Delete(name) })
 	}
-	if err := NewMemory(t, state.(*MemoryState)).Install(target); err != nil {
-		t.Fatalf("install test bot file service: %v", err)
+	return state.(*MemoryState)
+}
+
+// UseStateForTest makes later InstallForTest calls in t use state. Subtests
+// that copy a parent's SQL/Home fixture use a Clone of the parent's state so
+// private Bot content matches the copied rows without sharing mutations.
+func UseStateForTest(t testing.TB, state *MemoryState) {
+	t.Helper()
+	name := t.Name()
+	testStates.Store(name, state)
+	t.Cleanup(func() { testStates.Delete(name) })
+}
+
+// Clone returns an independent deep copy of all stored content.
+func (s *MemoryState) Clone() *MemoryState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := NewMemoryState()
+	for k, v := range s.initialized {
+		out.initialized[k] = v
 	}
+	for k, v := range s.objects {
+		v.Data = append([]byte(nil), v.Data...)
+		out.objects[k] = v
+	}
+	for k, v := range s.operations {
+		out.operations[k] = v
+	}
+	for k, v := range s.deleted {
+		out.deleted[k] = v
+	}
+	for k, v := range s.uncertain {
+		out.uncertain[k] = v
+	}
+	out.bytes = s.bytes
+	return out
 }

@@ -30,6 +30,11 @@ type synthesisReceiptUnusedWorkspace struct{ bot.TaskWorkspace }
 // HTTP admission -> real file read -> synthesis rejects a Task update -> final
 // publication. Only the model and isolated tool-node transport are controlled.
 func TestBotProgressSynthesisReceiptHTTP(t *testing.T) {
+	// #684 made production Bot runs accounting-only: no final-synthesis reserve
+	// is constructed (docs/architecture/bots.md "Bot model usage is
+	// accounting-only"; absence pinned by launcher bot_no_budget_http_test.go "production
+	// synthesis reserve"). This journey asserts that removed reserve.
+	t.Skip("synthesis reserve removed from production Bot runs by #684; absence pinned by pkg/launcher/bot_no_budget_http_test.go")
 	if runIsolatedBotWorkflow(t) {
 		return
 	}

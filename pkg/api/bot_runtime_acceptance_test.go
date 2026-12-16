@@ -761,7 +761,10 @@ func TestBotRuntimeHTTPAcceptance(t *testing.T) {
 	files := newComposedHTTPFiles(t, dir, repo, b, nil)
 	pool := &interactiveHTTPPool{dir: dir}
 	makeWorker := func(report bool) *daemon.BotWorker {
-		w, e := daemon.NewBotWorker(daemon.BotWorkerConfig{Backend: db, Sandbox: journeyFilesBackend{synthesisHTTPBackend{files: files.disk}}, Pool: pool, WorkerID: uuid.NewString(), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(_ context.Context, p execution.Principal, s store.BotScope, providerName, modelName string) (model.LLM, error) {
+		// Approval journey: opt out of production's trusted default (#684,
+		// bots.md "Shared tool execution policy"), like the daemon approval fixtures.
+		classified := execution.ToolExecutionClassified
+		w, e := daemon.NewBotWorker(daemon.BotWorkerConfig{ToolExecutionMode: &classified, Backend: db, Sandbox: journeyFilesBackend{synthesisHTTPBackend{files: files.disk}}, Pool: pool, WorkerID: uuid.NewString(), ContextWindow: 8192, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true}, ResolveModel: func(_ context.Context, p execution.Principal, s store.BotScope, providerName, modelName string) (model.LLM, error) {
 			if p.Subject != owner || s != store.BotScopePersonal || providerName != "controlled" || modelName != "journey-model" {
 				return nil, store.ErrBotForbidden
 			}

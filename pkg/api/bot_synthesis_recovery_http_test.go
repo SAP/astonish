@@ -152,6 +152,10 @@ func (b synthesisHTTPBackend) WriteBotHomeFile(ctx context.Context, _ *sandbox.B
 // production worker/factory owns admission, metering, reserve transitions and
 // publication; only the model and isolated tool-node transport are controlled.
 func TestBotSynthesisRecoveryHTTP(t *testing.T) {
+	// #684 made production Bot runs accounting-only: no final-synthesis reserve
+	// or same-budget correction is constructed (docs/architecture/bots.md "Bot
+	// model usage is accounting-only"). This journey asserts that removed reserve.
+	t.Skip("synthesis reserve removed from production Bot runs by #684; absence pinned by pkg/launcher/bot_no_budget_http_test.go")
 	if runIsolatedBotWorkflow(t) {
 		return
 	}

@@ -88,7 +88,10 @@ func TestBotProgressRecoveryHTTP(t *testing.T) {
 			if before.Run.Report.EmployeeMessage != nil {
 				t.Fatal("handoff published a final employee message")
 			}
-			if calls != 1 || f.pool.calls != 1 {
+			// The private worker no longer runs the owner's progress check (#684,
+			// bots.md "Only the Employee evaluates assignment progress"), so it
+			// finishes its read and final model call before the Employee yields.
+			if calls != 2 || f.pool.calls != 1 {
 				t.Fatalf("handoff dispatched extra work: models=%d tools=%d", calls, f.pool.calls)
 			}
 			cfg := f.workerConfig

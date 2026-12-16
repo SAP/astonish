@@ -272,10 +272,14 @@ func (s *fileFirstHTTPBackend) WriteBotHomeFile(c context.Context, h *sandbox.Bo
 	}
 	return s.StatBotHomeFile(c, h, w.Path)
 }
-func (s *fileFirstHTTPBackend) PublishBotArtifactSnapshot(c context.Context, h *sandbox.BotHomeBinding, p, key string, barrier func(func() error) error) (*store.BotContentRef, error) {
+func (s *fileFirstHTTPBackend) PublishBotArtifactSnapshot(c context.Context, h *sandbox.BotHomeBinding, p, _ string, barrier func(func() error) error) (*store.BotContentRef, error) {
 	if barrier == nil {
 		return nil, store.ErrBotForbidden
 	}
+	// Mirror the production Docker/K8s backends: the snapshot object name is
+	// server-generated in the private content namespace. Since #684
+	// BotArtifactCommit.Validate rejects artifact refs outside "content-v1/".
+	key := sandbox.BotHomeContentPrefix + "artifact-1-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	data, err := os.ReadFile(filepath.Join(s.documentsRoot, h.Scope.BotID, p))
 	if err != nil {
 		return nil, err
@@ -561,7 +565,10 @@ func TestBotFileFirstWorkerHTTP(t *testing.T) {
 			mdl := &fileFirstHTTPModel{t: t, bridge: scope == store.BotScopeTeam}
 			policy := newProductionBotMandatePolicy(db, &config.AppConfig{})
 			var receipts *launcher.BotFileReceipts
-			worker, err := NewBotWorker(BotWorkerConfig{Backend: db, MandatePolicy: policy, TurnRegistry: registry, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "file-first-http", ContextWindow: 32768, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
+			// #684 made trusted tool execution the production default; this
+			// fixture asserts exact-action write approvals, so it opts into the
+			// classified mode explicitly (bot_classified_fixture_test.go).
+			worker, err := NewBotWorker(BotWorkerConfig{ToolExecutionMode: classifiedBotExecutionMode(), Backend: db, MandatePolicy: policy, TurnRegistry: registry, Sandbox: backend, Pool: workerTestPool{}, WorkerID: "file-first-http", ContextWindow: 32768, ModelOptions: provider.BudgetLLMOptions{MaxOutputTokens: 100, SupportsOutputLimit: true, EstimateInput: func(context.Context, *model.LLMRequest) (int64, error) { return 100, nil }}, ResolveModel: func(context.Context, execution.Principal, store.BotScope, string, string) (model.LLM, error) {
 				return mediateDaemonModel(mdl), nil
 			}, Prepare: func(c context.Context, q bot.RunRequest, s *launcher.BotChatScope) (*launcher.BotChatSafeResources, error) {
 				s.Services.BotFilesFactory = func(c context.Context, svc *store.Services, sc store.BotScope) (store.BotFiles, error) {

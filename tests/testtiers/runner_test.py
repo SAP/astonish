@@ -1307,7 +1307,15 @@ class ReviewBuildWiringTests(unittest.TestCase):
         self.assertIsNotNone(block)
         self.assertIn(condition, block.group())
         self.assertIn("            TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'\n"
-                      "          else\n            TEST_CMD='go test -v -timeout=20m -coverprofile=coverage.out ./...'\n", block.group())
+                      "          else\n            TEST_CMD=\"go test -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS' ./...\"\n", block.group())
+        # The full main run skips only physical Docker journeys; each must stay a
+        # registered controlled root so its provisioned lane still selects it.
+        skip = re.search(r"DOCKER_ONLY_TESTS: '\^\(([A-Za-z0-9_|]+)\)\$'", self.workflow)
+        self.assertIsNotNone(skip)
+        controlled = {e['test'] for e in runner.load_manifest()}
+        for name in skip.group(1).split('|'):
+            with self.subTest(skip=name):
+                self.assertIn(name, controlled)
         # Selected commands run unchanged inside the privileged Linux runner
         # (root-owned file-service fixtures), and its exit status is preserved.
         self.assertIn('docker build -t astonish-test-runner:ci docker/test-runner', self.workflow)

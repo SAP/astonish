@@ -403,7 +403,22 @@ func (p *botProgressRuntime) compose(ctx context.Context, resources *BotChatReso
 			return err
 		}
 		journal, _ := c.Value(botAgentReadJournalKey{}).(*botAgentReadJournal)
-		working, err := json.Marshal(botProgressWorking{Assignment: p.req.Instructions, SessionID: p.req.Run.SessionID.String(), EventCount: eventCount, ReadJournal: journal.progressSnapshot()})
+		snapshot := journal.progressSnapshot()
+		// Since #684 effects run in private Employee workers; their attested
+		// outcome lives in the Employee service's merged completion, not this
+		// parent journal. Persist it so a fresh process restoring the checkpoint
+		// keeps confirmed (or uncertain) effect evidence instead of losing it.
+		if svc, ok := bot.EmployeeChatServiceFromContext(c).(*botEmployeeChatService); ok && snapshot != nil {
+			svc.mu.Lock()
+			switch svc.completion.Report.EffectState {
+			case store.BotReportEffectsUncertain:
+				snapshot.Uncertain = true
+			case store.BotReportEffectsConfirmed:
+				snapshot.Confirmed = true
+			}
+			svc.mu.Unlock()
+		}
+		working, err := json.Marshal(botProgressWorking{Assignment: p.req.Instructions, SessionID: p.req.Run.SessionID.String(), EventCount: eventCount, ReadJournal: snapshot})
 		if err != nil {
 			return err
 		}

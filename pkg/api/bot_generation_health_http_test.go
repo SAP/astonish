@@ -16,6 +16,7 @@ import (
 	"github.com/SAP/astonish/pkg/daemon"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/launcher"
+	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/provider/httpool"
 	openaiprovider "github.com/SAP/astonish/pkg/provider/openai"
 	"github.com/SAP/astonish/pkg/store"
@@ -84,6 +85,10 @@ func runBotGenerationHealthHTTP(t *testing.T, duration, cadence time.Duration, s
 	if scenario != generationHealthHealthy {
 		v.Budget.RuntimePolicy.GenerationHealth.IdleTimeoutSeconds = 2
 		v.Budget.RuntimePolicy.GenerationHealth.CheckIntervalSeconds = 1
+		// Since #684 single-response generations get a 15-minute silence floor
+		// (provider.NonStreamingIdleFloor). This process-isolated journey keeps
+		// the real stall path but lowers the floor to the 2s policy window.
+		t.Cleanup(provider.SetNonStreamingIdleFloorForTest(0))
 	}
 	body, _ := json.Marshal(store.BotConfigurationRequest{ExpectedRevision: f.b.Revision, ExpectedVersion: f.b.Version, Reviewed: true, Reason: "Isolated real HTTP generation health acceptance", Autonomy: v.Autonomy, Budget: v.Budget, Delivery: v.Delivery})
 	if err := json.Unmarshal(f.request("PUT", f.path+"/configuration", string(body), 200), &f.b); err != nil {

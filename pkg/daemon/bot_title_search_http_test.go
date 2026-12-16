@@ -23,6 +23,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"google.golang.org/adk/model"
@@ -196,6 +197,13 @@ func (b *titleProductionHomeBackend) EnsureBotHome(c context.Context, s sandbox.
 	return h, err
 }
 
+// EnsureBotHomeOwnedSession mirrors the production Docker backend: since #684
+// BotHomeManager.Provision rejects shared managed (Docker/K8s) backends that do
+// not provision with explicit authorized ownership (pkg/launcher/bot_home_setup.go).
+func (b *titleProductionHomeBackend) EnsureBotHomeOwnedSession(c context.Context, s sandbox.BotHomeScope, _ store.BotScope, _ string) (*sandbox.BotHomeBinding, error) {
+	return b.EnsureBotHome(c, s)
+}
+
 func (b *titleProductionHomeBackend) RecoverBotHome(c context.Context, h *sandbox.BotHomeBinding) error {
 	return b.setupHomeFilesBackend.RecoverBotHome(c, h)
 }
@@ -205,6 +213,13 @@ type titleProductionPool struct{ titleSkillPool }
 func (*titleProductionPool) Alias(string, string) {}
 
 func (*titleProductionPool) SetBotHome(string, *sandbox.BotHomeBinding) error { return nil }
+
+// GetOrCreateWithImage: since #690/#691 Bot runs carry their recorded overlay
+// image/layer chain in context, so sandbox.GetPoolClientFromContext routes
+// through this method rather than GetOrCreate. Serve the same fixture node.
+func (p *titleProductionPool) GetOrCreateWithImage(string, string, []string, string) sandbox.ToolNodeClient {
+	return p
+}
 
 func TestBotTitleConfiguredSearchHTTP(t *testing.T) {
 	t.Parallel()
@@ -258,6 +273,11 @@ func TestBotTitleConfiguredSearchHTTP(t *testing.T) {
 				defer registry.Close()
 				mdl := &titleResearchHTTPModel{url: detail.URL, missing: missing}
 				homeBackend := &titleProductionHomeBackend{newRegressionHomeBackend(t)}
+				// Since #684 retained Home resolution reads the daemon-installed content
+				// Home backend (installProductionBotStorage); compose it as the daemon does.
+				if err := backend.(*entstore.Store).InstallBotContentHomeBackend(homeBackend); err != nil {
+					t.Fatal(err)
+				}
 				productionPool := &titleProductionPool{titleSkillPool: titleSkillPool{url: detail.URL}}
 				productionWorker, release, err := newProductionBotWorker(backend, &config.AppConfig{}, &launcher.ChatCatalogResources{Backend: homeBackend, Pool: productionPool}, registry)
 				if err != nil {

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/SAP/astonish/pkg/execution"
@@ -24,6 +25,18 @@ func CheckGenerationBudget(ctx context.Context, budget execution.RunBudget) erro
 // checks still run on the policy cadence and can cancel at any time.
 const NonStreamingIdleFloor = 15 * time.Minute
 
+var nonStreamingIdleFloor atomic.Int64
+
+func init() { nonStreamingIdleFloor.Store(int64(NonStreamingIdleFloor)) }
+
+// SetNonStreamingIdleFloorForTest lets process-isolated acceptance journeys
+// exercise the real stall path without a 15-minute wait. Production never
+// calls it. The returned function restores the previous floor.
+func SetNonStreamingIdleFloorForTest(d time.Duration) func() {
+	previous := nonStreamingIdleFloor.Swap(int64(d))
+	return func() { nonStreamingIdleFloor.Store(previous) }
+}
+
 // GenerationIdleTimeout is the silence limit for one generation. Streaming
 // calls use the policy window; single-response calls use at least the floor.
 func GenerationIdleTimeout(p *execution.BotGenerationHealthPolicy, stream bool) time.Duration {
@@ -31,8 +44,8 @@ func GenerationIdleTimeout(p *execution.BotGenerationHealthPolicy, stream bool) 
 		return 0
 	}
 	idle := time.Duration(p.IdleTimeoutSeconds) * time.Second
-	if !stream && idle > 0 && idle < NonStreamingIdleFloor {
-		return NonStreamingIdleFloor
+	if floor := time.Duration(nonStreamingIdleFloor.Load()); !stream && idle > 0 && idle < floor {
+		return floor
 	}
 	return idle
 }

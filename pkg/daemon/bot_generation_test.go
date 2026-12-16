@@ -112,7 +112,11 @@ type generationCaptureModel struct{ cap int32 }
 func (*generationCaptureModel) Name() string { return "gpt-5.6-terra" }
 func (m *generationCaptureModel) GenerateContent(_ context.Context, r *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
-		m.cap = r.Config.MaxOutputTokens
+		// Accounting-only production dispatch (#684) no longer clamps output, so
+		// a request may arrive without a Config.
+		if r.Config != nil {
+			m.cap = r.Config.MaxOutputTokens
+		}
 		yield(&model.LLMResponse{Content: genai.NewContentFromText("final", "model"), UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 100, CandidatesTokenCount: 5000}}, nil)
 	}
 }

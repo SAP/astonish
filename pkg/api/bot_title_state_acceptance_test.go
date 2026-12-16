@@ -203,25 +203,13 @@ func TestBotTitleConfirmationStateHTTPAcceptance(t *testing.T) {
 					t.Fatal("read-only title execution invoked mandatory end review")
 				}
 				history := string(f.request("GET", f.path+"/sessions/"+f.b.HomeSessionID.String()+"/stream", "", 200))
-				publications := 0
-				for _, line := range strings.Split(history, "\n") {
-					if !strings.HasPrefix(line, "data: ") {
-						continue
-					}
-					var event struct {
-						InvocationID string `json:"invocationId"`
-						Text         string `json:"text"`
-					}
-					if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
-						t.Fatal(err)
-					}
-					if event.InvocationID == "bot-report:"+run.ID.String() && completed.Report.EmployeeMessage != nil && event.Text == completed.Report.EmployeeMessage.Text {
-						publications++
-					}
+				// Since #684 eligible finals publish once as the atomic
+				// bot_final_outcome frame (bots.md "Atomic committed Employee
+				// final outcome"); the shared helper accepts that frame or text.
+				if completed.Report.EmployeeMessage == nil {
+					t.Fatal("confirmed execution has no Employee message")
 				}
-				if publications != 1 {
-					t.Fatalf("final publication count=%d", publications)
-				}
+				assertProgressReportText(t, history, "bot-report:"+run.ID.String(), completed.Report.EmployeeMessage.Text)
 			})
 		}
 	}

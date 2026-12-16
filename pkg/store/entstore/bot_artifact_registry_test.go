@@ -75,6 +75,10 @@ func TestBotArtifactRegistryDurable(t *testing.T) {
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		t.Run(string(scope), func(t *testing.T) {
 			r, owner, worker, q := artifactFixture(t, scope)
+			before, err := r.db.GetBot(owner, q.Lease.BotID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			a, err := r.CommitArtifact(worker, q)
 			if err != nil {
 				t.Fatal(err)
@@ -104,6 +108,11 @@ func TestBotArtifactRegistryDurable(t *testing.T) {
 			}
 			if rec.Metadata["create_hash"] == nil || rec.Metadata[botContentHomeSelectionKey] == nil {
 				t.Fatal("metadata erased")
+			}
+			// Run bookkeeping must not advance the owner-visible Bot revision:
+			// pending authorized schedule operations pin it as provenance.
+			if rec.Bot.Revision != before.Bot.Revision {
+				t.Fatalf("artifact commit advanced Bot revision %d -> %d", before.Bot.Revision, rec.Bot.Revision)
 			}
 			again, err := r.CommitArtifact(worker, q)
 			if err != nil || again.ID != a.ID || again.Sequence != a.Sequence {

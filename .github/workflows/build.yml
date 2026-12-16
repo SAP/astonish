@@ -81,7 +81,7 @@ jobs:
         # journeys, which fail closed without ASTONISH_TEST_DOCKER=1 and a Docker
         # daemon; the test-runner container provides neither.
         env:
-          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder)$'
+          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder|TestEmployeeTitleResumeWorkerStartupDocker)$'
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]] || [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" != "refs/heads/main" ]]; then
             TEST_CMD='python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json'

@@ -253,6 +253,15 @@ func (s *botEmployeeChatService) Send(ctx context.Context, request bot.EmployeeC
 	s.mu.Unlock()
 	s.releaseParent()
 	defer s.mu.Lock() // preserve the compatibility wrapper's deferred unlock
+	// Settle the Employee's joined dispatches (e.g. the model call that chose
+	// this delegation) before private work starts. Since #684 the worker owns a
+	// local bridge, so otherwise the parent's settled usage stays pending for the
+	// whole private turn and is lost if the run is cancelled meanwhile.
+	if hook := agent.BotWorkerBoundaryFromContext(ctx); hook != nil && !hook.WorkerOnly && hook.Drain != nil {
+		if err := hook.Drain(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.acquireLane(ctx); err != nil {
 		return nil, err
 	}

@@ -33,6 +33,8 @@ const (
 	StepStart    = "start"
 	StepReady    = "ready"
 	StepVerify   = "verify"
+	StepSmoke    = "smoke"
+	StepTest     = "test"
 )
 
 const (
@@ -370,35 +372,85 @@ func secretScan(ctx context.Context, r *runner) error {
 	return nil
 }
 
+// ProofResult is the outcome of ProveWith.
+type ProofResult struct {
+	// Log is the scrubbed proof log.
+	Log string
+	// TestBaseline is "exit <code>\n<output tail>" of the recipe's test
+	// command, or "" when no test command is declared.
+	TestBaseline string
+}
+
 // Prove boots a fresh session from chain, runs the start script and waits
 // for every Ready check to answer HTTP < 500. With no Ready checks the proof
-// is that the workspace is a git checkout. Returns the scrubbed log.
+// is that the workspace is a git checkout. Returns the scrubbed log. It is
+// ProveWith without the test baseline.
 func Prove(ctx context.Context, o Options, chain []string) (string, error) {
+	res, err := ProveWith(ctx, o, chain)
+	return res.Log, err
+}
+
+// ProveWith is Prove plus the recipe's smoke checks (which fail the proof)
+// and test command (whose result is only recorded as TestBaseline).
+func ProveWith(ctx context.Context, o Options, chain []string) (ProofResult, error) {
 	if err := o.validate(false); err != nil {
-		return "", err
+		return ProofResult{}, err
 	}
 	if len(chain) == 0 {
-		return "", errors.New("envbuilder: prove: empty layer chain")
+		return ProofResult{}, errors.New("envbuilder: prove: empty layer chain")
 	}
 	r := &runner{o: o, id: "envp-" + uuid.NewString()}
+	var res ProofResult
+	done := func(err error) (ProofResult, error) {
+		res.Log = r.String()
+		return res, err
+	}
 	defer func() {
 		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_ = o.Backend.DestroySession(dctx, r.id)
 	}()
 	if err := o.startSession(ctx, r, r.id, append([]string(nil), chain...), "code-env-prover"); err != nil {
-		return r.String(), err
+		return done(err)
 	}
 	ws := shq(o.Workspace)
 
 	if len(o.Recipe.Ready) == 0 {
 		r.logf(StepVerify, "no ready checks declared")
 		if _, err := r.mustExec(ctx, StepVerify, "test -d "+ws+" && git -C "+ws+" rev-parse HEAD"); err != nil {
-			return r.String(), err
+			return done(err)
 		}
-		return r.String(), nil
+		// Smoke checks need the services running even without ready checks.
+		if len(o.Recipe.Smoke) > 0 {
+			if err := startServices(ctx, r); err != nil {
+				return done(err)
+			}
+		}
+	} else {
+		if err := startServices(ctx, r); err != nil {
+			return done(err)
+		}
+		if err := readyChecks(ctx, r); err != nil {
+			return done(err)
+		}
 	}
 
+	if err := smokeChecks(ctx, r); err != nil {
+		return done(err)
+	}
+	if o.Recipe.Test != "" {
+		baseline, err := testBaseline(ctx, r)
+		if err != nil {
+			return done(err)
+		}
+		res.TestBaseline = baseline
+	}
+	return done(nil)
+}
+
+func startServices(ctx context.Context, r *runner) error {
+	o := r.o
+	ws := shq(o.Workspace)
 	start := shq(o.startScript())
 	script := "cd " + ws + " && test -f " + start + " && (nohup sh " + start + " > " + startLogPath + " 2>&1 &)"
 	if _, err := r.mustExec(ctx, StepStart, script); err != nil {
@@ -406,11 +458,14 @@ func Prove(ctx context.Context, o Options, chain []string) (string, error) {
 		if errors.As(err, &se) {
 			se.Tail = strings.TrimSpace("start script " + o.startScript() + " missing or failed to launch. " + se.Tail)
 		}
-		return r.String(), err
+		return err
 	}
 	r.logf(StepStart, "started %s", o.startScript())
+	return nil
+}
 
-	for _, rd := range o.Recipe.Ready {
+func readyChecks(ctx context.Context, r *runner) error {
+	for _, rd := range r.o.Recipe.Ready {
 		p := rd.Path
 		if p == "" {
 			p = defaultReadyPath
@@ -427,7 +482,7 @@ func Prove(ctx context.Context, o Options, chain []string) (string, error) {
 			"sleep 1; done"
 		out, code, err := r.exec(ctx, StepReady, check, time.Duration(t)*time.Second+30*time.Second)
 		if err != nil {
-			return r.String(), err
+			return err
 		}
 		if code != 0 {
 			svc, _, _ := r.exec(ctx, StepReady, "tail -n 40 "+startLogPath+" 2>/dev/null || true", time.Minute)
@@ -435,11 +490,62 @@ func Prove(ctx context.Context, o Options, chain []string) (string, error) {
 			if svc != "" {
 				msg += "\nstart-services.log:\n" + svc
 			}
-			return r.String(), &StepError{Step: StepReady, ExitCode: code, Tail: msg}
+			return &StepError{Step: StepReady, ExitCode: code, Tail: msg}
 		}
 		r.logf(StepReady, "port %d%s ready", rd.Port, p)
 	}
-	return r.String(), nil
+	return nil
+}
+
+// smokeChecks GETs every declared smoke URL once. The status must be < 400
+// and the body must contain Expect (when set). The body match runs inside
+// the sandbox so a large response is not judged on a truncated tail.
+func smokeChecks(ctx context.Context, r *runner) error {
+	for _, s := range r.o.Recipe.Smoke {
+		p := s.Path
+		if p == "" {
+			p = defaultReadyPath
+		}
+		url := "http://127.0.0.1:" + strconv.Itoa(s.Port) + p
+		script := "out=$(curl -s -m 10 -w '\\n%{http_code}' " + shq(url) + " 2>/dev/null); " +
+			"code=$(printf '%s' \"$out\" | tail -n 1); " +
+			"echo \"status ${code:-000}\"; "
+		if s.Expect != "" {
+			script += "if printf '%s' \"$out\" | sed '$d' | grep -qF -- " + shq(s.Expect) + "; then echo 'expect found'; else echo 'expect missing'; fi"
+		} else {
+			script += "true"
+		}
+		out, _, err := r.exec(ctx, StepSmoke, script, time.Minute)
+		if err != nil {
+			return err
+		}
+		status := 0
+		for _, l := range strings.Split(out, "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "status "); ok {
+				status, _ = strconv.Atoi(strings.TrimSpace(v))
+			}
+		}
+		if status == 0 || status >= 400 {
+			return &StepError{Step: StepSmoke, ExitCode: 1, Tail: fmt.Sprintf("smoke %d%s: HTTP status %d", s.Port, p, status)}
+		}
+		if s.Expect != "" && !strings.Contains(out, "expect found") {
+			return &StepError{Step: StepSmoke, ExitCode: 1, Tail: fmt.Sprintf("smoke %d%s: response does not contain %q", s.Port, p, s.Expect)}
+		}
+		r.logf(StepSmoke, "smoke %d%s ok", s.Port, p)
+	}
+	return nil
+}
+
+// testBaseline runs the recipe's test command once and records its exit
+// code and output tail. A non-zero exit is not an error.
+func testBaseline(ctx context.Context, r *runner) (string, error) {
+	r.logf(StepTest, "$ %s", r.o.Recipe.Test)
+	out, code, err := r.exec(ctx, StepTest, envExports(r.o.Recipe.Env)+"cd "+shq(r.o.Workspace)+" && "+r.o.Recipe.Test, stepTimeout)
+	if err != nil {
+		return "", err
+	}
+	r.logf(StepTest, "test exit %d (baseline only)", code)
+	return fmt.Sprintf("exit %d\n%s", code, out), nil
 }
 
 // shq single-quotes s for POSIX sh.

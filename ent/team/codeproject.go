@@ -41,6 +41,12 @@ type CodeProject struct {
 	PublishState map[string]interface{} `json:"publish_state,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeproject.Status `json:"status,omitempty"`
+	// Source holds the value of the "source" field.
+	Source codeproject.Source `json:"source,omitempty"`
+	// RemoteSha holds the value of the "remote_sha" field.
+	RemoteSha string `json:"remote_sha,omitempty"`
+	// CheckedAt holds the value of the "checked_at" field.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// OriginSessionID holds the value of the "origin_session_id" field.
 	OriginSessionID string `json:"origin_session_id,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
@@ -63,9 +69,9 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case codeproject.FieldCurrentEnv:
 			values[i] = new(sql.NullInt64)
-		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
+		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldSource, codeproject.FieldRemoteSha, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case codeproject.FieldCreatedAt, codeproject.FieldUpdatedAt:
+		case codeproject.FieldCheckedAt, codeproject.FieldCreatedAt, codeproject.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
 		case codeproject.FieldID:
 			values[i] = new(uuid.UUID)
@@ -157,6 +163,25 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
 			} else if value.Valid {
 				_m.Status = codeproject.Status(value.String)
+			}
+		case codeproject.FieldSource:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source", values[i])
+			} else if value.Valid {
+				_m.Source = codeproject.Source(value.String)
+			}
+		case codeproject.FieldRemoteSha:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field remote_sha", values[i])
+			} else if value.Valid {
+				_m.RemoteSha = value.String
+			}
+		case codeproject.FieldCheckedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field checked_at", values[i])
+			} else if value.Valid {
+				_m.CheckedAt = new(time.Time)
+				*_m.CheckedAt = value.Time
 			}
 		case codeproject.FieldOriginSessionID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -250,6 +275,17 @@ func (_m *CodeProject) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))
+	builder.WriteString(", ")
+	builder.WriteString("source=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Source))
+	builder.WriteString(", ")
+	builder.WriteString("remote_sha=")
+	builder.WriteString(_m.RemoteSha)
+	builder.WriteString(", ")
+	if v := _m.CheckedAt; v != nil {
+		builder.WriteString("checked_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("origin_session_id=")
 	builder.WriteString(_m.OriginSessionID)

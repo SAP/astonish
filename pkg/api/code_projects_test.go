@@ -27,9 +27,9 @@ type memCodeProjects struct {
 	// failProvenPut makes the next N writes of a Proven env version fail.
 	failProvenPut int
 	mu            sync.Mutex
-	projects map[string]*store.CodeProject
-	envs     map[string]*store.CodeEnvVersion
-	bindings map[string]*store.CodeSessionBinding
+	projects      map[string]*store.CodeProject
+	envs          map[string]*store.CodeEnvVersion
+	bindings      map[string]*store.CodeSessionBinding
 }
 
 func newMemCodeProjects() *memCodeProjects {
@@ -122,6 +122,16 @@ func (m *memCodeProjects) ListEnvVersions(_ context.Context, p string) ([]*store
 		}
 	}
 	return out, nil
+}
+func (m *memCodeProjects) DeleteEnvVersion(_ context.Context, p string, v int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := envKey(p, v)
+	if _, ok := m.envs[k]; !ok {
+		return store.ErrCodeEnvVersionNotFound
+	}
+	delete(m.envs, k)
+	return nil
 }
 func (m *memCodeProjects) BindSession(_ context.Context, b *store.CodeSessionBinding) error {
 	m.mu.Lock()

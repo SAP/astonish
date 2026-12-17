@@ -71,6 +71,15 @@ func Detect(files map[string]bool, readFile func(string) ([]byte, error)) *Recip
 	return r
 }
 
+// DetectRunnable reports whether a detected recipe has something to run or
+// check: ready ports, or install/build commands.
+func DetectRunnable(r *Recipe) bool {
+	if r == nil {
+		return false
+	}
+	return len(r.Ready) > 0 || len(r.Install) > 0 || len(r.Build) > 0
+}
+
 var portPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`--port[= ]+(\d{1,5})\b`),
 	regexp.MustCompile(`(?:^|\s)-p[= ]*(\d{1,5})\b`),

@@ -160,6 +160,48 @@ func (_c *CodeProjectCreate) SetNillableStatus(v *codeproject.Status) *CodeProje
 	return _c
 }
 
+// SetSource sets the "source" field.
+func (_c *CodeProjectCreate) SetSource(v codeproject.Source) *CodeProjectCreate {
+	_c.mutation.SetSource(v)
+	return _c
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableSource(v *codeproject.Source) *CodeProjectCreate {
+	if v != nil {
+		_c.SetSource(*v)
+	}
+	return _c
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_c *CodeProjectCreate) SetRemoteSha(v string) *CodeProjectCreate {
+	_c.mutation.SetRemoteSha(v)
+	return _c
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableRemoteSha(v *string) *CodeProjectCreate {
+	if v != nil {
+		_c.SetRemoteSha(*v)
+	}
+	return _c
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_c *CodeProjectCreate) SetCheckedAt(v time.Time) *CodeProjectCreate {
+	_c.mutation.SetCheckedAt(v)
+	return _c
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableCheckedAt(v *time.Time) *CodeProjectCreate {
+	if v != nil {
+		_c.SetCheckedAt(*v)
+	}
+	return _c
+}
+
 // SetOriginSessionID sets the "origin_session_id" field.
 func (_c *CodeProjectCreate) SetOriginSessionID(v string) *CodeProjectCreate {
 	_c.mutation.SetOriginSessionID(v)
@@ -301,6 +343,14 @@ func (_c *CodeProjectCreate) defaults() {
 		v := codeproject.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.Source(); !ok {
+		v := codeproject.DefaultSource
+		_c.mutation.SetSource(v)
+	}
+	if _, ok := _c.mutation.RemoteSha(); !ok {
+		v := codeproject.DefaultRemoteSha
+		_c.mutation.SetRemoteSha(v)
+	}
 	if _, ok := _c.mutation.CreatedBy(); !ok {
 		v := codeproject.DefaultCreatedBy
 		_c.mutation.SetCreatedBy(v)
@@ -360,6 +410,17 @@ func (_c *CodeProjectCreate) check() error {
 		if err := codeproject.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.Source(); !ok {
+		return &ValidationError{Name: "source", err: errors.New(`team: missing required field "CodeProject.source"`)}
+	}
+	if v, ok := _c.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.RemoteSha(); !ok {
+		return &ValidationError{Name: "remote_sha", err: errors.New(`team: missing required field "CodeProject.remote_sha"`)}
 	}
 	if _, ok := _c.mutation.CreatedBy(); !ok {
 		return &ValidationError{Name: "created_by", err: errors.New(`team: missing required field "CodeProject.created_by"`)}
@@ -454,6 +515,18 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+		_node.Source = value
+	}
+	if value, ok := _c.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+		_node.RemoteSha = value
+	}
+	if value, ok := _c.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+		_node.CheckedAt = &value
 	}
 	if value, ok := _c.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)

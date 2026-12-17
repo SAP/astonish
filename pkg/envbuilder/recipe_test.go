@@ -155,3 +155,80 @@ func TestDetectPython(t *testing.T) {
 		t.Errorf("go = %+v", r3)
 	}
 }
+
+func TestRecipeSmokeAndTestValidate(t *testing.T) {
+	r, err := ParseRecipe([]byte(`version: 1
+test: "npm test"
+smoke:
+  - port: 5173
+    expect: "<title>App</title>"
+  - port: 8080
+    path: /healthz
+`))
+	if err != nil {
+		t.Fatalf("ParseRecipe: %v", err)
+	}
+	if r.Test != "npm test" || len(r.Smoke) != 2 {
+		t.Fatalf("parsed = %+v", r)
+	}
+	if r.Smoke[0].Path != "/" || r.Smoke[1].Path != "/healthz" || r.Smoke[0].Expect != "<title>App</title>" {
+		t.Errorf("smoke defaults/fields: %+v", r.Smoke)
+	}
+	base := *r
+	base.Test = "npm run test:ci"
+	if base.Hash() == r.Hash() {
+		t.Error("hash must include test")
+	}
+	base = *r
+	base.Smoke = []Smoke{{Port: 5173, Path: "/"}}
+	if base.Hash() == r.Hash() {
+		t.Error("hash must include smoke")
+	}
+
+	bad := map[string]string{
+		"smoke port zero": "version: 1\nsmoke: [{port: 0}]\n",
+		"smoke port high": "version: 1\nsmoke: [{port: 65536}]\n",
+		"smoke path":      "version: 1\nsmoke: [{port: 80, path: healthz}]\n",
+		"smoke expect":    "version: 1\nsmoke: [{port: 80, expect: \"" + strings.Repeat("x", 201) + "\"}]\n",
+	}
+	for name, doc := range bad {
+		if _, err := ParseRecipe([]byte(doc)); err == nil || !strings.Contains(err.Error(), "smoke[0]") {
+			t.Errorf("%s: want smoke validation error, got %v", name, err)
+		}
+	}
+	if _, err := ParseRecipe([]byte("version: 1\nsmoke: [{port: 80, expect: \"" + strings.Repeat("x", 200) + "\"}]\n")); err != nil {
+		t.Errorf("200-char expect must be allowed: %v", err)
+	}
+}
+
+func TestLockHashStable(t *testing.T) {
+	reader := func(files map[string]string) func(string) ([]byte, bool) {
+		return func(p string) ([]byte, bool) {
+			s, ok := files[p]
+			return []byte(s), ok
+		}
+	}
+	if h := LockHash(reader(map[string]string{"main.go": "package main"})); h != "" {
+		t.Fatalf("no lockfiles: want empty hash, got %q", h)
+	}
+	a := map[string]string{"go.sum": "x v1\n", "package-lock.json": "{}", "README.md": "ignored"}
+	h1 := LockHash(reader(a))
+	if h1 == "" || len(h1) != 64 || LockHash(reader(a)) != h1 {
+		t.Fatalf("hash not stable: %q", h1)
+	}
+	a["README.md"] = "changed"
+	if LockHash(reader(a)) != h1 {
+		t.Error("non-lockfile change must not change the hash")
+	}
+	a["go.sum"] = "x v2\n"
+	if LockHash(reader(a)) == h1 {
+		t.Error("lockfile content change must change the hash")
+	}
+	// The same bytes under a different lockfile name hash differently.
+	if LockHash(reader(map[string]string{"yarn.lock": "z"})) == LockHash(reader(map[string]string{"uv.lock": "z"})) {
+		t.Error("path must be part of the hash")
+	}
+	if !DetectRunnable(&Recipe{Install: []string{"npm ci"}}) || DetectRunnable(&Recipe{Version: 1}) || DetectRunnable(nil) {
+		t.Error("DetectRunnable")
+	}
+}

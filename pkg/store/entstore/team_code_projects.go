@@ -61,6 +61,13 @@ func codeProjectStatus(s store.CodeProjectStatus) teamcodeproject.Status {
 	return teamcodeproject.Status(s)
 }
 
+func codeProjectSource(s store.CodeProjectSource) teamcodeproject.Source {
+	if s == "" {
+		return teamcodeproject.SourcePublish
+	}
+	return teamcodeproject.Source(s)
+}
+
 func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.ID = row.ID.String()
 	p.Slug = row.Slug
@@ -74,6 +81,12 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.CurrentEnv = row.CurrentEnv
 	p.Status = store.CodeProjectStatus(row.Status)
 	p.Publish = codePublishStateFromMap(row.PublishState)
+	p.Source = store.CodeProjectSource(row.Source)
+	if p.Source == "" {
+		p.Source = store.CodeSourcePublish
+	}
+	p.RemoteSHA = row.RemoteSha
+	p.CheckedAt = row.CheckedAt
 	p.OriginSessionID = row.OriginSessionID
 	p.CreatedBy = row.CreatedBy
 	p.CreatedAt = row.CreatedAt
@@ -103,6 +116,9 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 	if err := teamcodeproject.StatusValidator(codeProjectStatus(p.Status)); err != nil {
 		return err
 	}
+	if err := teamcodeproject.SourceValidator(codeProjectSource(p.Source)); err != nil {
+		return err
+	}
 	row, err := s.client.CodeProject.Create().
 		SetID(id).
 		SetSlug(p.Slug).
@@ -116,6 +132,9 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
 		SetStatus(codeProjectStatus(p.Status)).
+		SetSource(codeProjectSource(p.Source)).
+		SetRemoteSha(p.RemoteSHA).
+		SetNillableCheckedAt(p.CheckedAt).
 		SetOriginSessionID(p.OriginSessionID).
 		SetCreatedBy(p.CreatedBy).
 		Save(ctx)
@@ -180,6 +199,8 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	upd := s.client.CodeProject.UpdateOneID(uid).
 		SetName(p.Name).
 		SetStatus(codeProjectStatus(p.Status)).
+		SetSource(codeProjectSource(p.Source)).
+		SetRemoteSha(p.RemoteSHA).
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
 		SetOriginSessionID(p.OriginSessionID).
@@ -190,6 +211,11 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 		SetPrivate(p.Private)
 	if p.DefaultBranch != "" {
 		upd = upd.SetDefaultBranch(p.DefaultBranch)
+	}
+	if p.CheckedAt != nil {
+		upd = upd.SetCheckedAt(*p.CheckedAt)
+	} else {
+		upd = upd.ClearCheckedAt()
 	}
 	row, err := upd.Save(ctx)
 	if teament.IsNotFound(err) {
@@ -253,6 +279,9 @@ func fillCodeEnvVersion(v *store.CodeEnvVersion, row *teament.CodeEnvVersion) {
 	v.EnvYAMLHash = row.EnvYamlHash
 	v.SizeBytes = row.SizeBytes
 	v.Status = store.CodeEnvStatus(row.Status)
+	v.Reason = row.Reason
+	v.LockHash = row.LockHash
+	v.TestBaseline = row.TestBaseline
 	v.ProofLog = row.ProofLog
 	v.ProvenAt = row.ProvenAt
 	v.CreatedAt = row.CreatedAt
@@ -294,6 +323,9 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetEnvYamlHash(v.EnvYAMLHash).
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
+			SetReason(v.Reason).
+			SetLockHash(v.LockHash).
+			SetTestBaseline(v.TestBaseline).
 			SetProofLog(v.ProofLog)
 		if v.ProvenAt != nil {
 			upd = upd.SetProvenAt(*v.ProvenAt)
@@ -312,6 +344,9 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetEnvYamlHash(v.EnvYAMLHash).
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
+			SetReason(v.Reason).
+			SetLockHash(v.LockHash).
+			SetTestBaseline(v.TestBaseline).
 			SetProofLog(v.ProofLog).
 			SetNillableProvenAt(v.ProvenAt)
 		if strings.TrimSpace(v.ID) != "" {
@@ -368,6 +403,24 @@ func (s *teamCodeProjectStore) ListEnvVersions(ctx context.Context, projectID st
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// DeleteEnvVersion removes the (project, version) row.
+func (s *teamCodeProjectStore) DeleteEnvVersion(ctx context.Context, projectID string, version int) error {
+	pid, err := codeProjectUUID(projectID)
+	if err != nil {
+		return err
+	}
+	n, err := s.client.CodeEnvVersion.Delete().
+		Where(teamcodeenvversion.ProjectIDEQ(pid), teamcodeenvversion.VersionEQ(version)).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrCodeEnvVersionNotFound
+	}
+	return nil
 }
 
 func fillCodeSessionBinding(b *store.CodeSessionBinding, row *teament.CodeSessionBinding) {

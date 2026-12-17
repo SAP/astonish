@@ -43,8 +43,16 @@ func (CodeProject) Fields() []ent.Field {
 		field.JSON("publish_state", map[string]any{}).
 			Optional(),
 		field.Enum("status").
-			Values("publishing", "ready", "failed").
+			Values("publishing", "ready", "failed", "awaiting_merge").
 			Default("publishing"),
+		field.Enum("source").
+			Values("publish", "import").
+			Default("publish"),
+		field.String("remote_sha").
+			Default(""),
+		field.Time("checked_at").
+			Optional().
+			Nillable(),
 		field.String("origin_session_id").
 			Optional(),
 		field.String("created_by").

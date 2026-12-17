@@ -317,3 +317,103 @@ func TestProveNoReadyChecksVerifiesCheckout(t *testing.T) {
 		t.Error("start should not run without ready checks")
 	}
 }
+
+func TestProveSmokeFailureFailsProof(t *testing.T) {
+	m := mock.New()
+	// Smoke rule first: the smoke script also contains "curl".
+	script(m,
+		scripted{match: "-m 10", result: sandbox.ExecResult{Stdout: []byte("status 200\nexpect missing\n")}},
+		scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}},
+	)
+	o := testOptions(t, m)
+	o.Recipe.Smoke = []Smoke{{Port: 5173, Path: "/", Expect: "Hello"}}
+	res, err := ProveWith(context.Background(), o, []string{"@base", "l"})
+	var se *StepError
+	if !errors.As(err, &se) || se.Step != StepSmoke || !strings.Contains(se.Tail, "Hello") {
+		t.Fatalf("err = %#v", err)
+	}
+	if !strings.Contains(res.Log, "port 5173/ ready") {
+		t.Errorf("ready must run before smoke: %q", res.Log)
+	}
+	cmds := execScripts(m)
+	if i := indexOf(cmds, "-m 10"); i < 0 || !strings.Contains(cmds[i], "'http://127.0.0.1:5173/'") || !strings.Contains(cmds[i], "'Hello'") {
+		t.Fatalf("smoke script: %v", cmds)
+	}
+
+	// A >= 400 status also fails, even with the body matching.
+	m2 := mock.New()
+	script(m2,
+		scripted{match: "-m 10", result: sandbox.ExecResult{Stdout: []byte("status 404\nexpect found\n")}},
+		scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}},
+	)
+	o2 := testOptions(t, m2)
+	o2.Recipe.Smoke = []Smoke{{Port: 5173, Path: "/x", Expect: "Hello"}}
+	if _, err := ProveWith(context.Background(), o2, []string{"@base", "l"}); !errors.As(err, &se) || se.Step != StepSmoke || !strings.Contains(se.Tail, "404") {
+		t.Fatalf("404 err = %#v", err)
+	}
+
+	// Passing smoke logs ok.
+	m3 := mock.New()
+	script(m3,
+		scripted{match: "-m 10", result: sandbox.ExecResult{Stdout: []byte("status 200\nexpect found\n")}},
+		scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}},
+	)
+	o3 := testOptions(t, m3)
+	o3.Recipe.Smoke = []Smoke{{Port: 5173, Path: "/", Expect: "Hello"}}
+	res3, err := ProveWith(context.Background(), o3, []string{"@base", "l"})
+	if err != nil || !strings.Contains(res3.Log, "smoke 5173/ ok") {
+		t.Fatalf("passing smoke: %v\n%s", err, res3.Log)
+	}
+}
+
+func TestProveTestCommandRecordsBaselineWithoutFailing(t *testing.T) {
+	m := mock.New()
+	script(m,
+		scripted{match: "npm test", result: sandbox.ExecResult{ExitCode: 3, Stdout: []byte("2 failing\n")}},
+		scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}},
+	)
+	o := testOptions(t, m)
+	o.Recipe.Test = "npm test"
+	res, err := ProveWith(context.Background(), o, []string{"@base", "l"})
+	if err != nil {
+		t.Fatalf("test failure must not fail proof: %v", err)
+	}
+	if res.TestBaseline != "exit 3\n2 failing" {
+		t.Errorf("baseline = %q", res.TestBaseline)
+	}
+	cmds := execScripts(m)
+	if i := indexOf(cmds, "npm test"); i < 0 || !strings.Contains(cmds[i], "cd '/root/workspace' && npm test") || i < indexOf(cmds, "http://127.0.0.1:5173/") {
+		t.Errorf("test cmd: %v", cmds)
+	}
+
+	// No ready checks: checkout proof, then still the test command.
+	m2 := mock.New()
+	script(m2, scripted{match: "npm test", result: sandbox.ExecResult{Stdout: []byte("ok\n")}})
+	o2 := testOptions(t, m2)
+	o2.Recipe.Ready = nil
+	o2.Recipe.Test = "npm test"
+	res2, err := ProveWith(context.Background(), o2, []string{"@base", "l"})
+	if err != nil || res2.TestBaseline != "exit 0\nok" || !strings.Contains(res2.Log, "no ready checks declared") {
+		t.Fatalf("no-ready test: %v %+v", err, res2)
+	}
+}
+
+func TestProveWrapperUnchanged(t *testing.T) {
+	m := mock.New()
+	script(m, scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}})
+	o := testOptions(t, m)
+	o.Recipe.Test = "npm test"
+	log, err := Prove(context.Background(), o, []string{"@base", "l"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log, "port 5173/ ready") || !strings.Contains(log, "[test]") {
+		t.Errorf("log = %q", log)
+	}
+	if _, err := Prove(context.Background(), o, nil); err == nil {
+		t.Error("empty chain must fail")
+	}
+	if len(m.DestroySessionCalls()) != 1 {
+		t.Error("prover not destroyed")
+	}
+}

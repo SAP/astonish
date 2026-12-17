@@ -188,3 +188,85 @@ func TestPollDeviceTerminalErrorIsFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestListReposUserAndOrg(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "full_name": "o/a", "name": "a", "default_branch": "main", "owner": map[string]string{"login": "o"}}})
+	}))
+	defer srv.Close()
+	c := testConfig(srv).WithToken("tok")
+	repos, err := c.ListRepos(context.Background(), "me", true)
+	if err != nil || len(repos) != 1 || repos[0].FullName != "o/a" || repos[0].DefaultBranch != "main" {
+		t.Fatalf("user repos %+v %v", repos, err)
+	}
+	if _, err := c.ListRepos(context.Background(), "my org", false); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"GET /user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100",
+		"GET /orgs/my%20org/repos?per_page=100&sort=updated",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("paths\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestCreateGetListPulls(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath())
+		pr := map[string]any{"number": 7, "html_url": "https://gh/o/a/pull/7", "state": "open", "merged": false, "head": map[string]string{"ref": "astonish/onboarding"}, "base": map[string]string{"ref": "main"}}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/o/a/pulls":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["head"] != "astonish/onboarding" || body["base"] != "main" || body["title"] != "T" || body["body"] != "B" {
+				t.Errorf("bad body %v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(pr)
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"message":"A pull request already exists"}`))
+		case r.URL.Path == "/repos/o/a/pulls/7":
+			pr["state"], pr["merged"] = "closed", true
+			_ = json.NewEncoder(w).Encode(pr)
+		case r.URL.Path == "/repos/o/a/pulls":
+			if r.URL.Query().Get("head") != "o:astonish/onboarding" || r.URL.Query().Get("state") != "all" {
+				t.Errorf("bad query %v", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode([]any{pr})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := testConfig(srv).WithToken("tok")
+	ctx := context.Background()
+
+	p, err := c.CreatePull(ctx, "o", "a", "astonish/onboarding", "main", "T", "B")
+	if err != nil || p.Number != 7 || p.HTMLURL != "https://gh/o/a/pull/7" || p.Head.Ref != "astonish/onboarding" || p.Base.Ref != "main" || p.State != "open" {
+		t.Fatalf("create %+v %v", p, err)
+	}
+	_, err = c.CreatePull(ctx, "o", "dup", "h", "main", "T", "B")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || !strings.Contains(ae.Message, "already exists") {
+		t.Fatalf("422 not surfaced as *APIError: %#v", err)
+	}
+	g, err := c.GetPull(ctx, "o", "a", 7)
+	if err != nil || !g.Merged || g.State != "closed" {
+		t.Fatalf("get %+v %v", g, err)
+	}
+	ps, err := c.ListPulls(ctx, "o", "a", "o:astonish/onboarding", "all")
+	if err != nil || len(ps) != 1 || ps[0].Number != 7 {
+		t.Fatalf("list %+v %v", ps, err)
+	}
+	if _, err := c.GetPull(ctx, "we ird", "re/po", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want not found, got %v", err)
+	}
+	if last := got[len(got)-1]; last != "GET /repos/we%20ird/re%2Fpo/pulls/1" {
+		t.Fatalf("path not escaped: %s", last)
+	}
+}

@@ -44,7 +44,23 @@ type Recipe struct {
 	Start      string            `yaml:"start,omitempty"` // default StartScript
 	Ready      []Ready           `yaml:"ready,omitempty"`
 	Env        map[string]string `yaml:"env,omitempty"` // non-secret only
+	// Test is an optional command whose result is recorded as a baseline
+	// during Prove; it never fails the proof.
+	Test string `yaml:"test,omitempty"`
+	// Smoke declares HTTP checks run after the ready checks; any failure
+	// fails the proof.
+	Smoke []Smoke `yaml:"smoke,omitempty"`
 }
+
+// Smoke is an HTTP GET against a port inside the sandbox that must answer
+// with status < 400 and (when Expect is set) a body containing Expect.
+type Smoke struct {
+	Port   int    `yaml:"port"`
+	Path   string `yaml:"path,omitempty"` // default "/"
+	Expect string `yaml:"expect,omitempty"`
+}
+
+const maxSmokeExpect = 200
 
 var (
 	packageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*$`)
@@ -88,6 +104,17 @@ func (r *Recipe) Validate() error {
 			return fmt.Errorf("%s: ready[%d]: negative timeout", RecipePath, i)
 		}
 	}
+	for i, s := range r.Smoke {
+		if s.Port < 1 || s.Port > 65535 {
+			return fmt.Errorf("%s: smoke[%d]: port %d out of range 1..65535", RecipePath, i, s.Port)
+		}
+		if s.Path != "" && !strings.HasPrefix(s.Path, "/") {
+			return fmt.Errorf("%s: smoke[%d]: path must start with /", RecipePath, i)
+		}
+		if len(s.Expect) > maxSmokeExpect {
+			return fmt.Errorf("%s: smoke[%d]: expect longer than %d characters", RecipePath, i, maxSmokeExpect)
+		}
+	}
 	for k := range r.Env {
 		if !envKeyRE.MatchString(k) {
 			return fmt.Errorf("%s: invalid env key %q", RecipePath, k)
@@ -116,6 +143,11 @@ func (r *Recipe) applyDefaults() {
 			r.Ready[i].TimeoutSec = defaultReadyTimeout
 		}
 	}
+	for i := range r.Smoke {
+		if r.Smoke[i].Path == "" {
+			r.Smoke[i].Path = defaultReadyPath
+		}
+	}
 }
 
 // Marshal renders the recipe as YAML (map keys are emitted sorted, so the
@@ -137,6 +169,7 @@ func (r *Recipe) Marshal() ([]byte, error) {
 func (r *Recipe) Hash() string {
 	c := *r
 	c.Ready = append([]Ready(nil), r.Ready...)
+	c.Smoke = append([]Smoke(nil), r.Smoke...)
 	c.applyDefaults()
 	b, err := c.Marshal()
 	if err != nil {
@@ -144,6 +177,41 @@ func (r *Recipe) Hash() string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// LockfilePaths lists the workspace-relative files whose content determines
+// the installed dependencies and toolchains; a change in any of them means
+// the environment should be rebuilt.
+func LockfilePaths() []string {
+	return []string{
+		"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "uv.lock",
+		"poetry.lock", "requirements.txt", "Pipfile.lock", "Gemfile.lock",
+		"Cargo.lock", "composer.lock", ".tool-versions", ".nvmrc",
+		".python-version", "mise.toml",
+	}
+}
+
+// LockHash returns the hex sha256 over "path\x00content\x00" for every
+// present LockfilePaths entry, in order. read reports whether the path
+// exists. Returns "" when no lockfile is present.
+func LockHash(read func(string) ([]byte, bool)) string {
+	h := sha256.New()
+	found := false
+	for _, p := range LockfilePaths() {
+		b, ok := read(p)
+		if !ok {
+			continue
+		}
+		found = true
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+		h.Write(b)
+		h.Write([]byte{0})
+	}
+	if !found {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // looksSecretKey is a conservative heuristic for env keys that carry secrets.

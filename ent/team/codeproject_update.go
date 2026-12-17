@@ -187,6 +187,54 @@ func (_u *CodeProjectUpdate) SetNillableStatus(v *codeproject.Status) *CodeProje
 	return _u
 }
 
+// SetSource sets the "source" field.
+func (_u *CodeProjectUpdate) SetSource(v codeproject.Source) *CodeProjectUpdate {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableSource(v *codeproject.Source) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetSource(*v)
+	}
+	return _u
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_u *CodeProjectUpdate) SetRemoteSha(v string) *CodeProjectUpdate {
+	_u.mutation.SetRemoteSha(v)
+	return _u
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableRemoteSha(v *string) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetRemoteSha(*v)
+	}
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *CodeProjectUpdate) SetCheckedAt(v time.Time) *CodeProjectUpdate {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableCheckedAt(v *time.Time) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *CodeProjectUpdate) ClearCheckedAt() *CodeProjectUpdate {
+	_u.mutation.ClearCheckedAt()
+	return _u
+}
+
 // SetOriginSessionID sets the "origin_session_id" field.
 func (_u *CodeProjectUpdate) SetOriginSessionID(v string) *CodeProjectUpdate {
 	_u.mutation.SetOriginSessionID(v)
@@ -280,6 +328,11 @@ func (_u *CodeProjectUpdate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -333,6 +386,18 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(codeproject.FieldCheckedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)
@@ -525,6 +590,54 @@ func (_u *CodeProjectUpdateOne) SetNillableStatus(v *codeproject.Status) *CodePr
 	return _u
 }
 
+// SetSource sets the "source" field.
+func (_u *CodeProjectUpdateOne) SetSource(v codeproject.Source) *CodeProjectUpdateOne {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableSource(v *codeproject.Source) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetSource(*v)
+	}
+	return _u
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_u *CodeProjectUpdateOne) SetRemoteSha(v string) *CodeProjectUpdateOne {
+	_u.mutation.SetRemoteSha(v)
+	return _u
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableRemoteSha(v *string) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetRemoteSha(*v)
+	}
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *CodeProjectUpdateOne) SetCheckedAt(v time.Time) *CodeProjectUpdateOne {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableCheckedAt(v *time.Time) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *CodeProjectUpdateOne) ClearCheckedAt() *CodeProjectUpdateOne {
+	_u.mutation.ClearCheckedAt()
+	return _u
+}
+
 // SetOriginSessionID sets the "origin_session_id" field.
 func (_u *CodeProjectUpdateOne) SetOriginSessionID(v string) *CodeProjectUpdateOne {
 	_u.mutation.SetOriginSessionID(v)
@@ -631,6 +744,11 @@ func (_u *CodeProjectUpdateOne) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -701,6 +819,18 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(codeproject.FieldCheckedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)

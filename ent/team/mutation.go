@@ -18994,6 +18994,9 @@ type CodeEnvVersionMutation struct {
 	size_bytes        *int64
 	addsize_bytes     *int64
 	status            *codeenvversion.Status
+	reason            *string
+	lock_hash         *string
+	test_baseline     *string
 	proof_log         *string
 	proven_at         *time.Time
 	created_at        *time.Time
@@ -19500,6 +19503,127 @@ func (m *CodeEnvVersionMutation) ResetStatus() {
 	m.status = nil
 }
 
+// SetReason sets the "reason" field.
+func (m *CodeEnvVersionMutation) SetReason(s string) {
+	m.reason = &s
+}
+
+// Reason returns the value of the "reason" field in the mutation.
+func (m *CodeEnvVersionMutation) Reason() (r string, exists bool) {
+	v := m.reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReason returns the old "reason" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReason: %w", err)
+	}
+	return oldValue.Reason, nil
+}
+
+// ResetReason resets all changes to the "reason" field.
+func (m *CodeEnvVersionMutation) ResetReason() {
+	m.reason = nil
+}
+
+// SetLockHash sets the "lock_hash" field.
+func (m *CodeEnvVersionMutation) SetLockHash(s string) {
+	m.lock_hash = &s
+}
+
+// LockHash returns the value of the "lock_hash" field in the mutation.
+func (m *CodeEnvVersionMutation) LockHash() (r string, exists bool) {
+	v := m.lock_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLockHash returns the old "lock_hash" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldLockHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLockHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLockHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLockHash: %w", err)
+	}
+	return oldValue.LockHash, nil
+}
+
+// ResetLockHash resets all changes to the "lock_hash" field.
+func (m *CodeEnvVersionMutation) ResetLockHash() {
+	m.lock_hash = nil
+}
+
+// SetTestBaseline sets the "test_baseline" field.
+func (m *CodeEnvVersionMutation) SetTestBaseline(s string) {
+	m.test_baseline = &s
+}
+
+// TestBaseline returns the value of the "test_baseline" field in the mutation.
+func (m *CodeEnvVersionMutation) TestBaseline() (r string, exists bool) {
+	v := m.test_baseline
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTestBaseline returns the old "test_baseline" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldTestBaseline(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTestBaseline is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTestBaseline requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTestBaseline: %w", err)
+	}
+	return oldValue.TestBaseline, nil
+}
+
+// ClearTestBaseline clears the value of the "test_baseline" field.
+func (m *CodeEnvVersionMutation) ClearTestBaseline() {
+	m.test_baseline = nil
+	m.clearedFields[codeenvversion.FieldTestBaseline] = struct{}{}
+}
+
+// TestBaselineCleared returns if the "test_baseline" field was cleared in this mutation.
+func (m *CodeEnvVersionMutation) TestBaselineCleared() bool {
+	_, ok := m.clearedFields[codeenvversion.FieldTestBaseline]
+	return ok
+}
+
+// ResetTestBaseline resets all changes to the "test_baseline" field.
+func (m *CodeEnvVersionMutation) ResetTestBaseline() {
+	m.test_baseline = nil
+	delete(m.clearedFields, codeenvversion.FieldTestBaseline)
+}
+
 // SetProofLog sets the "proof_log" field.
 func (m *CodeEnvVersionMutation) SetProofLog(s string) {
 	m.proof_log = &s
@@ -19668,7 +19792,7 @@ func (m *CodeEnvVersionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeEnvVersionMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 15)
 	if m.project_id != nil {
 		fields = append(fields, codeenvversion.FieldProjectID)
 	}
@@ -19695,6 +19819,15 @@ func (m *CodeEnvVersionMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, codeenvversion.FieldStatus)
+	}
+	if m.reason != nil {
+		fields = append(fields, codeenvversion.FieldReason)
+	}
+	if m.lock_hash != nil {
+		fields = append(fields, codeenvversion.FieldLockHash)
+	}
+	if m.test_baseline != nil {
+		fields = append(fields, codeenvversion.FieldTestBaseline)
 	}
 	if m.proof_log != nil {
 		fields = append(fields, codeenvversion.FieldProofLog)
@@ -19731,6 +19864,12 @@ func (m *CodeEnvVersionMutation) Field(name string) (ent.Value, bool) {
 		return m.SizeBytes()
 	case codeenvversion.FieldStatus:
 		return m.Status()
+	case codeenvversion.FieldReason:
+		return m.Reason()
+	case codeenvversion.FieldLockHash:
+		return m.LockHash()
+	case codeenvversion.FieldTestBaseline:
+		return m.TestBaseline()
 	case codeenvversion.FieldProofLog:
 		return m.ProofLog()
 	case codeenvversion.FieldProvenAt:
@@ -19764,6 +19903,12 @@ func (m *CodeEnvVersionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldSizeBytes(ctx)
 	case codeenvversion.FieldStatus:
 		return m.OldStatus(ctx)
+	case codeenvversion.FieldReason:
+		return m.OldReason(ctx)
+	case codeenvversion.FieldLockHash:
+		return m.OldLockHash(ctx)
+	case codeenvversion.FieldTestBaseline:
+		return m.OldTestBaseline(ctx)
 	case codeenvversion.FieldProofLog:
 		return m.OldProofLog(ctx)
 	case codeenvversion.FieldProvenAt:
@@ -19841,6 +19986,27 @@ func (m *CodeEnvVersionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStatus(v)
+		return nil
+	case codeenvversion.FieldReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReason(v)
+		return nil
+	case codeenvversion.FieldLockHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLockHash(v)
+		return nil
+	case codeenvversion.FieldTestBaseline:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTestBaseline(v)
 		return nil
 	case codeenvversion.FieldProofLog:
 		v, ok := value.(string)
@@ -19923,6 +20089,9 @@ func (m *CodeEnvVersionMutation) ClearedFields() []string {
 	if m.FieldCleared(codeenvversion.FieldLayerChain) {
 		fields = append(fields, codeenvversion.FieldLayerChain)
 	}
+	if m.FieldCleared(codeenvversion.FieldTestBaseline) {
+		fields = append(fields, codeenvversion.FieldTestBaseline)
+	}
 	if m.FieldCleared(codeenvversion.FieldProofLog) {
 		fields = append(fields, codeenvversion.FieldProofLog)
 	}
@@ -19945,6 +20114,9 @@ func (m *CodeEnvVersionMutation) ClearField(name string) error {
 	switch name {
 	case codeenvversion.FieldLayerChain:
 		m.ClearLayerChain()
+		return nil
+	case codeenvversion.FieldTestBaseline:
+		m.ClearTestBaseline()
 		return nil
 	case codeenvversion.FieldProofLog:
 		m.ClearProofLog()
@@ -19986,6 +20158,15 @@ func (m *CodeEnvVersionMutation) ResetField(name string) error {
 		return nil
 	case codeenvversion.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case codeenvversion.FieldReason:
+		m.ResetReason()
+		return nil
+	case codeenvversion.FieldLockHash:
+		m.ResetLockHash()
+		return nil
+	case codeenvversion.FieldTestBaseline:
+		m.ResetTestBaseline()
 		return nil
 	case codeenvversion.FieldProofLog:
 		m.ResetProofLog()
@@ -20066,6 +20247,9 @@ type CodeProjectMutation struct {
 	addcurrent_env    *int
 	publish_state     *map[string]interface{}
 	status            *codeproject.Status
+	source            *codeproject.Source
+	remote_sha        *string
+	checked_at        *time.Time
 	origin_session_id *string
 	created_by        *string
 	created_at        *time.Time
@@ -20609,6 +20793,127 @@ func (m *CodeProjectMutation) ResetStatus() {
 	m.status = nil
 }
 
+// SetSource sets the "source" field.
+func (m *CodeProjectMutation) SetSource(c codeproject.Source) {
+	m.source = &c
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *CodeProjectMutation) Source() (r codeproject.Source, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldSource(ctx context.Context) (v codeproject.Source, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *CodeProjectMutation) ResetSource() {
+	m.source = nil
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (m *CodeProjectMutation) SetRemoteSha(s string) {
+	m.remote_sha = &s
+}
+
+// RemoteSha returns the value of the "remote_sha" field in the mutation.
+func (m *CodeProjectMutation) RemoteSha() (r string, exists bool) {
+	v := m.remote_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRemoteSha returns the old "remote_sha" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldRemoteSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRemoteSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRemoteSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRemoteSha: %w", err)
+	}
+	return oldValue.RemoteSha, nil
+}
+
+// ResetRemoteSha resets all changes to the "remote_sha" field.
+func (m *CodeProjectMutation) ResetRemoteSha() {
+	m.remote_sha = nil
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (m *CodeProjectMutation) SetCheckedAt(t time.Time) {
+	m.checked_at = &t
+}
+
+// CheckedAt returns the value of the "checked_at" field in the mutation.
+func (m *CodeProjectMutation) CheckedAt() (r time.Time, exists bool) {
+	v := m.checked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCheckedAt returns the old "checked_at" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldCheckedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCheckedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCheckedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCheckedAt: %w", err)
+	}
+	return oldValue.CheckedAt, nil
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (m *CodeProjectMutation) ClearCheckedAt() {
+	m.checked_at = nil
+	m.clearedFields[codeproject.FieldCheckedAt] = struct{}{}
+}
+
+// CheckedAtCleared returns if the "checked_at" field was cleared in this mutation.
+func (m *CodeProjectMutation) CheckedAtCleared() bool {
+	_, ok := m.clearedFields[codeproject.FieldCheckedAt]
+	return ok
+}
+
+// ResetCheckedAt resets all changes to the "checked_at" field.
+func (m *CodeProjectMutation) ResetCheckedAt() {
+	m.checked_at = nil
+	delete(m.clearedFields, codeproject.FieldCheckedAt)
+}
+
 // SetOriginSessionID sets the "origin_session_id" field.
 func (m *CodeProjectMutation) SetOriginSessionID(s string) {
 	m.origin_session_id = &s
@@ -20800,7 +21105,7 @@ func (m *CodeProjectMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeProjectMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 18)
 	if m.slug != nil {
 		fields = append(fields, codeproject.FieldSlug)
 	}
@@ -20833,6 +21138,15 @@ func (m *CodeProjectMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, codeproject.FieldStatus)
+	}
+	if m.source != nil {
+		fields = append(fields, codeproject.FieldSource)
+	}
+	if m.remote_sha != nil {
+		fields = append(fields, codeproject.FieldRemoteSha)
+	}
+	if m.checked_at != nil {
+		fields = append(fields, codeproject.FieldCheckedAt)
 	}
 	if m.origin_session_id != nil {
 		fields = append(fields, codeproject.FieldOriginSessionID)
@@ -20876,6 +21190,12 @@ func (m *CodeProjectMutation) Field(name string) (ent.Value, bool) {
 		return m.PublishState()
 	case codeproject.FieldStatus:
 		return m.Status()
+	case codeproject.FieldSource:
+		return m.Source()
+	case codeproject.FieldRemoteSha:
+		return m.RemoteSha()
+	case codeproject.FieldCheckedAt:
+		return m.CheckedAt()
 	case codeproject.FieldOriginSessionID:
 		return m.OriginSessionID()
 	case codeproject.FieldCreatedBy:
@@ -20915,6 +21235,12 @@ func (m *CodeProjectMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldPublishState(ctx)
 	case codeproject.FieldStatus:
 		return m.OldStatus(ctx)
+	case codeproject.FieldSource:
+		return m.OldSource(ctx)
+	case codeproject.FieldRemoteSha:
+		return m.OldRemoteSha(ctx)
+	case codeproject.FieldCheckedAt:
+		return m.OldCheckedAt(ctx)
 	case codeproject.FieldOriginSessionID:
 		return m.OldOriginSessionID(ctx)
 	case codeproject.FieldCreatedBy:
@@ -21009,6 +21335,27 @@ func (m *CodeProjectMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetStatus(v)
 		return nil
+	case codeproject.FieldSource:
+		v, ok := value.(codeproject.Source)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
+		return nil
+	case codeproject.FieldRemoteSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRemoteSha(v)
+		return nil
+	case codeproject.FieldCheckedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCheckedAt(v)
+		return nil
 	case codeproject.FieldOriginSessionID:
 		v, ok := value.(string)
 		if !ok {
@@ -21085,6 +21432,9 @@ func (m *CodeProjectMutation) ClearedFields() []string {
 	if m.FieldCleared(codeproject.FieldPublishState) {
 		fields = append(fields, codeproject.FieldPublishState)
 	}
+	if m.FieldCleared(codeproject.FieldCheckedAt) {
+		fields = append(fields, codeproject.FieldCheckedAt)
+	}
 	if m.FieldCleared(codeproject.FieldOriginSessionID) {
 		fields = append(fields, codeproject.FieldOriginSessionID)
 	}
@@ -21104,6 +21454,9 @@ func (m *CodeProjectMutation) ClearField(name string) error {
 	switch name {
 	case codeproject.FieldPublishState:
 		m.ClearPublishState()
+		return nil
+	case codeproject.FieldCheckedAt:
+		m.ClearCheckedAt()
 		return nil
 	case codeproject.FieldOriginSessionID:
 		m.ClearOriginSessionID()
@@ -21148,6 +21501,15 @@ func (m *CodeProjectMutation) ResetField(name string) error {
 		return nil
 	case codeproject.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case codeproject.FieldSource:
+		m.ResetSource()
+		return nil
+	case codeproject.FieldRemoteSha:
+		m.ResetRemoteSha()
+		return nil
+	case codeproject.FieldCheckedAt:
+		m.ResetCheckedAt()
 		return nil
 	case codeproject.FieldOriginSessionID:
 		m.ResetOriginSessionID()

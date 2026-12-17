@@ -223,6 +223,144 @@ func TestCodeEnvVersionUpsertAndList(t *testing.T) {
 	}
 }
 
+func TestCodeProjectImportFieldsRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+
+	legacy := newTestCodeProject("legacy")
+	if err := cp.CreateProject(ctx, legacy); err != nil {
+		t.Fatalf("CreateProject legacy: %v", err)
+	}
+	if legacy.Source != store.CodeSourcePublish || legacy.RemoteSHA != "" || legacy.CheckedAt != nil {
+		t.Fatalf("legacy defaults: source=%q remote=%q checked=%v", legacy.Source, legacy.RemoteSHA, legacy.CheckedAt)
+	}
+	if legacy.Publish.EffectiveKind() != store.CodeJobPublish {
+		t.Fatalf("legacy EffectiveKind = %q", legacy.Publish.EffectiveKind())
+	}
+
+	checked := time.Now().UTC().Truncate(time.Second)
+	p := newTestCodeProject("imported")
+	p.Source = store.CodeSourceImport
+	p.Status = store.CodeProjectAwaitingMerge
+	p.RemoteSHA = "sha-create"
+	p.CheckedAt = &checked
+	p.Publish = store.CodePublishState{
+		Kind:     store.CodeJobImport,
+		Reason:   "import",
+		PRNumber: 7,
+		PRURL:    "https://github.com/octo/imported/pull/7",
+		PRBranch: "astonish/onboarding",
+		Steps:    []store.CodePublishStep{{ID: store.CodeStepMerge, Status: store.CodeStepWaiting}},
+	}
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.Source != store.CodeSourceImport || got.Status != store.CodeProjectAwaitingMerge || got.RemoteSHA != "sha-create" ||
+		got.CheckedAt == nil || !got.CheckedAt.Equal(checked) {
+		t.Fatalf("create round-trip mismatch: %+v", got)
+	}
+	if got.Publish.EffectiveKind() != store.CodeJobImport || got.Publish.PRNumber != 7 || got.Publish.PRURL != p.Publish.PRURL ||
+		got.Publish.PRBranch != "astonish/onboarding" || got.Publish.Reason != "import" ||
+		len(got.Publish.Steps) != 1 || got.Publish.Steps[0].Status != store.CodeStepWaiting {
+		t.Fatalf("publish state mismatch: %+v", got.Publish)
+	}
+
+	later := checked.Add(time.Minute)
+	got.Status = store.CodeProjectReady
+	got.RemoteSHA = "sha-update"
+	got.CheckedAt = &later
+	got.Publish.Kind = store.CodeJobRebuild
+	got.Publish.Reason = "lockfile changed"
+	got.Publish.SourceSHA = "sha-update"
+	got.Publish.RepairAttempts = 2
+	got.Publish.OnboardNote = "done"
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	again, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject after update: %v", err)
+	}
+	if again.Source != store.CodeSourceImport || again.Status != store.CodeProjectReady || again.RemoteSHA != "sha-update" ||
+		again.CheckedAt == nil || !again.CheckedAt.Equal(later) {
+		t.Fatalf("update round-trip mismatch: %+v", again)
+	}
+	if again.Publish.EffectiveKind() != store.CodeJobRebuild || again.Publish.Reason != "lockfile changed" ||
+		again.Publish.SourceSHA != "sha-update" || again.Publish.RepairAttempts != 2 || again.Publish.OnboardNote != "done" ||
+		again.Publish.PRNumber != 7 {
+		t.Fatalf("publish state after update mismatch: %+v", again.Publish)
+	}
+
+	again.CheckedAt = nil
+	if err := cp.UpdateProject(ctx, again); err != nil {
+		t.Fatalf("UpdateProject clear checked_at: %v", err)
+	}
+	cleared, err := cp.GetProject(ctx, p.ID)
+	if err != nil || cleared.CheckedAt != nil {
+		t.Fatalf("checked_at not cleared: %+v, %v", cleared, err)
+	}
+}
+
+func TestCodeEnvVersionSupersededAndDelete(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("gc")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	v := &store.CodeEnvVersion{
+		ProjectID:    p.ID,
+		Version:      1,
+		Status:       store.CodeEnvProven,
+		Reason:       "initial publish",
+		LockHash:     "lock-1",
+		TestBaseline: "exit 0\nok",
+	}
+	if err := cp.PutEnvVersion(ctx, v); err != nil {
+		t.Fatalf("PutEnvVersion create: %v", err)
+	}
+	got, err := cp.GetEnvVersion(ctx, p.ID, 1)
+	if err != nil {
+		t.Fatalf("GetEnvVersion: %v", err)
+	}
+	if got.Reason != "initial publish" || got.LockHash != "lock-1" || got.TestBaseline != "exit 0\nok" {
+		t.Fatalf("create round-trip mismatch: %+v", got)
+	}
+
+	got.Status = store.CodeEnvSuperseded
+	got.Reason = "lockfile changed"
+	got.LockHash = "lock-2"
+	got.TestBaseline = "exit 1\nfail"
+	if err := cp.PutEnvVersion(ctx, got); err != nil {
+		t.Fatalf("PutEnvVersion upsert: %v", err)
+	}
+	again, err := cp.GetEnvVersion(ctx, p.ID, 1)
+	if err != nil {
+		t.Fatalf("GetEnvVersion after upsert: %v", err)
+	}
+	if again.Status != store.CodeEnvSuperseded || again.Reason != "lockfile changed" || again.LockHash != "lock-2" || again.TestBaseline != "exit 1\nfail" {
+		t.Fatalf("upsert round-trip mismatch: %+v", again)
+	}
+	if err := cp.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 2}); err != nil {
+		t.Fatalf("PutEnvVersion v2: %v", err)
+	}
+
+	if err := cp.DeleteEnvVersion(ctx, p.ID, 1); err != nil {
+		t.Fatalf("DeleteEnvVersion: %v", err)
+	}
+	if _, err := cp.GetEnvVersion(ctx, p.ID, 1); !errors.Is(err, store.ErrCodeEnvVersionNotFound) {
+		t.Fatalf("GetEnvVersion after delete err = %v", err)
+	}
+	if list, err := cp.ListEnvVersions(ctx, p.ID); err != nil || len(list) != 1 || list[0].Version != 2 {
+		t.Fatalf("ListEnvVersions after delete = %+v, %v", list, err)
+	}
+	if err := cp.DeleteEnvVersion(ctx, p.ID, 1); !errors.Is(err, store.ErrCodeEnvVersionNotFound) {
+		t.Fatalf("second DeleteEnvVersion err = %v, want ErrCodeEnvVersionNotFound", err)
+	}
+}
+
 func TestCodeSessionBindingRoundTrip(t *testing.T) {
 	ctx, cp, _ := newCodeProjectTestTeams(t)
 	p := newTestCodeProject("bind")

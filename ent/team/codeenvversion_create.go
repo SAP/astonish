@@ -124,6 +124,48 @@ func (_c *CodeEnvVersionCreate) SetNillableStatus(v *codeenvversion.Status) *Cod
 	return _c
 }
 
+// SetReason sets the "reason" field.
+func (_c *CodeEnvVersionCreate) SetReason(v string) *CodeEnvVersionCreate {
+	_c.mutation.SetReason(v)
+	return _c
+}
+
+// SetNillableReason sets the "reason" field if the given value is not nil.
+func (_c *CodeEnvVersionCreate) SetNillableReason(v *string) *CodeEnvVersionCreate {
+	if v != nil {
+		_c.SetReason(*v)
+	}
+	return _c
+}
+
+// SetLockHash sets the "lock_hash" field.
+func (_c *CodeEnvVersionCreate) SetLockHash(v string) *CodeEnvVersionCreate {
+	_c.mutation.SetLockHash(v)
+	return _c
+}
+
+// SetNillableLockHash sets the "lock_hash" field if the given value is not nil.
+func (_c *CodeEnvVersionCreate) SetNillableLockHash(v *string) *CodeEnvVersionCreate {
+	if v != nil {
+		_c.SetLockHash(*v)
+	}
+	return _c
+}
+
+// SetTestBaseline sets the "test_baseline" field.
+func (_c *CodeEnvVersionCreate) SetTestBaseline(v string) *CodeEnvVersionCreate {
+	_c.mutation.SetTestBaseline(v)
+	return _c
+}
+
+// SetNillableTestBaseline sets the "test_baseline" field if the given value is not nil.
+func (_c *CodeEnvVersionCreate) SetNillableTestBaseline(v *string) *CodeEnvVersionCreate {
+	if v != nil {
+		_c.SetTestBaseline(*v)
+	}
+	return _c
+}
+
 // SetProofLog sets the "proof_log" field.
 func (_c *CodeEnvVersionCreate) SetProofLog(v string) *CodeEnvVersionCreate {
 	_c.mutation.SetProofLog(v)
@@ -239,6 +281,14 @@ func (_c *CodeEnvVersionCreate) defaults() {
 		v := codeenvversion.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.Reason(); !ok {
+		v := codeenvversion.DefaultReason
+		_c.mutation.SetReason(v)
+	}
+	if _, ok := _c.mutation.LockHash(); !ok {
+		v := codeenvversion.DefaultLockHash
+		_c.mutation.SetLockHash(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := codeenvversion.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -279,6 +329,12 @@ func (_c *CodeEnvVersionCreate) check() error {
 		if err := codeenvversion.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeEnvVersion.status": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.Reason(); !ok {
+		return &ValidationError{Name: "reason", err: errors.New(`team: missing required field "CodeEnvVersion.reason"`)}
+	}
+	if _, ok := _c.mutation.LockHash(); !ok {
+		return &ValidationError{Name: "lock_hash", err: errors.New(`team: missing required field "CodeEnvVersion.lock_hash"`)}
 	}
 	switch _c.driver.Dialect() {
 	case dialect.MySQL, dialect.SQLite:
@@ -356,6 +412,18 @@ func (_c *CodeEnvVersionCreate) createSpec() (*CodeEnvVersion, *sqlgraph.CreateS
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeenvversion.FieldStatus, field.TypeEnum, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.Reason(); ok {
+		_spec.SetField(codeenvversion.FieldReason, field.TypeString, value)
+		_node.Reason = value
+	}
+	if value, ok := _c.mutation.LockHash(); ok {
+		_spec.SetField(codeenvversion.FieldLockHash, field.TypeString, value)
+		_node.LockHash = value
+	}
+	if value, ok := _c.mutation.TestBaseline(); ok {
+		_spec.SetField(codeenvversion.FieldTestBaseline, field.TypeString, value)
+		_node.TestBaseline = value
 	}
 	if value, ok := _c.mutation.ProofLog(); ok {
 		_spec.SetField(codeenvversion.FieldProofLog, field.TypeString, value)

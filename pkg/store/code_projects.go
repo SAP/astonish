@@ -14,9 +14,29 @@ const (
 	CodeProjectPublishing CodeProjectStatus = "publishing"
 	CodeProjectReady      CodeProjectStatus = "ready"
 	CodeProjectFailed     CodeProjectStatus = "failed"
+	// CodeProjectAwaitingMerge marks an imported project whose onboarding
+	// PR must be merged before the first env version is published.
+	CodeProjectAwaitingMerge CodeProjectStatus = "awaiting_merge"
 )
 
-// CodeStepID identifies one step of the publish pipeline.
+// CodeProjectSource records how a project was created.
+type CodeProjectSource string
+
+const (
+	CodeSourcePublish CodeProjectSource = "publish"
+	CodeSourceImport  CodeProjectSource = "import"
+)
+
+// CodeJobKind identifies which pipeline a project job runs.
+type CodeJobKind string
+
+const (
+	CodeJobPublish CodeJobKind = "publish"
+	CodeJobRebuild CodeJobKind = "rebuild"
+	CodeJobImport  CodeJobKind = "import"
+)
+
+// CodeStepID identifies one step of a project pipeline.
 type CodeStepID string
 
 const (
@@ -27,20 +47,61 @@ const (
 	CodeStepCapture    CodeStepID = "capture"
 	CodeStepProve      CodeStepID = "prove"
 	CodeStepPublish    CodeStepID = "publish"
+	CodeStepConnect    CodeStepID = "connect"
+	CodeStepClone      CodeStepID = "clone"
+	CodeStepOnboard    CodeStepID = "onboard"
+	CodeStepBranch     CodeStepID = "branch"
+	CodeStepFetch      CodeStepID = "fetch"
+	CodeStepPR         CodeStepID = "pr"
+	CodeStepMerge      CodeStepID = "merge"
 )
 
-// CodePublishSteps lists the publish pipeline steps in execution order.
-var CodePublishSteps = []CodeStepID{
-	CodeStepCreateRepo,
-	CodeStepPush,
-	CodeStepCodify,
-	CodeStepBuild,
-	CodeStepCapture,
-	CodeStepProve,
-	CodeStepPublish,
+// CodePipeline returns the ordered steps of the pipeline for kind. An empty
+// or unknown kind returns the publish pipeline. The returned slice is a
+// fresh copy the caller may modify.
+func CodePipeline(kind CodeJobKind) []CodeStepID {
+	switch kind {
+	case CodeJobRebuild:
+		return []CodeStepID{
+			CodeStepFetch,
+			CodeStepCodify,
+			CodeStepBuild,
+			CodeStepCapture,
+			CodeStepProve,
+			CodeStepPublish,
+		}
+	case CodeJobImport:
+		return []CodeStepID{
+			CodeStepConnect,
+			CodeStepClone,
+			CodeStepOnboard,
+			CodeStepBranch,
+			CodeStepCodify,
+			CodeStepBuild,
+			CodeStepCapture,
+			CodeStepProve,
+			CodeStepPR,
+			CodeStepMerge,
+			CodeStepPublish,
+		}
+	default:
+		return []CodeStepID{
+			CodeStepCreateRepo,
+			CodeStepPush,
+			CodeStepCodify,
+			CodeStepBuild,
+			CodeStepCapture,
+			CodeStepProve,
+			CodeStepPublish,
+		}
+	}
 }
 
-// CodeStepStatus is the status of one publish pipeline step.
+// CodePublishSteps lists the publish pipeline steps in execution order.
+// Kept for compatibility; equal to CodePipeline(CodeJobPublish).
+var CodePublishSteps = CodePipeline(CodeJobPublish)
+
+// CodeStepStatus is the status of one pipeline step.
 type CodeStepStatus string
 
 const (
@@ -48,6 +109,8 @@ const (
 	CodeStepRunning CodeStepStatus = "running"
 	CodeStepDone    CodeStepStatus = "done"
 	CodeStepFailed  CodeStepStatus = "failed"
+	// CodeStepWaiting marks a gate step (merge) waiting on an external event.
+	CodeStepWaiting CodeStepStatus = "waiting"
 )
 
 // CodeStepLogLimit bounds the persisted log tail of a step (8 KiB).
@@ -68,6 +131,25 @@ type CodePublishState struct {
 	Steps         []CodePublishStep `json:"steps,omitempty"`
 	TargetVersion int               `json:"targetVersion,omitempty"`
 	CommitSHA     string            `json:"commitSha,omitempty"`
+	// Kind is the pipeline being run; empty (legacy rows) means publish.
+	Kind   CodeJobKind `json:"kind,omitempty"`
+	Reason string      `json:"reason,omitempty"`
+	// SourceSHA is the commit a rebuild was started for.
+	SourceSHA      string `json:"sourceSha,omitempty"`
+	PRNumber       int    `json:"prNumber,omitempty"`
+	PRURL          string `json:"prUrl,omitempty"`
+	PRBranch       string `json:"prBranch,omitempty"`
+	RepairAttempts int    `json:"repairAttempts,omitempty"`
+	// OnboardNote is the tail of the onboarding agent's last message.
+	OnboardNote string `json:"onboardNote,omitempty"`
+}
+
+// EffectiveKind returns the pipeline kind, defaulting to publish.
+func (s CodePublishState) EffectiveKind() CodeJobKind {
+	if s.Kind == "" {
+		return CodeJobPublish
+	}
+	return s.Kind
 }
 
 // CodeProject is a team-visible Code Cloud project backed by a GitHub repo.
@@ -84,6 +166,9 @@ type CodeProject struct {
 	CurrentEnv      int               `json:"currentEnv"`
 	Status          CodeProjectStatus `json:"status"`
 	Publish         CodePublishState  `json:"publish"`
+	Source          CodeProjectSource `json:"source"`
+	RemoteSHA       string            `json:"remoteSha,omitempty"`
+	CheckedAt       *time.Time        `json:"checkedAt,omitempty"`
 	OriginSessionID string            `json:"originSessionId,omitempty"`
 	CreatedBy       string            `json:"createdBy"`
 	CreatedAt       time.Time         `json:"createdAt"`
@@ -97,6 +182,8 @@ const (
 	CodeEnvBuilding CodeEnvStatus = "building"
 	CodeEnvProven   CodeEnvStatus = "proven"
 	CodeEnvFailed   CodeEnvStatus = "failed"
+	// CodeEnvSuperseded marks a proven version replaced by a newer one.
+	CodeEnvSuperseded CodeEnvStatus = "superseded"
 )
 
 // CodeEnvVersion is one environment template version (Env vN) of a project.
@@ -111,6 +198,9 @@ type CodeEnvVersion struct {
 	EnvYAMLHash  string        `json:"envYamlHash"`
 	SizeBytes    int64         `json:"sizeBytes"`
 	Status       CodeEnvStatus `json:"status"`
+	Reason       string        `json:"reason,omitempty"`
+	LockHash     string        `json:"lockHash,omitempty"`
+	TestBaseline string        `json:"testBaseline,omitempty"`
 	ProofLog     string        `json:"proofLog,omitempty"`
 	ProvenAt     *time.Time    `json:"provenAt,omitempty"`
 	CreatedAt    time.Time     `json:"createdAt"`
@@ -161,6 +251,9 @@ type CodeProjectStore interface {
 	PutEnvVersion(ctx context.Context, v *CodeEnvVersion) error
 	GetEnvVersion(ctx context.Context, projectID string, version int) (*CodeEnvVersion, error)
 	ListEnvVersions(ctx context.Context, projectID string) ([]*CodeEnvVersion, error)
+	// DeleteEnvVersion removes one env version row; it returns
+	// ErrCodeEnvVersionNotFound when the version is absent.
+	DeleteEnvVersion(ctx context.Context, projectID string, version int) error
 
 	BindSession(ctx context.Context, b *CodeSessionBinding) error
 	// GetBinding returns nil, nil when the session is unbound.

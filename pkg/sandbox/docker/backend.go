@@ -57,8 +57,10 @@ type Config struct {
 	// Sessions is the session registry. Required.
 	Sessions *sandbox.SessionRegistry
 
-	// SandboxImage is the OCI image used for new containers.
-	// Default: ghcr.io/sap/astonish-sandbox-base:latest
+	// SandboxImage is the OCI image used for new containers. Default:
+	// sandbox.DefaultSandboxImage() — the image tagged with this release, or
+	// the locally built :latest for development builds. Never pulled at
+	// session launch.
 	SandboxImage string
 
 	// OverlayMode selects the overlay driver: "fuse", "kernel", or "auto".
@@ -88,7 +90,7 @@ func (c *Config) applyDefaults() {
 		if img := os.Getenv("ASTONISH_SANDBOX_IMAGE"); img != "" {
 			c.SandboxImage = img
 		} else {
-			c.SandboxImage = "ghcr.io/sap/astonish-sandbox-base:latest"
+			c.SandboxImage = sandbox.DefaultSandboxImage()
 		}
 	}
 	if c.OverlayMode == "" {

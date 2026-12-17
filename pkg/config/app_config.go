@@ -509,8 +509,8 @@ type SandboxKubernetesConfig struct {
 	FuseDeviceResource string `yaml:"fuse_device_resource,omitempty" json:"fuse_device_resource,omitempty"`
 
 	// SandboxImage is the container image for sandbox pods. Must ship
-	// the overlay entrypoint and the astonish node binary. Default:
-	// "ghcr.io/sap/astonish-sandbox-base:latest".
+	// the overlay entrypoint and the astonish node binary. Default: the
+	// sandbox-base image tagged with this release (:latest for dev builds).
 	SandboxImage string `yaml:"sandbox_image,omitempty" json:"sandbox_image,omitempty"`
 
 	// LayersPVCName / UppersPVCName name the RWX PVCs backing the

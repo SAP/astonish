@@ -985,6 +985,8 @@ Local sessions are `DockerBackend` in `pkg/sandbox/docker/`. `CreateSession` sta
 
 Personal mode (`astonish daemon run`) uses this backend. Empty `sandbox.backend` and legacy `incus` both select Docker.
 
+**Sandbox image: exact, local, never substituted.** The default image is `sandbox.DefaultSandboxImage()`: `ghcr.io/sap/astonish-sandbox-base:<release>` for release builds and the locally built `:latest` (`make docker-sandbox-base`) for development builds; `ASTONISH_SANDBOX_IMAGE` / `sandbox.docker.sandbox_image` override it. Session launches use `--pull=never` and first run `checkLaunchImage`: a missing image fails with `sandbox.ErrSandboxImageUnavailable` naming the image and the fix, and managed compute (Chat turns, Bots) additionally requires the `io.astonish.sandbox.supervisor` label set by `docker/sandbox-base/Dockerfile`, so a pre-supervisor image is rejected instead of timing out in supervisor readiness. Chat surfaces the message as "Sandbox unavailable: …". `SeedBaseLayerFromImage` uses a local image as is and pulls only the image pinned to this release; a floating or custom tag that is missing must be built or pulled explicitly. Rationale: a host-side image GC (e.g. k3s kubelet on a full disk) once deleted the local dev image and the next launch silently pulled an older published `:latest`.
+
 Platform mode local/self-hosted deployments set `sandbox.backend: docker` (or leave it empty).
 
 ### 4.1 Durable Bot HOME acceptance

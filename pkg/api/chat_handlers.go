@@ -1574,7 +1574,13 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil || attempt == nil || attempt.ChatAgent == nil {
 			slog.Error("scoped chat runtime construction failed", "session_id", sessionID, "error", err)
-			SendErrorSSE(w, flusher, "Failed to construct scoped Chat runtime")
+			msg := "Failed to construct scoped Chat runtime"
+			var imgErr *sandbox.SandboxImageError
+			if errors.As(err, &imgErr) {
+				// Operator-actionable and secret-free: say which image and how to fix it.
+				msg = "Sandbox unavailable: " + imgErr.Error()
+			}
+			SendErrorSSE(w, flusher, msg)
 			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 			return
 		}

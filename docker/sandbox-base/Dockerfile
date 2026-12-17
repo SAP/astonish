@@ -97,7 +97,8 @@ FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="astonish-sandbox-base" \
       org.opencontainers.image.description="Minimal base image for Astonish K8s sandbox pods" \
       org.opencontainers.image.source="https://github.com/SAP/astonish" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      io.astonish.sandbox.supervisor="1"
 
 ENV DEBIAN_FRONTEND=noninteractive
 

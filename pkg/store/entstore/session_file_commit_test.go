@@ -240,6 +240,13 @@ func TestSessionFileBindingDoesNotDeadlockWithScopeTransaction(t *testing.T) {
 				// scope connection; once it is, whatever it took first is held.
 				deadline := time.Now().Add(5 * time.Second)
 				for scope.db.Stats().WaitCount == waits {
+					select {
+					case err := <-resolved:
+						// Finished without queuing: surface the real error
+						// (e.g. a setup mistake) instead of a misleading timeout.
+						t.Fatalf("resolver returned before queuing on the scope database connection: %v", err)
+					default:
+					}
 					if time.Now().After(deadline) {
 						t.Fatal("resolver never queued on the scope database connection")
 					}

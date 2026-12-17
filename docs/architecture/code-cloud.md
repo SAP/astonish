@@ -1,18 +1,19 @@
-# Code Cloud (P1)
+# Code Cloud (P1–P2)
 
-Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. Projects, GitHub publishing, env templates and the process engine are later phases (see [Forward compatibility](#forward-compatibility)).
+Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is rebuilt in a clean container, proven in a fresh one and saved as a versioned template (Env vN) that new project sessions boot from. Importing existing repos and the process engine are later phases (see [Forward compatibility](#forward-compatibility)).
 
-## Scope (P1)
+## Scope (P1–P2)
 
 | In | Out (later phases) |
 |---|---|
-| Code area in Studio (`#/code`, `#/code/s/:id`) | Projects, Publish to GitHub (P2) |
-| Session = chat session + sandbox container from the base layer chain | Env templates / project images (P2) |
-| Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Import existing repos (P3) |
+| Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`) | Import existing repos, template refresh / webhooks (P3) |
+| Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
+| Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains, template GC (P3+) |
 | In-container codegraph, tools, stdio MCP | Factory mode / process engine / Orchestrator (P4) |
 | Token-gated live previews of any listening port | Standalone (non-Studio) shell |
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (replays `.astonish/start-services.sh`) / delete | |
+| P2: GitHub device-flow connection, Publish pipeline, Projects, Env vN templates, project sessions | |
 
 ## Runtime composition
 
@@ -39,7 +40,7 @@ POST /api/studio/chat {appName:"astonish_cloud", planMode|graphPlanMode}
 
 ## Persistence
 
-No new tables or Ent schemas.
+P1 added no tables. P2 adds three team-scope Ent tables (`ent/team/schema/code_*.go`, created by the team `Schema.Create` auto-migrate; no SQL files). Projects are team-visible; sessions stay personal.
 
 | Concept | Stored as |
 |---|---|
@@ -47,6 +48,12 @@ No new tables or Ent schemas.
 | Container state, exposed ports, base domain | Existing `sandbox_sessions` row (tenant-scoped registry), same ID as the chat session |
 | Session metadata | `{"code_cloud":{"target":"scratch","workspace":...}}` — room for P2 `project_id` / `env_version` |
 | Run contract | `<workspace>/.astonish/start-services.sh` inside the container |
+| Project (P2) | `code_projects`: slug, repo owner/name/URLs, default branch, `current_env`, `status` (publishing/ready/failed), `publish_state` (ordered steps with status, timestamps, log tail ≤ 8 KiB, error), origin session, creator |
+| Env version (P2) | `code_env_versions`: (project, version) unique; template slug, layer ID, layer chain, commit SHA, `env.yaml` hash, size, status (building/proven/failed), proof log, proven at |
+| Session binding (P2) | `code_session_bindings`: chat session ID → project, env version (0 for the origin session), role `origin`/`project`, user |
+| Env template (P2) | Ordinary team-scope `SandboxTemplate` row `code-<project-slug>-env-v<N>` (parent `@base`, top layer = captured layer) persisted with `persistTemplateArtifact`; kept when a project is deleted (no template GC in P2) |
+
+Wiring: `TeamDataStore.CodeProjects()` → `Services.CodeProjects` in `TenantMiddleware`. Personal mode is platform-mode SQLite with a `general` team, so the same path serves both.
 
 The container image uses the same `resolveBaseLayerChain` selection as Studio chat sessions; the request tenant scope is applied before provisioning.
 
@@ -74,6 +81,15 @@ All routes use the standard API middleware, the tenant-scoped sandbox registry a
 | `GET /api/code/sessions/{id}/ports` | Scan listening ports and return preview URLs |
 | `GET /api/code/sessions/{id}/files?path=` | List one workspace directory (dirs first, `.codegraph` hidden, ≤500 entries) |
 | `GET /api/code/sessions/{id}/files/content?path=` | Read a workspace file as text (≤256 KiB). Paths are workspace-relative; `..`/empty segments → `400` |
+| `GET /api/code/github/status` | `{configured, connected, login?, avatarUrl?}`; a 401 from GitHub clears the stored token |
+| `POST /api/code/github/device/start` | Starts the device flow; returns only `{userCode, verificationUri, expiresIn, interval}` (the device code stays server-side); `412` only for a GitHub Enterprise host without `ASTONISH_GITHUB_CLIENT_ID` |
+| `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied`; `409` when none in progress |
+| `GET /api/code/github/owners` · `DELETE /api/code/github` | Accounts the user can publish under (user, then orgs) · disconnect |
+| `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. `401` not connected, `409` agent working / session paused / already bound, `400` invalid name |
+| `GET /api/code/projects` · `GET /api/code/projects/{id}` | Team projects with ordered pipeline steps, the caller's own bound sessions, and the current env summary; polled by the UI |
+| `POST /api/code/projects/{id}/retry` | Resets the first failed step and later ones and restarts the job; `409` while running |
+| `POST /api/code/projects/{id}/sessions` `{title?}` | New session bound to `currentEnv`, provisioned from the env layer chain, fast-forwarded, `start-services.sh` replayed; `409` before an env is proven |
+| `DELETE /api/code/projects/{id}` | Creator or team admin; `409` while sessions are bound or a job runs |
 
 Chat turns use the ordinary `POST /api/studio/chat` with `appName: "astonish_cloud"`; history uses `GET /api/studio/sessions/{id}?app=astonish_cloud`. The container browser uses the existing `GET /api/sessions/{id}/browser` KasmVNC endpoint.
 
@@ -98,6 +114,59 @@ GET /api/code/sessions/{id}/ports
 - **Preview host classification.** `<label>-<port>.localhost`, `<label>-<port>.<configured domain>`, and `<label>-<port>.preview.<host>` only after this process has issued previews under that domain, so a Studio whose own hostname has that shape stays reachable.
 - **Known gap.** Legacy, untokened subdomain registrations created by `SandboxExposePortHandler` keep their existing behavior (no Studio auth). Only Code hosts are token-gated in P1.
 
+## GitHub connection (P2)
+
+- **Device flow on the daemon.** `pkg/githubclient` implements the OAuth device flow plus the few REST calls P2 needs (user, orgs, create/get repo). Endpoints: `ASTONISH_GITHUB_URL` (default `https://github.com`), `ASTONISH_GITHUB_API_URL` (default `https://api.github.com`) for GHE or tests, and `ASTONISH_GITHUB_CLIENT_ID`. github.com works with no configuration: the public client ID of the "Astonish" OAuth App (`githubclient.DefaultClientID`, device flow enabled, no client secret, callback unused) is built in. GitHub Enterprise Server needs its own OAuth App, so a non-github.com host stays unconfigured until `ASTONISH_GITHUB_CLIENT_ID` is set; the variable also overrides the built-in ID. Scopes: `repo read:org`. Organizations that restrict third-party OAuth apps must approve the app before users can publish under them.
+- **Token custody.** The token is stored as the bearer credential `code-cloud-github` in the caller's personal credential store (team store only when no personal store is wired). It is never returned to the browser and never enters a container.
+- **Outbound only.** The daemon only calls GitHub; nothing calls back. Private deployments that can reach github.com but are not reachable from it work. No webhooks in P2.
+
+## Publish pipeline (P2)
+
+`POST /api/code/sessions/{id}/publish` runs a background job (detached from the request; one job per project via an in-process registry). Every step transition is persisted to `publish_state`; the UI polls `GET /api/code/projects/{id}`. No new SSE events.
+
+| Step | What it does |
+|---|---|
+| `create_repo` | `GetRepo` must 404 (an existing repo is refused); `CreateRepo` under the user or org; records URLs and default branch |
+| `push` | Container commit + bundle → host push (see Git transport); records the commit SHA |
+| `codify` | Reads `.astonish/env.yaml`; when absent, `envbuilder.Detect` derives a recipe from the workspace root (lockfiles, start script ports); invalid YAML fails the step |
+| `build` | `envbuilder.Build` in a clean builder session from the base chain (see Environment recipe) |
+| `capture` | Persists the captured layer as template `code-<slug>-env-v<N>` and writes the `CodeEnvVersion` (status building) |
+| `prove` | `envbuilder.Prove` in a fresh session from base + layer: runs `start-services.sh`, waits for every ready port (HTTP < 500) |
+| `publish` | Env version → proven; project `current_env = N`, status ready |
+
+A failed step marks the project failed with the step's log tail and error. **Retry** resets the failed step and the later ones; done steps are skipped except `push`/`codify`/`build`, whose outputs (bundle, recipe, layer) live only in the job's memory — the push is skipped when the commit is unchanged.
+
+## Git transport (P2)
+
+- Inside the origin container Astonish (not the agent) runs `git init`/`add`/`commit` with no credentials, writing a default `.gitignore` (node_modules, .codegraph, dist, build, .venv, __pycache__, *.log, .env*, keeping .env.example) when none exists. Publishing is refused if a `.env*` file would be committed.
+- It writes `git bundle create /tmp/astonish-publish.bundle HEAD main`; the daemon pulls it with `Backend.PullFile` into a 0700 temp dir.
+- The daemon clones the bundle bare into another 0700 temp dir and pushes `main` with an ephemeral `GIT_ASKPASS` script; the token is only in that git child's environment — never in a URL, git config, argv or logs, and it is scrubbed from errors. `git` must be installed on the daemon host.
+- The same bundle seeds the builder. This matches the planned secret sidecar/proxy direction: containers never hold credentials.
+
+## Environment recipe (P2)
+
+- `.astonish/env.yaml` (version 1) is the source; the template is the built artifact. Fields: `packages` (apt), `install`, `build`, `start` (default `.astonish/start-services.sh`), `ready` (`port`, `path`, `timeout_sec`), `toolchains`, `env` (non-secret only; secret-looking keys are rejected). `CodeCloudSystemContext` asks the agent to keep it current.
+- **Clean build** (`pkg/envbuilder.Build`): builder session `envb-*` from the base chain (tenant-scoped) → clone the bundle into the workspace, set `origin` to the token-free URL → apt packages, install, build → **secret scan** (fails closed on `.env*` files or any token substring in the workspace, `/root`, `/etc`, `/tmp`; the pattern is pushed as a file and never echoed) → cleanup → `SaveSessionAsTemplate` (+ `AliasLayer` on Docker) → destroy the builder.
+- **Prove** (`envbuilder.Prove`): fresh session `envp-*` from `base chain + layer`, run the start script, wait for every ready port (or, with no ready ports, require a git checkout), destroy. Only then is the version marked proven.
+
+## Project sessions (P2)
+
+- `POST /api/code/projects/{id}/sessions` creates the chat session and a `project` binding pinned to `current_env`. `codeSandboxSelection` checks the binding first and uses the proven env's layer chain instead of the team-template/base chain; standalone sessions are unchanged.
+- After provisioning, the daemon fetches the default branch (askpass), bundles it, pushes the bundle into the container and runs `git merge --ff-only` (best effort), then replays `start-services.sh`. No install step runs: dependencies come from the template.
+- Running sessions keep the version they started on. The origin session keeps its own container (binding role `origin`, env version 0).
+
+## Git sync (P2)
+
+One repository view is shared by the terminal, the agent and the session header; pushes and pulls are mediated by the daemon (`pkg/api/code_sync.go`) because containers hold no GitHub credentials.
+
+- **Link** (idempotent, on every git status/push/pull): sets `origin` to the project's token-free clone URL, a default commit identity when none is set, a `pre-push` hook refusing raw pushes to `origin`, and `.git/astonish-credential` as the only `credential.helper`. The helper answers every credential request with a hint ("use Push / Pull in the session header, or ask the agent") and `quit=1`, so raw `git push`/`pull`/`fetch` in the terminal stop with that message instead of prompting. Nothing is committed; no secret is written.
+- **Push** (`POST /api/code/sessions/{id}/git/push {message?}`, agent tool `git_push`): commit pending changes (refusing `.env*`), bundle the current branch in the container, `PullFile` it, push from the daemon with the askpass helper (no force), then `git update-ref refs/remotes/origin/<branch>` in the container so `git status` in the terminal shows the same ahead/behind.
+- **Pull** (`POST …/git/pull`, agent tool `git_pull`): the daemon fetches the branch, bundles it, `PushFile`s it, and the container fetches it into `refs/remotes/origin/<branch>` and fast-forwards. Divergence leaves `origin/<branch>` updated with a hint to merge in the terminal.
+- **Status** (`GET …/git`): `{linked, repoUrl, branch, head, ahead, behind, dirty, tracking, message}` computed from the container checkout; the first call on an untracked checkout fetches once to learn the remote state. Sync conflicts return 409 with the status and a message.
+- GitHub rejecting the stored token clears it and returns **428** `Connect GitHub first` (not 401, which Studio treats as its own session expiring); the header then opens the device-flow card and retries.
+- `git_push`/`git_pull` are daemon-side native tools added to Code Cloud chat turns (`StudioChatRuntimeRequest.NativeTools`). `CodeCloudSystemContext` tells the agent to use them, never shell `git push`, and to point at Publish to GitHub for unpublished sessions instead of asking for a repository.
+- A per-session mutex serialises link/push/pull/status.
+
 ## Isolation invariants
 
 - One container per session; a session's terminal, files, ports and previews resolve only through that session ID after the owner check.
@@ -120,14 +189,18 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | `CodeTranscript.tsx` | User and agent bubbles with Studio `markdown-body` typography, folded tool activity (restore keeps only rendered types so artifact receipts don't split folds), plan card, approvals, notices, errors with Retry |
 | `SandboxPanel.tsx`, `PreviewPane.tsx`, `FilesPane.tsx`, `BrowserPane.tsx` | Preview · Terminal · Files · Browser; panes stay mounted; paused → "Container stopped" |
 | `../components/SandboxTerminal.tsx` | Shared xterm/WebSocket PTY client (team container terminal is a thin wrapper) |
+| `GitHubConnect.tsx` | Device-flow card: not configured, connect, code + verification link with polling, expired/denied with Try again, connected / disconnect |
+| `PublishDialog.tsx` | Owner, repository name (validated, prefilled from the title), visibility; inline server errors; navigates to the project page |
+| `ProjectView.tsx`, `PublishPipeline.tsx` | `#/code/p/:id`: header with repo link and Env badge, seven-step pipeline with durations, log tails and Retry, sessions list and New session |
+| `CodeSidebar.tsx`, `CodeComposer.tsx` | Projects group above Sessions (status dot, `+` new session, nested sessions); home target picker lists projects with a proven env |
 
 ## Forward compatibility
 
 | Later phase | Builds on |
 |---|---|
-| P2 projects / Publish to GitHub | `code_cloud` metadata gains `project_id`; sidebar gains a Projects group; the disabled "No project" pill becomes a picker |
-| P2 env templates | Provisioning switches from the base layer chain to `GetOrCreateWithChain` with the project's template; `.astonish/start-services.sh` is the template bootstrap file; `env_version` metadata |
-| P3 import | Same session model with `target: "repo"`; workspace seeded by clone |
+| P3 import | Reuses projects and `pkg/envbuilder` (Detect → Build → Prove) with the workspace seeded by a daemon-side clone |
+| P3 refresh / webhooks | Needs inbound reachability (or polling); a new commit/lockfile builds Env vN+1 through the same pipeline; running sessions keep their pinned version |
+| Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4 process engine | PlanRuntime snapshots are the base for `pkg/process`; mode selector gains Factory |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
 
@@ -136,8 +209,8 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 `tests/codecloudsmoke` drives a freshly started daemon (no model required). Each phase registers its own stage file; `main.go` holds shared helpers.
 
 ```bash
-bash tests/codecloudsmoke/run.sh all          # lifecycle, preview, runtime, ui, ui-session
+bash tests/codecloudsmoke/run.sh all          # github, lifecycle, preview, publish, runtime, ui, ui-projects, ui-session
 ASTONISH_CC_LLM=1 bash tests/codecloudsmoke/run.sh runtime   # adds a real Plan (graphPlanMode) model turn
 ```
 
-`run.sh` builds the binary, refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.
+For `all`, `github` or `publish`, `run.sh` also builds and starts `tests/codecloudsmoke/fakegithub` (device flow, REST, `file://` bare remotes) and points the daemon at it via the `ASTONISH_GITHUB_*` variables. The `publish` stage publishes a session, waits for every pipeline step, clones the pushed repo on the host, checks that the fake token appears in no API body or repo file, boots a project session from Env v1 (install marker present without reinstall) and loads its preview. `run.sh` builds the binary, refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.

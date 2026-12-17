@@ -62,6 +62,22 @@ describe('applyCodeEvent', () => {
     ])
     expect(restored).toEqual(live)
   })
+
+  it('keeps ask_user questions live and on restore, identically', () => {
+    const question = { questionId: 'q-1', kind: 'select', prompt: 'Which remote?', options: [{ id: 'a', label: 'Publish' }] }
+    const live = run([
+      ['tool_call', { name: 'ask_user', args: {} }],
+      ['tool_result', { name: 'ask_user', result: { questionId: 'q-1' } }],
+      ['chat_question', question],
+    ])
+    expect(live[live.length - 1]).toMatchObject({ type: 'chat_question', questionId: 'q-1', prompt: 'Which remote?' })
+    const restored = historyToCodeMessages([
+      { type: 'tool_call', toolName: 'ask_user', toolArgs: {} },
+      { type: 'tool_result', toolName: 'ask_user', toolResult: { questionId: 'q-1' } },
+      { type: 'chat_question', QuestionID: 'q-1', QuestionKind: 'select', Prompt: 'Which remote?', Options: question.options },
+    ])
+    expect(restored[restored.length - 1]).toEqual(live[live.length - 1])
+  })
 })
 
 describe('historyToCodeMessages grouping', () => {

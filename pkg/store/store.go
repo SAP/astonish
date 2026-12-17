@@ -124,6 +124,7 @@ type TeamDataStore interface {
 	Memories() MemoryStore
 	Credentials() CredentialStore
 	Docs() DocsStore
+	CodeProjects() CodeProjectStore
 	Apps() AppStore
 	AppState() AppStateStore
 	AppStateSQL() AppStateSQLStore

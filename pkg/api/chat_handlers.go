@@ -35,6 +35,7 @@ import (
 	"github.com/gorilla/mux"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
+	"google.golang.org/adk/tool"
 	"google.golang.org/genai"
 )
 
@@ -353,6 +354,9 @@ type StudioChatRuntimeRequest struct {
 	SessionID, UserID, AppName string
 	ProviderName, ModelName    string
 	Debug, AutoApprove         bool
+	// NativeTools are daemon-side tools composed into the runtime (Code
+	// Cloud git_push/git_pull). They run in-process, not in the sandbox.
+	NativeTools []tool.Tool
 }
 
 type StudioChatRuntime struct {
@@ -1563,6 +1567,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			SessionService: sessionService, SessionID: sessionID, UserID: userID, AppName: effectiveApp,
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
+			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup
@@ -2528,4 +2533,18 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 		EffectiveModel:       effectiveModel,
 		CredentialsAvailable: credentialsAvailable,
 	})
+}
+
+// codeCloudNativeTools builds the daemon-side git tools for a Code Cloud
+// turn. Failures only drop the tools (the agent then has no push path).
+func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNodePool, sessionID string) []tool.Tool {
+	if !codeCloud || pool == nil {
+		return nil
+	}
+	ts, err := CodeGitTools(NewCodeGitAgentSync(r, pool, sessionID))
+	if err != nil {
+		slog.Warn("code git tools", "session", sessionID, "error", err)
+		return nil
+	}
+	return ts
 }

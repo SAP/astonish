@@ -52,6 +52,12 @@ type Tx struct {
 	CacheDiagnostic *CacheDiagnosticClient
 	// ChatSessionEvent is the client for interacting with the ChatSessionEvent builders.
 	ChatSessionEvent *ChatSessionEventClient
+	// CodeEnvVersion is the client for interacting with the CodeEnvVersion builders.
+	CodeEnvVersion *CodeEnvVersionClient
+	// CodeProject is the client for interacting with the CodeProject builders.
+	CodeProject *CodeProjectClient
+	// CodeSessionBinding is the client for interacting with the CodeSessionBinding builders.
+	CodeSessionBinding *CodeSessionBindingClient
 	// Credential is the client for interacting with the Credential builders.
 	Credential *CredentialClient
 	// Deck is the client for interacting with the Deck builders.
@@ -253,6 +259,9 @@ func (tx *Tx) init() {
 	tx.BotVersion = NewBotVersionClient(tx.config)
 	tx.CacheDiagnostic = NewCacheDiagnosticClient(tx.config)
 	tx.ChatSessionEvent = NewChatSessionEventClient(tx.config)
+	tx.CodeEnvVersion = NewCodeEnvVersionClient(tx.config)
+	tx.CodeProject = NewCodeProjectClient(tx.config)
+	tx.CodeSessionBinding = NewCodeSessionBindingClient(tx.config)
 	tx.Credential = NewCredentialClient(tx.config)
 	tx.Deck = NewDeckClient(tx.config)
 	tx.DeckVersion = NewDeckVersionClient(tx.config)

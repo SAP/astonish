@@ -1423,7 +1423,10 @@ func (t *teamDataStore) Credentials() store.CredentialStore {
 		},
 	}
 }
-func (t *teamDataStore) Docs() store.DocsStore         { return &teamDocsStore{client: t.client} }
+func (t *teamDataStore) Docs() store.DocsStore { return &teamDocsStore{client: t.client} }
+func (t *teamDataStore) CodeProjects() store.CodeProjectStore {
+	return &teamCodeProjectStore{client: t.client}
+}
 func (t *teamDataStore) Apps() store.AppStore          { return &teamAppStore{client: t.client} }
 func (t *teamDataStore) AppState() store.AppStateStore { return &teamAppStateStore{client: t.client} }
 func (t *teamDataStore) AppStateSQL() store.AppStateSQLStore {

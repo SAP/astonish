@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import CodeSidebar from '../CodeSidebar'
-import type { CodeSession } from '@/api/code'
+import type { CodeProject, CodeSession } from '@/api/code'
 
 const now = new Date().toISOString()
 
 function session(partial: Partial<CodeSession> & Pick<CodeSession, 'id' | 'title' | 'status'>): CodeSession {
   return { createdAt: now, updatedAt: now, ...partial }
+}
+
+function project(partial: Partial<CodeProject> & Pick<CodeProject, 'id' | 'name'>): CodeProject {
+  return {
+    slug: partial.id, repoOwner: 'me', repoName: partial.name, repoUrl: '', defaultBranch: 'main', private: true,
+    currentEnv: 1, status: 'ready', steps: [], sessions: [], createdAt: now, updatedAt: now, ...partial,
+  }
 }
 
 describe('CodeSidebar', () => {
@@ -56,6 +63,46 @@ describe('CodeSidebar', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'session Todo app running' }))
     expect(onNavigate).toHaveBeenCalledWith('/code/s/a')
+  })
+
+  it('shows the empty Projects copy and no P1 footer', () => {
+    render(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={vi.fn()} />)
+    expect(screen.getByText('No projects yet — publish a session to GitHub to create one.')).toBeInTheDocument()
+    expect(screen.queryByText(/coming next/)).not.toBeInTheDocument()
+  })
+
+  it('shows project skeleton rows while projects load', () => {
+    render(<CodeSidebar sessions={[]} loading={false} projectsLoading activeId="" onNavigate={vi.fn()} />)
+    expect(screen.getByTestId('code-projects-loading')).toBeInTheDocument()
+  })
+
+  it('renders the Projects group with nested sessions and excludes them from Sessions', async () => {
+    const onNavigate = vi.fn()
+    const onNew = vi.fn()
+    const projects = [
+      project({ id: 'p1', name: 'todo-app' }),
+      project({ id: 'p2', name: 'blog', currentEnv: 0, status: 'publishing' }),
+    ]
+    const sessions = [
+      session({ id: 'o', title: 'Origin', status: 'running', projectId: 'p1', role: 'origin' }),
+      session({ id: 'n', title: 'Feature', status: 'running', projectId: 'p1', envVersion: 1, role: 'project' }),
+      session({ id: 's', title: 'Scratch', status: 'running' }),
+    ]
+    render(<CodeSidebar sessions={sessions} projects={projects} loading={false} activeId="" onNavigate={onNavigate} onNewProjectSession={onNew} />)
+
+    const nested = screen.getByRole('list', { name: 'todo-app sessions' })
+    expect(within(nested).getByRole('button', { name: 'session Origin running' })).toBeInTheDocument()
+    expect(within(nested).getByRole('button', { name: 'session Feature running' })).toBeInTheDocument()
+    expect(within(nested).getByLabelText('origin')).toBeInTheDocument()
+    const standalone = screen.getByRole('list', { name: 'Sessions' })
+    expect(within(standalone).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['session Scratch running'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'project todo-app ready' }))
+    expect(onNavigate).toHaveBeenCalledWith('/code/p/p1')
+
+    expect(screen.getByRole('button', { name: 'New session in blog' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'New session in todo-app' }))
+    expect(onNew).toHaveBeenCalledWith('p1')
   })
 
   it('New session navigates to /code', async () => {

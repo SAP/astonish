@@ -31,6 +31,9 @@ import (
 	"github.com/SAP/astonish/ent/team/botversion"
 	"github.com/SAP/astonish/ent/team/cachediagnostic"
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
+	"github.com/SAP/astonish/ent/team/codeenvversion"
+	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
@@ -89,6 +92,9 @@ const (
 	TypeBotVersion             = "BotVersion"
 	TypeCacheDiagnostic        = "CacheDiagnostic"
 	TypeChatSessionEvent       = "ChatSessionEvent"
+	TypeCodeEnvVersion         = "CodeEnvVersion"
+	TypeCodeProject            = "CodeProject"
+	TypeCodeSessionBinding     = "CodeSessionBinding"
 	TypeCredential             = "Credential"
 	TypeDeck                   = "Deck"
 	TypeDeckVersion            = "DeckVersion"
@@ -18968,6 +18974,2827 @@ func (m *ChatSessionEventMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown ChatSessionEvent edge %s", name)
+}
+
+// CodeEnvVersionMutation represents an operation that mutates the CodeEnvVersion nodes in the graph.
+type CodeEnvVersionMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	project_id        *uuid.UUID
+	version           *int
+	addversion        *int
+	template_slug     *string
+	layer_id          *string
+	layer_chain       *[]string
+	appendlayer_chain []string
+	commit_sha        *string
+	env_yaml_hash     *string
+	size_bytes        *int64
+	addsize_bytes     *int64
+	status            *codeenvversion.Status
+	proof_log         *string
+	proven_at         *time.Time
+	created_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*CodeEnvVersion, error)
+	predicates        []predicate.CodeEnvVersion
+}
+
+var _ ent.Mutation = (*CodeEnvVersionMutation)(nil)
+
+// codeenvversionOption allows management of the mutation configuration using functional options.
+type codeenvversionOption func(*CodeEnvVersionMutation)
+
+// newCodeEnvVersionMutation creates new mutation for the CodeEnvVersion entity.
+func newCodeEnvVersionMutation(c config, op Op, opts ...codeenvversionOption) *CodeEnvVersionMutation {
+	m := &CodeEnvVersionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeCodeEnvVersion,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withCodeEnvVersionID sets the ID field of the mutation.
+func withCodeEnvVersionID(id uuid.UUID) codeenvversionOption {
+	return func(m *CodeEnvVersionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *CodeEnvVersion
+		)
+		m.oldValue = func(ctx context.Context) (*CodeEnvVersion, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().CodeEnvVersion.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withCodeEnvVersion sets the old CodeEnvVersion of the mutation.
+func withCodeEnvVersion(node *CodeEnvVersion) codeenvversionOption {
+	return func(m *CodeEnvVersionMutation) {
+		m.oldValue = func(context.Context) (*CodeEnvVersion, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m CodeEnvVersionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m CodeEnvVersionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("team: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of CodeEnvVersion entities.
+func (m *CodeEnvVersionMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *CodeEnvVersionMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *CodeEnvVersionMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().CodeEnvVersion.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *CodeEnvVersionMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *CodeEnvVersionMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *CodeEnvVersionMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *CodeEnvVersionMutation) SetVersion(i int) {
+	m.version = &i
+	m.addversion = nil
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *CodeEnvVersionMutation) Version() (r int, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldVersion(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// AddVersion adds i to the "version" field.
+func (m *CodeEnvVersionMutation) AddVersion(i int) {
+	if m.addversion != nil {
+		*m.addversion += i
+	} else {
+		m.addversion = &i
+	}
+}
+
+// AddedVersion returns the value that was added to the "version" field in this mutation.
+func (m *CodeEnvVersionMutation) AddedVersion() (r int, exists bool) {
+	v := m.addversion
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *CodeEnvVersionMutation) ResetVersion() {
+	m.version = nil
+	m.addversion = nil
+}
+
+// SetTemplateSlug sets the "template_slug" field.
+func (m *CodeEnvVersionMutation) SetTemplateSlug(s string) {
+	m.template_slug = &s
+}
+
+// TemplateSlug returns the value of the "template_slug" field in the mutation.
+func (m *CodeEnvVersionMutation) TemplateSlug() (r string, exists bool) {
+	v := m.template_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTemplateSlug returns the old "template_slug" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldTemplateSlug(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTemplateSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTemplateSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTemplateSlug: %w", err)
+	}
+	return oldValue.TemplateSlug, nil
+}
+
+// ResetTemplateSlug resets all changes to the "template_slug" field.
+func (m *CodeEnvVersionMutation) ResetTemplateSlug() {
+	m.template_slug = nil
+}
+
+// SetLayerID sets the "layer_id" field.
+func (m *CodeEnvVersionMutation) SetLayerID(s string) {
+	m.layer_id = &s
+}
+
+// LayerID returns the value of the "layer_id" field in the mutation.
+func (m *CodeEnvVersionMutation) LayerID() (r string, exists bool) {
+	v := m.layer_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLayerID returns the old "layer_id" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldLayerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLayerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLayerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLayerID: %w", err)
+	}
+	return oldValue.LayerID, nil
+}
+
+// ResetLayerID resets all changes to the "layer_id" field.
+func (m *CodeEnvVersionMutation) ResetLayerID() {
+	m.layer_id = nil
+}
+
+// SetLayerChain sets the "layer_chain" field.
+func (m *CodeEnvVersionMutation) SetLayerChain(s []string) {
+	m.layer_chain = &s
+	m.appendlayer_chain = nil
+}
+
+// LayerChain returns the value of the "layer_chain" field in the mutation.
+func (m *CodeEnvVersionMutation) LayerChain() (r []string, exists bool) {
+	v := m.layer_chain
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLayerChain returns the old "layer_chain" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldLayerChain(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLayerChain is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLayerChain requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLayerChain: %w", err)
+	}
+	return oldValue.LayerChain, nil
+}
+
+// AppendLayerChain adds s to the "layer_chain" field.
+func (m *CodeEnvVersionMutation) AppendLayerChain(s []string) {
+	m.appendlayer_chain = append(m.appendlayer_chain, s...)
+}
+
+// AppendedLayerChain returns the list of values that were appended to the "layer_chain" field in this mutation.
+func (m *CodeEnvVersionMutation) AppendedLayerChain() ([]string, bool) {
+	if len(m.appendlayer_chain) == 0 {
+		return nil, false
+	}
+	return m.appendlayer_chain, true
+}
+
+// ClearLayerChain clears the value of the "layer_chain" field.
+func (m *CodeEnvVersionMutation) ClearLayerChain() {
+	m.layer_chain = nil
+	m.appendlayer_chain = nil
+	m.clearedFields[codeenvversion.FieldLayerChain] = struct{}{}
+}
+
+// LayerChainCleared returns if the "layer_chain" field was cleared in this mutation.
+func (m *CodeEnvVersionMutation) LayerChainCleared() bool {
+	_, ok := m.clearedFields[codeenvversion.FieldLayerChain]
+	return ok
+}
+
+// ResetLayerChain resets all changes to the "layer_chain" field.
+func (m *CodeEnvVersionMutation) ResetLayerChain() {
+	m.layer_chain = nil
+	m.appendlayer_chain = nil
+	delete(m.clearedFields, codeenvversion.FieldLayerChain)
+}
+
+// SetCommitSha sets the "commit_sha" field.
+func (m *CodeEnvVersionMutation) SetCommitSha(s string) {
+	m.commit_sha = &s
+}
+
+// CommitSha returns the value of the "commit_sha" field in the mutation.
+func (m *CodeEnvVersionMutation) CommitSha() (r string, exists bool) {
+	v := m.commit_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCommitSha returns the old "commit_sha" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldCommitSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCommitSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCommitSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCommitSha: %w", err)
+	}
+	return oldValue.CommitSha, nil
+}
+
+// ResetCommitSha resets all changes to the "commit_sha" field.
+func (m *CodeEnvVersionMutation) ResetCommitSha() {
+	m.commit_sha = nil
+}
+
+// SetEnvYamlHash sets the "env_yaml_hash" field.
+func (m *CodeEnvVersionMutation) SetEnvYamlHash(s string) {
+	m.env_yaml_hash = &s
+}
+
+// EnvYamlHash returns the value of the "env_yaml_hash" field in the mutation.
+func (m *CodeEnvVersionMutation) EnvYamlHash() (r string, exists bool) {
+	v := m.env_yaml_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEnvYamlHash returns the old "env_yaml_hash" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldEnvYamlHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEnvYamlHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEnvYamlHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEnvYamlHash: %w", err)
+	}
+	return oldValue.EnvYamlHash, nil
+}
+
+// ResetEnvYamlHash resets all changes to the "env_yaml_hash" field.
+func (m *CodeEnvVersionMutation) ResetEnvYamlHash() {
+	m.env_yaml_hash = nil
+}
+
+// SetSizeBytes sets the "size_bytes" field.
+func (m *CodeEnvVersionMutation) SetSizeBytes(i int64) {
+	m.size_bytes = &i
+	m.addsize_bytes = nil
+}
+
+// SizeBytes returns the value of the "size_bytes" field in the mutation.
+func (m *CodeEnvVersionMutation) SizeBytes() (r int64, exists bool) {
+	v := m.size_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSizeBytes returns the old "size_bytes" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldSizeBytes(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSizeBytes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSizeBytes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSizeBytes: %w", err)
+	}
+	return oldValue.SizeBytes, nil
+}
+
+// AddSizeBytes adds i to the "size_bytes" field.
+func (m *CodeEnvVersionMutation) AddSizeBytes(i int64) {
+	if m.addsize_bytes != nil {
+		*m.addsize_bytes += i
+	} else {
+		m.addsize_bytes = &i
+	}
+}
+
+// AddedSizeBytes returns the value that was added to the "size_bytes" field in this mutation.
+func (m *CodeEnvVersionMutation) AddedSizeBytes() (r int64, exists bool) {
+	v := m.addsize_bytes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSizeBytes resets all changes to the "size_bytes" field.
+func (m *CodeEnvVersionMutation) ResetSizeBytes() {
+	m.size_bytes = nil
+	m.addsize_bytes = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *CodeEnvVersionMutation) SetStatus(c codeenvversion.Status) {
+	m.status = &c
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *CodeEnvVersionMutation) Status() (r codeenvversion.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldStatus(ctx context.Context) (v codeenvversion.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *CodeEnvVersionMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetProofLog sets the "proof_log" field.
+func (m *CodeEnvVersionMutation) SetProofLog(s string) {
+	m.proof_log = &s
+}
+
+// ProofLog returns the value of the "proof_log" field in the mutation.
+func (m *CodeEnvVersionMutation) ProofLog() (r string, exists bool) {
+	v := m.proof_log
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProofLog returns the old "proof_log" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldProofLog(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProofLog is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProofLog requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProofLog: %w", err)
+	}
+	return oldValue.ProofLog, nil
+}
+
+// ClearProofLog clears the value of the "proof_log" field.
+func (m *CodeEnvVersionMutation) ClearProofLog() {
+	m.proof_log = nil
+	m.clearedFields[codeenvversion.FieldProofLog] = struct{}{}
+}
+
+// ProofLogCleared returns if the "proof_log" field was cleared in this mutation.
+func (m *CodeEnvVersionMutation) ProofLogCleared() bool {
+	_, ok := m.clearedFields[codeenvversion.FieldProofLog]
+	return ok
+}
+
+// ResetProofLog resets all changes to the "proof_log" field.
+func (m *CodeEnvVersionMutation) ResetProofLog() {
+	m.proof_log = nil
+	delete(m.clearedFields, codeenvversion.FieldProofLog)
+}
+
+// SetProvenAt sets the "proven_at" field.
+func (m *CodeEnvVersionMutation) SetProvenAt(t time.Time) {
+	m.proven_at = &t
+}
+
+// ProvenAt returns the value of the "proven_at" field in the mutation.
+func (m *CodeEnvVersionMutation) ProvenAt() (r time.Time, exists bool) {
+	v := m.proven_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProvenAt returns the old "proven_at" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldProvenAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProvenAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProvenAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProvenAt: %w", err)
+	}
+	return oldValue.ProvenAt, nil
+}
+
+// ClearProvenAt clears the value of the "proven_at" field.
+func (m *CodeEnvVersionMutation) ClearProvenAt() {
+	m.proven_at = nil
+	m.clearedFields[codeenvversion.FieldProvenAt] = struct{}{}
+}
+
+// ProvenAtCleared returns if the "proven_at" field was cleared in this mutation.
+func (m *CodeEnvVersionMutation) ProvenAtCleared() bool {
+	_, ok := m.clearedFields[codeenvversion.FieldProvenAt]
+	return ok
+}
+
+// ResetProvenAt resets all changes to the "proven_at" field.
+func (m *CodeEnvVersionMutation) ResetProvenAt() {
+	m.proven_at = nil
+	delete(m.clearedFields, codeenvversion.FieldProvenAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *CodeEnvVersionMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *CodeEnvVersionMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the CodeEnvVersion entity.
+// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeEnvVersionMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *CodeEnvVersionMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the CodeEnvVersionMutation builder.
+func (m *CodeEnvVersionMutation) Where(ps ...predicate.CodeEnvVersion) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the CodeEnvVersionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *CodeEnvVersionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.CodeEnvVersion, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *CodeEnvVersionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *CodeEnvVersionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (CodeEnvVersion).
+func (m *CodeEnvVersionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *CodeEnvVersionMutation) Fields() []string {
+	fields := make([]string, 0, 12)
+	if m.project_id != nil {
+		fields = append(fields, codeenvversion.FieldProjectID)
+	}
+	if m.version != nil {
+		fields = append(fields, codeenvversion.FieldVersion)
+	}
+	if m.template_slug != nil {
+		fields = append(fields, codeenvversion.FieldTemplateSlug)
+	}
+	if m.layer_id != nil {
+		fields = append(fields, codeenvversion.FieldLayerID)
+	}
+	if m.layer_chain != nil {
+		fields = append(fields, codeenvversion.FieldLayerChain)
+	}
+	if m.commit_sha != nil {
+		fields = append(fields, codeenvversion.FieldCommitSha)
+	}
+	if m.env_yaml_hash != nil {
+		fields = append(fields, codeenvversion.FieldEnvYamlHash)
+	}
+	if m.size_bytes != nil {
+		fields = append(fields, codeenvversion.FieldSizeBytes)
+	}
+	if m.status != nil {
+		fields = append(fields, codeenvversion.FieldStatus)
+	}
+	if m.proof_log != nil {
+		fields = append(fields, codeenvversion.FieldProofLog)
+	}
+	if m.proven_at != nil {
+		fields = append(fields, codeenvversion.FieldProvenAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, codeenvversion.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *CodeEnvVersionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case codeenvversion.FieldProjectID:
+		return m.ProjectID()
+	case codeenvversion.FieldVersion:
+		return m.Version()
+	case codeenvversion.FieldTemplateSlug:
+		return m.TemplateSlug()
+	case codeenvversion.FieldLayerID:
+		return m.LayerID()
+	case codeenvversion.FieldLayerChain:
+		return m.LayerChain()
+	case codeenvversion.FieldCommitSha:
+		return m.CommitSha()
+	case codeenvversion.FieldEnvYamlHash:
+		return m.EnvYamlHash()
+	case codeenvversion.FieldSizeBytes:
+		return m.SizeBytes()
+	case codeenvversion.FieldStatus:
+		return m.Status()
+	case codeenvversion.FieldProofLog:
+		return m.ProofLog()
+	case codeenvversion.FieldProvenAt:
+		return m.ProvenAt()
+	case codeenvversion.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *CodeEnvVersionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case codeenvversion.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case codeenvversion.FieldVersion:
+		return m.OldVersion(ctx)
+	case codeenvversion.FieldTemplateSlug:
+		return m.OldTemplateSlug(ctx)
+	case codeenvversion.FieldLayerID:
+		return m.OldLayerID(ctx)
+	case codeenvversion.FieldLayerChain:
+		return m.OldLayerChain(ctx)
+	case codeenvversion.FieldCommitSha:
+		return m.OldCommitSha(ctx)
+	case codeenvversion.FieldEnvYamlHash:
+		return m.OldEnvYamlHash(ctx)
+	case codeenvversion.FieldSizeBytes:
+		return m.OldSizeBytes(ctx)
+	case codeenvversion.FieldStatus:
+		return m.OldStatus(ctx)
+	case codeenvversion.FieldProofLog:
+		return m.OldProofLog(ctx)
+	case codeenvversion.FieldProvenAt:
+		return m.OldProvenAt(ctx)
+	case codeenvversion.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown CodeEnvVersion field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeEnvVersionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case codeenvversion.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case codeenvversion.FieldVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case codeenvversion.FieldTemplateSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTemplateSlug(v)
+		return nil
+	case codeenvversion.FieldLayerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLayerID(v)
+		return nil
+	case codeenvversion.FieldLayerChain:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLayerChain(v)
+		return nil
+	case codeenvversion.FieldCommitSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCommitSha(v)
+		return nil
+	case codeenvversion.FieldEnvYamlHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEnvYamlHash(v)
+		return nil
+	case codeenvversion.FieldSizeBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSizeBytes(v)
+		return nil
+	case codeenvversion.FieldStatus:
+		v, ok := value.(codeenvversion.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case codeenvversion.FieldProofLog:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProofLog(v)
+		return nil
+	case codeenvversion.FieldProvenAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProvenAt(v)
+		return nil
+	case codeenvversion.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeEnvVersion field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *CodeEnvVersionMutation) AddedFields() []string {
+	var fields []string
+	if m.addversion != nil {
+		fields = append(fields, codeenvversion.FieldVersion)
+	}
+	if m.addsize_bytes != nil {
+		fields = append(fields, codeenvversion.FieldSizeBytes)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *CodeEnvVersionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case codeenvversion.FieldVersion:
+		return m.AddedVersion()
+	case codeenvversion.FieldSizeBytes:
+		return m.AddedSizeBytes()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeEnvVersionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case codeenvversion.FieldVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddVersion(v)
+		return nil
+	case codeenvversion.FieldSizeBytes:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSizeBytes(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeEnvVersion numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *CodeEnvVersionMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(codeenvversion.FieldLayerChain) {
+		fields = append(fields, codeenvversion.FieldLayerChain)
+	}
+	if m.FieldCleared(codeenvversion.FieldProofLog) {
+		fields = append(fields, codeenvversion.FieldProofLog)
+	}
+	if m.FieldCleared(codeenvversion.FieldProvenAt) {
+		fields = append(fields, codeenvversion.FieldProvenAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *CodeEnvVersionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *CodeEnvVersionMutation) ClearField(name string) error {
+	switch name {
+	case codeenvversion.FieldLayerChain:
+		m.ClearLayerChain()
+		return nil
+	case codeenvversion.FieldProofLog:
+		m.ClearProofLog()
+		return nil
+	case codeenvversion.FieldProvenAt:
+		m.ClearProvenAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CodeEnvVersion nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *CodeEnvVersionMutation) ResetField(name string) error {
+	switch name {
+	case codeenvversion.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case codeenvversion.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case codeenvversion.FieldTemplateSlug:
+		m.ResetTemplateSlug()
+		return nil
+	case codeenvversion.FieldLayerID:
+		m.ResetLayerID()
+		return nil
+	case codeenvversion.FieldLayerChain:
+		m.ResetLayerChain()
+		return nil
+	case codeenvversion.FieldCommitSha:
+		m.ResetCommitSha()
+		return nil
+	case codeenvversion.FieldEnvYamlHash:
+		m.ResetEnvYamlHash()
+		return nil
+	case codeenvversion.FieldSizeBytes:
+		m.ResetSizeBytes()
+		return nil
+	case codeenvversion.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case codeenvversion.FieldProofLog:
+		m.ResetProofLog()
+		return nil
+	case codeenvversion.FieldProvenAt:
+		m.ResetProvenAt()
+		return nil
+	case codeenvversion.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CodeEnvVersion field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *CodeEnvVersionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *CodeEnvVersionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *CodeEnvVersionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *CodeEnvVersionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *CodeEnvVersionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *CodeEnvVersionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *CodeEnvVersionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown CodeEnvVersion unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *CodeEnvVersionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown CodeEnvVersion edge %s", name)
+}
+
+// CodeProjectMutation represents an operation that mutates the CodeProject nodes in the graph.
+type CodeProjectMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	slug              *string
+	name              *string
+	repo_owner        *string
+	repo_name         *string
+	repo_url          *string
+	clone_url         *string
+	default_branch    *string
+	private           *bool
+	current_env       *int
+	addcurrent_env    *int
+	publish_state     *map[string]interface{}
+	status            *codeproject.Status
+	origin_session_id *string
+	created_by        *string
+	created_at        *time.Time
+	updated_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*CodeProject, error)
+	predicates        []predicate.CodeProject
+}
+
+var _ ent.Mutation = (*CodeProjectMutation)(nil)
+
+// codeprojectOption allows management of the mutation configuration using functional options.
+type codeprojectOption func(*CodeProjectMutation)
+
+// newCodeProjectMutation creates new mutation for the CodeProject entity.
+func newCodeProjectMutation(c config, op Op, opts ...codeprojectOption) *CodeProjectMutation {
+	m := &CodeProjectMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeCodeProject,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withCodeProjectID sets the ID field of the mutation.
+func withCodeProjectID(id uuid.UUID) codeprojectOption {
+	return func(m *CodeProjectMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *CodeProject
+		)
+		m.oldValue = func(ctx context.Context) (*CodeProject, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().CodeProject.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withCodeProject sets the old CodeProject of the mutation.
+func withCodeProject(node *CodeProject) codeprojectOption {
+	return func(m *CodeProjectMutation) {
+		m.oldValue = func(context.Context) (*CodeProject, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m CodeProjectMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m CodeProjectMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("team: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of CodeProject entities.
+func (m *CodeProjectMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *CodeProjectMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *CodeProjectMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().CodeProject.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetSlug sets the "slug" field.
+func (m *CodeProjectMutation) SetSlug(s string) {
+	m.slug = &s
+}
+
+// Slug returns the value of the "slug" field in the mutation.
+func (m *CodeProjectMutation) Slug() (r string, exists bool) {
+	v := m.slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSlug returns the old "slug" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldSlug(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSlug: %w", err)
+	}
+	return oldValue.Slug, nil
+}
+
+// ResetSlug resets all changes to the "slug" field.
+func (m *CodeProjectMutation) ResetSlug() {
+	m.slug = nil
+}
+
+// SetName sets the "name" field.
+func (m *CodeProjectMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *CodeProjectMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *CodeProjectMutation) ResetName() {
+	m.name = nil
+}
+
+// SetRepoOwner sets the "repo_owner" field.
+func (m *CodeProjectMutation) SetRepoOwner(s string) {
+	m.repo_owner = &s
+}
+
+// RepoOwner returns the value of the "repo_owner" field in the mutation.
+func (m *CodeProjectMutation) RepoOwner() (r string, exists bool) {
+	v := m.repo_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRepoOwner returns the old "repo_owner" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldRepoOwner(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRepoOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRepoOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRepoOwner: %w", err)
+	}
+	return oldValue.RepoOwner, nil
+}
+
+// ResetRepoOwner resets all changes to the "repo_owner" field.
+func (m *CodeProjectMutation) ResetRepoOwner() {
+	m.repo_owner = nil
+}
+
+// SetRepoName sets the "repo_name" field.
+func (m *CodeProjectMutation) SetRepoName(s string) {
+	m.repo_name = &s
+}
+
+// RepoName returns the value of the "repo_name" field in the mutation.
+func (m *CodeProjectMutation) RepoName() (r string, exists bool) {
+	v := m.repo_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRepoName returns the old "repo_name" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldRepoName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRepoName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRepoName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRepoName: %w", err)
+	}
+	return oldValue.RepoName, nil
+}
+
+// ResetRepoName resets all changes to the "repo_name" field.
+func (m *CodeProjectMutation) ResetRepoName() {
+	m.repo_name = nil
+}
+
+// SetRepoURL sets the "repo_url" field.
+func (m *CodeProjectMutation) SetRepoURL(s string) {
+	m.repo_url = &s
+}
+
+// RepoURL returns the value of the "repo_url" field in the mutation.
+func (m *CodeProjectMutation) RepoURL() (r string, exists bool) {
+	v := m.repo_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRepoURL returns the old "repo_url" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldRepoURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRepoURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRepoURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRepoURL: %w", err)
+	}
+	return oldValue.RepoURL, nil
+}
+
+// ResetRepoURL resets all changes to the "repo_url" field.
+func (m *CodeProjectMutation) ResetRepoURL() {
+	m.repo_url = nil
+}
+
+// SetCloneURL sets the "clone_url" field.
+func (m *CodeProjectMutation) SetCloneURL(s string) {
+	m.clone_url = &s
+}
+
+// CloneURL returns the value of the "clone_url" field in the mutation.
+func (m *CodeProjectMutation) CloneURL() (r string, exists bool) {
+	v := m.clone_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCloneURL returns the old "clone_url" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldCloneURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCloneURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCloneURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCloneURL: %w", err)
+	}
+	return oldValue.CloneURL, nil
+}
+
+// ResetCloneURL resets all changes to the "clone_url" field.
+func (m *CodeProjectMutation) ResetCloneURL() {
+	m.clone_url = nil
+}
+
+// SetDefaultBranch sets the "default_branch" field.
+func (m *CodeProjectMutation) SetDefaultBranch(s string) {
+	m.default_branch = &s
+}
+
+// DefaultBranch returns the value of the "default_branch" field in the mutation.
+func (m *CodeProjectMutation) DefaultBranch() (r string, exists bool) {
+	v := m.default_branch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDefaultBranch returns the old "default_branch" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldDefaultBranch(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDefaultBranch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDefaultBranch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDefaultBranch: %w", err)
+	}
+	return oldValue.DefaultBranch, nil
+}
+
+// ResetDefaultBranch resets all changes to the "default_branch" field.
+func (m *CodeProjectMutation) ResetDefaultBranch() {
+	m.default_branch = nil
+}
+
+// SetPrivate sets the "private" field.
+func (m *CodeProjectMutation) SetPrivate(b bool) {
+	m.private = &b
+}
+
+// Private returns the value of the "private" field in the mutation.
+func (m *CodeProjectMutation) Private() (r bool, exists bool) {
+	v := m.private
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPrivate returns the old "private" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldPrivate(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPrivate is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPrivate requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPrivate: %w", err)
+	}
+	return oldValue.Private, nil
+}
+
+// ResetPrivate resets all changes to the "private" field.
+func (m *CodeProjectMutation) ResetPrivate() {
+	m.private = nil
+}
+
+// SetCurrentEnv sets the "current_env" field.
+func (m *CodeProjectMutation) SetCurrentEnv(i int) {
+	m.current_env = &i
+	m.addcurrent_env = nil
+}
+
+// CurrentEnv returns the value of the "current_env" field in the mutation.
+func (m *CodeProjectMutation) CurrentEnv() (r int, exists bool) {
+	v := m.current_env
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCurrentEnv returns the old "current_env" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldCurrentEnv(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCurrentEnv is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCurrentEnv requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCurrentEnv: %w", err)
+	}
+	return oldValue.CurrentEnv, nil
+}
+
+// AddCurrentEnv adds i to the "current_env" field.
+func (m *CodeProjectMutation) AddCurrentEnv(i int) {
+	if m.addcurrent_env != nil {
+		*m.addcurrent_env += i
+	} else {
+		m.addcurrent_env = &i
+	}
+}
+
+// AddedCurrentEnv returns the value that was added to the "current_env" field in this mutation.
+func (m *CodeProjectMutation) AddedCurrentEnv() (r int, exists bool) {
+	v := m.addcurrent_env
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCurrentEnv resets all changes to the "current_env" field.
+func (m *CodeProjectMutation) ResetCurrentEnv() {
+	m.current_env = nil
+	m.addcurrent_env = nil
+}
+
+// SetPublishState sets the "publish_state" field.
+func (m *CodeProjectMutation) SetPublishState(value map[string]interface{}) {
+	m.publish_state = &value
+}
+
+// PublishState returns the value of the "publish_state" field in the mutation.
+func (m *CodeProjectMutation) PublishState() (r map[string]interface{}, exists bool) {
+	v := m.publish_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPublishState returns the old "publish_state" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldPublishState(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPublishState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPublishState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPublishState: %w", err)
+	}
+	return oldValue.PublishState, nil
+}
+
+// ClearPublishState clears the value of the "publish_state" field.
+func (m *CodeProjectMutation) ClearPublishState() {
+	m.publish_state = nil
+	m.clearedFields[codeproject.FieldPublishState] = struct{}{}
+}
+
+// PublishStateCleared returns if the "publish_state" field was cleared in this mutation.
+func (m *CodeProjectMutation) PublishStateCleared() bool {
+	_, ok := m.clearedFields[codeproject.FieldPublishState]
+	return ok
+}
+
+// ResetPublishState resets all changes to the "publish_state" field.
+func (m *CodeProjectMutation) ResetPublishState() {
+	m.publish_state = nil
+	delete(m.clearedFields, codeproject.FieldPublishState)
+}
+
+// SetStatus sets the "status" field.
+func (m *CodeProjectMutation) SetStatus(c codeproject.Status) {
+	m.status = &c
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *CodeProjectMutation) Status() (r codeproject.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldStatus(ctx context.Context) (v codeproject.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *CodeProjectMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetOriginSessionID sets the "origin_session_id" field.
+func (m *CodeProjectMutation) SetOriginSessionID(s string) {
+	m.origin_session_id = &s
+}
+
+// OriginSessionID returns the value of the "origin_session_id" field in the mutation.
+func (m *CodeProjectMutation) OriginSessionID() (r string, exists bool) {
+	v := m.origin_session_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOriginSessionID returns the old "origin_session_id" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldOriginSessionID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOriginSessionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOriginSessionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOriginSessionID: %w", err)
+	}
+	return oldValue.OriginSessionID, nil
+}
+
+// ClearOriginSessionID clears the value of the "origin_session_id" field.
+func (m *CodeProjectMutation) ClearOriginSessionID() {
+	m.origin_session_id = nil
+	m.clearedFields[codeproject.FieldOriginSessionID] = struct{}{}
+}
+
+// OriginSessionIDCleared returns if the "origin_session_id" field was cleared in this mutation.
+func (m *CodeProjectMutation) OriginSessionIDCleared() bool {
+	_, ok := m.clearedFields[codeproject.FieldOriginSessionID]
+	return ok
+}
+
+// ResetOriginSessionID resets all changes to the "origin_session_id" field.
+func (m *CodeProjectMutation) ResetOriginSessionID() {
+	m.origin_session_id = nil
+	delete(m.clearedFields, codeproject.FieldOriginSessionID)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *CodeProjectMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *CodeProjectMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *CodeProjectMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *CodeProjectMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *CodeProjectMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *CodeProjectMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *CodeProjectMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *CodeProjectMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *CodeProjectMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the CodeProjectMutation builder.
+func (m *CodeProjectMutation) Where(ps ...predicate.CodeProject) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the CodeProjectMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *CodeProjectMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.CodeProject, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *CodeProjectMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *CodeProjectMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (CodeProject).
+func (m *CodeProjectMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *CodeProjectMutation) Fields() []string {
+	fields := make([]string, 0, 15)
+	if m.slug != nil {
+		fields = append(fields, codeproject.FieldSlug)
+	}
+	if m.name != nil {
+		fields = append(fields, codeproject.FieldName)
+	}
+	if m.repo_owner != nil {
+		fields = append(fields, codeproject.FieldRepoOwner)
+	}
+	if m.repo_name != nil {
+		fields = append(fields, codeproject.FieldRepoName)
+	}
+	if m.repo_url != nil {
+		fields = append(fields, codeproject.FieldRepoURL)
+	}
+	if m.clone_url != nil {
+		fields = append(fields, codeproject.FieldCloneURL)
+	}
+	if m.default_branch != nil {
+		fields = append(fields, codeproject.FieldDefaultBranch)
+	}
+	if m.private != nil {
+		fields = append(fields, codeproject.FieldPrivate)
+	}
+	if m.current_env != nil {
+		fields = append(fields, codeproject.FieldCurrentEnv)
+	}
+	if m.publish_state != nil {
+		fields = append(fields, codeproject.FieldPublishState)
+	}
+	if m.status != nil {
+		fields = append(fields, codeproject.FieldStatus)
+	}
+	if m.origin_session_id != nil {
+		fields = append(fields, codeproject.FieldOriginSessionID)
+	}
+	if m.created_by != nil {
+		fields = append(fields, codeproject.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, codeproject.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, codeproject.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *CodeProjectMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case codeproject.FieldSlug:
+		return m.Slug()
+	case codeproject.FieldName:
+		return m.Name()
+	case codeproject.FieldRepoOwner:
+		return m.RepoOwner()
+	case codeproject.FieldRepoName:
+		return m.RepoName()
+	case codeproject.FieldRepoURL:
+		return m.RepoURL()
+	case codeproject.FieldCloneURL:
+		return m.CloneURL()
+	case codeproject.FieldDefaultBranch:
+		return m.DefaultBranch()
+	case codeproject.FieldPrivate:
+		return m.Private()
+	case codeproject.FieldCurrentEnv:
+		return m.CurrentEnv()
+	case codeproject.FieldPublishState:
+		return m.PublishState()
+	case codeproject.FieldStatus:
+		return m.Status()
+	case codeproject.FieldOriginSessionID:
+		return m.OriginSessionID()
+	case codeproject.FieldCreatedBy:
+		return m.CreatedBy()
+	case codeproject.FieldCreatedAt:
+		return m.CreatedAt()
+	case codeproject.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *CodeProjectMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case codeproject.FieldSlug:
+		return m.OldSlug(ctx)
+	case codeproject.FieldName:
+		return m.OldName(ctx)
+	case codeproject.FieldRepoOwner:
+		return m.OldRepoOwner(ctx)
+	case codeproject.FieldRepoName:
+		return m.OldRepoName(ctx)
+	case codeproject.FieldRepoURL:
+		return m.OldRepoURL(ctx)
+	case codeproject.FieldCloneURL:
+		return m.OldCloneURL(ctx)
+	case codeproject.FieldDefaultBranch:
+		return m.OldDefaultBranch(ctx)
+	case codeproject.FieldPrivate:
+		return m.OldPrivate(ctx)
+	case codeproject.FieldCurrentEnv:
+		return m.OldCurrentEnv(ctx)
+	case codeproject.FieldPublishState:
+		return m.OldPublishState(ctx)
+	case codeproject.FieldStatus:
+		return m.OldStatus(ctx)
+	case codeproject.FieldOriginSessionID:
+		return m.OldOriginSessionID(ctx)
+	case codeproject.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case codeproject.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case codeproject.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown CodeProject field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeProjectMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case codeproject.FieldSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSlug(v)
+		return nil
+	case codeproject.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case codeproject.FieldRepoOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRepoOwner(v)
+		return nil
+	case codeproject.FieldRepoName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRepoName(v)
+		return nil
+	case codeproject.FieldRepoURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRepoURL(v)
+		return nil
+	case codeproject.FieldCloneURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCloneURL(v)
+		return nil
+	case codeproject.FieldDefaultBranch:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDefaultBranch(v)
+		return nil
+	case codeproject.FieldPrivate:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPrivate(v)
+		return nil
+	case codeproject.FieldCurrentEnv:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCurrentEnv(v)
+		return nil
+	case codeproject.FieldPublishState:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPublishState(v)
+		return nil
+	case codeproject.FieldStatus:
+		v, ok := value.(codeproject.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case codeproject.FieldOriginSessionID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOriginSessionID(v)
+		return nil
+	case codeproject.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case codeproject.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case codeproject.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeProject field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *CodeProjectMutation) AddedFields() []string {
+	var fields []string
+	if m.addcurrent_env != nil {
+		fields = append(fields, codeproject.FieldCurrentEnv)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *CodeProjectMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case codeproject.FieldCurrentEnv:
+		return m.AddedCurrentEnv()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeProjectMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case codeproject.FieldCurrentEnv:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCurrentEnv(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeProject numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *CodeProjectMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(codeproject.FieldPublishState) {
+		fields = append(fields, codeproject.FieldPublishState)
+	}
+	if m.FieldCleared(codeproject.FieldOriginSessionID) {
+		fields = append(fields, codeproject.FieldOriginSessionID)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *CodeProjectMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *CodeProjectMutation) ClearField(name string) error {
+	switch name {
+	case codeproject.FieldPublishState:
+		m.ClearPublishState()
+		return nil
+	case codeproject.FieldOriginSessionID:
+		m.ClearOriginSessionID()
+		return nil
+	}
+	return fmt.Errorf("unknown CodeProject nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *CodeProjectMutation) ResetField(name string) error {
+	switch name {
+	case codeproject.FieldSlug:
+		m.ResetSlug()
+		return nil
+	case codeproject.FieldName:
+		m.ResetName()
+		return nil
+	case codeproject.FieldRepoOwner:
+		m.ResetRepoOwner()
+		return nil
+	case codeproject.FieldRepoName:
+		m.ResetRepoName()
+		return nil
+	case codeproject.FieldRepoURL:
+		m.ResetRepoURL()
+		return nil
+	case codeproject.FieldCloneURL:
+		m.ResetCloneURL()
+		return nil
+	case codeproject.FieldDefaultBranch:
+		m.ResetDefaultBranch()
+		return nil
+	case codeproject.FieldPrivate:
+		m.ResetPrivate()
+		return nil
+	case codeproject.FieldCurrentEnv:
+		m.ResetCurrentEnv()
+		return nil
+	case codeproject.FieldPublishState:
+		m.ResetPublishState()
+		return nil
+	case codeproject.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case codeproject.FieldOriginSessionID:
+		m.ResetOriginSessionID()
+		return nil
+	case codeproject.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case codeproject.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case codeproject.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CodeProject field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *CodeProjectMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *CodeProjectMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *CodeProjectMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *CodeProjectMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *CodeProjectMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *CodeProjectMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *CodeProjectMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown CodeProject unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *CodeProjectMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown CodeProject edge %s", name)
+}
+
+// CodeSessionBindingMutation represents an operation that mutates the CodeSessionBinding nodes in the graph.
+type CodeSessionBindingMutation struct {
+	config
+	op             Op
+	typ            string
+	id             *string
+	project_id     *uuid.UUID
+	env_version    *int
+	addenv_version *int
+	role           *codesessionbinding.Role
+	user_id        *string
+	created_at     *time.Time
+	clearedFields  map[string]struct{}
+	done           bool
+	oldValue       func(context.Context) (*CodeSessionBinding, error)
+	predicates     []predicate.CodeSessionBinding
+}
+
+var _ ent.Mutation = (*CodeSessionBindingMutation)(nil)
+
+// codesessionbindingOption allows management of the mutation configuration using functional options.
+type codesessionbindingOption func(*CodeSessionBindingMutation)
+
+// newCodeSessionBindingMutation creates new mutation for the CodeSessionBinding entity.
+func newCodeSessionBindingMutation(c config, op Op, opts ...codesessionbindingOption) *CodeSessionBindingMutation {
+	m := &CodeSessionBindingMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeCodeSessionBinding,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withCodeSessionBindingID sets the ID field of the mutation.
+func withCodeSessionBindingID(id string) codesessionbindingOption {
+	return func(m *CodeSessionBindingMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *CodeSessionBinding
+		)
+		m.oldValue = func(ctx context.Context) (*CodeSessionBinding, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().CodeSessionBinding.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withCodeSessionBinding sets the old CodeSessionBinding of the mutation.
+func withCodeSessionBinding(node *CodeSessionBinding) codesessionbindingOption {
+	return func(m *CodeSessionBindingMutation) {
+		m.oldValue = func(context.Context) (*CodeSessionBinding, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m CodeSessionBindingMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m CodeSessionBindingMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("team: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of CodeSessionBinding entities.
+func (m *CodeSessionBindingMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *CodeSessionBindingMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *CodeSessionBindingMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().CodeSessionBinding.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *CodeSessionBindingMutation) SetProjectID(u uuid.UUID) {
+	m.project_id = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *CodeSessionBindingMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *CodeSessionBindingMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetEnvVersion sets the "env_version" field.
+func (m *CodeSessionBindingMutation) SetEnvVersion(i int) {
+	m.env_version = &i
+	m.addenv_version = nil
+}
+
+// EnvVersion returns the value of the "env_version" field in the mutation.
+func (m *CodeSessionBindingMutation) EnvVersion() (r int, exists bool) {
+	v := m.env_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEnvVersion returns the old "env_version" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldEnvVersion(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEnvVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEnvVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEnvVersion: %w", err)
+	}
+	return oldValue.EnvVersion, nil
+}
+
+// AddEnvVersion adds i to the "env_version" field.
+func (m *CodeSessionBindingMutation) AddEnvVersion(i int) {
+	if m.addenv_version != nil {
+		*m.addenv_version += i
+	} else {
+		m.addenv_version = &i
+	}
+}
+
+// AddedEnvVersion returns the value that was added to the "env_version" field in this mutation.
+func (m *CodeSessionBindingMutation) AddedEnvVersion() (r int, exists bool) {
+	v := m.addenv_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetEnvVersion resets all changes to the "env_version" field.
+func (m *CodeSessionBindingMutation) ResetEnvVersion() {
+	m.env_version = nil
+	m.addenv_version = nil
+}
+
+// SetRole sets the "role" field.
+func (m *CodeSessionBindingMutation) SetRole(c codesessionbinding.Role) {
+	m.role = &c
+}
+
+// Role returns the value of the "role" field in the mutation.
+func (m *CodeSessionBindingMutation) Role() (r codesessionbinding.Role, exists bool) {
+	v := m.role
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRole returns the old "role" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldRole(ctx context.Context) (v codesessionbinding.Role, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRole is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRole requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRole: %w", err)
+	}
+	return oldValue.Role, nil
+}
+
+// ResetRole resets all changes to the "role" field.
+func (m *CodeSessionBindingMutation) ResetRole() {
+	m.role = nil
+}
+
+// SetUserID sets the "user_id" field.
+func (m *CodeSessionBindingMutation) SetUserID(s string) {
+	m.user_id = &s
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *CodeSessionBindingMutation) UserID() (r string, exists bool) {
+	v := m.user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldUserID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *CodeSessionBindingMutation) ResetUserID() {
+	m.user_id = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *CodeSessionBindingMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *CodeSessionBindingMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *CodeSessionBindingMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the CodeSessionBindingMutation builder.
+func (m *CodeSessionBindingMutation) Where(ps ...predicate.CodeSessionBinding) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the CodeSessionBindingMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *CodeSessionBindingMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.CodeSessionBinding, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *CodeSessionBindingMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *CodeSessionBindingMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (CodeSessionBinding).
+func (m *CodeSessionBindingMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *CodeSessionBindingMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.project_id != nil {
+		fields = append(fields, codesessionbinding.FieldProjectID)
+	}
+	if m.env_version != nil {
+		fields = append(fields, codesessionbinding.FieldEnvVersion)
+	}
+	if m.role != nil {
+		fields = append(fields, codesessionbinding.FieldRole)
+	}
+	if m.user_id != nil {
+		fields = append(fields, codesessionbinding.FieldUserID)
+	}
+	if m.created_at != nil {
+		fields = append(fields, codesessionbinding.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *CodeSessionBindingMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case codesessionbinding.FieldProjectID:
+		return m.ProjectID()
+	case codesessionbinding.FieldEnvVersion:
+		return m.EnvVersion()
+	case codesessionbinding.FieldRole:
+		return m.Role()
+	case codesessionbinding.FieldUserID:
+		return m.UserID()
+	case codesessionbinding.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *CodeSessionBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case codesessionbinding.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case codesessionbinding.FieldEnvVersion:
+		return m.OldEnvVersion(ctx)
+	case codesessionbinding.FieldRole:
+		return m.OldRole(ctx)
+	case codesessionbinding.FieldUserID:
+		return m.OldUserID(ctx)
+	case codesessionbinding.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown CodeSessionBinding field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeSessionBindingMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case codesessionbinding.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case codesessionbinding.FieldEnvVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEnvVersion(v)
+		return nil
+	case codesessionbinding.FieldRole:
+		v, ok := value.(codesessionbinding.Role)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRole(v)
+		return nil
+	case codesessionbinding.FieldUserID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case codesessionbinding.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeSessionBinding field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *CodeSessionBindingMutation) AddedFields() []string {
+	var fields []string
+	if m.addenv_version != nil {
+		fields = append(fields, codesessionbinding.FieldEnvVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *CodeSessionBindingMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case codesessionbinding.FieldEnvVersion:
+		return m.AddedEnvVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *CodeSessionBindingMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case codesessionbinding.FieldEnvVersion:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddEnvVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown CodeSessionBinding numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *CodeSessionBindingMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *CodeSessionBindingMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *CodeSessionBindingMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown CodeSessionBinding nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *CodeSessionBindingMutation) ResetField(name string) error {
+	switch name {
+	case codesessionbinding.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case codesessionbinding.FieldEnvVersion:
+		m.ResetEnvVersion()
+		return nil
+	case codesessionbinding.FieldRole:
+		m.ResetRole()
+		return nil
+	case codesessionbinding.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case codesessionbinding.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown CodeSessionBinding field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *CodeSessionBindingMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *CodeSessionBindingMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *CodeSessionBindingMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *CodeSessionBindingMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *CodeSessionBindingMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *CodeSessionBindingMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *CodeSessionBindingMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown CodeSessionBinding unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *CodeSessionBindingMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown CodeSessionBinding edge %s", name)
 }
 
 // CredentialMutation represents an operation that mutates the Credential nodes in the graph.

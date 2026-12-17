@@ -206,6 +206,7 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 				reqSvc.Memory = teamStore.Memories()
 				reqSvc.Credentials = teamStore.Credentials()
 				reqSvc.Docs = teamStore.Docs()
+				reqSvc.CodeProjects = teamStore.CodeProjects()
 				reqSvc.Apps = teamStore.Apps()
 				reqSvc.Flows = teamStore.Flows()
 				reqSvc.Scheduler = teamStore.ScheduledJobs()

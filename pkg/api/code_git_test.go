@@ -1,0 +1,266 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/SAP/astonish/pkg/sandbox"
+)
+
+func requireHostGit(t *testing.T) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	return git
+}
+
+func runGitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+t.TempDir(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// makeBundle creates a local repo with one commit on main and bundles it.
+func makeBundle(t *testing.T) (bundle, sha string) {
+	t.Helper()
+	dir := t.TempDir()
+	runGitT(t, dir, "init", "-q")
+	runGitT(t, dir, "symbolic-ref", "HEAD", "refs/heads/main")
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitT(t, dir, "add", "-A")
+	runGitT(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first")
+	sha = runGitT(t, dir, "rev-parse", "HEAD")
+	bundle = filepath.Join(t.TempDir(), "x.bundle")
+	runGitT(t, dir, "bundle", "create", bundle, "HEAD", "main")
+	return bundle, sha
+}
+
+func makeBareRemote(t *testing.T) (bareDir, url string) {
+	t.Helper()
+	bareDir = filepath.Join(t.TempDir(), "remote.git")
+	runGitT(t, filepath.Dir(bareDir), "init", "-q", "--bare", bareDir)
+	return bareDir, "file://" + bareDir
+}
+
+func TestCodeHostPushToFileRemote(t *testing.T) {
+	requireHostGit(t)
+	bundle, sha := makeBundle(t)
+	bare, url := makeBareRemote(t)
+	if err := codeHostPush(context.Background(), bundle, url, "main", "", false); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	log := runGitT(t, bare, "--git-dir", bare, "log", "--format=%H %s", "main")
+	if !strings.Contains(log, sha) || !strings.Contains(log, "first") {
+		t.Fatalf("remote main log = %q, want commit %s", log, sha)
+	}
+	// A second push with force must succeed too.
+	if err := codeHostPush(context.Background(), bundle, url, "main", "", true); err != nil {
+		t.Fatalf("force push: %v", err)
+	}
+}
+
+func TestCodeHostPushTokenNotInConfigOrErrors(t *testing.T) {
+	requireHostGit(t)
+	const token = "tok-secret-123"
+	bundle, _ := makeBundle(t)
+
+	err := codeHostPush(context.Background(), bundle, "http://127.0.0.1:1/x.git", "main", token, false)
+	if err == nil {
+		t.Fatal("expected push to unreachable remote to fail")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("error leaks token: %v", err)
+	}
+
+	bare, url := makeBareRemote(t)
+	if err := codeHostPush(context.Background(), bundle, url, "main", token, false); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	cfg, rerr := os.ReadFile(filepath.Join(bare, "config"))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if strings.Contains(string(cfg), token) {
+		t.Fatalf("remote config contains token:\n%s", cfg)
+	}
+	// Errors from a bad local bundle must also be scrubbed.
+	err = codeHostPush(context.Background(), filepath.Join(t.TempDir(), token+".bundle"), url, "main", token, false)
+	if err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("expected scrubbed error, got %v", err)
+	}
+}
+
+func TestCodeHostFetchBundle(t *testing.T) {
+	requireHostGit(t)
+	bundle, sha := makeBundle(t)
+	_, url := makeBareRemote(t)
+	if err := codeHostPush(context.Background(), bundle, url, "main", "", false); err != nil {
+		t.Fatalf("seed push: %v", err)
+	}
+	out, gotSHA, err := codeHostFetchBundle(context.Background(), url, "main", "tok-secret-123")
+	if err != nil {
+		t.Fatalf("fetch bundle: %v", err)
+	}
+	defer os.Remove(out)
+	if gotSHA != sha {
+		t.Fatalf("sha = %s, want %s", gotSHA, sha)
+	}
+	check := t.TempDir()
+	runGitT(t, check, "init", "-q")
+	verify := runGitT(t, check, "bundle", "verify", out)
+	if !strings.Contains(verify, "okay") && !strings.Contains(verify, sha) {
+		t.Fatalf("bundle verify output = %q", verify)
+	}
+	heads := runGitT(t, check, "bundle", "list-heads", out)
+	if !strings.Contains(heads, sha) || !strings.Contains(heads, "refs/heads/main") {
+		t.Fatalf("bundle heads = %q", heads)
+	}
+
+	if _, _, err := codeHostFetchBundle(context.Background(), url, "nope", ""); err == nil {
+		t.Fatal("expected error for missing branch")
+	}
+}
+
+// fakeGitBackend runs container Exec commands on the host (so the real
+// commit script is exercised) and serves PullFile from the host fs.
+type fakeGitBackend struct {
+	sandbox.Backend
+	execs      []sandbox.ExecSpec
+	forceExit  int
+	pulledPath string
+}
+
+func (f *fakeGitBackend) Exec(ctx context.Context, sessionID string, opts sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+	f.execs = append(f.execs, opts)
+	if f.forceExit != 0 {
+		return &sandbox.ExecResult{ExitCode: f.forceExit, Stderr: []byte(".env\nASTONISH_ENV_TRACKED")}, nil
+	}
+	cmd := exec.CommandContext(ctx, opts.Command[0], opts.Command[1:]...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "HOME="+os.TempDir())
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			return nil, err
+		}
+		code = ee.ExitCode()
+	}
+	return &sandbox.ExecResult{ExitCode: code, Stdout: so.Bytes(), Stderr: se.Bytes()}, nil
+}
+
+func (f *fakeGitBackend) PullFile(ctx context.Context, sessionID, path string) (io.ReadCloser, error) {
+	f.pulledPath = path
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func assertNoTokenInExecs(t *testing.T, execs []sandbox.ExecSpec) {
+	t.Helper()
+	for _, e := range execs {
+		if len(e.Env) != 0 {
+			t.Fatalf("container exec must not receive env, got %v", e.Env)
+		}
+		joined := strings.Join(e.Command, " ")
+		for _, bad := range []string{"tok-", "ghp_", "gho_", "x-access-token", "ASTONISH_GIT_PASSWORD", "GIT_ASKPASS"} {
+			if strings.Contains(joined, bad) {
+				t.Fatalf("container exec contains credential-like %q: %s", bad, joined)
+			}
+		}
+	}
+}
+
+func TestCodeCommitAndBundleRefusesEnvFile(t *testing.T) {
+	requireHostGit(t)
+	ws := t.TempDir()
+	// A user .gitignore that does not exclude .env.
+	os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("node_modules/\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, "app.js"), []byte("x\n"), 0o644)
+
+	fb := &fakeGitBackend{}
+	_, _, err := codeCommitAndBundle(context.Background(), fb, "s1", ws, "A", "a@example.com", "publish")
+	if err == nil || err.Error() != "refusing to publish: .env files would be committed" {
+		t.Fatalf("err = %v, want env refusal", err)
+	}
+	assertNoTokenInExecs(t, fb.execs)
+
+	// Scripted exit code 3 maps to the same refusal.
+	fb2 := &fakeGitBackend{forceExit: 3}
+	_, _, err = codeCommitAndBundle(context.Background(), fb2, "s1", ws, "A", "a@example.com", "publish")
+	if err == nil || !strings.Contains(err.Error(), "refusing to publish") {
+		t.Fatalf("err = %v, want env refusal", err)
+	}
+	fb3 := &fakeGitBackend{forceExit: 1}
+	_, _, err = codeCommitAndBundle(context.Background(), fb3, "s1", ws, "A", "a@example.com", "publish")
+	if err == nil || strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("err = %v, want generic failure", err)
+	}
+}
+
+func TestCodeCommitAndBundleHappyPath(t *testing.T) {
+	requireHostGit(t)
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "index.html"), []byte("hello-published\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o644) // ignored by default .gitignore
+	os.WriteFile(filepath.Join(ws, ".env.example"), []byte("SECRET=\n"), 0o644)
+	os.MkdirAll(filepath.Join(ws, "node_modules", "x"), 0o755)
+	os.WriteFile(filepath.Join(ws, "node_modules", "x", "i.js"), []byte("x"), 0o644)
+
+	fb := &fakeGitBackend{}
+	bundle, sha, err := codeCommitAndBundle(context.Background(), fb, "s1", ws, "A", "a@example.com", "publish it")
+	if err != nil {
+		t.Fatalf("commit and bundle: %v", err)
+	}
+	defer os.Remove(bundle)
+	if len(sha) != 40 {
+		t.Fatalf("sha = %q", sha)
+	}
+	if fb.pulledPath != codePublishBundlePath {
+		t.Fatalf("pulled %q", fb.pulledPath)
+	}
+	if _, err := os.Stat(codePublishBundlePath); !os.IsNotExist(err) {
+		t.Fatalf("container bundle not removed: %v", err)
+	}
+	assertNoTokenInExecs(t, fb.execs)
+
+	bare, url := makeBareRemote(t)
+	if err := codeHostPush(context.Background(), bundle, url, "main", "", false); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	files := runGitT(t, bare, "--git-dir", bare, "ls-tree", "-r", "--name-only", "main")
+	for _, want := range []string{"index.html", ".gitignore", ".env.example"} {
+		if !strings.Contains(files, want) {
+			t.Fatalf("tree missing %s: %q", want, files)
+		}
+	}
+	for _, bad := range []string{"node_modules", "\n.env\n"} {
+		if strings.Contains("\n"+files+"\n", bad) {
+			t.Fatalf("tree contains %q: %q", bad, files)
+		}
+	}
+	if got := runGitT(t, bare, "--git-dir", bare, "rev-parse", "main"); got != sha {
+		t.Fatalf("remote main = %s, want %s", got, sha)
+	}
+}

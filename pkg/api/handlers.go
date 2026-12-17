@@ -1158,6 +1158,7 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 
 	// Code Cloud sessions (docs/architecture/code-cloud.md)
 	registerCodeRoutes(router)
+	registerCodeGitHubRoutes(router)
 
 	// Team template endpoints (platform mode — per-team container customization)
 	router.HandleFunc("/api/team/template/status", TeamTemplateStatusHandler).Methods("GET")

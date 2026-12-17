@@ -24,7 +24,14 @@ export interface CodeSession {
   workspace?: string
   isRunning?: boolean
   error?: string
+  /** Set when the session belongs to a Project (origin or env-booted). */
+  projectId?: string
+  /** Env version the session booted from; absent/0 for the origin session. */
+  envVersion?: number
+  role?: CodeSessionRole
 }
+
+export type CodeSessionRole = 'origin' | 'project'
 
 export interface CodeResumeResponse {
   session: CodeSession
@@ -47,6 +54,16 @@ function sessionPath(id: string, suffix = ''): string {
   return `${CODE_API}/${encodeURIComponent(id)}${suffix}`
 }
 
+/** Error from a Code API call, carrying the HTTP status. */
+export class CodeApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'CodeApiError'
+    this.status = status
+  }
+}
+
 async function errorFrom(response: Response): Promise<Error> {
   let message = ''
   try {
@@ -62,7 +79,7 @@ async function errorFrom(response: Response): Promise<Error> {
   } catch {
     // Body unreadable — fall back to the status text.
   }
-  return new Error(message || response.statusText || `HTTP ${response.status}`)
+  return new CodeApiError(message || response.statusText || `HTTP ${response.status}`, response.status)
 }
 
 async function json<T>(response: Response): Promise<T> {
@@ -140,6 +157,163 @@ export async function readCodeFile(id: string, path: string): Promise<string> {
   return response.text()
 }
 
+// ── GitHub connection ───────────────────────────────────────────────
+
+const GITHUB_API = '/api/code/github'
+
+export interface CodeGitHubStatus {
+  configured: boolean
+  connected: boolean
+  login?: string
+  avatarUrl?: string
+  error?: string
+}
+
+export interface CodeDeviceStart {
+  userCode: string
+  verificationUri: string
+  expiresIn: number
+  interval: number
+}
+
+export type CodeDevicePollStatus = 'pending' | 'connected' | 'expired' | 'denied'
+
+export interface CodeDevicePoll {
+  status: CodeDevicePollStatus
+  login?: string
+}
+
+export interface CodeOwner {
+  login: string
+  type: 'user' | 'org'
+  avatarUrl?: string
+}
+
+export async function fetchGitHubStatus(): Promise<CodeGitHubStatus> {
+  return json<CodeGitHubStatus>(await teamFetch(`${GITHUB_API}/status`))
+}
+
+export async function startGitHubDevice(): Promise<CodeDeviceStart> {
+  return json<CodeDeviceStart>(await teamFetch(`${GITHUB_API}/device/start`, { method: 'POST' }))
+}
+
+export async function pollGitHubDevice(): Promise<CodeDevicePoll> {
+  return json<CodeDevicePoll>(await teamFetch(`${GITHUB_API}/device/poll`, { method: 'POST' }))
+}
+
+export async function disconnectGitHub(): Promise<void> {
+  const response = await teamFetch(GITHUB_API, { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
+export async function fetchGitHubOwners(): Promise<CodeOwner[]> {
+  const owners = await json<CodeOwner[] | null>(await teamFetch(`${GITHUB_API}/owners`))
+  return Array.isArray(owners) ? owners : []
+}
+
+// ── Projects ────────────────────────────────────────────────────────
+
+const PROJECTS_API = '/api/code/projects'
+
+export type CodeStepId = 'create_repo' | 'push' | 'codify' | 'build' | 'capture' | 'prove' | 'publish'
+export type CodeStepStatus = 'pending' | 'running' | 'done' | 'failed'
+export type CodeProjectStatus = 'publishing' | 'ready' | 'failed'
+
+/** Publish pipeline steps in execution order with their UI labels. */
+export const CODE_PUBLISH_STEPS: ReadonlyArray<{ id: CodeStepId; label: string }> = [
+  { id: 'create_repo', label: 'Create repository' },
+  { id: 'push', label: 'Commit and push' },
+  { id: 'codify', label: 'Codify environment' },
+  { id: 'build', label: 'Build template' },
+  { id: 'capture', label: 'Capture' },
+  { id: 'prove', label: 'Prove in a fresh container' },
+  { id: 'publish', label: 'Publish' },
+]
+
+export interface CodeProjectStep {
+  id: CodeStepId
+  status: CodeStepStatus
+  startedAt?: string
+  finishedAt?: string
+  log?: string
+  error?: string
+}
+
+export interface CodeProjectEnv {
+  version: number
+  sizeBytes: number
+  provenAt?: string
+  commitSha?: string
+}
+
+export interface CodeProject {
+  id: string
+  slug: string
+  name: string
+  repoOwner: string
+  repoName: string
+  repoUrl: string
+  cloneUrl?: string
+  defaultBranch: string
+  private: boolean
+  currentEnv: number
+  status: CodeProjectStatus
+  steps: CodeProjectStep[]
+  originSessionId?: string
+  sessions: string[]
+  env?: CodeProjectEnv
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CodePublishRequest {
+  owner: string
+  ownerType: 'user' | 'org'
+  name: string
+  private: boolean
+}
+
+function projectPath(id: string, suffix = ''): string {
+  return `${PROJECTS_API}/${encodeURIComponent(id)}${suffix}`
+}
+
+export async function publishCodeSession(id: string, request: CodePublishRequest): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(sessionPath(id, '/publish'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  }))
+}
+
+/** Lists team projects; a server without a team store (503) has none. */
+export async function listCodeProjects(): Promise<CodeProject[]> {
+  const response = await teamFetch(PROJECTS_API)
+  if (response.status === 503) return []
+  const projects = await json<CodeProject[] | null>(response)
+  return Array.isArray(projects) ? projects : []
+}
+
+export async function getCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id)))
+}
+
+export async function retryCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/retry'), { method: 'POST' }))
+}
+
+export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {
+  return json<CodeSession>(await teamFetch(projectPath(projectId, '/sessions'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(title ? { title } : {}),
+  }))
+}
+
+export async function deleteCodeProject(id: string): Promise<void> {
+  const response = await teamFetch(projectPath(id), { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
 export interface CodeBrowserStatus {
   state: string
   view_available: boolean
@@ -149,4 +323,46 @@ export interface CodeBrowserStatus {
 /** Container browser (KasmVNC) status — the existing per-session endpoint. */
 export async function fetchCodeBrowserStatus(id: string): Promise<CodeBrowserStatus> {
   return json<CodeBrowserStatus>(await teamFetch(`/api/sessions/${encodeURIComponent(id)}/browser`))
+}
+
+/** Shared git view of a project session (terminal, agent and UI agree). */
+export interface CodeGitStatus {
+  linked: boolean
+  repoUrl?: string
+  branch?: string
+  head?: string
+  ahead: number
+  behind: number
+  dirty: number
+  tracking: boolean
+  message?: string
+  /** Whether the caller has a stored GitHub sign-in. */
+  githubConnected?: boolean
+}
+
+async function gitJSON(response: Response): Promise<CodeGitStatus> {
+  // Sync conflicts (diverged, needs pull) come back as 409 with the status
+  // and a message, so the header can still show ahead/behind.
+  if (response.status === 409) {
+    const body = await response.json().catch(() => null) as (CodeGitStatus & { error?: string }) | null
+    if (body && typeof body.ahead === 'number') throw Object.assign(new Error(body.message || 'Sync failed'), { status: body })
+    throw new Error(body?.error || 'Sync failed')
+  }
+  return json<CodeGitStatus>(response)
+}
+
+export async function fetchCodeGitStatus(id: string): Promise<CodeGitStatus> {
+  return json<CodeGitStatus>(await teamFetch(sessionPath(id, '/git')))
+}
+
+export async function pushCodeSession(id: string, message?: string): Promise<CodeGitStatus> {
+  return gitJSON(await teamFetch(sessionPath(id, '/git/push'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(message ? { message } : {}),
+  }))
+}
+
+export async function pullCodeSession(id: string): Promise<CodeGitStatus> {
+  return gitJSON(await teamFetch(sessionPath(id, '/git/pull'), { method: 'POST' }))
 }

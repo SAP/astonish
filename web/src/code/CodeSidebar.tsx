@@ -1,11 +1,11 @@
-import { AlertCircle, Code2, Loader2, Pause, Plus, RotateCcw } from 'lucide-react'
+import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { formatTimeAgo } from '@/components/fleet/fleetUtils'
-import type { CodeSession, CodeSessionStatus } from '@/api/code'
+import type { CodeProject, CodeSession, CodeSessionStatus } from '@/api/code'
 import { buildPath } from '@/hooks/useHashRouter'
 
 export interface CodeSidebarProps {
@@ -15,6 +15,10 @@ export interface CodeSidebarProps {
   activeId: string
   onNavigate: (path: string) => void
   onRetry?: () => void
+  projects?: CodeProject[]
+  projectsLoading?: boolean
+  activeProjectId?: string
+  onNewProjectSession?: (projectId: string) => void
 }
 
 const STATUS_LABEL: Record<CodeSessionStatus, string> = {
@@ -34,6 +38,8 @@ function sessionStatusLabel(s: CodeSession): string {
   return STATUS_LABEL[s.status] ?? s.status
 }
 
+const SUCCESS_DOT = 'size-2 rounded-full bg-[color:var(--success)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--success)_18%,transparent)]'
+
 function StatusIcon({ session }: { session: CodeSession }) {
   if (isBusy(session)) {
     return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
@@ -47,10 +53,20 @@ function StatusIcon({ session }: { session: CodeSession }) {
   if (session.status === 'gone') {
     return <span className="size-2 rounded-full bg-muted-foreground/40" aria-hidden />
   }
-  return <span className="size-2 rounded-full bg-[color:var(--success)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--success)_18%,transparent)]" aria-hidden />
+  return <span className={SUCCESS_DOT} aria-hidden />
 }
 
-function SessionRow({ session, active, onClick }: { session: CodeSession; active: boolean; onClick: () => void }) {
+function ProjectStatusIcon({ project }: { project: CodeProject }) {
+  if (project.status === 'publishing') return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
+  if (project.status === 'failed') return <span className="size-2 rounded-full bg-destructive" aria-hidden />
+  return <span className={SUCCESS_DOT} aria-hidden />
+}
+
+const ROW = 'group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
+const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
+
+function SessionRow({ session, active, nested, onClick }: { session: CodeSession; active: boolean; nested?: boolean; onClick: () => void }) {
   const title = session.title || 'Untitled session'
   const status = sessionStatusLabel(session)
   return (
@@ -59,12 +75,7 @@ function SessionRow({ session, active, onClick }: { session: CodeSession; active
       onClick={onClick}
       aria-label={`session ${title} ${status}`}
       aria-current={active ? 'page' : undefined}
-      className={cn(
-        'group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-        active
-          ? 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
-          : 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]',
-      )}
+      className={cn(ROW, active ? ROW_ACTIVE : ROW_IDLE, nested && 'py-1.5')}
     >
       <span className="flex size-4 shrink-0 items-center justify-center">
         <StatusIcon session={session} />
@@ -72,13 +83,45 @@ function SessionRow({ session, active, onClick }: { session: CodeSession; active
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-[13px] leading-5', session.status === 'paused' && 'text-muted-foreground')}>{title}</span>
       </span>
+      {session.role === 'origin' && <GitBranch className="size-3 shrink-0 text-muted-foreground" aria-label="origin" />}
       <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatTimeAgo(session.updatedAt)}</span>
     </button>
   )
 }
 
-export default function CodeSidebar({ sessions, loading, error, activeId, onNavigate, onRetry }: CodeSidebarProps) {
+function SectionHeader({ label, count }: { label: string; count: number }) {
+  return (
+    <div className="flex items-center justify-between px-2 pt-4 pb-1.5">
+      <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
+      {count > 0 && <span className="text-[11px] tabular-nums text-muted-foreground">{count}</span>}
+    </div>
+  )
+}
+
+function SkeletonRows({ testId }: { testId: string }) {
+  return (
+    <div className="space-y-1.5 px-1" data-testid={testId} aria-busy="true">
+      {[0, 1, 2].map(i => (
+        <div key={i} className="flex items-center gap-2.5 px-1.5 py-2">
+          <Skeleton className="size-3.5 rounded-full" />
+          <Skeleton className="h-3.5 flex-1" />
+          <Skeleton className="h-3 w-8" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export default function CodeSidebar({
+  sessions, loading, error, activeId, onNavigate, onRetry,
+  projects = [], projectsLoading, activeProjectId, onNewProjectSession,
+}: CodeSidebarProps) {
+  const projectIds = new Set(projects.map(p => p.id))
+  const standalone = sessions.filter(s => !s.projectId || !projectIds.has(s.projectId))
   const showSkeleton = loading && sessions.length === 0
+  const showProjectSkeleton = !!projectsLoading && projects.length === 0
+  const openSession = (id: string) => onNavigate(buildPath('code', { sessionId: id }))
+
   return (
     <aside
       aria-label="Code sessions"
@@ -99,23 +142,61 @@ export default function CodeSidebar({ sessions, loading, error, activeId, onNavi
         </Button>
       </div>
 
-      <div className="flex items-center justify-between px-4 pt-5 pb-1.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sessions</span>
-        {sessions.length > 0 && <span className="text-[11px] tabular-nums text-muted-foreground">{sessions.length}</span>}
-      </div>
-
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {showSkeleton && (
-          <div className="space-y-1.5 px-1" data-testid="code-sessions-loading" aria-busy="true">
-            {[0, 1, 2].map(i => (
-              <div key={i} className="flex items-center gap-2.5 px-1.5 py-2">
-                <Skeleton className="size-3.5 rounded-full" />
-                <Skeleton className="h-3.5 flex-1" />
-                <Skeleton className="h-3 w-8" />
-              </div>
-            ))}
+        <SectionHeader label="Projects" count={projects.length} />
+        {showProjectSkeleton && <SkeletonRows testId="code-projects-loading" />}
+        {!showProjectSkeleton && projects.length === 0 && (
+          <p className="mx-1 px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
+            No projects yet — publish a session to GitHub to create one.
+          </p>
+        )}
+        {projects.length > 0 && (
+          <div className="space-y-0.5" role="list" aria-label="Projects">
+            {projects.map(p => {
+              const nested = sessions.filter(s => s.projectId === p.id)
+              const canCreate = p.currentEnv > 0
+              return (
+                <div role="listitem" key={p.id}>
+                  <div className={cn('flex items-center rounded-lg border', p.id === activeProjectId ? ROW_ACTIVE : ROW_IDLE)}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(buildPath('code', { projectId: p.id }))}
+                      aria-label={`project ${p.name} ${p.status}`}
+                      aria-current={p.id === activeProjectId ? 'page' : undefined}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <span className="flex size-4 shrink-0 items-center justify-center"><ProjectStatusIcon project={p} /></span>
+                      <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate text-[13px] leading-5">{p.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`New session in ${p.name}`}
+                      title={canCreate ? `New session in ${p.name}` : 'Available after the first environment is proven'}
+                      disabled={!canCreate}
+                      onClick={() => onNewProjectSession?.(p.id)}
+                      className="mr-1.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+                    >
+                      <Plus className="size-3.5" aria-hidden />
+                    </button>
+                  </div>
+                  {nested.length > 0 && (
+                    <div className="ml-4 space-y-0.5 border-l border-[color:var(--border-soft)] pl-1.5" role="list" aria-label={`${p.name} sessions`}>
+                      {nested.map(s => (
+                        <div role="listitem" key={s.id}>
+                          <SessionRow session={s} active={s.id === activeId} nested onClick={() => openSession(s.id)} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
+
+        <SectionHeader label="Sessions" count={standalone.length} />
+        {showSkeleton && <SkeletonRows testId="code-sessions-loading" />}
 
         {!showSkeleton && error && (
           <div className="mx-1 rounded-lg px-2 py-2 text-xs text-muted-foreground">
@@ -129,7 +210,7 @@ export default function CodeSidebar({ sessions, loading, error, activeId, onNavi
           </div>
         )}
 
-        {!showSkeleton && !error && sessions.length === 0 && (
+        {!showSkeleton && !error && standalone.length === 0 && (
           <div className="mx-1 rounded-xl border border-dashed border-border px-3 py-4 text-center">
             <p className="text-[13px] font-medium text-foreground">No sessions yet</p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
@@ -138,23 +219,15 @@ export default function CodeSidebar({ sessions, loading, error, activeId, onNavi
           </div>
         )}
 
-        {sessions.length > 0 && (
-          <div className="space-y-0.5" role="list">
-            {sessions.map(s => (
+        {standalone.length > 0 && (
+          <div className="space-y-0.5" role="list" aria-label="Sessions">
+            {standalone.map(s => (
               <div role="listitem" key={s.id}>
-                <SessionRow
-                  session={s}
-                  active={s.id === activeId}
-                  onClick={() => onNavigate(buildPath('code', { sessionId: s.id }))}
-                />
+                <SessionRow session={s} active={s.id === activeId} onClick={() => openSession(s.id)} />
               </div>
             ))}
           </div>
         )}
-      </div>
-
-      <div className="border-t border-[color:var(--border-soft)] px-4 py-3 text-[11px] text-muted-foreground">
-        Projects &amp; GitHub publishing — coming next
       </div>
     </aside>
   )

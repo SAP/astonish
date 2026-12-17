@@ -80,6 +80,10 @@ type Services struct {
 	// Docs provides access to team-scoped slide decks.
 	Docs DocsStore
 
+	// CodeProjects provides access to team-scoped Code Cloud projects,
+	// environment versions and session bindings.
+	CodeProjects CodeProjectStore
+
 	// PersonalDocs provides access to the user's private slide decks.
 	PersonalDocs DocsStore
 

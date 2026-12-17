@@ -42,6 +42,10 @@ type CodeSessionResponse struct {
 	Workspace string            `json:"workspace"`
 	IsRunning bool              `json:"isRunning"`
 	Error     string            `json:"error,omitempty"`
+	// Project binding (P2). Empty for standalone sessions.
+	ProjectID  string `json:"projectId,omitempty"`
+	EnvVersion int    `json:"envVersion,omitempty"`
+	Role       string `json:"role,omitempty"`
 }
 
 type codeSessionMeta struct {
@@ -186,7 +190,52 @@ func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNode
 			resp.Status = codeStatusFromSandbox(state)
 		}
 	}
+	if b := codeBinding(r, m.ID); b != nil {
+		resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
+	}
 	return resp
+}
+
+// codeProjectStore returns the request's team-scoped project store (nil when
+// the deployment has no team store).
+func codeProjectStore(r *http.Request) store.CodeProjectStore {
+	if codeProjectStoreOverride != nil {
+		return codeProjectStoreOverride
+	}
+	if svc := store.FromRequest(r); svc != nil {
+		return svc.CodeProjects
+	}
+	return nil
+}
+
+// codeProjectStoreOverride replaces the request store in handler tests.
+var codeProjectStoreOverride store.CodeProjectStore
+
+// codeBinding returns the project binding of a session, or nil.
+func codeBinding(r *http.Request, sessionID string) *store.CodeSessionBinding {
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return nil
+	}
+	b, err := ps.GetBinding(r.Context(), sessionID)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// codeEnvChain returns the proven layer chain a bound project session boots
+// from, or nil for standalone/origin sessions.
+func codeEnvChain(r *http.Request, sessionID string) []string {
+	b := codeBinding(r, sessionID)
+	if b == nil || b.EnvVersion <= 0 {
+		return nil
+	}
+	env, err := codeProjectStore(r).GetEnvVersion(r.Context(), b.ProjectID, b.EnvVersion)
+	if err != nil || env == nil || env.Status != store.CodeEnvProven || len(env.LayerChain) == 0 {
+		return nil
+	}
+	return append([]string(nil), env.LayerChain...)
 }
 
 // codeProvision creates (or resumes) the session container and prepares the
@@ -197,7 +246,7 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if tc := store.TenantContextFrom(r.Context()); tc != nil && (tc.OrgSlug != "" || tc.TeamSlug != "") {
 		ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, tc.OrgSlug), tc.TeamSlug)
 	}
-	ctx = codeSandboxSelection(ctx, r)
+	ctx = codeSandboxSelection(ctx, r, id)
 	// Code Cloud sessions are durable: daemon shutdown must not destroy them.
 	sandbox.RetainPoolSession(pool, id)
 	client := sandbox.GetPoolClientFromContext(ctx, pool, id)
@@ -225,9 +274,12 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // codeSandboxSelection applies the same template / layer-chain / image
 // selection Studio chat uses (team template, else the configured @base
 // chain), so a cloud container has the full @base toolset (node, python,
-// ripgrep, browser). P2 project environment templates plug in here.
-func codeSandboxSelection(ctx context.Context, r *http.Request) context.Context {
-	if svc := store.FromRequest(r); svc != nil && svc.Settings != nil {
+// ripgrep, browser). Project sessions boot from their pinned, proven
+// environment template chain instead.
+func codeSandboxSelection(ctx context.Context, r *http.Request, sessionID string) context.Context {
+	if chain := codeEnvChain(r, sessionID); len(chain) > 0 {
+		ctx = store.WithSandboxLayerChain(ctx, chain)
+	} else if svc := store.FromRequest(r); svc != nil && svc.Settings != nil {
 		if settings, err := svc.Settings.Get(r.Context()); err == nil && settings.TemplateName != "" {
 			ctx = store.WithSandboxTemplate(ctx, settings.TemplateName)
 			if chain := resolveTemplateLayerChain(r.Context(), settings.TemplateName); len(chain) > 0 {
@@ -251,6 +303,37 @@ func codeSandboxSelection(ctx context.Context, r *http.Request) context.Context 
 	return ctx
 }
 
+// codeCreateChatSession creates the chat session backing a cloud session and
+// sets its title. Shared by standalone and project session creation.
+func codeCreateChatSession(r *http.Request, rawTitle string) (codeSessionMeta, error) {
+	svc, titles := codeSessionServices(r)
+	if svc == nil {
+		return codeSessionMeta{}, errCodeSessionStore
+	}
+	userID := effectiveUserID(r)
+	created, err := svc.Create(r.Context(), &session.CreateRequest{AppName: CodeCloudAppName, UserID: userID})
+	if err != nil {
+		return codeSessionMeta{}, fmt.Errorf("create session: %w", err)
+	}
+	id := created.Session.ID()
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		title = codeDefaultTitle
+	}
+	if runes := []rune(title); len(runes) > 120 {
+		title = string(runes[:120])
+	}
+	if titles != nil {
+		if err := titles.SetSessionTitle(r.Context(), id, title); err != nil {
+			slog.Warn("code session title", "session", id, "error", err)
+		}
+	}
+	now := time.Now()
+	return codeSessionMeta{ID: id, Title: title, UserID: userID, CreatedAt: now, UpdatedAt: now}, nil
+}
+
+var errCodeSessionStore = errors.New("session store unavailable")
+
 // CodeSessionCreateHandler handles POST /api/code/sessions.
 func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -264,36 +347,19 @@ func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	svc, titles := codeSessionServices(r)
-	if svc == nil {
-		respondError(w, http.StatusServiceUnavailable, "session store unavailable")
+	meta, err := codeCreateChatSession(r, req.Title)
+	if errors.Is(err, errCodeSessionStore) {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	userID := effectiveUserID(r)
-	created, err := svc.Create(r.Context(), &session.CreateRequest{AppName: CodeCloudAppName, UserID: userID})
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "create session: "+err.Error())
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	id := created.Session.ID()
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = codeDefaultTitle
-	}
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	if titles != nil {
-		if err := titles.SetSessionTitle(r.Context(), id, title); err != nil {
-			slog.Warn("code session title", "session", id, "error", err)
-		}
-	}
-	now := time.Now()
-	meta := codeSessionMeta{ID: id, Title: title, UserID: userID, CreatedAt: now, UpdatedAt: now}
-	provErr := codeProvision(r.Context(), r, pool, id)
+	provErr := codeProvision(r.Context(), r, pool, meta.ID)
 	resp := codeSessionView(r.Context(), r, pool, meta)
 	if provErr != nil {
-		slog.Warn("code session provisioning failed", "session", id, "error", provErr)
+		slog.Warn("code session provisioning failed", "session", meta.ID, "error", provErr)
 		resp.Status, resp.Error = CodeSessionError, provErr.Error()
 	}
 	respondJSON(w, http.StatusCreated, resp)
@@ -409,6 +475,11 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		pool.Remove(m.ID)
 	}
+	if ps := codeProjectStore(r); ps != nil {
+		if err := ps.UnbindSession(r.Context(), m.ID); err != nil && !errors.Is(err, store.ErrCodeProjectNotFound) {
+			slog.Warn("code session unbind", "session", m.ID, "error", err)
+		}
+	}
 	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
 }
 
@@ -502,6 +573,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+	registerCodeProjectRoutes(router)
 }
 
 // CodeFileEntry is one workspace entry returned by the files endpoint.

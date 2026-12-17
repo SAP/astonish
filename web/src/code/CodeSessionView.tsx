@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+import { FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
 import { deleteCodeSession, pauseCodeSession, resumeCodeSession, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
+import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
+import PublishDialog from './PublishDialog'
+import GitSyncControls from './GitSyncControls'
 import SandboxPanel from './SandboxPanel'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
@@ -47,6 +50,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const [busy, setBusy] = useState<null | 'pause' | 'resume' | 'delete'>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [publishOpen, setPublishOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -59,6 +63,9 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const paused = session.status === 'paused' || session.status === 'gone'
   const running = session.status === 'running'
   const pill = STATUS_PILL[session.status] ?? STATUS_PILL.running
+  const bound = !!session.projectId
+  const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : 'project · origin'
+  const publishBlocked = paused ? 'Resume the session to publish' : chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : ''
 
   const lifecycle = async (kind: 'pause' | 'resume' | 'delete') => {
     setBusy(kind)
@@ -112,11 +119,21 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
         <h1 className="min-w-0 truncate text-sm font-semibold text-foreground" title={session.title}>{session.title}</h1>
         <span className="inline-flex items-center gap-1 rounded-full border border-[color:var(--border-soft)] px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-          <Layers className="size-3" aria-hidden /> standalone
+          <Layers className="size-3" aria-hidden /> {bound ? envLabel : 'standalone'}
         </span>
         <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', pill.className)} data-testid="code-status">{pill.label}</span>
         <div className="flex-1" />
         {actionError && <span className="max-w-xs truncate text-xs text-destructive" role="alert">{actionError}</span>}
+        {!bound && (
+          <span title={publishBlocked || undefined}>
+            <Button size="sm" variant="outline" onClick={() => setPublishOpen(true)} disabled={!!publishBlocked || busy !== null}>
+              <FolderGit2 className="size-3.5" aria-hidden /> Publish to GitHub
+            </Button>
+          </span>
+        )}
+        {bound && !paused && (
+          <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal} disabled={chat.isStreaming} />
+        )}
         {paused ? (
           <Button size="sm" variant="outline" onClick={() => { void lifecycle('resume') }} disabled={busy !== null}>
             {busy === 'resume' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />} Resume
@@ -142,6 +159,17 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           <PanelRight className="size-3.5" aria-hidden />
         </Button>
       </header>
+      {!bound && publishOpen && (
+        <PublishDialog
+          session={session}
+          open={publishOpen}
+          onOpenChange={setPublishOpen}
+          onPublished={project => {
+            onChanged()
+            onNavigate(buildPath('code', { projectId: project.id }))
+          }}
+        />
+      )}
       {paused && (
         <div className="flex items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground" role="status">
           <Pause className="size-3.5" aria-hidden />
@@ -159,6 +187,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             container={session.container}
             onApprovePlan={() => chat.approvePlan(autoApprove)}
             onApproval={opt => chat.respondApproval(opt, autoApprove)}
+            onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
             onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
           />
           <div className="mx-auto w-full max-w-3xl px-6 pb-5">

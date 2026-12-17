@@ -301,6 +301,10 @@ export async function retryCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/retry'), { method: 'POST' }))
 }
 
+export async function cancelCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/cancel'), { method: 'POST' }))
+}
+
 export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {
   return json<CodeSession>(await teamFetch(projectPath(projectId, '/sessions'), {
     method: 'POST',

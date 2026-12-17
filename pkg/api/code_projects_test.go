@@ -417,3 +417,84 @@ func TestCodeProjectSessionUsesEnvChain(t *testing.T) {
 		t.Fatalf("delete with sessions = %d", rec.Code)
 	}
 }
+
+// blockBuild makes the build step wait until its context is cancelled.
+func (e *codeProjectTestEnv) blockBuild() chan struct{} {
+	started := make(chan struct{})
+	var once sync.Once
+	codeEnvBuildFn = func(ctx context.Context, _ envbuilder.Options) (*envbuilder.BuildResult, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return started
+}
+
+func TestCodePublishCancelStopsRunningJob(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	started := env.blockBuild()
+	_, p := env.publish(t)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("build never started")
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/cancel", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	failed := env.waitProject(t, p.ID, store.CodeProjectFailed)
+	for _, s := range failed.Steps {
+		if s.ID == store.CodeStepBuild && (s.Status != store.CodeStepFailed || s.Error != codeCancelledMsg) {
+			t.Fatalf("build step after cancel = %+v", s)
+		}
+	}
+}
+
+func TestCodeProjectCancelUnsticksOrphanedPublish(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	// A project left "publishing" by a daemon restart has no job.
+	p := &store.CodeProject{Slug: "x", Name: "x", RepoOwner: "o", RepoName: "x", Status: store.CodeProjectPublishing,
+		Publish: store.CodePublishState{Steps: []store.CodePublishStep{{ID: store.CodeStepBuild, Status: store.CodeStepRunning}}}}
+	if err := env.projects.CreateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/cancel", nil); rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := env.projects.GetProject(context.Background(), p.ID)
+	if got.Status != store.CodeProjectFailed {
+		t.Fatalf("status = %s", got.Status)
+	}
+}
+
+func TestCodeProjectDeleteFailedAndRunning(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.proveErr = errors.New("ready check failed")
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectFailed)
+	// Only the origin binding exists: deletion is allowed.
+	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete failed project = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodGet, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("get after delete = %d", rec.Code)
+	}
+
+	// Deleting while publishing stops the job first.
+	started := env.blockBuild()
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", map[string]string{"title": "Two"}))
+	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "ownerType": "user", "name": "two", "private": true})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("publish = %d %s", rec.Code, rec.Body.String())
+	}
+	var p2 CodeProjectResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &p2)
+	<-started
+	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p2.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete running project = %d %s", rec.Code, rec.Body.String())
+	}
+	if codeJobRunning(p2.ID) {
+		t.Fatal("job still running after delete")
+	}
+}

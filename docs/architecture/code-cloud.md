@@ -85,11 +85,12 @@ All routes use the standard API middleware, the tenant-scoped sandbox registry a
 | `POST /api/code/github/device/start` | Starts the device flow; returns only `{userCode, verificationUri, expiresIn, interval}` (the device code stays server-side); `412` only for a GitHub Enterprise host without `ASTONISH_GITHUB_CLIENT_ID` |
 | `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied`; `409` when none in progress |
 | `GET /api/code/github/owners` · `DELETE /api/code/github` | Accounts the user can publish under (user, then orgs) · disconnect |
-| `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. `401` not connected, `409` agent working / session paused / already bound, `400` invalid name |
+| `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. `428` not connected, `409` agent working / session paused / already bound, `400` invalid name |
 | `GET /api/code/projects` · `GET /api/code/projects/{id}` | Team projects with ordered pipeline steps, the caller's own bound sessions, and the current env summary; polled by the UI |
-| `POST /api/code/projects/{id}/retry` | Resets the first failed step and later ones and restarts the job; `409` while running |
+| `POST /api/code/projects/{id}/retry` | Resets the first failed step and later ones and restarts the job; `409` while running or when the origin session is gone (then delete and republish) |
+| `POST /api/code/projects/{id}/cancel` | Cancels a running publish (the step fails with `Cancelled`; builder/prover containers are destroyed as the job unwinds). A project left `publishing` with no job (daemon restart) is marked failed |
 | `POST /api/code/projects/{id}/sessions` `{title?}` | New session bound to `currentEnv`, provisioned from the env layer chain, fast-forwarded, `start-services.sh` replayed; `409` before an env is proven |
-| `DELETE /api/code/projects/{id}` | Creator or team admin; `409` while sessions are bound or a job runs |
+| `DELETE /api/code/projects/{id}` | Creator or team admin. Stops a running publish first. `409` only while live `project` sessions exist; the origin binding and bindings of deleted sessions never block it (the origin session becomes standalone). The GitHub repo is not deleted |
 
 Chat turns use the ordinary `POST /api/studio/chat` with `appName: "astonish_cloud"`; history uses `GET /api/studio/sessions/{id}?app=astonish_cloud`. The container browser uses the existing `GET /api/sessions/{id}/browser` KasmVNC endpoint.
 

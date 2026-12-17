@@ -9,9 +9,11 @@ vi.mock('@/api/code', async (orig) => ({
   getCodeProject: vi.fn(),
   retryCodeProject: vi.fn(),
   createProjectSession: vi.fn(),
+  cancelCodeProject: vi.fn(),
+  deleteCodeProject: vi.fn(),
 }))
 
-import { createProjectSession, getCodeProject, retryCodeProject } from '@/api/code'
+import { cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, retryCodeProject } from '@/api/code'
 import ProjectView from '../ProjectView'
 import { formatStepDuration } from '../projectFormat'
 
@@ -115,5 +117,29 @@ describe('ProjectView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     await userEvent.click(screen.getByRole('button', { name: /Retry/ }))
     expect(await screen.findByRole('list', { name: 'Publish pipeline' })).toBeInTheDocument()
+  })
+
+  it('cancels a running publish', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'publishing', steps: [{ id: 'build', status: 'running' }] }))
+    vi.mocked(cancelCodeProject).mockResolvedValue(project({ status: 'failed', steps: [{ id: 'build', status: 'failed', error: 'Cancelled' }] }))
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: /Cancel publishing/ }))
+    expect(cancelCodeProject).toHaveBeenCalledWith('p1')
+    expect(await screen.findByRole('button', { name: /Retry from this step/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Cancel publishing/ })).toBeNull()
+  })
+
+  it('deletes a failed project after confirmation and leaves the page', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'failed', steps: [{ id: 'build', status: 'failed', error: 'boom' }] }))
+    vi.mocked(deleteCodeProject).mockResolvedValue()
+    const onNavigate = vi.fn()
+    const onChanged = vi.fn()
+    render(<ProjectView projectId="p1" onNavigate={onNavigate} onChanged={onChanged} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
+    expect(screen.getByTestId('project-delete-note')).toHaveTextContent('GitHub repository is not deleted')
+    await userEvent.click(screen.getByRole('button', { name: /^Delete project$/ }))
+    await waitFor(() => expect(deleteCodeProject).toHaveBeenCalledWith('p1'))
+    expect(onNavigate).toHaveBeenCalledWith('/code')
+    expect(onChanged).toHaveBeenCalled()
   })
 })

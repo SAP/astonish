@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw } from 'lucide-react'
+import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react'
 
-import { CodeApiError, createProjectSession, getCodeProject, retryCodeProject, type CodeProject, type CodeSession } from '@/api/code'
+import {
+  CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, retryCodeProject,
+  type CodeProject, type CodeSession,
+} from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -37,6 +40,8 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [retrying, setRetrying] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [busy, setBusy] = useState<null | 'cancel' | 'delete'>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const alive = useRef(true)
 
@@ -79,6 +84,36 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
       if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
     } finally {
       if (alive.current) setRetrying(false)
+    }
+  }
+
+  const cancel = async () => {
+    setBusy('cancel')
+    setActionError(null)
+    try {
+      const project = await cancelCodeProject(projectId)
+      if (alive.current) setLoad({ kind: 'ready', project })
+      onChanged?.()
+    } catch (err) {
+      if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (alive.current) setBusy(null)
+    }
+  }
+
+  const remove = async () => {
+    setBusy('delete')
+    setActionError(null)
+    try {
+      await deleteCodeProject(projectId)
+      onChanged?.()
+      onNavigate(buildPath('code'))
+    } catch (err) {
+      if (alive.current) {
+        setActionError(err instanceof Error ? err.message : String(err))
+        setBusy(null)
+        setConfirmDelete(false)
+      }
     }
   }
 
@@ -142,9 +177,38 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
               {project.private ? 'Private' : 'Public'}
             </Badge>
             <Badge variant={hasEnv ? 'secondary' : 'outline'} data-testid="project-env-badge">
-              {hasEnv ? `Env v${project.currentEnv}` : 'building…'}
+              {hasEnv ? `Env v${project.currentEnv}` : project.status === 'failed' ? 'no env' : 'building…'}
             </Badge>
+            <span className="ml-auto inline-flex items-center gap-1">
+              {project.status === 'publishing' && (
+                <Button size="sm" variant="outline" onClick={() => { void cancel() }} disabled={busy !== null}>
+                  {busy === 'cancel' ? <Loader2 className="animate-spin" aria-hidden /> : <Square aria-hidden />}
+                  Cancel publishing
+                </Button>
+              )}
+              {confirmDelete ? (
+                <>
+                  <Button size="sm" variant="destructive" onClick={() => { void remove() }} disabled={busy !== null}>
+                    {busy === 'delete' ? <Loader2 className="animate-spin" aria-hidden /> : <Trash2 aria-hidden />}
+                    Delete project
+                  </Button>
+                  <Button size="sm" variant="ghost" aria-label="Cancel delete" onClick={() => setConfirmDelete(false)} disabled={busy !== null}>
+                    <X aria-hidden />
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant="ghost" aria-label="Delete project" title="Delete project" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
+                  <Trash2 aria-hidden />
+                </Button>
+              )}
+            </span>
           </div>
+          {confirmDelete && (
+            <p className="text-xs text-muted-foreground" data-testid="project-delete-note">
+              {project.status === 'publishing' ? 'Publishing is stopped first. ' : ''}
+              Removes the project and its environment versions from Astonish. The GitHub repository is not deleted, and the origin session becomes a standalone session.
+            </p>
+          )}
           {project.repoUrl && (
             <a href={project.repoUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline">
               <GitBranch className="size-3.5" aria-hidden />

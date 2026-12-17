@@ -59,21 +59,42 @@ var (
 // codeProjectJobs tracks running publish jobs (one per project).
 var codeProjectJobs = struct {
 	sync.Mutex
-	running map[string]bool
-}{running: map[string]bool{}}
+	running map[string]*codeRunningJob
+}{running: map[string]*codeRunningJob{}}
+
+// codeRunningJob lets Cancel stop a publish and wait for it to unwind.
+type codeRunningJob struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
 
 func codeJobStart(id string) bool {
 	codeProjectJobs.Lock()
 	defer codeProjectJobs.Unlock()
-	if codeProjectJobs.running[id] {
+	if codeProjectJobs.running[id] != nil {
 		return false
 	}
-	codeProjectJobs.running[id] = true
+	codeProjectJobs.running[id] = &codeRunningJob{cancel: func() {}, done: make(chan struct{})}
 	return true
+}
+
+// codeJobContext derives the job's context and registers its cancel func.
+func codeJobContext(id string, parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	codeProjectJobs.Lock()
+	if j := codeProjectJobs.running[id]; j != nil {
+		j.cancel = cancel
+	}
+	codeProjectJobs.Unlock()
+	return ctx, cancel
 }
 
 func codeJobDone(id string) {
 	codeProjectJobs.Lock()
+	if j := codeProjectJobs.running[id]; j != nil {
+		j.cancel()
+		close(j.done)
+	}
 	delete(codeProjectJobs.running, id)
 	codeProjectJobs.Unlock()
 }
@@ -81,8 +102,28 @@ func codeJobDone(id string) {
 func codeJobRunning(id string) bool {
 	codeProjectJobs.Lock()
 	defer codeProjectJobs.Unlock()
-	return codeProjectJobs.running[id]
+	return codeProjectJobs.running[id] != nil
 }
+
+// codeJobCancel stops a running publish and waits (up to wait) for it to
+// finish cleaning up (builder/prover containers are destroyed by their
+// defers). Returns false when no job was running.
+func codeJobCancel(id string, wait time.Duration) bool {
+	codeProjectJobs.Lock()
+	j := codeProjectJobs.running[id]
+	codeProjectJobs.Unlock()
+	if j == nil {
+		return false
+	}
+	j.cancel()
+	select {
+	case <-j.done:
+	case <-time.After(wait):
+	}
+	return true
+}
+
+const codeCancelledMsg = "Cancelled"
 
 // CodeProjectStepView is the API view of one pipeline step.
 type CodeProjectStepView struct {
@@ -432,8 +473,12 @@ func (l *codeStepLog) String() string {
 type codeStepFunc func(ctx context.Context, p *store.CodeProject, log func(string)) error
 
 // run executes the pipeline from the first non-done step.
-func (j *codeJob) run(ctx context.Context) {
+func (j *codeJob) run(parent context.Context) {
 	defer codeJobDone(j.projectID)
+	ctx, cancel := codeJobContext(j.projectID, parent)
+	defer cancel()
+	// State writes must survive cancellation, so the UI sees "Cancelled".
+	persist := context.WithoutCancel(parent)
 	st := &codePublishScratch{}
 	defer st.cleanup()
 	steps := map[store.CodeStepID]codeStepFunc{
@@ -462,6 +507,10 @@ func (j *codeJob) run(ctx context.Context) {
 		return
 	}
 	for _, id := range store.CodePublishSteps {
+		if ctx.Err() != nil {
+			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
+			return
+		}
 		p, err := j.store.GetProject(ctx, j.projectID)
 		if err != nil {
 			slog.Warn("code publish: load project", "project", j.projectID, "error", err)
@@ -498,13 +547,19 @@ func (j *codeJob) run(ctx context.Context) {
 		cancel()
 		done := time.Now().UTC()
 		tail := codeTailString(sl.String())
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			msg := j.scrub(err.Error())
+			if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
+				msg = codeCancelledMsg
+			}
 			slog.Warn("code publish: step failed", "project", j.projectID, "step", id, "error", msg)
-			j.setStep(ctx, id, func(s *store.CodePublishStep) {
+			j.setStep(persist, id, func(s *store.CodePublishStep) {
 				s.Status, s.FinishedAt, s.Log, s.Error = store.CodeStepFailed, &done, codeTailString(tail+msg+"\n"), msg
 			})
-			_, _ = j.update(ctx, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
+			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
 			return
 		}
 		st.markRan(id)
@@ -835,6 +890,10 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 	if p.OriginSessionID != "" {
 		codeBindScope(r, pool, p.OriginSessionID)
 		if state, _ := pool.GetBackend().SessionState(r.Context(), p.OriginSessionID); state != sandbox.SessionStateRunning {
+			if state == sandbox.SessionStateGone || state == "" {
+				respondError(w, http.StatusConflict, "The session this project was published from no longer exists, so publishing can't be retried. Delete the project and publish again from a session.")
+				return
+			}
 			respondError(w, http.StatusConflict, "Resume the origin session to retry publishing")
 			return
 		}
@@ -974,19 +1033,87 @@ func CodeProjectDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, "Only the project creator or a team admin can delete it")
 		return
 	}
+	// Deleting stops a running publish first (its builder/prover
+	// containers are destroyed as the job unwinds).
+	codeJobCancel(p.ID, 30*time.Second)
 	if codeJobRunning(p.ID) {
-		respondError(w, http.StatusConflict, "publish is running")
+		respondError(w, http.StatusConflict, "Publishing is still stopping; try again in a moment")
 		return
 	}
-	if bindings, err := ps.ListBindings(r.Context(), p.ID); err == nil && len(bindings) > 0 {
-		respondError(w, http.StatusConflict, "Delete the project's sessions first")
+	if n := codeLiveProjectSessions(r, ps, p.ID); n > 0 {
+		respondError(w, http.StatusConflict, fmt.Sprintf("Delete the project's %d session(s) first", n))
 		return
 	}
+	// The origin session (and bindings of deleted sessions) are dropped
+	// with the project; the origin session becomes standalone again.
 	if err := ps.DeleteProject(r.Context(), p.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// codeLiveProjectSessions counts project-role sessions that still exist.
+// Origin bindings never block deletion, and bindings whose session was
+// deleted are stale. Other users' sessions are counted (they can't be
+// checked from this request).
+func codeLiveProjectSessions(r *http.Request, ps store.CodeProjectStore, projectID string) int {
+	bindings, err := ps.ListBindings(r.Context(), projectID)
+	if err != nil || len(bindings) == 0 {
+		return 0
+	}
+	mine := map[string]bool{}
+	if metas, err := listCodeSessionMetas(r); err == nil {
+		for _, m := range metas {
+			mine[m.ID] = true
+		}
+	}
+	uid := effectiveUserID(r)
+	n := 0
+	for _, b := range bindings {
+		if b.Role != store.CodeSessionProject {
+			continue
+		}
+		if b.UserID != "" && b.UserID != uid {
+			n++
+		} else if mine[b.SessionID] {
+			n++
+		}
+	}
+	return n
+}
+
+// CodeProjectCancelHandler handles POST /api/code/projects/{id}/cancel.
+func CodeProjectCancelHandler(w http.ResponseWriter, r *http.Request) {
+	ps, ok := codeRequireProjectStore(w, r)
+	if !ok {
+		return
+	}
+	p, ok := codeGetProject(w, r, ps)
+	if !ok {
+		return
+	}
+	if !codeJobCancel(p.ID, 30*time.Second) && p.Status == store.CodeProjectPublishing {
+		// No job in this process (e.g. the daemon restarted mid-publish):
+		// mark the interrupted step so the project is no longer stuck.
+		steps := codeNormalizedSteps(p.Publish.Steps)
+		now := time.Now().UTC()
+		for i := range steps {
+			if steps[i].Status == store.CodeStepRunning {
+				steps[i].Status, steps[i].FinishedAt, steps[i].Error = store.CodeStepFailed, &now, codeCancelledMsg
+			}
+		}
+		p.Publish.Steps = steps
+		p.Status = store.CodeProjectFailed
+		if err := ps.UpdateProject(r.Context(), p); err != nil {
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if cur, err := ps.GetProject(r.Context(), p.ID); err == nil && cur != nil {
+		p = cur
+	}
+	respondJSON(w, http.StatusOK, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
 }
 
 func registerCodeProjectRoutes(router *mux.Router) {
@@ -995,6 +1122,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}", CodeProjectGetHandler).Methods("GET")
 	router.HandleFunc("/api/code/projects/{id}", CodeProjectDeleteHandler).Methods("DELETE")
 	router.HandleFunc("/api/code/projects/{id}/retry", CodeProjectRetryHandler).Methods("POST")
+	router.HandleFunc("/api/code/projects/{id}/cancel", CodeProjectCancelHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/sessions", CodeProjectSessionCreateHandler).Methods("POST")
 	registerCodeGitRoutes(router)
 }

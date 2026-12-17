@@ -28,7 +28,7 @@ export interface AuthState {
   noTeamMembership: boolean
 }
 
-export function useAuth(isPlatformMode: boolean) {
+export function useAuth(isPlatformMode: boolean, tokenRefreshEnabled = true) {
   const [state, setState] = useState<AuthState>({
     isAuthenticated: !isPlatformMode, // Personal mode is always authenticated
     isLoading: isPlatformMode, // Only loading if we need to check
@@ -97,7 +97,7 @@ export function useAuth(isPlatformMode: boolean) {
 
   // Set up periodic token refresh (every 12 minutes for 15-min tokens)
   useEffect(() => {
-    if (!isPlatformMode || !state.isAuthenticated) return
+    if (!isPlatformMode || !tokenRefreshEnabled || !state.isAuthenticated) return
 
     const interval = setInterval(async () => {
       try {
@@ -109,12 +109,12 @@ export function useAuth(isPlatformMode: boolean) {
     }, 12 * 60 * 1000) // 12 minutes
 
     return () => clearInterval(interval)
-  }, [isPlatformMode, state.isAuthenticated, markSessionExpired])
+  }, [isPlatformMode, tokenRefreshEnabled, state.isAuthenticated, markSessionExpired])
 
   // Refresh when a backgrounded tab becomes visible again. Browsers often
   // throttle setInterval, so the 12-minute timer may miss a 15-minute expiry.
   useEffect(() => {
-    if (!isPlatformMode || !state.isAuthenticated) return
+    if (!isPlatformMode || !tokenRefreshEnabled || !state.isAuthenticated) return
 
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return
@@ -124,7 +124,7 @@ export function useAuth(isPlatformMode: boolean) {
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [isPlatformMode, state.isAuthenticated])
+  }, [isPlatformMode, tokenRefreshEnabled, state.isAuthenticated])
 
   const login = useCallback(async (email: string, password: string) => {
     const result = await apiLogin(email, password)

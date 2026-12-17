@@ -211,6 +211,12 @@ configuration with platform authentication and tenant middleware; the operator
 logs in using the setup email/password. The bootstrap token is not a substitute
 for that login or for authorization to protected settings.
 
+In SQLite single-user `auth_mode: none`, Studio still resolves the local user
+through `/api/auth/me`, but does not schedule cookie refreshes or treat an API
+401 as an expired login. The failing response remains available to its caller;
+loopback and authorization checks remain enforced by the server. Builtin and
+OIDC modes retain token refresh and login-expiry handling.
+
 SQLite setup creates missing nested data directories after bootstrap authorization
 and request validation. Builtin setup prepares its encryption key before database
 creation/seeding: it uses `ASTONISH_MASTER_KEY` when set, otherwise preserves an

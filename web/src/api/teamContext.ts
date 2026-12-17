@@ -19,6 +19,12 @@
 import { refreshToken } from './auth'
 
 let _activeTeam: string | null = null
+let _tokenRefreshEnabled = true
+
+/** Configure token refresh after discovering the server authentication mode. */
+export function setTokenRefreshEnabled(enabled: boolean) {
+  _tokenRefreshEnabled = enabled
+}
 
 const STORAGE_KEY = 'astonish_active_team'
 
@@ -143,7 +149,7 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
     } catch { /* not JSON or other parse error — ignore */ }
   }
 
-  if (res.status === 401 && !isAuthApiPath(requestUrl(input))) {
+  if (_tokenRefreshEnabled && res.status === 401 && !isAuthApiPath(requestUrl(input))) {
     const refreshed = await refreshAccessTokenOnce()
     if (refreshed) {
       return fetch(input, { ...init, headers })

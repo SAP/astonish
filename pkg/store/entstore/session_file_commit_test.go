@@ -150,6 +150,91 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 	}
 }
 
+// Regression: a Studio chat request resolving its session file binding while
+// the Bot worker held a personal-store transaction (PurgeDeleted ->
+// botMembership reads platform.db) deadlocked the daemon. Production SQLite
+// pools hold one connection each, so both paths must take the scope database
+// before platform.db.
+func TestSessionFileBindingDoesNotDeadlockWithScopeTransaction(t *testing.T) {
+	for _, team := range []bool{false, true} {
+		t.Run(fmt.Sprint(team), func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			_, db, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			must := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			org := &store.Organization{ID: uuid.NewString(), Slug: "files", Name: "Files", Status: "active"}
+			must(db.Organizations().Create(ctx, org))
+			must(db.ProvisionOrg(ctx, org.ID, org.Slug))
+			ods, err := db.ForOrg(org.Slug)
+			must(err)
+			user := &store.User{ID: uuid.NewString(), Email: "owner@example.com", DisplayName: "Owner", Status: "active"}
+			must(db.Users().Create(ctx, user))
+			must(db.Organizations().AddMember(ctx, user.ID, org.ID, "member"))
+			must(ods.ProvisionPersonalSchema(ctx, user.ID))
+			var sessions store.SessionStore = ods.ForUser(user.ID).Sessions()
+			slug := "eng"
+			if team {
+				tm := &store.Team{ID: uuid.NewString(), Slug: slug, Name: "Eng", SchemaName: "team_eng"}
+				must(ods.Teams().CreateTeam(ctx, tm))
+				must(ods.ProvisionTeam(ctx, tm.Slug))
+				must(ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: user.ID, TeamID: tm.ID, Role: "member"}))
+				sessions = ods.ForTeam(slug).Sessions()
+			}
+			ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, org.Slug), slug)
+			ctx, err = execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user.ID, OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
+			must(err)
+			id := uuid.NewString()
+			_, err = sessions.Create(ctx, &adksession.CreateRequest{AppName: "chat", UserID: user.ID, SessionID: id})
+			must(err)
+			bs := sessions.(store.SessionFileBindingStore)
+			var scope *sessionFileScope
+			if team {
+				scope = sessions.(*teamSessionStore).fileScope
+			} else {
+				scope = sessions.(*personalSessionStore).fileScope
+			}
+
+			// Bot-worker shape: hold the scope database's only connection in a
+			// transaction, then read platform.db (botMembership).
+			botTx, err := scope.db.BeginTx(ctx, nil)
+			must(err)
+			resolved := make(chan error, 1)
+			go func() {
+				_, err := bs.GetSessionFileBinding(ctx, id)
+				resolved <- err
+			}()
+			time.Sleep(100 * time.Millisecond) // let the resolver claim what it takes first
+			membership := make(chan error, 1)
+			go func() {
+				var n int
+				membership <- scope.org.parentStore.platformDB.QueryRowContext(context.Background(), `SELECT count(*) FROM users`).Scan(&n)
+			}()
+			select {
+			case err := <-membership:
+				must(err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("deadlock: Bot transaction cannot read platform.db while a session file binding is resolved")
+			}
+			must(botTx.Rollback())
+			select {
+			case err := <-resolved:
+				must(err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("session file binding never resolved")
+			}
+		})
+	}
+}
+
 // Review item 3: file reads must not take write locks on org-wide authority
 // rows. Reads must issue no row-modifying statements (no-op UPDATEs count as
 // changes in SQLite and take row locks on Postgres); uploads still do.

@@ -39,6 +39,15 @@ type server struct {
 	mu      sync.Mutex
 	devices map[string]*device // device_code -> state
 	seq     int
+	pulls   map[string][]*pull // owner/name -> pull requests
+}
+
+type pull struct {
+	Number int
+	Head   string
+	Base   string
+	State  string
+	Merged bool
 }
 
 func randHex(n int) string {
@@ -149,9 +158,210 @@ func (s *server) createRepo(owner string, w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusCreated, s.repoJSON(owner, body.Name, body.Private))
 }
 
+func (s *server) repoPath(owner, name string) string {
+	return filepath.Join(s.repos, owner, name+".git")
+}
+
+func (s *server) listRepos(owner string) []map[string]any {
+	out := []map[string]any{}
+	entries, _ := os.ReadDir(filepath.Join(s.repos, owner))
+	for _, e := range entries {
+		if name, ok := strings.CutSuffix(e.Name(), ".git"); ok && e.IsDir() {
+			out = append(out, s.repoJSON(owner, name, true))
+		}
+	}
+	return out
+}
+
+func (s *server) pullJSON(owner, name string, p *pull) map[string]any {
+	return map[string]any{
+		"number": p.Number, "html_url": fmt.Sprintf("http://%s/%s/%s/pull/%d", s.addr, owner, name, p.Number),
+		"state": p.State, "merged": p.Merged,
+		"head": map[string]string{"ref": p.Head}, "base": map[string]string{"ref": p.Base},
+	}
+}
+
+func git(dir string, args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=fake", "GIT_AUTHOR_EMAIL=fake@example.com", "GIT_COMMITTER_NAME=fake", "GIT_COMMITTER_EMAIL=fake@example.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git %v: %v: %s", args, err, out)
+	}
+	return nil
+}
+
+func (s *server) branchExists(owner, name, branch string) bool {
+	return exec.Command("git", "-C", s.repoPath(owner, name), "rev-parse", "--verify", "-q", "refs/heads/"+branch).Run() == nil
+}
+
+func (s *server) pullsAPI(owner, name, rest string, w http.ResponseWriter, r *http.Request) {
+	key := owner + "/" + name
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPost && rest == "":
+		var body struct{ Head, Base, Title, Body string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad body"})
+			return
+		}
+		if !s.branchExists(owner, name, body.Head) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "Validation Failed: head does not exist"})
+			return
+		}
+		for _, p := range s.pulls[key] {
+			if p.Head == body.Head && p.State == "open" {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": "A pull request already exists for " + owner + ":" + body.Head})
+				return
+			}
+		}
+		p := &pull{Number: len(s.pulls[key]) + 1, Head: body.Head, Base: body.Base, State: "open"}
+		s.pulls[key] = append(s.pulls[key], p)
+		writeJSON(w, http.StatusCreated, s.pullJSON(owner, name, p))
+	case r.Method == http.MethodGet && rest == "":
+		head := r.URL.Query().Get("head")
+		if i := strings.IndexByte(head, ':'); i >= 0 {
+			head = head[i+1:]
+		}
+		state := r.URL.Query().Get("state")
+		out := []map[string]any{}
+		for _, p := range s.pulls[key] {
+			if (head == "" || p.Head == head) && (state == "" || state == "all" || p.State == state) {
+				out = append(out, s.pullJSON(owner, name, p))
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
+	case r.Method == http.MethodGet:
+		for _, p := range s.pulls[key] {
+			if fmt.Sprint(p.Number) == rest {
+				writeJSON(w, http.StatusOK, s.pullJSON(owner, name, p))
+				return
+			}
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+	}
+}
+
+// seed creates owner/name with the JSON {path: content} body committed to main.
+func (s *server) seed(w http.ResponseWriter, r *http.Request) {
+	owner, name := r.URL.Query().Get("owner"), r.URL.Query().Get("name")
+	if owner == "" {
+		owner = login
+	}
+	if !nameRE.MatchString(owner) || !nameRE.MatchString(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad owner/name"})
+		return
+	}
+	var files map[string]string
+	if err := json.NewDecoder(r.Body).Decode(&files); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "bad body"})
+		return
+	}
+	bare := s.repoPath(owner, name)
+	tmp, err := os.MkdirTemp("", "fakegh-seed-")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
+		return
+	}
+	defer os.RemoveAll(tmp)
+	work := filepath.Join(tmp, "w")
+	steps := func() error {
+		if err := os.MkdirAll(filepath.Dir(bare), 0o755); err != nil {
+			return err
+		}
+		if err := git(s.repos, "init", "-q", "--bare", "--initial-branch=main", bare); err != nil {
+			return err
+		}
+		if err := git(tmp, "init", "-q", "--initial-branch=main", work); err != nil {
+			return err
+		}
+		for p, c := range files {
+			full := filepath.Join(work, filepath.FromSlash(p))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return err
+			}
+			mode := os.FileMode(0o644)
+			if strings.HasSuffix(p, ".sh") {
+				mode = 0o755
+			}
+			if err := os.WriteFile(full, []byte(c), mode); err != nil {
+				return err
+			}
+		}
+		if err := git(work, "add", "-A"); err != nil {
+			return err
+		}
+		if err := git(work, "commit", "-q", "-m", "seed"); err != nil {
+			return err
+		}
+		return git(work, "push", "-q", bare, "HEAD:refs/heads/main")
+	}
+	if err := steps(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, s.repoJSON(owner, name, true))
+}
+
+// merge merges a pull request with a merge commit, like GitHub's default.
+func (s *server) merge(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	owner, name := q.Get("owner"), q.Get("name")
+	if owner == "" {
+		owner = login
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var p *pull
+	for _, c := range s.pulls[owner+"/"+name] {
+		if fmt.Sprint(c.Number) == q.Get("number") {
+			p = c
+		}
+	}
+	if p == nil || p.State != "open" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"message": "no open pull request"})
+		return
+	}
+	tmp, err := os.MkdirTemp("", "fakegh-merge-")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
+		return
+	}
+	defer os.RemoveAll(tmp)
+	work := filepath.Join(tmp, "w")
+	bare := s.repoPath(owner, name)
+	steps := func() error {
+		if err := git(tmp, "clone", "-q", "-b", p.Base, bare, work); err != nil {
+			return err
+		}
+		if err := git(work, "fetch", "-q", "origin", p.Head); err != nil {
+			return err
+		}
+		if err := git(work, "merge", "-q", "--no-ff", "-m", fmt.Sprintf("Merge pull request #%d", p.Number), "FETCH_HEAD"); err != nil {
+			return err
+		}
+		return git(work, "push", "-q", "origin", "HEAD:refs/heads/"+p.Base)
+	}
+	if err := steps(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
+		return
+	}
+	p.State, p.Merged = "closed", true
+	writeJSON(w, http.StatusOK, s.pullJSON(owner, name, p))
+}
+
 func (s *server) rest(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/user/repos":
+		writeJSON(w, http.StatusOK, s.listRepos(login))
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "orgs" && parts[2] == "repos":
+		writeJSON(w, http.StatusOK, s.listRepos(parts[1]))
+	case len(parts) >= 4 && parts[0] == "repos" && parts[3] == "pulls":
+		s.pullsAPI(parts[1], parts[2], strings.Join(parts[4:], "/"), w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
 		writeJSON(w, http.StatusOK, map[string]string{"login": login, "name": "Code Cloud Tester", "avatar_url": "http://" + s.addr + "/avatar.png"})
 	case r.Method == http.MethodGet && r.URL.Path == "/user/orgs":
@@ -188,12 +398,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), devices: map[string]*device{}}
+	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), devices: map[string]*device{}, pulls: map[string][]*pull{}}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login/device/code", s.deviceCode)
 	mux.HandleFunc("POST /login/oauth/access_token", s.accessToken)
 	mux.HandleFunc("POST /__fake/approve", s.approve)
+	mux.HandleFunc("POST /__fake/seed", s.seed)
+	mux.HandleFunc("POST /__fake/merge", s.merge)
 	mux.HandleFunc("GET /__fake/token", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"token": s.token})
 	})

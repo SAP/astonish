@@ -289,5 +289,6 @@ func registerCodeGitHubRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/github/device/start", CodeGitHubDeviceStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/device/poll", CodeGitHubDevicePollHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/owners", CodeGitHubOwnersHandler).Methods("GET")
+	router.HandleFunc("/api/code/github/repos", CodeGitHubReposHandler).Methods("GET")
 	router.HandleFunc("/api/code/github", CodeGitHubDisconnectHandler).Methods("DELETE")
 }

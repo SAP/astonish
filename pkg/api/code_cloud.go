@@ -100,3 +100,30 @@ func CodeCloudSystemContext(workspace string) string {
 		"- Verify a server really works with a readiness check (curl http://localhost:<port>) or browser_navigate http://localhost:<port> before telling the user it is ready.",
 	}, "\n")
 }
+
+// CodeCloudOnboardingPrompt is the message of the onboarding agent turn that
+// makes an imported repository's environment reproducible.
+func CodeCloudOnboardingPrompt(repo, branch string) string {
+	return strings.Join([]string{
+		"Onboard the repository " + repo + " (branch " + branch + ") for Astonish Code Cloud. It is checked out in the workspace.",
+		"1. Inspect the checkout: languages, package managers, lockfiles, how the app is built, started and tested, and which services it needs (databases such as Postgres or MySQL, Redis, queues).",
+		"2. Install the toolchains, system packages and services the app needs inside this container (apt-get, npm, pip, …). Services the app depends on (e.g. Postgres) run inside this same container — do not point at external hosts.",
+		"3. Write .astonish/env.yaml (version 1, no secrets) with `packages` (apt), `install` and `build` commands, `start: .astonish/start-services.sh`, `ready` ports the app listens on, optional `smoke: [{port, path, expect}]` HTTP checks, an optional `test` command, and only non-secret `env` values.",
+		"4. Write an idempotent .astonish/start-services.sh that starts the services and the app in the background, bound to 0.0.0.0 on fixed ports.",
+		"5. Run the start script and confirm the ready ports answer (curl http://localhost:<port>).",
+		"Rules: never write secrets, tokens or .env files; only files under .astonish/ are committed, so put every setup step there instead of editing other files. Do not run git push or git commit — Astonish commits .astonish/ and opens the onboarding pull request.",
+		"When done, reply with a short summary of the environment. If something cannot be done without the user (for example a required secret), reply with one specific question.",
+	}, "\n")
+}
+
+// CodeCloudOnboardingRepairPrompt asks the onboarding agent to fix the
+// environment after the clean build or proof failed.
+func CodeCloudOnboardingRepairPrompt(step, tail string) string {
+	return strings.Join([]string{
+		"Astonish rebuilt this environment from .astonish/env.yaml in a clean container and the " + step + " step failed:",
+		"```",
+		strings.TrimSpace(tail),
+		"```",
+		"Fix .astonish/env.yaml and/or .astonish/start-services.sh so a clean container built only from them installs, starts and serves the app. Everything the app needs must be declared there (packages, install commands, services). Run the start script again to confirm, then reply with a short summary of the fix.",
+	}, "\n")
+}

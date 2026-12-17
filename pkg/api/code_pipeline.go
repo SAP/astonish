@@ -120,6 +120,7 @@ type codeJob struct {
 	author    string
 	req       *http.Request
 	kind      store.CodeJobKind
+	pool      sandbox.ToolNodePool
 }
 
 // codeNewJobCtx builds a job from a context carrying the tenant scope (a
@@ -130,7 +131,7 @@ func codeNewJobCtx(ctx context.Context, ps store.CodeProjectStore, pool sandbox.
 		projectID: projectID, store: ps, backend: &codeScopedBackend{Backend: pool.GetBackend(), pool: pool, org: org, team: team}, ws: codeWorkspace(pool),
 		token: token, gh: codeGitHubConfig(), org: org, team: team,
 		baseChain: resolveBaseLayerChain(ctx), image: resolveBaseImage(ctx),
-		ownerType: "user", author: author,
+		ownerType: "user", author: author, pool: pool,
 	}
 }
 
@@ -306,7 +307,69 @@ func (j *codeJob) stepFuncs(st *codePublishScratch) map[store.CodeStepID]codeSte
 		store.CodeStepCapture:    with(j.stepCapture),
 		store.CodeStepProve:      with(j.stepProve),
 		store.CodeStepPublish:    with(j.stepPublish),
+		store.CodeStepConnect:    j.stepConnect,
+		store.CodeStepClone:      j.stepClone,
+		store.CodeStepOnboard:    j.stepOnboard,
+		store.CodeStepBranch:     with(j.stepBranch),
+		store.CodeStepPR:         j.stepPR,
+		store.CodeStepMerge:      j.stepMerge,
 	}
+}
+
+// codeMaxRepairAttempts bounds how often a failed import build/prove is
+// handed back to the onboarding agent.
+const codeMaxRepairAttempts = 3
+
+const codeRepairHint = "Open the onboarding session to fix .astonish/env.yaml, then Retry."
+
+// tryRepair hands a failed import build/prove back to the onboarding agent.
+// It returns true when the agent was asked to fix the environment and the
+// pipeline should continue from the branch step; otherwise the caller fails
+// the step with the returned (possibly annotated) error.
+func (j *codeJob) tryRepair(ctx context.Context, kind store.CodeJobKind, id store.CodeStepID, stepErr error) (bool, error) {
+	if kind != store.CodeJobImport || (id != store.CodeStepBuild && id != store.CodeStepProve) {
+		return false, stepErr
+	}
+	var se *envbuilder.StepError
+	if !errors.As(stepErr, &se) || ctx.Err() != nil {
+		return false, stepErr
+	}
+	p, err := j.store.GetProject(ctx, j.projectID)
+	if err != nil {
+		return false, stepErr
+	}
+	withHint := fmt.Errorf("%w. %s", stepErr, codeRepairHint)
+	if j.req == nil || p.Publish.RepairAttempts >= codeMaxRepairAttempts {
+		return false, withHint
+	}
+	attempt := p.Publish.RepairAttempts + 1
+	_, _ = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.RepairAttempts = attempt })
+	note := fmt.Sprintf("Repair attempt %d/%d after %s failed", attempt, codeMaxRepairAttempts, id)
+	j.appendStepLog(ctx, store.CodeStepOnboard, note)
+	reply, err := codeOnboardTurnFn(ctx, j.req, p.OriginSessionID, CodeCloudOnboardingRepairPrompt(string(id), j.scrub(se.Tail+"\n"+stepErr.Error())))
+	if err != nil {
+		return false, fmt.Errorf("%w (repair turn failed: %s). %s", stepErr, j.scrub(err.Error()), codeRepairHint)
+	}
+	_, _ = j.update(ctx, func(cur *store.CodeProject) {
+		cur.Publish.OnboardNote = codeTailString(j.scrub(reply))
+		reset := false
+		for i := range cur.Publish.Steps {
+			if cur.Publish.Steps[i].ID == store.CodeStepBranch {
+				reset = true
+			}
+			if reset {
+				cur.Publish.Steps[i] = store.CodePublishStep{ID: cur.Publish.Steps[i].ID, Status: store.CodeStepPending}
+			}
+		}
+	})
+	return true, nil
+}
+
+// appendStepLog appends a line to a persisted step log.
+func (j *codeJob) appendStepLog(ctx context.Context, id store.CodeStepID, line string) {
+	j.setStep(ctx, id, func(s *store.CodePublishStep) {
+		s.Log = codeTailString(s.Log + line + "\n")
+	})
 }
 
 // run executes the project's pipeline from codeResumeIndex.
@@ -329,10 +392,8 @@ func (j *codeJob) run(ctx context.Context) {
 	// computed from the previous run's outputs (e.g. Prove checked the old
 	// layer), so skipping it would publish something it never verified.
 	resume := codeResumeIndex(kind, start.Publish.Steps)
-	for i, id := range pipe {
-		if i < resume {
-			continue
-		}
+	for i := resume; i < len(pipe); i++ {
+		id := pipe[i]
 		if ctx.Err() != nil {
 			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
 			return
@@ -377,6 +438,18 @@ func (j *codeJob) run(ctx context.Context) {
 			})
 			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectAwaitingMerge })
 			return
+		}
+		if err != nil && ctx.Err() == nil {
+			repaired, rerr := j.tryRepair(ctx, kind, id, err)
+			if repaired {
+				for k, pid := range pipe {
+					if pid == store.CodeStepBranch {
+						i = k - 1
+					}
+				}
+				continue
+			}
+			err = rerr
 		}
 		if err != nil {
 			msg := j.scrub(err.Error())

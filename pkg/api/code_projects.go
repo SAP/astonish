@@ -373,26 +373,12 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Different repos can normalize to the same slug (my.app / my_app, long
 	// names): disambiguate with a suffix instead of reporting a false dup.
-	base := codeProjectSlug(req.Owner, req.Name)
-	created := false
-	for i := 1; i <= 9 && !created; i++ {
-		p.Slug = base
-		if i > 1 {
-			p.Slug = fmt.Sprintf("%s-%d", base, i)
-		}
-		err := ps.CreateProject(r.Context(), p)
-		switch {
-		case err == nil:
-			created = true
-		case errors.Is(err, store.ErrCodeProjectExists):
-			continue
-		default:
-			respondError(w, http.StatusInternalServerError, err.Error())
+	if err := codeCreateProjectWithSlug(r.Context(), ps, p); err != nil {
+		if errors.Is(err, store.ErrCodeProjectExists) {
+			respondError(w, http.StatusConflict, "Could not allocate a project slug for "+req.Owner+"/"+req.Name)
 			return
 		}
-	}
-	if !created {
-		respondError(w, http.StatusConflict, "Could not allocate a project slug for "+req.Owner+"/"+req.Name)
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := ps.BindSession(r.Context(), &store.CodeSessionBinding{SessionID: m.ID, ProjectID: p.ID, Role: store.CodeSessionOrigin, UserID: userID}); err != nil {
@@ -441,6 +427,7 @@ func CodeProjectGetHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeMaybeCheckMergeGate(r, ps, p)
 	respondJSON(w, http.StatusOK, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
 }
 
@@ -478,7 +465,9 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 	kind := p.Publish.EffectiveKind()
 	steps := codeNormalizedSteps(kind, p.Publish.Steps)
 	resume := codeRetryResumeIndex(kind, steps)
-	if p.OriginSessionID != "" && codeRetryNeedsOrigin(kind, resume) {
+	// Import re-provisions its onboarding session itself (clone/onboard/
+	// branch resume the container), so only publish needs it running.
+	if kind != store.CodeJobImport && p.OriginSessionID != "" && codeRetryNeedsOrigin(kind, resume) {
 		codeBindScope(r, pool, p.OriginSessionID)
 		if state, _ := pool.GetBackend().SessionState(r.Context(), p.OriginSessionID); state != sandbox.SessionStateRunning {
 			if state == sandbox.SessionStateGone || state == "" {
@@ -506,6 +495,7 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.Publish.Steps = steps
+	p.Publish.RepairAttempts = 0
 	p.Status = store.CodeProjectPublishing
 	if err := ps.UpdateProject(r.Context(), p); err != nil {
 		codeJobDone(p.ID)
@@ -802,11 +792,13 @@ func CodeProjectCancelHandler(w http.ResponseWriter, r *http.Request) {
 func registerCodeProjectRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/publish", CodePublishHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects", CodeProjectListHandler).Methods("GET")
+	router.HandleFunc("/api/code/projects/import", CodeProjectImportHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}", CodeProjectGetHandler).Methods("GET")
 	router.HandleFunc("/api/code/projects/{id}", CodeProjectDeleteHandler).Methods("DELETE")
 	router.HandleFunc("/api/code/projects/{id}/retry", CodeProjectRetryHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/cancel", CodeProjectCancelHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/rebuild", CodeProjectRebuildHandler).Methods("POST")
+	router.HandleFunc("/api/code/projects/{id}/check", CodeProjectCheckHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/sessions", CodeProjectSessionCreateHandler).Methods("POST")
 	registerCodeGitRoutes(router)
 }

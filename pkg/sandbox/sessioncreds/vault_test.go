@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/store"
@@ -135,5 +136,24 @@ func TestResolve_KeystoneFetchesInProcess(t *testing.T) {
 	}
 	if key != "X-Auth-Token" || val != "ks-token" {
 		t.Fatalf("got %s=%s", key, val)
+	}
+}
+
+// The vault is readable by everything in the sandbox, so daemon-only
+// credentials (Code Cloud's GitHub token) must never be serialized.
+func TestSerializeOmitsInternalCredentials(t *testing.T) {
+	cs := &memStore{creds: map[string]*store.Credential{
+		"api": {Type: store.CredBearer, Token: "tok-123"},
+		store.InternalCredentialPrefix + "code-cloud-github": {Type: store.CredBearer, Token: "gho_internal_secret"},
+	}}
+	data, err := Serialize(context.Background(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "gho_internal_secret") || strings.Contains(string(data), store.InternalCredentialPrefix) {
+		t.Fatalf("internal credential serialized into the sandbox vault: %s", data)
+	}
+	if !strings.Contains(string(data), "tok-123") {
+		t.Fatalf("ordinary credential missing: %s", data)
 	}
 }

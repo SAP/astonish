@@ -632,3 +632,23 @@ func TestCodePublishSlugCollisionGetsSuffix(t *testing.T) {
 		t.Fatalf("duplicate = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A project with no recorded creator is not open to every member: only a
+// team admin may act on it (Retry is creator-only, so nobody may retry it).
+func TestCodeProjectWithoutCreatorFailsClosed(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	p := &store.CodeProject{Slug: "orphan", Name: "x", RepoOwner: "o", RepoName: "x", Status: store.CodeProjectFailed,
+		Publish: store.CodePublishState{TargetVersion: 1}}
+	if err := env.projects.CreateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/code/projects/" + p.ID + "/retry"},
+		{http.MethodPost, "/api/code/projects/" + p.ID + "/cancel"},
+		{http.MethodDelete, "/api/code/projects/" + p.ID},
+	} {
+		if rec := env.asUser(t, "member", c.method, c.path); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s by member on creator-less project = %d %s", c.method, c.path, rec.Code, rec.Body.String())
+		}
+	}
+}

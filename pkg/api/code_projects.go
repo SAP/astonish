@@ -212,7 +212,8 @@ func codeNormalizedSteps(steps []store.CodePublishStep) []store.CodePublishStep 
 // on the creator's personal origin session, so Retry stays creator-only: it
 // would commit and push that workspace with the caller's own GitHub token.
 func codeRequireProjectActor(w http.ResponseWriter, r *http.Request, p *store.CodeProject, allowAdmin bool) bool {
-	if p.CreatedBy == "" || p.CreatedBy == effectiveUserID(r) || (allowAdmin && IsTeamAdmin(r)) {
+	// A project without a recorded creator is acted on by admins only.
+	if (p.CreatedBy != "" && p.CreatedBy == effectiveUserID(r)) || (allowAdmin && IsTeamAdmin(r)) {
 		return true
 	}
 	msg := "Only the project creator can do this"

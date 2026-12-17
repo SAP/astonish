@@ -205,3 +205,20 @@ func TestValidateCredentialInjectionSpec_UnknownLogical(t *testing.T) {
 		t.Fatal("expected error for undeclared logical credential")
 	}
 }
+
+// A plan or drill suite naming a daemon-only credential must not be able to
+// materialize it into a sandbox (env or file).
+func TestInjectionRefusesInternalCredential(t *testing.T) {
+	name := store.InternalCredentialPrefix + "code-cloud-github"
+	cs := &memCredStore{creds: map[string]*store.Credential{name: {Type: store.CredBearer, Token: "gho_internal_secret"}}}
+	creds := map[string]string{"github": name}
+	resolved, err := ResolveCredentialsPlatformMap(context.Background(), creds, cs)
+	if err == nil || resolved["github"] != nil {
+		t.Fatalf("internal credential resolved for injection: %+v, %v", resolved, err)
+	}
+	inj := &CredentialInjection{Env: []EnvInjection{{Credential: "github", Field: "token", Var: "GH_TOKEN"}}}
+	env, err := BuildInjectionEnvFromSpec(context.Background(), creds, inj, resolved, cs, "p")
+	if err == nil || env["GH_TOKEN"] != "" {
+		t.Fatalf("internal credential injected into env: %v, %v", env, err)
+	}
+}

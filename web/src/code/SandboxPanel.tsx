@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { FolderTree, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { FolderTree, GitBranch, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
@@ -7,15 +7,17 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import BrowserPane from './BrowserPane'
 import FilesPane from './FilesPane'
+import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
 
-const SandboxTab = { Preview: 'preview', Terminal: 'terminal', Files: 'files', Browser: 'browser' } as const
+const SandboxTab = { Preview: 'preview', Terminal: 'terminal', Files: 'files', Git: 'git', Browser: 'browser' } as const
 type SandboxTabId = typeof SandboxTab[keyof typeof SandboxTab]
 
 const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Preview, label: 'Preview', Icon: Globe },
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
+  { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
   { id: SandboxTab.Browser, label: 'Browser', Icon: Monitor },
 ]
 
@@ -27,9 +29,13 @@ export interface SandboxPanelProps {
   refreshSignal: number
   onResume: () => void
   resuming?: boolean
+  /** Bumped when git state changes elsewhere (header push/pull). */
+  gitSignal?: number
+  /** Called after the Git tab changes the repository. */
+  onGitChanged?: () => void
 }
 
-export default function SandboxPanel({ sessionId, container, theme, running, refreshSignal, onResume, resuming }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged }: SandboxPanelProps) {
   const [tab, setTab] = useState<SandboxTabId>(SandboxTab.Preview)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
   const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([SandboxTab.Preview]))
@@ -52,6 +58,8 @@ export default function SandboxPanel({ sessionId, container, theme, running, ref
         )
       case SandboxTab.Files:
         return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
+      case SandboxTab.Git:
+        return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Browser:
         return <BrowserPane sessionId={sessionId} visible={visible} />
     }

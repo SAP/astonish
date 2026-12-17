@@ -43,6 +43,9 @@ const STATUS_PILL: Record<CodeSessionStatus, { label: string; className: string 
 
 export default function CodeSessionView({ session, theme, onChanged, onNavigate }: CodeSessionViewProps) {
   const [refreshSignal, setRefreshSignal] = useState(0)
+  // Git state changed in the Git tab or by header push/pull: refresh the other.
+  const [gitSignal, setGitSignal] = useState(0)
+  const bumpGit = useCallback(() => setGitSignal(n => n + 1), [])
   const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []))
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<CodeModeId>(loadCodeMode)
@@ -132,7 +135,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           </span>
         )}
         {bound && !paused && (
-          <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal} disabled={chat.isStreaming} />
+          <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal + gitSignal} disabled={chat.isStreaming} onSynced={bumpGit} />
         )}
         {paused ? (
           <Button size="sm" variant="outline" onClick={() => { void lifecycle('resume') }} disabled={busy !== null}>
@@ -227,6 +230,8 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 refreshSignal={refreshSignal}
                 onResume={() => { void lifecycle('resume') }}
                 resuming={busy === 'resume'}
+                gitSignal={gitSignal}
+                onGitChanged={bumpGit}
               />
             </div>
           </div>

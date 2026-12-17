@@ -168,6 +168,15 @@ One repository view is shared by the terminal, the agent and the session header;
 - `git_push`/`git_pull` are daemon-side native tools added to Code Cloud chat turns (`StudioChatRuntimeRequest.NativeTools`). `CodeCloudSystemContext` tells the agent to use them, never shell `git push`, and to point at Publish to GitHub for unpublished sessions instead of asking for a repository.
 - A per-session mutex serialises link/push/pull/status.
 
+## Source control tab
+
+The sandbox panel's **Git** tab (`web/src/code/GitPane.tsx`, `pkg/api/code_scm.go`) is a VS Code–style view of the same checkout the terminal and agent use; it runs plain git in the container with no credentials, so it works for standalone and project sessions alike.
+
+- `GET …/git/changes` (`{repo, branch, head, changes:[{path, origPath?, index, worktree}]}`, porcelain v1 `-z`, untracked files listed individually), `GET …/git/diff?path=&staged=0|1` (unified diff, untracked files against `/dev/null`, 512 KiB cap), `GET …/git/log?limit=`, `GET …/git/show?rev=<hex>`, `GET …/git/branches`.
+- `POST …/git/stage|unstage {paths|all}`, `POST …/git/discard {paths}` (tracked → restore from index, untracked → `git clean`; the UI confirms), `POST …/git/commit {message, all?, amend?}` (with nothing staged it commits everything; refuses `.env*`; default identity when none set), `POST …/git/checkout {branch, create?}`, `POST …/git/init`. Writes take the per-session git lock and return the fresh change list; git failures are `409` with git's message.
+- Paths go through `codeWorkspacePath` and are quoted after `--`; revisions must be hex; branch names are validated with `git check-ref-format`.
+- Push/Pull stay in the header (daemon-mediated, see Git sync); the Git tab and the header refresh each other after changes, after agent turns and every 10–15 s while visible.
+
 ## Isolation invariants
 
 - One container per session; a session's terminal, files, ports and previews resolve only through that session ID after the owner check.

@@ -572,6 +572,7 @@ func registerCodeGitRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/git", CodeGitStatusHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/git/push", CodeGitPushHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/git/pull", CodeGitPullHandler).Methods("POST")
+	registerCodeSCMRoutes(router)
 }
 
 // CodeGitPushArgs are the arguments of the git_push tool.

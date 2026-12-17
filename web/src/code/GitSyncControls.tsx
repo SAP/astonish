@@ -12,6 +12,8 @@ export interface GitSyncControlsProps {
   /** Re-read after each agent turn: the agent may commit or push. */
   refreshSignal: number
   disabled?: boolean
+  /** Called after a successful push or pull (other git views refresh). */
+  onSynced?: () => void
 }
 
 /**
@@ -20,7 +22,7 @@ export interface GitSyncControlsProps {
  * agent sees; pushes and pulls run on the server (the container holds no
  * GitHub credentials).
  */
-export default function GitSyncControls({ sessionId, refreshSignal, disabled }: GitSyncControlsProps) {
+export default function GitSyncControls({ sessionId, refreshSignal, disabled, onSynced }: GitSyncControlsProps) {
   const [status, setStatus] = useState<CodeGitStatus | null>(null)
   const [busy, setBusy] = useState<null | 'push' | 'pull'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,6 +54,7 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled }: 
     setError(null)
     try {
       setStatus(kind === 'push' ? await pushCodeSession(sessionId) : await pullCodeSession(sessionId))
+      onSynced?.()
     } catch (err) {
       const withStatus = err as Error & { status?: CodeGitStatus }
       if (withStatus.status) setStatus(withStatus.status)

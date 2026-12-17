@@ -370,3 +370,87 @@ export async function pushCodeSession(id: string, message?: string): Promise<Cod
 export async function pullCodeSession(id: string): Promise<CodeGitStatus> {
   return gitJSON(await teamFetch(sessionPath(id, '/git/pull'), { method: 'POST' }))
 }
+
+// ── Source control (Git tab) ────────────────────────────────────────────────
+
+/** One changed path; index/worktree are porcelain status letters ('?' untracked). */
+export interface CodeGitChange {
+  path: string
+  origPath?: string
+  index: string
+  worktree: string
+}
+
+export interface CodeGitChanges {
+  repo: boolean
+  branch?: string
+  head?: string
+  changes: CodeGitChange[]
+  truncated?: boolean
+}
+
+export interface CodeGitCommit {
+  sha: string
+  short: string
+  subject: string
+  author: string
+  date: string
+  refs?: string
+}
+
+export interface CodeGitBranch {
+  name: string
+  current: boolean
+  upstream?: string
+}
+
+function gitPath(id: string, op: string, params?: Record<string, string>): string {
+  const query = params ? `?${new URLSearchParams(params).toString()}` : ''
+  return `${sessionPath(id, `/git/${op}`)}${query}`
+}
+
+async function gitText(response: Response): Promise<string> {
+  if (!response.ok) throw await errorFrom(response)
+  return response.text()
+}
+
+async function gitWrite(id: string, op: string, body: Record<string, unknown> = {}): Promise<CodeGitChanges> {
+  return json<CodeGitChanges>(await teamFetch(gitPath(id, op), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+}
+
+export async function fetchCodeGitChanges(id: string): Promise<CodeGitChanges> {
+  const data = await json<CodeGitChanges>(await teamFetch(gitPath(id, 'changes')))
+  return { ...data, changes: Array.isArray(data?.changes) ? data.changes : [] }
+}
+
+export async function fetchCodeGitDiff(id: string, path: string, staged: boolean): Promise<string> {
+  return gitText(await teamFetch(gitPath(id, 'diff', { path, staged: staged ? '1' : '0' })))
+}
+
+export async function fetchCodeGitLog(id: string, limit = 50): Promise<CodeGitCommit[]> {
+  const data = await json<CodeGitCommit[] | null>(await teamFetch(gitPath(id, 'log', { limit: String(limit) })))
+  return Array.isArray(data) ? data : []
+}
+
+export async function fetchCodeGitShow(id: string, rev: string): Promise<string> {
+  return gitText(await teamFetch(gitPath(id, 'show', { rev })))
+}
+
+export async function fetchCodeGitBranches(id: string): Promise<CodeGitBranch[]> {
+  const data = await json<CodeGitBranch[] | null>(await teamFetch(gitPath(id, 'branches')))
+  return Array.isArray(data) ? data : []
+}
+
+export const stageCodeGit = (id: string, paths: string[] | 'all') =>
+  gitWrite(id, 'stage', paths === 'all' ? { all: true } : { paths })
+export const unstageCodeGit = (id: string, paths: string[] | 'all') =>
+  gitWrite(id, 'unstage', paths === 'all' ? { all: true } : { paths })
+export const discardCodeGit = (id: string, paths: string[]) => gitWrite(id, 'discard', { paths })
+export const commitCodeGit = (id: string, message: string, opts: { all?: boolean; amend?: boolean } = {}) =>
+  gitWrite(id, 'commit', { message, ...opts })
+export const checkoutCodeGit = (id: string, branch: string, create = false) => gitWrite(id, 'checkout', { branch, create })
+export const initCodeGit = (id: string) => gitWrite(id, 'init')

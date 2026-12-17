@@ -689,8 +689,9 @@ func codeFastForward(r *http.Request, pool sandbox.ToolNodePool, p *store.CodePr
 	}
 }
 
-// CodeProjectDeleteHandler handles DELETE /api/code/projects/{id}. Template
-// rows and layers are kept (no template GC in P2).
+// CodeProjectDeleteHandler handles DELETE /api/code/projects/{id}. It stops
+// a running pipeline, refuses while project sessions exist, removes every env
+// template of the project and then the project itself.
 func CodeProjectDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	ps, ok := codeRequireProjectStore(w, r)
 	if !ok {
@@ -712,6 +713,18 @@ func CodeProjectDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if n := codeLiveProjectSessions(r, ps, p.ID); n > 0 {
 		respondError(w, http.StatusConflict, fmt.Sprintf("Delete the project's %d session(s) first", n))
+		return
+	}
+	// Remove every env template (row, layer reference, unreferenced layer
+	// bytes, Docker alias) first; on failure the project stays so the
+	// delete can be retried.
+	var backend sandbox.Backend
+	if pool, err := codeSandboxPool(r); err == nil {
+		backend = pool.GetBackend()
+	}
+	_, team := codeTenantSlugs(r.Context())
+	if err := codeDeleteProjectEnvs(r.Context(), ps, backend, team, p.ID); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	// The origin session (and bindings of deleted sessions) are dropped

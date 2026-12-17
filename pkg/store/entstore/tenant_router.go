@@ -1333,6 +1333,14 @@ type teamDataStore struct {
 
 // botMembership checks current account and org state for every repository call.
 // No JWT role or cached data-store handle substitutes for current membership.
+//
+// Cross-database lock order: runtime code that holds transactions in more
+// than one tenant database must open them scope (personal/team) -> platform ->
+// org. Bot repository transactions hold the scope database and then call this
+// (platform) and, for teams, Teams() (org); sessionFileScope.withBinding opens
+// its transactions in the same order. SQLite pools hold one connection per
+// database, so the reverse order deadlocks. One-time provisioning before any
+// scope database is in use (bootstrapFirstUser) is the only exception.
 func (o *orgDataStore) botMembership(ctx context.Context, userID string) (string, error) {
 	if o == nil || o.parentStore == nil {
 		return "", store.ErrBotForbidden

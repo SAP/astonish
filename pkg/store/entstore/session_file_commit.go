@@ -10,12 +10,13 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// sessionFileScope is supplied only by the trusted tenant router. Authority lives
-// in different databases: retain a transaction in each, in platform -> org ->
-// session order. For uploads, no-op UPDATEs take durable row locks on Postgres
-// and writer locks on SQLite, synchronizing with ordinary membership
-// removal/status changes without process-local mutexes or a schema. Reads only
-// check the same rows (see sessionFileAuthority).
+// sessionFileScope is supplied only by the trusted tenant router. Authority
+// lives in different databases: retain a transaction in each, opened in
+// scope (session) -> platform -> org order, the cross-database lock order
+// documented on orgDataStore.botMembership. For uploads, no-op UPDATEs take
+// durable row locks on Postgres and writer locks on SQLite, synchronizing with
+// ordinary membership removal/status changes without process-local mutexes or
+// a schema. Reads only check the same rows (see sessionFileAuthority).
 type sessionFileScope struct {
 	db         *sql.DB
 	org        *orgDataStore
@@ -74,6 +75,18 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 	// otherwise rolls back asynchronously while the transport is still joining
 	// an uncertain write. Statements still use ctx so admission can cancel.
 	lockCtx := context.WithoutCancel(ctx)
+	// Acquire the scope (session) database first. Bot transactions hold the
+	// personal/team database and then read platform.db and org.db for live
+	// membership; SQLite pools hold a single connection, so taking platform.db
+	// first here deadlocks against them (Studio chat vs Bot worker purge).
+	// Trade-off: the scope connection is now held while the platform/org
+	// checks run (including any SQLite busy_timeout wait during uploads), so
+	// other users of this personal/team database may queue slightly longer.
+	sessionTx, err := s.db.BeginTx(lockCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer sessionTx.Rollback()
 	platform, err := s.org.parentStore.platformDB.BeginTx(lockCtx, nil)
 	if err != nil {
 		return err
@@ -111,11 +124,6 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 			return e
 		}
 	}
-	sessionTx, err := s.db.BeginTx(lockCtx, nil)
-	if err != nil {
-		return err
-	}
-	defer sessionTx.Rollback()
 	if err = sessionFileAuthority(ctx, sessionTx, write, "sessions", "metadata = metadata", `id = $1`, id); err != nil {
 		return err
 	}

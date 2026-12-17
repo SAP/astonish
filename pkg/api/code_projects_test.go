@@ -175,20 +175,22 @@ type codeProjectTestEnv struct {
 	builds   int
 	proved   []string
 	proveErr error
-	mu2      sync.Mutex
+	// bundleFiles is the content of the commit codify reads (path -> body).
+	bundleFiles map[string]string
+	// fetches counts host fetches of the default branch (rebuild).
+	fetches int
+	mu2     sync.Mutex
 }
 
 func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 	t.Helper()
 	base := newCodeTestEnv(t, true)
-	env := &codeProjectTestEnv{codeTestEnv: base, projects: newMemCodeProjects()}
+	env := &codeProjectTestEnv{codeTestEnv: base, projects: newMemCodeProjects(), bundleFiles: map[string]string{
+		envbuilder.RecipePath: "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n",
+	}}
 	codeProjectStoreOverride = env.projects
 	t.Cleanup(func() { codeProjectStoreOverride = nil })
 	base.backend.ExecResultFn = func(id string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
-		cmd := strings.Join(spec.Command, " ")
-		if strings.Contains(cmd, "env.yaml") {
-			return &sandbox.ExecResult{Stdout: []byte("version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n")}, nil
-		}
 		return &sandbox.ExecResult{}, nil
 	}
 
@@ -209,17 +211,32 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 	}))
 	t.Cleanup(gh.Close)
 
-	saved := []any{codeGitHubConfig, codeGitHubTokenFn, codeCommitAndBundleFn, codeHostPushFn, codeHostFetchBundleFn, codeEnvBuildFn, codeEnvProveFn, codePersistTemplateFn}
+	savedGH, savedToken, savedCommit, savedPush, savedFetch := codeGitHubConfig, codeGitHubTokenFn, codeCommitAndBundleFn, codeHostPushFn, codeHostFetchBundleFn
+	savedBuild, savedProve, savedPersist, savedFiles, savedAfter := codeEnvBuildFn, codeEnvProveWithFn, codePersistTemplateFn, codeBundleFilesFn, codeAfterPublishFn
 	t.Cleanup(func() {
-		codeGitHubConfig = saved[0].(func() githubclient.Config)
-		codeGitHubTokenFn = saved[1].(func(*http.Request) (string, error))
-		codeCommitAndBundleFn = saved[2].(func(context.Context, sandbox.Backend, string, string, string, string, string) (string, string, error))
-		codeHostPushFn = saved[3].(func(context.Context, string, string, string, string, bool) error)
-		codeHostFetchBundleFn = saved[4].(func(context.Context, string, string, string) (string, string, error))
-		codeEnvBuildFn = saved[5].(func(context.Context, envbuilder.Options) (*envbuilder.BuildResult, error))
-		codeEnvProveFn = saved[6].(func(context.Context, envbuilder.Options, []string) (string, error))
-		codePersistTemplateFn = saved[7].(func(context.Context, store.SandboxTemplateScope, string, string, string, *sandbox.TemplateArtifact) error)
+		codeGitHubConfig, codeGitHubTokenFn, codeCommitAndBundleFn, codeHostPushFn, codeHostFetchBundleFn = savedGH, savedToken, savedCommit, savedPush, savedFetch
+		codeEnvBuildFn, codeEnvProveWithFn, codePersistTemplateFn, codeBundleFilesFn, codeAfterPublishFn = savedBuild, savedProve, savedPersist, savedFiles, savedAfter
 	})
+	codeBundleFilesFn = func(context.Context, string) (map[string]bool, func(string) ([]byte, error), func(), error) {
+		env.mu2.Lock()
+		snap := map[string]string{}
+		for k, v := range env.bundleFiles {
+			snap[k] = v
+		}
+		env.mu2.Unlock()
+		files := map[string]bool{}
+		for k := range snap {
+			files[k] = true
+		}
+		read := func(p string) ([]byte, error) {
+			v, ok := snap[p]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return []byte(v), nil
+		}
+		return files, read, func() {}, nil
+	}
 	codeGitHubConfig = func() githubclient.Config {
 		return githubclient.Config{WebURL: gh.URL, APIURL: gh.URL, ClientID: "x", HTTP: gh.Client()}
 	}
@@ -238,8 +255,17 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 		}
 		return nil
 	}
-	codeHostFetchBundleFn = func(context.Context, string, string, string) (string, string, error) {
-		return "", "", errors.New("offline")
+	codeHostFetchBundleFn = func(_ context.Context, _, _, token string) (string, string, error) {
+		env.mu2.Lock()
+		env.fetches++
+		n := env.fetches
+		env.mu2.Unlock()
+		if token != codeProjectTestToken {
+			return "", "", errors.New("bad token")
+		}
+		f := filepath.Join(t.TempDir(), "fetch.bundle")
+		_ = os.WriteFile(f, []byte("bundle"), 0o600)
+		return f, strings.Repeat(string(rune('a'+n)), 40), nil
 	}
 	codeEnvBuildFn = func(_ context.Context, o envbuilder.Options) (*envbuilder.BuildResult, error) {
 		for _, s := range o.Forbidden {
@@ -256,16 +282,16 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 		env.mu2.Unlock()
 		return &envbuilder.BuildResult{Artifact: &sandbox.TemplateArtifact{LayerID: layer, SizeBytes: 42}, Chain: []string{"@base", layer}}, nil
 	}
-	codeEnvProveFn = func(_ context.Context, _ envbuilder.Options, chain []string) (string, error) {
+	codeEnvProveWithFn = func(_ context.Context, _ envbuilder.Options, chain []string) (envbuilder.ProofResult, error) {
 		env.mu2.Lock()
 		defer env.mu2.Unlock()
 		env.proved = append(env.proved, chain[len(chain)-1])
 		if env.proveErr != nil {
 			err := env.proveErr
 			env.proveErr = nil
-			return "port 5173 never ready", err
+			return envbuilder.ProofResult{Log: "port 5173 never ready"}, err
 		}
-		return "ready", nil
+		return envbuilder.ProofResult{Log: "ready", TestBaseline: "exit 0\nok"}, nil
 	}
 	codePersistTemplateFn = func(context.Context, store.SandboxTemplateScope, string, string, string, *sandbox.TemplateArtifact) error {
 		return nil
@@ -526,7 +552,7 @@ func (e *codeProjectTestEnv) asUser(t *testing.T, userID, method, path string) *
 	return rec
 }
 
-func TestCodePublishRetryAfterPublishFailureReprovesLayer(t *testing.T) {
+func TestCodePublishRetryAfterPublishFailureNeverPublishesUnprovenLayer(t *testing.T) {
 	env := newCodeProjectTestEnv(t)
 	env.projects.failProvenPut = 1
 	_, p := env.publish(t)
@@ -545,14 +571,42 @@ func TestCodePublishRetryAfterPublishFailureReprovesLayer(t *testing.T) {
 	env.waitProject(t, p.ID, store.CodeProjectReady)
 	env.mu2.Lock()
 	proved := append([]string(nil), env.proved...)
+	builds := env.builds
 	env.mu2.Unlock()
-	// The retry rebuilt and recaptured (layer-2); Prove must check that
-	// layer before Publish marks it proven.
-	if !reflect.DeepEqual(proved, []string{"layer-1", "layer-2"}) {
-		t.Fatalf("proved = %v: the published layer was not re-proven", proved)
+	// Publish only needs persisted state: the retry resumes at publish,
+	// never rebuilds, and publishes exactly the layer that was proven.
+	if builds != 1 {
+		t.Fatalf("builds = %d, retry at publish must not rebuild", builds)
+	}
+	if !reflect.DeepEqual(proved, []string{"layer-1"}) {
+		t.Fatalf("proved = %v", proved)
 	}
 	ev, _ := env.projects.GetEnvVersion(context.Background(), p.ID, 1)
-	if ev.LayerID != "layer-2" || ev.Status != store.CodeEnvProven {
+	if ev.LayerID != proved[len(proved)-1] || ev.Status != store.CodeEnvProven {
+		t.Fatalf("env after retry = %+v, want proven %s", ev, proved[len(proved)-1])
+	}
+}
+
+func TestCodePublishRetryAfterProveFailureReproves(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.proveErr = errors.New("ready check failed on port 5173")
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectFailed)
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/retry", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", rec.Code, rec.Body.String())
+	}
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	env.mu2.Lock()
+	proved := append([]string(nil), env.proved...)
+	builds := env.builds
+	env.mu2.Unlock()
+	// Prove needs the recipe, which lives in memory: the retry reruns from
+	// the bundle producer, rebuilds, recaptures and proves the new layer.
+	if builds != 2 || !reflect.DeepEqual(proved, []string{"layer-1", "layer-2"}) {
+		t.Fatalf("builds = %d proved = %v", builds, proved)
+	}
+	ev, _ := env.projects.GetEnvVersion(context.Background(), p.ID, 1)
+	if ev.LayerID != "layer-2" || ev.Status != store.CodeEnvProven || ev.TestBaseline == "" {
 		t.Fatalf("env after retry = %+v", ev)
 	}
 }

@@ -217,20 +217,51 @@ export async function fetchGitHubOwners(): Promise<CodeOwner[]> {
 
 const PROJECTS_API = '/api/code/projects'
 
-export type CodeStepId = 'create_repo' | 'push' | 'codify' | 'build' | 'capture' | 'prove' | 'publish'
-export type CodeStepStatus = 'pending' | 'running' | 'done' | 'failed'
-export type CodeProjectStatus = 'publishing' | 'ready' | 'failed'
+export type CodeStepId =
+  | 'create_repo' | 'push'
+  | 'connect' | 'clone' | 'onboard' | 'branch'
+  | 'fetch'
+  | 'codify' | 'build' | 'capture' | 'prove'
+  | 'pr' | 'merge'
+  | 'publish'
+export type CodeStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed'
+export type CodeProjectStatus = 'publishing' | 'awaiting_merge' | 'ready' | 'failed'
+export type CodePipelineKind = 'publish' | 'rebuild' | 'import'
+export type CodeProjectSource = 'publish' | 'import'
+
+/** UI label for every pipeline step id. */
+export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
+  create_repo: 'Create repository',
+  push: 'Commit and push',
+  connect: 'Connect repository',
+  clone: 'Clone into the onboarding session',
+  onboard: 'Onboard environment',
+  branch: 'Push onboarding branch',
+  fetch: 'Fetch latest commit',
+  codify: 'Codify environment',
+  build: 'Build template',
+  capture: 'Capture',
+  prove: 'Prove in a fresh container',
+  pr: 'Open onboarding PR',
+  merge: 'Merge the onboarding PR',
+  publish: 'Publish',
+}
+
+/** Step order of each pipeline kind (the server's order is authoritative). */
+export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]> = {
+  publish: ['create_repo', 'push', 'codify', 'build', 'capture', 'prove', 'publish'],
+  rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
+  import: ['connect', 'clone', 'onboard', 'branch', 'codify', 'build', 'capture', 'prove', 'pr', 'merge', 'publish'],
+}
 
 /** Publish pipeline steps in execution order with their UI labels. */
-export const CODE_PUBLISH_STEPS: ReadonlyArray<{ id: CodeStepId; label: string }> = [
-  { id: 'create_repo', label: 'Create repository' },
-  { id: 'push', label: 'Commit and push' },
-  { id: 'codify', label: 'Codify environment' },
-  { id: 'build', label: 'Build template' },
-  { id: 'capture', label: 'Capture' },
-  { id: 'prove', label: 'Prove in a fresh container' },
-  { id: 'publish', label: 'Publish' },
-]
+export const CODE_PUBLISH_STEPS: ReadonlyArray<{ id: CodeStepId; label: string }> =
+  CODE_PIPELINE_STEPS.publish.map(id => ({ id, label: CODE_STEP_LABELS[id] }))
+
+/** Label for a step id, tolerating ids this build does not know yet. */
+export function codeStepLabel(id: string): string {
+  return (CODE_STEP_LABELS as Record<string, string>)[id] ?? id.replace(/_/g, ' ')
+}
 
 export interface CodeProjectStep {
   id: CodeStepId
@@ -246,6 +277,26 @@ export interface CodeProjectEnv {
   sizeBytes: number
   provenAt?: string
   commitSha?: string
+}
+
+export type CodeEnvVersionStatus = 'building' | 'proven' | 'failed' | 'superseded'
+
+/** One environment version (Env vN) of a project; `envs` lists them newest first. */
+export interface CodeEnvVersion {
+  version: number
+  status: CodeEnvVersionStatus
+  commitSha?: string
+  sizeBytes: number
+  reason?: string
+  provenAt?: string
+  createdAt: string
+  /** Output tail of the env.yaml `test` command recorded at prove time. */
+  testBaseline?: string
+}
+
+export interface CodeProjectPR {
+  number: number
+  url: string
 }
 
 export interface CodeProject {
@@ -264,8 +315,35 @@ export interface CodeProject {
   originSessionId?: string
   sessions: string[]
   env?: CodeProjectEnv
+  /** How the project was created; absent on older servers (publish). */
+  source?: CodeProjectSource
+  /** Kind of the current/last pipeline run. */
+  pipeline?: CodePipelineKind
+  /** Environment versions, newest first. */
+  envs?: CodeEnvVersion[]
+  /** Onboarding pull request (import projects). */
+  pr?: CodeProjectPR
+  remoteSha?: string
+  checkedAt?: string
+  /** Why the current pipeline run started (e.g. "lockfile changed"). */
+  reason?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface CodeGitHubRepo {
+  fullName: string
+  name: string
+  owner: string
+  private: boolean
+  defaultBranch: string
+  htmlUrl: string
+}
+
+export interface CodeImportRequest {
+  owner: string
+  name: string
+  branch?: string
 }
 
 export interface CodePublishRequest {
@@ -305,6 +383,32 @@ export async function retryCodeProject(id: string): Promise<CodeProject> {
 
 export async function cancelCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/cancel'), { method: 'POST' }))
+}
+
+/** Starts a rebuild of the project's env from the default branch tip (202). */
+export async function rebuildCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/rebuild'), { method: 'POST' }))
+}
+
+/** Checks the remote now (and the onboarding PR when awaiting merge). */
+export async function checkCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/check'), { method: 'POST' }))
+}
+
+/** Imports an existing GitHub repository as a project (202). */
+export async function importCodeProject(request: CodeImportRequest): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(`${PROJECTS_API}/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  }))
+}
+
+/** Repositories the caller's GitHub sign-in can access; 428 when not connected. */
+export async function listGitHubRepos(owner?: string): Promise<CodeGitHubRepo[]> {
+  const query = owner ? `?${new URLSearchParams({ owner }).toString()}` : ''
+  const repos = await json<CodeGitHubRepo[] | null>(await teamFetch(`${GITHUB_API}/repos${query}`))
+  return Array.isArray(repos) ? repos : []
 }
 
 export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {

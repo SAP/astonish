@@ -11,6 +11,10 @@ vi.mock('../ProjectView', () => ({
   default: ({ projectId }: { projectId: string }) => <div data-testid="project-view">{projectId}</div>,
 }))
 
+vi.mock('../ImportProjectView', () => ({
+  default: () => <div data-testid="import-view" />,
+}))
+
 vi.mock('../CodeSessionView', () => ({
   default: ({ session }: { session: { title: string } }) => <h2>{`session view ${session.title}`}</h2>,
 }))
@@ -165,6 +169,13 @@ describe('CodeHome', () => {
     expect(onStart).toHaveBeenCalledWith({ text: CODE_SUGGESTIONS[0], mode: CodeMode.Normal, autoApprove: true, projectId: 'p1' })
   })
 
+  it('shows the import link when onImport is given', async () => {
+    const onImport = vi.fn()
+    render(<CodeHome onStart={vi.fn()} onImport={onImport} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Have an existing repo? Import it as a project' }))
+    expect(onImport).toHaveBeenCalledOnce()
+  })
+
   it('shows a creation error with Retry', async () => {
     const onRetry = vi.fn()
     render(<CodeHome onStart={vi.fn()} error="sandbox is disabled" onRetry={onRetry} />)
@@ -194,6 +205,16 @@ describe('CodeApp', () => {
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/ps-1'))
     expect(createProjectSession).toHaveBeenCalledWith('p1', CODE_SUGGESTIONS[1])
     expect(createCodeSession).not.toHaveBeenCalled()
+  })
+
+  it('renders the import page for #/code/import and the home link navigates there', async () => {
+    const onNavigate = vi.fn()
+    const { unmount } = render(<CodeApp theme="dark" sessionId="" onNavigate={onNavigate} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Have an existing repo? Import it as a project' }))
+    expect(onNavigate).toHaveBeenCalledWith('/code/import')
+    unmount()
+    render(<CodeApp theme="dark" sessionId="" subView="import" onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('import-view')).toBeInTheDocument()
   })
 
   it('renders the project page for a project route', async () => {

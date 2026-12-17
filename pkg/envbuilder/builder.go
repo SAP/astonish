@@ -235,7 +235,7 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 		return nil, err
 	}
 	base := o.baseChain()
-	r := &runner{o: o, id: "envb-" + uuid.NewString()}
+	r := &runner{o: o, id: sandbox.EnvBuilderSessionPrefix + uuid.NewString()}
 	fail := func(err error) (*BuildResult, error) {
 		return &BuildResult{Log: r.String()}, err
 	}
@@ -399,7 +399,7 @@ func ProveWith(ctx context.Context, o Options, chain []string) (ProofResult, err
 	if len(chain) == 0 {
 		return ProofResult{}, errors.New("envbuilder: prove: empty layer chain")
 	}
-	r := &runner{o: o, id: "envp-" + uuid.NewString()}
+	r := &runner{o: o, id: sandbox.EnvProverSessionPrefix + uuid.NewString()}
 	var res ProofResult
 	done := func(err error) (ProofResult, error) {
 		res.Log = r.String()

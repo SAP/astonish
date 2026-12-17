@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react'
+import { ExternalLink, FolderGit2, GitBranch, GitPullRequest, Loader2, Lock, Plus, RefreshCw, RotateCcw, Square, Trash2, X } from 'lucide-react'
 
 import {
-  CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, retryCodeProject,
+  CodeApiError, cancelCodeProject, checkCodeProject, createProjectSession, deleteCodeProject, getCodeProject,
+  rebuildCodeProject, retryCodeProject,
   type CodeProject, type CodeSession,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
 import { buildPath } from '@/hooks/useHashRouter'
+import EnvVersionsCard from './EnvVersionsCard'
 import PublishPipeline from './PublishPipeline'
-import { formatBytes } from './projectFormat'
 
 export interface ProjectViewProps {
   projectId: string
@@ -35,12 +35,12 @@ function isNotFound(err: unknown): boolean {
   return err instanceof Error && /not found/i.test(err.message)
 }
 
-/** Project page: repo header, publish pipeline, env summary and sessions. */
+/** Project page: repo header, environment pipeline, env versions and sessions. */
 export default function ProjectView({ projectId, onNavigate, sessions = [], onChanged }: ProjectViewProps) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [retrying, setRetrying] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [busy, setBusy] = useState<null | 'cancel' | 'delete'>(null)
+  const [busy, setBusy] = useState<null | 'cancel' | 'delete' | 'check'>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const alive = useRef(true)
@@ -66,12 +66,12 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
     void fetchProject()
   }, [fetchProject])
 
-  const publishing = load.kind === 'ready' && load.project.status === 'publishing'
+  const polling = load.kind === 'ready' && (load.project.status === 'publishing' || load.project.status === 'awaiting_merge')
   useEffect(() => {
-    if (!publishing) return
+    if (!polling) return
     const timer = window.setInterval(() => { void fetchProject() }, POLL_MS)
     return () => window.clearInterval(timer)
-  }, [publishing, fetchProject])
+  }, [polling, fetchProject])
 
   const retry = async () => {
     setRetrying(true)
@@ -92,6 +92,27 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
     setActionError(null)
     try {
       const project = await cancelCodeProject(projectId)
+      if (alive.current) setLoad({ kind: 'ready', project })
+      onChanged?.()
+    } catch (err) {
+      if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (alive.current) setBusy(null)
+    }
+  }
+
+  const rebuild = async () => {
+    // Errors propagate to EnvVersionsCard, which shows them inline.
+    const project = await rebuildCodeProject(projectId)
+    if (alive.current) setLoad({ kind: 'ready', project })
+    onChanged?.()
+  }
+
+  const check = async () => {
+    setBusy('check')
+    setActionError(null)
+    try {
+      const project = await checkCodeProject(projectId)
       if (alive.current) setLoad({ kind: 'ready', project })
       onChanged?.()
     } catch (err) {
@@ -163,7 +184,11 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
   const { project } = load
   const titles = new Map(sessions.map(s => [s.id, s.title]))
   const hasEnv = project.currentEnv > 0
-  const ready = project.status === 'ready' && hasEnv
+  const awaitingMerge = project.status === 'awaiting_merge'
+  const canCreate = hasEnv && !awaitingMerge
+  const createBlocked = awaitingMerge
+    ? 'Available after the onboarding PR is merged'
+    : hasEnv ? undefined : 'Available after the first environment is proven'
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
@@ -177,13 +202,16 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
               {project.private ? 'Private' : 'Public'}
             </Badge>
             <Badge variant={hasEnv ? 'secondary' : 'outline'} data-testid="project-env-badge">
-              {hasEnv ? `Env v${project.currentEnv}` : project.status === 'failed' ? 'no env' : 'building…'}
+              {hasEnv ? `Env v${project.currentEnv}` : project.status === 'failed' ? 'no env' : awaitingMerge ? 'awaiting merge' : 'building…'}
             </Badge>
+            <span className="text-xs text-muted-foreground" data-testid="project-source">
+              {project.source === 'import' ? 'imported' : 'published from a session'}
+            </span>
             <span className="ml-auto inline-flex items-center gap-1">
               {project.status === 'publishing' && (
                 <Button size="sm" variant="outline" onClick={() => { void cancel() }} disabled={busy !== null}>
                   {busy === 'cancel' ? <Loader2 className="animate-spin" aria-hidden /> : <Square aria-hidden />}
-                  Cancel publishing
+                  Cancel pipeline
                 </Button>
               )}
               {confirmDelete ? (
@@ -205,7 +233,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           </div>
           {confirmDelete && (
             <p className="text-xs text-muted-foreground" data-testid="project-delete-note">
-              {project.status === 'publishing' ? 'Publishing is stopped first. ' : ''}
+              {project.status === 'publishing' ? 'The running pipeline is stopped first. ' : ''}
               Removes the project and its environment versions from Astonish. The GitHub repository is not deleted, and the origin session becomes a standalone session.
             </p>
           )}
@@ -220,25 +248,48 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
 
         <section className="space-y-3">
           <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Environment pipeline</h2>
-          <PublishPipeline project={project} onRetry={() => { void retry() }} retrying={retrying} />
-          {ready && project.env && (
-            <p className="text-sm text-foreground" data-testid="project-env-summary">
-              Env v{project.env.version} ready · {formatBytes(project.env.sizeBytes)}
-              {project.env.provenAt ? ` · proven ${formatTimeAgo(project.env.provenAt)}` : ''}
-            </p>
+          {awaitingMerge && (
+            <div
+              className="flex flex-wrap items-center gap-3 rounded-xl border border-[color:var(--warning)]/40 bg-[color:var(--warning)]/10 px-4 py-3 text-sm"
+              data-testid="project-merge-gate"
+              role="status"
+            >
+              <GitPullRequest className="size-4 shrink-0 text-[color:var(--warning)]" aria-hidden />
+              <span className="min-w-0 flex-1 text-foreground">
+                Merge the onboarding PR to finish setting up this project
+                {project.pr && (
+                  <>
+                    {' '}
+                    <a href={project.pr.url} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline">
+                      #{project.pr.number}
+                    </a>
+                  </>
+                )}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => { void check() }} disabled={busy !== null}>
+                {busy === 'check' ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
+                Check now
+              </Button>
+            </div>
           )}
+          {project.reason && project.status === 'publishing' && (
+            <p className="text-xs text-muted-foreground" data-testid="project-run-reason">Reason: {project.reason}</p>
+          )}
+          <PublishPipeline project={project} onRetry={() => { void retry() }} retrying={retrying} />
           {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
         </section>
+
+        <EnvVersionsCard project={project} onRebuild={rebuild} />
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sessions</h2>
-            <Button size="sm" onClick={() => { void newSession() }} disabled={!hasEnv || creating} title={hasEnv ? undefined : 'Available after the first environment is proven'}>
+            <Button size="sm" onClick={() => { void newSession() }} disabled={!canCreate || creating} title={createBlocked}>
               {creating ? <Loader2 className="animate-spin" aria-hidden /> : <Plus aria-hidden />}
               New session
             </Button>
           </div>
-          {!hasEnv && <p className="text-xs text-muted-foreground">Available after the first environment is proven</p>}
+          {createBlocked && <p className="text-xs text-muted-foreground">{createBlocked}</p>}
           {(project.sessions ?? []).length === 0 ? (
             <p className="text-xs text-muted-foreground">No sessions yet.</p>
           ) : (

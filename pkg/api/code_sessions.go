@@ -56,8 +56,14 @@ type codeSessionMeta struct {
 // codeSandboxPool returns the shared chat sandbox pool. The same pool serves
 // the chat runtime, so tools of later turns reuse the provisioned container.
 func codeSandboxPool(r *http.Request) (sandbox.ToolNodePool, error) {
+	return codeSandboxPoolCtx(r.Context())
+}
+
+// codeSandboxPoolCtx is codeSandboxPool for callers without a request
+// (background jobs such as the refresh loop).
+func codeSandboxPoolCtx(ctx context.Context) (sandbox.ToolNodePool, error) {
 	cm := GetChatManager()
-	if err := cm.ensureReady(r.Context()); err != nil {
+	if err := cm.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	if cm.components == nil || cm.components.SandboxPool == nil || cm.components.SandboxPool.GetBackend() == nil {

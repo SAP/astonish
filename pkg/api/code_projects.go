@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/SAP/astonish/pkg/envbuilder"
-	"github.com/SAP/astonish/pkg/githubclient"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -48,7 +46,6 @@ var (
 	codeHostPushFn        = codeHostPush
 	codeHostFetchBundleFn = codeHostFetchBundle
 	codeEnvBuildFn        = envbuilder.Build
-	codeEnvProveFn        = envbuilder.Prove
 	codePersistTemplateFn = func(ctx context.Context, scope store.SandboxTemplateScope, owner, slug, name string, art *sandbox.TemplateArtifact) error {
 		pb := getPlatformBackend()
 		if pb == nil || art == nil {
@@ -141,25 +138,50 @@ type CodeProjectEnvView struct {
 	CommitSHA string     `json:"commitSha,omitempty"`
 }
 
+// CodeProjectEnvVersionView is the API view of one env version.
+type CodeProjectEnvVersionView struct {
+	Version      int                 `json:"version"`
+	Status       store.CodeEnvStatus `json:"status"`
+	CommitSHA    string              `json:"commitSha,omitempty"`
+	SizeBytes    int64               `json:"sizeBytes"`
+	Reason       string              `json:"reason,omitempty"`
+	ProvenAt     *time.Time          `json:"provenAt,omitempty"`
+	CreatedAt    string              `json:"createdAt"`
+	TestBaseline string              `json:"testBaseline,omitempty"`
+}
+
+// CodeProjectPRView is the onboarding pull request of an imported project.
+type CodeProjectPRView struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
 // CodeProjectResponse is the API view of a project.
 type CodeProjectResponse struct {
-	ID              string                  `json:"id"`
-	Slug            string                  `json:"slug"`
-	Name            string                  `json:"name"`
-	RepoOwner       string                  `json:"repoOwner"`
-	RepoName        string                  `json:"repoName"`
-	RepoURL         string                  `json:"repoUrl"`
-	CloneURL        string                  `json:"cloneUrl,omitempty"`
-	DefaultBranch   string                  `json:"defaultBranch"`
-	Private         bool                    `json:"private"`
-	CurrentEnv      int                     `json:"currentEnv"`
-	Status          store.CodeProjectStatus `json:"status"`
-	Steps           []CodeProjectStepView   `json:"steps"`
-	OriginSessionID string                  `json:"originSessionId,omitempty"`
-	Sessions        []string                `json:"sessions"`
-	Env             *CodeProjectEnvView     `json:"env,omitempty"`
-	CreatedAt       string                  `json:"createdAt"`
-	UpdatedAt       string                  `json:"updatedAt"`
+	ID              string                      `json:"id"`
+	Slug            string                      `json:"slug"`
+	Name            string                      `json:"name"`
+	RepoOwner       string                      `json:"repoOwner"`
+	RepoName        string                      `json:"repoName"`
+	RepoURL         string                      `json:"repoUrl"`
+	CloneURL        string                      `json:"cloneUrl,omitempty"`
+	DefaultBranch   string                      `json:"defaultBranch"`
+	Private         bool                        `json:"private"`
+	CurrentEnv      int                         `json:"currentEnv"`
+	Status          store.CodeProjectStatus     `json:"status"`
+	Steps           []CodeProjectStepView       `json:"steps"`
+	OriginSessionID string                      `json:"originSessionId,omitempty"`
+	Sessions        []string                    `json:"sessions"`
+	Env             *CodeProjectEnvView         `json:"env,omitempty"`
+	Source          store.CodeProjectSource     `json:"source"`
+	Pipeline        store.CodeJobKind           `json:"pipeline"`
+	Envs            []CodeProjectEnvVersionView `json:"envs"`
+	PR              *CodeProjectPRView          `json:"pr,omitempty"`
+	RemoteSHA       string                      `json:"remoteSha,omitempty"`
+	CheckedAt       *time.Time                  `json:"checkedAt,omitempty"`
+	Reason          string                      `json:"reason,omitempty"`
+	CreatedAt       string                      `json:"createdAt"`
+	UpdatedAt       string                      `json:"updatedAt"`
 }
 
 func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject, userID string) CodeProjectResponse {
@@ -167,10 +189,18 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		ID: p.ID, Slug: p.Slug, Name: p.Name, RepoOwner: p.RepoOwner, RepoName: p.RepoName,
 		RepoURL: p.RepoURL, CloneURL: p.CloneURL, DefaultBranch: p.DefaultBranch, Private: p.Private,
 		CurrentEnv: p.CurrentEnv, Status: p.Status, OriginSessionID: p.OriginSessionID,
-		Steps: []CodeProjectStepView{}, Sessions: []string{},
+		Steps: []CodeProjectStepView{}, Sessions: []string{}, Envs: []CodeProjectEnvVersionView{},
+		Source: p.Source, Pipeline: p.Publish.EffectiveKind(), RemoteSHA: p.RemoteSHA, CheckedAt: p.CheckedAt,
+		Reason:    p.Publish.Reason,
 		CreatedAt: p.CreatedAt.Format(time.RFC3339), UpdatedAt: p.UpdatedAt.Format(time.RFC3339),
 	}
-	for _, s := range codeNormalizedSteps(p.Publish.Steps) {
+	if out.Source == "" {
+		out.Source = store.CodeSourcePublish
+	}
+	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
+		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
+	}
+	for _, s := range codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps) {
 		out.Steps = append(out.Steps, CodeProjectStepView{ID: s.ID, Status: s.Status, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, Log: s.Log, Error: s.Error})
 	}
 	if bindings, err := ps.ListBindings(ctx, p.ID); err == nil {
@@ -186,23 +216,15 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 			out.Env = &CodeProjectEnvView{Version: env.Version, SizeBytes: env.SizeBytes, ProvenAt: env.ProvenAt, CommitSHA: env.CommitSHA}
 		}
 	}
-	return out
-}
-
-// codeNormalizedSteps returns the steps in canonical order, filling any
-// missing step as pending.
-func codeNormalizedSteps(steps []store.CodePublishStep) []store.CodePublishStep {
-	byID := map[store.CodeStepID]store.CodePublishStep{}
-	for _, s := range steps {
-		byID[s.ID] = s
-	}
-	out := make([]store.CodePublishStep, 0, len(store.CodePublishSteps))
-	for _, id := range store.CodePublishSteps {
-		s, ok := byID[id]
-		if !ok {
-			s = store.CodePublishStep{ID: id, Status: store.CodeStepPending}
+	if envs, err := ps.ListEnvVersions(ctx, p.ID); err == nil {
+		sort.Slice(envs, func(i, k int) bool { return envs[i].Version > envs[k].Version })
+		for _, e := range envs {
+			out.Envs = append(out.Envs, CodeProjectEnvVersionView{
+				Version: e.Version, Status: e.Status, CommitSHA: e.CommitSHA, SizeBytes: e.SizeBytes,
+				Reason: e.Reason, ProvenAt: e.ProvenAt, CreatedAt: e.CreatedAt.Format(time.RFC3339),
+				TestBaseline: e.TestBaseline,
+			})
 		}
-		out = append(out, s)
 	}
 	return out
 }
@@ -270,22 +292,6 @@ func codeTenantSlugs(ctx context.Context) (org, team string) {
 	return org, team
 }
 
-// codeJob is the snapshot a background publish job needs; it never touches
-// the originating request after the handler returns.
-type codeJob struct {
-	projectID string
-	store     store.CodeProjectStore
-	backend   sandbox.Backend
-	ws        string
-	token     string
-	gh        githubclient.Config
-	org, team string
-	baseChain []string
-	image     string
-	ownerType string
-	author    string
-}
-
 // CodePublishHandler handles POST /api/code/sessions/{id}/publish.
 func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	ps, ok := codeRequireProjectStore(w, r)
@@ -349,10 +355,7 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := effectiveUserID(r)
-	steps := make([]store.CodePublishStep, 0, len(store.CodePublishSteps))
-	for _, id := range store.CodePublishSteps {
-		steps = append(steps, store.CodePublishStep{ID: id, Status: store.CodeStepPending})
-	}
+	steps := codePendingSteps(store.CodeJobPublish)
 	if existing, err := ps.ListProjects(r.Context()); err == nil {
 		for _, e := range existing {
 			if strings.EqualFold(e.RepoOwner, req.Owner) && strings.EqualFold(e.RepoName, req.Name) {
@@ -364,7 +367,8 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	p := &store.CodeProject{
 		Name: req.Name, RepoOwner: req.Owner, RepoName: req.Name,
 		DefaultBranch: "main", Private: private, Status: store.CodeProjectPublishing,
-		Publish:         store.CodePublishState{Steps: steps, TargetVersion: 1},
+		Publish:         store.CodePublishState{Kind: store.CodeJobPublish, Steps: steps, TargetVersion: 1},
+		Source:          store.CodeSourcePublish,
 		OriginSessionID: m.ID, CreatedBy: userID,
 	}
 	// Different repos can normalize to the same slug (my.app / my_app, long
@@ -405,472 +409,6 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	go job.run(jctx)
 	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, userID))
-}
-
-func codeNewJob(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNodePool, projectID, token string) *codeJob {
-	org, team := codeTenantSlugs(r.Context())
-	return &codeJob{
-		projectID: projectID, store: ps, backend: &codeScopedBackend{Backend: pool.GetBackend(), pool: pool, org: org, team: team}, ws: codeWorkspace(pool),
-		token: token, gh: codeGitHubConfig(), org: org, team: team,
-		baseChain: resolveBaseLayerChain(r.Context()), image: resolveBaseImage(r.Context()),
-		ownerType: "user", author: effectiveUserID(r),
-	}
-}
-
-// codeScopedBackend registers the tenant scope of every builder/prover
-// session before creating it, so the tenant-scoped sandbox registry accepts
-// sessions the publish job creates directly on the backend.
-type codeScopedBackend struct {
-	sandbox.Backend
-	pool      sandbox.ToolNodePool
-	org, team string
-}
-
-func (b *codeScopedBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec) (*sandbox.Session, error) {
-	if b.pool != nil && (b.org != "" || b.team != "") {
-		b.pool.SetSessionScope(spec.SessionID, b.org, b.team)
-	}
-	if spec.OrgSlug == "" {
-		spec.OrgSlug = b.org
-	}
-	if spec.TeamSlug == "" {
-		spec.TeamSlug = b.team
-	}
-	return b.Backend.CreateSession(store.WithTeamSlug(store.WithOrgSlug(ctx, b.org), b.team), spec)
-}
-
-// AliasLayer forwards to the underlying backend when it supports naming
-// captured layers (Docker).
-func (b *codeScopedBackend) AliasLayer(name, layerID string) error {
-	if a, ok := b.Backend.(interface {
-		AliasLayer(name, layerID string) error
-	}); ok {
-		return a.AliasLayer(name, layerID)
-	}
-	return nil
-}
-
-// codeTailString keeps the last CodeStepLogLimit bytes.
-func codeTailString(s string) string {
-	if len(s) > store.CodeStepLogLimit {
-		return s[len(s)-store.CodeStepLogLimit:]
-	}
-	return s
-}
-
-func (j *codeJob) scrub(s string) string { return codeScrub(s, j.token) }
-
-// update applies fn to the freshly loaded project and persists it.
-func (j *codeJob) update(ctx context.Context, fn func(p *store.CodeProject)) (*store.CodeProject, error) {
-	p, err := j.store.GetProject(ctx, j.projectID)
-	if err != nil {
-		return nil, err
-	}
-	p.Publish.Steps = codeNormalizedSteps(p.Publish.Steps)
-	fn(p)
-	if err := j.store.UpdateProject(ctx, p); err != nil {
-		return nil, err
-	}
-	return p, nil
-}
-
-func (j *codeJob) setStep(ctx context.Context, id store.CodeStepID, fn func(s *store.CodePublishStep)) {
-	_, err := j.update(ctx, func(p *store.CodeProject) {
-		for i := range p.Publish.Steps {
-			if p.Publish.Steps[i].ID == id {
-				fn(&p.Publish.Steps[i])
-			}
-		}
-	})
-	if err != nil {
-		slog.Warn("code publish: persist step", "project", j.projectID, "step", id, "error", err)
-	}
-}
-
-// stepLog accumulates a step's log and periodically persists the tail.
-type codeStepLog struct {
-	mu   sync.Mutex
-	b    strings.Builder
-	last time.Time
-}
-
-func (l *codeStepLog) add(line string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.b.WriteString(line)
-	if !strings.HasSuffix(line, "\n") {
-		l.b.WriteString("\n")
-	}
-	if time.Since(l.last) > 2*time.Second {
-		l.last = time.Now()
-		return true
-	}
-	return false
-}
-
-func (l *codeStepLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-type codeStepFunc func(ctx context.Context, p *store.CodeProject, log func(string)) error
-
-// run executes the pipeline from the first non-done step.
-func (j *codeJob) run(ctx context.Context) {
-	defer codeJobDone(j.projectID)
-	// State writes must survive cancellation, so the UI sees "Cancelled".
-	persist := context.WithoutCancel(ctx)
-	st := &codePublishScratch{}
-	defer st.cleanup()
-	steps := map[store.CodeStepID]codeStepFunc{
-		store.CodeStepCreateRepo: j.stepCreateRepo,
-		store.CodeStepPush: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepPush(ctx, p, log, st)
-		},
-		store.CodeStepCodify: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepCodify(ctx, p, log, st)
-		},
-		store.CodeStepBuild: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepBuild(ctx, p, log, st)
-		},
-		store.CodeStepCapture: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepCapture(ctx, p, log, st)
-		},
-		store.CodeStepProve: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepProve(ctx, p, log, st)
-		},
-		store.CodeStepPublish: func(ctx context.Context, p *store.CodeProject, log func(string)) error {
-			return j.stepPublish(ctx, p, log, st)
-		},
-	}
-	if _, err := j.update(ctx, func(p *store.CodeProject) { p.Status = store.CodeProjectPublishing }); err != nil {
-		slog.Warn("code publish: start", "project", j.projectID, "error", err)
-		return
-	}
-	// Once a step runs, every later step runs too: a later "done" step was
-	// computed from the previous run's outputs (e.g. Prove checked the old
-	// layer), so skipping it would publish something it never verified.
-	forceRest := false
-	for _, id := range store.CodePublishSteps {
-		if ctx.Err() != nil {
-			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
-			return
-		}
-		p, err := j.store.GetProject(ctx, j.projectID)
-		if err != nil {
-			slog.Warn("code publish: load project", "project", j.projectID, "error", err)
-			return
-		}
-		var cur store.CodePublishStep
-		for _, s := range codeNormalizedSteps(p.Publish.Steps) {
-			if s.ID == id {
-				cur = s
-			}
-		}
-		// Done steps are skipped on retry, except those whose output lives
-		// only in this job's memory (bundle / recipe / build artifacts).
-		if cur.Status == store.CodeStepDone && !forceRest && !st.needsRerun(id) {
-			continue
-		}
-		forceRest = true
-		now := time.Now().UTC()
-		j.setStep(ctx, id, func(s *store.CodePublishStep) {
-			s.Status, s.StartedAt, s.FinishedAt, s.Log, s.Error = store.CodeStepRunning, &now, nil, "", ""
-		})
-		sl := &codeStepLog{}
-		logf := func(line string) {
-			if sl.add(j.scrub(line)) {
-				tail := codeTailString(sl.String())
-				j.setStep(ctx, id, func(s *store.CodePublishStep) { s.Log = tail })
-			}
-		}
-		timeout := codeStepTimeout
-		if id == store.CodeStepCreateRepo || id == store.CodeStepCodify || id == store.CodeStepPublish {
-			timeout = codeShortStepTimeout
-		}
-		sctx, cancel := context.WithTimeout(ctx, timeout)
-		err = steps[id](sctx, p, logf)
-		cancel()
-		done := time.Now().UTC()
-		tail := codeTailString(sl.String())
-		if err == nil && ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		if err != nil {
-			msg := j.scrub(err.Error())
-			if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
-				msg = codeCancelledMsg
-			}
-			slog.Warn("code publish: step failed", "project", j.projectID, "step", id, "error", msg)
-			j.setStep(persist, id, func(s *store.CodePublishStep) {
-				s.Status, s.FinishedAt, s.Log, s.Error = store.CodeStepFailed, &done, codeTailString(tail+msg+"\n"), msg
-			})
-			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
-			return
-		}
-		st.markRan(id)
-		j.setStep(persist, id, func(s *store.CodePublishStep) {
-			s.Status, s.FinishedAt, s.Log, s.Error = store.CodeStepDone, &done, tail, ""
-		})
-	}
-}
-
-// codePublishScratch holds in-memory intermediate results of one job run.
-type codePublishScratch struct {
-	ran      map[store.CodeStepID]bool
-	bundle   string
-	recipe   *envbuilder.Recipe
-	envHash  string
-	artifact *sandbox.TemplateArtifact
-	chain    []string
-	proof    string
-}
-
-func (s *codePublishScratch) markRan(id store.CodeStepID) {
-	if s.ran == nil {
-		s.ran = map[store.CodeStepID]bool{}
-	}
-	s.ran[id] = true
-}
-
-// needsRerun reports whether a done step must run again because a later
-// step needs its in-memory output and this run has not produced it yet.
-// Capture is included because it records the layer Build just produced:
-// skipping it on retry would leave the env version pointing at the previous
-// run's layer, so Prove would re-check the stale layer.
-func (s *codePublishScratch) needsRerun(id store.CodeStepID) bool {
-	switch id {
-	case store.CodeStepPush, store.CodeStepCodify, store.CodeStepBuild, store.CodeStepCapture:
-		return true
-	}
-	return false
-}
-
-func (s *codePublishScratch) cleanup() {
-	if s.bundle != "" {
-		_ = os.Remove(s.bundle)
-	}
-}
-
-func (j *codeJob) stepCreateRepo(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	if p.CloneURL != "" {
-		log("Repository " + p.RepoOwner + "/" + p.RepoName + " already linked")
-		return nil
-	}
-	gh := j.gh.WithToken(j.token)
-	repo, err := gh.GetRepo(ctx, p.RepoOwner, p.RepoName)
-	switch {
-	case err == nil:
-		return fmt.Errorf("repository %s/%s already exists on GitHub; choose another name", p.RepoOwner, p.RepoName)
-	case errors.Is(err, githubclient.ErrNotFound):
-	default:
-		return fmt.Errorf("check repository: %w", err)
-	}
-	repo, err = gh.CreateRepo(ctx, p.RepoOwner, j.ownerType != "org", p.RepoName, p.Private)
-	if err != nil {
-		return fmt.Errorf("create repository: %w", err)
-	}
-	log("Created " + repo.FullName)
-	_, err = j.update(ctx, func(cur *store.CodeProject) {
-		cur.RepoURL, cur.CloneURL = repo.HTMLURL, repo.CloneURL
-		if repo.DefaultBranch != "" {
-			cur.DefaultBranch = repo.DefaultBranch
-		}
-		if repo.Owner.Login != "" {
-			cur.RepoOwner = repo.Owner.Login
-		}
-		cur.Private = repo.Private
-	})
-	p.RepoURL, p.CloneURL = repo.HTMLURL, repo.CloneURL
-	return err
-}
-
-func (j *codeJob) branch(p *store.CodeProject) string {
-	if p.DefaultBranch != "" {
-		return p.DefaultBranch
-	}
-	return "main"
-}
-
-func (j *codeJob) stepPush(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if p.CloneURL == "" {
-		cur, err := j.store.GetProject(ctx, j.projectID)
-		if err != nil {
-			return err
-		}
-		p = cur
-	}
-	if _, err := codeHostGitPath(); err != nil {
-		return err
-	}
-	log("Committing the workspace in the session container")
-	bundle, sha, err := codeCommitAndBundleFn(ctx, j.backend, p.OriginSessionID, j.ws, "Astonish", "astonish@users.noreply.github.com", "Publish from Astonish Code")
-	if err != nil {
-		return err
-	}
-	st.bundle = bundle
-	log("Commit " + sha)
-	alreadyPushed := false
-	for _, s := range p.Publish.Steps {
-		if s.ID == store.CodeStepPush && s.Status == store.CodeStepDone {
-			alreadyPushed = true
-		}
-	}
-	if !alreadyPushed || p.Publish.CommitSHA != sha {
-		log("Pushing to " + p.RepoOwner + "/" + p.RepoName + " (" + j.branch(p) + ")")
-		// Force only on the repository this job created and owns.
-		if err := codeHostPushFn(ctx, bundle, p.CloneURL, j.branch(p), j.token, true); err != nil {
-			return err
-		}
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA = sha })
-	p.Publish.CommitSHA = sha
-	// Link the origin checkout to GitHub so the terminal, the agent and the
-	// UI share one repository view from now on.
-	t := codeSyncTarget{backend: j.backend, ws: j.ws, sessionID: p.OriginSessionID, project: p}
-	if lerr := t.link(ctx); lerr != nil {
-		log("Could not link the checkout to origin: " + lerr.Error())
-	} else {
-		_, _, _, _ = t.exec(ctx, "cd "+shellQuote(j.ws)+" && git update-ref \"refs/remotes/origin/\""+shellQuote(j.branch(p))+" "+shellQuote(sha))
-		log("Linked the session checkout to origin " + p.CloneURL)
-	}
-	return err
-}
-
-func (j *codeJob) execOut(ctx context.Context, sessionID, script string) (string, int, error) {
-	res, err := j.backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}})
-	if err != nil {
-		return "", -1, err
-	}
-	if res == nil {
-		return "", -1, errors.New("no exec result")
-	}
-	return string(res.Stdout), res.ExitCode, nil
-}
-
-func (j *codeJob) stepCodify(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	recipePath := j.ws + "/" + envbuilder.RecipePath
-	out, code, err := j.execOut(ctx, p.OriginSessionID, "cat "+shellQuote(recipePath)+" 2>/dev/null")
-	if err != nil {
-		return fmt.Errorf("read %s: %w", envbuilder.RecipePath, err)
-	}
-	if code == 0 && strings.TrimSpace(out) != "" {
-		r, err := envbuilder.ParseRecipe([]byte(out))
-		if err != nil {
-			return fmt.Errorf("%s is invalid: %w", envbuilder.RecipePath, err)
-		}
-		st.recipe = r
-		log("Using " + envbuilder.RecipePath + " from the workspace")
-	} else {
-		listing, _, err := j.execOut(ctx, p.OriginSessionID, "cd "+shellQuote(j.ws)+" && ls -A")
-		if err != nil {
-			return fmt.Errorf("list workspace: %w", err)
-		}
-		files := map[string]bool{}
-		for _, f := range strings.Fields(listing) {
-			files[f] = true
-		}
-		read := func(rel string) ([]byte, error) {
-			rc, err := j.backend.PullFile(ctx, p.OriginSessionID, j.ws+"/"+rel)
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			return io.ReadAll(io.LimitReader(rc, 1<<20))
-		}
-		st.recipe = envbuilder.Detect(files, read)
-		log("No " + envbuilder.RecipePath + " found; detected the environment from the workspace files")
-	}
-	if raw, err := st.recipe.Marshal(); err == nil {
-		log(string(raw))
-	}
-	st.envHash = st.recipe.Hash()
-	return nil
-}
-
-func (j *codeJob) templateSlug(p *store.CodeProject) string {
-	return fmt.Sprintf("code-%s-env-v%d", p.Slug, p.Publish.TargetVersion)
-}
-
-func (j *codeJob) envOptions(p *store.CodeProject, st *codePublishScratch, log func(string)) envbuilder.Options {
-	origin := p.CloneURL
-	if !strings.HasPrefix(origin, "http") && p.RepoURL != "" {
-		origin = strings.TrimSuffix(p.RepoURL, "/") + ".git"
-	}
-	return envbuilder.Options{
-		Backend: j.backend, BaseChain: j.baseChain, Image: j.image, Workspace: j.ws,
-		BundlePath: st.bundle, RepoHTTPSURL: origin, Recipe: st.recipe,
-		Forbidden: []string{j.token},
-		Labels:    map[string]string{"astonish.io/template-slug": j.templateSlug(p)},
-		Log:       func(step, line string) { log(line) },
-		OrgSlug:   j.org, TeamSlug: j.team,
-	}
-}
-
-func (j *codeJob) stepBuild(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if st.bundle == "" || st.recipe == nil {
-		return errors.New("internal: build needs the pushed bundle and recipe")
-	}
-	res, err := codeEnvBuildFn(ctx, j.envOptions(p, st, log))
-	if err != nil {
-		return err
-	}
-	st.artifact, st.chain = res.Artifact, res.Chain
-	return nil
-}
-
-func (j *codeJob) stepCapture(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if st.artifact == nil {
-		return errors.New("internal: no captured layer")
-	}
-	slug := j.templateSlug(p)
-	if err := codePersistTemplateFn(ctx, store.SandboxTemplateScopeTeam, j.team, slug, p.Name+" Env v"+fmt.Sprint(p.Publish.TargetVersion), st.artifact); err != nil {
-		return fmt.Errorf("save template %s: %w", slug, err)
-	}
-	log(fmt.Sprintf("Layer %s (%d bytes) saved as %s", st.artifact.LayerID, st.artifact.SizeBytes, slug))
-	return j.store.PutEnvVersion(ctx, &store.CodeEnvVersion{
-		ProjectID: p.ID, Version: p.Publish.TargetVersion, TemplateSlug: slug,
-		LayerID: st.artifact.LayerID, LayerChain: st.chain, CommitSHA: p.Publish.CommitSHA,
-		EnvYAMLHash: st.envHash, SizeBytes: st.artifact.SizeBytes, Status: store.CodeEnvBuilding,
-	})
-}
-
-func (j *codeJob) stepProve(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	env, err := j.store.GetEnvVersion(ctx, p.ID, p.Publish.TargetVersion)
-	if err != nil {
-		return fmt.Errorf("load env version: %w", err)
-	}
-	if st.recipe == nil {
-		return errors.New("internal: no recipe")
-	}
-	proof, err := codeEnvProveFn(ctx, j.envOptions(p, st, log), env.LayerChain)
-	env.ProofLog = codeTailString(j.scrub(proof))
-	if err != nil {
-		env.Status = store.CodeEnvFailed
-		_ = j.store.PutEnvVersion(context.WithoutCancel(ctx), env)
-		return err
-	}
-	st.proof = proof
-	return j.store.PutEnvVersion(ctx, env)
-}
-
-func (j *codeJob) stepPublish(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	env, err := j.store.GetEnvVersion(ctx, p.ID, p.Publish.TargetVersion)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	env.Status, env.ProvenAt = store.CodeEnvProven, &now
-	if err := j.store.PutEnvVersion(ctx, env); err != nil {
-		return err
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) {
-		cur.CurrentEnv = env.Version
-		cur.Status = store.CodeProjectReady
-	})
-	log(fmt.Sprintf("Env v%d is ready", env.Version))
-	return err
 }
 
 // CodeProjectListHandler handles GET /api/code/projects.
@@ -937,7 +475,10 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	if p.OriginSessionID != "" {
+	kind := p.Publish.EffectiveKind()
+	steps := codeNormalizedSteps(kind, p.Publish.Steps)
+	resume := codeRetryResumeIndex(kind, steps)
+	if p.OriginSessionID != "" && codeRetryNeedsOrigin(kind, resume) {
 		codeBindScope(r, pool, p.OriginSessionID)
 		if state, _ := pool.GetBackend().SessionState(r.Context(), p.OriginSessionID); state != sandbox.SessionStateRunning {
 			if state == sandbox.SessionStateGone || state == "" {
@@ -956,7 +497,6 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reset := false
-	steps := codeNormalizedSteps(p.Publish.Steps)
 	for i := range steps {
 		if steps[i].Status == store.CodeStepFailed {
 			reset = true
@@ -973,7 +513,90 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := codeNewJob(r, ps, pool, p.ID, token)
+	job.kind = kind
 	go job.run(jctx)
+	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
+}
+
+// codeRetryResumeIndex is the index a retry resumes at once failed steps
+// (and everything after them) are reset to pending.
+func codeRetryResumeIndex(kind store.CodeJobKind, steps []store.CodePublishStep) int {
+	reset := make([]store.CodePublishStep, len(steps))
+	copy(reset, steps)
+	failed := false
+	for i := range reset {
+		if reset[i].Status == store.CodeStepFailed {
+			failed = true
+		}
+		if failed {
+			reset[i].Status = store.CodeStepPending
+		}
+	}
+	return codeResumeIndex(kind, reset)
+}
+
+// codeRetryNeedsOrigin reports whether a run resuming at index resume
+// executes a step that needs the origin session's container.
+func codeRetryNeedsOrigin(kind store.CodeJobKind, resume int) bool {
+	var needs []store.CodeStepID
+	switch kind {
+	case store.CodeJobPublish:
+		needs = []store.CodeStepID{store.CodeStepPush}
+	case store.CodeJobImport:
+		needs = []store.CodeStepID{store.CodeStepClone, store.CodeStepOnboard, store.CodeStepBranch}
+	}
+	pipe := store.CodePipeline(kind)
+	for i := resume; i < len(pipe); i++ {
+		for _, n := range needs {
+			if pipe[i] == n {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CodeProjectRebuildHandler handles POST /api/code/projects/{id}/rebuild:
+// build, prove and publish the next env version from the default branch.
+func CodeProjectRebuildHandler(w http.ResponseWriter, r *http.Request) {
+	ps, ok := codeRequireProjectStore(w, r)
+	if !ok {
+		return
+	}
+	p, ok := codeGetProject(w, r, ps)
+	if !ok {
+		return
+	}
+	if !codeRequireProjectActor(w, r, p, true) {
+		return
+	}
+	if codeJobRunning(p.ID) {
+		respondError(w, http.StatusConflict, errCodeJobRunning.Error())
+		return
+	}
+	if !codeRebuildable(p) {
+		respondError(w, http.StatusConflict, errCodeNotRebuildable.Error())
+		return
+	}
+	token, err := codeGitHubTokenFn(r)
+	if err != nil || token == "" {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	err = codeStartRebuild(r.Context(), ps, pool, p, token, effectiveUserID(r), "Manual rebuild", "")
+	switch {
+	case errors.Is(err, errCodeJobRunning), errors.Is(err, errCodeNotRebuildable):
+		respondError(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
 }
 
@@ -985,6 +608,10 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	p, ok := codeGetProject(w, r, ps)
 	if !ok {
+		return
+	}
+	if p.Status == store.CodeProjectAwaitingMerge {
+		respondError(w, http.StatusConflict, "Available after the onboarding PR is merged")
 		return
 	}
 	if p.CurrentEnv <= 0 {
@@ -1152,7 +779,7 @@ func CodeProjectCancelHandler(w http.ResponseWriter, r *http.Request) {
 	if !codeJobCancel(p.ID, 30*time.Second) && p.Status == store.CodeProjectPublishing {
 		// No job in this process (e.g. the daemon restarted mid-publish):
 		// mark the interrupted step so the project is no longer stuck.
-		steps := codeNormalizedSteps(p.Publish.Steps)
+		steps := codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps)
 		now := time.Now().UTC()
 		for i := range steps {
 			if steps[i].Status == store.CodeStepRunning {
@@ -1179,6 +806,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}", CodeProjectDeleteHandler).Methods("DELETE")
 	router.HandleFunc("/api/code/projects/{id}/retry", CodeProjectRetryHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/cancel", CodeProjectCancelHandler).Methods("POST")
+	router.HandleFunc("/api/code/projects/{id}/rebuild", CodeProjectRebuildHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/sessions", CodeProjectSessionCreateHandler).Methods("POST")
 	registerCodeGitRoutes(router)
 }

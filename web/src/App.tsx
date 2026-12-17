@@ -1678,6 +1678,7 @@ layout:
               theme={theme}
               sessionId={path.view === 'code' ? (path.params.sessionId || '') : ''}
               projectId={path.view === 'code' ? (path.params.projectId || '') : ''}
+              subView={path.view === 'code' ? (path.params.subView || '') : ''}
               onNavigate={(hashPath: string) => navigate(hashPath)}
             />
             </Suspense>

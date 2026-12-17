@@ -1,4 +1,5 @@
-import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw } from 'lucide-react'
+import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Lock, Pause, Plus, RotateCcw } from 'lucide-react'
+import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -58,6 +59,7 @@ function StatusIcon({ session }: { session: CodeSession }) {
 
 function ProjectStatusIcon({ project }: { project: CodeProject }) {
   if (project.status === 'publishing') return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
+  if (project.status === 'awaiting_merge') return <Lock className="size-3.5 text-[color:var(--warning)]" aria-hidden />
   if (project.status === 'failed') return <span className="size-2 rounded-full bg-destructive" aria-hidden />
   return <span className={SUCCESS_DOT} aria-hidden />
 }
@@ -89,11 +91,12 @@ function SessionRow({ session, active, nested, onClick }: { session: CodeSession
   )
 }
 
-function SectionHeader({ label, count }: { label: string; count: number }) {
+function SectionHeader({ label, count, action }: { label: string; count: number; action?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between px-2 pt-4 pb-1.5">
-      <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
+    <div className="flex items-center justify-between gap-1 px-2 pt-4 pb-1.5">
+      <span className="flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
       {count > 0 && <span className="text-[11px] tabular-nums text-muted-foreground">{count}</span>}
+      {action}
     </div>
   )
 }
@@ -143,18 +146,34 @@ export default function CodeSidebar({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <SectionHeader label="Projects" count={projects.length} />
+        <SectionHeader
+          label="Projects"
+          count={projects.length}
+          action={(
+            <button
+              type="button"
+              aria-label="Import repository"
+              title="Import repository"
+              onClick={() => onNavigate(buildPath('code', { subView: 'import' }))}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <Plus className="size-3.5" aria-hidden />
+            </button>
+          )}
+        />
         {showProjectSkeleton && <SkeletonRows testId="code-projects-loading" />}
         {!showProjectSkeleton && projects.length === 0 && (
           <p className="mx-1 px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
-            No projects yet — publish a session to GitHub to create one.
+            No projects yet — publish a session or import a repository.
           </p>
         )}
         {projects.length > 0 && (
           <div className="space-y-0.5" role="list" aria-label="Projects">
             {projects.map(p => {
               const nested = sessions.filter(s => s.projectId === p.id)
-              const canCreate = p.currentEnv > 0
+              const awaitingMerge = p.status === 'awaiting_merge'
+              const canCreate = p.currentEnv > 0 && !awaitingMerge
+              const blockedTitle = awaitingMerge ? 'Available after the onboarding PR is merged' : 'Available after the first environment is proven'
               return (
                 <div role="listitem" key={p.id}>
                   <div className={cn('flex items-center rounded-lg border', p.id === activeProjectId ? ROW_ACTIVE : ROW_IDLE)}>
@@ -172,7 +191,7 @@ export default function CodeSidebar({
                     <button
                       type="button"
                       aria-label={`New session in ${p.name}`}
-                      title={canCreate ? `New session in ${p.name}` : 'Available after the first environment is proven'}
+                      title={canCreate ? `New session in ${p.name}` : blockedTitle}
                       disabled={!canCreate}
                       onClick={() => onNewProjectSession?.(p.id)}
                       className="mr-1.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-40"

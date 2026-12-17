@@ -106,6 +106,9 @@ func ResolveCredentialsPlatformMap(ctx context.Context, creds map[string]string,
 
 // resolveOne attempts to resolve a single credential from the file-based store.
 func resolveOne(credStore *credentials.Store, logicalName, storeName string) *ResolvedCredential {
+	if store.IsInternalCredential(storeName) {
+		return nil // daemon-only; never injected into a sandbox
+	}
 	// Try named credential first
 	cred := credStore.Get(storeName)
 	if cred != nil {
@@ -157,6 +160,9 @@ func resolveOne(credStore *credentials.Store, logicalName, storeName string) *Re
 
 // resolveOnePlatform attempts to resolve a single credential from a platform-mode store.
 func resolveOnePlatform(ctx context.Context, cs store.CredentialStore, logicalName, storeName string) *ResolvedCredential {
+	if store.IsInternalCredential(storeName) {
+		return nil // daemon-only; never injected into a sandbox
+	}
 	// Try named credential first
 	cred := cs.Get(ctx, storeName)
 	if cred != nil {

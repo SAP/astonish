@@ -134,13 +134,14 @@ func (m *mockTeamDataStore) BotTemplates() store.BotTemplateStore { return nil }
 func (m *mockTeamDataStore) Bots() store.BotStore     { return nil }
 func (m *mockPersonalDataStore) Bots() store.BotStore { return nil }
 
-func (m *mockTeamDataStore) Sessions() store.SessionStore       { return nil }
-func (m *mockTeamDataStore) Memories() store.MemoryStore        { return nil }
-func (m *mockTeamDataStore) Credentials() store.CredentialStore { return nil }
-func (m *mockTeamDataStore) Docs() store.DocsStore              { return nil }
-func (m *mockTeamDataStore) Apps() store.AppStore               { return m.apps }
-func (m *mockTeamDataStore) AppState() store.AppStateStore      { return m.appState }
-func (m *mockTeamDataStore) Flows() store.FlowStore             { return nil }
+func (m *mockTeamDataStore) Sessions() store.SessionStore         { return nil }
+func (m *mockTeamDataStore) Memories() store.MemoryStore          { return nil }
+func (m *mockTeamDataStore) Credentials() store.CredentialStore   { return nil }
+func (m *mockTeamDataStore) Docs() store.DocsStore                { return nil }
+func (m *mockTeamDataStore) CodeProjects() store.CodeProjectStore { return nil }
+func (m *mockTeamDataStore) Apps() store.AppStore                 { return m.apps }
+func (m *mockTeamDataStore) AppState() store.AppStateStore        { return m.appState }
+func (m *mockTeamDataStore) Flows() store.FlowStore               { return nil }
 func (m *mockTeamDataStore) ScheduledJobs() store.SchedulerStore {
 	return nil
 }

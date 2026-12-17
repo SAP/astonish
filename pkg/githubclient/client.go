@@ -1,0 +1,250 @@
+// Package githubclient implements the small slice of GitHub the Code Cloud
+// publish flow needs: the OAuth device flow and a few REST calls. Endpoints
+// are configurable so GitHub Enterprise or a test fake can be used. Tokens are
+// never logged or included in errors.
+package githubclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Config holds GitHub endpoints and the OAuth App client ID.
+type Config struct {
+	WebURL   string
+	APIURL   string
+	ClientID string
+	HTTP     *http.Client
+}
+
+// DefaultClientID is the public client ID of the "Astonish" GitHub OAuth App
+// (device flow enabled, no client secret). It is safe to embed: device flow
+// uses no secret and no callback, so one ID serves every Astonish deployment
+// that talks to github.com.
+const DefaultClientID = "Ov23limctA2MO3WFsE7M"
+
+// DefaultWebURL and DefaultAPIURL are the public GitHub endpoints.
+const (
+	DefaultWebURL = "https://github.com"
+	DefaultAPIURL = "https://api.github.com"
+)
+
+// ConfigFromEnv reads ASTONISH_GITHUB_URL, ASTONISH_GITHUB_API_URL and
+// ASTONISH_GITHUB_CLIENT_ID. Without a client ID override, github.com uses
+// DefaultClientID; other hosts (GitHub Enterprise Server) need their own
+// OAuth App and stay unconfigured until ASTONISH_GITHUB_CLIENT_ID is set.
+func ConfigFromEnv() Config {
+	c := Config{
+		WebURL:   strings.TrimRight(os.Getenv("ASTONISH_GITHUB_URL"), "/"),
+		APIURL:   strings.TrimRight(os.Getenv("ASTONISH_GITHUB_API_URL"), "/"),
+		ClientID: strings.TrimSpace(os.Getenv("ASTONISH_GITHUB_CLIENT_ID")),
+	}
+	if c.WebURL == "" {
+		c.WebURL = DefaultWebURL
+	}
+	if c.APIURL == "" {
+		c.APIURL = DefaultAPIURL
+	}
+	if c.ClientID == "" && c.WebURL == DefaultWebURL {
+		c.ClientID = DefaultClientID
+	}
+	c.HTTP = newHTTPClient()
+	return c
+}
+
+// Configured reports whether an OAuth client ID is set.
+func (c Config) Configured() bool { return c.ClientID != "" }
+
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("github: redirects are not followed")
+		},
+	}
+}
+
+func (c Config) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return newHTTPClient()
+}
+
+// Errors returned by the REST client.
+var (
+	ErrNotFound     = errors.New("github: not found")
+	ErrUnauthorized = errors.New("github: unauthorized")
+)
+
+// APIError is a non-2xx GitHub response.
+type APIError struct {
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("github: HTTP %d: %s", e.Status, e.Message)
+}
+
+// Is maps 401/404 onto the sentinel errors.
+func (e *APIError) Is(target error) bool {
+	switch target {
+	case ErrUnauthorized:
+		return e.Status == http.StatusUnauthorized
+	case ErrNotFound:
+		return e.Status == http.StatusNotFound
+	}
+	return false
+}
+
+func apiErrorFrom(status int, body []byte) error {
+	var m struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &m)
+	msg := m.Message
+	if msg == "" {
+		msg = m.Error
+	}
+	if msg == "" {
+		msg = http.StatusText(status)
+	}
+	return &APIError{Status: status, Message: msg}
+}
+
+// Client is an authenticated REST client.
+type Client struct {
+	cfg   Config
+	token string
+}
+
+// WithToken returns a REST client using tok.
+func (c Config) WithToken(tok string) *Client { return &Client{cfg: c, token: tok} }
+
+// User is the authenticated GitHub user.
+type User struct {
+	Login     string `json:"login"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
+}
+
+// Owner is an account repositories can be created under.
+type Owner struct {
+	Login     string `json:"login"`
+	Type      string `json:"type"` // "user" | "org"
+	AvatarURL string `json:"avatarUrl"`
+}
+
+// Repo is a GitHub repository.
+type Repo struct {
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Name          string `json:"name"`
+	HTMLURL       string `json:"html_url"`
+	CloneURL      string `json:"clone_url"`
+	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+	Owner         struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.cfg.APIURL, "/")+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.cfg.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return apiErrorFrom(resp.StatusCode, data)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("github: decode %s %s: %w", method, path, err)
+	}
+	return nil
+}
+
+// User returns the authenticated user (GET /user).
+func (c *Client) User(ctx context.Context) (*User, error) {
+	var u User
+	if err := c.do(ctx, http.MethodGet, "/user", nil, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// Owners returns the user followed by their organizations.
+func (c *Client) Owners(ctx context.Context) ([]Owner, error) {
+	u, err := c.User(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var orgs []struct {
+		Login     string `json:"login"`
+		AvatarURL string `json:"avatar_url"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/user/orgs?per_page=100", nil, &orgs); err != nil {
+		return nil, err
+	}
+	out := []Owner{{Login: u.Login, Type: "user", AvatarURL: u.AvatarURL}}
+	for _, o := range orgs {
+		out = append(out, Owner{Login: o.Login, Type: "org", AvatarURL: o.AvatarURL})
+	}
+	return out, nil
+}
+
+// CreateRepo creates an empty repository under the user (isUser) or org owner.
+func (c *Client) CreateRepo(ctx context.Context, owner string, isUser bool, name string, private bool) (*Repo, error) {
+	path := "/user/repos"
+	if !isUser {
+		path = "/orgs/" + url.PathEscape(owner) + "/repos"
+	}
+	body := map[string]any{"name": name, "private": private, "auto_init": false}
+	var r Repo
+	if err := c.do(ctx, http.MethodPost, path, body, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// GetRepo returns owner/name, or ErrNotFound.
+func (c *Client) GetRepo(ctx context.Context, owner, name string) (*Repo, error) {
+	var r Repo
+	if err := c.do(ctx, http.MethodGet, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name), nil, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}

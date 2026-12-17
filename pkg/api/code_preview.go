@@ -282,6 +282,10 @@ func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget)
 			Partitioned: true,
 		})
 		w.Header().Set("Cache-Control", "no-store")
+		// No Clear-Site-Data here: Chrome processes "cache" by sweeping the
+		// whole HTTP cache, which stalls the iframe (blank) and new tabs for a
+		// long time on a full profile. Freshness is handled by the
+		// "no-cache" policy codePreviewRevalidate adds to proxied responses.
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
@@ -310,7 +314,27 @@ func serveCodePreviewProxy(w http.ResponseWriter, r *http.Request, t SubdomainTa
 	dial := func() (net.Conn, error) {
 		return dialCodePreviewPort(context.Background(), backend, t.SessionID, t.ContainerPort)
 	}
-	serveSubdomainProxyWith(w, r, t.ContainerPort, dial, codePreviewTransport(t.SessionID, t.ContainerPort, dial))
+	serveSubdomainProxyWith(w, r, t.ContainerPort, dial, codePreviewRevalidate{codePreviewTransport(t.SessionID, t.ContainerPort, dial)})
+}
+
+// codePreviewRevalidate makes the browser revalidate preview responses that
+// carry no explicit caching policy. Static dev servers (python http.server,
+// busybox httpd, …) send only Last-Modified, so browsers apply heuristic
+// freshness and keep serving the old page inside the Preview iframe after the
+// agent edits a file. "no-cache" still allows 304 revalidation, so unchanged
+// files cost one round trip; responses that set Cache-Control (hashed build
+// assets, dev servers with their own policy) are left untouched.
+type codePreviewRevalidate struct{ next http.RoundTripper }
+
+func (c codePreviewRevalidate) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.next.RoundTrip(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if resp.Header.Get("Cache-Control") == "" && resp.Header.Get("Expires") == "" {
+		resp.Header.Set("Cache-Control", "no-cache")
+	}
+	return resp, nil
 }
 
 // codePreviewIdleTimeout bounds how long an idle upstream connection (and

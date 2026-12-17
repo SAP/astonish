@@ -36,6 +36,9 @@ import (
 	"github.com/SAP/astonish/ent/team/botversion"
 	"github.com/SAP/astonish/ent/team/cachediagnostic"
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
+	"github.com/SAP/astonish/ent/team/codeenvversion"
+	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
@@ -108,6 +111,12 @@ type Client struct {
 	CacheDiagnostic *CacheDiagnosticClient
 	// ChatSessionEvent is the client for interacting with the ChatSessionEvent builders.
 	ChatSessionEvent *ChatSessionEventClient
+	// CodeEnvVersion is the client for interacting with the CodeEnvVersion builders.
+	CodeEnvVersion *CodeEnvVersionClient
+	// CodeProject is the client for interacting with the CodeProject builders.
+	CodeProject *CodeProjectClient
+	// CodeSessionBinding is the client for interacting with the CodeSessionBinding builders.
+	CodeSessionBinding *CodeSessionBindingClient
 	// Credential is the client for interacting with the Credential builders.
 	Credential *CredentialClient
 	// Deck is the client for interacting with the Deck builders.
@@ -189,6 +198,9 @@ func (c *Client) init() {
 	c.BotVersion = NewBotVersionClient(c.config)
 	c.CacheDiagnostic = NewCacheDiagnosticClient(c.config)
 	c.ChatSessionEvent = NewChatSessionEventClient(c.config)
+	c.CodeEnvVersion = NewCodeEnvVersionClient(c.config)
+	c.CodeProject = NewCodeProjectClient(c.config)
+	c.CodeSessionBinding = NewCodeSessionBindingClient(c.config)
 	c.Credential = NewCredentialClient(c.config)
 	c.Deck = NewDeckClient(c.config)
 	c.DeckVersion = NewDeckVersionClient(c.config)
@@ -326,6 +338,9 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		BotVersion:             NewBotVersionClient(cfg),
 		CacheDiagnostic:        NewCacheDiagnosticClient(cfg),
 		ChatSessionEvent:       NewChatSessionEventClient(cfg),
+		CodeEnvVersion:         NewCodeEnvVersionClient(cfg),
+		CodeProject:            NewCodeProjectClient(cfg),
+		CodeSessionBinding:     NewCodeSessionBindingClient(cfg),
 		Credential:             NewCredentialClient(cfg),
 		Deck:                   NewDeckClient(cfg),
 		DeckVersion:            NewDeckVersionClient(cfg),
@@ -390,6 +405,9 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		BotVersion:             NewBotVersionClient(cfg),
 		CacheDiagnostic:        NewCacheDiagnosticClient(cfg),
 		ChatSessionEvent:       NewChatSessionEventClient(cfg),
+		CodeEnvVersion:         NewCodeEnvVersionClient(cfg),
+		CodeProject:            NewCodeProjectClient(cfg),
+		CodeSessionBinding:     NewCodeSessionBindingClient(cfg),
 		Credential:             NewCredentialClient(cfg),
 		Deck:                   NewDeckClient(cfg),
 		DeckVersion:            NewDeckVersionClient(cfg),
@@ -448,11 +466,12 @@ func (c *Client) Use(hooks ...Hook) {
 		c.BotKnowledgeExtraction, c.BotKnowledgeFileHead, c.BotOutbox, c.BotRun,
 		c.BotSkill, c.BotSkillRevision, c.BotTask, c.BotTaskRevision, c.BotTemplate,
 		c.BotTrackedItem, c.BotVersion, c.CacheDiagnostic, c.ChatSessionEvent,
-		c.Credential, c.Deck, c.DeckVersion, c.DrillReport, c.FleetMailboxMessage,
-		c.FleetMonitorState, c.FleetPlan, c.FleetRunState, c.FleetSetupDraft,
-		c.FleetSetupProfile, c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer,
-		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
-		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
+		c.CodeEnvVersion, c.CodeProject, c.CodeSessionBinding, c.Credential, c.Deck,
+		c.DeckVersion, c.DrillReport, c.FleetMailboxMessage, c.FleetMonitorState,
+		c.FleetPlan, c.FleetRunState, c.FleetSetupDraft, c.FleetSetupProfile,
+		c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer, c.Memory, c.NetworkPolicy,
+		c.SandboxSession, c.ScheduledJob, c.Session, c.SessionEvent, c.Setting,
+		c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Use(hooks...)
 	}
@@ -466,11 +485,12 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.BotKnowledgeExtraction, c.BotKnowledgeFileHead, c.BotOutbox, c.BotRun,
 		c.BotSkill, c.BotSkillRevision, c.BotTask, c.BotTaskRevision, c.BotTemplate,
 		c.BotTrackedItem, c.BotVersion, c.CacheDiagnostic, c.ChatSessionEvent,
-		c.Credential, c.Deck, c.DeckVersion, c.DrillReport, c.FleetMailboxMessage,
-		c.FleetMonitorState, c.FleetPlan, c.FleetRunState, c.FleetSetupDraft,
-		c.FleetSetupProfile, c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer,
-		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
-		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
+		c.CodeEnvVersion, c.CodeProject, c.CodeSessionBinding, c.Credential, c.Deck,
+		c.DeckVersion, c.DrillReport, c.FleetMailboxMessage, c.FleetMonitorState,
+		c.FleetPlan, c.FleetRunState, c.FleetSetupDraft, c.FleetSetupProfile,
+		c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer, c.Memory, c.NetworkPolicy,
+		c.SandboxSession, c.ScheduledJob, c.Session, c.SessionEvent, c.Setting,
+		c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -519,6 +539,12 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.CacheDiagnostic.mutate(ctx, m)
 	case *ChatSessionEventMutation:
 		return c.ChatSessionEvent.mutate(ctx, m)
+	case *CodeEnvVersionMutation:
+		return c.CodeEnvVersion.mutate(ctx, m)
+	case *CodeProjectMutation:
+		return c.CodeProject.mutate(ctx, m)
+	case *CodeSessionBindingMutation:
+		return c.CodeSessionBinding.mutate(ctx, m)
 	case *CredentialMutation:
 		return c.Credential.mutate(ctx, m)
 	case *DeckMutation:
@@ -3615,6 +3641,405 @@ func (c *ChatSessionEventClient) mutate(ctx context.Context, m *ChatSessionEvent
 		return (&ChatSessionEventDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("team: unknown ChatSessionEvent mutation op: %q", m.Op())
+	}
+}
+
+// CodeEnvVersionClient is a client for the CodeEnvVersion schema.
+type CodeEnvVersionClient struct {
+	config
+}
+
+// NewCodeEnvVersionClient returns a client for the CodeEnvVersion from the given config.
+func NewCodeEnvVersionClient(c config) *CodeEnvVersionClient {
+	return &CodeEnvVersionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `codeenvversion.Hooks(f(g(h())))`.
+func (c *CodeEnvVersionClient) Use(hooks ...Hook) {
+	c.hooks.CodeEnvVersion = append(c.hooks.CodeEnvVersion, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `codeenvversion.Intercept(f(g(h())))`.
+func (c *CodeEnvVersionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CodeEnvVersion = append(c.inters.CodeEnvVersion, interceptors...)
+}
+
+// Create returns a builder for creating a CodeEnvVersion entity.
+func (c *CodeEnvVersionClient) Create() *CodeEnvVersionCreate {
+	mutation := newCodeEnvVersionMutation(c.config, OpCreate)
+	return &CodeEnvVersionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CodeEnvVersion entities.
+func (c *CodeEnvVersionClient) CreateBulk(builders ...*CodeEnvVersionCreate) *CodeEnvVersionCreateBulk {
+	return &CodeEnvVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CodeEnvVersionClient) MapCreateBulk(slice any, setFunc func(*CodeEnvVersionCreate, int)) *CodeEnvVersionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CodeEnvVersionCreateBulk{err: fmt.Errorf("calling to CodeEnvVersionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CodeEnvVersionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CodeEnvVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CodeEnvVersion.
+func (c *CodeEnvVersionClient) Update() *CodeEnvVersionUpdate {
+	mutation := newCodeEnvVersionMutation(c.config, OpUpdate)
+	return &CodeEnvVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CodeEnvVersionClient) UpdateOne(_m *CodeEnvVersion) *CodeEnvVersionUpdateOne {
+	mutation := newCodeEnvVersionMutation(c.config, OpUpdateOne, withCodeEnvVersion(_m))
+	return &CodeEnvVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CodeEnvVersionClient) UpdateOneID(id uuid.UUID) *CodeEnvVersionUpdateOne {
+	mutation := newCodeEnvVersionMutation(c.config, OpUpdateOne, withCodeEnvVersionID(id))
+	return &CodeEnvVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CodeEnvVersion.
+func (c *CodeEnvVersionClient) Delete() *CodeEnvVersionDelete {
+	mutation := newCodeEnvVersionMutation(c.config, OpDelete)
+	return &CodeEnvVersionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CodeEnvVersionClient) DeleteOne(_m *CodeEnvVersion) *CodeEnvVersionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CodeEnvVersionClient) DeleteOneID(id uuid.UUID) *CodeEnvVersionDeleteOne {
+	builder := c.Delete().Where(codeenvversion.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CodeEnvVersionDeleteOne{builder}
+}
+
+// Query returns a query builder for CodeEnvVersion.
+func (c *CodeEnvVersionClient) Query() *CodeEnvVersionQuery {
+	return &CodeEnvVersionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCodeEnvVersion},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CodeEnvVersion entity by its id.
+func (c *CodeEnvVersionClient) Get(ctx context.Context, id uuid.UUID) (*CodeEnvVersion, error) {
+	return c.Query().Where(codeenvversion.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CodeEnvVersionClient) GetX(ctx context.Context, id uuid.UUID) *CodeEnvVersion {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CodeEnvVersionClient) Hooks() []Hook {
+	return c.hooks.CodeEnvVersion
+}
+
+// Interceptors returns the client interceptors.
+func (c *CodeEnvVersionClient) Interceptors() []Interceptor {
+	return c.inters.CodeEnvVersion
+}
+
+func (c *CodeEnvVersionClient) mutate(ctx context.Context, m *CodeEnvVersionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CodeEnvVersionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CodeEnvVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CodeEnvVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CodeEnvVersionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("team: unknown CodeEnvVersion mutation op: %q", m.Op())
+	}
+}
+
+// CodeProjectClient is a client for the CodeProject schema.
+type CodeProjectClient struct {
+	config
+}
+
+// NewCodeProjectClient returns a client for the CodeProject from the given config.
+func NewCodeProjectClient(c config) *CodeProjectClient {
+	return &CodeProjectClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `codeproject.Hooks(f(g(h())))`.
+func (c *CodeProjectClient) Use(hooks ...Hook) {
+	c.hooks.CodeProject = append(c.hooks.CodeProject, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `codeproject.Intercept(f(g(h())))`.
+func (c *CodeProjectClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CodeProject = append(c.inters.CodeProject, interceptors...)
+}
+
+// Create returns a builder for creating a CodeProject entity.
+func (c *CodeProjectClient) Create() *CodeProjectCreate {
+	mutation := newCodeProjectMutation(c.config, OpCreate)
+	return &CodeProjectCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CodeProject entities.
+func (c *CodeProjectClient) CreateBulk(builders ...*CodeProjectCreate) *CodeProjectCreateBulk {
+	return &CodeProjectCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CodeProjectClient) MapCreateBulk(slice any, setFunc func(*CodeProjectCreate, int)) *CodeProjectCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CodeProjectCreateBulk{err: fmt.Errorf("calling to CodeProjectClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CodeProjectCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CodeProjectCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CodeProject.
+func (c *CodeProjectClient) Update() *CodeProjectUpdate {
+	mutation := newCodeProjectMutation(c.config, OpUpdate)
+	return &CodeProjectUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CodeProjectClient) UpdateOne(_m *CodeProject) *CodeProjectUpdateOne {
+	mutation := newCodeProjectMutation(c.config, OpUpdateOne, withCodeProject(_m))
+	return &CodeProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CodeProjectClient) UpdateOneID(id uuid.UUID) *CodeProjectUpdateOne {
+	mutation := newCodeProjectMutation(c.config, OpUpdateOne, withCodeProjectID(id))
+	return &CodeProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CodeProject.
+func (c *CodeProjectClient) Delete() *CodeProjectDelete {
+	mutation := newCodeProjectMutation(c.config, OpDelete)
+	return &CodeProjectDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CodeProjectClient) DeleteOne(_m *CodeProject) *CodeProjectDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CodeProjectClient) DeleteOneID(id uuid.UUID) *CodeProjectDeleteOne {
+	builder := c.Delete().Where(codeproject.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CodeProjectDeleteOne{builder}
+}
+
+// Query returns a query builder for CodeProject.
+func (c *CodeProjectClient) Query() *CodeProjectQuery {
+	return &CodeProjectQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCodeProject},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CodeProject entity by its id.
+func (c *CodeProjectClient) Get(ctx context.Context, id uuid.UUID) (*CodeProject, error) {
+	return c.Query().Where(codeproject.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CodeProjectClient) GetX(ctx context.Context, id uuid.UUID) *CodeProject {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CodeProjectClient) Hooks() []Hook {
+	return c.hooks.CodeProject
+}
+
+// Interceptors returns the client interceptors.
+func (c *CodeProjectClient) Interceptors() []Interceptor {
+	return c.inters.CodeProject
+}
+
+func (c *CodeProjectClient) mutate(ctx context.Context, m *CodeProjectMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CodeProjectCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CodeProjectUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CodeProjectUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CodeProjectDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("team: unknown CodeProject mutation op: %q", m.Op())
+	}
+}
+
+// CodeSessionBindingClient is a client for the CodeSessionBinding schema.
+type CodeSessionBindingClient struct {
+	config
+}
+
+// NewCodeSessionBindingClient returns a client for the CodeSessionBinding from the given config.
+func NewCodeSessionBindingClient(c config) *CodeSessionBindingClient {
+	return &CodeSessionBindingClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `codesessionbinding.Hooks(f(g(h())))`.
+func (c *CodeSessionBindingClient) Use(hooks ...Hook) {
+	c.hooks.CodeSessionBinding = append(c.hooks.CodeSessionBinding, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `codesessionbinding.Intercept(f(g(h())))`.
+func (c *CodeSessionBindingClient) Intercept(interceptors ...Interceptor) {
+	c.inters.CodeSessionBinding = append(c.inters.CodeSessionBinding, interceptors...)
+}
+
+// Create returns a builder for creating a CodeSessionBinding entity.
+func (c *CodeSessionBindingClient) Create() *CodeSessionBindingCreate {
+	mutation := newCodeSessionBindingMutation(c.config, OpCreate)
+	return &CodeSessionBindingCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of CodeSessionBinding entities.
+func (c *CodeSessionBindingClient) CreateBulk(builders ...*CodeSessionBindingCreate) *CodeSessionBindingCreateBulk {
+	return &CodeSessionBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *CodeSessionBindingClient) MapCreateBulk(slice any, setFunc func(*CodeSessionBindingCreate, int)) *CodeSessionBindingCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &CodeSessionBindingCreateBulk{err: fmt.Errorf("calling to CodeSessionBindingClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*CodeSessionBindingCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &CodeSessionBindingCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for CodeSessionBinding.
+func (c *CodeSessionBindingClient) Update() *CodeSessionBindingUpdate {
+	mutation := newCodeSessionBindingMutation(c.config, OpUpdate)
+	return &CodeSessionBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *CodeSessionBindingClient) UpdateOne(_m *CodeSessionBinding) *CodeSessionBindingUpdateOne {
+	mutation := newCodeSessionBindingMutation(c.config, OpUpdateOne, withCodeSessionBinding(_m))
+	return &CodeSessionBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *CodeSessionBindingClient) UpdateOneID(id string) *CodeSessionBindingUpdateOne {
+	mutation := newCodeSessionBindingMutation(c.config, OpUpdateOne, withCodeSessionBindingID(id))
+	return &CodeSessionBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for CodeSessionBinding.
+func (c *CodeSessionBindingClient) Delete() *CodeSessionBindingDelete {
+	mutation := newCodeSessionBindingMutation(c.config, OpDelete)
+	return &CodeSessionBindingDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *CodeSessionBindingClient) DeleteOne(_m *CodeSessionBinding) *CodeSessionBindingDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *CodeSessionBindingClient) DeleteOneID(id string) *CodeSessionBindingDeleteOne {
+	builder := c.Delete().Where(codesessionbinding.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &CodeSessionBindingDeleteOne{builder}
+}
+
+// Query returns a query builder for CodeSessionBinding.
+func (c *CodeSessionBindingClient) Query() *CodeSessionBindingQuery {
+	return &CodeSessionBindingQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeCodeSessionBinding},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a CodeSessionBinding entity by its id.
+func (c *CodeSessionBindingClient) Get(ctx context.Context, id string) (*CodeSessionBinding, error) {
+	return c.Query().Where(codesessionbinding.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *CodeSessionBindingClient) GetX(ctx context.Context, id string) *CodeSessionBinding {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *CodeSessionBindingClient) Hooks() []Hook {
+	return c.hooks.CodeSessionBinding
+}
+
+// Interceptors returns the client interceptors.
+func (c *CodeSessionBindingClient) Interceptors() []Interceptor {
+	return c.inters.CodeSessionBinding
+}
+
+func (c *CodeSessionBindingClient) mutate(ctx context.Context, m *CodeSessionBindingMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&CodeSessionBindingCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&CodeSessionBindingUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&CodeSessionBindingUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&CodeSessionBindingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("team: unknown CodeSessionBinding mutation op: %q", m.Op())
 	}
 }
 
@@ -7077,8 +7502,9 @@ type (
 		A2aAgent, App, AppState, Bot, BotApproval, BotGoal, BotIntake,
 		BotKnowledgeExtraction, BotKnowledgeFileHead, BotOutbox, BotRun, BotSkill,
 		BotSkillRevision, BotTask, BotTaskRevision, BotTemplate, BotTrackedItem,
-		BotVersion, CacheDiagnostic, ChatSessionEvent, Credential, Deck, DeckVersion,
-		DrillReport, FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
+		BotVersion, CacheDiagnostic, ChatSessionEvent, CodeEnvVersion, CodeProject,
+		CodeSessionBinding, Credential, Deck, DeckVersion, DrillReport,
+		FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
 		FleetSetupDraft, FleetSetupProfile, FleetTask, FleetTemplate, Flow, McpServer,
 		Memory, NetworkPolicy, SandboxSession, ScheduledJob, Session, SessionEvent,
 		Setting, Skill, SkillFile, Slide, TeamAuditLog []ent.Hook
@@ -7087,8 +7513,9 @@ type (
 		A2aAgent, App, AppState, Bot, BotApproval, BotGoal, BotIntake,
 		BotKnowledgeExtraction, BotKnowledgeFileHead, BotOutbox, BotRun, BotSkill,
 		BotSkillRevision, BotTask, BotTaskRevision, BotTemplate, BotTrackedItem,
-		BotVersion, CacheDiagnostic, ChatSessionEvent, Credential, Deck, DeckVersion,
-		DrillReport, FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
+		BotVersion, CacheDiagnostic, ChatSessionEvent, CodeEnvVersion, CodeProject,
+		CodeSessionBinding, Credential, Deck, DeckVersion, DrillReport,
+		FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
 		FleetSetupDraft, FleetSetupProfile, FleetTask, FleetTemplate, Flow, McpServer,
 		Memory, NetworkPolicy, SandboxSession, ScheduledJob, Session, SessionEvent,
 		Setting, Skill, SkillFile, Slide, TeamAuditLog []ent.Interceptor

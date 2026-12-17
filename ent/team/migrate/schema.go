@@ -734,6 +734,94 @@ var (
 			},
 		},
 	}
+	// CodeEnvVersionsColumns holds the columns for the "code_env_versions" table.
+	CodeEnvVersionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "version", Type: field.TypeInt},
+		{Name: "template_slug", Type: field.TypeString, Default: ""},
+		{Name: "layer_id", Type: field.TypeString, Default: ""},
+		{Name: "layer_chain", Type: field.TypeJSON, Nullable: true},
+		{Name: "commit_sha", Type: field.TypeString, Default: ""},
+		{Name: "env_yaml_hash", Type: field.TypeString, Default: ""},
+		{Name: "size_bytes", Type: field.TypeInt64, Default: 0},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"building", "proven", "failed"}, Default: "building"},
+		{Name: "proof_log", Type: field.TypeString, Nullable: true, Size: 2147483647},
+		{Name: "proven_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// CodeEnvVersionsTable holds the schema information for the "code_env_versions" table.
+	CodeEnvVersionsTable = &schema.Table{
+		Name:       "code_env_versions",
+		Columns:    CodeEnvVersionsColumns,
+		PrimaryKey: []*schema.Column{CodeEnvVersionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "codeenvversion_project_id_version",
+				Unique:  true,
+				Columns: []*schema.Column{CodeEnvVersionsColumns[1], CodeEnvVersionsColumns[2]},
+			},
+		},
+	}
+	// CodeProjectsColumns holds the columns for the "code_projects" table.
+	CodeProjectsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "slug", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString, Default: ""},
+		{Name: "repo_owner", Type: field.TypeString, Default: ""},
+		{Name: "repo_name", Type: field.TypeString, Default: ""},
+		{Name: "repo_url", Type: field.TypeString, Default: ""},
+		{Name: "clone_url", Type: field.TypeString, Default: ""},
+		{Name: "default_branch", Type: field.TypeString, Default: "main"},
+		{Name: "private", Type: field.TypeBool, Default: false},
+		{Name: "current_env", Type: field.TypeInt, Default: 0},
+		{Name: "publish_state", Type: field.TypeJSON, Nullable: true},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"publishing", "ready", "failed"}, Default: "publishing"},
+		{Name: "origin_session_id", Type: field.TypeString, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// CodeProjectsTable holds the schema information for the "code_projects" table.
+	CodeProjectsTable = &schema.Table{
+		Name:       "code_projects",
+		Columns:    CodeProjectsColumns,
+		PrimaryKey: []*schema.Column{CodeProjectsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "codeproject_slug",
+				Unique:  true,
+				Columns: []*schema.Column{CodeProjectsColumns[1]},
+			},
+			{
+				Name:    "codeproject_repo_owner_repo_name",
+				Unique:  true,
+				Columns: []*schema.Column{CodeProjectsColumns[3], CodeProjectsColumns[4]},
+			},
+		},
+	}
+	// CodeSessionBindingsColumns holds the columns for the "code_session_bindings" table.
+	CodeSessionBindingsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "env_version", Type: field.TypeInt, Default: 0},
+		{Name: "role", Type: field.TypeEnum, Enums: []string{"origin", "project"}},
+		{Name: "user_id", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// CodeSessionBindingsTable holds the schema information for the "code_session_bindings" table.
+	CodeSessionBindingsTable = &schema.Table{
+		Name:       "code_session_bindings",
+		Columns:    CodeSessionBindingsColumns,
+		PrimaryKey: []*schema.Column{CodeSessionBindingsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "codesessionbinding_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{CodeSessionBindingsColumns[1]},
+			},
+		},
+	}
 	// CredentialsColumns holds the columns for the "credentials" table.
 	CredentialsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -1483,6 +1571,9 @@ var (
 		BotVersionsTable,
 		CacheDiagnosticsTable,
 		ChatSessionEventsTable,
+		CodeEnvVersionsTable,
+		CodeProjectsTable,
+		CodeSessionBindingsTable,
 		CredentialsTable,
 		DecksTable,
 		DeckVersionsTable,
@@ -1585,6 +1676,15 @@ func init() {
 	ChatSessionEventsTable.ForeignKeys[0].RefTable = SessionsTable
 	ChatSessionEventsTable.Annotation = &entsql.Annotation{
 		Table: "chat_session_events",
+	}
+	CodeEnvVersionsTable.Annotation = &entsql.Annotation{
+		Table: "code_env_versions",
+	}
+	CodeProjectsTable.Annotation = &entsql.Annotation{
+		Table: "code_projects",
+	}
+	CodeSessionBindingsTable.Annotation = &entsql.Annotation{
+		Table: "code_session_bindings",
 	}
 	CredentialsTable.Annotation = &entsql.Annotation{
 		Table: "credentials",

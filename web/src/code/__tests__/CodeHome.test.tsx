@@ -7,6 +7,10 @@ import { CODE_SUGGESTIONS, CodeMode, loadCodeMode, modeRequestFlags, nextCodeMod
 import { setPendingTurn, takePendingTurn } from '../pendingTurn'
 import CodeApp from '../CodeApp'
 
+vi.mock('../ProjectView', () => ({
+  default: ({ projectId }: { projectId: string }) => <div data-testid="project-view">{projectId}</div>,
+}))
+
 vi.mock('../CodeSessionView', () => ({
   default: ({ session }: { session: { title: string } }) => <h2>{`session view ${session.title}`}</h2>,
 }))
@@ -18,10 +22,20 @@ vi.mock('@/api/code', async () => {
     listCodeSessions: vi.fn().mockResolvedValue([]),
     createCodeSession: vi.fn(),
     getCodeSession: vi.fn(),
+    listCodeProjects: vi.fn().mockResolvedValue([]),
+    createProjectSession: vi.fn(),
   }
 })
 
-import { createCodeSession, getCodeSession, listCodeSessions } from '@/api/code'
+import { createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions, type CodeProject } from '@/api/code'
+
+function project(partial: Partial<CodeProject> & Pick<CodeProject, 'id' | 'name' | 'currentEnv'>): CodeProject {
+  return {
+    slug: partial.id, repoOwner: 'me', repoName: partial.name, repoUrl: '', defaultBranch: 'main', private: true,
+    status: partial.currentEnv > 0 ? 'ready' : 'publishing', steps: [], sessions: [], createdAt: '', updatedAt: '',
+    ...partial,
+  }
+}
 
 function radio(name: string) {
   return screen.getByRole('radio', { name })
@@ -70,7 +84,8 @@ describe('CodeHome', () => {
     render(<CodeHome onStart={vi.fn()} />)
     expect(screen.getByRole('heading', { name: 'What should we build?' })).toBeInTheDocument()
     expect(screen.getByText('Cloud sandbox')).toBeInTheDocument()
-    expect(screen.getByText('No project (from scratch)')).toHaveAttribute('title', 'Projects arrive with Publish to GitHub')
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('')
+    expect(screen.getByRole('option', { name: 'No project (from scratch)' })).toBeInTheDocument()
     expect(screen.getByText('@base container')).toBeInTheDocument()
     for (const s of CODE_SUGGESTIONS) {
       expect(screen.getByRole('button', { name: s })).toBeInTheDocument()
@@ -135,6 +150,21 @@ describe('CodeHome', () => {
     expect(radio('Plan')).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('target picker lists only projects with a published env and starts with projectId', async () => {
+    const onStart = vi.fn()
+    const projects = [
+      project({ id: 'p1', name: 'todo', currentEnv: 2 }),
+      project({ id: 'p2', name: 'building', currentEnv: 0 }),
+    ]
+    render(<CodeHome onStart={onStart} projects={projects} />)
+    const picker = screen.getByRole('combobox', { name: 'Project' })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['No project (from scratch)', 'todo · Env v2'])
+    await userEvent.selectOptions(picker, 'p1')
+    expect(screen.getByText('Env v2 container')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[0] }))
+    expect(onStart).toHaveBeenCalledWith({ text: CODE_SUGGESTIONS[0], mode: CodeMode.Normal, autoApprove: true, projectId: 'p1' })
+  })
+
   it('shows a creation error with Retry', async () => {
     const onRetry = vi.fn()
     render(<CodeHome onStart={vi.fn()} error="sandbox is disabled" onRetry={onRetry} />)
@@ -148,6 +178,27 @@ describe('CodeApp', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.mocked(listCodeSessions).mockResolvedValue([])
+    vi.mocked(listCodeProjects).mockResolvedValue([])
+  })
+
+  it('starting with a project creates the session through the project endpoint', async () => {
+    vi.mocked(listCodeProjects).mockResolvedValue([project({ id: 'p1', name: 'todo', currentEnv: 1 })])
+    vi.mocked(createProjectSession).mockResolvedValue({
+      id: 'ps-1', title: 'x', status: 'starting', createdAt: '', updatedAt: '', projectId: 'p1', envVersion: 1, role: 'project',
+    })
+    const onNavigate = vi.fn()
+    render(<CodeApp theme="dark" sessionId="" onNavigate={onNavigate} />)
+    await screen.findByRole('option', { name: 'todo · Env v1' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'p1')
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[1] }))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/ps-1'))
+    expect(createProjectSession).toHaveBeenCalledWith('p1', CODE_SUGGESTIONS[1])
+    expect(createCodeSession).not.toHaveBeenCalled()
+  })
+
+  it('renders the project page for a project route', async () => {
+    render(<CodeApp theme="dark" sessionId="" projectId="p9" onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('project-view')).toHaveTextContent('p9')
   })
 
   it('creates a session, stores the pending turn and navigates to it', async () => {

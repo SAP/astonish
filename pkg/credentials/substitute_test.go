@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/store"
 )
 
 func TestFormatPlaceholder(t *testing.T) {
@@ -649,5 +651,22 @@ func TestSubstituteShellCommand_ZeroWidthPlaceholder(t *testing.T) {
 	}
 	if !strings.Contains(result, "ks-token-123") {
 		t.Fatalf("expected token value in shell-safe export, got:\n%s", result)
+	}
+}
+
+func TestSubstituteShellCommandIgnoresInternalCredential(t *testing.T) {
+	name := store.InternalCredentialPrefix + "gh"
+	resolver := &testCredentialResolver{creds: map[string]*Credential{
+		name: {Type: CredBearer, Token: "gho_internal_secret"},
+	}}
+	cmd := "echo {{CREDENTIAL:" + name + ":token}}"
+	if got := SubstituteShellCommand(cmd, resolver); strings.Contains(got, "gho_internal_secret") {
+		t.Fatalf("internal credential expanded: %q", got)
+	}
+	if got := ResolveField(resolver, name, "token"); got != "" {
+		t.Fatalf("ResolveField(internal) = %q", got)
+	}
+	if got := SubstitutePlaceholders("x={{CREDENTIAL:"+name+":token}}", resolver); strings.Contains(got, "gho_internal_secret") {
+		t.Fatalf("SubstitutePlaceholders expanded internal credential: %q", got)
 	}
 }

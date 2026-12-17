@@ -94,6 +94,41 @@ func TestSkipCaseCollidingTarName_DropsLWPHead(t *testing.T) {
 	}
 }
 
+func TestSkipCaseCollidingTarName_KeepsGitHead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "root", "workspace", ".git")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD"} {
+		if skipCaseCollidingTarName(filepath.Join(dir, name)) {
+			t.Fatalf(".git/%s must be kept: a captured checkout needs it", name)
+		}
+	}
+}
+
+func TestExtractOverlayTar_KeepsGitHead(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, body := range map[string]string{
+		"root/workspace/.git/HEAD":            "ref: refs/heads/main\n",
+		"root/workspace/.git/refs/heads/main": "0123456789abcdef0123456789abcdef01234567\n",
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tw.Write([]byte(body))
+	}
+	_ = tw.Close()
+	dest := t.TempDir()
+	if err := extractOverlayTar(&buf, dest); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "root/workspace/.git/HEAD"))
+	if err != nil || string(got) != "ref: refs/heads/main\n" {
+		t.Fatalf(".git/HEAD lost in capture: %q %v", got, err)
+	}
+}
+
 func TestCountingReader(t *testing.T) {
 	var n atomic.Int64
 	r := &countingReader{r: bytes.NewReader([]byte("abcd")), n: &n}

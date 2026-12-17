@@ -25,6 +25,9 @@ import (
 	"github.com/SAP/astonish/ent/team/botversion"
 	"github.com/SAP/astonish/ent/team/cachediagnostic"
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
+	"github.com/SAP/astonish/ent/team/codeenvversion"
+	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
@@ -600,6 +603,110 @@ func init() {
 	chatsessioneventDescID := chatsessioneventFields[0].Descriptor()
 	// chatsessionevent.DefaultID holds the default value on creation for the id field.
 	chatsessionevent.DefaultID = chatsessioneventDescID.Default.(func() uuid.UUID)
+	codeenvversionFields := schema.CodeEnvVersion{}.Fields()
+	_ = codeenvversionFields
+	// codeenvversionDescTemplateSlug is the schema descriptor for template_slug field.
+	codeenvversionDescTemplateSlug := codeenvversionFields[3].Descriptor()
+	// codeenvversion.DefaultTemplateSlug holds the default value on creation for the template_slug field.
+	codeenvversion.DefaultTemplateSlug = codeenvversionDescTemplateSlug.Default.(string)
+	// codeenvversionDescLayerID is the schema descriptor for layer_id field.
+	codeenvversionDescLayerID := codeenvversionFields[4].Descriptor()
+	// codeenvversion.DefaultLayerID holds the default value on creation for the layer_id field.
+	codeenvversion.DefaultLayerID = codeenvversionDescLayerID.Default.(string)
+	// codeenvversionDescCommitSha is the schema descriptor for commit_sha field.
+	codeenvversionDescCommitSha := codeenvversionFields[6].Descriptor()
+	// codeenvversion.DefaultCommitSha holds the default value on creation for the commit_sha field.
+	codeenvversion.DefaultCommitSha = codeenvversionDescCommitSha.Default.(string)
+	// codeenvversionDescEnvYamlHash is the schema descriptor for env_yaml_hash field.
+	codeenvversionDescEnvYamlHash := codeenvversionFields[7].Descriptor()
+	// codeenvversion.DefaultEnvYamlHash holds the default value on creation for the env_yaml_hash field.
+	codeenvversion.DefaultEnvYamlHash = codeenvversionDescEnvYamlHash.Default.(string)
+	// codeenvversionDescSizeBytes is the schema descriptor for size_bytes field.
+	codeenvversionDescSizeBytes := codeenvversionFields[8].Descriptor()
+	// codeenvversion.DefaultSizeBytes holds the default value on creation for the size_bytes field.
+	codeenvversion.DefaultSizeBytes = codeenvversionDescSizeBytes.Default.(int64)
+	// codeenvversionDescCreatedAt is the schema descriptor for created_at field.
+	codeenvversionDescCreatedAt := codeenvversionFields[12].Descriptor()
+	// codeenvversion.DefaultCreatedAt holds the default value on creation for the created_at field.
+	codeenvversion.DefaultCreatedAt = codeenvversionDescCreatedAt.Default.(func() time.Time)
+	// codeenvversionDescID is the schema descriptor for id field.
+	codeenvversionDescID := codeenvversionFields[0].Descriptor()
+	// codeenvversion.DefaultID holds the default value on creation for the id field.
+	codeenvversion.DefaultID = codeenvversionDescID.Default.(func() uuid.UUID)
+	codeprojectFields := schema.CodeProject{}.Fields()
+	_ = codeprojectFields
+	// codeprojectDescSlug is the schema descriptor for slug field.
+	codeprojectDescSlug := codeprojectFields[1].Descriptor()
+	// codeproject.SlugValidator is a validator for the "slug" field. It is called by the builders before save.
+	codeproject.SlugValidator = codeprojectDescSlug.Validators[0].(func(string) error)
+	// codeprojectDescName is the schema descriptor for name field.
+	codeprojectDescName := codeprojectFields[2].Descriptor()
+	// codeproject.DefaultName holds the default value on creation for the name field.
+	codeproject.DefaultName = codeprojectDescName.Default.(string)
+	// codeprojectDescRepoOwner is the schema descriptor for repo_owner field.
+	codeprojectDescRepoOwner := codeprojectFields[3].Descriptor()
+	// codeproject.DefaultRepoOwner holds the default value on creation for the repo_owner field.
+	codeproject.DefaultRepoOwner = codeprojectDescRepoOwner.Default.(string)
+	// codeprojectDescRepoName is the schema descriptor for repo_name field.
+	codeprojectDescRepoName := codeprojectFields[4].Descriptor()
+	// codeproject.DefaultRepoName holds the default value on creation for the repo_name field.
+	codeproject.DefaultRepoName = codeprojectDescRepoName.Default.(string)
+	// codeprojectDescRepoURL is the schema descriptor for repo_url field.
+	codeprojectDescRepoURL := codeprojectFields[5].Descriptor()
+	// codeproject.DefaultRepoURL holds the default value on creation for the repo_url field.
+	codeproject.DefaultRepoURL = codeprojectDescRepoURL.Default.(string)
+	// codeprojectDescCloneURL is the schema descriptor for clone_url field.
+	codeprojectDescCloneURL := codeprojectFields[6].Descriptor()
+	// codeproject.DefaultCloneURL holds the default value on creation for the clone_url field.
+	codeproject.DefaultCloneURL = codeprojectDescCloneURL.Default.(string)
+	// codeprojectDescDefaultBranch is the schema descriptor for default_branch field.
+	codeprojectDescDefaultBranch := codeprojectFields[7].Descriptor()
+	// codeproject.DefaultDefaultBranch holds the default value on creation for the default_branch field.
+	codeproject.DefaultDefaultBranch = codeprojectDescDefaultBranch.Default.(string)
+	// codeprojectDescPrivate is the schema descriptor for private field.
+	codeprojectDescPrivate := codeprojectFields[8].Descriptor()
+	// codeproject.DefaultPrivate holds the default value on creation for the private field.
+	codeproject.DefaultPrivate = codeprojectDescPrivate.Default.(bool)
+	// codeprojectDescCurrentEnv is the schema descriptor for current_env field.
+	codeprojectDescCurrentEnv := codeprojectFields[9].Descriptor()
+	// codeproject.DefaultCurrentEnv holds the default value on creation for the current_env field.
+	codeproject.DefaultCurrentEnv = codeprojectDescCurrentEnv.Default.(int)
+	// codeprojectDescCreatedBy is the schema descriptor for created_by field.
+	codeprojectDescCreatedBy := codeprojectFields[13].Descriptor()
+	// codeproject.DefaultCreatedBy holds the default value on creation for the created_by field.
+	codeproject.DefaultCreatedBy = codeprojectDescCreatedBy.Default.(string)
+	// codeprojectDescCreatedAt is the schema descriptor for created_at field.
+	codeprojectDescCreatedAt := codeprojectFields[14].Descriptor()
+	// codeproject.DefaultCreatedAt holds the default value on creation for the created_at field.
+	codeproject.DefaultCreatedAt = codeprojectDescCreatedAt.Default.(func() time.Time)
+	// codeprojectDescUpdatedAt is the schema descriptor for updated_at field.
+	codeprojectDescUpdatedAt := codeprojectFields[15].Descriptor()
+	// codeproject.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	codeproject.DefaultUpdatedAt = codeprojectDescUpdatedAt.Default.(func() time.Time)
+	// codeproject.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	codeproject.UpdateDefaultUpdatedAt = codeprojectDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// codeprojectDescID is the schema descriptor for id field.
+	codeprojectDescID := codeprojectFields[0].Descriptor()
+	// codeproject.DefaultID holds the default value on creation for the id field.
+	codeproject.DefaultID = codeprojectDescID.Default.(func() uuid.UUID)
+	codesessionbindingFields := schema.CodeSessionBinding{}.Fields()
+	_ = codesessionbindingFields
+	// codesessionbindingDescEnvVersion is the schema descriptor for env_version field.
+	codesessionbindingDescEnvVersion := codesessionbindingFields[2].Descriptor()
+	// codesessionbinding.DefaultEnvVersion holds the default value on creation for the env_version field.
+	codesessionbinding.DefaultEnvVersion = codesessionbindingDescEnvVersion.Default.(int)
+	// codesessionbindingDescUserID is the schema descriptor for user_id field.
+	codesessionbindingDescUserID := codesessionbindingFields[4].Descriptor()
+	// codesessionbinding.DefaultUserID holds the default value on creation for the user_id field.
+	codesessionbinding.DefaultUserID = codesessionbindingDescUserID.Default.(string)
+	// codesessionbindingDescCreatedAt is the schema descriptor for created_at field.
+	codesessionbindingDescCreatedAt := codesessionbindingFields[5].Descriptor()
+	// codesessionbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
+	codesessionbinding.DefaultCreatedAt = codesessionbindingDescCreatedAt.Default.(func() time.Time)
+	// codesessionbindingDescID is the schema descriptor for id field.
+	codesessionbindingDescID := codesessionbindingFields[0].Descriptor()
+	// codesessionbinding.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	codesessionbinding.IDValidator = codesessionbindingDescID.Validators[0].(func(string) error)
 	credentialFields := schema.Credential{}.Fields()
 	_ = credentialFields
 	// credentialDescName is the schema descriptor for name field.

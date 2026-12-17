@@ -8,7 +8,7 @@ import {
   fetchSessionStatus,
   stopChat,
 } from '@/api/studioChat'
-import type { AgentMessage, ChatMsg, PlanMessage, PlanSnapshot } from '@/components/chat/chatTypes'
+import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, PlanSnapshot } from '@/components/chat/chatTypes'
 import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress } from '@/components/chat/planState'
 import { interruptActiveDelegations, normalizeDelegationHistory, reduceDelegationProgress } from '@/components/chat/toolActivity'
 import { CodeMode, modeRequestFlags, type CodeModeId } from './codeModes'
@@ -20,8 +20,20 @@ export const PLAN_APPROVAL_MESSAGE = 'I approve this plan. Please start implemen
 /** Transcript-producing events that close a streaming text segment (mirrors Studio chat). */
 const CODE_TEXT_BOUNDARY_EVENTS = new Set([
   'tool_call', 'tool_result', 'approval', 'auto_approved', 'retry',
-  'system', 'error', 'error_info', 'done', 'new_session', 'subtask_progress',
+  'system', 'error', 'error_info', 'done', 'new_session', 'subtask_progress', 'chat_question',
 ])
+
+/** Normalizes a live or restored ask_user question (Studio's field shapes). */
+function toQuestion(m: Record<string, unknown>): ChatQuestionMessage {
+  return {
+    type: 'chat_question',
+    questionId: String(m.questionId || m.QuestionID || ''),
+    kind: (m.kind || m.questionKind || m.QuestionKind || 'yesno') as ChatQuestionMessage['kind'],
+    prompt: String(m.prompt || m.Prompt || ''),
+    allow_custom_answer: m.allow_custom_answer as boolean | undefined,
+    options: ((m.options || m.Options || []) as ChatQuestionMessage['options']),
+  }
+}
 
 function finalizeStreaming(messages: ChatMsg[]): ChatMsg[] {
   const last = messages[messages.length - 1]
@@ -61,6 +73,8 @@ export function applyCodeEvent(messages: ChatMsg[], type: string, data: Record<s
       return [...interruptActiveDelegations(base), { type: 'error', content: String(data.error || data.message || 'Unknown error') }]
     case 'error_info':
       return [...base, { type: 'error_info', title: data.title, reason: data.reason, suggestion: data.suggestion, originalError: data.originalError }]
+    case 'chat_question':
+      return [...base, toQuestion(data)]
     case 'subtask_progress':
       return isPlanEvent(data.event_type) ? reducePlanProgress(base, data) : reduceDelegationProgress(base, data)
     case 'done':
@@ -77,7 +91,7 @@ export function applyCodeEvent(messages: ChatMsg[], type: string, data: Record<s
  */
 const CODE_TRANSCRIPT_TYPES = new Set<string>([
   'user', 'agent', 'tool_call', 'tool_result', 'plan', 'plan_snapshot', 'flow_output',
-  'approval', 'auto_approved', 'retry', 'system', 'error', 'error_info',
+  'approval', 'auto_approved', 'retry', 'system', 'error', 'error_info', 'chat_question',
 ])
 
 /** Maps restored session history into transcript messages (same shapes as live). */
@@ -88,6 +102,7 @@ export function historyToCodeMessages(history: Array<Record<string, unknown>>): 
       return { type: 'plan', goal: String(m.goal || ''), steps: (m.steps as PlanMessage['steps']) ?? [] } as PlanMessage
     }
     if (m.type === 'flow_output') return { type: 'agent', content: String(m.content || '') }
+    if (m.type === 'chat_question') return toQuestion(m)
     return m as unknown as ChatMsg
   })
   return normalizePlanHistory(normalizeDelegationHistory(mapped))
@@ -109,6 +124,7 @@ export interface CodeChat {
   stop: () => void
   approvePlan: (autoApprove: boolean) => void
   respondApproval: (option: string, autoApprove: boolean) => void
+  answerQuestion: (questionId: string, answer: string, mode: CodeModeId, autoApprove: boolean) => void
 }
 
 export default function useCodeChat(sessionId: string, onTurnDone?: () => void): CodeChat {
@@ -217,5 +233,13 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void):
     send(option, { mode: CodeMode.Normal, autoApprove })
   }, [send])
 
-  return { messages, isStreaming, loading, error, lastUserText, send, stop, approvePlan, respondApproval }
+  // An ask_user answer is an ordinary user turn (same as Studio chat); the
+  // question is marked answered first so the picker unmounts immediately.
+  const answerQuestion = useCallback((questionId: string, answer: string, mode: CodeModeId, autoApprove: boolean) => {
+    setMessages(prev => prev.map(m => (m.type === 'chat_question' && (m as ChatQuestionMessage).questionId === questionId
+      ? { ...(m as ChatQuestionMessage), answered: true, answer } : m)))
+    send(answer, { mode, autoApprove })
+  }, [send])
+
+  return { messages, isStreaming, loading, error, lastUserText, send, stop, approvePlan, respondApproval, answerQuestion }
 }

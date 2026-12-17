@@ -17,6 +17,8 @@ export interface BuildPathParams {
   agentName?: string
   section?: string
   sessionId?: string
+  /** Code: project page (#/code/p/:projectId) */
+  projectId?: string
   subView?: string
   subKey?: string
   subKey2?: string
@@ -141,10 +143,15 @@ export function parseHash(hash: string): RouterPath {
   }
 
   if (view === 'code') {
-    // Routes: #/code (home) · #/code/s/:sessionId (session workspace)
+    // Routes: #/code (home) · #/code/s/:sessionId (session workspace) · #/code/p/:projectId (project)
     if (parts[1] === 's' && parts[2]) {
       try {
         return { view: 'code', params: { sessionId: decodeURIComponent(parts[2]) } }
+      } catch { return { view: 'code', params: { sessionId: '' } } }
+    }
+    if (parts[1] === 'p' && parts[2]) {
+      try {
+        return { view: 'code', params: { sessionId: '', projectId: decodeURIComponent(parts[2]) } }
       } catch { return { view: 'code', params: { sessionId: '' } } }
     }
     return { view: 'code', params: { sessionId: '' } }
@@ -225,6 +232,9 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
     case 'code':
       if (params.sessionId) {
         return `/code/s/${encodeURIComponent(params.sessionId)}`
+      }
+      if (params.projectId) {
+        return `/code/p/${encodeURIComponent(params.projectId)}`
       }
       return '/code'
     case 'fleet':

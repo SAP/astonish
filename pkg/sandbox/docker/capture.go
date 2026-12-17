@@ -181,15 +181,20 @@ func extractOverlayTar(r io.Reader, dest string) error {
 	}
 }
 
-// skipCaseCollidingTarName drops libwww-perl GET/HEAD/POST (and any other
-// entry whose basename already exists with different case). Host extract
-// onto macOS APFS is case-insensitive, so HEAD overwrites coreutils head
-// and later overlay mounts hide /usr/bin/head.
+// skipCaseCollidingTarName drops libwww-perl GET/HEAD/POST from bin
+// directories (and any other entry whose basename already exists with
+// different case). Host extract onto macOS APFS is case-insensitive, so
+// /usr/bin/HEAD overwrites coreutils head and later overlay mounts hide
+// /usr/bin/head. The unconditional drop is limited to bin directories:
+// elsewhere these are ordinary files (notably .git/HEAD, without which a
+// captured git checkout is no longer a repository).
 func skipCaseCollidingTarName(target string) bool {
 	base := filepath.Base(target)
 	switch base {
 	case "HEAD", "GET", "POST":
-		return true
+		if parent := filepath.Base(filepath.Dir(target)); parent == "bin" || parent == "sbin" {
+			return true
+		}
 	}
 	dir := filepath.Dir(target)
 	entries, err := os.ReadDir(dir)

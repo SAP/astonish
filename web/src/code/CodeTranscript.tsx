@@ -6,9 +6,11 @@ import { AlertCircle, ArrowDown, Check, Cloud, Info, Loader2, RotateCcw, ShieldQ
 import { Button } from '@/components/ui/button'
 import PlanPanel from '@/components/chat/PlanPanel'
 import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
+import QuestionCard from '@/components/chat/questions/QuestionCard'
+import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { markdownComponents } from '@/components/chat/markdownComponents'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
-import type { AgentMessage, ChatMsg, PlanMessage } from '@/components/chat/chatTypes'
+import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
 
 export interface CodeTranscriptProps {
@@ -19,6 +21,8 @@ export interface CodeTranscriptProps {
   container?: string
   onApprovePlan: () => void
   onApproval: (option: string) => void
+  /** Answers an ask_user question; the answer is sent as the next user turn. */
+  onAnswerQuestion?: (questionId: string, answer: string) => void
   onRetry?: () => void
 }
 
@@ -66,7 +70,7 @@ function AgentBubble({ content }: { content: string }) {
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting, container, onApprovePlan, onApproval, onRetry }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting, container, onApprovePlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -135,6 +139,23 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
                 </Button>
               ))}
             </div>
+          </div>
+        )
+      }
+      case 'chat_question': {
+        const q = msg as ChatQuestionMessage
+        if (isChatQuestionAnswered(messages, index)) {
+          return q.prompt ? <AgentBubble key={index} content={q.prompt} /> : null
+        }
+        return (
+          <div key={index} className="w-full max-w-2xl" data-testid="code-question">
+            <QuestionCard
+              key={q.questionId}
+              question={q}
+              answered={q.answered}
+              disabled={isStreaming || !onAnswerQuestion}
+              onAnswer={({ label }) => onAnswerQuestion?.(q.questionId, label)}
+            />
           </div>
         )
       }

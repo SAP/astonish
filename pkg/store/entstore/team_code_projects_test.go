@@ -1,0 +1,308 @@
+package entstore
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
+)
+
+// newCodeProjectTestTeams provisions a SQLite platform store with one org and
+// two teams ("alpha", "beta") and returns their CodeProject stores.
+func newCodeProjectTestTeams(t *testing.T) (context.Context, store.CodeProjectStore, store.CodeProjectStore) {
+	t.Helper()
+	ctx := context.Background()
+	s := newSQLitePlatformStoreForSessionIDs(t, ctx)
+	orgID := uuid.NewString()
+	if err := s.Organizations().Create(ctx, &store.Organization{ID: orgID, Name: "Code", Slug: "code", Status: "active"}); err != nil {
+		t.Fatalf("create organization: %v", err)
+	}
+	if err := s.ProvisionOrg(ctx, orgID, "code"); err != nil {
+		t.Fatalf("provision organization: %v", err)
+	}
+	orgStore, err := s.ForOrg("code")
+	if err != nil {
+		t.Fatalf("open organization: %v", err)
+	}
+	for _, slug := range []string{"alpha", "beta"} {
+		team := &store.Team{ID: uuid.NewString(), Name: slug, Slug: slug, SchemaName: teamSchemaName(slug)}
+		if err := orgStore.Teams().CreateTeam(ctx, team); err != nil {
+			t.Fatalf("create team %s: %v", slug, err)
+		}
+		if err := orgStore.ProvisionTeam(ctx, slug); err != nil {
+			t.Fatalf("provision team %s: %v", slug, err)
+		}
+	}
+	a := orgStore.ForTeam("alpha").CodeProjects()
+	b := orgStore.ForTeam("beta").CodeProjects()
+	if a == nil || b == nil {
+		t.Fatalf("CodeProjects() returned nil store")
+	}
+	return ctx, a, b
+}
+
+func newTestCodeProject(slug string) *store.CodeProject {
+	return &store.CodeProject{
+		Slug:            slug,
+		Name:            "Project " + slug,
+		RepoOwner:       "octo",
+		RepoName:        slug,
+		RepoURL:         "https://github.com/octo/" + slug,
+		CloneURL:        "https://github.com/octo/" + slug + ".git",
+		Private:         true,
+		OriginSessionID: "sess-origin-" + slug,
+		CreatedBy:       "user-1",
+	}
+}
+
+func TestCodeProjectCRUD(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+
+	p := newTestCodeProject("demo")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if p.ID == "" || p.CreatedAt.IsZero() {
+		t.Fatalf("CreateProject did not fill ID/CreatedAt: %+v", p)
+	}
+	if p.Status != store.CodeProjectPublishing || p.DefaultBranch != "main" || p.CurrentEnv != 0 {
+		t.Fatalf("unexpected defaults: status=%q branch=%q env=%d", p.Status, p.DefaultBranch, p.CurrentEnv)
+	}
+
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.Slug != "demo" || got.RepoOwner != "octo" || !got.Private || got.OriginSessionID != "sess-origin-demo" || got.CreatedBy != "user-1" {
+		t.Fatalf("GetProject mismatch: %+v", got)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	got.Status = store.CodeProjectReady
+	got.CurrentEnv = 1
+	got.Name = "Renamed"
+	got.Publish = store.CodePublishState{
+		TargetVersion: 1,
+		CommitSHA:     "abc123",
+		Steps: []store.CodePublishStep{
+			{ID: store.CodeStepCreateRepo, Status: store.CodeStepDone, StartedAt: &now, FinishedAt: &now},
+			{ID: store.CodeStepPush, Status: store.CodeStepFailed, Log: "boom", Error: "push failed"},
+		},
+	}
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	again, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject after update: %v", err)
+	}
+	if again.Status != store.CodeProjectReady || again.CurrentEnv != 1 || again.Name != "Renamed" {
+		t.Fatalf("update not persisted: %+v", again)
+	}
+	if again.Publish.TargetVersion != 1 || again.Publish.CommitSHA != "abc123" || len(again.Publish.Steps) != 2 {
+		t.Fatalf("publish state round-trip mismatch: %+v", again.Publish)
+	}
+	s0, s1 := again.Publish.Steps[0], again.Publish.Steps[1]
+	if s0.ID != store.CodeStepCreateRepo || s0.Status != store.CodeStepDone || s0.StartedAt == nil || !s0.StartedAt.Equal(now) {
+		t.Fatalf("step 0 mismatch: %+v", s0)
+	}
+	if s1.ID != store.CodeStepPush || s1.Status != store.CodeStepFailed || s1.Log != "boom" || s1.Error != "push failed" {
+		t.Fatalf("step 1 mismatch: %+v", s1)
+	}
+
+	list, err := cp.ListProjects(ctx)
+	if err != nil || len(list) != 1 || list[0].ID != p.ID {
+		t.Fatalf("ListProjects = %v, %v", list, err)
+	}
+
+	if err := cp.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 1}); err != nil {
+		t.Fatalf("PutEnvVersion: %v", err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s1", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionOrigin}); err != nil {
+		t.Fatalf("BindSession: %v", err)
+	}
+	if err := cp.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if _, err := cp.GetProject(ctx, p.ID); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("GetProject after delete err = %v, want ErrCodeProjectNotFound", err)
+	}
+	if vs, err := cp.ListEnvVersions(ctx, p.ID); err != nil || len(vs) != 0 {
+		t.Fatalf("env versions after delete = %v, %v", vs, err)
+	}
+	if b, err := cp.GetBinding(ctx, "s1"); err != nil || b != nil {
+		t.Fatalf("binding after delete = %+v, %v", b, err)
+	}
+	if err := cp.DeleteProject(ctx, p.ID); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("second DeleteProject err = %v", err)
+	}
+	if err := cp.UpdateProject(ctx, again); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("UpdateProject missing err = %v", err)
+	}
+	if _, err := cp.GetProject(ctx, "not-a-uuid"); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("GetProject invalid id err = %v", err)
+	}
+}
+
+func TestCodeProjectSlugUnique(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	if err := cp.CreateProject(ctx, newTestCodeProject("dup")); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	other := newTestCodeProject("dup")
+	other.RepoName = "different"
+	if err := cp.CreateProject(ctx, other); !errors.Is(err, store.ErrCodeProjectExists) {
+		t.Fatalf("duplicate slug err = %v, want ErrCodeProjectExists", err)
+	}
+	sameRepo := newTestCodeProject("other-slug")
+	sameRepo.RepoName = "dup"
+	if err := cp.CreateProject(ctx, sameRepo); !errors.Is(err, store.ErrCodeProjectExists) {
+		t.Fatalf("duplicate repo err = %v, want ErrCodeProjectExists", err)
+	}
+}
+
+func TestCodeEnvVersionUpsertAndList(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("env")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if _, err := cp.GetEnvVersion(ctx, p.ID, 1); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("missing env version err = %v", err)
+	}
+
+	v1 := &store.CodeEnvVersion{ProjectID: p.ID, Version: 1, TemplateSlug: "code-env-env-v1", CommitSHA: "c1", EnvYAMLHash: "h1"}
+	if err := cp.PutEnvVersion(ctx, v1); err != nil {
+		t.Fatalf("PutEnvVersion v1: %v", err)
+	}
+	if v1.ID == "" || v1.Status != store.CodeEnvBuilding {
+		t.Fatalf("v1 defaults: %+v", v1)
+	}
+	firstID := v1.ID
+
+	proven := time.Now().UTC().Truncate(time.Second)
+	v1.Status = store.CodeEnvProven
+	v1.LayerID = "sha256:layer1"
+	v1.LayerChain = []string{"base", "sha256:layer1"}
+	v1.SizeBytes = 4096
+	v1.ProofLog = "ok"
+	v1.ProvenAt = &proven
+	v1.ID = ""
+	if err := cp.PutEnvVersion(ctx, v1); err != nil {
+		t.Fatalf("PutEnvVersion v1 upsert: %v", err)
+	}
+	if v1.ID != firstID {
+		t.Fatalf("upsert created new row: %s != %s", v1.ID, firstID)
+	}
+	if err := cp.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 2, CommitSHA: "c2"}); err != nil {
+		t.Fatalf("PutEnvVersion v2: %v", err)
+	}
+
+	got, err := cp.GetEnvVersion(ctx, p.ID, 1)
+	if err != nil {
+		t.Fatalf("GetEnvVersion: %v", err)
+	}
+	if got.Status != store.CodeEnvProven || got.LayerID != "sha256:layer1" || len(got.LayerChain) != 2 || got.LayerChain[1] != "sha256:layer1" ||
+		got.SizeBytes != 4096 || got.ProofLog != "ok" || got.ProvenAt == nil || !got.ProvenAt.Equal(proven) ||
+		got.CommitSHA != "c1" || got.EnvYAMLHash != "h1" || got.TemplateSlug != "code-env-env-v1" {
+		t.Fatalf("GetEnvVersion mismatch: %+v", got)
+	}
+
+	list, err := cp.ListEnvVersions(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("ListEnvVersions: %v", err)
+	}
+	if len(list) != 2 || list[0].Version != 1 || list[1].Version != 2 {
+		t.Fatalf("ListEnvVersions = %+v", list)
+	}
+	if err := cp.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 0}); err == nil {
+		t.Fatalf("PutEnvVersion version 0 should fail")
+	}
+}
+
+func TestCodeSessionBindingRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("bind")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if b, err := cp.GetBinding(ctx, "unbound"); err != nil || b != nil {
+		t.Fatalf("GetBinding unbound = %+v, %v; want nil, nil", b, err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-origin", ProjectID: p.ID, EnvVersion: 0, Role: store.CodeSessionOrigin, UserID: "u1"}); err != nil {
+		t.Fatalf("BindSession origin: %v", err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+		t.Fatalf("BindSession project: %v", err)
+	}
+	b, err := cp.GetBinding(ctx, "s-proj")
+	if err != nil || b == nil {
+		t.Fatalf("GetBinding = %+v, %v", b, err)
+	}
+	if b.ProjectID != p.ID || b.EnvVersion != 1 || b.Role != store.CodeSessionProject || b.UserID != "u2" || b.CreatedAt.IsZero() {
+		t.Fatalf("binding mismatch: %+v", b)
+	}
+
+	// Rebinding replaces the existing row.
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-origin", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionOrigin, UserID: "u1"}); err != nil {
+		t.Fatalf("BindSession rebind: %v", err)
+	}
+	list, err := cp.ListBindings(ctx, p.ID)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListBindings = %+v, %v", list, err)
+	}
+	for _, item := range list {
+		if item.SessionID == "s-origin" && (item.EnvVersion != 1 || item.Role != store.CodeSessionOrigin) {
+			t.Fatalf("rebind not applied: %+v", item)
+		}
+	}
+	if err := cp.UnbindSession(ctx, "s-proj"); err != nil {
+		t.Fatalf("UnbindSession: %v", err)
+	}
+	if b, err := cp.GetBinding(ctx, "s-proj"); err != nil || b != nil {
+		t.Fatalf("GetBinding after unbind = %+v, %v", b, err)
+	}
+	if err := cp.UnbindSession(ctx, "s-proj"); err != nil {
+		t.Fatalf("UnbindSession twice: %v", err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "bad", ProjectID: p.ID, Role: "weird"}); err == nil {
+		t.Fatalf("BindSession invalid role should fail")
+	}
+}
+
+func TestCodeProjectTeamIsolation(t *testing.T) {
+	ctx, alpha, beta := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("iso")
+	if err := alpha.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject alpha: %v", err)
+	}
+	if err := alpha.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 1}); err != nil {
+		t.Fatalf("PutEnvVersion: %v", err)
+	}
+	if err := alpha.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-iso", ProjectID: p.ID, Role: store.CodeSessionOrigin}); err != nil {
+		t.Fatalf("BindSession: %v", err)
+	}
+
+	if _, err := beta.GetProject(ctx, p.ID); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("beta GetProject err = %v, want not found", err)
+	}
+	if list, err := beta.ListProjects(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("beta ListProjects = %+v, %v", list, err)
+	}
+	if vs, err := beta.ListEnvVersions(ctx, p.ID); err != nil || len(vs) != 0 {
+		t.Fatalf("beta ListEnvVersions = %+v, %v", vs, err)
+	}
+	if b, err := beta.GetBinding(ctx, "s-iso"); err != nil || b != nil {
+		t.Fatalf("beta GetBinding = %+v, %v", b, err)
+	}
+	// Same slug is allowed in a different team.
+	if err := beta.CreateProject(ctx, newTestCodeProject("iso")); err != nil {
+		t.Fatalf("beta CreateProject same slug: %v", err)
+	}
+	if list, err := alpha.ListProjects(ctx); err != nil || len(list) != 1 {
+		t.Fatalf("alpha ListProjects = %+v, %v", list, err)
+	}
+}

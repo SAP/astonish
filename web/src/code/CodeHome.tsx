@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AlertCircle, Cloud, Loader2, RotateCcw, Sparkles } from 'lucide-react'
 
+import type { CodeProject } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import CodeComposer from './CodeComposer'
 import { CODE_SUGGESTIONS, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
@@ -9,6 +10,8 @@ export interface StartRequest {
   text: string
   mode: CodeModeId
   autoApprove: boolean
+  /** Boot from this project's current env instead of starting from scratch. */
+  projectId?: string
 }
 
 export interface CodeHomeProps {
@@ -19,10 +22,15 @@ export interface CodeHomeProps {
   error?: string | null
   onRetry?: () => void
   onDismissError?: () => void
+  /** Projects for the target picker (only those with a published env are offered). */
+  projects?: CodeProject[]
 }
 
-export default function CodeHome({ onStart, starting, error, onRetry, onDismissError }: CodeHomeProps) {
+export default function CodeHome({ onStart, starting, error, onRetry, onDismissError, projects = [] }: CodeHomeProps) {
   const [text, setText] = useState('')
+  const [projectId, setProjectId] = useState('')
+  // Ignore a selection whose project disappeared or lost its env.
+  const target = projects.some(p => p.id === projectId && p.currentEnv > 0) ? projectId : ''
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
   const [autoApprove, setAutoApprove] = useState(true)
 
@@ -34,7 +42,7 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
   const start = (raw: string) => {
     const value = raw.trim()
     if (!value || starting) return
-    onStart({ text: value, mode, autoApprove })
+    onStart(target ? { text: value, mode, autoApprove, projectId: target } : { text: value, mode, autoApprove })
     setText('')
   }
 
@@ -68,6 +76,9 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
             onAutoApproveChange={setAutoApprove}
             busy={starting}
             autoFocus
+            projects={projects}
+            projectId={target}
+            onProjectChange={setProjectId}
           />
         </div>
 

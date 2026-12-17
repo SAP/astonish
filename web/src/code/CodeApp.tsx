@@ -1,21 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import { CODE_CLOUD_APP, createCodeSession, getCodeSession, listCodeSessions, type CodeSession } from '@/api/code'
+import {
+  CODE_CLOUD_APP, createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions,
+  type CodeProject, type CodeSession,
+} from '@/api/code'
 import { buildPath } from '@/hooks/useHashRouter'
 import CodeHome, { type StartRequest } from './CodeHome'
 import CodeSessionView from './CodeSessionView'
 import CodeSidebar from './CodeSidebar'
+import ProjectView from './ProjectView'
 import { setPendingTurn } from './pendingTurn'
 import { titleFrom } from './codeModes'
 
 export interface CodeAppProps {
   theme: 'dark' | 'light'
   sessionId: string
+  /** Project page route (#/code/p/:projectId); empty when not on a project. */
+  projectId?: string
   onNavigate: (path: string) => void
 }
 
 const POLL_MS = 5000
+const PROJECT_POLL_MS = 3000
 
 function needsPolling(sessions: CodeSession[]): boolean {
   return sessions.some(s => s.status === 'starting' || s.isRunning)
@@ -42,8 +49,10 @@ export function CodeSessionPlaceholder({ session, missing }: { session?: CodeSes
   )
 }
 
-export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) {
+export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }: CodeAppProps) {
   const [sessions, setSessions] = useState<CodeSession[]>([])
+  const [projects, setProjects] = useState<CodeProject[]>([])
+  const [projectsLoading, setProjectsLoading] = useState(true)
   const [loading, setLoading] = useState(true)
   const [listError, setListError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -73,7 +82,34 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
     }
   }, [])
 
+  const refreshProjects = useCallback(async () => {
+    try {
+      const next = await listCodeProjects()
+      if (mounted.current) setProjects(next)
+    } catch {
+      // Projects are optional (personal installs without a team store); keep the last list.
+    } finally {
+      if (mounted.current) setProjectsLoading(false)
+    }
+  }, [])
+
+  const refreshAll = useCallback(() => {
+    void refresh()
+    void refreshProjects()
+  }, [refresh, refreshProjects])
+
   useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => { void refreshProjects() }, [refreshProjects])
+  useEffect(() => {
+    if (projectId) void refreshProjects()
+  }, [projectId, refreshProjects])
+
+  const projectsPublishing = projects.some(p => p.status === 'publishing')
+  useEffect(() => {
+    if (!projectsPublishing) return
+    const timer = window.setInterval(() => { void refreshProjects() }, PROJECT_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [projectsPublishing, refreshProjects])
 
   // Refresh when the active session changes (new session, deep link).
   useEffect(() => {
@@ -96,8 +132,11 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
     const optimisticId = `pending-${Date.now()}`
     setSessions(prev => [{ id: optimisticId, title, status: 'starting', createdAt: now, updatedAt: now }, ...prev])
     try {
-      const created = await createCodeSession(title)
+      const created = request.projectId
+        ? await createProjectSession(request.projectId, title)
+        : await createCodeSession(title)
       if (!mounted.current) return
+      if (request.projectId) void refreshProjects()
       setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove })
       setSessions(prev => [created, ...prev.filter(s => s.id !== optimisticId && s.id !== created.id)])
       onNavigate(buildPath('code', { sessionId: created.id }))
@@ -108,7 +147,19 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
     } finally {
       if (mounted.current) setStarting(false)
     }
-  }, [onNavigate])
+  }, [onNavigate, refreshProjects])
+
+  const newProjectSession = useCallback(async (id: string) => {
+    try {
+      const created = await createProjectSession(id)
+      if (!mounted.current) return
+      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id)])
+      refreshAll()
+      onNavigate(buildPath('code', { sessionId: created.id }))
+    } catch (err) {
+      if (mounted.current) setListError(err instanceof Error ? err.message : String(err))
+    }
+  }, [onNavigate, refreshAll])
 
   const listed = sessions.find(s => s.id === sessionId)
   const [direct, setDirect] = useState<{ id: string; session?: CodeSession; missing?: boolean } | null>(null)
@@ -132,6 +183,10 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
         activeId={sessionId}
         onNavigate={onNavigate}
         onRetry={() => { setLoading(true); void refresh() }}
+        projects={projects}
+        projectsLoading={projectsLoading}
+        activeProjectId={projectId}
+        onNewProjectSession={id => { void newProjectSession(id) }}
       />
       <main className="flex min-w-0 flex-1 flex-col min-h-0">
         {sessionId ? (
@@ -140,12 +195,20 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
               key={sessionId}
               session={activeSession}
               theme={theme}
-              onChanged={() => { void refresh() }}
+              onChanged={refreshAll}
               onNavigate={onNavigate}
             />
           ) : (
             <CodeSessionPlaceholder key={sessionId} missing={missing} />
           )
+        ) : projectId ? (
+          <ProjectView
+            key={projectId}
+            projectId={projectId}
+            sessions={sessions}
+            onNavigate={onNavigate}
+            onChanged={refreshAll}
+          />
         ) : (
           <CodeHome
             onStart={req => { void start(req) }}
@@ -153,6 +216,7 @@ export default function CodeApp({ theme, sessionId, onNavigate }: CodeAppProps) 
             error={startError}
             onRetry={lastStart ? () => { void start(lastStart) } : undefined}
             onDismissError={() => setStartError(null)}
+            projects={projects}
           />
         )}
       </main>

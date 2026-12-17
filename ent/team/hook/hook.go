@@ -249,6 +249,42 @@ func (f ChatSessionEventFunc) Mutate(ctx context.Context, m team.Mutation) (team
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.ChatSessionEventMutation", m)
 }
 
+// The CodeEnvVersionFunc type is an adapter to allow the use of ordinary
+// function as CodeEnvVersion mutator.
+type CodeEnvVersionFunc func(context.Context, *team.CodeEnvVersionMutation) (team.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CodeEnvVersionFunc) Mutate(ctx context.Context, m team.Mutation) (team.Value, error) {
+	if mv, ok := m.(*team.CodeEnvVersionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.CodeEnvVersionMutation", m)
+}
+
+// The CodeProjectFunc type is an adapter to allow the use of ordinary
+// function as CodeProject mutator.
+type CodeProjectFunc func(context.Context, *team.CodeProjectMutation) (team.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CodeProjectFunc) Mutate(ctx context.Context, m team.Mutation) (team.Value, error) {
+	if mv, ok := m.(*team.CodeProjectMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.CodeProjectMutation", m)
+}
+
+// The CodeSessionBindingFunc type is an adapter to allow the use of ordinary
+// function as CodeSessionBinding mutator.
+type CodeSessionBindingFunc func(context.Context, *team.CodeSessionBindingMutation) (team.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f CodeSessionBindingFunc) Mutate(ctx context.Context, m team.Mutation) (team.Value, error) {
+	if mv, ok := m.(*team.CodeSessionBindingMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.CodeSessionBindingMutation", m)
+}
+
 // The CredentialFunc type is an adapter to allow the use of ordinary
 // function as Credential mutator.
 type CredentialFunc func(context.Context, *team.CredentialMutation) (team.Value, error)

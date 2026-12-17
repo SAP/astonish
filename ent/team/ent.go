@@ -32,6 +32,9 @@ import (
 	"github.com/SAP/astonish/ent/team/botversion"
 	"github.com/SAP/astonish/ent/team/cachediagnostic"
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
+	"github.com/SAP/astonish/ent/team/codeenvversion"
+	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
@@ -137,6 +140,9 @@ func checkColumn(t, c string) error {
 			botversion.Table:             botversion.ValidColumn,
 			cachediagnostic.Table:        cachediagnostic.ValidColumn,
 			chatsessionevent.Table:       chatsessionevent.ValidColumn,
+			codeenvversion.Table:         codeenvversion.ValidColumn,
+			codeproject.Table:            codeproject.ValidColumn,
+			codesessionbinding.Table:     codesessionbinding.ValidColumn,
 			credential.Table:             credential.ValidColumn,
 			deck.Table:                   deck.ValidColumn,
 			deckversion.Table:            deckversion.ValidColumn,

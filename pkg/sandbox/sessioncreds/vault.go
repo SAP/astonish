@@ -36,6 +36,8 @@ type vaultFile struct {
 
 // Serialize builds vault JSON from a live CredentialStore (decrypted fields only).
 // Secrets (_secret:*) are omitted — http_request only needs named credentials.
+// Internal credentials (store.InternalCredentialPrefix) are daemon-only and
+// never written: the vault file is readable by everything in the sandbox.
 func Serialize(ctx context.Context, cs store.CredentialStore) ([]byte, error) {
 	if cs == nil {
 		return json.Marshal(vaultFile{Credentials: map[string]*store.Credential{}})
@@ -43,7 +45,7 @@ func Serialize(ctx context.Context, cs store.CredentialStore) ([]byte, error) {
 	listed := cs.List(ctx)
 	out := make(map[string]*store.Credential, len(listed))
 	for name, typ := range listed {
-		if typ == secretCredType || strings.HasPrefix(name, secretNamePrefix) {
+		if typ == secretCredType || strings.HasPrefix(name, secretNamePrefix) || store.IsInternalCredential(name) {
 			continue
 		}
 		cred := cs.Get(ctx, name)

@@ -51,6 +51,11 @@ func TestServeCodePreviewExchangeSetsCookieAndRedirects(t *testing.T) {
 	if rr.Code != http.StatusFound || rr.Header().Get("Location") != "/" {
 		t.Fatalf("got %d Location=%q, want 302 /", rr.Code, rr.Header().Get("Location"))
 	}
+	// Clear-Site-Data makes Chrome sweep its entire HTTP cache, leaving the
+	// preview blank for a long time; the exchange must never send it.
+	if got := rr.Header().Get("Clear-Site-Data"); got != "" {
+		t.Fatalf("Clear-Site-Data = %q, want none", got)
+	}
 	cookies := rr.Result().Cookies()
 	if len(cookies) != 2 || cookies[0].Name != previewCookieName || cookies[1].Name != previewEmbedCookieName {
 		t.Fatalf("cookies = %+v", cookies)
@@ -251,5 +256,30 @@ func TestCSPFrameSrcIncludesPreview(t *testing.T) {
 		if !strings.Contains(csp, "default-src 'self'; ") || !strings.Contains(csp, "object-src 'none'") {
 			t.Fatalf("CSP lost other directives: %q", csp)
 		}
+	}
+}
+
+type codeStaticRoundTripper map[string]string
+
+func (h codeStaticRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}
+	for k, v := range h {
+		resp.Header.Set(k, v)
+	}
+	return resp, nil
+}
+
+func TestCodePreviewRevalidatesUncachedResponses(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://x/index.html", nil)
+	// A plain static server (python http.server) sends only Last-Modified:
+	// without a policy the iframe would keep a heuristically fresh stale page.
+	resp, err := codePreviewRevalidate{codeStaticRoundTripper{"Last-Modified": "Tue, 15 Dec 2026 10:00:00 GMT"}}.RoundTrip(req)
+	if err != nil || resp.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("Cache-Control = %q, %v; want no-cache", resp.Header.Get("Cache-Control"), err)
+	}
+	// An explicit upstream policy (hashed build assets) is preserved.
+	resp, _ = codePreviewRevalidate{codeStaticRoundTripper{"Cache-Control": "public, max-age=31536000, immutable"}}.RoundTrip(req)
+	if got := resp.Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("explicit policy overwritten: %q", got)
 	}
 }

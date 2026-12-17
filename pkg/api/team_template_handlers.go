@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/google/uuid"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 // --- Team Template API ---
@@ -26,13 +26,13 @@ import (
 
 // TeamTemplateStatusResponse is the response for GET /api/team/template/status.
 type TeamTemplateStatusResponse struct {
-	Exists         bool   `json:"exists"`
-	Running        bool   `json:"running"`
-	TemplateName   string `json:"templateName"`
-	Saved          bool   `json:"saved"`                   // true if TeamSettings.TemplateName is set
-	SandboxImage   string `json:"sandboxImage,omitempty"`   // per-template container image (OpenShell)
-	Backend        string `json:"backend,omitempty"`        // "incus", "k8s", or "openshell"
-	HasDockerfile  bool   `json:"hasDockerfile,omitempty"`  // true if dockerfile_body is saved
+	Exists        bool   `json:"exists"`
+	Running       bool   `json:"running"`
+	TemplateName  string `json:"templateName"`
+	Saved         bool   `json:"saved"`                   // true if TeamSettings.TemplateName is set
+	SandboxImage  string `json:"sandboxImage,omitempty"`  // per-template container image (OpenShell)
+	Backend       string `json:"backend,omitempty"`       // "incus", "k8s", or "openshell"
+	HasDockerfile bool   `json:"hasDockerfile,omitempty"` // true if dockerfile_body is saved
 }
 
 // TeamTemplateStatusHandler handles GET /api/team/template/status.
@@ -275,35 +275,46 @@ func TeamTemplateSaveHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // persistTeamTemplateArtifact writes the captured layer and template rows
-// to the platform DB. Idempotent: re-capturing the same content is safe.
+// for a team's default template. Thin wrapper over persistTemplateArtifact.
+func persistTeamTemplateArtifact(ctx context.Context, backend store.PlatformBackend, teamSlug, templateSlug string, artifact *sandbox.TemplateArtifact) error {
+	_, err := persistTemplateArtifact(ctx, backend, store.SandboxTemplateScopeTeam, teamSlug, templateSlug, "Team "+teamSlug+" default", artifact)
+	return err
+}
+
+// persistTemplateArtifact writes the captured layer and template rows
+// to the platform DB and returns the template row. Idempotent:
+// re-capturing the same content is safe.
 //
 // Steps:
 //  1. PutLayer (ON CONFLICT DO NOTHING for content dedup).
 //  2. GetBySlug to see if the template already exists.
 //  3. If exists: decrement old layer ref, update top_layer_id, increment new.
-//  4. If not: Create template row, increment ref.
-func persistTeamTemplateArtifact(ctx context.Context, backend store.PlatformBackend, teamSlug, templateSlug string, artifact *sandbox.TemplateArtifact) error {
+//  4. If not: Create template row (parent = @base), increment ref.
+func persistTemplateArtifact(ctx context.Context, backend store.PlatformBackend, scope store.SandboxTemplateScope, ownerID, slug, name string, artifact *sandbox.TemplateArtifact) (*store.SandboxTemplate, error) {
+	if backend == nil || artifact == nil {
+		return nil, fmt.Errorf("platform store not available")
+	}
 	layers := backend.SandboxLayers()
 	templates := backend.SandboxTemplates()
 	if layers == nil || templates == nil {
-		return fmt.Errorf("platform store not available")
+		return nil, fmt.Errorf("platform store not available")
 	}
 
 	// 1. Ensure the layer row exists.
 	layer := &store.SandboxLayer{
-		LayerID:    artifact.LayerID,
+		LayerID:     artifact.LayerID,
 		ParentLayer: ptrIfNonEmpty(artifact.ParentLayer),
-		CephFSPath: "/mnt/astonish-layers/" + artifact.LayerID,
-		SizeBytes:  artifact.SizeBytes,
+		CephFSPath:  "/mnt/astonish-layers/" + artifact.LayerID,
+		SizeBytes:   artifact.SizeBytes,
 	}
 	if err := layers.PutLayer(ctx, layer); err != nil {
-		return fmt.Errorf("put layer: %w", err)
+		return nil, fmt.Errorf("put layer: %w", err)
 	}
 
 	// 2. Check if the template already exists.
-	existing, err := templates.GetBySlug(ctx, store.SandboxTemplateScopeTeam, teamSlug, templateSlug)
+	existing, err := templates.GetBySlug(ctx, scope, ownerID, slug)
 	if err != nil {
-		return fmt.Errorf("get template by slug: %w", err)
+		return nil, fmt.Errorf("get template by slug: %w", err)
 	}
 
 	baseTemplateID := baseTemplateUUID // well-known UUID from migration 005
@@ -314,11 +325,11 @@ func persistTeamTemplateArtifact(ctx context.Context, backend store.PlatformBack
 		existing.TopLayerID = &artifact.LayerID
 		existing.Version++
 		if err := templates.Update(ctx, existing); err != nil {
-			return fmt.Errorf("update template: %w", err)
+			return nil, fmt.Errorf("update template: %w", err)
 		}
 		// Ref-count: +1 new, -1 old.
 		if err := layers.IncrementRefCount(ctx, artifact.LayerID); err != nil {
-			return fmt.Errorf("increment ref on new layer: %w", err)
+			return nil, fmt.Errorf("increment ref on new layer: %w", err)
 		}
 		if oldLayerID != nil && *oldLayerID != "" && *oldLayerID != "@base" {
 			if err := layers.DecrementRefCount(ctx, *oldLayerID); err != nil {
@@ -326,27 +337,27 @@ func persistTeamTemplateArtifact(ctx context.Context, backend store.PlatformBack
 					"layer", *oldLayerID, "error", err)
 			}
 		}
-	} else {
-		// 3b. New template — create with parent = @base.
-		tpl := &store.SandboxTemplate{
-			ID:               uuid.New().String(),
-			Slug:             templateSlug,
-			Scope:            store.SandboxTemplateScopeTeam,
-			OwnerID:          teamSlug,
-			Name:             "Team " + teamSlug + " default",
-			ParentTemplateID: &baseTemplateID,
-			TopLayerID:       &artifact.LayerID,
-			Version:          1,
-		}
-		if err := templates.Create(ctx, tpl); err != nil {
-			return fmt.Errorf("create template: %w", err)
-		}
-		if err := layers.IncrementRefCount(ctx, artifact.LayerID); err != nil {
-			return fmt.Errorf("increment ref on new layer: %w", err)
-		}
+		return existing, nil
 	}
 
-	return nil
+	// 3b. New template — create with parent = @base.
+	tpl := &store.SandboxTemplate{
+		ID:               uuid.New().String(),
+		Slug:             slug,
+		Scope:            scope,
+		OwnerID:          ownerID,
+		Name:             name,
+		ParentTemplateID: &baseTemplateID,
+		TopLayerID:       &artifact.LayerID,
+		Version:          1,
+	}
+	if err := templates.Create(ctx, tpl); err != nil {
+		return nil, fmt.Errorf("create template: %w", err)
+	}
+	if err := layers.IncrementRefCount(ctx, artifact.LayerID); err != nil {
+		return nil, fmt.Errorf("increment ref on new layer: %w", err)
+	}
+	return tpl, nil
 }
 
 // baseTemplateUUID is the well-known UUID for the global @base template,

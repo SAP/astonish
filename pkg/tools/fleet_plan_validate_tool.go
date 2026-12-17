@@ -9,6 +9,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/secretenv"
+	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 )
@@ -330,6 +331,17 @@ func validateCredentials(ctx tool.Context, creds map[string]string) ([]Validatio
 
 	for logicalName, storeName := range creds {
 		checkName := fmt.Sprintf("credential_%s", logicalName)
+
+		// Daemon-only credentials are never usable by plans (and must not make
+		// the host act with them); report them exactly like a missing entry.
+		if store.IsInternalCredential(storeName) {
+			checks = append(checks, ValidationCheck{
+				Name:    checkName,
+				Status:  "failed",
+				Message: fmt.Sprintf("Credential %q not found: store entry %q does not exist. Add it with 'astonish credentials set' or the save_credential tool.", logicalName, storeName),
+			})
+			continue
+		}
 
 		// Try named credential first
 		cred := cs.Get(ctx, storeName)

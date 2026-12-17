@@ -208,6 +208,9 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			}
 		}()
 		hooks := ChatRuntimeHooks{}
+		if cloud {
+			hooks.NativeTools = append(hooks.NativeTools, req.NativeTools...)
+		}
 		if turn != nil {
 			r.Pool, bound, hooks.Context = turn.Pool, turn.Context, turn
 			for _, group := range req.Inputs.RequestToolGroups() {

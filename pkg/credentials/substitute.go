@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // CredentialResolver is the interface used by the substitution engine to
@@ -414,7 +416,8 @@ func ResolveField(resolver CredentialResolver, name, field string) string {
 // resolveField looks up a single credential field value.
 // Returns the fallback string if the credential or field is not found.
 func resolveField(resolver CredentialResolver, name, field, fallback string) string {
-	if resolver == nil {
+	if resolver == nil || store.IsInternalCredential(name) {
+		// Daemon-only credentials are never expanded into tool input.
 		return fallback
 	}
 

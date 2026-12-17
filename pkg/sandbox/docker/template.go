@@ -33,8 +33,11 @@ import (
 
 // SeedBaseLayerFromImage exports the sandbox image filesystem into
 // layers/@base/rootfs so the overlay entrypoint has a lowerdir. Idempotent
-// if that directory already exists and is non-empty. Initial seeding pulls the
-// configured image so first-time installs work without a preloaded local image.
+// if that directory already exists and is non-empty. A locally present image
+// is always used as is. A missing image is pulled only when it is the image
+// published for this exact release (first-time install); anything else —
+// including the floating :latest of a development build — must be built or
+// pulled explicitly, so seeding never substitutes a different image.
 func (db *DockerBackend) SeedBaseLayerFromImage(ctx context.Context) error {
 	return db.seedBaseLayerFromImage(ctx, true)
 }
@@ -49,7 +52,10 @@ func (db *DockerBackend) seedBaseLayerFromImage(ctx context.Context, pull bool) 
 	}
 
 	image := db.cfg.SandboxImage
-	if pull {
+	if !db.localImagePresent(ctx, image) {
+		if !pull || !sandboxImagePullable(image) {
+			return &sandbox.SandboxImageError{Image: image, Reason: "is not available locally", Fix: sandbox.SandboxImageFix(image)}
+		}
 		if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "pull", image); err != nil {
 			return fmt.Errorf("sandbox/docker: docker pull %s: %w", image, err)
 		}
@@ -94,6 +100,13 @@ func (db *DockerBackend) seedBaseLayerFromImage(ctx context.Context, pull bool) 
 // rootfs. Management-command form plus --flag=value survives host docker
 // wrappers that rewrite top-level `create`/`run` (and would otherwise report
 // "invalid reference format" or start the seed image).
+// sandboxImagePullable reports whether image may be pulled for first-time
+// seeding: only the image pinned to this daemon's release version.
+func sandboxImagePullable(image string) bool {
+	v := sandbox.ReleaseVersion()
+	return v != "" && image == sandbox.SandboxImageRepository+":"+v
+}
+
 func seedCreateArgs(name, image string) []string {
 	return []string{
 		"container", "create",

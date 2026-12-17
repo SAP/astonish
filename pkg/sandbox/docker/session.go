@@ -239,6 +239,9 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 				return nil, err
 			}
 		}
+		if err := db.checkLaunchImage(ctx, db.launchImage(spec), db.computeRun(spec.SessionID) != nil); err != nil {
+			return nil, err
+		}
 		created, launchErr := runDocker(ctx, db.cfg.ContainerRuntimePath, db.dockerRunArgs(spec, cname, chain, db.upperPath(spec.SessionID))...)
 		if r := db.computeRun(spec.SessionID); r != nil {
 			physical := strings.TrimSpace(string(created))
@@ -654,6 +657,9 @@ func layersMountOpt(spec sandbox.SessionSpec) string {
 func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerChain, upperDir string) []string {
 	args := []string{
 		"container", "run", "--detach",
+		// Never pull at launch: a missing image fails in checkLaunchImage
+		// instead of silently running a different (older) published image.
+		"--pull=never",
 		eqFlag("--name", cname),
 		"--privileged",
 		eqFlag("--device", "/dev/fuse"),
@@ -720,12 +726,15 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 	if spec.Limits.PIDs > 0 {
 		args = append(args, eqFlag("--pids-limit", fmt.Sprintf("%d", spec.Limits.PIDs)))
 	}
-	image := spec.Image
-	if image == "" {
-		image = db.cfg.SandboxImage
-	}
-	args = append(args, image, "sleep", "infinity")
+	args = append(args, db.launchImage(spec), "sleep", "infinity")
 	return args
+}
+
+func (db *DockerBackend) launchImage(spec sandbox.SessionSpec) string {
+	if spec.Image != "" {
+		return spec.Image
+	}
+	return db.cfg.SandboxImage
 }
 
 func (db *DockerBackend) overlayReady(ctx context.Context, sessionID string) bool {

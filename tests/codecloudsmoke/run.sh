@@ -24,12 +24,48 @@ if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/index.html -newer we
 fi
 go build -o "$BIN" .
 
+# Fake GitHub (device flow + REST + file:// bare remotes) for the github and
+# publish stages. The daemon and harness both inherit the exported endpoints.
+FAKEGH_PID=""
+case ",${STAGES}," in
+  *,all,*|*,github,*|*,publish,*)
+    command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
+    FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
+    FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
+    FAKEGH_ADDR_FILE="${TMPDIR:-/tmp}/astonish-cc-fakegh.addr"
+    FAKEGH_LOG="${TMPDIR:-/tmp}/astonish-cc-fakegh.log"
+    go build -o "$FAKEGH_BIN" ./tests/codecloudsmoke/fakegithub
+    rm -rf "$FAKEGH_REPOS" "$FAKEGH_ADDR_FILE"
+    "$FAKEGH_BIN" -repos "$FAKEGH_REPOS" -addr-file "$FAKEGH_ADDR_FILE" >"$FAKEGH_LOG" 2>&1 &
+    FAKEGH_PID=$!
+    for _ in $(seq 1 50); do
+      [ -s "$FAKEGH_ADDR_FILE" ] && break
+      sleep 0.2
+    done
+    if [ ! -s "$FAKEGH_ADDR_FILE" ]; then
+      echo "fake GitHub did not start" >&2
+      cat "$FAKEGH_LOG" >&2 || true
+      kill "$FAKEGH_PID" 2>/dev/null || true
+      exit 1
+    fi
+    FAKEGH_ADDR="$(cat "$FAKEGH_ADDR_FILE")"
+    export ASTONISH_GITHUB_URL="http://${FAKEGH_ADDR}"
+    export ASTONISH_GITHUB_API_URL="http://${FAKEGH_ADDR}"
+    export ASTONISH_GITHUB_CLIENT_ID="fake-client"
+    export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
+    ;;
+esac
+
 "$BIN" daemon run --port "$PORT" >"$LOG" 2>&1 &
 DAEMON_PID=$!
 cleanup() {
   status=$?
   kill "$DAEMON_PID" 2>/dev/null || true
   wait "$DAEMON_PID" 2>/dev/null || true
+  if [ -n "$FAKEGH_PID" ]; then
+    kill "$FAKEGH_PID" 2>/dev/null || true
+    wait "$FAKEGH_PID" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ]; then
     echo "--- daemon log (tail) ---" >&2
     tail -n 60 "$LOG" >&2 || true

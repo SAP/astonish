@@ -1,0 +1,654 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/SAP/astonish/pkg/envbuilder"
+	"github.com/SAP/astonish/pkg/githubclient"
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// memCodeProjects is an in-memory store.CodeProjectStore for handler tests.
+type memCodeProjects struct {
+	// failProvenPut makes the next N writes of a Proven env version fail.
+	failProvenPut int
+	mu            sync.Mutex
+	projects map[string]*store.CodeProject
+	envs     map[string]*store.CodeEnvVersion
+	bindings map[string]*store.CodeSessionBinding
+}
+
+func newMemCodeProjects() *memCodeProjects {
+	return &memCodeProjects{projects: map[string]*store.CodeProject{}, envs: map[string]*store.CodeEnvVersion{}, bindings: map[string]*store.CodeSessionBinding{}}
+}
+
+func cloneJSON[T any](v *T) *T {
+	raw, _ := json.Marshal(v)
+	var out T
+	_ = json.Unmarshal(raw, &out)
+	return &out
+}
+
+func (m *memCodeProjects) CreateProject(_ context.Context, p *store.CodeProject) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.projects {
+		if e.Slug == p.Slug {
+			return store.ErrCodeProjectExists
+		}
+	}
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	p.CreatedAt, p.UpdatedAt = time.Now(), time.Now()
+	m.projects[p.ID] = cloneJSON(p)
+	return nil
+}
+func (m *memCodeProjects) GetProject(_ context.Context, id string) (*store.CodeProject, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.projects[id]
+	if !ok {
+		return nil, store.ErrCodeProjectNotFound
+	}
+	return cloneJSON(p), nil
+}
+func (m *memCodeProjects) ListProjects(context.Context) ([]*store.CodeProject, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.CodeProject
+	for _, p := range m.projects {
+		out = append(out, cloneJSON(p))
+	}
+	return out, nil
+}
+func (m *memCodeProjects) UpdateProject(_ context.Context, p *store.CodeProject) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.projects[p.ID]; !ok {
+		return store.ErrCodeProjectNotFound
+	}
+	p.UpdatedAt = time.Now()
+	m.projects[p.ID] = cloneJSON(p)
+	return nil
+}
+func (m *memCodeProjects) DeleteProject(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.projects, id)
+	return nil
+}
+func envKey(p string, v int) string { return p + "#" + string(rune('0'+v)) }
+func (m *memCodeProjects) PutEnvVersion(_ context.Context, v *store.CodeEnvVersion) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v.Status == store.CodeEnvProven && m.failProvenPut > 0 {
+		m.failProvenPut--
+		return errors.New("injected store failure")
+	}
+	m.envs[envKey(v.ProjectID, v.Version)] = cloneJSON(v)
+	return nil
+}
+func (m *memCodeProjects) GetEnvVersion(_ context.Context, p string, v int) (*store.CodeEnvVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.envs[envKey(p, v)]
+	if !ok {
+		return nil, store.ErrCodeEnvVersionNotFound
+	}
+	return cloneJSON(e), nil
+}
+func (m *memCodeProjects) ListEnvVersions(_ context.Context, p string) ([]*store.CodeEnvVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.CodeEnvVersion
+	for _, e := range m.envs {
+		if e.ProjectID == p {
+			out = append(out, cloneJSON(e))
+		}
+	}
+	return out, nil
+}
+func (m *memCodeProjects) BindSession(_ context.Context, b *store.CodeSessionBinding) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.bindings[b.SessionID] = cloneJSON(b)
+	return nil
+}
+func (m *memCodeProjects) GetBinding(_ context.Context, id string) (*store.CodeSessionBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.bindings[id]
+	if !ok {
+		return nil, nil
+	}
+	return cloneJSON(b), nil
+}
+func (m *memCodeProjects) ListBindings(_ context.Context, p string) ([]*store.CodeSessionBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.CodeSessionBinding
+	for _, b := range m.bindings {
+		if b.ProjectID == p {
+			out = append(out, cloneJSON(b))
+		}
+	}
+	return out, nil
+}
+func (m *memCodeProjects) UnbindSession(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.bindings, id)
+	return nil
+}
+
+const codeProjectTestToken = "gho_project_test_secret"
+
+type codeProjectTestEnv struct {
+	*codeTestEnv
+	projects *memCodeProjects
+	pushes   []string
+	builds   int
+	proved   []string
+	proveErr error
+	mu2      sync.Mutex
+}
+
+func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
+	t.Helper()
+	base := newCodeTestEnv(t, true)
+	env := &codeProjectTestEnv{codeTestEnv: base, projects: newMemCodeProjects()}
+	codeProjectStoreOverride = env.projects
+	t.Cleanup(func() { codeProjectStoreOverride = nil })
+	base.backend.ExecResultFn = func(id string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		cmd := strings.Join(spec.Command, " ")
+		if strings.Contains(cmd, "env.yaml") {
+			return &sandbox.ExecResult{Stdout: []byte("version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n")}, nil
+		}
+		return &sandbox.ExecResult{}, nil
+	}
+
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+codeProjectTestToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/user/repos":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "full_name": "tester/todo", "name": "todo", "html_url": "https://gh.example/tester/todo", "clone_url": "https://gh.example/tester/todo.git", "default_branch": "main", "private": true, "owner": map[string]string{"login": "tester"}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(gh.Close)
+
+	saved := []any{codeGitHubConfig, codeGitHubTokenFn, codeCommitAndBundleFn, codeHostPushFn, codeHostFetchBundleFn, codeEnvBuildFn, codeEnvProveFn, codePersistTemplateFn}
+	t.Cleanup(func() {
+		codeGitHubConfig = saved[0].(func() githubclient.Config)
+		codeGitHubTokenFn = saved[1].(func(*http.Request) (string, error))
+		codeCommitAndBundleFn = saved[2].(func(context.Context, sandbox.Backend, string, string, string, string, string) (string, string, error))
+		codeHostPushFn = saved[3].(func(context.Context, string, string, string, string, bool) error)
+		codeHostFetchBundleFn = saved[4].(func(context.Context, string, string, string) (string, string, error))
+		codeEnvBuildFn = saved[5].(func(context.Context, envbuilder.Options) (*envbuilder.BuildResult, error))
+		codeEnvProveFn = saved[6].(func(context.Context, envbuilder.Options, []string) (string, error))
+		codePersistTemplateFn = saved[7].(func(context.Context, store.SandboxTemplateScope, string, string, string, *sandbox.TemplateArtifact) error)
+	})
+	codeGitHubConfig = func() githubclient.Config {
+		return githubclient.Config{WebURL: gh.URL, APIURL: gh.URL, ClientID: "x", HTTP: gh.Client()}
+	}
+	codeGitHubTokenFn = func(*http.Request) (string, error) { return codeProjectTestToken, nil }
+	codeCommitAndBundleFn = func(_ context.Context, _ sandbox.Backend, _, _, _, _, _ string) (string, string, error) {
+		f := filepath.Join(t.TempDir(), "b.bundle")
+		_ = os.WriteFile(f, []byte("bundle"), 0o600)
+		return f, strings.Repeat("a", 40), nil
+	}
+	codeHostPushFn = func(_ context.Context, _, url, branch, token string, _ bool) error {
+		env.mu2.Lock()
+		env.pushes = append(env.pushes, url+"@"+branch)
+		env.mu2.Unlock()
+		if token != codeProjectTestToken {
+			return errors.New("bad token")
+		}
+		return nil
+	}
+	codeHostFetchBundleFn = func(context.Context, string, string, string) (string, string, error) {
+		return "", "", errors.New("offline")
+	}
+	codeEnvBuildFn = func(_ context.Context, o envbuilder.Options) (*envbuilder.BuildResult, error) {
+		for _, s := range o.Forbidden {
+			if s != codeProjectTestToken {
+				t.Errorf("forbidden list must carry the token")
+			}
+		}
+		if o.Recipe == nil || len(o.Recipe.Install) != 1 {
+			t.Errorf("recipe not passed: %+v", o.Recipe)
+		}
+		env.mu2.Lock()
+		env.builds++
+		layer := "layer-" + string(rune('0'+env.builds))
+		env.mu2.Unlock()
+		return &envbuilder.BuildResult{Artifact: &sandbox.TemplateArtifact{LayerID: layer, SizeBytes: 42}, Chain: []string{"@base", layer}}, nil
+	}
+	codeEnvProveFn = func(_ context.Context, _ envbuilder.Options, chain []string) (string, error) {
+		env.mu2.Lock()
+		defer env.mu2.Unlock()
+		env.proved = append(env.proved, chain[len(chain)-1])
+		if env.proveErr != nil {
+			err := env.proveErr
+			env.proveErr = nil
+			return "port 5173 never ready", err
+		}
+		return "ready", nil
+	}
+	codePersistTemplateFn = func(context.Context, store.SandboxTemplateScope, string, string, string, *sandbox.TemplateArtifact) error {
+		return nil
+	}
+	return env
+}
+
+func (e *codeProjectTestEnv) waitProject(t *testing.T, id string, want store.CodeProjectStatus) CodeProjectResponse {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	var p CodeProjectResponse
+	for time.Now().Before(deadline) {
+		rec := e.do(t, http.MethodGet, "/api/code/projects/"+id, nil)
+		_ = json.Unmarshal(rec.Body.Bytes(), &p)
+		if p.Status == want && !codeJobRunning(id) {
+			return p
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("project %s did not reach %s: %+v", id, want, p)
+	return p
+}
+
+func (e *codeProjectTestEnv) publish(t *testing.T) (CodeSessionResponse, CodeProjectResponse) {
+	t.Helper()
+	s := decodeCodeSession(t, e.do(t, http.MethodPost, "/api/code/sessions", map[string]string{"title": "Todo"}))
+	rec := e.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "ownerType": "user", "name": "todo", "private": true})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("publish = %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), codeProjectTestToken) {
+		t.Fatal("token leaked into response")
+	}
+	var p CodeProjectResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	return s, p
+}
+
+func TestCodeProjectsRequireTeamStore(t *testing.T) {
+	env := newCodeTestEnv(t, true)
+	if rec := env.do(t, http.MethodGet, "/api/code/projects", nil); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("list without store = %d", rec.Code)
+	}
+}
+
+func TestCodePublishRequiresGitHub(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "name": "todo"})
+	if rec.Code != codeGitHubNotConnectedStatus {
+		t.Fatalf("publish without github = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodePublishValidatesName(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	for _, name := range []string{"", "bad name", "x/y", strings.Repeat("a", 101)} {
+		rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "name": name})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("name %q = %d", name, rec.Code)
+		}
+	}
+}
+
+func TestCodePublishPipelineHappyPath(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	_, p := env.publish(t)
+	got := env.waitProject(t, p.ID, store.CodeProjectReady)
+	if got.CurrentEnv != 1 || got.Env == nil || got.Env.SizeBytes != 42 {
+		t.Fatalf("unexpected project %+v", got)
+	}
+	if len(got.Steps) != len(store.CodePublishSteps) {
+		t.Fatalf("steps = %+v", got.Steps)
+	}
+	for i, s := range got.Steps {
+		if s.ID != store.CodePublishSteps[i] || s.Status != store.CodeStepDone {
+			t.Fatalf("step %d = %+v", i, s)
+		}
+	}
+	if got.RepoURL != "https://gh.example/tester/todo" {
+		t.Fatalf("repo url = %q", got.RepoURL)
+	}
+	if len(env.pushes) != 1 || env.pushes[0] != "https://gh.example/tester/todo.git@main" {
+		t.Fatalf("pushes = %v", env.pushes)
+	}
+	ev, _ := env.projects.GetEnvVersion(context.Background(), p.ID, 1)
+	if ev.Status != store.CodeEnvProven || ev.ProvenAt == nil || !reflect.DeepEqual(ev.LayerChain, []string{"@base", "layer-1"}) {
+		t.Fatalf("env version = %+v", ev)
+	}
+}
+
+func TestCodePublishFailureMarksStepAndRetryResumes(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.proveErr = errors.New("ready check failed on port 5173")
+	_, p := env.publish(t)
+	failed := env.waitProject(t, p.ID, store.CodeProjectFailed)
+	var prove CodeProjectStepView
+	for _, s := range failed.Steps {
+		if s.ID == store.CodeStepProve {
+			prove = s
+		}
+	}
+	if prove.Status != store.CodeStepFailed || !strings.Contains(prove.Error, "5173") || !strings.Contains(prove.Log, "5173") {
+		t.Fatalf("prove step = %+v", prove)
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/retry", nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", rec.Code, rec.Body.String())
+	}
+	ready := env.waitProject(t, p.ID, store.CodeProjectReady)
+	if ready.CurrentEnv != 1 {
+		t.Fatalf("after retry %+v", ready)
+	}
+	// The repository is created once; retry reuses it.
+	if len(env.pushes) != 1 {
+		t.Fatalf("retry must not push again for the same commit: %v", env.pushes)
+	}
+	// Retry rebuilds, so capture must record the new layer and prove must
+	// check it — never the failed run's layer.
+	if !reflect.DeepEqual(env.proved, []string{"layer-1", "layer-2"}) {
+		t.Fatalf("proved layers = %v, want the retry to prove the rebuilt layer", env.proved)
+	}
+	ev, _ := env.projects.GetEnvVersion(context.Background(), p.ID, 1)
+	if ev.LayerID != "layer-2" || !reflect.DeepEqual(ev.LayerChain, []string{"@base", "layer-2"}) {
+		t.Fatalf("env version after retry = %+v", ev)
+	}
+}
+
+func TestCodeSessionResponseIncludesBinding(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	s, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	got := decodeCodeSession(t, env.do(t, http.MethodGet, "/api/code/sessions/"+s.ID, nil))
+	if got.ProjectID != p.ID || got.Role != string(store.CodeSessionOrigin) || got.EnvVersion != 0 {
+		t.Fatalf("origin session view = %+v", got)
+	}
+}
+
+func TestCodeProjectSessionUsesEnvChain(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("project session = %d %s", rec.Code, rec.Body.String())
+	}
+	s := decodeCodeSession(t, rec)
+	if s.ProjectID != p.ID || s.EnvVersion != 1 || s.Role != string(store.CodeSessionProject) {
+		t.Fatalf("project session view = %+v", s)
+	}
+	var spec *sandbox.SessionSpec
+	for _, c := range env.backend.CreateSessionCalls() {
+		if c.Spec.SessionID == s.ID {
+			cp := c.Spec
+			spec = &cp
+		}
+	}
+	if spec == nil || !reflect.DeepEqual(spec.LayerChain, []string{"@base", "layer-1"}) {
+		t.Fatalf("project session chain = %+v", spec)
+	}
+	// Deleting the project is refused while sessions are bound.
+	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("delete with sessions = %d", rec.Code)
+	}
+}
+
+// blockBuild makes the build step wait until its context is cancelled.
+func (e *codeProjectTestEnv) blockBuild() chan struct{} {
+	started := make(chan struct{})
+	var once sync.Once
+	codeEnvBuildFn = func(ctx context.Context, _ envbuilder.Options) (*envbuilder.BuildResult, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return started
+}
+
+func TestCodePublishCancelStopsRunningJob(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	started := env.blockBuild()
+	_, p := env.publish(t)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("build never started")
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/cancel", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	failed := env.waitProject(t, p.ID, store.CodeProjectFailed)
+	for _, s := range failed.Steps {
+		if s.ID == store.CodeStepBuild && (s.Status != store.CodeStepFailed || s.Error != codeCancelledMsg) {
+			t.Fatalf("build step after cancel = %+v", s)
+		}
+	}
+}
+
+func TestCodeProjectCancelUnsticksOrphanedPublish(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	// A project left "publishing" by a daemon restart has no job.
+	p := &store.CodeProject{Slug: "x", Name: "x", RepoOwner: "o", RepoName: "x", Status: store.CodeProjectPublishing,
+		Publish: store.CodePublishState{Steps: []store.CodePublishStep{{ID: store.CodeStepBuild, Status: store.CodeStepRunning}}}}
+	if err := env.projects.CreateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/cancel", nil); rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := env.projects.GetProject(context.Background(), p.ID)
+	if got.Status != store.CodeProjectFailed {
+		t.Fatalf("status = %s", got.Status)
+	}
+}
+
+func TestCodeProjectDeleteFailedAndRunning(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.proveErr = errors.New("ready check failed")
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectFailed)
+	// Only the origin binding exists: deletion is allowed.
+	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete failed project = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodGet, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("get after delete = %d", rec.Code)
+	}
+
+	// Deleting while publishing stops the job first.
+	started := env.blockBuild()
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", map[string]string{"title": "Two"}))
+	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "ownerType": "user", "name": "two", "private": true})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("publish = %d %s", rec.Code, rec.Body.String())
+	}
+	var p2 CodeProjectResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &p2)
+	<-started
+	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p2.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete running project = %d %s", rec.Code, rec.Body.String())
+	}
+	if codeJobRunning(p2.ID) {
+		t.Fatal("job still running after delete")
+	}
+}
+
+// asUser issues a request as another platform user (non-admin member).
+func (e *codeProjectTestEnv) asUser(t *testing.T, userID, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	req = req.WithContext(WithPlatformUser(req.Context(), &PlatformUser{ID: userID, Role: "member"}))
+	req = req.WithContext(store.WithServices(req.Context(), &store.Services{Mode: store.ModePlatform}))
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCodePublishRetryAfterPublishFailureReprovesLayer(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.projects.failProvenPut = 1
+	_, p := env.publish(t)
+	failed := env.waitProject(t, p.ID, store.CodeProjectFailed)
+	for _, s := range failed.Steps {
+		if s.ID == store.CodeStepProve && s.Status != store.CodeStepDone {
+			t.Fatalf("setup: prove should have passed, got %+v", s)
+		}
+		if s.ID == store.CodeStepPublish && s.Status != store.CodeStepFailed {
+			t.Fatalf("setup: publish should have failed, got %+v", s)
+		}
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/retry", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", rec.Code, rec.Body.String())
+	}
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	env.mu2.Lock()
+	proved := append([]string(nil), env.proved...)
+	env.mu2.Unlock()
+	// The retry rebuilt and recaptured (layer-2); Prove must check that
+	// layer before Publish marks it proven.
+	if !reflect.DeepEqual(proved, []string{"layer-1", "layer-2"}) {
+		t.Fatalf("proved = %v: the published layer was not re-proven", proved)
+	}
+	ev, _ := env.projects.GetEnvVersion(context.Background(), p.ID, 1)
+	if ev.LayerID != "layer-2" || ev.Status != store.CodeEnvProven {
+		t.Fatalf("env after retry = %+v", ev)
+	}
+}
+
+func TestCodeProjectRetryCancelRequireCreator(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.proveErr = errors.New("ready check failed")
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectFailed)
+	if rec := env.asUser(t, "intruder", http.MethodPost, "/api/code/projects/"+p.ID+"/retry"); rec.Code != http.StatusForbidden {
+		t.Fatalf("retry by another user = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.asUser(t, "intruder", http.MethodPost, "/api/code/projects/"+p.ID+"/cancel"); rec.Code != http.StatusForbidden {
+		t.Fatalf("cancel by another user = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.asUser(t, "intruder", http.MethodDelete, "/api/code/projects/"+p.ID); rec.Code != http.StatusForbidden {
+		t.Fatalf("delete by another user = %d %s", rec.Code, rec.Body.String())
+	}
+	// The creator can still retry.
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/retry", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("retry by creator = %d %s", rec.Code, rec.Body.String())
+	}
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+}
+
+func TestCodePublishCancelAtStartIsHonored(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	p := &store.CodeProject{Slug: "cancel-start", Name: "x", RepoOwner: "o", RepoName: "x", Status: store.CodeProjectPublishing,
+		Publish: store.CodePublishState{TargetVersion: 1}}
+	if err := env.projects.CreateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	ctx, ok := codeJobStart(p.ID, context.Background())
+	if !ok {
+		t.Fatal("job did not start")
+	}
+	// Cancel lands before the goroutine runs: it must not be lost.
+	go func() { codeJobCancel(p.ID, 5*time.Second) }()
+	time.Sleep(20 * time.Millisecond)
+	job := &codeJob{projectID: p.ID, store: env.projects}
+	job.run(ctx)
+	got, _ := env.projects.GetProject(context.Background(), p.ID)
+	if got.Status != store.CodeProjectFailed {
+		t.Fatalf("status after early cancel = %s", got.Status)
+	}
+	for _, s := range got.Publish.Steps {
+		if s.Status == store.CodeStepRunning {
+			t.Fatalf("step left running: %+v", s)
+		}
+	}
+	if codeJobRunning(p.ID) {
+		t.Fatal("job still registered")
+	}
+}
+
+func TestCodePublishRejectsInvalidOwner(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	for _, owner := range []string{"-bad", "a/b", "../x", "a b", strings.Repeat("a", 40)} {
+		rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": owner, "name": "todo"})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("owner %q = %d", owner, rec.Code)
+		}
+	}
+}
+
+func TestCodePublishSlugCollisionGetsSuffix(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	slugs := map[string]bool{}
+	for _, name := range []string{"my.app", "my_app"} {
+		s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", map[string]string{"title": name}))
+		rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "ownerType": "user", "name": name, "private": true})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("publish %s = %d %s", name, rec.Code, rec.Body.String())
+		}
+		var p CodeProjectResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &p)
+		slugs[p.Slug] = true
+		env.waitProject(t, p.ID, store.CodeProjectReady)
+	}
+	if len(slugs) != 2 {
+		t.Fatalf("slugs = %v", slugs)
+	}
+	// A true duplicate (same owner/name, any case) is still a conflict.
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	if rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "Tester", "name": "MY.APP"}); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A project with no recorded creator is not open to every member: only a
+// team admin may act on it (Retry is creator-only, so nobody may retry it).
+func TestCodeProjectWithoutCreatorFailsClosed(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	p := &store.CodeProject{Slug: "orphan", Name: "x", RepoOwner: "o", RepoName: "x", Status: store.CodeProjectFailed,
+		Publish: store.CodePublishState{TargetVersion: 1}}
+	if err := env.projects.CreateProject(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/api/code/projects/" + p.ID + "/retry"},
+		{http.MethodPost, "/api/code/projects/" + p.ID + "/cancel"},
+		{http.MethodDelete, "/api/code/projects/" + p.ID},
+	} {
+		if rec := env.asUser(t, "member", c.method, c.path); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s by member on creator-less project = %d %s", c.method, c.path, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
 import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, type LucideIcon } from 'lucide-react'
 
+import type { CodeProject } from '@/api/code'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { CODE_MODES, CodeMode, codeModeInfo, nextCodeMode, type CodeModeId } from './codeModes'
@@ -21,6 +22,11 @@ export interface CodeComposerProps {
   onStop?: () => void
   variant: CodeComposerVariant
   autoFocus?: boolean
+  /** Hero only: projects offered by the target picker (only those with a published env are listed). */
+  projects?: CodeProject[]
+  /** Hero only: selected project id ('' = no project, from scratch). */
+  projectId?: string
+  onProjectChange?: (projectId: string) => void
 }
 
 const MODE_ICONS: Record<CodeModeId, LucideIcon> = {
@@ -63,6 +69,34 @@ export function ModeSegmentedControl({ mode, onModeChange, disabled }: { mode: C
   )
 }
 
+/** Target picker: start from scratch or boot from a project's current env. */
+export function ProjectTargetPicker({ projects, value, onChange, disabled }: { projects: CodeProject[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
+  const ready = projects.filter(p => p.currentEnv > 0)
+  return (
+    <label
+      className={cn(
+        'relative inline-flex items-center gap-1.5 rounded-full border border-[color:var(--border-soft)] bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground focus-within:ring-2 focus-within:ring-ring/50',
+        disabled && 'opacity-70',
+      )}
+      title={ready.length === 0 ? 'Publish a session to GitHub to create a project' : 'Start from scratch or from a project environment'}
+    >
+      <FolderGit2 className="size-3 text-muted-foreground" aria-hidden />
+      <select
+        aria-label="Project"
+        value={value}
+        disabled={disabled}
+        onChange={e => onChange(e.target.value)}
+        className="cursor-pointer appearance-none bg-transparent pr-1 outline-none disabled:cursor-not-allowed"
+      >
+        <option value="">No project (from scratch)</option>
+        {ready.map(p => (
+          <option key={p.id} value={p.id}>{`${p.name} · Env v${p.currentEnv}`}</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 function ContextPill({ icon: Icon, children, disabled, title }: { icon: LucideIcon; children: string; disabled?: boolean; title?: string }) {
   return (
     <span
@@ -79,9 +113,15 @@ function ContextPill({ icon: Icon, children, disabled, title }: { icon: LucideIc
   )
 }
 
+function selectedEnvLabel(projects: CodeProject[], projectId: string): string {
+  const project = projectId ? projects.find(p => p.id === projectId) : undefined
+  return project ? `Env v${project.currentEnv} container` : '@base container'
+}
+
 export default function CodeComposer({
   value, onChange, onSubmit, mode, onModeChange, autoApprove, onAutoApproveChange,
   disabled, disabledReason, busy, onStop, variant, autoFocus,
+  projects = [], projectId = '', onProjectChange,
 }: CodeComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const canSend = !disabled && !busy && value.trim().length > 0
@@ -123,8 +163,8 @@ export default function CodeComposer({
       {variant === 'hero' && (
         <div className="mb-2 flex flex-wrap items-center gap-2 px-1" aria-label="Session context">
           <ContextPill icon={Cloud}>Cloud sandbox</ContextPill>
-          <ContextPill icon={FolderGit2} disabled title="Projects arrive with Publish to GitHub">No project (from scratch)</ContextPill>
-          <ContextPill icon={Layers}>@base container</ContextPill>
+          <ProjectTargetPicker projects={projects} value={projectId} onChange={id => onProjectChange?.(id)} disabled={disabled || busy} />
+          <ContextPill icon={Layers}>{selectedEnvLabel(projects, projectId)}</ContextPill>
         </div>
       )}
       <div

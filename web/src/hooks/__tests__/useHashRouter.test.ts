@@ -114,4 +114,10 @@ describe('code routes', () => {
   it('round-trips a session path', () => {
     expect(parseHash(`#${buildPath('code', { sessionId: 'x y' })}`)).toEqual({ view: 'code', params: { sessionId: 'x y' } })
   })
+
+  it('parses and builds #/code/p/:projectId', () => {
+    expect(buildPath('code', { projectId: 'p/1' })).toBe('/code/p/p%2F1')
+    expect(parseHash('#/code/p/p%2F1')).toEqual({ view: 'code', params: { sessionId: '', projectId: 'p/1' } })
+    expect(parseHash('#/code/p')).toEqual({ view: 'code', params: { sessionId: '' } })
+  })
 })

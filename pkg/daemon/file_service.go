@@ -74,7 +74,7 @@ func DefaultLocalFileService(cfg *config.AppConfig, configDir string) (config.Fi
 	}
 	image := os.Getenv("ASTONISH_SANDBOX_IMAGE")
 	if image == "" {
-		image = "ghcr.io/sap/astonish-sandbox-base:latest"
+		image = sandbox.DefaultSandboxImage()
 	}
 	return config.FileServiceDeploymentConfig{
 		Enabled:           true,

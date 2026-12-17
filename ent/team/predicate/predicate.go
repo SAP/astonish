@@ -66,6 +66,15 @@ type CacheDiagnostic func(*sql.Selector)
 // ChatSessionEvent is the predicate function for chatsessionevent builders.
 type ChatSessionEvent func(*sql.Selector)
 
+// CodeEnvVersion is the predicate function for codeenvversion builders.
+type CodeEnvVersion func(*sql.Selector)
+
+// CodeProject is the predicate function for codeproject builders.
+type CodeProject func(*sql.Selector)
+
+// CodeSessionBinding is the predicate function for codesessionbinding builders.
+type CodeSessionBinding func(*sql.Selector)
+
 // Credential is the predicate function for credential builders.
 type Credential func(*sql.Selector)
 

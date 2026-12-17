@@ -1677,6 +1677,7 @@ layout:
               key={activeTeam || 'personal'}
               theme={theme}
               sessionId={path.view === 'code' ? (path.params.sessionId || '') : ''}
+              projectId={path.view === 'code' ? (path.params.projectId || '') : ''}
               onNavigate={(hashPath: string) => navigate(hashPath)}
             />
             </Suspense>

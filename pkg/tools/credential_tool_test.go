@@ -290,3 +290,16 @@ func TestListCredentials_InternalHidden(t *testing.T) {
 		t.Fatalf("credentials = %+v", res.Credentials)
 	}
 }
+
+// validate_fleet_plan must not resolve a daemon-only credential (it would
+// run gh on the host with the user's Code Cloud GitHub token).
+func TestValidateFleetPlanCredentials_InternalRefused(t *testing.T) {
+	cleanup := setupCredentialStore(t)
+	defer cleanup()
+	name := store.InternalCredentialPrefix + "code-cloud-github"
+	_ = credentialStoreVar.Set(name, &credentials.Credential{Type: credentials.CredBearer, Token: "gho_internal"})
+	checks, gh := validateCredentials(nil, map[string]string{"github": name})
+	if gh != "" || len(checks) != 1 || checks[0].Status != "failed" {
+		t.Fatalf("internal credential resolved by validate_fleet_plan: token=%q checks=%+v", gh, checks)
+	}
+}

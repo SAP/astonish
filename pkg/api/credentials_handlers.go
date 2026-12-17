@@ -155,6 +155,9 @@ func ListCredentialsHandler(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]credentialListItem, 0, len(creds))
 	for name, credType := range creds {
+		if store.IsInternalCredential(name) {
+			continue
+		}
 		items = append(items, credentialListItem{Name: name, Type: credType, Scope: scope})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
@@ -192,6 +195,9 @@ func listCredentialsMerged(w http.ResponseWriter, r *http.Request) {
 	if svc.PersonalCredentials != nil {
 		_ = svc.PersonalCredentials.Reload(r.Context())
 		for name, credType := range svc.PersonalCredentials.List(r.Context()) {
+			if store.IsInternalCredential(name) {
+				continue
+			}
 			items = append(items, credentialListItem{Name: name, Type: credType, Scope: "personal"})
 			personalCreds[name] = true
 		}
@@ -205,6 +211,9 @@ func listCredentialsMerged(w http.ResponseWriter, r *http.Request) {
 	if svc.Credentials != nil {
 		_ = svc.Credentials.Reload(r.Context())
 		for name, credType := range svc.Credentials.List(r.Context()) {
+			if store.IsInternalCredential(name) {
+				continue
+			}
 			items = append(items, credentialListItem{
 				Name:     name,
 				Type:     credType,
@@ -238,6 +247,10 @@ func listCredentialsMerged(w http.ResponseWriter, r *http.Request) {
 // Require admin access unless the caller explicitly selected personal scope.
 func GetCredentialHandler(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
+	if store.IsInternalCredential(mux.Vars(r)["name"]) {
+		respondError(w, http.StatusNotFound, "Credential not found")
+		return
+	}
 
 	if scope != "personal" && isPlatformMode(r) {
 		if !RequireTeamAdmin(w, r) {
@@ -325,6 +338,10 @@ func SaveCredentialHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Credential name is required")
 		return
 	}
+	if store.IsInternalCredential(req.Name) {
+		respondError(w, http.StatusBadRequest, "Reserved credential name")
+		return
+	}
 
 	if err := cs.Set(r.Context(), req.Name, &req.Credential); err != nil {
 		respondError(w, http.StatusInternalServerError, "Failed to save credential: "+err.Error())
@@ -355,6 +372,10 @@ func DeleteCredentialHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := mux.Vars(r)["name"]
+	if store.IsInternalCredential(name) {
+		respondError(w, http.StatusNotFound, "Credential or secret not found")
+		return
+	}
 
 	// Try HTTP credential first
 	if cs.Get(r.Context(), name) != nil {
@@ -403,6 +424,11 @@ func PublishCredentialHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if store.IsInternalCredential(req.Name) {
+		respondError(w, http.StatusNotFound, "Personal credential not found")
+		return
+	}
+
 	personalStore := effectivePersonalCredentialStore(r)
 	teamStore := effectiveTeamCredentialStore(r)
 	if personalStore == nil || teamStore == nil {
@@ -447,6 +473,11 @@ func ForkCredentialHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		respondError(w, http.StatusBadRequest, "Credential name is required")
+		return
+	}
+
+	if store.IsInternalCredential(req.Name) {
+		respondError(w, http.StatusNotFound, "Team credential not found")
 		return
 	}
 

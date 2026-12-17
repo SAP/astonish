@@ -176,11 +176,13 @@ export interface CodeDeviceStart {
   interval: number
 }
 
-export type CodeDevicePollStatus = 'pending' | 'connected' | 'expired' | 'denied'
+export type CodeDevicePollStatus = 'pending' | 'connected' | 'expired' | 'denied' | 'failed'
 
 export interface CodeDevicePoll {
   status: CodeDevicePollStatus
   login?: string
+  /** GitHub's message when status is 'failed' (the flow cannot complete). */
+  error?: string
 }
 
 export interface CodeOwner {

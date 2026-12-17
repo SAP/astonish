@@ -93,6 +93,17 @@ describe('PublishDialog', () => {
     expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
   })
 
+  it("shows GitHub's error and Try again when sign-in cannot complete", async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
+    vi.mocked(startGitHubDevice).mockResolvedValue({ userCode: 'WXYZ-0001', verificationUri: 'https://github.com/login/device', expiresIn: 900, interval: 1 })
+    vi.mocked(pollGitHubDevice).mockResolvedValue({ status: 'failed', error: 'device_flow_disabled: Device Flow must be explicitly enabled' })
+    renderDialog()
+    await userEvent.click(await screen.findByRole('button', { name: /Connect GitHub/ }))
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/device_flow_disabled/)
+    expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
+    expect(pollGitHubDevice).toHaveBeenCalledTimes(1)
+  })
+
   it('validates the repository name inline', async () => {
     connected()
     renderDialog()

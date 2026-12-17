@@ -32,9 +32,18 @@ const (
 	PollExpired  PollResult = "expired_token"
 	PollDenied   PollResult = "access_denied"
 	PollOK       PollResult = "ok"
+	// PollFailed is a terminal error from GitHub (device flow disabled, bad
+	// device code, wrong client, …): the flow cannot complete.
+	PollFailed PollResult = "failed"
 )
 
 func (c Config) postForm(ctx context.Context, path string, form url.Values, out any) error {
+	return c.postFormOpts(ctx, path, form, out, false)
+}
+
+// postFormOpts posts form; with oauthErrors it also decodes HTTP 400 bodies,
+// where RFC 8628 servers return authorization_pending and friends.
+func (c Config) postFormOpts(ctx context.Context, path string, form url.Values, out any, oauthErrors bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.WebURL, "/")+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
@@ -48,6 +57,14 @@ func (c Config) postForm(ctx context.Context, path string, form url.Values, out 
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
+		if oauthErrors && resp.StatusCode == http.StatusBadRequest {
+			var probe struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(data, &probe) == nil && probe.Error != "" {
+				return json.Unmarshal(data, out)
+			}
+		}
 		return apiErrorFrom(resp.StatusCode, data)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
@@ -88,7 +105,7 @@ func (c Config) PollDevice(ctx context.Context, deviceCode string) (string, Poll
 		"device_code": {deviceCode},
 		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 	}
-	if err := c.postForm(ctx, "/login/oauth/access_token", form, &out); err != nil {
+	if err := c.postFormOpts(ctx, "/login/oauth/access_token", form, &out, true); err != nil {
 		return "", "", err
 	}
 	if out.AccessToken != "" {
@@ -101,5 +118,9 @@ func (c Config) PollDevice(ctx context.Context, deviceCode string) (string, Poll
 	if out.Error == "" {
 		return "", "", fmt.Errorf("github: empty token response")
 	}
-	return "", "", fmt.Errorf("github: device poll: %s %s", out.Error, out.Description)
+	msg := out.Error
+	if out.Description != "" {
+		msg += ": " + out.Description
+	}
+	return "", PollFailed, &APIError{Status: http.StatusBadRequest, Message: msg}
 }

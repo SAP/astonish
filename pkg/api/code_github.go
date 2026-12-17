@@ -15,8 +15,15 @@ import (
 )
 
 // codeGitHubCredential is the personal credential holding the user's GitHub
-// OAuth token for Code Cloud. The token never leaves the daemon.
-const codeGitHubCredential = "code-cloud-github"
+// OAuth token for Code Cloud. It is an internal (daemon-only) credential: the
+// credential API, agent tools and placeholder substitution never expose it,
+// so the token never leaves the daemon.
+const codeGitHubCredential = store.InternalCredentialPrefix + "code-cloud-github"
+
+// codeGitHubLegacyCredential is where earlier builds stored the token as an
+// ordinary (user/agent readable) credential. It is deleted, never migrated:
+// a token stored there must be treated as exposed.
+const codeGitHubLegacyCredential = "code-cloud-github"
 
 const codeGitHubNotConfigured = "GitHub isn't configured on this Astonish server — set ASTONISH_GITHUB_CLIENT_ID to your GitHub Enterprise OAuth App"
 
@@ -42,11 +49,16 @@ var codeGitHubDevices = struct {
 	m map[string]*codeGitHubPending
 }{m: map[string]*codeGitHubPending{}}
 
-// codeGitHubCredStore returns the personal credential store, falling back to
-// the team/default store when no personal store is wired (personal mode).
+// codeGitHubCredStore returns the caller's personal credential store. Only
+// outside platform mode (single-user file store) does it fall back to the
+// default store; in platform mode a missing personal store means no store,
+// so one user's token can never land in a store shared by the team.
 func codeGitHubCredStore(r *http.Request) store.CredentialStore {
 	if cs := effectivePersonalCredentialStore(r); cs != nil {
 		return cs
+	}
+	if isPlatformMode(r) {
+		return nil
 	}
 	return effectiveTeamCredentialStore(r)
 }
@@ -56,6 +68,13 @@ func codeGitHubToken(r *http.Request) (string, error) {
 	cs := codeGitHubCredStore(r)
 	if cs == nil {
 		return "", errCodeGitHubNotConnected
+	}
+	if cs.Get(r.Context(), codeGitHubLegacyCredential) != nil {
+		if err := cs.Remove(r.Context(), codeGitHubLegacyCredential); err != nil {
+			slog.Warn("code github: remove legacy credential", "error", err)
+		} else {
+			slog.Warn("code github: removed legacy GitHub credential that was readable by users and agents; reconnect GitHub and revoke the old token")
+		}
 	}
 	cred := cs.Get(r.Context(), codeGitHubCredential)
 	if cred == nil || cred.Token == "" {
@@ -71,8 +90,13 @@ func codeGitHubClearToken(ctx context.Context, cs store.CredentialStore) {
 	// Logged so a lost sign-in can be traced (GitHub revoked it, user
 	// disconnected, …); the token itself is never logged.
 	slog.Info("code github: clearing stored sign-in")
-	if err := cs.Remove(ctx, codeGitHubCredential); err != nil {
-		slog.Warn("code github: remove credential", "error", err)
+	for _, name := range []string{codeGitHubCredential, codeGitHubLegacyCredential} {
+		if cs.Get(ctx, name) == nil {
+			continue
+		}
+		if err := cs.Remove(ctx, name); err != nil {
+			slog.Warn("code github: remove credential", "error", err)
+		}
 	}
 }
 
@@ -176,6 +200,18 @@ func CodeGitHubDevicePollHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := codeGitHubConfig()
 	tok, res, err := cfg.PollDevice(r.Context(), p.deviceCode)
+	if res == githubclient.PollFailed {
+		// Terminal GitHub error: end the flow so the user can start over.
+		drop()
+		msg := "GitHub sign-in failed"
+		var apiErr *githubclient.APIError
+		if errors.As(err, &apiErr) && apiErr.Message != "" {
+			msg = apiErr.Message
+		}
+		slog.Warn("code github: device poll failed", "error", msg)
+		respondJSON(w, http.StatusOK, map[string]string{"status": "failed", "error": msg})
+		return
+	}
 	if err != nil {
 		slog.Warn("code github: device poll", "error", err)
 		respondError(w, http.StatusBadGateway, "GitHub sign-in failed")
@@ -183,12 +219,16 @@ func CodeGitHubDevicePollHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	switch res {
 	case githubclient.PollOK:
+		// The device code is spent once GitHub issues a token: whatever
+		// happens next, the pending flow must end so the user can retry.
 		cs := codeGitHubCredStore(r)
 		if cs == nil {
+			drop()
 			respondError(w, http.StatusServiceUnavailable, "credential store unavailable")
 			return
 		}
 		if err := cs.Set(r.Context(), codeGitHubCredential, &store.Credential{Type: store.CredBearer, Token: tok}); err != nil {
+			drop()
 			slog.Warn("code github: save credential", "error", err)
 			respondError(w, http.StatusInternalServerError, "could not save GitHub connection")
 			return

@@ -27,8 +27,10 @@ import (
 // URL, so the agent, the terminal and the UI share one repository view
 // (`git status`, `git log origin/main..`, …). The GitHub token never enters
 // the container: pushes and pulls go through the daemon with the same
-// bundle transport Publish uses. A pre-push hook on `origin` explains this
-// when someone runs a raw `git push` in the terminal. After every sync the
+// bundle transport Publish uses. A credential helper that only answers with
+// a hint (and quit=1) stops raw `git push`/`pull`/`fetch` in the terminal
+// before any prompt; a pre-push hook on `origin` is a second guard for
+// pushes. After every sync the
 // container's refs/remotes/origin/<branch> is updated, so ahead/behind is
 // identical in the terminal, the agent and the header.
 

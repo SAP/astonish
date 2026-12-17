@@ -73,6 +73,8 @@ export default function GitHubConnect({ onConnected, onDisconnected }: GitHubCon
           setPhase({ kind: 'failed', message: 'The code expired before it was approved.' })
         } else if (res.status === 'denied') {
           setPhase({ kind: 'failed', message: 'The request was denied on GitHub.' })
+        } else if (res.status === 'failed') {
+          setPhase({ kind: 'failed', message: res.error || 'GitHub sign-in failed' })
         } else {
           timer.current = window.setTimeout(() => { void tick() }, delay)
         }

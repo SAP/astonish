@@ -36,7 +36,10 @@ const (
 	codeShortStepTimeout    = 2 * time.Minute
 )
 
-var codeRepoNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+var (
+	codeRepoNameRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	codeGitHubLoginRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+)
 
 // Test seams. Production values are the real implementations.
 var (
@@ -68,25 +71,20 @@ type codeRunningJob struct {
 	done   chan struct{}
 }
 
-func codeJobStart(id string) bool {
+// codeJobStart registers a publish job for id and returns its context,
+// detached from the request but cancellable through codeJobCancel. The
+// cancel func is registered atomically with the job, so a Cancel issued
+// right after the handler returns is never lost. Returns false when a job
+// for id is already running.
+func codeJobStart(id string, parent context.Context) (context.Context, bool) {
 	codeProjectJobs.Lock()
 	defer codeProjectJobs.Unlock()
 	if codeProjectJobs.running[id] != nil {
-		return false
+		return nil, false
 	}
-	codeProjectJobs.running[id] = &codeRunningJob{cancel: func() {}, done: make(chan struct{})}
-	return true
-}
-
-// codeJobContext derives the job's context and registers its cancel func.
-func codeJobContext(id string, parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
-	codeProjectJobs.Lock()
-	if j := codeProjectJobs.running[id]; j != nil {
-		j.cancel = cancel
-	}
-	codeProjectJobs.Unlock()
-	return ctx, cancel
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	codeProjectJobs.running[id] = &codeRunningJob{cancel: cancel, done: make(chan struct{})}
+	return ctx, true
 }
 
 func codeJobDone(id string) {
@@ -209,6 +207,22 @@ func codeNormalizedSteps(steps []store.CodePublishStep) []store.CodePublishStep 
 	return out
 }
 
+// codeRequireProjectActor allows an action on p only for its creator (or a
+// team admin when allowAdmin). Projects are team-visible, but publishing acts
+// on the creator's personal origin session, so Retry stays creator-only: it
+// would commit and push that workspace with the caller's own GitHub token.
+func codeRequireProjectActor(w http.ResponseWriter, r *http.Request, p *store.CodeProject, allowAdmin bool) bool {
+	if p.CreatedBy == "" || p.CreatedBy == effectiveUserID(r) || (allowAdmin && IsTeamAdmin(r)) {
+		return true
+	}
+	msg := "Only the project creator can do this"
+	if allowAdmin {
+		msg = "Only the project creator or a team admin can do this"
+	}
+	respondError(w, http.StatusForbidden, msg)
+	return false
+}
+
 func codeRequireProjectStore(w http.ResponseWriter, r *http.Request) (store.CodeProjectStore, bool) {
 	ps := codeProjectStore(r)
 	if ps == nil {
@@ -287,7 +301,7 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		Name      string `json:"name"`
 		Private   *bool  `json:"private"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -298,6 +312,10 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Owner == "" {
 		respondError(w, http.StatusBadRequest, "owner is required")
+		return
+	}
+	if !codeGitHubLoginRe.MatchString(req.Owner) {
+		respondError(w, http.StatusBadRequest, "Invalid GitHub owner")
 		return
 	}
 	if req.OwnerType != "org" {
@@ -334,18 +352,42 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	for _, id := range store.CodePublishSteps {
 		steps = append(steps, store.CodePublishStep{ID: id, Status: store.CodeStepPending})
 	}
+	if existing, err := ps.ListProjects(r.Context()); err == nil {
+		for _, e := range existing {
+			if strings.EqualFold(e.RepoOwner, req.Owner) && strings.EqualFold(e.RepoName, req.Name) {
+				respondError(w, http.StatusConflict, "A project for "+req.Owner+"/"+req.Name+" already exists")
+				return
+			}
+		}
+	}
 	p := &store.CodeProject{
-		Slug: codeProjectSlug(req.Owner, req.Name), Name: req.Name, RepoOwner: req.Owner, RepoName: req.Name,
+		Name: req.Name, RepoOwner: req.Owner, RepoName: req.Name,
 		DefaultBranch: "main", Private: private, Status: store.CodeProjectPublishing,
 		Publish:         store.CodePublishState{Steps: steps, TargetVersion: 1},
 		OriginSessionID: m.ID, CreatedBy: userID,
 	}
-	if err := ps.CreateProject(r.Context(), p); err != nil {
-		if errors.Is(err, store.ErrCodeProjectExists) {
-			respondError(w, http.StatusConflict, "A project for "+req.Owner+"/"+req.Name+" already exists")
+	// Different repos can normalize to the same slug (my.app / my_app, long
+	// names): disambiguate with a suffix instead of reporting a false dup.
+	base := codeProjectSlug(req.Owner, req.Name)
+	created := false
+	for i := 1; i <= 9 && !created; i++ {
+		p.Slug = base
+		if i > 1 {
+			p.Slug = fmt.Sprintf("%s-%d", base, i)
+		}
+		err := ps.CreateProject(r.Context(), p)
+		switch {
+		case err == nil:
+			created = true
+		case errors.Is(err, store.ErrCodeProjectExists):
+			continue
+		default:
+			respondError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		respondError(w, http.StatusInternalServerError, err.Error())
+	}
+	if !created {
+		respondError(w, http.StatusConflict, "Could not allocate a project slug for "+req.Owner+"/"+req.Name)
 		return
 	}
 	if err := ps.BindSession(r.Context(), &store.CodeSessionBinding{SessionID: m.ID, ProjectID: p.ID, Role: store.CodeSessionOrigin, UserID: userID}); err != nil {
@@ -355,11 +397,12 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	job := codeNewJob(r, ps, pool, p.ID, token)
 	job.ownerType = req.OwnerType
-	if !codeJobStart(p.ID) {
+	jctx, started := codeJobStart(p.ID, r.Context())
+	if !started {
 		respondError(w, http.StatusConflict, "publish already running")
 		return
 	}
-	go job.run(context.WithoutCancel(r.Context()))
+	go job.run(jctx)
 	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, userID))
 }
 
@@ -473,12 +516,10 @@ func (l *codeStepLog) String() string {
 type codeStepFunc func(ctx context.Context, p *store.CodeProject, log func(string)) error
 
 // run executes the pipeline from the first non-done step.
-func (j *codeJob) run(parent context.Context) {
+func (j *codeJob) run(ctx context.Context) {
 	defer codeJobDone(j.projectID)
-	ctx, cancel := codeJobContext(j.projectID, parent)
-	defer cancel()
 	// State writes must survive cancellation, so the UI sees "Cancelled".
-	persist := context.WithoutCancel(parent)
+	persist := context.WithoutCancel(ctx)
 	st := &codePublishScratch{}
 	defer st.cleanup()
 	steps := map[store.CodeStepID]codeStepFunc{
@@ -506,6 +547,10 @@ func (j *codeJob) run(parent context.Context) {
 		slog.Warn("code publish: start", "project", j.projectID, "error", err)
 		return
 	}
+	// Once a step runs, every later step runs too: a later "done" step was
+	// computed from the previous run's outputs (e.g. Prove checked the old
+	// layer), so skipping it would publish something it never verified.
+	forceRest := false
 	for _, id := range store.CodePublishSteps {
 		if ctx.Err() != nil {
 			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectFailed })
@@ -524,9 +569,10 @@ func (j *codeJob) run(parent context.Context) {
 		}
 		// Done steps are skipped on retry, except those whose output lives
 		// only in this job's memory (bundle / recipe / build artifacts).
-		if cur.Status == store.CodeStepDone && !st.needsRerun(id) {
+		if cur.Status == store.CodeStepDone && !forceRest && !st.needsRerun(id) {
 			continue
 		}
+		forceRest = true
 		now := time.Now().UTC()
 		j.setStep(ctx, id, func(s *store.CodePublishStep) {
 			s.Status, s.StartedAt, s.FinishedAt, s.Log, s.Error = store.CodeStepRunning, &now, nil, "", ""
@@ -563,7 +609,7 @@ func (j *codeJob) run(parent context.Context) {
 			return
 		}
 		st.markRan(id)
-		j.setStep(ctx, id, func(s *store.CodePublishStep) {
+		j.setStep(persist, id, func(s *store.CodePublishStep) {
 			s.Status, s.FinishedAt, s.Log, s.Error = store.CodeStepDone, &done, tail, ""
 		})
 	}
@@ -801,7 +847,7 @@ func (j *codeJob) stepProve(ctx context.Context, p *store.CodeProject, log func(
 	env.ProofLog = codeTailString(j.scrub(proof))
 	if err != nil {
 		env.Status = store.CodeEnvFailed
-		_ = j.store.PutEnvVersion(ctx, env)
+		_ = j.store.PutEnvVersion(context.WithoutCancel(ctx), env)
 		return err
 	}
 	st.proof = proof
@@ -869,6 +915,9 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !codeRequireProjectActor(w, r, p, false) {
+		return
+	}
 	if codeJobRunning(p.ID) {
 		respondError(w, http.StatusConflict, "publish is already running")
 		return
@@ -898,6 +947,13 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Register the job before writing "publishing" so a concurrent Cancel or
+	// Retry always sees it.
+	jctx, started := codeJobStart(p.ID, r.Context())
+	if !started {
+		respondError(w, http.StatusConflict, "publish is already running")
+		return
+	}
 	reset := false
 	steps := codeNormalizedSteps(p.Publish.Steps)
 	for i := range steps {
@@ -911,15 +967,12 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 	p.Publish.Steps = steps
 	p.Status = store.CodeProjectPublishing
 	if err := ps.UpdateProject(r.Context(), p); err != nil {
+		codeJobDone(p.ID)
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !codeJobStart(p.ID) {
-		respondError(w, http.StatusConflict, "publish is already running")
-		return
-	}
 	job := codeNewJob(r, ps, pool, p.ID, token)
-	go job.run(context.WithoutCancel(r.Context()))
+	go job.run(jctx)
 	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
 }
 
@@ -1029,8 +1082,7 @@ func CodeProjectDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if p.CreatedBy != "" && p.CreatedBy != effectiveUserID(r) && !IsTeamAdmin(r) {
-		respondError(w, http.StatusForbidden, "Only the project creator or a team admin can delete it")
+	if !codeRequireProjectActor(w, r, p, true) {
 		return
 	}
 	// Deleting stops a running publish first (its builder/prover
@@ -1091,6 +1143,9 @@ func CodeProjectCancelHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	p, ok := codeGetProject(w, r, ps)
 	if !ok {
+		return
+	}
+	if !codeRequireProjectActor(w, r, p, true) {
 		return
 	}
 	if !codeJobCancel(p.ID, 30*time.Second) && p.Status == store.CodeProjectPublishing {

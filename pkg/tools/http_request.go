@@ -215,6 +215,9 @@ func httpRequest(ctx context.Context, args HttpRequestArgs) (result HttpRequestR
 		if cs == nil {
 			return HttpRequestResult{}, fmt.Errorf("credential store is not available — cannot resolve credential %q", args.Credential)
 		}
+		if store.IsInternalCredential(args.Credential) {
+			return HttpRequestResult{}, fmt.Errorf("failed to resolve credential %q: not found", args.Credential)
+		}
 		headerKey, headerValue, err := cs.Resolve(ctx, args.Credential)
 		registerHTTPAuthSecret(redactor, args.Credential, headerValue)
 		if err != nil {

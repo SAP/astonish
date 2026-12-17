@@ -203,6 +203,9 @@ func saveCredential(ctx tool.Context, args SaveCredentialArgs) (SaveCredentialRe
 	if args.Name == "" {
 		return SaveCredentialResult{ToolResult: toolError("Name is required")}, nil
 	}
+	if store.IsInternalCredential(args.Name) {
+		return SaveCredentialResult{ToolResult: toolError("Credential name %q is reserved", args.Name)}, nil
+	}
 
 	var storeCred *store.Credential
 
@@ -419,7 +422,7 @@ func listCredentials(ctx tool.Context, args ListCredentialsArgs) (ListCredential
 
 		// Personal credentials first
 		for name, credType := range personalCreds {
-			if args.Filter != "" && !strings.Contains(name, args.Filter) {
+			if store.IsInternalCredential(name) || args.Filter != "" && !strings.Contains(name, args.Filter) {
 				continue
 			}
 			credSummaries = append(credSummaries, CredentialSummary{
@@ -431,7 +434,7 @@ func listCredentials(ctx tool.Context, args ListCredentialsArgs) (ListCredential
 
 		// Team credentials (mark shadowed if personal has same name)
 		for name, credType := range teamCreds {
-			if args.Filter != "" && !strings.Contains(name, args.Filter) {
+			if store.IsInternalCredential(name) || args.Filter != "" && !strings.Contains(name, args.Filter) {
 				continue
 			}
 			_, shadowed := personalCreds[name]
@@ -471,7 +474,7 @@ func listCredentials(ctx tool.Context, args ListCredentialsArgs) (ListCredential
 		creds := cs.List(ctx)
 		credSummaries = make([]CredentialSummary, 0, len(creds))
 		for name, credType := range creds {
-			if args.Filter != "" && !strings.Contains(name, args.Filter) {
+			if store.IsInternalCredential(name) || args.Filter != "" && !strings.Contains(name, args.Filter) {
 				continue
 			}
 			credSummaries = append(credSummaries, CredentialSummary{
@@ -536,6 +539,9 @@ func removeCredential(ctx tool.Context, args RemoveCredentialArgs) (RemoveCreden
 	if args.Name == "" {
 		return RemoveCredentialResult{ToolResult: toolError("Name is required")}, nil
 	}
+	if store.IsInternalCredential(args.Name) {
+		return RemoveCredentialResult{ToolResult: toolError("Credential %q not found", args.Name)}, nil
+	}
 
 	if err := cs.Remove(ctx, args.Name); err != nil {
 		return RemoveCredentialResult{
@@ -568,7 +574,10 @@ func testCredential(ctx tool.Context, args TestCredentialArgs) (TestCredentialRe
 		return TestCredentialResult{ToolResult: toolError("Name is required")}, nil
 	}
 
-	cred := cs.Get(ctx, args.Name)
+	var cred *store.Credential
+	if !store.IsInternalCredential(args.Name) {
+		cred = cs.Get(ctx, args.Name)
+	}
 	if cred == nil {
 		return TestCredentialResult{
 			ToolResult: toolError("Credential %q not found", args.Name),
@@ -662,7 +671,10 @@ func resolveCredential(ctx tool.Context, args ResolveCredentialArgs) (ResolveCre
 	// Reload to pick up changes made outside this process
 	cs.Reload(ctx) //nolint:errcheck
 
-	cred := cs.Get(ctx, args.Name)
+	var cred *store.Credential
+	if !store.IsInternalCredential(args.Name) {
+		cred = cs.Get(ctx, args.Name)
+	}
 	if cred == nil {
 		return ResolveCredentialResult{
 			Status:  "error",

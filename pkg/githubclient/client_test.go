@@ -161,3 +161,30 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 		t.Fatalf("env %+v", c)
 	}
 }
+
+func TestPollDeviceParses400OAuthErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
+	}))
+	defer srv.Close()
+	_, res, err := testConfig(srv).PollDevice(context.Background(), "dc")
+	if err != nil || res != PollPending {
+		t.Fatalf("RFC 8628 400 pending = %s %v", res, err)
+	}
+}
+
+func TestPollDeviceTerminalErrorIsFailed(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "device_flow_disabled", "error_description": "Device Flow must be explicitly enabled"})
+		}))
+		_, res, err := testConfig(srv).PollDevice(context.Background(), "dc")
+		srv.Close()
+		if res != PollFailed || err == nil || !strings.Contains(err.Error(), "device_flow_disabled: Device Flow must be explicitly enabled") {
+			t.Fatalf("status %d: res=%s err=%v", status, res, err)
+		}
+	}
+}

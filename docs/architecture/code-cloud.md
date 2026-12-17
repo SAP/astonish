@@ -83,12 +83,12 @@ All routes use the standard API middleware, the tenant-scoped sandbox registry a
 | `GET /api/code/sessions/{id}/files/content?path=` | Read a workspace file as text (≤256 KiB). Paths are workspace-relative; `..`/empty segments → `400` |
 | `GET /api/code/github/status` | `{configured, connected, login?, avatarUrl?}`; a 401 from GitHub clears the stored token |
 | `POST /api/code/github/device/start` | Starts the device flow; returns only `{userCode, verificationUri, expiresIn, interval}` (the device code stays server-side); `412` only for a GitHub Enterprise host without `ASTONISH_GITHUB_CLIENT_ID` |
-| `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied`; `409` when none in progress |
+| `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied` / `failed` (`{status, error}`: GitHub returned an unrecoverable OAuth error such as `device_flow_disabled`; the flow is dropped). `409` when none in progress; a failed token save responds `500` and also drops the flow |
 | `GET /api/code/github/owners` · `DELETE /api/code/github` | Accounts the user can publish under (user, then orgs) · disconnect |
-| `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. `428` not connected, `409` agent working / session paused / already bound, `400` invalid name |
+| `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. Body capped at 64 KiB. `428` not connected, `409` agent working / session paused / already bound / the same owner+name already a project, `400` invalid name or owner (must be a GitHub login) |
 | `GET /api/code/projects` · `GET /api/code/projects/{id}` | Team projects with ordered pipeline steps, the caller's own bound sessions, and the current env summary; polled by the UI |
-| `POST /api/code/projects/{id}/retry` | Resets the first failed step and later ones and restarts the job; `409` while running or when the origin session is gone (then delete and republish) |
-| `POST /api/code/projects/{id}/cancel` | Cancels a running publish (the step fails with `Cancelled`; builder/prover containers are destroyed as the job unwinds). A project left `publishing` with no job (daemon restart) is marked failed |
+| `POST /api/code/projects/{id}/retry` | Creator only (`403` otherwise; no admin override, since retry pushes the creator's workspace). Resets the first failed step and later ones and restarts the job; `409` while running or when the origin session is gone (then delete and republish) |
+| `POST /api/code/projects/{id}/cancel` | Creator or team admin (`403` otherwise). Cancels a running publish (the step fails with `Cancelled`; builder/prover containers are destroyed as the job unwinds). A project left `publishing` with no job (daemon restart) is marked failed |
 | `POST /api/code/projects/{id}/sessions` `{title?}` | New session bound to `currentEnv`, provisioned from the env layer chain, fast-forwarded, `start-services.sh` replayed; `409` before an env is proven |
 | `DELETE /api/code/projects/{id}` | Creator or team admin. Stops a running publish first. `409` only while live `project` sessions exist; the origin binding and bindings of deleted sessions never block it (the origin session becomes standalone). The GitHub repo is not deleted |
 
@@ -118,7 +118,8 @@ GET /api/code/sessions/{id}/ports
 ## GitHub connection (P2)
 
 - **Device flow on the daemon.** `pkg/githubclient` implements the OAuth device flow plus the few REST calls P2 needs (user, orgs, create/get repo). Endpoints: `ASTONISH_GITHUB_URL` (default `https://github.com`), `ASTONISH_GITHUB_API_URL` (default `https://api.github.com`) for GHE or tests, and `ASTONISH_GITHUB_CLIENT_ID`. github.com works with no configuration: the public client ID of the "Astonish" OAuth App (`githubclient.DefaultClientID`, device flow enabled, no client secret, callback unused) is built in. GitHub Enterprise Server needs its own OAuth App, so a non-github.com host stays unconfigured until `ASTONISH_GITHUB_CLIENT_ID` is set; the variable also overrides the built-in ID. Scopes: `repo read:org`. Organizations that restrict third-party OAuth apps must approve the app before users can publish under them.
-- **Token custody.** The token is stored as the bearer credential `code-cloud-github` in the caller's personal credential store (team store only when no personal store is wired). It is never returned to the browser and never enters a container.
+- **Token custody.** The token is stored as the bearer credential `astonish-internal:code-cloud-github` in the caller's personal credential store. The team store is used only in single-user (non-platform) mode when no personal store is wired; in platform mode there is no team fallback. Names with the reserved `store.InternalCredentialPrefix` (`astonish-internal:`) are daemon-only: the credential API (list, merged list, get, save, delete, publish, fork) hides or refuses them, the agent's credential tools never list or resolve them, `http_request` treats them as unknown, and placeholder expansion ignores them (the placeholder name pattern excludes `:` as well). The redactor still learns the value. The token is never returned to the browser and never enters a container.
+- **Legacy entry.** Earlier builds stored the token as the ordinary credential `code-cloud-github`, which the browser and agent could read. On first read it is deleted, not migrated (a warning is logged), so users reconnect once and should revoke the old token.
 - **Outbound only.** The daemon only calls GitHub; nothing calls back. Private deployments that can reach github.com but are not reachable from it work. No webhooks in P2.
 
 ## Publish pipeline (P2)
@@ -135,7 +136,12 @@ GET /api/code/sessions/{id}/ports
 | `prove` | `envbuilder.Prove` in a fresh session from base + layer: runs `start-services.sh`, waits for every ready port (HTTP < 500) |
 | `publish` | Env version → proven; project `current_env = N`, status ready |
 
-A failed step marks the project failed with the step's log tail and error. **Retry** resets the failed step and the later ones; done steps are skipped except `push`/`codify`/`build`, whose outputs (bundle, recipe, layer) live only in the job's memory — the push is skipped when the commit is unchanged.
+A failed step marks the project failed with the step's log tail and error. **Retry** resets the failed step and the later ones; done steps are skipped except `push`/`codify`/`build`, whose outputs (bundle, recipe, layer) live only in the job's memory — the push is skipped when the commit is unchanged. Once any step runs, every later step runs too, so a recaptured layer is always proven again before it is published.
+
+- **Job registry.** `codeJobStart(id, parent)` creates the job's cancellable context and registers it atomically, before any state is written (Retry registers before resetting steps), so a Cancel arriving at job start is never lost. A cancelled job ends with `Cancelled` and no step left `running`.
+- **Final writes** (step state, env version failed) use a context that is never cancelled, so cancellation cannot drop them.
+- **Authorization.** Retry is creator-only; Cancel and Delete allow the creator or a team admin.
+- **Names.** The owner must be a valid GitHub login and is path-escaped in API calls. The project slug is derived from owner and name; when it collides with a different repository a numeric suffix (`-2` … `-9`) is added.
 
 ## Git transport (P2)
 
@@ -152,7 +158,7 @@ A failed step marks the project failed with the step's log tail and error. **Ret
 
 ## Project sessions (P2)
 
-- `POST /api/code/projects/{id}/sessions` creates the chat session and a `project` binding pinned to `current_env`. `codeSandboxSelection` checks the binding first and uses the proven env's layer chain instead of the team-template/base chain; standalone sessions are unchanged.
+- `POST /api/code/projects/{id}/sessions` creates the chat session and a `project` binding pinned to `current_env`. `codeSandboxSelection` checks the binding first and uses the proven env's layer chain instead of the team-template/base chain; standalone sessions are unchanged. It fails closed: when a bound session's Env vN is missing, not proven or has an empty chain (or the store errors), session creation/resume fails with `project environment Env vN is not available` instead of booting the default template.
 - After provisioning, the daemon fetches the default branch (askpass), bundles it, pushes the bundle into the container and runs `git merge --ff-only` (best effort), then replays `start-services.sh`. No install step runs: dependencies come from the template.
 - Running sessions keep the version they started on. The origin session keeps its own container (binding role `origin`, env version 0).
 

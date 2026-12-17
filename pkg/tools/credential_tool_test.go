@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // setupCredentialStore creates a temp credential store and sets it as the global.
@@ -243,5 +244,49 @@ func TestTestCredential_PasswordType(t *testing.T) {
 	}
 	if result.Status != "ok" {
 		t.Errorf("status = %q, want %q: %s", result.Status, "ok", result.Message)
+	}
+}
+
+func TestResolveCredential_InternalHidden(t *testing.T) {
+	cleanup := setupCredentialStore(t)
+	defer cleanup()
+	name := store.InternalCredentialPrefix + "code-cloud-github"
+	if err := credentialStoreVar.Set(name, &credentials.Credential{Type: credentials.CredBearer, Token: "gho_internal"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := resolveCredential(nil, ResolveCredentialArgs{Name: name})
+	if err != nil || res.Status != "error" || res.Token != "" {
+		t.Fatalf("internal credential resolved: %+v %v", res, err)
+	}
+	tr, _ := testCredential(nil, TestCredentialArgs{Name: name})
+	if tr.Status != "error" {
+		t.Fatalf("test_credential reached internal credential: %+v", tr)
+	}
+	sr, _ := saveCredential(nil, SaveCredentialArgs{Name: name, Type: "bearer", Token: "x"})
+	if sr.Status != "error" {
+		t.Fatalf("save_credential allowed reserved name: %+v", sr)
+	}
+	rr, _ := removeCredential(nil, RemoveCredentialArgs{Name: name})
+	if rr.Status != "error" || credentialStoreVar.Get(name) == nil {
+		t.Fatalf("remove_credential removed internal credential: %+v", rr)
+	}
+}
+
+func TestListCredentials_InternalHidden(t *testing.T) {
+	cleanup := setupCredentialStore(t)
+	defer cleanup()
+	_ = credentialStoreVar.Set(store.InternalCredentialPrefix+"code-cloud-github", &credentials.Credential{Type: credentials.CredBearer, Token: "gho_internal"})
+	_ = credentialStoreVar.Set("visible", &credentials.Credential{Type: credentials.CredBearer, Token: "tok"})
+	res, err := listCredentials(nil, ListCredentialsArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range res.Credentials {
+		if store.IsInternalCredential(c.Name) {
+			t.Fatalf("internal credential listed: %+v", res.Credentials)
+		}
+	}
+	if len(res.Credentials) != 1 || res.Credentials[0].Name != "visible" {
+		t.Fatalf("credentials = %+v", res.Credentials)
 	}
 }

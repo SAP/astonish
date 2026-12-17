@@ -224,18 +224,28 @@ func codeBinding(r *http.Request, sessionID string) *store.CodeSessionBinding {
 	return b
 }
 
+// errCodeEnvUnavailable means a project session's pinned environment can't
+// be used; the session fails instead of booting a different template.
+var errCodeEnvUnavailable = errors.New("environment version missing or not proven")
+
 // codeEnvChain returns the proven layer chain a bound project session boots
-// from, or nil for standalone/origin sessions.
-func codeEnvChain(r *http.Request, sessionID string) []string {
+// from, or nil for standalone/origin sessions. A project session whose pinned
+// env version is missing, unproven or unreadable is an error: silently
+// booting the team default would hand the user the wrong environment.
+func codeEnvChain(r *http.Request, sessionID string) ([]string, error) {
 	b := codeBinding(r, sessionID)
 	if b == nil || b.EnvVersion <= 0 {
-		return nil
+		return nil, nil
 	}
-	env, err := codeProjectStore(r).GetEnvVersion(r.Context(), b.ProjectID, b.EnvVersion)
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return nil, fmt.Errorf("project environment Env v%d is not available: %w", b.EnvVersion, errCodeEnvUnavailable)
+	}
+	env, err := ps.GetEnvVersion(r.Context(), b.ProjectID, b.EnvVersion)
 	if err != nil || env == nil || env.Status != store.CodeEnvProven || len(env.LayerChain) == 0 {
-		return nil
+		return nil, fmt.Errorf("project environment Env v%d is not available: %w", b.EnvVersion, errCodeEnvUnavailable)
 	}
-	return append([]string(nil), env.LayerChain...)
+	return append([]string(nil), env.LayerChain...), nil
 }
 
 // codeProvision creates (or resumes) the session container and prepares the
@@ -246,7 +256,10 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if tc := store.TenantContextFrom(r.Context()); tc != nil && (tc.OrgSlug != "" || tc.TeamSlug != "") {
 		ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, tc.OrgSlug), tc.TeamSlug)
 	}
-	ctx = codeSandboxSelection(ctx, r, id)
+	ctx, err := codeSandboxSelection(ctx, r, id)
+	if err != nil {
+		return err
+	}
 	// Code Cloud sessions are durable: daemon shutdown must not destroy them.
 	sandbox.RetainPoolSession(pool, id)
 	client := sandbox.GetPoolClientFromContext(ctx, pool, id)
@@ -276,8 +289,12 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // chain), so a cloud container has the full @base toolset (node, python,
 // ripgrep, browser). Project sessions boot from their pinned, proven
 // environment template chain instead.
-func codeSandboxSelection(ctx context.Context, r *http.Request, sessionID string) context.Context {
-	if chain := codeEnvChain(r, sessionID); len(chain) > 0 {
+func codeSandboxSelection(ctx context.Context, r *http.Request, sessionID string) (context.Context, error) {
+	chain, err := codeEnvChain(r, sessionID)
+	if err != nil {
+		return ctx, err
+	}
+	if len(chain) > 0 {
 		ctx = store.WithSandboxLayerChain(ctx, chain)
 	} else if svc := store.FromRequest(r); svc != nil && svc.Settings != nil {
 		if settings, err := svc.Settings.Get(r.Context()); err == nil && settings.TemplateName != "" {
@@ -300,7 +317,7 @@ func codeSandboxSelection(ctx context.Context, r *http.Request, sessionID string
 			ctx = store.WithSandboxImage(ctx, img)
 		}
 	}
-	return ctx
+	return ctx, nil
 }
 
 // codeCreateChatSession creates the chat session backing a cloud session and

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,8 +21,9 @@ const codeGitHubTestToken = "gho_test_secret_token_123"
 
 type memCodeCredStore struct {
 	mockCredentialStore
-	mu    sync.Mutex
-	creds map[string]*store.Credential
+	mu      sync.Mutex
+	creds   map[string]*store.Credential
+	failSet bool
 }
 
 func (m *memCodeCredStore) Get(_ context.Context, name string) *store.Credential {
@@ -33,6 +35,9 @@ func (m *memCodeCredStore) Get(_ context.Context, name string) *store.Credential
 func (m *memCodeCredStore) Set(_ context.Context, name string, c *store.Credential) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failSet {
+		return errors.New("injected save failure")
+	}
 	m.creds[name] = c
 	return nil
 }
@@ -48,6 +53,8 @@ type fakeGitHubForAPI struct {
 	mu       sync.Mutex
 	approved bool
 	polls    int
+	// pollError, when set, is returned (HTTP 400) instead of pending.
+	pollError string
 }
 
 type codeGitHubTestEnv struct {
@@ -68,6 +75,11 @@ func newCodeGitHubTestEnv(t *testing.T, clientID string, interval int) *codeGitH
 			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "server-only-device-code", "user_code": "WXYZ-1234", "verification_uri": "http://fake/login/device", "expires_in": 600, "interval": interval})
 		case "/login/oauth/access_token":
 			gh.polls++
+			if gh.pollError != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": gh.pollError, "error_description": "Device Flow must be explicitly enabled"})
+				return
+			}
 			if !gh.approved {
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
 				return
@@ -260,5 +272,85 @@ func TestCodeGitHubDisconnect(t *testing.T) {
 	}
 	if env.creds.Get(context.Background(), codeGitHubCredential) != nil {
 		t.Fatal("revoked credential not cleared")
+	}
+}
+
+func TestCodeGitHubTokenStoredUnderInternalName(t *testing.T) {
+	env := newCodeGitHubTestEnv(t, "cid", 0)
+	env.connect(t)
+	if !store.IsInternalCredential(codeGitHubCredential) {
+		t.Fatalf("credential name %q is not internal", codeGitHubCredential)
+	}
+	if env.creds.Get(context.Background(), codeGitHubCredential) == nil {
+		t.Fatal("token not stored under the internal name")
+	}
+	if env.creds.Get(context.Background(), codeGitHubLegacyCredential) != nil {
+		t.Fatal("token stored under the user-visible legacy name")
+	}
+}
+
+func TestCodeGitHubLegacyCredentialRemovedNotMigrated(t *testing.T) {
+	env := newCodeGitHubTestEnv(t, "cid", 0)
+	_ = env.creds.Set(context.Background(), codeGitHubLegacyCredential, &store.Credential{Type: store.CredBearer, Token: codeGitHubTestToken})
+	if m := decodeMap(t, env.do(t, http.MethodGet, "/api/code/github/status")); m["connected"] != false {
+		t.Fatalf("legacy (exposed) token still used: %v", m)
+	}
+	if env.creds.Get(context.Background(), codeGitHubLegacyCredential) != nil {
+		t.Fatal("legacy credential not removed")
+	}
+	if env.creds.Get(context.Background(), codeGitHubCredential) != nil {
+		t.Fatal("legacy token migrated instead of discarded")
+	}
+}
+
+func TestCodeGitHubPlatformNoPersonalStoreNoTeamFallback(t *testing.T) {
+	env := newCodeGitHubTestEnv(t, "cid", 0)
+	team := &memCodeCredStore{creds: map[string]*store.Credential{}}
+	req := httptest.NewRequest(http.MethodPost, "/api/code/github/device/start", nil)
+	req = req.WithContext(store.WithServices(req.Context(), &store.Services{Mode: store.ModePlatform, Credentials: team}))
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("start without personal store = %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/code/github/status", nil)
+	req = req.WithContext(store.WithServices(req.Context(), &store.Services{Mode: store.ModePlatform, Credentials: team}))
+	_ = team.Set(context.Background(), codeGitHubCredential, &store.Credential{Type: store.CredBearer, Token: codeGitHubTestToken})
+	if tok, err := codeGitHubToken(req); err == nil || tok != "" {
+		t.Fatalf("team store used for a personal GitHub token: %q %v", tok, err)
+	}
+}
+
+func TestCodeGitHubSaveFailureDropsPending(t *testing.T) {
+	env := newCodeGitHubTestEnv(t, "cid", 0)
+	env.do(t, http.MethodPost, "/api/code/github/device/start")
+	env.gh.mu.Lock()
+	env.gh.approved = true
+	env.gh.mu.Unlock()
+	env.creds.mu.Lock()
+	env.creds.failSet = true
+	env.creds.mu.Unlock()
+	pollDue()
+	if rec := env.do(t, http.MethodPost, "/api/code/github/device/poll"); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("poll with failing save = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/github/device/poll"); rec.Code != http.StatusConflict {
+		t.Fatalf("pending flow kept after save failure: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeGitHubTerminalPollErrorEndsFlow(t *testing.T) {
+	env := newCodeGitHubTestEnv(t, "cid", 0)
+	env.do(t, http.MethodPost, "/api/code/github/device/start")
+	env.gh.mu.Lock()
+	env.gh.pollError = "device_flow_disabled"
+	env.gh.mu.Unlock()
+	pollDue()
+	m := decodeMap(t, env.do(t, http.MethodPost, "/api/code/github/device/poll"))
+	if m["status"] != "failed" || !strings.Contains(m["error"].(string), "device_flow_disabled") {
+		t.Fatalf("terminal poll = %v", m)
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/github/device/poll"); rec.Code != http.StatusConflict {
+		t.Fatalf("flow not ended: %d", rec.Code)
 	}
 }

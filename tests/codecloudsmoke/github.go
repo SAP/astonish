@@ -184,7 +184,7 @@ func githubStage(h *harness) error {
 	if err != nil || st.Connected {
 		return h.fail("disconnect", fmt.Errorf("status after disconnect %+v %v", st, err))
 	}
-	if code, data, _ := h.request(http.MethodGet, "/api/code/github/owners", nil); code != http.StatusUnauthorized {
+	if code, data, _ := h.request(http.MethodGet, "/api/code/github/owners", nil); code != http.StatusPreconditionRequired {
 		return h.fail("disconnect", fmt.Errorf("owners after disconnect: HTTP %d %s", code, data))
 	}
 	h.pass("disconnect")

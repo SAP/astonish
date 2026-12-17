@@ -4,7 +4,17 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"strings"
 )
+
+// InternalCredentialPrefix marks daemon-only credentials (e.g. the Code Cloud
+// GitHub token). They are never served by the credential API or agent tools,
+// and cannot be referenced as {{CREDENTIAL:name:field}} placeholders (the
+// placeholder grammar excludes ':' and resolution refuses them as well).
+const InternalCredentialPrefix = "astonish-internal:"
+
+// IsInternalCredential reports whether name is a daemon-only credential.
+func IsInternalCredential(name string) bool { return strings.HasPrefix(name, InternalCredentialPrefix) }
 
 // CredentialType identifies the type of a stored credential.
 type CredentialType = string

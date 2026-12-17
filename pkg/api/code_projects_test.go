@@ -217,6 +217,11 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 		codeGitHubConfig, codeGitHubTokenFn, codeCommitAndBundleFn, codeHostPushFn, codeHostFetchBundleFn = savedGH, savedToken, savedCommit, savedPush, savedFetch
 		codeEnvBuildFn, codeEnvProveWithFn, codePersistTemplateFn, codeBundleFilesFn, codeAfterPublishFn = savedBuild, savedProve, savedPersist, savedFiles, savedAfter
 	})
+	savedEnvDelete := codeDeleteEnvTemplateFn
+	t.Cleanup(func() { codeDeleteEnvTemplateFn = savedEnvDelete })
+	// Template rows live in the platform store, which handler tests don't
+	// wire; deletion is covered by code_env_gc_test.go.
+	codeDeleteEnvTemplateFn = func(context.Context, sandbox.Backend, string, *store.CodeEnvVersion) error { return nil }
 	codeBundleFilesFn = func(context.Context, string) (map[string]bool, func(string) ([]byte, error), func(), error) {
 		env.mu2.Lock()
 		snap := map[string]string{}

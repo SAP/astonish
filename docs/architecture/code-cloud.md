@@ -1,19 +1,20 @@
-# Code Cloud (P1–P2)
+# Code Cloud (P1–P3)
 
-Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is rebuilt in a clean container, proven in a fresh one and saved as a versioned template (Env vN) that new project sessions boot from. Importing existing repos and the process engine are later phases (see [Forward compatibility](#forward-compatibility)).
+Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is rebuilt in a clean container, proven in a fresh one and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (with an onboarding agent and a required onboarding PR), manual and automatic rebuilds of the environment, an environment version history, and garbage collection of old environment templates. The process engine is a later phase (see [Forward compatibility](#forward-compatibility)).
 
-## Scope (P1–P2)
+## Scope (P1–P3)
 
 | In | Out (later phases) |
 |---|---|
-| Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`) | Import existing repos, template refresh / webhooks (P3) |
+| Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`) | Webhooks / GitHub App (changes are polled) |
 | Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
-| Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains, template GC (P3+) |
+| Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains |
 | In-container codegraph, tools, stdio MCP | Factory mode / process engine / Orchestrator (P4) |
 | Token-gated live previews of any listening port | Standalone (non-Studio) shell |
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (replays `.astonish/start-services.sh`) / delete | |
-| P2: GitHub device-flow connection, Publish pipeline, Projects, Env vN templates, project sessions | |
+| P2: GitHub device-flow connection, Publish pipeline, Projects, Env vN templates, project sessions | Cross-session service networking (microservices talking to each other) |
+| P3: one pipeline engine (publish / rebuild / import), env version history, Rebuild, repo import with onboarding agent and required PR merge, refresh loop, env GC | Browser drill files in the recipe |
 
 ## Runtime composition
 
@@ -40,7 +41,7 @@ POST /api/studio/chat {appName:"astonish_cloud", planMode|graphPlanMode}
 
 ## Persistence
 
-P1 added no tables. P2 adds three team-scope Ent tables (`ent/team/schema/code_*.go`, created by the team `Schema.Create` auto-migrate; no SQL files). Projects are team-visible; sessions stay personal.
+P1 added no tables. P2 adds three team-scope Ent tables; P3 adds columns to two of them (`ent/team/schema/code_*.go`, created by the team `Schema.Create` auto-migrate; no SQL files). Projects are team-visible; sessions stay personal.
 
 | Concept | Stored as |
 |---|---|
@@ -48,10 +49,10 @@ P1 added no tables. P2 adds three team-scope Ent tables (`ent/team/schema/code_*
 | Container state, exposed ports, base domain | Existing `sandbox_sessions` row (tenant-scoped registry), same ID as the chat session |
 | Session metadata | `{"code_cloud":{"target":"scratch","workspace":...}}` — room for P2 `project_id` / `env_version` |
 | Run contract | `<workspace>/.astonish/start-services.sh` inside the container |
-| Project (P2) | `code_projects`: slug, repo owner/name/URLs, default branch, `current_env`, `status` (publishing/ready/failed), `publish_state` (ordered steps with status, timestamps, log tail ≤ 8 KiB, error), origin session, creator |
-| Env version (P2) | `code_env_versions`: (project, version) unique; template slug, layer ID, layer chain, commit SHA, `env.yaml` hash, size, status (building/proven/failed), proof log, proven at |
+| Project (P2, P3) | `code_projects`: slug, repo owner/name/URLs, default branch, `current_env`, `status` (publishing/ready/failed/awaiting_merge), `source` (publish/import), `remote_sha` + `checked_at` (last default-branch tip seen), `publish_state` (JSON: pipeline `kind`, ordered steps with status, timestamps, log tail ≤ 8 KiB, error; `reason`, `sourceSha`, onboarding `prNumber`/`prUrl`/`prBranch`, `repairAttempts`, `onboardNote`), origin session, creator. Old rows without `kind` read as publish |
+| Env version (P2, P3) | `code_env_versions`: (project, version) unique; template slug, layer ID, layer chain, commit SHA, `env.yaml` (recipe) hash, `lock_hash`, `reason`, size, status (building/proven/failed/superseded), proof log, `test_baseline`, proven at |
 | Session binding (P2) | `code_session_bindings`: chat session ID → project, env version (0 for the origin session), role `origin`/`project`, user |
-| Env template (P2) | Ordinary team-scope `SandboxTemplate` row `code-<project-slug>-env-v<N>` (parent `@base`, top layer = captured layer) persisted with `persistTemplateArtifact`; kept when a project is deleted (no template GC in P2) |
+| Env template (P2) | Ordinary team-scope `SandboxTemplate` row `code-<project-slug>-env-v<N>` (parent `@base`, top layer = captured layer) persisted with `persistTemplateArtifact`; removed by env GC and when the project is deleted (see [Environment GC](#environment-gc-p3)) |
 
 Wiring: `TeamDataStore.CodeProjects()` → `Services.CodeProjects` in `TenantMiddleware`. Personal mode is platform-mode SQLite with a `general` team, so the same path serves both.
 
@@ -85,12 +86,16 @@ All routes use the standard API middleware, the tenant-scoped sandbox registry a
 | `POST /api/code/github/device/start` | Starts the device flow; returns only `{userCode, verificationUri, expiresIn, interval}` (the device code stays server-side); `412` only for a GitHub Enterprise host without `ASTONISH_GITHUB_CLIENT_ID` |
 | `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied` / `failed` (`{status, error}`: GitHub returned an unrecoverable OAuth error such as `device_flow_disabled`; the flow is dropped). `409` when none in progress; a failed token save responds `500` and also drops the flow |
 | `GET /api/code/github/owners` · `DELETE /api/code/github` | Accounts the user can publish under (user, then orgs) · disconnect |
+| `GET /api/code/github/repos?owner=` | Repositories offered for import (first 100, most recently updated): the user's own, collaborator and org-member repos, or one org's; `428` not connected |
 | `POST /api/code/sessions/{id}/publish` `{owner, ownerType, name, private}` | Creates the project, binds the session as `origin`, starts the publish job; `202`. Body capped at 64 KiB. `428` not connected, `409` agent working / session paused / already bound / the same owner+name already a project, `400` invalid name or owner (must be a GitHub login) |
 | `GET /api/code/projects` · `GET /api/code/projects/{id}` | Team projects with ordered pipeline steps, the caller's own bound sessions, and the current env summary; polled by the UI |
 | `POST /api/code/projects/{id}/retry` | Creator only (`403` otherwise; no admin override, since retry pushes the creator's workspace). Resets the first failed step and later ones and restarts the job; `409` while running or when the origin session is gone (then delete and republish) |
 | `POST /api/code/projects/{id}/cancel` | Creator or team admin (`403` otherwise). Cancels a running publish (the step fails with `Cancelled`; builder/prover containers are destroyed as the job unwinds). A project left `publishing` with no job (daemon restart) is marked failed |
-| `POST /api/code/projects/{id}/sessions` `{title?}` | New session bound to `currentEnv`, provisioned from the env layer chain, fast-forwarded, `start-services.sh` replayed; `409` before an env is proven |
-| `DELETE /api/code/projects/{id}` | Creator or team admin. Stops a running publish first. `409` only while live `project` sessions exist; the origin binding and bindings of deleted sessions never block it (the origin session becomes standalone). The GitHub repo is not deleted |
+| `POST /api/code/projects/import` `{owner, name, branch?}` | Creates an imported project and its onboarding session (bound as `origin`) and starts the import pipeline; `202`. `400` invalid owner/name/branch, `409` the repo is already a project, `428` not connected |
+| `POST /api/code/projects/{id}/rebuild` | Creator or team admin. Builds Env v(max+1) from the default branch tip (reason `Manual rebuild`); `202`. `409` while a pipeline runs or without a published env, `428` not connected |
+| `POST /api/code/projects/{id}/check` | Creator or team admin. Awaiting merge: checks the onboarding PR now (merged → resume, closed → fail). Published: checks the default branch now (see Refresh). Returns the project |
+| `POST /api/code/projects/{id}/sessions` `{title?}` | New session bound to `currentEnv`, provisioned from the env layer chain, fast-forwarded, `start-services.sh` replayed, then a non-blocking refresh check; `409` before an env is proven and `409` `Available after the onboarding PR is merged` while awaiting merge. Sessions keep starting on the current env during a rebuild |
+| `DELETE /api/code/projects/{id}` | Creator or team admin. Stops a running pipeline first. `409` only while live `project` sessions exist; the origin binding and bindings of deleted sessions never block it (the origin session becomes standalone). Removes every env template first (`500` `Could not remove environment Env vN; try again` keeps the project). The GitHub repo is not deleted |
 
 Chat turns use the ordinary `POST /api/studio/chat` with `appName: "astonish_cloud"`; history uses `GET /api/studio/sessions/{id}?app=astonish_cloud`. The container browser uses the existing `GET /api/sessions/{id}/browser` KasmVNC endpoint.
 
@@ -122,26 +127,56 @@ GET /api/code/sessions/{id}/ports
 - **Legacy entry.** Earlier builds stored the token as the ordinary credential `code-cloud-github`, which the browser and agent could read. On first read it is deleted, not migrated (a warning is logged), so users reconnect once and should revoke the old token.
 - **Outbound only.** The daemon only calls GitHub; nothing calls back. Private deployments that can reach github.com but are not reachable from it work. No webhooks in P2.
 
-## Publish pipeline (P2)
+## Pipelines (P2, P3)
 
-`POST /api/code/sessions/{id}/publish` runs a background job (detached from the request; one job per project via an in-process registry). Every step transition is persisted to `publish_state`; the UI polls `GET /api/code/projects/{id}`. No new SSE events.
+One engine (`pkg/api/code_pipeline.go`) runs every background job; `store.CodePipeline(kind)` gives the step order and `publish_state.kind` the kind. Jobs are detached from the request, one per project via an in-process registry. Every step transition is persisted to `publish_state`; the UI polls `GET /api/code/projects/{id}`, which returns the steps in pipeline order. No new SSE events.
+
+| Kind | Started by | Steps |
+|---|---|---|
+| `publish` | Publish to GitHub | create_repo → push → codify → build → capture → prove → publish |
+| `rebuild` | Rebuild button, refresh loop | fetch → codify → build → capture → prove → publish |
+| `import` | Import page | connect → clone → onboard → branch → codify → build → capture → prove → pr → merge → publish |
 
 | Step | What it does |
 |---|---|
 | `create_repo` | `GetRepo` must 404 (an existing repo is refused); `CreateRepo` under the user or org; records URLs and default branch |
 | `push` | Container commit + bundle → host push (see Git transport); records the commit SHA |
-| `codify` | Reads `.astonish/env.yaml`; when absent, `envbuilder.Detect` derives a recipe from the workspace root (lockfiles, start script ports); invalid YAML fails the step |
+| `fetch` | Host fetch of the default branch tip as a bundle; records the commit SHA |
+| `connect` / `clone` / `onboard` / `branch` / `pr` / `merge` | Import steps (see [Import and onboarding](#import-and-onboarding-p3)) |
+| `codify` | Reads `.astonish/env.yaml` **from the commit bundle that will be built** (host `git ls-tree` / `git show`, files ≤ 1 MiB), never from a container; when absent, `envbuilder.Detect` derives a recipe from the commit's files; an invalid recipe fails the step. Records the recipe hash and the lockfile hash |
 | `build` | `envbuilder.Build` in a clean builder session from the base chain (see Environment recipe) |
-| `capture` | Persists the captured layer as template `code-<slug>-env-v<N>` and writes the `CodeEnvVersion` (status building) |
-| `prove` | `envbuilder.Prove` in a fresh session from base + layer: runs `start-services.sh`, waits for every ready port (HTTP < 500) |
-| `publish` | Env version → proven; project `current_env = N`, status ready |
+| `capture` | Persists the captured layer as template `code-<slug>-env-v<N>` and writes the `CodeEnvVersion` (status building, reason, lock hash) |
+| `prove` | `envbuilder.ProveWith` in a fresh session from base + layer: start script, ready ports, smoke checks, test baseline |
+| `publish` | Env version → proven; the previous current version → superseded; project `current_env = N`, status ready; then env GC |
 
-A failed step marks the project failed with the step's log tail and error. **Retry** resets the failed step and the later ones; done steps are skipped except `push`/`codify`/`build`, whose outputs (bundle, recipe, layer) live only in the job's memory — the push is skipped when the commit is unchanged. Once any step runs, every later step runs too, so a recaptured layer is always proven again before it is published.
+**Resume.** Outputs that live only in the job's memory are declared per step (`codeStepNeeds`): codify needs the bundle (push / fetch / branch), build needs the bundle and the recipe, capture needs the build artifact, prove needs the recipe. A run (retry, or resume after the merge gate) starts at the first step that is not done and moves back to the earliest producer of any output a later step needs; every step from there runs. So a prove failure re-runs from the bundle producer, a recaptured layer is always proven again before it is published, and resuming at `publish` or `merge` rebuilds nothing. Persisted steps (create_repo, connect, clone, onboard, pr, merge, publish) never force earlier reruns.
 
-- **Job registry.** `codeJobStart(id, parent)` creates the job's cancellable context and registers it atomically, before any state is written (Retry registers before resetting steps), so a Cancel arriving at job start is never lost. A cancelled job ends with `Cancelled` and no step left `running`.
+**Merge gate.** A step may park the job with `errCodeAwaitingMerge`: the step becomes `waiting`, the project `awaiting_merge`, and the job ends without failing.
+
+A failed step marks the project failed with the step's log tail and error. **Retry** resets the failed step and the later ones and resumes by the rule above; publish retries need the origin session running only when they resume at `push`.
+
+- **Job registry.** `codeJobStart(id, parent)` creates the job's cancellable context and registers it atomically, before any state is written (Retry and Rebuild register before resetting steps), so a Cancel arriving at job start is never lost. A cancelled job ends with `Cancelled` and no step left `running`.
 - **Final writes** (step state, env version failed) use a context that is never cancelled, so cancellation cannot drop them.
-- **Authorization.** Retry is creator-only; Cancel and Delete allow the creator or a team admin.
-- **Names.** The owner must be a valid GitHub login and is path-escaped in API calls. The project slug is derived from owner and name; when it collides with a different repository a numeric suffix (`-2` … `-9`) is added.
+- **Authorization.** Retry is creator-only; Cancel, Delete, Rebuild and Check allow the creator or a team admin; a project without a creator is admin-only.
+- **Names.** The owner must be a valid GitHub login and is path-escaped in API calls. The project slug is derived from owner and name; when it collides with a different repository a numeric suffix (`-2` … `-9`) is added (shared by publish and import).
+
+## Import and onboarding (P3)
+
+`POST /api/code/projects/import` creates the project (`source: import`) and a Code Cloud chat session titled `Onboard owner/name`, bound as the project's `origin` session, so the user can open it and watch or help the agent. The default branch is the one requested, else the repository's.
+
+| Step | What it does |
+|---|---|
+| `connect` | `GetRepo`; a 404 fails with `repository owner/name not found or no access`; records URLs, visibility and default branch |
+| `clone` | Provisions the onboarding session from `@base`, fetches the default branch as a bundle **on the host**, pushes the bundle into the container, checks it out and links `origin` (token-free URL). The token never enters the container |
+| `onboard` | In order: a valid `.astonish/env.yaml` plus its start script → used as is; only `.astonish/start-services.sh` → `envbuilder.Detect` on the checkout writes `env.yaml` (no AI); otherwise one agent turn in the onboarding session (`CodeCloudOnboardingPrompt`): inspect the repo, install toolchains, packages and the services it needs (Postgres, Redis, …) **inside the container**, write `env.yaml` and an idempotent `start-services.sh`, run it, never write secrets. The step fails unless a valid recipe and start script exist afterwards; the reply tail is kept as `onboardNote` |
+| `branch` | Commits **only `.astonish/`** in the container onto `astonish/onboarding` (refusing `.env*`), bundles that commit (named after the base branch, so the env checkout sits on it and later fast-forwards to the merge) and force-pushes the branch from the host — force only on the branch Astonish owns. A repository that already had everything builds the default branch as is and opens no PR |
+| `pr` | Opens `Astonish: onboard environment` from `astonish/onboarding` into the default branch, idempotent (a 422 falls back to listing the open PR for that head) |
+| `merge` | Required gate: merged → done; closed without merging → fails (`Reopen it or delete the project`); open → `waiting` / `awaiting_merge` |
+
+- **Agent turn.** `codeRunAgentTurn` runs the ordinary `StudioChatHandler` in-process for the onboarding session as the importing user, with `AutoApprove` for that turn only; the turn executes inside the isolated onboarding container (the security boundary). It is bounded by a 20 min budget and stopped on cancel.
+- **Bounded repair.** When `build` or `prove` of an import fails with a build/proof step error, the failure is handed back to the agent (`CodeCloudOnboardingRepairPrompt`) up to 3 times; each attempt resets from `branch`. When attempts run out the step fails with the error plus `Open the onboarding session to fix .astonish/env.yaml, then Retry.` Retry resets the counter.
+- **Merge checks.** Resuming happens when a check finds the PR merged: the creator's project-page poll (at most every 15 s), `POST …/check` ("Check now"), and the refresh loop. Only `merge` and `publish` run on resume.
+- **Sessions wait.** Project session creation returns `409` while the project is `awaiting_merge`.
 
 ## Git transport (P2)
 
@@ -154,13 +189,32 @@ A failed step marks the project failed with the step's log tail and error. **Ret
 
 - `.astonish/env.yaml` (version 1) is the source; the template is the built artifact. Fields: `packages` (apt), `install`, `build`, `start` (default `.astonish/start-services.sh`), `ready` (`port`, `path`, `timeout_sec`), `toolchains`, `env` (non-secret only; secret-looking keys are rejected). `CodeCloudSystemContext` asks the agent to keep it current.
 - **Clean build** (`pkg/envbuilder.Build`): builder session `envb-*` from the base chain (tenant-scoped) → clone the bundle into the workspace, set `origin` to the token-free URL → apt packages, install, build → **secret scan** (fails closed on `.env*` files or any token substring in the workspace, `/root`, `/etc`, `/tmp`; the pattern is pushed as a file and never echoed) → cleanup → `SaveSessionAsTemplate` (+ `AliasLayer` on Docker) → destroy the builder.
-- **Prove** (`envbuilder.Prove`): fresh session `envp-*` from `base chain + layer`, run the start script, wait for every ready port (or, with no ready ports, require a git checkout), destroy. Only then is the version marked proven.
+- **Prove** (`envbuilder.ProveWith`): fresh session `envp-*` from `base chain + layer`, run the start script, wait for every ready port (or, with no ready ports, require a git checkout), then run the smoke checks and the test command, destroy. Only then is the version marked proven.
+- **Smoke checks** (P3, `smoke: [{port, path, expect}]`): HTTP GET in the fresh container must answer < 400 and contain `expect` when set; any failure fails the proof.
+- **Test baseline** (P3, `test: "<command>"`): runs once in the workspace; the exit code and output tail are stored as the version's `test_baseline` and never fail the proof.
+- **Lockfile hash** (P3): sha256 over the commit's lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.sum`, `uv.lock`, `poetry.lock`, `requirements.txt`, `Pipfile.lock`, `Gemfile.lock`, `Cargo.lock`, `composer.lock`, `.tool-versions`, `.nvmrc`, `.python-version`, `mise.toml`); with the recipe hash it decides whether a new commit needs a rebuild.
 
 ## Project sessions (P2)
 
 - `POST /api/code/projects/{id}/sessions` creates the chat session and a `project` binding pinned to `current_env`. `codeSandboxSelection` checks the binding first and uses the proven env's layer chain instead of the team-template/base chain; standalone sessions are unchanged. It fails closed: when a bound session's Env vN is missing, not proven or has an empty chain (or the store errors), session creation/resume fails with `project environment Env vN is not available` instead of booting the default template.
 - After provisioning, the daemon fetches the default branch (askpass), bundles it, pushes the bundle into the container and runs `git merge --ff-only` (best effort), then replays `start-services.sh`. No install step runs: dependencies come from the template.
 - Running sessions keep the version they started on. The origin session keeps its own container (binding role `origin`, env version 0).
+
+## Refresh (P3)
+
+The daemon keeps environments in step with the default branch by polling; nothing calls back from GitHub.
+
+- **Loop.** `pkg/daemon/code_cloud_refresh.go` runs every `ASTONISH_CODE_REFRESH_INTERVAL` (Go duration, default `5m`; `0` disables; minimum `5s`; first tick ≤ 20 s after start; ticks never overlap). Not started in API daemon mode. It walks every active org and team like `MultiTenantScheduler`, putting the team's stores and tenant identity on the context, and calls `api.CodeCloudRefreshTeam`.
+- **Per project** (idle ones only, using the **creator's** stored GitHub token; projects without one are skipped): awaiting merge → the merge check above; published (ready, or failed with a current env) → `codeRefreshProject`.
+- **`codeRefreshProject`**: `git ls-remote` of the default branch on the host (askpass, token scrubbed) → records `remote_sha` and `checked_at`. When the tip differs from the current env's commit and was not evaluated yet, it fetches the commit, reads its recipe and lockfiles, and starts a rebuild with reason `env.yaml changed` (recipe hash differs) or `lockfile changed` (lock hash differs). App-only commits just update `remote_sha`; sessions fast-forward on boot as before. A rebuild that failed for a commit is not retried for that same commit (`publish_state.sourceSha`); a newer commit is tried again. An invalid recipe in a commit is left to a manual rebuild.
+- **Session start** also runs a non-blocking check of the project (2 min budget). `POST …/check` runs one immediately.
+
+## Environment GC (P3)
+
+- **Retention** (after every successful publish, best effort, never fails it): keep the current version, the 2 newest superseded versions, building versions, and any version a project session that still exists is pinned to (unknown session state counts as in use). Older superseded and failed versions are deleted.
+- **Delete order** per version (`codeDeleteEnvTemplate`): template row (`deleteTemplateRowWith`, the generalised core of `deleteTeamTemplateState`) → release the layer reference → remove the layer bytes and row only once nothing references the layer (`reclaimLayerBytes`) → on Docker, remove the `code-…-env-vN` alias symlink (never the content-addressed layer) → delete the env-version row. A layer another template still references is never removed.
+- **Project delete** removes every env template the same way before deleting the project; a failure keeps the project so the delete can be retried.
+- `deleteTeamTemplateState` (team-default template) keeps its behaviour as a wrapper.
 
 ## Git sync (P2)
 
@@ -207,15 +261,17 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | `../components/SandboxTerminal.tsx` | Shared xterm/WebSocket PTY client (team container terminal is a thin wrapper) |
 | `GitHubConnect.tsx` | Device-flow card: not configured, connect, code + verification link with polling, expired/denied with Try again, connected / disconnect |
 | `PublishDialog.tsx` | Owner, repository name (validated, prefilled from the title), visibility; inline server errors; navigates to the project page |
-| `ProjectView.tsx`, `PublishPipeline.tsx` | `#/code/p/:id`: header with repo link and Env badge, seven-step pipeline with durations, log tails and Retry, sessions list and New session |
-| `CodeSidebar.tsx`, `CodeComposer.tsx` | Projects group above Sessions (status dot, `+` new session, nested sessions); home target picker lists projects with a proven env |
+| `ProjectView.tsx`, `PublishPipeline.tsx` | `#/code/p/:id`: header with repo link, source and Env badge, the server-ordered pipeline of the current kind with durations, log tails and Retry, the awaiting-merge banner (PR link, Check now), sessions list and New session (disabled while awaiting merge) |
+| `EnvVersionsCard.tsx` | Environment versions table (version, status, commit, size, proven, reason, expandable test baseline) and Rebuild |
+| `ImportProjectView.tsx` | `#/code/import`: GitHub connect card or owner select, searchable repo list with an `owner/name` fallback, branch, Import and onboard |
+| `CodeSidebar.tsx`, `CodeComposer.tsx` | Projects group above Sessions (status dot, lock while awaiting merge, header `+` to import, per-project `+` new session, nested sessions); home target picker lists projects with a proven env; the home screen links to import |
 
 ## Forward compatibility
 
 | Later phase | Builds on |
 |---|---|
-| P3 import | Reuses projects and `pkg/envbuilder` (Detect → Build → Prove) with the workspace seeded by a daemon-side clone |
-| P3 refresh / webhooks | Needs inbound reachability (or polling); a new commit/lockfile builds Env vN+1 through the same pipeline; running sessions keep their pinned version |
+| Webhooks / GitHub App | Would only replace the polling trigger; the rebuild pipeline and the merge gate stay the same |
+| Cross-session services | Services stay inside each project container today; connecting sessions of different microservices is deferred |
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4 process engine | PlanRuntime snapshots are the base for `pkg/process`; mode selector gains Factory |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
@@ -225,8 +281,10 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 `tests/codecloudsmoke` drives a freshly started daemon (no model required). Each phase registers its own stage file; `main.go` holds shared helpers.
 
 ```bash
-bash tests/codecloudsmoke/run.sh all          # github, lifecycle, preview, publish, runtime, ui, ui-projects, ui-session
-ASTONISH_CC_LLM=1 bash tests/codecloudsmoke/run.sh runtime   # adds a real Plan (graphPlanMode) model turn
+bash tests/codecloudsmoke/run.sh all          # github, import, lifecycle, preview, publish, rebuild, refresh, runtime, ui, ui-projects, ui-session
+ASTONISH_CC_LLM=1 bash tests/codecloudsmoke/run.sh runtime,import-agent   # adds a real Plan model turn and agent onboarding
 ```
 
-For `all`, `github` or `publish`, `run.sh` also builds and starts `tests/codecloudsmoke/fakegithub` (device flow, REST, `file://` bare remotes) and points the daemon at it via the `ASTONISH_GITHUB_*` variables. The `publish` stage publishes a session, waits for every pipeline step, clones the pushed repo on the host, checks that the fake token appears in no API body or repo file, boots a project session from Env v1 (install marker present without reinstall) and loads its preview. `run.sh` builds the binary, refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.
+For `all`, `github`, `publish`, `rebuild`, `import`, `import-agent` or `refresh`, `run.sh` also builds and starts `tests/codecloudsmoke/fakegithub` (device flow, REST incl. repos and pulls, `file://` bare remotes, `/__fake/seed` and `/__fake/merge`) and points the daemon at it via the `ASTONISH_GITHUB_*` variables. The `publish` stage publishes a session, waits for every pipeline step, clones the pushed repo on the host, checks that the fake token appears in no API body or repo file, boots a project session from Env v1 (install marker present without reinstall) and loads its preview. `run.sh` builds the binary, refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.
+
+P3 stages: `rebuild` (publish → Rebuild → Env v2 proven, v1 superseded, a session on v2 serves the new page, project delete removes it); `import` (seed a repo with only `start-services.sh` → import → awaiting merge with a PR and blocked sessions → fake merge → Env v1, main contains `.astonish/env.yaml`, a session serves the page); `refresh` (`ASTONISH_CODE_REFRESH_INTERVAL=5s`: an app-only host commit only updates `remoteSha`; an `env.yaml` commit produces Env v2 `env.yaml changed` with no API call); `import-agent` runs the onboarding agent and is skipped unless `ASTONISH_CC_LLM=1`.

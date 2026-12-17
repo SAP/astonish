@@ -617,33 +617,51 @@ func (j *codeJob) stepCodify(ctx context.Context, p *store.CodeProject, log func
 		return fmt.Errorf("read the commit: %w", err)
 	}
 	defer cleanup()
-	if files[envbuilder.RecipePath] {
-		raw, err := read(envbuilder.RecipePath)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", envbuilder.RecipePath, err)
-		}
-		r, err := envbuilder.ParseRecipe(raw)
-		if err != nil {
-			return fmt.Errorf("%s is invalid: %w", envbuilder.RecipePath, err)
-		}
-		st.recipe = r
+	r, fromFile, err := codeRecipeFromFiles(files, read)
+	if err != nil {
+		return err
+	}
+	st.recipe = r
+	if fromFile {
 		log("Using " + envbuilder.RecipePath + " from the commit")
 	} else {
-		st.recipe = envbuilder.Detect(files, read)
 		log("No " + envbuilder.RecipePath + " in the commit; detected the environment from its files")
 	}
 	if raw, err := st.recipe.Marshal(); err == nil {
 		log(string(raw))
 	}
 	st.envHash = st.recipe.Hash()
-	st.lockHash = envbuilder.LockHash(func(path string) ([]byte, bool) {
+	st.lockHash = codeLockHashFromFiles(files, read)
+	return nil
+}
+
+// codeRecipeFromFiles returns the commit's recipe: its .astonish/env.yaml
+// when present (invalid fails), otherwise one detected from its files.
+// fromFile reports which.
+func codeRecipeFromFiles(files map[string]bool, read func(string) ([]byte, error)) (r *envbuilder.Recipe, fromFile bool, err error) {
+	if files[envbuilder.RecipePath] {
+		raw, err := read(envbuilder.RecipePath)
+		if err != nil {
+			return nil, true, fmt.Errorf("read %s: %w", envbuilder.RecipePath, err)
+		}
+		r, err := envbuilder.ParseRecipe(raw)
+		if err != nil {
+			return nil, true, fmt.Errorf("%s is invalid: %w", envbuilder.RecipePath, err)
+		}
+		return r, true, nil
+	}
+	return envbuilder.Detect(files, read), false, nil
+}
+
+// codeLockHashFromFiles hashes the commit's lockfiles.
+func codeLockHashFromFiles(files map[string]bool, read func(string) ([]byte, error)) string {
+	return envbuilder.LockHash(func(path string) ([]byte, bool) {
 		if !files[path] {
 			return nil, false
 		}
 		b, err := read(path)
 		return b, err == nil
 	})
-	return nil
 }
 
 func (j *codeJob) templateSlug(p *store.CodeProject) string {

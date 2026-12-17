@@ -643,6 +643,9 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 			slog.Info("code project session: link origin", "session", meta.ID, "error", err)
 		}
 		codeRunBootstrap(r.Context(), pool, meta.ID)
+		if token, err := codeGitHubTokenFn(r); err == nil {
+			codeSessionStartRefresh(r.Context(), ps, pool, p, token)
+		}
 	}
 	resp := codeSessionView(r.Context(), r, pool, meta)
 	if provErr != nil {

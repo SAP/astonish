@@ -317,7 +317,8 @@ func codeCheckMergeGate(ctx context.Context, ps store.CodeProjectStore, pool san
 }
 
 // CodeProjectCheckHandler handles POST /api/code/projects/{id}/check: check
-// the onboarding PR of an awaiting project now.
+// the onboarding PR of an awaiting project, or the default branch of a
+// published one (rebuilding when its recipe or lockfiles changed), now.
 func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 	ps, ok := codeRequireProjectStore(w, r)
 	if !ok {
@@ -330,7 +331,7 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 	if !codeRequireProjectActor(w, r, p, true) {
 		return
 	}
-	if p.Status == store.CodeProjectAwaitingMerge {
+	if p.Status == store.CodeProjectAwaitingMerge || codeRebuildable(p) {
 		token, err := codeGitHubTokenFn(r)
 		if err != nil || token == "" {
 			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
@@ -341,8 +342,14 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		codeMergeChecks.Store(p.ID, time.Now())
-		if err := codeCheckMergeGate(r.Context(), ps, pool, p, token, effectiveUserID(r)); err != nil && !errors.Is(err, errCodeJobRunning) {
+		if p.Status == store.CodeProjectAwaitingMerge {
+			codeMergeChecks.Store(p.ID, time.Now())
+			err = codeCheckMergeGate(r.Context(), ps, pool, p, token, effectiveUserID(r))
+		} else {
+			codeRefreshEvaluated.Delete(p.ID)
+			err = codeRefreshProject(r.Context(), ps, pool, p, token)
+		}
+		if err != nil && !errors.Is(err, errCodeJobRunning) {
 			respondError(w, http.StatusBadGateway, codeScrub(err.Error(), token))
 			return
 		}

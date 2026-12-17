@@ -56,6 +56,10 @@ case ",${STAGES}," in
     ;;
 esac
 
+# Short Code Cloud refresh interval so the refresh stage sees upstream
+# commits within seconds.
+export ASTONISH_CODE_REFRESH_INTERVAL="${ASTONISH_CODE_REFRESH_INTERVAL:-5s}"
+
 "$BIN" daemon run --port "$PORT" >"$LOG" 2>&1 &
 DAEMON_PID=$!
 cleanup() {

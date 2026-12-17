@@ -438,6 +438,32 @@ func codeHostFetchBundle(ctx context.Context, cloneURL, branch, token string) (b
 	return out, sha, nil
 }
 
+// codeHostRemoteHeadFn is the test seam for codeHostRemoteHead.
+var codeHostRemoteHeadFn = codeHostRemoteHead
+
+// codeHostRemoteHead returns the tip sha of branch at cloneURL via
+// `git ls-remote` on the host (askpass auth, token scrubbed from errors).
+func codeHostRemoteHead(ctx context.Context, cloneURL, branch, token string) (string, error) {
+	if cloneURL == "" || branch == "" {
+		return "", errors.New("clone URL and branch are required")
+	}
+	g, cleanup, err := newCodeHostGitEnv(token)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	out, err := g.run(ctx, "-c", "credential.helper=", "ls-remote", cloneURL, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "refs/heads/"+branch && codeHexSHARe.MatchString(f[0]) {
+			return f[0], nil
+		}
+	}
+	return "", fmt.Errorf("branch %s not found", branch)
+}
+
 // codeBundleFileLimit bounds a single file read from a bundle (1 MiB).
 const codeBundleFileLimit = 1 << 20
 

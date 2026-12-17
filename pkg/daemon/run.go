@@ -1138,6 +1138,14 @@ func Run(cfg RunConfig) error {
 	// fleet session metadata is written to the file-based store instead.
 	var fleetSessionStore store.SessionStore
 
+	// Code Cloud refresh loop: rebuild project environments whose recipe or
+	// lockfiles changed upstream and resume merged onboarding PRs.
+	if daemonMode != config.DaemonModeAPI {
+		if interval := codeCloudRefreshInterval(); interval > 0 {
+			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
+		}
+	}
+
 	if appCfg.Scheduler.IsSchedulerEnabled() && daemonMode != config.DaemonModeAPI {
 		schedulerStarted := time.Now()
 		// Platform mode: use the multi-tenant scheduler that iterates

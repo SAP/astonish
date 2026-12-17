@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act, waitFor } from '@testing-library/react'
 import App from '../../App'
+import { teamFetch } from '../../api/teamContext'
 
 // Mock all heavyweight child components to isolate App rendering
-vi.mock('../TopBar', () => ({ default: (props: any) => <div data-testid="top-bar">TopBar</div> }))
+vi.mock('../TopBar', () => ({ default: (props: any) => <div data-testid="top-bar" data-user={props.user?.id || ''}>TopBar</div> }))
 vi.mock('../Sidebar', () => ({ default: () => <div data-testid="sidebar">Sidebar</div> }))
 vi.mock('../FlowCanvas', () => ({ default: () => <div data-testid="flow-canvas">FlowCanvas</div> }))
 vi.mock('../ChatPanel', () => ({ default: () => <div data-testid="chat-panel">ChatPanel</div> }))
@@ -130,6 +131,59 @@ beforeEach(() => {
 })
 
 describe('App', () => {
+  it('keeps an open session mounted in no-auth mode after the refresh interval and an unrelated 401', async () => {
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      const url = String(input)
+      if (url === '/api/auth/setup-status') return Promise.resolve({ ok: true, json: async () => ({ auth_mode: 'none' }) } as Response)
+      if (url === '/api/auth/me') return Promise.resolve({ ok: true, json: async () => ({ user: { id: 'u' }, org: { slug: 'local' }, team: 'general' }) } as Response)
+      if (url === '/api/auth/refresh' || url === '/api/test/external') return Promise.resolve(new Response('', { status: 401 }))
+      return original(input, init)
+    })
+    const intervals = vi.spyOn(globalThis, 'setInterval')
+    render(<App />)
+    const session = await screen.findByTestId('studio-chat')
+    await waitFor(() => expect(screen.getByTestId('top-bar')).toHaveAttribute('data-user', 'u'))
+    const draft = document.createElement('textarea')
+    session.appendChild(draft)
+    draft.value = 'unfinished draft'
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve() })
+      expect(intervals.mock.calls.some(([, delay]) => delay === 12 * 60 * 1000)).toBe(false)
+      expect(screen.getByTestId('studio-chat')).toBe(session)
+      expect(draft.value).toBe('unfinished draft')
+      await act(async () => { await teamFetch('/api/test/external') })
+      expect(screen.getByTestId('studio-chat')).toBe(session)
+      expect(draft.value).toBe('unfinished draft')
+      expect(vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => url === '/api/auth/refresh')).toHaveLength(0)
+    } finally {
+      intervals.mockRestore()
+    }
+  })
+  it('still refreshes and shows the login gate after a failed refresh in builtin mode', async () => {
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      const url = String(input)
+      if (url === '/api/auth/setup-status') return Promise.resolve({ ok: true, json: async () => ({ auth_mode: 'builtin' }) } as Response)
+      if (url === '/api/auth/me') return Promise.resolve({ ok: true, json: async () => ({ user: { id: 'u' }, org: { slug: 'local' }, team: 'general' }) } as Response)
+      if (url === '/api/auth/refresh') return Promise.resolve(new Response('', { status: 401 }))
+      return original(input, init)
+    })
+    const intervals = vi.spyOn(globalThis, 'setInterval')
+    render(<App />)
+    await screen.findByTestId('studio-chat')
+    await waitFor(() => expect(screen.getByTestId('top-bar')).toHaveAttribute('data-user', 'u'))
+    try {
+      const refreshTimer = intervals.mock.calls.find(([, delay]) => delay === 12 * 60 * 1000)
+      expect(refreshTimer).toBeDefined()
+      await act(async () => { await (refreshTimer![0] as () => Promise<void>)() })
+      expect(screen.queryByTestId('studio-chat')).not.toBeInTheDocument()
+      expect(vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => url === '/api/auth/refresh')).toHaveLength(1)
+    } finally {
+      intervals.mockRestore()
+    }
+  })
+
   it.each([
     ['enabled', { bots_ui_enabled: true }, true],
     ['disabled', { bots_ui_enabled: false }, false],

@@ -18,7 +18,7 @@ import { omitEmptySensitiveEnv } from './components/credentials/credentialPlaceh
 import { useTheme } from './hooks/useTheme'
 import { useAuth } from './hooks/useAuth'
 import { useHashRouter, buildPath } from './hooks/useHashRouter'
-import { setActiveTeam as setActiveTeamContext, getActiveTeam as getStoredTeam, onTeamRejected, onAuthExpired, teamFetch } from './api/teamContext'
+import { setActiveTeam as setActiveTeamContext, getActiveTeam as getStoredTeam, onTeamRejected, onAuthExpired, setTokenRefreshEnabled, teamFetch } from './api/teamContext'
 import { yamlToFlowAsync, extractLayout } from './utils/yamlToFlow'
 import { addStandaloneNode, addConnection, removeConnection, updateNode, orderYamlKeys } from './utils/flowToYaml'
 import { fetchAgents, fetchAgent, saveAgent, deleteAgent, fetchTools, checkMcpDependencies, installMcpServer, getMcpStoreServer, installInlineMcpServer, publishFlowToTeam, forkFlowToPersonal } from './api/agents'
@@ -98,6 +98,7 @@ function App() {
       .then(async res => {
         if (res.ok) {
           const status = await res.json()
+          setTokenRefreshEnabled(status.auth_mode !== 'none')
           setIsPlatformMode(true)
           setAuthMode(status.auth_mode || 'builtin')
         }
@@ -107,7 +108,7 @@ function App() {
   }, [])
 
   // Auth hook (only active in platform mode)
-  const auth = useAuth(isPlatformMode && isPlatformChecked ? true : false)
+  const auth = useAuth(isPlatformMode && isPlatformChecked, authMode !== 'none')
 
   // Re-resolve brand theme after login (user preference) or personal-mode boot.
   useEffect(() => {

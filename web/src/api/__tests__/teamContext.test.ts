@@ -5,6 +5,7 @@ import {
   setActiveTeam,
   onAuthExpired,
   onTeamRejected,
+  setTokenRefreshEnabled,
 } from '../teamContext'
 
 vi.mock('../auth', async (importOriginal) => {
@@ -28,6 +29,7 @@ describe('teamFetch auth refresh', () => {
 
   beforeEach(() => {
     setActiveTeam(null)
+    setTokenRefreshEnabled(true)
     onAuthExpired(() => {})
     onTeamRejected(() => {})
     fetchMock = vi.fn()
@@ -38,6 +40,18 @@ describe('teamFetch auth refresh', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     setActiveTeam(null)
+  })
+
+  it('returns a 401 without refreshing or expiring the local session when token refresh is disabled', async () => {
+    setTokenRefreshEnabled(false)
+    const expired = vi.fn()
+    onAuthExpired(expired)
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'external authorization required' }, 401))
+    const res = await teamFetch('/api/test/external')
+    expect(res.status).toBe(401)
+    expect(await res.json()).toEqual({ error: 'external authorization required' })
+    expect(refreshToken).not.toHaveBeenCalled()
+    expect(expired).not.toHaveBeenCalled()
   })
 
   it('returns non-401 responses unchanged without refreshing', async () => {

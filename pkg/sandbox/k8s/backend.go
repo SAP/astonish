@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -425,10 +426,17 @@ func (b *K8sBackend) PullArtifact(ctx context.Context, sessionID, path string) (
 }
 
 // ServerArchitecture returns the architecture of the Kubernetes cluster
-// nodes (normalized). In homogeneous clusters this matches the pods that
-// will be scheduled. We conservatively return "amd64" here; real deployments
-// that need arm64 can explicitly set Architecture in the BaseConfig via the UI.
+// nodes (normalized to "amd64" / "arm64"). Astonish's API/worker pods run
+// in the same cluster as the sandbox/template-builder pods, so in a
+// homogeneous cluster the process architecture matches the node
+// architecture that builder pods are scheduled on. Hard-coding "amd64"
+// made arm64 clusters (colima on Apple Silicon, Graviton) download the
+// amd64 KasmVNC .deb, which apt cannot install ("held broken packages").
+// Mixed-arch clusters can still set Architecture explicitly in BaseConfig.
 func (b *K8sBackend) ServerArchitecture() string {
+	if runtime.GOARCH == "arm64" {
+		return "arm64"
+	}
 	// Touch imports that this file provides for sibling .go files in the
 	// k8s package (the build environment here sometimes typechecks files
 	// in isolation). This keeps `make build` and CI green everywhere.

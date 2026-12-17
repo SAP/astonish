@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,84 +155,117 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 // the Bot worker held a personal-store transaction (PurgeDeleted ->
 // botMembership reads platform.db) deadlocked the daemon. Production SQLite
 // pools hold one connection each, so both paths must take the scope database
-// before platform.db.
+// before platform.db. Covers the read resolver and the upload commit barrier.
 func TestSessionFileBindingDoesNotDeadlockWithScopeTransaction(t *testing.T) {
 	for _, team := range []bool{false, true} {
-		t.Run(fmt.Sprint(team), func(t *testing.T) {
-			ctx := context.Background()
-			dir := t.TempDir()
-			_, db, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			must := func(e error) {
-				t.Helper()
-				if e != nil {
-					t.Fatal(e)
+		for _, upload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("team=%v/upload=%v", team, upload), func(t *testing.T) {
+				ctx := context.Background()
+				dir := t.TempDir()
+				_, db, err := NewPlatformServices(ctx, Config{DSN: filepath.Join(dir, "platform.db"), DataDir: dir})
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			org := &store.Organization{ID: uuid.NewString(), Slug: "files", Name: "Files", Status: "active"}
-			must(db.Organizations().Create(ctx, org))
-			must(db.ProvisionOrg(ctx, org.ID, org.Slug))
-			ods, err := db.ForOrg(org.Slug)
-			must(err)
-			user := &store.User{ID: uuid.NewString(), Email: "owner@example.com", DisplayName: "Owner", Status: "active"}
-			must(db.Users().Create(ctx, user))
-			must(db.Organizations().AddMember(ctx, user.ID, org.ID, "member"))
-			must(ods.ProvisionPersonalSchema(ctx, user.ID))
-			var sessions store.SessionStore = ods.ForUser(user.ID).Sessions()
-			slug := "eng"
-			if team {
-				tm := &store.Team{ID: uuid.NewString(), Slug: slug, Name: "Eng", SchemaName: "team_eng"}
-				must(ods.Teams().CreateTeam(ctx, tm))
-				must(ods.ProvisionTeam(ctx, tm.Slug))
-				must(ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: user.ID, TeamID: tm.ID, Role: "member"}))
-				sessions = ods.ForTeam(slug).Sessions()
-			}
-			ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, org.Slug), slug)
-			ctx, err = execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user.ID, OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
-			must(err)
-			id := uuid.NewString()
-			_, err = sessions.Create(ctx, &adksession.CreateRequest{AppName: "chat", UserID: user.ID, SessionID: id})
-			must(err)
-			bs := sessions.(store.SessionFileBindingStore)
-			var scope *sessionFileScope
-			if team {
-				scope = sessions.(*teamSessionStore).fileScope
-			} else {
-				scope = sessions.(*personalSessionStore).fileScope
-			}
+				// Cleanups run LIFO: the Bot transaction registered below is
+				// rolled back before Close, so a regression fails fast instead
+				// of hanging in Close until the go test timeout.
+				t.Cleanup(func() { db.Close() })
+				must := func(e error) {
+					t.Helper()
+					if e != nil {
+						t.Fatal(e)
+					}
+				}
+				org := &store.Organization{ID: uuid.NewString(), Slug: "files", Name: "Files", Status: "active"}
+				must(db.Organizations().Create(ctx, org))
+				must(db.ProvisionOrg(ctx, org.ID, org.Slug))
+				ods, err := db.ForOrg(org.Slug)
+				must(err)
+				user := &store.User{ID: uuid.NewString(), Email: "owner@example.com", DisplayName: "Owner", Status: "active"}
+				must(db.Users().Create(ctx, user))
+				must(db.Organizations().AddMember(ctx, user.ID, org.ID, "member"))
+				must(ods.ProvisionPersonalSchema(ctx, user.ID))
+				var sessions store.SessionStore = ods.ForUser(user.ID).Sessions()
+				slug := "eng"
+				if team {
+					tm := &store.Team{ID: uuid.NewString(), Slug: slug, Name: "Eng", SchemaName: "team_eng"}
+					must(ods.Teams().CreateTeam(ctx, tm))
+					must(ods.ProvisionTeam(ctx, tm.Slug))
+					must(ods.Teams().AddMember(ctx, &store.TeamMembership{UserID: user.ID, TeamID: tm.ID, Role: "member"}))
+					sessions = ods.ForTeam(slug).Sessions()
+				}
+				ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, org.Slug), slug)
+				ctx, err = execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: user.ID, OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
+				must(err)
+				id := uuid.NewString()
+				_, err = sessions.Create(ctx, &adksession.CreateRequest{AppName: "chat", UserID: user.ID, SessionID: id})
+				must(err)
+				b := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "files", OrgID: org.Slug, ResourceScope: store.FileResourceUser, OwnerID: user.ID, ResourceID: id, Generation: uuid.NewString()}
+				if team {
+					b.ResourceScope = store.FileResourceTeam
+					b.OwnerID = slug
+				}
+				bs := sessions.(store.SessionFileBindingStore)
+				_, err = bs.BindSessionFiles(ctx, id, b)
+				must(err)
+				gate := sessions.(interface {
+					WithSessionFileCommit(context.Context, store.FileStorageBinding, func() error) error
+				})
+				var scope *sessionFileScope
+				if team {
+					scope = sessions.(*teamSessionStore).fileScope
+				} else {
+					scope = sessions.(*personalSessionStore).fileScope
+				}
+				platformDB := scope.org.parentStore.platformDB
 
-			// Bot-worker shape: hold the scope database's only connection in a
-			// transaction, then read platform.db (botMembership).
-			botTx, err := scope.db.BeginTx(ctx, nil)
-			must(err)
-			resolved := make(chan error, 1)
-			go func() {
-				_, err := bs.GetSessionFileBinding(ctx, id)
-				resolved <- err
-			}()
-			time.Sleep(100 * time.Millisecond) // let the resolver claim what it takes first
-			membership := make(chan error, 1)
-			go func() {
-				var n int
-				membership <- scope.org.parentStore.platformDB.QueryRowContext(context.Background(), `SELECT count(*) FROM users`).Scan(&n)
-			}()
-			select {
-			case err := <-membership:
+				// Bot-worker shape: hold the scope database's only connection in
+				// a transaction, then read platform.db (botMembership).
+				botTx, err := scope.db.BeginTx(ctx, nil)
 				must(err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("deadlock: Bot transaction cannot read platform.db while a session file binding is resolved")
-			}
-			must(botTx.Rollback())
-			select {
-			case err := <-resolved:
-				must(err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("session file binding never resolved")
-			}
-		})
+				var rollbackOnce sync.Once
+				rollback := func() { rollbackOnce.Do(func() { _ = botTx.Rollback() }) }
+				t.Cleanup(rollback)
+				waits := scope.db.Stats().WaitCount
+				resolved := make(chan error, 1)
+				go func() {
+					if upload {
+						resolved <- gate.WithSessionFileCommit(ctx, b, func() error { return nil })
+						return
+					}
+					_, err := bs.GetSessionFileBinding(ctx, id)
+					resolved <- err
+				}()
+				// Under either lock order the resolver ends up queued on the
+				// scope connection; once it is, whatever it took first is held.
+				deadline := time.Now().Add(5 * time.Second)
+				for scope.db.Stats().WaitCount == waits {
+					if time.Now().After(deadline) {
+						t.Fatal("resolver never queued on the scope database connection")
+					}
+					time.Sleep(time.Millisecond)
+				}
+				membership := make(chan error, 1)
+				go func() {
+					var n int
+					membership <- platformDB.QueryRowContext(context.Background(), `SELECT count(*) FROM users`).Scan(&n)
+				}()
+				select {
+				case err := <-membership:
+					must(err)
+				case <-time.After(5 * time.Second):
+					rollback()
+					t.Fatal("deadlock: Bot transaction cannot read platform.db while a session file binding is resolved")
+				}
+				rollback()
+				select {
+				case err := <-resolved:
+					must(err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("session file binding never resolved")
+				}
+			})
+		}
 	}
 }
 

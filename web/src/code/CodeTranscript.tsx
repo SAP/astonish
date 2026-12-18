@@ -19,6 +19,8 @@ export interface CodeTranscriptProps {
   loading: boolean
   starting: boolean
   container?: string
+  /** What the container is built from, e.g. "Env v1" or "@base". */
+  source?: string
   onApprovePlan: () => void
   onApproval: (option: string) => void
   /** Answers an ask_user question; the answer is sent as the next user turn. */
@@ -26,9 +28,11 @@ export interface CodeTranscriptProps {
   onRetry?: () => void
 }
 
-const STARTING_STEPS = ['Provisioning @base container', 'Preparing workspace', 'Indexing for code intelligence']
+function startingSteps(source: string): string[] {
+  return [`Provisioning ${source} container`, 'Preparing workspace', 'Indexing for code intelligence']
+}
 
-function StartingCard() {
+function StartingCard({ source }: { source: string }) {
   return (
     <div className="mx-auto mt-10 w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-sm" role="status">
       <div className="mb-4 flex items-center gap-3">
@@ -39,7 +43,7 @@ function StartingCard() {
         </div>
       </div>
       <ol className="space-y-2.5">
-        {STARTING_STEPS.map((step, i) => (
+        {startingSteps(source).map((step, i) => (
           <li key={step} className="flex items-center gap-2.5 text-xs text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin text-primary" style={{ animationDelay: `${i * 150}ms` }} aria-hidden />
             {step}
@@ -70,7 +74,7 @@ function AgentBubble({ content }: { content: string }) {
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting, container, onApprovePlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting, container, source = '@base', onApprovePlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -196,7 +200,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           {loading ? (
             <div className="flex justify-center py-16"><Loader2 className="size-5 animate-spin text-primary" aria-label="Loading" /></div>
           ) : messages.length === 0 && starting ? (
-            <StartingCard />
+            <StartingCard source={source} />
           ) : messages.length === 0 ? (
             <p className="py-16 text-center text-sm text-muted-foreground">Describe what to build — the agent works inside this session's container.</p>
           ) : (

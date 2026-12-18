@@ -24,6 +24,8 @@ const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
 export interface SandboxPanelProps {
   sessionId: string
   container?: string
+  /** What the container was built from, e.g. "Env v1" or "@base". */
+  source?: string
   theme: 'dark' | 'light'
   running: boolean
   refreshSignal: number
@@ -35,7 +37,7 @@ export interface SandboxPanelProps {
   onGitChanged?: () => void
 }
 
-export default function SandboxPanel({ sessionId, container, theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged }: SandboxPanelProps) {
   const [tab, setTab] = useState<SandboxTabId>(SandboxTab.Preview)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
   const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([SandboxTab.Preview]))
@@ -71,7 +73,7 @@ export default function SandboxPanel({ sessionId, container, theme, running, ref
         <span className="flex size-6 items-center justify-center rounded-md bg-muted text-muted-foreground"><Server className="size-3.5" aria-hidden /></span>
         <div className="min-w-0">
           <p className="truncate font-mono text-[11px] text-foreground" title={container}>{container || 'session container'}</p>
-          <p className="text-[10px] text-muted-foreground">from @base · isolated</p>
+          <p className="text-[10px] text-muted-foreground">from {source} · isolated</p>
         </div>
       </div>
       <div role="tablist" aria-label="Sandbox views" className="flex gap-1 border-b border-border px-2">

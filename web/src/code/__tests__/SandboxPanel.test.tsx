@@ -31,6 +31,12 @@ describe('SandboxPanel', () => {
     expect(screen.getByText('from @base · isolated')).toBeInTheDocument()
   })
 
+  it('shows the env version a project session was built from', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} source="Env v1" running />)
+    expect(await screen.findByText('from Env v1 · isolated')).toBeInTheDocument()
+  })
+
   it('renders a detected port in an iframe using the token preview URL', async () => {
     fetchCodePorts.mockResolvedValue({ status: 'running', ports: [{ port: 5173, url: 'http://c-5173.localhost:9393/', previewUrl: 'http://c-5173.localhost:9393/__astonish_preview?t=x' }] })
     render(<SandboxPanel {...base} running />)

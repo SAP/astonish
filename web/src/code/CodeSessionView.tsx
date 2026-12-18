@@ -68,6 +68,9 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const running = session.status === 'running'
   const pill = STATUS_PILL[session.status] ?? STATUS_PILL.running
   const bound = !!session.projectId
+  // Project sessions bound to Env vN boot from that env's layer chain;
+  // everything else (standalone, origin, no env yet) boots from @base.
+  const containerSource = session.envVersion ? `Env v${session.envVersion}` : '@base'
   const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : session.role === 'origin' ? 'project · origin' : 'project · no environment'
   const publishBlocked = paused ? 'Resume the session to publish' : chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : ''
 
@@ -192,6 +195,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             loading={chat.loading}
             starting={session.status === 'starting'}
             container={session.container}
+            source={containerSource}
             onApprovePlan={() => chat.approvePlan(autoApprove)}
             onApproval={opt => chat.respondApproval(opt, autoApprove)}
             onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
@@ -229,6 +233,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
               <SandboxPanel
                 sessionId={session.id}
                 container={session.container}
+                source={containerSource}
                 theme={theme}
                 running={!paused}
                 refreshSignal={refreshSignal}

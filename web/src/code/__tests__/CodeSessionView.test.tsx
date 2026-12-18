@@ -10,7 +10,7 @@ const chat = {
   send: vi.fn(), stop: vi.fn(), approvePlan: vi.fn(), respondApproval: vi.fn(), answerQuestion: vi.fn(),
 }
 vi.mock('../useCodeChat', () => ({ default: () => chat }))
-vi.mock('../SandboxPanel', () => ({ default: ({ running }: { running: boolean }) => <div data-testid="sandbox">{running ? 'running' : 'stopped'}</div> }))
+vi.mock('../SandboxPanel', () => ({ default: ({ running, source }: { running: boolean; source?: string }) => <div data-testid="sandbox" data-source={source}>{running ? 'running' : 'stopped'}</div> }))
 const deleteCodeSession = vi.fn()
 vi.mock('@/api/code', async (orig) => ({
   ...(await orig<typeof import('@/api/code')>()),
@@ -168,5 +168,15 @@ describe('CodeSessionView', () => {
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     await waitFor(() => expect(getCodeProject).toHaveBeenCalledTimes(2))
     expect(screen.queryByTestId('setup-banner')).toBeNull()
+  })
+
+  it('labels the container with the env a project session boots from', () => {
+    const { unmount } = render(<CodeSessionView session={{ ...session('starting'), projectId: 'p1', envVersion: 1, role: 'project' }} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByText('Provisioning Env v1 container')).toBeInTheDocument()
+    expect(screen.getByTestId('sandbox')).toHaveAttribute('data-source', 'Env v1')
+    unmount()
+    render(<CodeSessionView session={session('starting')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByText('Provisioning @base container')).toBeInTheDocument()
+    expect(screen.getByTestId('sandbox')).toHaveAttribute('data-source', '@base')
   })
 })

@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/SAP/astonish/pkg/envbuilder"
+	"github.com/SAP/astonish/pkg/githubclient"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -123,6 +124,7 @@ func codeSetupView(ctx context.Context, ps store.CodeProjectStore, p *store.Code
 		v := CodeSetupStepView{
 			ID: id, Title: codeSetupTitles[id], Status: st.Status, Advice: string(advice), Reason: reason,
 			SessionID: st.SessionID, StartedAt: st.StartedAt, CompletedAt: st.CompletedAt, Note: st.Note,
+			Branch: st.Branch, PRNumber: st.PRNumber, PRURL: st.PRURL,
 		}
 		if v.Status != store.CodeSetupDone && codeSetupDerivedDone(p, env, id) {
 			v.Status = store.CodeSetupDone
@@ -235,6 +237,7 @@ func CodeSetupStartHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	codeRefreshRepoMap(r, ps, p)
 	now := time.Now().UTC()
 	if _, err := codeSetPersistStep(r.Context(), ps, p.ID, step, func(st *store.CodeSetupStepState) {
 		*st = store.CodeSetupStepState{Status: store.CodeSetupInProgress, SessionID: meta.ID, StartedAt: &now}
@@ -243,12 +246,79 @@ func CodeSetupStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provErr := codePrepareProjectSession(r, ps, pool, p, meta.ID)
+	if provErr == nil {
+		branch := codeSetupBranch(step, meta.ID)
+		if err := codeCheckoutSetupBranch(r.Context(), pool.GetBackend(), meta.ID, codeWorkspace(pool), branch); err != nil {
+			provErr = err
+		} else {
+			_, _ = codeSetPersistStep(r.Context(), ps, p.ID, step, func(st *store.CodeSetupStepState) { st.Branch = branch })
+		}
+	}
 	resp := codeSessionView(r.Context(), r, pool, meta)
 	if provErr != nil {
 		slog.Warn("code setup session provisioning failed", "session", meta.ID, "error", provErr)
 		resp.Status, resp.Error = CodeSessionError, provErr.Error()
 	}
 	respondJSON(w, http.StatusCreated, CodeSetupStartResponse{Session: resp, Kickoff: codeSetupKickoffs[step]})
+}
+
+// codeRefreshRepoMap recomputes the repo map from the default branch tip
+// when a setup step starts, so the step sees the current repository (and
+// maps written by older versions gain new fields). Best effort.
+func codeRefreshRepoMap(r *http.Request, ps store.CodeProjectStore, p *store.CodeProject) {
+	token, _ := codeGitHubTokenFn(r)
+	branch := p.DefaultBranch
+	if branch == "" {
+		branch = "main"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
+	defer cancel()
+	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, token)
+	if err != nil {
+		slog.Info("code setup: refresh repo map", "project", p.ID, "error", codeScrub(err.Error(), token))
+		return
+	}
+	defer os.Remove(bundle)
+	m := codeRepoMapFromBundle(ctx, bundle, sha)
+	if m.Error != "" && m.FileCount == 0 {
+		return
+	}
+	cur, err := ps.GetProject(r.Context(), p.ID)
+	if err != nil {
+		return
+	}
+	cur.Setup.RepoMap = m
+	if err := ps.UpdateProject(r.Context(), cur); err == nil {
+		p.Setup.RepoMap = m
+	}
+}
+
+// codeSetupBranch is the session's own branch for a setup step. Setup work
+// never lands on the default branch directly; Save opens a pull request.
+func codeSetupBranch(step store.CodeSetupStepID, sessionID string) string {
+	id := sessionID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return "astonish/" + string(step) + "-" + id
+}
+
+// codeCheckoutSetupBranch creates (or switches to) branch in the session
+// checkout, starting from the current commit. Idempotent.
+func codeCheckoutSetupBranch(ctx context.Context, backend sandbox.Backend, sessionID, ws, branch string) error {
+	if !codeValidBranch(branch) {
+		return fmt.Errorf("invalid setup branch %q", branch)
+	}
+	b := shellQuote(branch)
+	script := "cd " + shellQuote(ws) + " && if git rev-parse -q --verify \"refs/heads/\"" + b + " >/dev/null; then git checkout -q " + b + "; else git checkout -q -b " + b + "; fi"
+	res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}})
+	if err != nil {
+		return fmt.Errorf("create branch %s: %w", branch, err)
+	}
+	if res != nil && res.ExitCode != 0 {
+		return fmt.Errorf("create branch %s: %s", branch, strings.TrimSpace(string(res.Stderr)))
+	}
+	return nil
 }
 
 // codeSetupChecker runs completion checks for one step session.
@@ -291,7 +361,7 @@ func (c codeSetupChecker) check(ctx context.Context, p *store.CodeProject, step 
 		if p.Setup.Step(step).Status == store.CodeSetupDone {
 			return true, fmt.Sprintf("Env v%d is ready", p.CurrentEnv)
 		}
-		return false, "Call save_environment to build and prove the environment"
+		return false, "Ask the user to test the app and click Save as environment"
 	case store.CodeSetupPreview:
 		if _, code, err := run(cd + "test -f " + shellQuote(envbuilder.StartScript)); err != nil || code != 0 {
 			return false, "Add " + envbuilder.StartScript + " that starts the app"
@@ -310,7 +380,7 @@ func (c codeSetupChecker) check(ctx context.Context, p *store.CodeProject, step 
 				return true, fmt.Sprintf("Env v%d runs the checks", p.CurrentEnv)
 			}
 		}
-		return false, "Add smoke/test to env.yaml and save the environment"
+		return false, "Add smoke/test to env.yaml, then ask the user to click Save as environment"
 	case store.CodeSetupRefresh:
 		branch := p.DefaultBranch
 		if branch == "" {
@@ -581,41 +651,50 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	b.WriteString("This session works on one optional setup step of the project " + p.RepoOwner + "/" + p.RepoName + " (default branch " + branch + "). The repository is checked out in " + workspace + ".\n")
 	b.WriteString("Repository map (computed statically, nothing was run):\n")
 	b.WriteString(codeSetupRepoMapYAML(p.Setup.RepoMap))
+	setupBranch := p.Setup.Step(step).Branch
+	if setupBranch == "" {
+		setupBranch = codeSetupBranch(step, "<session>")
+	}
+	b.WriteString("Git: this session works on its own branch " + setupBranch + ", never on " + branch + ". Do not commit, push, merge or switch branches yourself. When the user clicks Save, Astonish commits everything on this branch, pushes it and opens a pull request into " + branch + ".\n")
+	if m := p.Setup.RepoMap; m != nil && len(m.DockerHints) > 0 {
+		b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must be able to run Docker containers itself. If yes, record `requires: [docker]` in .astonish/env.yaml and tell them which parts need it; never mount or reach a host Docker socket.\n")
+	}
 	switch step {
 	case store.CodeSetupUnderstand:
 		b.WriteString(strings.Join([]string{
 			"Goal: help the user understand the project and record it in AGENTS.md.",
 			"- Survey the structure with cheap reads only (manifests, CI files, README, entry points). Do not build or install anything.",
 			"- Write or update a concise AGENTS.md at the repository root: stack, layout, build/test/run commands, conventions.",
-			"- Commit it and push with git_push, then call setup_step_complete.",
+			"- Then ask the user to review it and click Mark step done (or call setup_step_complete when they confirm).",
 		}, "\n"))
 	case store.CodeSetupEnvironment:
 		b.WriteString(strings.Join([]string{
 			"Goal: make this project's environment reproducible so new sessions start ready to run.",
 			"1. First present the projects and services from the map and ask the user which to set up. For a single project, confirm briefly. In a monorepo, never set everything up without asking.",
 			"2. Install only what the chosen projects need inside this container, including services such as Postgres or Redis (they run in this same container).",
-			"3. Prefer installing dependencies over full builds; build only what is needed to start the app.",
+			"3. Prefer installing dependencies over full builds; build only what is needed to start the app. Run long commands in the background and poll.",
 			"4. Start the app and confirm its ports answer (curl http://localhost:<port>).",
-			"5. Write .astonish/env.yaml (version 1: packages, install, build, start, ready ports, optional smoke checks and test command, non-secret env only) and an idempotent .astonish/start-services.sh that reflect exactly what worked. Never write secrets.",
-			"6. Commit, then call save_environment: it pushes this branch and builds the environment in a clean container from the recipe. If the build or proof fails, read the error, fix the recipe and call save_environment again.",
+			"5. Write .astonish/env.yaml (version 1: packages, install, build, start, ready ports, optional smoke checks and test command, requires, non-secret env only) and an idempotent .astonish/start-services.sh that reflect exactly what worked. Never write secrets.",
+			"6. Stop and hand over: tell the user what runs where and what to check in Preview and the terminal, then ask them to click Save as environment when it works for them. Saving commits this branch, pushes it, opens a pull request and builds the environment in a clean container.",
+			"7. After the user saves, use environment_status to follow the build. If it fails, read the failed step's error, fix the recipe and ask the user to save again.",
 		}, "\n"))
 	case store.CodeSetupPreview:
 		b.WriteString(strings.Join([]string{
 			"Goal: make the app reachable through the live preview.",
 			"- Make sure .astonish/start-services.sh starts the app bound to 0.0.0.0 on a fixed port, then run it.",
-			"- Confirm the port answers, then call setup_step_complete.",
+			"- Confirm the port answers, ask the user to check the Preview tab, then call setup_step_complete.",
 		}, "\n"))
 	case store.CodeSetupChecks:
 		b.WriteString(strings.Join([]string{
 			"Goal: let every new environment prove itself.",
 			"- From what you verified, add `smoke:` entries (port, path, expect) and a `test:` command to .astonish/env.yaml.",
-			"- Commit, then call save_environment so the next proof runs them.",
+			"- Ask the user to click Save as environment so the next proof runs them; follow the build with environment_status.",
 		}, "\n"))
 	case store.CodeSetupRefresh:
 		b.WriteString(strings.Join([]string{
 			"Goal: keep the environment in step with the default branch.",
 			"- Explain that once .astonish/ is on " + branch + ", Astonish rebuilds the environment when env.yaml or lockfiles change there; until then it follows the branch the environment was built from.",
-			"- Push this branch with git_push and help the user open a pull request: " + strings.TrimSuffix(p.RepoURL, "/") + "/compare/" + branch + "...<this branch>.",
+			"- Use environment_status to find the pull request Save opened, and help the user get it reviewed and merged.",
 			"- Then call setup_step_complete; it reports whether the recipe already reached " + branch + ".",
 		}, "\n"))
 	}
@@ -636,9 +715,41 @@ func codeCloudSetupSessionContext(r *http.Request, sessionID, workspace string) 
 // CodeSetupCompleteArgs are the arguments of setup_step_complete (none).
 type CodeSetupCompleteArgs struct{}
 
-// CodeSaveEnvironmentArgs are the arguments of save_environment.
-type CodeSaveEnvironmentArgs struct {
-	Message string `json:"message,omitempty" jsonschema:"Commit message for uncommitted changes (they are committed before the branch is pushed)."`
+// codeEnvironmentStatus summarises the environment build for the agent.
+func codeEnvironmentStatus(p *store.CodeProject, sessionID string) map[string]any {
+	out := map[string]any{"currentEnv": p.CurrentEnv, "projectStatus": p.Status}
+	if p.Publish.Kind != "" {
+		run := map[string]any{"kind": p.Publish.Kind, "targetVersion": p.Publish.TargetVersion, "fromThisSession": p.Publish.SyncSessionID == sessionID}
+		var steps []map[string]any
+		for _, st := range codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps) {
+			e := map[string]any{"id": st.ID, "status": st.Status}
+			if st.Error != "" {
+				e["error"] = st.Error
+			}
+			if st.Status == store.CodeStepFailed || st.Status == store.CodeStepRunning {
+				tail := st.Log
+				if len(tail) > 3000 {
+					tail = tail[len(tail)-3000:]
+				}
+				e["logTail"] = tail
+			}
+			steps = append(steps, e)
+		}
+		run["steps"] = steps
+		if p.Publish.PushError != "" {
+			run["pushError"] = p.Publish.PushError
+		}
+		if p.Publish.PRURL != "" {
+			run["pullRequest"] = p.Publish.PRURL
+		}
+		out["lastRun"] = run
+	}
+	for _, id := range store.CodeSetupSteps() {
+		if st := p.Setup.Step(id); st.SessionID == sessionID {
+			out["setupStep"] = map[string]any{"id": id, "status": st.Status, "branch": st.Branch, "pullRequest": st.PRURL, "note": st.Note}
+		}
+	}
+	return out
 }
 
 // codeSetupTools returns the setup tools of a setup step session (nil for
@@ -649,9 +760,7 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	if !ok || pool == nil || pool.GetBackend() == nil {
 		return nil
 	}
-	base := context.WithoutCancel(r.Context())
 	token, _ := codeGitHubTokenFn(r)
-	author := effectiveUserID(r)
 	projectID := p.ID
 	c := codeSetupChecker{ps: ps, backend: pool.GetBackend(), pool: pool, ws: codeWorkspace(pool), sessionID: sessionID, token: token}
 	complete, err := functiontool.New(functiontool.Config{
@@ -674,33 +783,118 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 		slog.Warn("code setup tools", "session", sessionID, "error", err)
 		return nil
 	}
-	out := []tool.Tool{complete}
-	if step == store.CodeSetupEnvironment || step == store.CodeSetupChecks {
-		save, err := functiontool.New(functiontool.Config{
-			Name:        "save_environment",
-			Description: "Push this session's branch to GitHub and build, snapshot and prove the project environment from it in a clean container (from .astonish/env.yaml). Progress shows on the project page; the step completes when the environment is proven.",
-		}, func(ctx tool.Context, args CodeSaveEnvironmentArgs) (map[string]any, error) {
-			if token == "" {
-				return map[string]any{"started": false, "message": "GitHub sign-in is needed; ask the user to click Connect GitHub"}, nil
-			}
-			cur, err := ps.GetProject(base, projectID)
-			if err != nil {
-				return map[string]any{"started": false, "message": err.Error()}, nil
-			}
-			if err := codeStartEnvironment(base, ps, pool, cur, sessionID, token, author, args.Message); err != nil {
-				return map[string]any{"started": false, "message": err.Error()}, nil
-			}
-			return map[string]any{"started": true, "message": "Building the environment from this session's branch; follow it on the project page. If it fails, read the error there, fix the recipe and call save_environment again."}, nil
-		})
-		if err == nil {
-			out = append(out, save)
+	status, err := functiontool.New(functiontool.Config{
+		Name:        "environment_status",
+		Description: "Show the project's environment build: the current env version, the last or running pipeline with each step's status and error, the setup branch, push problems and the pull request. Use it after the user clicks Save as environment.",
+	}, func(ctx tool.Context, _ CodeSetupCompleteArgs) (map[string]any, error) {
+		cur, err := ps.GetProject(ctx, projectID)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, nil
 		}
+		return codeEnvironmentStatus(cur, sessionID), nil
+	})
+	out := []tool.Tool{complete}
+	if err == nil {
+		out = append(out, status)
 	}
 	return out
 }
 
-// stepSync (environment) pushes the setup session's branch through the
-// daemon and fetches it back as the bundle that is built.
+// codeSetupSaveResult is the outcome of saving a setup session's work.
+type codeSetupSaveResult struct {
+	Branch    string
+	Head      string
+	Bundle    string // host bundle of the commit (caller removes it)
+	Pushed    bool
+	PushError string
+	PRNumber  int
+	PRURL     string
+	PRError   string
+}
+
+// codeSaveSetupBranch commits the setup session's changes on its own branch,
+// pushes the branch (never forced, never the default branch) and opens — or
+// reuses — a pull request into the default branch. A refused push or PR is
+// reported, not fatal: the returned bundle always holds the commit, so the
+// environment can still be built from exactly what the user saved.
+func codeSaveSetupBranch(ctx context.Context, gh githubclient.Config, t codeSyncTarget, step store.CodeSetupStepID, message string, log func(string)) (codeSetupSaveResult, error) {
+	var res codeSetupSaveResult
+	p := t.project
+	def := p.DefaultBranch
+	if def == "" {
+		def = "main"
+	}
+	unlock := codeSyncLock(t.sessionID)
+	defer unlock()
+	if err := t.link(ctx); err != nil {
+		return res, err
+	}
+	// Sessions started before setup branches existed sit on the default
+	// branch: move their work onto the session's own branch first.
+	cur, _, _, _ := t.exec(ctx, "cd "+shellQuote(t.ws)+" && git symbolic-ref --short -q HEAD")
+	if b := strings.TrimSpace(cur); b == "" || b == def {
+		if err := codeCheckoutSetupBranch(ctx, t.backend, t.sessionID, t.ws, codeSetupBranch(step, t.sessionID)); err != nil {
+			return res, err
+		}
+	}
+	if message == "" {
+		message = "Astonish: " + strings.ToLower(codeSetupTitles[step])
+	}
+	branch, head, bundle, err := t.prepare(ctx, message)
+	if err != nil {
+		return res, err
+	}
+	res.Branch, res.Head, res.Bundle = branch, head, bundle
+	log("Committed " + branch + " at " + head)
+	if branch == def {
+		res.PushError = "refusing to push to the default branch " + def
+		return res, nil
+	}
+	if t.token == "" {
+		res.PushError = "GitHub is not connected"
+		return res, nil
+	}
+	if err := t.upload(ctx, bundle, branch, head); err != nil {
+		res.PushError = err.Error()
+		log("Could not push " + branch + ": " + res.PushError)
+		return res, nil
+	}
+	res.Pushed = true
+	log("Pushed " + branch + " to " + p.RepoOwner + "/" + p.RepoName)
+	client := gh.WithToken(t.token)
+	if pulls, err := client.ListPulls(ctx, p.RepoOwner, p.RepoName, p.RepoOwner+":"+branch, "open"); err == nil && len(pulls) > 0 {
+		res.PRNumber, res.PRURL = pulls[0].Number, pulls[0].HTMLURL
+	} else {
+		body := "Opened from Astonish Code Cloud (" + codeSetupTitles[step] + ").\n\n" +
+			"Changes made and tested in a Code Cloud setup session. `.astonish/` describes how to build and start this project's environment."
+		pr, err := client.CreatePull(ctx, p.RepoOwner, p.RepoName, branch, def, "Astonish: "+strings.ToLower(codeSetupTitles[step]), body)
+		if err != nil {
+			res.PRError = codeScrub(err.Error(), t.token)
+			log("Could not open a pull request: " + res.PRError)
+			return res, nil
+		}
+		res.PRNumber, res.PRURL = pr.Number, pr.HTMLURL
+	}
+	log(fmt.Sprintf("Pull request #%d: %s", res.PRNumber, res.PRURL))
+	return res, nil
+}
+
+// codeRecordSave stores a save's branch, PR and push error on the step.
+func codeRecordSave(st *store.CodeSetupStepState, res codeSetupSaveResult) {
+	st.Branch = res.Branch
+	if res.PRURL != "" {
+		st.PRNumber, st.PRURL = res.PRNumber, res.PRURL
+	}
+	switch {
+	case res.PushError != "":
+		st.Note = "Saved in the session but not pushed: " + res.PushError
+	case res.PRError != "":
+		st.Note = "Pushed " + res.Branch + " but could not open a pull request: " + res.PRError
+	}
+}
+
+// stepSync (environment) saves the setup session's work — commit on its own
+// branch, push, pull request — and builds from that commit.
 func (j *codeJob) stepSync(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
 	sid := p.Publish.SyncSessionID
 	if sid == "" {
@@ -709,34 +903,30 @@ func (j *codeJob) stepSync(ctx context.Context, p *store.CodeProject, log func(s
 	if state, _ := j.backend.SessionState(ctx, sid); state != sandbox.SessionStateRunning {
 		return errors.New("the setup session is not running; resume it and save the environment again")
 	}
+	step := store.CodeSetupEnvironment
+	if s := p.Setup.Step(store.CodeSetupChecks); s.SessionID == sid {
+		step = store.CodeSetupChecks
+	}
 	t := codeSyncTarget{backend: j.backend, ws: j.ws, sessionID: sid, project: p, token: j.token}
-	unlock := codeSyncLock(sid)
-	branch, err := func() (string, error) {
-		defer unlock()
-		if err := t.link(ctx); err != nil {
-			return "", err
-		}
-		msg := j.syncMessage
-		if msg == "" {
-			msg = "Update Astonish environment"
-		}
-		return t.push(ctx, msg)
-	}()
+	res, err := codeSaveSetupBranch(ctx, j.gh, t, step, j.syncMessage, log)
 	if err != nil {
 		return err
 	}
-	log("Pushed " + branch + " to " + p.RepoOwner + "/" + p.RepoName)
-	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, j.token)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", branch, err)
-	}
-	st.setBundle(bundle)
-	log("Commit " + sha)
+	st.setBundle(res.Bundle)
 	_, err = j.update(ctx, func(cur *store.CodeProject) {
-		cur.Publish.CommitSHA = sha
-		cur.Setup.EnvBranch = branch
+		cur.Publish.CommitSHA = res.Head
+		cur.Publish.PushError = res.PushError
+		cur.Publish.PRNumber, cur.Publish.PRURL = res.PRNumber, res.PRURL
+		if res.Pushed {
+			cur.Setup.EnvBranch = res.Branch
+		}
+		s := cur.Setup.Step(step)
+		if s.SessionID == sid {
+			codeRecordSave(&s, res)
+			cur.Setup.SetStep(step, s)
+		}
 	})
-	p.Publish.CommitSHA = sha
+	p.Publish.CommitSHA = res.Head
 	return err
 }
 
@@ -754,7 +944,10 @@ func codeMarkEnvironmentSteps(cur *store.CodeProject, env *store.CodeEnvVersion)
 		if st.SessionID != sid {
 			return
 		}
-		st.Status, st.CompletedAt, st.Note = store.CodeSetupDone, &now, ""
+		st.Status, st.CompletedAt = store.CodeSetupDone, &now
+		if cur.Publish.PushError == "" {
+			st.Note = ""
+		}
 		cur.Setup.SetStep(id, st)
 	}
 	mark(store.CodeSetupEnvironment)

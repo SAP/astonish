@@ -262,6 +262,11 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
             {project.reason && project.status === 'publishing' && (
               <p className="text-xs text-muted-foreground" data-testid="project-run-reason">Reason: {project.reason}</p>
             )}
+            {project.pushError && project.status !== 'publishing' && (
+              <p className="text-xs text-muted-foreground" data-testid="project-push-error">
+                Not pushed to GitHub: {project.pushError}. The environment was built from the session's own commit.
+              </p>
+            )}
             <PublishPipeline project={project} onRetry={() => { void retry() }} retrying={retrying} />
             {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
           </section>

@@ -2557,5 +2557,17 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		slog.Warn("code git tools", "session", sessionID, "error", err)
 		return nil
 	}
-	return append(ts, codeSetupTools(r, pool, sessionID)...)
+	setup := codeSetupTools(r, pool, sessionID)
+	if len(setup) > 0 {
+		// Setup sessions never push themselves: Save as environment commits,
+		// pushes the session's branch and opens the pull request.
+		kept := ts[:0]
+		for _, t := range ts {
+			if t.Name() != "git_push" {
+				kept = append(kept, t)
+			}
+		}
+		ts = kept
+	}
+	return append(ts, setup...)
 }

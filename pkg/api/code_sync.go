@@ -235,9 +235,10 @@ func (t codeSyncTarget) fetch(ctx context.Context, branch string, merge bool) er
 	return nil
 }
 
-// push commits pending changes (when message is set or the tree is dirty),
-// then pushes the current branch to GitHub through the daemon.
-func (t codeSyncTarget) push(ctx context.Context, message string) (string, error) {
+// prepare commits pending changes (when the tree is dirty) on the current
+// branch and copies a bundle of it to a host temp file (the caller removes
+// it). It never needs credentials.
+func (t codeSyncTarget) prepare(ctx context.Context, message string) (branch, head, bundle string, err error) {
 	if message == "" {
 		message = "Update from Astonish Code"
 	}
@@ -254,16 +255,15 @@ func (t codeSyncTarget) push(ctx context.Context, message string) (string, error
 		"echo \"branch=$b\"\necho \"head=$(git rev-parse HEAD)\"\n"
 	out, stderr, code, err := t.exec(ctx, script)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	switch code {
 	case 0:
 	case 3:
-		return "", errors.New("refusing to push: .env files would be committed")
+		return "", "", "", errors.New("refusing to push: .env files would be committed")
 	default:
-		return "", fmt.Errorf("prepare push: %s", strings.TrimSpace(stderr))
+		return "", "", "", fmt.Errorf("prepare push: %s", strings.TrimSpace(stderr))
 	}
-	var branch, head string
 	for _, line := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "branch="); ok {
 			branch = v
@@ -277,29 +277,46 @@ func (t codeSyncTarget) push(ctx context.Context, message string) (string, error
 	}()
 	rc, err := t.backend.PullFile(ctx, t.sessionID, codeSyncPushBundle)
 	if err != nil {
-		return "", fmt.Errorf("read commits from the container: %w", err)
+		return branch, head, "", fmt.Errorf("read commits from the container: %w", err)
 	}
 	f, err := codeBundleTempFile()
 	if err != nil {
 		rc.Close()
-		return "", err
+		return branch, head, "", err
 	}
 	_, copyErr := f.ReadFrom(rc)
 	rc.Close()
 	f.Close()
-	defer os.Remove(f.Name())
 	if copyErr != nil {
-		return "", copyErr
+		os.Remove(f.Name())
+		return branch, head, "", copyErr
 	}
-	if err := codeHostPushFn(ctx, f.Name(), t.project.CloneURL, branch, t.token, false); err != nil {
+	return branch, head, f.Name(), nil
+}
+
+// upload pushes a prepared bundle's branch to GitHub through the daemon
+// (never forced) and records the new remote-tracking ref in the checkout.
+func (t codeSyncTarget) upload(ctx context.Context, bundle, branch, head string) error {
+	if err := codeHostPushFn(ctx, bundle, t.project.CloneURL, branch, t.token, false); err != nil {
 		msg := codeScrub(err.Error(), t.token)
 		if strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") || strings.Contains(msg, "rejected") {
-			return branch, errors.New("GitHub has commits this session does not have; pull first, then push")
+			return errors.New("GitHub has commits this session does not have; pull first, then push")
 		}
-		return branch, fmt.Errorf("push to GitHub: %s", msg)
+		return fmt.Errorf("push to GitHub: %s", msg)
 	}
 	_, _, _, _ = t.exec(ctx, "cd "+shellQuote(t.ws)+" && git update-ref \"refs/remotes/origin/\""+shellQuote(branch)+" "+shellQuote(head))
-	return branch, nil
+	return nil
+}
+
+// push commits pending changes (when the tree is dirty), then pushes the
+// current branch to GitHub through the daemon.
+func (t codeSyncTarget) push(ctx context.Context, message string) (string, error) {
+	branch, head, bundle, err := t.prepare(ctx, message)
+	if err != nil {
+		return branch, err
+	}
+	defer os.Remove(bundle)
+	return branch, t.upload(ctx, bundle, branch, head)
 }
 
 // codeGitAuthFailed reports whether a host git error is GitHub rejecting

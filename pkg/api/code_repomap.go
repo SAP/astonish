@@ -100,6 +100,7 @@ func codeRepoMapFromFiles(files map[string]bool, read func(string) ([]byte, erro
 			m.CIFiles = append(m.CIFiles, f)
 		}
 	}
+	m.DockerHints = codeDockerHints(files, readFile)
 	m.Workspaces = codeRepoWorkspaces(files, readFile)
 	for _, cf := range codeComposeFiles {
 		if raw := readFile(cf); raw != nil {
@@ -138,7 +139,7 @@ func codeRepoMapFromFiles(files map[string]bool, read func(string) ([]byte, erro
 	for _, l := range []struct {
 		name string
 		v    *[]string
-	}{{"workspaces", &m.Workspaces}, {"compose services", &m.ComposeServices}, {"CI files", &m.CIFiles}, {"languages", &m.Languages}, {"web hints", &m.WebHints}} {
+	}{{"docker hints", &m.DockerHints}, {"workspaces", &m.Workspaces}, {"compose services", &m.ComposeServices}, {"CI files", &m.CIFiles}, {"languages", &m.Languages}, {"web hints", &m.WebHints}} {
 		*l.v = codeUniqueSorted(*l.v)
 		if len(*l.v) > codeRepoMapListCap {
 			*l.v = (*l.v)[:codeRepoMapListCap]
@@ -192,6 +193,43 @@ func codePackageHasWebScript(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+// codeDockerSDKs are dependency names that mean the code drives Docker.
+var codeDockerSDKs = []string{"github.com/docker/docker", "github.com/moby/moby", "\"dockerode\"", "docker==", "docker>=", "\ndocker\n", "testcontainers"}
+
+// codeDockerHints lists why the repository looks like it uses Docker: a
+// Dockerfile, a compose file, or a Docker SDK in a root manifest.
+func codeDockerHints(files map[string]bool, readFile func(string) []byte) []string {
+	var out []string
+	for f := range files {
+		if codeVendoredPath(f) {
+			continue
+		}
+		base := path.Base(f)
+		if base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || strings.HasSuffix(base, ".Dockerfile") {
+			out = append(out, "Dockerfile: "+f)
+		}
+	}
+	for _, cf := range codeComposeFiles {
+		if files[cf] {
+			out = append(out, "compose file: "+cf)
+		}
+	}
+	for _, mf := range []string{"go.mod", "package.json", "requirements.txt", "pyproject.toml"} {
+		raw := readFile(mf)
+		if raw == nil {
+			continue
+		}
+		text := "\n" + string(raw) + "\n"
+		for _, sdk := range codeDockerSDKs {
+			if strings.Contains(text, sdk) {
+				out = append(out, "Docker SDK in "+mf)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // codeRepoWorkspaces reads workspace markers from root files.

@@ -1,4 +1,4 @@
-import { Check, Circle, CircleDot, Loader2, Play, RotateCcw } from 'lucide-react'
+import { Check, Circle, CircleDot, ExternalLink, GitBranch, Loader2, Play, RotateCcw } from 'lucide-react'
 
 import type { CodeProject, CodeSetupAdvice, CodeSetupStep, CodeSetupStepId } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
@@ -79,6 +79,16 @@ export default function SetupSteps({ project, onStart, onOpenSession, starting =
                   </div>
                   {step.reason && <p className={cn('text-xs', muted ? 'text-muted-foreground/80' : 'text-muted-foreground')}>{step.reason}</p>}
                   {step.note && <p className="text-xs text-muted-foreground" data-testid="setup-step-note">{step.note}</p>}
+                  {(step.branch || step.prUrl) && (
+                    <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {step.branch && <span className="inline-flex items-center gap-1 font-mono"><GitBranch className="size-3" aria-hidden />{step.branch}</span>}
+                      {step.prUrl && (
+                        <a href={step.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline" data-testid={`setup-step-pr-${step.id}`}>
+                          Pull request{step.prNumber ? ` #${step.prNumber}` : ''} <ExternalLink className="size-3" aria-hidden />
+                        </a>
+                      )}
+                    </p>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {step.status === 'in_progress' && step.sessionId && (

@@ -84,6 +84,12 @@ describe('SetupSteps', () => {
     expect(within(screen.getByTestId('setup-step-understand')).getByRole('button', { name: /Restart/ })).toBeDisabled()
   })
 
+  it('links the branch and pull request of a saved step', () => {
+    render(<SetupSteps project={project({ steps: [step('environment', { status: 'done', branch: 'astonish/environment-ab', prUrl: 'https://gh/x/pull/2', prNumber: 2 })] })} onStart={vi.fn()} onOpenSession={vi.fn()} />)
+    expect(screen.getByText('astonish/environment-ab')).toBeInTheDocument()
+    expect(screen.getByTestId('setup-step-pr-environment')).toHaveAttribute('href', 'https://gh/x/pull/2')
+  })
+
   it('explains when setup is unavailable', () => {
     render(<SetupSteps project={project(undefined)} onStart={vi.fn()} onOpenSession={vi.fn()} />)
     expect(screen.getByText("Setup steps aren't available for this project yet.")).toBeInTheDocument()

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Check, Loader2, Rocket } from 'lucide-react'
+import { AlertCircle, Check, ExternalLink, GitBranch, Loader2, Rocket } from 'lucide-react'
 
 import {
-  completeSetupStep, getCodeProject, saveEnvironment,
+  codeStepLabel, completeSetupStep, getCodeProject, saveEnvironment,
   type CodeProject, type CodeSetupStep,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
@@ -24,13 +24,14 @@ const STATUS_LABEL: Record<CodeSetupStep['status'], string> = {
   done: 'Done',
 }
 
+const POLL_MS = 3000
+
 /** Shows which setup step a session works on, with its completion action. */
 export default function SetupBanner({ sessionId, projectId, refreshSignal, streaming }: SetupBannerProps) {
   const [project, setProject] = useState<CodeProject | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -38,10 +39,27 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
     return () => { alive = false }
   }, [projectId, refreshSignal])
 
+  // Follow a running save until the pipeline finishes.
+  const building = project?.status === 'publishing'
+  useEffect(() => {
+    if (!building) return
+    const timer = window.setInterval(() => {
+      getCodeProject(projectId).then(setProject).catch(() => { /* keep last state */ })
+    }, POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [building, projectId])
+
   const step = project?.setup?.steps.find(s => s.sessionId === sessionId)
   if (!project || !step) return null
   const savesEnv = step.id === 'environment' || step.id === 'checks'
   const done = step.status === 'done'
+  // Pipeline state only concerns this banner when it is an environment run.
+  const envRun = project.pipeline === 'environment' && project.steps.length > 0
+  const running = envRun && project.status === 'publishing'
+  const failedStep = envRun && project.status === 'failed' ? project.steps.find(s => s.status === 'failed') : undefined
+  const runningStep = running ? project.steps.find(s => s.status === 'running') : undefined
+  const prUrl = step.prUrl || (envRun ? project.pr?.url : undefined)
+  const prNumber = step.prNumber || (envRun ? project.pr?.number : undefined)
 
   const save = async () => {
     setBusy(true)
@@ -49,7 +67,6 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
     setMessage(null)
     try {
       setProject(await saveEnvironment(projectId, sessionId))
-      setSaved(true)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -73,32 +90,59 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-border bg-primary/5 px-4 py-2 text-xs" data-testid="setup-banner" role="status">
-      <span className="font-medium text-foreground">Setup step: {step.title}</span>
-      <Badge variant={done ? 'secondary' : 'outline'}>{STATUS_LABEL[step.status]}</Badge>
-      {(message || step.note) && !done && <span className="min-w-0 flex-1 truncate text-muted-foreground" data-testid="setup-banner-note">{message || step.note}</span>}
-      {saved && (
-        <span className="text-muted-foreground">
-          Building environment… see the{' '}
-          <a href={`#${buildPath('code', { projectId })}`} className="font-medium text-primary hover:underline">project page</a>
-        </span>
-      )}
-      {error && <span className="text-destructive" role="alert">{error}</span>}
-      <span className="ml-auto inline-flex items-center gap-1">
-        {done ? (
-          <span className="inline-flex items-center gap-1 text-[color:var(--success)]"><Check className="size-3.5" aria-hidden /> Done</span>
-        ) : savesEnv ? (
-          <Button size="sm" variant="outline" onClick={() => { void save() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : undefined}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
-            Save as environment
-          </Button>
-        ) : (
-          <Button size="sm" variant="outline" onClick={() => { void markDone() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : undefined}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Check className="size-3.5" aria-hidden />}
-            Mark step done
-          </Button>
+    <div className="space-y-1 border-b border-border bg-primary/5 px-4 py-2 text-xs" data-testid="setup-banner" role="status">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-medium text-foreground">Setup step: {step.title}</span>
+        <Badge variant={done ? 'secondary' : 'outline'}>{STATUS_LABEL[step.status]}</Badge>
+        {step.branch && (
+          <span className="inline-flex items-center gap-1 font-mono text-muted-foreground" data-testid="setup-banner-branch">
+            <GitBranch className="size-3" aria-hidden /> {step.branch}
+          </span>
         )}
-      </span>
+        {prUrl && (
+          <a href={prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline" data-testid="setup-banner-pr">
+            Pull request{prNumber ? ` #${prNumber}` : ''} <ExternalLink className="size-3" aria-hidden />
+          </a>
+        )}
+        <span className="ml-auto inline-flex items-center gap-1">
+          {running ? (
+            <span className="inline-flex items-center gap-1 text-muted-foreground" data-testid="setup-banner-building">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              Building environment{runningStep ? ` — ${codeStepLabel(runningStep.id)}` : '…'}
+            </span>
+          ) : savesEnv ? (
+            <Button size="sm" variant={done ? 'ghost' : 'outline'} onClick={() => { void save() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : 'Commit this branch, push it, open a pull request and build the environment'}>
+              {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
+              {done ? 'Save again' : 'Save as environment'}
+            </Button>
+          ) : done ? (
+            <span className="inline-flex items-center gap-1 text-[color:var(--success)]"><Check className="size-3.5" aria-hidden /> Done</span>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => { void markDone() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : undefined}>
+              {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Check className="size-3.5" aria-hidden />}
+              Mark step done
+            </Button>
+          )}
+        </span>
+      </div>
+      {failedStep && (
+        <p className="flex items-start gap-1.5 text-destructive" role="alert" data-testid="setup-banner-failed">
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>
+            {codeStepLabel(failedStep.id)} failed: {failedStep.error || 'see the project page'}.{' '}
+            <a href={`#${buildPath('code', { projectId })}`} className="font-medium underline">Details</a>
+          </span>
+        </p>
+      )}
+      {envRun && project.pushError && !running && (
+        <p className="text-muted-foreground" data-testid="setup-banner-push-error">
+          Not pushed to GitHub: {project.pushError}. The environment is built from this session's commit; push the branch yourself to open a pull request.
+        </p>
+      )}
+      {(message || step.note) && !done && !failedStep && (
+        <p className="text-muted-foreground" data-testid="setup-banner-note">{message || step.note}</p>
+      )}
+      {error && <p className="text-destructive" role="alert">{error}</p>}
     </div>
   )
 }

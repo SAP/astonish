@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type codeImportGH struct {
 	mu    sync.Mutex
 	calls []string
+	pulls []map[string]any
 }
 
 func (g *codeImportGH) handler(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,27 @@ func (g *codeImportGH) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]any{repo, repo})
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/shop":
 		_ = json.NewEncoder(w).Encode(repo)
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/shop/pulls":
+		g.mu.Lock()
+		out := []map[string]any{}
+		for _, p := range g.pulls {
+			if "acme:"+p["head"].(map[string]any)["ref"].(string) == r.URL.Query().Get("head") {
+				out = append(out, p)
+			}
+		}
+		g.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(out)
+	case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/shop/pulls":
+		var body struct{ Head, Base string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		g.mu.Lock()
+		n := len(g.pulls) + 1
+		p := map[string]any{"number": n, "html_url": fmt.Sprintf("https://gh.example/acme/shop/pull/%d", n), "state": "open",
+			"head": map[string]any{"ref": body.Head}, "base": map[string]any{"ref": body.Base}}
+		g.pulls = append(g.pulls, p)
+		g.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(p)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"Not Found"}`))

@@ -232,3 +232,13 @@ func TestLockHashStable(t *testing.T) {
 		t.Error("DetectRunnable")
 	}
 }
+
+func TestRecipeRequires(t *testing.T) {
+	r, err := ParseRecipe([]byte("version: 1\nrequires: [docker]\n"))
+	if err != nil || len(r.Requires) != 1 || r.Requires[0] != "docker" {
+		t.Fatalf("requires: %+v %v", r, err)
+	}
+	if _, err := ParseRecipe([]byte("version: 1\nrequires: [gpu]\n")); err == nil {
+		t.Fatal("unknown capability accepted")
+	}
+}

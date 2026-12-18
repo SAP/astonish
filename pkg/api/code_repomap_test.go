@@ -102,3 +102,18 @@ func TestCodeRepoMapSingle(t *testing.T) {
 		t.Fatalf("map %+v", m)
 	}
 }
+
+func TestCodeRepoMapDockerHints(t *testing.T) {
+	m := codeRepoMapFromFiles(codeRepoMapOf(t, map[string]string{
+		"go.mod":            "module x\nrequire github.com/docker/docker v28.0.0\n",
+		"docker/Dockerfile": "FROM scratch",
+		"compose.yaml":      "services: {}\n",
+		"main.go":           "package main",
+	}))
+	if !reflect.DeepEqual(m.DockerHints, []string{"Docker SDK in go.mod", "Dockerfile: docker/Dockerfile", "compose file: compose.yaml"}) {
+		t.Fatalf("docker hints %v", m.DockerHints)
+	}
+	if m := codeRepoMapFromFiles(codeRepoMapOf(t, map[string]string{"package.json": "{}"})); len(m.DockerHints) != 0 {
+		t.Fatalf("unexpected hints %v", m.DockerHints)
+	}
+}

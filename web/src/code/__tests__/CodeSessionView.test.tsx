@@ -136,15 +136,20 @@ describe('CodeSessionView', () => {
 
   it('shows the setup banner and saves the environment', async () => {
     getCodeProject.mockResolvedValue(stepProject({}))
-    saveEnvironment.mockResolvedValue({ ...stepProject({}), status: 'publishing' })
+    getCodeProject.mockResolvedValue(stepProject({ branch: 'astonish/environment-s1' }))
+    saveEnvironment.mockResolvedValue({
+      ...stepProject({ branch: 'astonish/environment-s1' }), status: 'publishing', pipeline: 'environment',
+      steps: [{ id: 'sync', status: 'done' }, { id: 'build', status: 'running' }],
+    })
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     const banner = await screen.findByTestId('setup-banner')
     expect(banner).toHaveTextContent('Setup step: Set up the environment')
     expect(banner).toHaveTextContent('In progress')
+    expect(screen.getByTestId('setup-banner-branch')).toHaveTextContent('astonish/environment-s1')
     await userEvent.click(screen.getByRole('button', { name: /Save as environment/ }))
     await waitFor(() => expect(saveEnvironment).toHaveBeenCalledWith('p1', 's1'))
-    expect(await screen.findByText(/Building environment… see the/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'project page' })).toHaveAttribute('href', '#/code/p/p1')
+    expect(await screen.findByTestId('setup-banner-building')).toHaveTextContent('Building environment — Build template')
+    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
   })
 
   it('Mark step done shows why the step is not done yet', async () => {
@@ -157,12 +162,25 @@ describe('CodeSessionView', () => {
     expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
   })
 
+  it('shows a failed build, the pull request and push problems', async () => {
+    getCodeProject.mockResolvedValue({
+      ...stepProject({ prUrl: 'https://github.com/o/p/pull/4', prNumber: 4 }), status: 'failed', pipeline: 'environment',
+      pushError: 'push to GitHub: Permission denied',
+      steps: [{ id: 'sync', status: 'done' }, { id: 'prove', status: 'failed', error: 'ready check failed on port 9393' }],
+    })
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('setup-banner-failed')).toHaveTextContent('Prove in a fresh container failed: ready check failed on port 9393')
+    expect(screen.getByTestId('setup-banner-pr')).toHaveAttribute('href', 'https://github.com/o/p/pull/4')
+    expect(screen.getByTestId('setup-banner-push-error')).toHaveTextContent('Permission denied')
+    expect(screen.getByRole('button', { name: /Save as environment/ })).toBeEnabled()
+  })
+
   it('shows Done for a finished step and no banner for other sessions', async () => {
-    getCodeProject.mockResolvedValue(stepProject({ status: 'done' }))
+    getCodeProject.mockResolvedValue(stepProject({ id: 'understand', title: 'Understand the project', status: 'done' }))
     const { unmount } = render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     const banner = await screen.findByTestId('setup-banner')
     expect(banner).toHaveTextContent('Done')
-    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Mark step done/ })).toBeNull()
     unmount()
     getCodeProject.mockResolvedValue(stepProject({ sessionId: 'other' }))
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)

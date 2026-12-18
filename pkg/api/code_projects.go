@@ -174,6 +174,11 @@ type CodeSetupStepView struct {
 	StartedAt   *time.Time            `json:"startedAt,omitempty"`
 	CompletedAt *time.Time            `json:"completedAt,omitempty"`
 	Note        string                `json:"note,omitempty"`
+	// Branch is the step session's own branch; PRURL the pull request
+	// Save opened for it.
+	Branch   string `json:"branch,omitempty"`
+	PRNumber int    `json:"prNumber,omitempty"`
+	PRURL    string `json:"prUrl,omitempty"`
 }
 
 // CodeProjectResponse is the API view of a project.
@@ -200,9 +205,11 @@ type CodeProjectResponse struct {
 	RemoteSHA       string                      `json:"remoteSha,omitempty"`
 	CheckedAt       *time.Time                  `json:"checkedAt,omitempty"`
 	Reason          string                      `json:"reason,omitempty"`
-	Setup           CodeProjectSetupView        `json:"setup"`
-	CreatedAt       string                      `json:"createdAt"`
-	UpdatedAt       string                      `json:"updatedAt"`
+	// PushError explains why the last environment save could not push.
+	PushError string               `json:"pushError,omitempty"`
+	Setup     CodeProjectSetupView `json:"setup"`
+	CreatedAt string               `json:"createdAt"`
+	UpdatedAt string               `json:"updatedAt"`
 }
 
 func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject, userID string) CodeProjectResponse {
@@ -212,7 +219,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		CurrentEnv: p.CurrentEnv, Status: p.Status, OriginSessionID: p.OriginSessionID,
 		Steps: []CodeProjectStepView{}, Sessions: []string{}, Envs: []CodeProjectEnvVersionView{},
 		Source: p.Source, Pipeline: p.Publish.EffectiveKind(), RemoteSHA: p.RemoteSHA, CheckedAt: p.CheckedAt,
-		Reason:    p.Publish.Reason,
+		Reason: p.Publish.Reason, PushError: p.Publish.PushError,
 		CreatedAt: p.CreatedAt.Format(time.RFC3339), UpdatedAt: p.UpdatedAt.Format(time.RFC3339),
 	}
 	if out.Source == "" {

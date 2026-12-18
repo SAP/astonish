@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -92,6 +93,11 @@ func setupStage(h *harness) error {
 	}
 	h.pass("import")
 
+	mainOut, _ := exec.Command("git", "ls-remote", p.CloneURL, "refs/heads/main").Output()
+	mainBefore := ""
+	if f := strings.Fields(string(mainOut)); len(f) > 0 {
+		mainBefore = f[0]
+	}
 	start, err := h.startSetup(p.ID, "environment", &bodies)
 	if err != nil {
 		return h.fail("start-environment", err)
@@ -106,13 +112,15 @@ func setupStage(h *harness) error {
 	}
 	h.pass("environment-step-session")
 
+	// The session is on its own setup branch; the user only edits files —
+	// Save commits, pushes the branch and opens the pull request.
 	envYAML := fmt.Sprintf("version: 1\nready:\n  - port: %d\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
-	cmd := "cd /root/workspace && git checkout -q -b astonish/setup-env && printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && " +
-		"git add -A && git -c user.email=smoke@example.com -c user.name=smoke commit -qm 'Add Astonish environment' && echo RECIPE-OK"
+	wantBranch := "astonish/environment-" + sid[:8]
+	cmd := "cd /root/workspace && [ \"$(git symbolic-ref --short HEAD)\" = " + wantBranch + " ] && printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && echo RECIPE-OK"
 	if _, err := h.termExec(sid, cmd, "RECIPE-OK", 60*time.Second); err != nil {
-		return h.fail("write-recipe", err)
+		return h.fail("write-recipe-on-setup-branch", err)
 	}
-	h.pass("write-recipe")
+	h.pass("write-recipe-on-setup-branch")
 
 	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid})
 	if err != nil || code != http.StatusAccepted {
@@ -145,6 +153,27 @@ func setupStage(h *harness) error {
 		return h.fail("env-v1", fmt.Errorf("checks step %s", st))
 	}
 	h.pass("env-v1-from-session-branch-steps-done")
+
+	// Save pushed the setup branch and opened a PR; the default branch is untouched.
+	remote, err := exec.Command("git", "ls-remote", ready.CloneURL).Output()
+	if err != nil || !strings.Contains(string(remote), "refs/heads/"+wantBranch) {
+		return h.fail("branch-and-pr", fmt.Errorf("remote refs %s %v", remote, err))
+	}
+	if out, _ := exec.Command("git", "ls-remote", ready.CloneURL, "refs/heads/main").Output(); mainBefore == "" || !strings.Contains(string(out), mainBefore) {
+		return h.fail("branch-and-pr", fmt.Errorf("main moved: %s (was %s)", out, mainBefore))
+	}
+	var prView struct {
+		PR *struct {
+			Number int    `json:"number"`
+			URL    string `json:"url"`
+		} `json:"pr"`
+	}
+	_, pdata, _ := h.importedProject(p.ID)
+	_ = json.Unmarshal([]byte(pdata), &prView)
+	if prView.PR == nil || prView.PR.Number == 0 {
+		return h.fail("branch-and-pr", fmt.Errorf("no pull request: %s", pdata))
+	}
+	h.pass("setup-branch-pushed-pr-opened-main-untouched")
 
 	psid, err := h.startProjectSessionAndCheck(p.ID, 1, content)
 	if err != nil {

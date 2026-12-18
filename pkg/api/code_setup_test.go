@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -61,10 +62,12 @@ func TestCodeSetupAdvice(t *testing.T) {
 type codeSetupEnv struct {
 	*codeImportTestEnv
 	mu       sync.Mutex
+	cmds     []string
 	checked  map[string]bool
 	agentsMD string // "" absent, "dirty", "clean"
 	branch   string
 	pushes   []string
+	pushErr  error
 }
 
 func newCodeSetupEnv(t *testing.T) (*codeSetupEnv, CodeProjectResponse) {
@@ -78,6 +81,7 @@ func newCodeSetupEnv(t *testing.T) (*codeSetupEnv, CodeProjectResponse) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		e.cmds = append(e.cmds, cmd)
 		switch {
 		case strings.Contains(cmd, "rev-parse -q --verify HEAD >/dev/null 2>&1") && !strings.Contains(cmd, "git bundle"):
 			if !e.checked[id] {
@@ -105,6 +109,9 @@ func newCodeSetupEnv(t *testing.T) (*codeSetupEnv, CodeProjectResponse) {
 		defer e.mu.Unlock()
 		if token != codeProjectTestToken || force {
 			return errors.New("bad push")
+		}
+		if e.pushErr != nil {
+			return e.pushErr
 		}
 		e.pushes = append(e.pushes, branch)
 		return nil
@@ -149,6 +156,20 @@ func TestCodeSetupStartStepCreatesSession(t *testing.T) {
 	if st.Status != store.CodeSetupInProgress || st.SessionID != out.Session.ID || st.StartedAt == nil || st.Title != "Set up the environment" {
 		t.Fatalf("step %+v", st)
 	}
+	if want := "astonish/environment-" + out.Session.ID[:8]; st.Branch != want {
+		t.Fatalf("branch %q, want %q", st.Branch, want)
+	}
+	e.mu.Lock()
+	sawCheckout := false
+	for _, c := range e.cmds {
+		if strings.Contains(c, "git checkout -q -b 'astonish/environment-") {
+			sawCheckout = true
+		}
+	}
+	e.mu.Unlock()
+	if !sawCheckout {
+		t.Fatal("setup session did not get its own branch")
+	}
 	// Redo of a done step resets it to in progress in a new session.
 	cur, _ := e.projects.GetProject(context.Background(), p.ID)
 	cur.Setup.SetStep(store.CodeSetupEnvironment, store.CodeSetupStepState{Status: store.CodeSetupDone, SessionID: out.Session.ID})
@@ -171,8 +192,15 @@ func TestCodeSetupContextForStepSession(t *testing.T) {
 	if !ok || step != store.CodeSetupEnvironment {
 		t.Fatalf("lookup = %v %s", ok, step)
 	}
+	if strings.Contains(CodeCloudSetupContext(step, cur, "/root/workspace"), "Docker:") {
+		t.Fatal("docker question without docker hints")
+	}
+	cur.Setup.RepoMap.DockerHints = []string{"Dockerfile: Dockerfile"}
+	if ctx := CodeCloudSetupContext(step, cur, "/root/workspace"); !strings.Contains(ctx, "requires: [docker]") {
+		t.Fatalf("docker question missing:\n%s", ctx)
+	}
 	ctx := CodeCloudSetupContext(step, cur, "/root/workspace")
-	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "save_environment", "ask the user", "there is no time limit"} {
+	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "Do not commit, push", "astonish/environment-", "ask the user", "there is no time limit"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
 		}
@@ -267,9 +295,59 @@ func (e *codeSetupEnv) saveEnv(t *testing.T, id, sid string) {
 func TestCodeEnvironmentPipelineFromSessionBranch(t *testing.T) {
 	e, p := newCodeSetupEnv(t)
 	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	e.mu.Lock()
+	e.branch = "astonish/environment-" + sid[:8]
+	e.mu.Unlock()
 	e.mu2.Lock()
 	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
 	e.mu2.Unlock()
+	fetchesBefore := e.fetches
+	e.saveEnv(t, p.ID, sid)
+	got := e.waitProject(t, p.ID, store.CodeProjectReady)
+	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven {
+		t.Fatalf("project %+v", got)
+	}
+	if got.Steps[0].ID != store.CodeStepSync || got.Steps[0].Status != store.CodeStepDone || !strings.Contains(got.Steps[0].Log, "Pull request #1") {
+		t.Fatalf("steps %+v", got.Steps)
+	}
+	e.mu.Lock()
+	pushes := append([]string(nil), e.pushes...)
+	e.mu.Unlock()
+	if len(pushes) != 1 || pushes[0] != e.branch {
+		t.Fatalf("pushes %v", pushes)
+	}
+	// The env is built from the session's own commit, not re-fetched.
+	if e.fetches != fetchesBefore {
+		t.Fatalf("save fetched from GitHub (%d -> %d)", fetchesBefore, e.fetches)
+	}
+	e.gh.mu.Lock()
+	pulls := append([]map[string]any(nil), e.gh.pulls...)
+	e.gh.mu.Unlock()
+	if len(pulls) != 1 || pulls[0]["head"].(map[string]any)["ref"] != e.branch || pulls[0]["base"].(map[string]any)["ref"] != "main" {
+		t.Fatalf("pulls %+v", pulls)
+	}
+	st := codeSetupStepView(got, store.CodeSetupEnvironment)
+	if st.Status != store.CodeSetupDone || st.CompletedAt == nil || st.Branch != e.branch || st.PRNumber != 1 || st.PRURL == "" || got.PR == nil {
+		t.Fatalf("environment step %+v pr %+v", st, got.PR)
+	}
+	cur, _ := e.projects.GetProject(context.Background(), p.ID)
+	if cur.Setup.EnvBranch != e.branch {
+		t.Fatalf("env branch %q", cur.Setup.EnvBranch)
+	}
+	// The fake proof records a test baseline: checks counts as done.
+	if st := codeSetupStepView(got, store.CodeSetupChecks); st.Status != store.CodeSetupDone {
+		t.Fatalf("checks step %+v", st)
+	}
+	// Saving again reuses the open pull request.
+	e.saveEnv(t, p.ID, sid)
+	e.waitProject(t, p.ID, store.CodeProjectReady)
+	e.gh.mu.Lock()
+	n := len(e.gh.pulls)
+	e.gh.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("second save opened another PR: %d", n)
+	}
+	// A rebuild follows the setup branch while the default branch has no recipe.
 	var fetched []string
 	inner := codeHostFetchBundleFn
 	codeHostFetchBundleFn = func(ctx context.Context, url, branch, token string) (string, string, error) {
@@ -278,45 +356,94 @@ func TestCodeEnvironmentPipelineFromSessionBranch(t *testing.T) {
 		e.mu.Unlock()
 		return inner(ctx, url, branch, token)
 	}
-	e.saveEnv(t, p.ID, sid)
-	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven {
-		t.Fatalf("project %+v", got)
-	}
-	if got.Steps[0].ID != store.CodeStepSync || got.Steps[0].Status != store.CodeStepDone {
-		t.Fatalf("steps %+v", got.Steps)
-	}
-	e.mu.Lock()
-	pushes, fetches := append([]string(nil), e.pushes...), append([]string(nil), fetched...)
-	e.mu.Unlock()
-	if len(pushes) != 1 || pushes[0] != "astonish/setup" || len(fetches) == 0 || fetches[len(fetches)-1] != "astonish/setup" {
-		t.Fatalf("pushes %v fetches %v", pushes, fetches)
-	}
-	cur, _ := e.projects.GetProject(context.Background(), p.ID)
-	if cur.Setup.EnvBranch != "astonish/setup" {
-		t.Fatalf("env branch %q", cur.Setup.EnvBranch)
-	}
-	if st := codeSetupStepView(got, store.CodeSetupEnvironment); st.Status != store.CodeSetupDone || st.CompletedAt == nil {
-		t.Fatalf("environment step %+v", st)
-	}
-	// The fake proof records a test baseline: checks counts as done.
-	if st := codeSetupStepView(got, store.CodeSetupChecks); st.Status != store.CodeSetupDone {
-		t.Fatalf("checks step %+v", st)
-	}
-	// A rebuild follows the setup branch while the default branch has no recipe.
-	cur.Setup.RecipeOnDefault = false
-	_ = e.projects.UpdateProject(context.Background(), cur)
-	e.mu.Lock()
-	fetched = nil
-	e.mu.Unlock()
 	if rec := e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); rec.Code != http.StatusAccepted {
 		t.Fatalf("rebuild = %d %s", rec.Code, rec.Body.String())
 	}
 	e.waitProject(t, p.ID, store.CodeProjectReady)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(fetched) == 0 || fetched[0] != "astonish/setup" {
+	if len(fetched) == 0 || fetched[0] != e.branch {
 		t.Fatalf("rebuild fetched %v", fetched)
+	}
+}
+
+func TestCodeEnvironmentSaveWithoutPushAccessStillBuilds(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	e.mu.Lock()
+	e.branch = "astonish/environment-" + sid[:8]
+	e.pushErr = errors.New("remote: Permission to acme/shop.git denied to tester. 403")
+	e.mu.Unlock()
+	e.mu2.Lock()
+	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
+	e.mu2.Unlock()
+	e.saveEnv(t, p.ID, sid)
+	got := e.waitProject(t, p.ID, store.CodeProjectReady)
+	if got.CurrentEnv != 1 || !strings.Contains(got.PushError, "Permission to acme/shop.git denied") || got.PR != nil {
+		t.Fatalf("project %+v", got)
+	}
+	st := codeSetupStepView(got, store.CodeSetupEnvironment)
+	if st.Status != store.CodeSetupDone || !strings.Contains(st.Note, "not pushed") {
+		t.Fatalf("step %+v", st)
+	}
+	cur, _ := e.projects.GetProject(context.Background(), p.ID)
+	if cur.Setup.EnvBranch != "" {
+		t.Fatalf("an unpushed branch must not become the env branch: %q", cur.Setup.EnvBranch)
+	}
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	if len(e.gh.pulls) != 0 {
+		t.Fatal("PR opened without a pushed branch")
+	}
+}
+
+func TestCodeEnvironmentSaveMovesDefaultBranchWork(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	// An older session committed on main: Save must never push main.
+	e.mu.Lock()
+	e.branch = "main"
+	e.mu.Unlock()
+	e.mu2.Lock()
+	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
+	e.mu2.Unlock()
+	e.saveEnv(t, p.ID, sid)
+	got := e.waitProject(t, p.ID, store.CodeProjectReady)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, b := range e.pushes {
+		if b == "main" {
+			t.Fatal("pushed the default branch")
+		}
+	}
+	if !strings.Contains(got.PushError, "default branch") {
+		t.Fatalf("push error %q", got.PushError)
+	}
+}
+
+func TestCodeSetupSessionHasNoGitPushTool(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	pool, err := codeSandboxPoolCtx(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
+	var names []string
+	for _, tl := range codeCloudNativeTools(req, true, pool, sid) {
+		names = append(names, tl.Name())
+	}
+	joined := strings.Join(names, ",")
+	if strings.Contains(joined, "git_push") || strings.Contains(joined, "save_environment") || !strings.Contains(joined, "environment_status") || !strings.Contains(joined, "setup_step_complete") || !strings.Contains(joined, "git_pull") {
+		t.Fatalf("tools %v", names)
+	}
+	plain := decodeCodeSession(t, e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil))
+	names = nil
+	for _, tl := range codeCloudNativeTools(req, true, pool, plain.ID) {
+		names = append(names, tl.Name())
+	}
+	if !strings.Contains(strings.Join(names, ","), "git_push") {
+		t.Fatalf("plain session lost git_push: %v", names)
 	}
 }
 

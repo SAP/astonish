@@ -50,7 +50,13 @@ type Recipe struct {
 	// Smoke declares HTTP checks run after the ready checks; any failure
 	// fails the proof.
 	Smoke []Smoke `yaml:"smoke,omitempty"`
+	// Requires lists runtime capabilities the environment needs beyond a
+	// plain container (currently only "docker").
+	Requires []string `yaml:"requires,omitempty"`
 }
+
+// RecipeCapabilities are the values allowed in Recipe.Requires.
+var RecipeCapabilities = map[string]bool{"docker": true}
 
 // Smoke is an HTTP GET against a port inside the sandbox that must answer
 // with status < 400 and (when Expect is set) a body containing Expect.
@@ -87,6 +93,11 @@ func (r *Recipe) Validate() error {
 	}
 	if r.Version != RecipeVersion {
 		return fmt.Errorf("%s: unsupported version %d (want %d)", RecipePath, r.Version, RecipeVersion)
+	}
+	for _, c := range r.Requires {
+		if !RecipeCapabilities[c] {
+			return fmt.Errorf("%s: unknown requires entry %q (supported: docker)", RecipePath, c)
+		}
 	}
 	for _, p := range r.Packages {
 		if !packageNameRE.MatchString(p) {

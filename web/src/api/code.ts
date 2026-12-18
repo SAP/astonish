@@ -323,6 +323,7 @@ export interface CodeRepoMap {
   hasStartScript: boolean
   languages?: string[]
   webHints?: string[]
+  dockerHints?: string[]
   error?: string
   computedAt?: string
   commitSha?: string
@@ -339,6 +340,11 @@ export interface CodeSetupStep {
   startedAt?: string
   completedAt?: string
   note?: string
+  /** The step session's own branch. */
+  branch?: string
+  /** Pull request opened by Save for that branch. */
+  prNumber?: number
+  prUrl?: string
 }
 
 export interface CodeProjectSetup {
@@ -374,6 +380,8 @@ export interface CodeProject {
   checkedAt?: string
   /** Why the current pipeline run started (e.g. "lockfile changed"). */
   reason?: string
+  /** Why the last environment save could not push its branch. */
+  pushError?: string
   /** Repo map and optional setup steps; absent on older servers. */
   setup?: CodeProjectSetup
   createdAt: string

@@ -82,6 +82,11 @@ type CodeSetupStepState struct {
 	StartedAt   *time.Time      `json:"startedAt,omitempty"`
 	CompletedAt *time.Time      `json:"completedAt,omitempty"`
 	Note        string          `json:"note,omitempty"`
+	// Branch is the session's own setup branch (never the default branch).
+	Branch string `json:"branch,omitempty"`
+	// PRNumber / PRURL is the pull request Save opened for the branch.
+	PRNumber int    `json:"prNumber,omitempty"`
+	PRURL    string `json:"prUrl,omitempty"`
 }
 
 // CodeRepoManifest is one package manifest found in a repository.
@@ -103,9 +108,12 @@ type CodeRepoMap struct {
 	HasStartScript  bool               `json:"hasStartScript"`
 	Languages       []string           `json:"languages,omitempty"`
 	WebHints        []string           `json:"webHints,omitempty"`
-	Error           string             `json:"error,omitempty"`
-	ComputedAt      time.Time          `json:"computedAt"`
-	CommitSHA       string             `json:"commitSha,omitempty"`
+	// DockerHints lists why the repository looks like it uses Docker
+	// (Dockerfile, compose file, Docker SDK dependency).
+	DockerHints []string  `json:"dockerHints,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	ComputedAt  time.Time `json:"computedAt"`
+	CommitSHA   string    `json:"commitSha,omitempty"`
 }
 
 // CodeSetupState is the persisted setup state of a project.
@@ -248,6 +256,9 @@ type CodePublishState struct {
 	SyncSessionID string `json:"syncSessionId,omitempty"`
 	// SourceBranch overrides the branch a rebuild fetches.
 	SourceBranch string `json:"sourceBranch,omitempty"`
+	// PushError is why an environment job could not push its branch (the
+	// environment is then built from the session's own commit).
+	PushError string `json:"pushError,omitempty"`
 }
 
 // EffectiveKind returns the pipeline kind, defaulting to publish.

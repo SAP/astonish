@@ -118,7 +118,7 @@ func dockerSessionStage(h *harness) error {
 	}
 	h.pass("enable-docker")
 
-	out, err := h.termExec(sid, "docker info --format '{{.ServerVersion}}' >/dev/null && docker run --rm busybox echo ok-$((40+2)) && echo DOCKER-RUN-DONE", "DOCKER-RUN-DONE", 5*time.Minute)
+	out, err := h.termExec(sid, "docker info --format '{{.ServerVersion}}' >/dev/null && docker run --rm --memory 256m --cpus 0.5 busybox echo ok-$((40+2)) && echo DOCKER-RUN-DONE", "DOCKER-RUN-DONE", 5*time.Minute)
 	if err != nil || !strings.Contains(out, "ok-42") {
 		return h.fail("docker-run", fmt.Errorf("%v: %s", err, out))
 	}

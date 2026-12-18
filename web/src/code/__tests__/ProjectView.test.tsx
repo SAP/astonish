@@ -14,10 +14,12 @@ vi.mock('@/api/code', async (orig) => ({
   rebuildCodeProject: vi.fn(),
   checkCodeProject: vi.fn(),
   startSetupStep: vi.fn(),
+  getProjectRecipe: vi.fn(),
+  getProjectSecrets: vi.fn(),
 }))
 
 import {
-  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, rebuildCodeProject, retryCodeProject, startSetupStep,
+  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, getProjectRecipe, getProjectSecrets, rebuildCodeProject, retryCodeProject, startSetupStep,
 } from '@/api/code'
 import ProjectView from '../ProjectView'
 import { takePendingTurn } from '../pendingTurn'
@@ -48,6 +50,8 @@ describe('ProjectView', () => {
     vi.mocked(createProjectSession).mockReset()
     vi.mocked(rebuildCodeProject).mockReset()
     vi.mocked(startSetupStep).mockReset()
+    vi.mocked(getProjectRecipe).mockReset().mockResolvedValue({ current: null, revisions: [] })
+    vi.mocked(getProjectSecrets).mockReset().mockResolvedValue({ requirements: [], missing: [] })
   })
 
   it('renders the seven pipeline rows in order with the running log tail', async () => {
@@ -207,14 +211,14 @@ describe('ProjectView', () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
       status: 'publishing', pipeline: 'environment', source: 'import',
       steps: [
-        { id: 'sync', status: 'done' }, { id: 'codify', status: 'done' }, { id: 'build', status: 'running' },
+        { id: 'fetch', status: 'done' }, { id: 'codify', status: 'done' }, { id: 'build', status: 'running' },
         { id: 'capture', status: 'pending' }, { id: 'prove', status: 'pending' }, { id: 'publish', status: 'pending' },
       ],
     }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     const pipeline = await screen.findByRole('list', { name: 'Pipeline' })
     const labels = within(pipeline).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))
-    expect(labels[0]).toBe('Push session branch done')
+    expect(labels[0]).toBe('Fetch latest commit done')
     expect(labels[2]).toBe('Build template running')
     expect(screen.getByTestId('project-source')).toHaveTextContent('imported')
   })
@@ -297,5 +301,42 @@ describe('ProjectView', () => {
     const card = await screen.findByTestId('project-resources')
     expect(within(card).getByLabelText('Memory')).toHaveValue('4096')
     expect(within(card).getByLabelText('CPUs')).toHaveValue('0')
+  })
+
+  it('shows the Environment recipe card with the current revision', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', recipeRevision: 2 }))
+    vi.mocked(getProjectRecipe).mockResolvedValue({
+      current: { revision: 2, recipeYaml: 'version: 1\n', startScript: '', source: 'session', createdAt: now },
+      revisions: [{ revision: 2, recipeYaml: 'version: 1\n', startScript: '', source: 'session', createdAt: now }],
+    })
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    const card = await screen.findByTestId('project-recipe')
+    expect(await within(card).findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from setup session')
+    expect(getProjectRecipe).toHaveBeenCalledWith('p1')
+  })
+
+  it('disables New session and setup Start while a required secret is missing', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready', currentEnv: 1, cloneUrl: 'https://github.com/octo/todo-app.git',
+      setup: { steps: [{ id: 'environment', title: 'Set up the environment', status: 'pending', advice: 'recommended', reason: '' }] },
+    }))
+    const missing = { requirements: [{ name: 'sap-aicore', type: 'api_key' as const, required: true, status: 'missing' as const, fields: ['value'], env: [{ var: 'K', field: 'value' }] }], missing: ['sap-aicore'] }
+    vi.mocked(getProjectSecrets).mockResolvedValue(missing)
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /New session/ })).toBeDisabled())
+    expect(screen.getByTestId('project-create-blocked')).toHaveTextContent('Provide 1 required secret: sap-aicore')
+    expect(screen.getByTestId('setup-steps-blocked')).toHaveTextContent('Provide 1 required secret: sap-aicore')
+    expect(within(screen.getByTestId('setup-step-environment')).getByRole('button', { name: /Start/ })).toBeDisabled()
+  })
+
+  it('enables New session once nothing is missing and shows a 412 reason', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', currentEnv: 1, cloneUrl: 'https://github.com/octo/todo-app.git' }))
+    vi.mocked(createProjectSession).mockRejectedValue(new CodeApiError('Provide the required secrets in Project settings', 412, ['k1', 'k2']))
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    const button = await screen.findByRole('button', { name: /New session/ })
+    await waitFor(() => expect(button).toBeEnabled())
+    await userEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Provide 2 required secrets: k1, k2')
+    expect(screen.getByRole('button', { name: /New session/ })).toBeDisabled()
   })
 })

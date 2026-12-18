@@ -139,3 +139,28 @@ func TestDetachedModeRoutesProcessTools(t *testing.T) {
 		t.Fatalf("kill %+v %v", k, err)
 	}
 }
+
+func TestProjectEnvReachesDetached(t *testing.T) {
+	SetProjectEnv(map[string]string{"ASTONISH_TEST_PROJECT_SECRET": "s3cr3t-value"})
+	t.Cleanup(func() { SetProjectEnv(nil) })
+	root := t.TempDir()
+	d := &detachedProcs{root: root}
+	id, err := d.Start("echo got=$ASTONISH_TEST_PROJECT_SECRET; sleep 5", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Kill(id) })
+	waitRead(t, d, id, "got=s3cr3t-value", 5*time.Second)
+}
+
+func TestProjectEnvReachesProcessManager(t *testing.T) {
+	SetProjectEnv(map[string]string{"ASTONISH_TEST_PROJECT_SECRET": "pm-value"})
+	t.Cleanup(func() { SetProjectEnv(nil) })
+	if got := ProjectEnv(); len(got) != 1 || got[0] != "ASTONISH_TEST_PROJECT_SECRET=pm-value" {
+		t.Fatalf("project env %v", got)
+	}
+	SetProjectEnv(nil)
+	if got := ProjectEnv(); len(got) != 0 {
+		t.Fatalf("cleared env %v", got)
+	}
+}

@@ -1,6 +1,7 @@
-// Package envbuilder turns a project's .astonish/env.yaml recipe into a
-// clean, secret-free sandbox template layer and proves that the layer boots
-// and serves the app in a brand-new container.
+// Package envbuilder turns a project's environment recipe (env.yaml plus a
+// start script, stored in Astonish, never in the repository) into a clean,
+// secret-free sandbox template layer and proves that the layer boots and
+// serves the app in a brand-new container.
 package envbuilder
 
 import (
@@ -15,10 +16,17 @@ import (
 )
 
 const (
-	// RecipePath is the workspace-relative location of the environment recipe.
-	RecipePath = ".astonish/env.yaml"
-	// StartScript is the workspace-relative default start script.
-	StartScript = ".astonish/start-services.sh"
+	// LegacyRecipePath is the workspace-relative location older projects kept
+	// their recipe at. Read only for the one-time import into Astonish.
+	LegacyRecipePath = ".astonish/env.yaml"
+	// LegacyStartScript is the workspace-relative start script of older
+	// projects (one-time import and the bootstrap fallback of old envs).
+	LegacyStartScript = ".astonish/start-services.sh"
+
+	// RecipeFileName and StartScriptName are the file names inside the
+	// recipe dir (RecipeDirFor), outside the workspace.
+	RecipeFileName  = "env.yaml"
+	StartScriptName = "start-services.sh"
 
 	// RecipeVersion is the only supported recipe schema version.
 	RecipeVersion = 1
@@ -26,6 +34,16 @@ const (
 	defaultReadyPath    = "/"
 	defaultReadyTimeout = 90
 )
+
+// RecipeDirFor returns the directory, outside the repository checkout, that
+// holds a session's env.yaml and start-services.sh. Environment layers carry
+// it, so sessions and proofs run the start script from there.
+func RecipeDirFor(workspace string) string {
+	if strings.HasPrefix(workspace, "/sandbox/") {
+		return "/sandbox/.astonish/project"
+	}
+	return "/root/.astonish/project"
+}
 
 // Ready declares an HTTP readiness check against a port inside the sandbox.
 type Ready struct {
@@ -41,9 +59,11 @@ type Recipe struct {
 	Packages   []string          `yaml:"packages,omitempty"` // apt packages
 	Install    []string          `yaml:"install,omitempty"`
 	Build      []string          `yaml:"build,omitempty"`
-	Start      string            `yaml:"start,omitempty"` // default StartScript
-	Ready      []Ready           `yaml:"ready,omitempty"`
-	Env        map[string]string `yaml:"env,omitempty"` // non-secret only
+	// Start is deprecated and ignored: the start script lives next to the
+	// recipe (RecipeDirFor). Kept so older recipes still parse.
+	Start string            `yaml:"start,omitempty"`
+	Ready []Ready           `yaml:"ready,omitempty"`
+	Env   map[string]string `yaml:"env,omitempty"` // non-secret only
 	// Test is an optional command whose result is recorded as a baseline
 	// during Prove; it never fails the proof.
 	Test string `yaml:"test,omitempty"`
@@ -77,7 +97,7 @@ var (
 func ParseRecipe(data []byte) (*Recipe, error) {
 	var r Recipe
 	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", RecipePath, err)
+		return nil, fmt.Errorf("parse env.yaml: %w", err)
 	}
 	if err := r.Validate(); err != nil {
 		return nil, err
@@ -89,63 +109,60 @@ func ParseRecipe(data []byte) (*Recipe, error) {
 // Validate checks the recipe for structural and security problems.
 func (r *Recipe) Validate() error {
 	if r == nil {
-		return fmt.Errorf("%s: empty recipe", RecipePath)
+		return fmt.Errorf("%s: empty recipe", "env.yaml")
 	}
 	if r.Version != RecipeVersion {
-		return fmt.Errorf("%s: unsupported version %d (want %d)", RecipePath, r.Version, RecipeVersion)
+		return fmt.Errorf("%s: unsupported version %d (want %d)", "env.yaml", r.Version, RecipeVersion)
 	}
 	for _, c := range r.Requires {
 		if !RecipeCapabilities[c] {
-			return fmt.Errorf("%s: unknown requires entry %q (supported: docker)", RecipePath, c)
+			return fmt.Errorf("%s: unknown requires entry %q (supported: docker)", "env.yaml", c)
 		}
 	}
 	for _, p := range r.Packages {
 		if !packageNameRE.MatchString(p) {
-			return fmt.Errorf("%s: invalid package name %q", RecipePath, p)
+			return fmt.Errorf("%s: invalid package name %q", "env.yaml", p)
 		}
 	}
 	for i, rd := range r.Ready {
 		if rd.Port < 1 || rd.Port > 65535 {
-			return fmt.Errorf("%s: ready[%d]: port %d out of range 1..65535", RecipePath, i, rd.Port)
+			return fmt.Errorf("%s: ready[%d]: port %d out of range 1..65535", "env.yaml", i, rd.Port)
 		}
 		if rd.Path != "" && !strings.HasPrefix(rd.Path, "/") {
-			return fmt.Errorf("%s: ready[%d]: path must start with /", RecipePath, i)
+			return fmt.Errorf("%s: ready[%d]: path must start with /", "env.yaml", i)
 		}
 		if rd.TimeoutSec < 0 {
-			return fmt.Errorf("%s: ready[%d]: negative timeout", RecipePath, i)
+			return fmt.Errorf("%s: ready[%d]: negative timeout", "env.yaml", i)
 		}
 	}
 	for i, s := range r.Smoke {
 		if s.Port < 1 || s.Port > 65535 {
-			return fmt.Errorf("%s: smoke[%d]: port %d out of range 1..65535", RecipePath, i, s.Port)
+			return fmt.Errorf("%s: smoke[%d]: port %d out of range 1..65535", "env.yaml", i, s.Port)
 		}
 		if s.Path != "" && !strings.HasPrefix(s.Path, "/") {
-			return fmt.Errorf("%s: smoke[%d]: path must start with /", RecipePath, i)
+			return fmt.Errorf("%s: smoke[%d]: path must start with /", "env.yaml", i)
 		}
 		if len(s.Expect) > maxSmokeExpect {
-			return fmt.Errorf("%s: smoke[%d]: expect longer than %d characters", RecipePath, i, maxSmokeExpect)
+			return fmt.Errorf("%s: smoke[%d]: expect longer than %d characters", "env.yaml", i, maxSmokeExpect)
 		}
 	}
 	for k := range r.Env {
 		if !envKeyRE.MatchString(k) {
-			return fmt.Errorf("%s: invalid env key %q", RecipePath, k)
+			return fmt.Errorf("%s: invalid env key %q", "env.yaml", k)
 		}
 		if looksSecretKey(k) {
-			return fmt.Errorf("%s: env key %q looks like a secret; secrets must not be stored in env.yaml", RecipePath, k)
+			return fmt.Errorf("%s: env key %q looks like a secret; secrets must not be stored in env.yaml", "env.yaml", k)
 		}
 	}
 	for _, c := range append(append([]string(nil), r.Install...), r.Build...) {
 		if strings.TrimSpace(c) == "" {
-			return fmt.Errorf("%s: empty install/build command", RecipePath)
+			return fmt.Errorf("%s: empty install/build command", "env.yaml")
 		}
 	}
 	return nil
 }
 
 func (r *Recipe) applyDefaults() {
-	if r.Start == "" {
-		r.Start = StartScript
-	}
 	for i := range r.Ready {
 		if r.Ready[i].Path == "" {
 			r.Ready[i].Path = defaultReadyPath
@@ -179,6 +196,7 @@ func (r *Recipe) Marshal() ([]byte, error) {
 // Hash returns the hex sha256 of the canonical (defaults-applied) marshal.
 func (r *Recipe) Hash() string {
 	c := *r
+	c.Start = ""
 	c.Ready = append([]Ready(nil), r.Ready...)
 	c.Smoke = append([]Smoke(nil), r.Smoke...)
 	c.applyDefaults()

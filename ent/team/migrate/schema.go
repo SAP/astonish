@@ -744,6 +744,7 @@ var (
 		{Name: "layer_chain", Type: field.TypeJSON, Nullable: true},
 		{Name: "commit_sha", Type: field.TypeString, Default: ""},
 		{Name: "env_yaml_hash", Type: field.TypeString, Default: ""},
+		{Name: "recipe_revision", Type: field.TypeInt, Default: 0},
 		{Name: "size_bytes", Type: field.TypeInt64, Default: 0},
 		{Name: "status", Type: field.TypeEnum, Enums: []string{"building", "proven", "failed", "superseded"}, Default: "building"},
 		{Name: "reason", Type: field.TypeString, Default: ""},
@@ -781,6 +782,8 @@ var (
 		{Name: "publish_state", Type: field.TypeJSON, Nullable: true},
 		{Name: "setup_state", Type: field.TypeJSON, Nullable: true},
 		{Name: "resources", Type: field.TypeJSON, Nullable: true},
+		{Name: "recipe_revision", Type: field.TypeInt, Default: 0},
+		{Name: "secret_requirements", Type: field.TypeJSON, Nullable: true},
 		{Name: "status", Type: field.TypeEnum, Enums: []string{"publishing", "ready", "failed", "awaiting_merge"}, Default: "publishing"},
 		{Name: "source", Type: field.TypeEnum, Enums: []string{"publish", "import"}, Default: "publish"},
 		{Name: "remote_sha", Type: field.TypeString, Default: ""},
@@ -805,6 +808,32 @@ var (
 				Name:    "codeproject_repo_owner_repo_name",
 				Unique:  true,
 				Columns: []*schema.Column{CodeProjectsColumns[3], CodeProjectsColumns[4]},
+			},
+		},
+	}
+	// CodeRecipeRevisionsColumns holds the columns for the "code_recipe_revisions" table.
+	CodeRecipeRevisionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "revision", Type: field.TypeInt},
+		{Name: "recipe_yaml", Type: field.TypeString, Size: 2147483647},
+		{Name: "start_script", Type: field.TypeString, Nullable: true, Size: 2147483647},
+		{Name: "source", Type: field.TypeEnum, Enums: []string{"session", "settings", "imported", "detected", "restored"}, Default: "settings"},
+		{Name: "session_id", Type: field.TypeString, Default: ""},
+		{Name: "author", Type: field.TypeString, Default: ""},
+		{Name: "note", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// CodeRecipeRevisionsTable holds the schema information for the "code_recipe_revisions" table.
+	CodeRecipeRevisionsTable = &schema.Table{
+		Name:       "code_recipe_revisions",
+		Columns:    CodeRecipeRevisionsColumns,
+		PrimaryKey: []*schema.Column{CodeRecipeRevisionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "codereciperevision_project_id_revision",
+				Unique:  true,
+				Columns: []*schema.Column{CodeRecipeRevisionsColumns[1], CodeRecipeRevisionsColumns[2]},
 			},
 		},
 	}
@@ -1581,6 +1610,7 @@ var (
 		ChatSessionEventsTable,
 		CodeEnvVersionsTable,
 		CodeProjectsTable,
+		CodeRecipeRevisionsTable,
 		CodeSessionBindingsTable,
 		CredentialsTable,
 		DecksTable,
@@ -1690,6 +1720,9 @@ func init() {
 	}
 	CodeProjectsTable.Annotation = &entsql.Annotation{
 		Table: "code_projects",
+	}
+	CodeRecipeRevisionsTable.Annotation = &entsql.Annotation{
+		Table: "code_recipe_revisions",
 	}
 	CodeSessionBindingsTable.Annotation = &entsql.Annotation{
 		Table: "code_session_bindings",

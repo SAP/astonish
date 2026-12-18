@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -49,7 +50,7 @@ func TestCodeResumeIndexDependencies(t *testing.T) {
 		{"rebuild build failure resumes at fetch", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, f), store.CodeStepFetch},
 		{"rebuild prove failure resumes at fetch", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, d, d, f), store.CodeStepFetch},
 		{"rebuild publish failure resumes at publish", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, d, d, d, f), store.CodeStepPublish},
-		{"environment prove failure resumes at sync", store.CodeJobEnvironment, codeStepsWith(store.CodeJobEnvironment, d, d, d, d, f), store.CodeStepSync},
+		{"environment prove failure resumes at fetch", store.CodeJobEnvironment, codeStepsWith(store.CodeJobEnvironment, d, d, d, d, f), store.CodeStepFetch},
 		{"environment publish failure resumes at publish", store.CodeJobEnvironment, codeStepsWith(store.CodeJobEnvironment, d, d, d, d, d, f), store.CodeStepPublish},
 	}
 	for _, c := range cases {
@@ -241,58 +242,86 @@ func TestCodeSessionCreateAllowedWithoutEnv(t *testing.T) {
 	}
 }
 
-func TestCodeCodifyReadsBundleNotContainer(t *testing.T) {
+func TestCodeCodifyUsesStoredRevision(t *testing.T) {
 	env := newCodeProjectTestEnv(t)
-	// The container would claim a different recipe; codify must ignore it.
-	env.backend.ExecResultFn = func(id string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
-		if strings.Contains(strings.Join(spec.Command, " "), "env.yaml") {
-			t.Errorf("codify read env.yaml from the container: %v", spec.Command)
-			return &sandbox.ExecResult{Stdout: []byte("version: 1\ninstall:\n  - make a b c\n")}, nil
-		}
-		return &sandbox.ExecResult{}, nil
-	}
 	var recipes []*envbuilder.Recipe
 	codeEnvBuildFn = func(_ context.Context, o envbuilder.Options) (*envbuilder.BuildResult, error) {
 		env.mu2.Lock()
 		recipes = append(recipes, o.Recipe)
 		env.mu2.Unlock()
+		if o.RecipeDir != "/root/.astonish/project" {
+			t.Errorf("recipe dir %q", o.RecipeDir)
+		}
 		return &envbuilder.BuildResult{Artifact: &sandbox.TemplateArtifact{LayerID: "layer-x", SizeBytes: 1}, Chain: []string{"@base", "layer-x"}}, nil
 	}
+	// The published commit still carries a legacy env.yaml: it is imported
+	// once as revision 1.
 	p := env.publishReady(t)
 	if len(recipes) != 1 || len(recipes[0].Install) != 1 || recipes[0].Install[0] != "npm ci" {
 		t.Fatalf("recipe = %+v", recipes)
 	}
-	// Without env.yaml in the commit, the recipe is detected from the
-	// commit's files.
+	cur, _ := env.projects.GetProject(context.Background(), p.ID)
+	rev, err := env.projects.GetRecipeRevision(context.Background(), p.ID, 1)
+	if err != nil || cur.RecipeRevision != 1 || rev.Source != store.CodeRecipeImported {
+		t.Fatalf("revision %+v / %v / current %d", rev, err, cur.RecipeRevision)
+	}
+	// Later repository changes to env.yaml are ignored: rebuilds use the
+	// stored revision.
 	env.mu2.Lock()
-	env.bundleFiles = map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`, "package-lock.json": "{}"}
+	env.bundleFiles = map[string]string{envbuilder.LegacyRecipePath: "version: 1\ninstall:\n  - make other\n"}
 	env.mu2.Unlock()
 	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); rec.Code != http.StatusAccepted {
 		t.Fatalf("rebuild = %d %s", rec.Code, rec.Body.String())
 	}
-	env.waitProject(t, p.ID, store.CodeProjectReady)
-	if len(recipes) != 2 || !reflect.DeepEqual(recipes[1], envbuilder.Detect(map[string]bool{"package.json": true, "package-lock.json": true}, func(p string) ([]byte, error) {
+	got := env.waitProject(t, p.ID, store.CodeProjectReady)
+	if len(recipes) != 2 || recipes[1].Install[0] != "npm ci" {
+		t.Fatalf("rebuild recipe = %+v", recipes[1])
+	}
+	if got.Envs[0].RecipeRevision != 1 {
+		t.Fatalf("env recipe revision %+v", got.Envs[0])
+	}
+}
+
+func TestCodeCodifyDetectsWithoutRecipe(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.bundleFiles = map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`, "package-lock.json": "{}"}
+	var recipes []*envbuilder.Recipe
+	codeEnvBuildFn = func(_ context.Context, o envbuilder.Options) (*envbuilder.BuildResult, error) {
+		recipes = append(recipes, o.Recipe)
+		return &envbuilder.BuildResult{Artifact: &sandbox.TemplateArtifact{LayerID: "layer-x", SizeBytes: 1}, Chain: []string{"@base", "layer-x"}}, nil
+	}
+	p := env.publishReady(t)
+	want := envbuilder.Detect(map[string]bool{"package.json": true, "package-lock.json": true}, func(p string) ([]byte, error) {
 		if p == "package.json" {
 			return []byte(`{"scripts":{"dev":"vite"}}`), nil
 		}
 		return []byte("{}"), nil
-	})) {
-		t.Fatalf("detected recipe = %+v", recipes)
+	})
+	raw, _ := want.Marshal()
+	want, _ = envbuilder.ParseRecipe(raw)
+	if len(recipes) != 1 || !reflect.DeepEqual(recipes[0], want) {
+		t.Fatalf("detected recipe = %+v want %+v", recipes, want)
 	}
-	// An invalid env.yaml in the commit fails codify.
-	env.mu2.Lock()
-	env.bundleFiles = map[string]string{envbuilder.RecipePath: "version: 99\n"}
-	env.mu2.Unlock()
-	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); rec.Code != http.StatusAccepted {
-		t.Fatalf("rebuild = %d %s", rec.Code, rec.Body.String())
+	if rev, err := env.projects.GetRecipeRevision(context.Background(), p.ID, 1); err != nil || rev.Source != store.CodeRecipeDetected {
+		t.Fatalf("revision %+v %v", rev, err)
 	}
+}
+
+func TestCodeCodifyInvalidLegacyRecipeFails(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	env.bundleFiles = map[string]string{envbuilder.LegacyRecipePath: "version: 99\n"}
+	codeEnvBuildFn = func(context.Context, envbuilder.Options) (*envbuilder.BuildResult, error) {
+		t.Error("built with an invalid recipe")
+		return nil, errors.New("no")
+	}
+	_, p := env.publish(t)
 	failed := env.waitProject(t, p.ID, store.CodeProjectFailed)
 	for _, s := range failed.Steps {
 		if s.ID == store.CodeStepCodify && (s.Status != store.CodeStepFailed || !strings.Contains(s.Error, "invalid")) {
 			t.Fatalf("codify = %+v", s)
 		}
 	}
-	if failed.CurrentEnv != 2 {
-		t.Fatalf("failed rebuild changed current env: %d", failed.CurrentEnv)
+	if revs, _ := env.projects.ListRecipeRevisions(context.Background(), p.ID); len(revs) != 0 {
+		t.Fatalf("invalid recipe stored: %+v", revs)
 	}
 }

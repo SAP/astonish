@@ -70,6 +70,191 @@ type Options struct {
 	// Limits sizes the builder and prover sessions (Code Cloud per-project
 	// resources). Zero fields use the backend default.
 	Limits sandbox.ResourceLimits
+	// RecipeDir is where Build writes env.yaml and start-services.sh into
+	// the layer (outside the workspace). Default RecipeDirFor(Workspace).
+	RecipeDir string
+	// StartScript is the start script content baked into RecipeDir.
+	StartScript string
+	// Secrets are pushed into the prover session only. Build never reads
+	// them: environment layers must never contain secrets.
+	Secrets *Secrets
+}
+
+// Secrets are values pushed into a prover session (never a builder).
+type Secrets struct {
+	Env   map[string]string
+	Files []SecretFile
+}
+
+// SecretFile is one secret file materialized at Path with Mode.
+type SecretFile struct {
+	Path    string
+	Content string
+	Mode    os.FileMode
+}
+
+// Secret delivery paths inside a session. The env file is shell-sourceable;
+// files live under SecretFilesDir and are symlinked from their declared path.
+const (
+	SecretDir         = "/run/astonish"
+	SecretEnvPath     = "/run/astonish/secrets.env"
+	SecretFilesDir    = "/run/astonish/files"
+	SecretProfilePath = "/etc/profile.d/zz-astonish-secrets.sh"
+)
+
+// SecretEnvFile renders env as `export K='v'` lines (sorted).
+func SecretEnvFile(env map[string]string) string {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString("export " + k + "=" + shq(env[k]) + "\n")
+	}
+	return b.String()
+}
+
+// ParseSecretEnvFile parses what SecretEnvFile writes (`export K='v'`
+// lines, with ' written as '"'"'). Malformed lines are skipped.
+func ParseSecretEnvFile(data string) map[string]string {
+	out := map[string]string{}
+	rest := data
+	for rest != "" {
+		if !strings.HasPrefix(rest, "export ") {
+			i := strings.IndexByte(rest, '\n')
+			if i < 0 {
+				break
+			}
+			rest = rest[i+1:]
+			continue
+		}
+		rest = rest[len("export "):]
+		eq := strings.IndexByte(rest, '=')
+		if eq <= 0 || eq+1 >= len(rest) || rest[eq+1] != '\'' {
+			i := strings.IndexByte(rest, '\n')
+			if i < 0 {
+				break
+			}
+			rest = rest[i+1:]
+			continue
+		}
+		key := rest[:eq]
+		rest = rest[eq+2:]
+		var v strings.Builder
+		ok := false
+		for {
+			j := strings.IndexByte(rest, '\'')
+			if j < 0 {
+				rest = ""
+				break
+			}
+			v.WriteString(rest[:j])
+			rest = rest[j+1:]
+			if strings.HasPrefix(rest, `"'"'`) {
+				v.WriteByte('\'')
+				rest = rest[len(`"'"'`):]
+				continue
+			}
+			ok = true
+			break
+		}
+		if ok {
+			out[key] = v.String()
+		}
+		if i := strings.IndexByte(rest, '\n'); i >= 0 {
+			rest = rest[i+1:]
+		} else {
+			rest = ""
+		}
+	}
+	return out
+}
+
+// SecretProfileScript sources the secret env file in login shells.
+func SecretProfileScript() string {
+	return "[ -r " + SecretEnvPath + " ] && . " + SecretEnvPath + "\n"
+}
+
+// SecretValues lists every value in s (for scrubbing).
+func (s *Secrets) SecretValues() []string {
+	if s == nil {
+		return nil
+	}
+	var out []string
+	for _, v := range s.Env {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	for _, f := range s.Files {
+		for _, l := range strings.Split(f.Content, "\n") {
+			if l = strings.TrimSpace(l); len(l) >= 6 {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// ExpandHome replaces a leading ~/ with home.
+func ExpandHome(p, home string) string {
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return path.Join(home, p[2:])
+	}
+	return p
+}
+
+// HomeFor returns the session home for a workspace (/root or /sandbox).
+func HomeFor(workspace string) string {
+	if strings.HasPrefix(workspace, "/sandbox/") {
+		return "/sandbox"
+	}
+	return "/root"
+}
+
+// PushSecretsScript returns the script that prepares SecretDir; files and
+// the env file are pushed separately (values never go through argv).
+func prepareSecretDirScript() string {
+	return "mkdir -p " + SecretFilesDir + " && chmod 700 " + SecretDir + " && rm -f " + SecretFilesDir + "/*"
+}
+
+// ApplySecrets pushes s into a running session: the env file, every file
+// (under SecretFilesDir, symlinked from its declared path) and the profile
+// hook. Values only travel through PushFile, never through an Exec argv.
+func ApplySecrets(ctx context.Context, b sandbox.Backend, sessionID, workspace string, s *Secrets, exec func(script string) error) error {
+	if s == nil {
+		return nil
+	}
+	if err := exec(prepareSecretDirScript()); err != nil {
+		return err
+	}
+	if err := b.PushFile(ctx, sessionID, SecretEnvPath, strings.NewReader(SecretEnvFile(s.Env)), 0o600); err != nil {
+		return fmt.Errorf("push secret env: %w", err)
+	}
+	home := HomeFor(workspace)
+	for i, f := range s.Files {
+		mode := f.Mode
+		if mode == 0 {
+			mode = 0o600
+		}
+		dst := path.Join(SecretFilesDir, fmt.Sprintf("%d-%s", i, path.Base(f.Path)))
+		if err := b.PushFile(ctx, sessionID, dst, strings.NewReader(f.Content), mode); err != nil {
+			return fmt.Errorf("push secret file: %w", err)
+		}
+		target := ExpandHome(f.Path, home)
+		if err := exec("mkdir -p " + shq(path.Dir(target)) + " && ln -sfn " + shq(dst) + " " + shq(target)); err != nil {
+			return err
+		}
+	}
+	if err := b.PushFile(ctx, sessionID, SecretProfilePath, strings.NewReader(SecretProfileScript()), 0o644); err != nil {
+		return fmt.Errorf("push secret profile: %w", err)
+	}
+	return nil
 }
 
 // BuildResult is the outcome of a successful Build.
@@ -196,11 +381,15 @@ func (o Options) labels(purpose string) map[string]string {
 	return l
 }
 
-func (o Options) startScript() string {
-	if o.Recipe != nil && o.Recipe.Start != "" {
-		return o.Recipe.Start
+func (o Options) recipeDir() string {
+	if o.RecipeDir != "" {
+		return o.RecipeDir
 	}
-	return StartScript
+	return RecipeDirFor(o.Workspace)
+}
+
+func (o Options) startScript() string {
+	return path.Join(o.recipeDir(), StartScriptName)
 }
 
 func (o Options) startSession(ctx context.Context, r *runner, id string, chain []string, purpose string) error {
@@ -273,6 +462,11 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 	}
 	clone += " && rm -f " + srcBundlePath
 	if _, err := r.mustExec(ctx, StepClone, clone); err != nil {
+		return fail(err)
+	}
+	// (1a) the recipe dir: env.yaml and the start script, outside the repo,
+	// captured with the layer so sessions and proofs run the same script.
+	if err := writeRecipeDir(ctx, r); err != nil {
 		return fail(err)
 	}
 
@@ -352,12 +546,33 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 	return &BuildResult{Artifact: art, Chain: append(base, art.LayerID), Log: r.String()}, nil
 }
 
+func writeRecipeDir(ctx context.Context, r *runner) error {
+	dir := r.o.recipeDir()
+	if _, err := r.mustExec(ctx, StepClone, "mkdir -p "+shq(dir)); err != nil {
+		return err
+	}
+	raw, err := r.o.Recipe.Marshal()
+	if err != nil {
+		return fmt.Errorf("envbuilder: marshal recipe: %w", err)
+	}
+	if err := r.o.Backend.PushFile(ctx, r.id, path.Join(dir, RecipeFileName), strings.NewReader(string(raw)), 0o644); err != nil {
+		return fmt.Errorf("envbuilder: write recipe: %s", r.scrub(err.Error()))
+	}
+	if strings.TrimSpace(r.o.StartScript) != "" {
+		if err := r.o.Backend.PushFile(ctx, r.id, path.Join(dir, StartScriptName), strings.NewReader(r.o.StartScript), 0o755); err != nil {
+			return fmt.Errorf("envbuilder: write start script: %s", r.scrub(err.Error()))
+		}
+	}
+	r.logf(StepClone, "recipe written to %s", dir)
+	return nil
+}
+
 // prepareDocker gives the runner's session its Docker data volume, or fails
 // clearly when the backend cannot run Docker.
 func prepareDocker(ctx context.Context, r *runner) error {
 	nd, ok := sandbox.SupportsNestedDocker(r.o.Backend)
 	if !ok {
-		return &StepError{Step: StepDocker, ExitCode: -1, Tail: sandbox.ErrNestedDockerUnsupported.Error() + " (requires: [docker] in " + RecipePath + ")"}
+		return &StepError{Step: StepDocker, ExitCode: -1, Tail: sandbox.ErrNestedDockerUnsupported.Error() + " (requires: [docker] in env.yaml)"}
 	}
 	if err := nd.PrepareNestedDocker(ctx, r.id); err != nil {
 		return fmt.Errorf("envbuilder: prepare docker: %s", r.scrub(err.Error()))
@@ -436,6 +651,8 @@ func ProveWith(ctx context.Context, o Options, chain []string) (ProofResult, err
 	if len(chain) == 0 {
 		return ProofResult{}, errors.New("envbuilder: prove: empty layer chain")
 	}
+	// The prover scrubs pushed secret values from every log line.
+	o.Forbidden = append(append([]string(nil), o.Forbidden...), o.Secrets.SecretValues()...)
 	r := &runner{o: o, id: sandbox.EnvProverSessionPrefix + uuid.NewString()}
 	var res ProofResult
 	done := func(err error) (ProofResult, error) {
@@ -457,6 +674,16 @@ func ProveWith(ctx context.Context, o Options, chain []string) (ProofResult, err
 		if _, err := r.mustExec(ctx, StepDocker, DockerUpPath); err != nil {
 			return done(err)
 		}
+	}
+	if o.Secrets != nil {
+		err := ApplySecrets(ctx, o.Backend, r.id, o.Workspace, o.Secrets, func(script string) error {
+			_, err := r.mustExec(ctx, StepStart, script)
+			return err
+		})
+		if err != nil {
+			return done(err)
+		}
+		r.logf(StepStart, "pushed %d secret env vars and %d files", len(o.Secrets.Env), len(o.Secrets.Files))
 	}
 	ws := shq(o.Workspace)
 
@@ -497,7 +724,8 @@ func startServices(ctx context.Context, r *runner) error {
 	o := r.o
 	ws := shq(o.Workspace)
 	start := shq(o.startScript())
-	script := "cd " + ws + " && test -f " + start + " && (nohup sh " + start + " > " + startLogPath + " 2>&1 &)"
+	src := "[ -r " + SecretEnvPath + " ] && . " + SecretEnvPath + "; "
+	script := "cd " + ws + " && test -f " + start + " && (nohup sh -c " + shq(src+"exec sh "+o.startScript()) + " > " + startLogPath + " 2>&1 &)"
 	if _, err := r.mustExec(ctx, StepStart, script); err != nil {
 		var se *StepError
 		if errors.As(err, &se) {
@@ -585,7 +813,8 @@ func smokeChecks(ctx context.Context, r *runner) error {
 // code and output tail. A non-zero exit is not an error.
 func testBaseline(ctx context.Context, r *runner) (string, error) {
 	r.logf(StepTest, "$ %s", r.o.Recipe.Test)
-	out, code, err := r.exec(ctx, StepTest, envExports(r.o.Recipe.Env)+"cd "+shq(r.o.Workspace)+" && "+r.o.Recipe.Test, stepTimeout)
+	src := "[ -r " + SecretEnvPath + " ] && . " + SecretEnvPath + "; "
+	out, code, err := r.exec(ctx, StepTest, src+envExports(r.o.Recipe.Env)+"cd "+shq(r.o.Workspace)+" && "+r.o.Recipe.Test, stepTimeout)
 	if err != nil {
 		return "", err
 	}

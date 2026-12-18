@@ -540,3 +540,71 @@ func TestCodeProjectResourcesRoundTrip(t *testing.T) {
 		t.Fatalf("expected reset resources, got %+v", reset.Resources)
 	}
 }
+
+func TestCodeRecipeRevisionRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("recipe")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for i, src := range []store.CodeRecipeSource{store.CodeRecipeImported, store.CodeRecipeFromSession} {
+		r := &store.CodeRecipeRevision{ProjectID: p.ID, Revision: i + 1, RecipeYAML: "version: 1\n", StartScript: "echo hi", Source: src, Author: "u1", Note: "n"}
+		if err := cp.PutRecipeRevision(ctx, r); err != nil {
+			t.Fatalf("put %d: %v", i+1, err)
+		}
+		if r.ID == "" || r.CreatedAt.IsZero() {
+			t.Fatalf("fill: %+v", r)
+		}
+	}
+	if err := cp.PutRecipeRevision(ctx, &store.CodeRecipeRevision{ProjectID: p.ID, Revision: 2, RecipeYAML: "x"}); !errors.Is(err, store.ErrCodeProjectExists) {
+		t.Fatalf("duplicate = %v", err)
+	}
+	list, err := cp.ListRecipeRevisions(ctx, p.ID)
+	if err != nil || len(list) != 2 || list[0].Revision != 2 || list[1].Source != store.CodeRecipeImported {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	got, err := cp.GetRecipeRevision(ctx, p.ID, 2)
+	if err != nil || got.StartScript != "echo hi" || got.Source != store.CodeRecipeFromSession || got.Author != "u1" {
+		t.Fatalf("get %+v %v", got, err)
+	}
+	if _, err := cp.GetRecipeRevision(ctx, p.ID, 9); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("missing = %v", err)
+	}
+	if err := cp.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := cp.ListRecipeRevisions(ctx, p.ID); len(list) != 0 {
+		t.Fatalf("revisions survived delete: %d", len(list))
+	}
+}
+
+func TestCodeProjectRecipeAndSecretFields(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("secfields")
+	p.RecipeRevision = 3
+	p.SecretRequirements = []store.CodeSecretRequirement{{Name: "sap-aicore", Type: store.CredOAuthClientCreds, Required: true,
+		Env: []store.CodeSecretEnv{{Var: "AICORE_CLIENT_ID", Field: "client_id"}}, Files: []store.CodeSecretFile{{Path: "~/.x/k.json", Field: "client_secret", Mode: "0600"}}}}
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil || got.RecipeRevision != 3 || len(got.SecretRequirements) != 1 || got.SecretRequirements[0].Files[0].Mode != "0600" || !got.SecretRequirements[0].Required {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	got.RecipeRevision, got.SecretRequirements = 4, nil
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := cp.GetProject(ctx, p.ID)
+	if again.RecipeRevision != 4 || len(again.SecretRequirements) != 0 {
+		t.Fatalf("update %+v", again)
+	}
+	v := &store.CodeEnvVersion{ProjectID: p.ID, Version: 1, RecipeRevision: 4, Status: store.CodeEnvBuilding}
+	if err := cp.PutEnvVersion(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := cp.GetEnvVersion(ctx, p.ID, 1)
+	if err != nil || ev.RecipeRevision != 4 {
+		t.Fatalf("env %+v %v", ev, err)
+	}
+}

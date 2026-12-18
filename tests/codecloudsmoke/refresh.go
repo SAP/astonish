@@ -10,7 +10,7 @@ func init() { register("refresh", refreshStage) }
 
 // refreshStage publishes to Env v1 and pushes commits from the host with no
 // API call: an app-only commit must only update the project's remote SHA;
-// an env.yaml commit must make the daemon's refresh loop (5s interval in
+// a lockfile commit must make the daemon's refresh loop (5s interval in
 // run.sh) build, prove and publish Env v2 by itself.
 func refreshStage(h *harness) error {
 	if fakeGitHubURL() == "" {
@@ -51,27 +51,28 @@ func refreshStage(h *harness) error {
 	}
 	h.pass("app-only-push-updates-remote-sha-without-rebuild")
 
-	envV2 := "version: 1\ninstall:\n  - touch /root/.astonish-install-ran\n  - touch /root/.astonish-install-v2\nready:\n  - port: " + fmt.Sprint(previewPort) + "\n"
-	head2, err := hostCommit(proj.CloneURL, map[string]string{".astonish/env.yaml": envV2}, "smoke: env.yaml change")
+	// The recipe lives in Astonish: only a lockfile change on the default
+	// branch rebuilds the environment.
+	head2, err := hostCommit(proj.CloneURL, map[string]string{"package-lock.json": `{"lockfileVersion":3,"smoke":"` + randToken() + `"}` + "\n"}, "smoke: lockfile change")
 	if err != nil {
-		return h.fail("env-commit", err)
+		return h.fail("lockfile-commit", err)
 	}
 	p2, err := h.waitProjectReady(proj.ID, 2, &bodies)
 	if err != nil {
 		return h.fail("auto-rebuild", err)
 	}
-	if len(p2.Envs) < 2 || p2.Envs[0].Reason != "env.yaml changed" || p2.Envs[0].CommitSHA != head2 || p2.Envs[1].Status != "superseded" {
+	if len(p2.Envs) < 2 || p2.Envs[0].Reason != "lockfile changed" || p2.Envs[0].CommitSHA != head2 || p2.Envs[1].Status != "superseded" || p2.Envs[0].RecipeRevision != p2.Envs[1].RecipeRevision || p2.Envs[0].RecipeRevision == 0 {
 		return h.fail("auto-rebuild", fmt.Errorf("envs %+v", p2.Envs))
 	}
-	h.pass("env-yaml-push-rebuilds-env-v2")
+	h.pass("lockfile-push-rebuilds-env-v2")
 
 	sid, err := h.startProjectSessionAndCheck(proj.ID, 2, appOnly)
 	if err != nil {
 		return h.fail("project-session-v2", err)
 	}
 	ok := "v2-marker-" + randToken()
-	if _, err := h.termExec(sid, "test -f /root/.astonish-install-v2 && echo "+ok, ok, 60*time.Second); err != nil {
-		return h.fail("project-session-v2", fmt.Errorf("Env v2 install marker missing: %w", err))
+	if _, err := h.termExec(sid, "test -f /root/workspace/package-lock.json && test -f /root/.astonish-install-ran && echo "+ok, ok, 60*time.Second); err != nil {
+		return h.fail("project-session-v2", fmt.Errorf("Env v2 does not carry the new commit: %w", err))
 	}
 	h.pass("project-session-v2-latest-page")
 

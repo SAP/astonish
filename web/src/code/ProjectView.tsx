@@ -3,15 +3,17 @@ import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw, Sq
 
 import {
   CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject,
-  rebuildCodeProject, retryCodeProject, startSetupStep,
-  type CodeProject, type CodeSession, type CodeSetupStepId,
+  missingSecretsReason, rebuildCodeProject, retryCodeProject, startSetupStep,
+  type CodeProject, type CodeProjectSecrets, type CodeSession, type CodeSetupStepId,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { buildPath } from '@/hooks/useHashRouter'
 import EnvVersionsCard from './EnvVersionsCard'
+import ProjectRecipe from './ProjectRecipe'
 import ProjectResources from './ProjectResources'
+import ProjectSecrets, { PROJECT_SECRETS_ANCHOR } from './ProjectSecrets'
 import PublishPipeline from './PublishPipeline'
 import SetupSteps from './SetupSteps'
 import { setPendingTurn } from './pendingTurn'
@@ -47,7 +49,17 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
   const [startingStep, setStartingStep] = useState<CodeSetupStepId | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Required secrets the caller is missing (from the Secrets card or a 412).
+  const [missingSecrets, setMissingSecrets] = useState<string[]>([])
   const alive = useRef(true)
+  const onSecrets = useCallback((s: CodeProjectSecrets) => { if (alive.current) setMissingSecrets(s.missing) }, [])
+  const errorText = (err: unknown): string => {
+    if (err instanceof CodeApiError && err.missingSecrets?.length) {
+      setMissingSecrets(err.missingSecrets)
+      return missingSecretsReason(err.missingSecrets)
+    }
+    return err instanceof Error ? err.message : String(err)
+  }
 
   useEffect(() => {
     alive.current = true
@@ -121,7 +133,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
       onChanged?.()
       onNavigate(buildPath('code', { sessionId: session.id }))
     } catch (err) {
-      if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
+      if (alive.current) setActionError(errorText(err))
     } finally {
       if (alive.current) setStartingStep(null)
     }
@@ -151,7 +163,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
       onChanged?.()
       onNavigate(buildPath('code', { sessionId: created.id }))
     } catch (err) {
-      if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
+      if (alive.current) setActionError(errorText(err))
     } finally {
       if (alive.current) setCreating(false)
     }
@@ -190,7 +202,8 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
   const titles = new Map(sessions.map(s => [s.id, s.title]))
   const hasEnv = project.currentEnv > 0
   const canCreate = hasEnv || !!project.cloneUrl
-  const createBlocked = canCreate ? undefined : 'Available once the repository is created'
+  const secretsBlocked = missingSecrets.length > 0 ? missingSecretsReason(missingSecrets) : undefined
+  const createBlocked = !canCreate ? 'Available once the repository is created' : secretsBlocked
   const hasPipeline = (project.steps ?? []).length > 0
 
   return (
@@ -254,6 +267,8 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           onStart={step => { void startStep(step) }}
           onOpenSession={id => onNavigate(buildPath('code', { sessionId: id }))}
           starting={startingStep}
+          blockedReason={secretsBlocked}
+          blockedTarget={PROJECT_SECRETS_ANCHOR}
         />
         {!hasPipeline && actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
 
@@ -263,7 +278,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
             {project.reason && project.status === 'publishing' && (
               <p className="text-xs text-muted-foreground" data-testid="project-run-reason">Reason: {project.reason}</p>
             )}
-            {project.pushError && project.status !== 'publishing' && (
+            {project.pushError && project.status !== 'publishing' && project.pipeline !== 'environment' && (
               <p className="text-xs text-muted-foreground" data-testid="project-push-error">
                 Not pushed to GitHub: {project.pushError}. The environment was built from the session's own commit.
               </p>
@@ -280,15 +295,24 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
         />
 
+        <ProjectRecipe project={project} onRebuild={rebuild} />
+
+        <ProjectSecrets projectId={project.id} onChange={onSecrets} />
+
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sessions</h2>
-            <Button size="sm" onClick={() => { void newSession() }} disabled={!canCreate || creating} title={createBlocked}>
+            <Button size="sm" onClick={() => { void newSession() }} disabled={!!createBlocked || creating} title={createBlocked}>
               {creating ? <Loader2 className="animate-spin" aria-hidden /> : <Plus aria-hidden />}
               New session
             </Button>
           </div>
-          {createBlocked && <p className="text-xs text-muted-foreground">{createBlocked}</p>}
+          {createBlocked && (
+            <p className="text-xs text-muted-foreground" data-testid="project-create-blocked">
+              {createBlocked}
+              {secretsBlocked && canCreate && <> — <button type="button" className="font-medium text-primary hover:underline" onClick={() => document.getElementById(PROJECT_SECRETS_ANCHOR)?.scrollIntoView({ behavior: 'smooth' })}>Required secrets</button></>}
+            </p>
+          )}
           {(project.sessions ?? []).length === 0 ? (
             <p className="text-xs text-muted-foreground">No sessions yet.</p>
           ) : (

@@ -96,6 +96,20 @@ func (_c *CodeEnvVersionCreate) SetNillableEnvYamlHash(v *string) *CodeEnvVersio
 	return _c
 }
 
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_c *CodeEnvVersionCreate) SetRecipeRevision(v int) *CodeEnvVersionCreate {
+	_c.mutation.SetRecipeRevision(v)
+	return _c
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_c *CodeEnvVersionCreate) SetNillableRecipeRevision(v *int) *CodeEnvVersionCreate {
+	if v != nil {
+		_c.SetRecipeRevision(*v)
+	}
+	return _c
+}
+
 // SetSizeBytes sets the "size_bytes" field.
 func (_c *CodeEnvVersionCreate) SetSizeBytes(v int64) *CodeEnvVersionCreate {
 	_c.mutation.SetSizeBytes(v)
@@ -273,6 +287,10 @@ func (_c *CodeEnvVersionCreate) defaults() {
 		v := codeenvversion.DefaultEnvYamlHash
 		_c.mutation.SetEnvYamlHash(v)
 	}
+	if _, ok := _c.mutation.RecipeRevision(); !ok {
+		v := codeenvversion.DefaultRecipeRevision
+		_c.mutation.SetRecipeRevision(v)
+	}
 	if _, ok := _c.mutation.SizeBytes(); !ok {
 		v := codeenvversion.DefaultSizeBytes
 		_c.mutation.SetSizeBytes(v)
@@ -318,6 +336,9 @@ func (_c *CodeEnvVersionCreate) check() error {
 	}
 	if _, ok := _c.mutation.EnvYamlHash(); !ok {
 		return &ValidationError{Name: "env_yaml_hash", err: errors.New(`team: missing required field "CodeEnvVersion.env_yaml_hash"`)}
+	}
+	if _, ok := _c.mutation.RecipeRevision(); !ok {
+		return &ValidationError{Name: "recipe_revision", err: errors.New(`team: missing required field "CodeEnvVersion.recipe_revision"`)}
 	}
 	if _, ok := _c.mutation.SizeBytes(); !ok {
 		return &ValidationError{Name: "size_bytes", err: errors.New(`team: missing required field "CodeEnvVersion.size_bytes"`)}
@@ -404,6 +425,10 @@ func (_c *CodeEnvVersionCreate) createSpec() (*CodeEnvVersion, *sqlgraph.CreateS
 	if value, ok := _c.mutation.EnvYamlHash(); ok {
 		_spec.SetField(codeenvversion.FieldEnvYamlHash, field.TypeString, value)
 		_node.EnvYamlHash = value
+	}
+	if value, ok := _c.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+		_node.RecipeRevision = value
 	}
 	if value, ok := _c.mutation.SizeBytes(); ok {
 		_spec.SetField(codeenvversion.FieldSizeBytes, field.TypeInt64, value)

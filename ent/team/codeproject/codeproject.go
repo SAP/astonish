@@ -39,6 +39,10 @@ const (
 	FieldSetupState = "setup_state"
 	// FieldResources holds the string denoting the resources field in the database.
 	FieldResources = "resources"
+	// FieldRecipeRevision holds the string denoting the recipe_revision field in the database.
+	FieldRecipeRevision = "recipe_revision"
+	// FieldSecretRequirements holds the string denoting the secret_requirements field in the database.
+	FieldSecretRequirements = "secret_requirements"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldSource holds the string denoting the source field in the database.
@@ -74,6 +78,8 @@ var Columns = []string{
 	FieldPublishState,
 	FieldSetupState,
 	FieldResources,
+	FieldRecipeRevision,
+	FieldSecretRequirements,
 	FieldStatus,
 	FieldSource,
 	FieldRemoteSha,
@@ -113,6 +119,8 @@ var (
 	DefaultPrivate bool
 	// DefaultCurrentEnv holds the default value on creation for the "current_env" field.
 	DefaultCurrentEnv int
+	// DefaultRecipeRevision holds the default value on creation for the "recipe_revision" field.
+	DefaultRecipeRevision int
 	// DefaultRemoteSha holds the default value on creation for the "remote_sha" field.
 	DefaultRemoteSha string
 	// DefaultCreatedBy holds the default value on creation for the "created_by" field.
@@ -232,6 +240,11 @@ func ByPrivate(opts ...sql.OrderTermOption) OrderOption {
 // ByCurrentEnv orders the results by the current_env field.
 func ByCurrentEnv(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCurrentEnv, opts...).ToFunc()
+}
+
+// ByRecipeRevision orders the results by the recipe_revision field.
+func ByRecipeRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecipeRevision, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.

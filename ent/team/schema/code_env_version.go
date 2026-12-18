@@ -34,6 +34,8 @@ func (CodeEnvVersion) Fields() []ent.Field {
 			Default(""),
 		field.String("env_yaml_hash").
 			Default(""),
+		field.Int("recipe_revision").
+			Default(0),
 		field.Int64("size_bytes").
 			Default(0),
 		field.Enum("status").

@@ -111,8 +111,9 @@ func codeRepoMapFromFiles(files map[string]bool, read func(string) ([]byte, erro
 		}
 	}
 	m.HasAgentsMD = files["AGENTS.md"]
-	m.HasRecipe = files[envbuilder.RecipePath]
-	m.HasStartScript = files[envbuilder.StartScript]
+	// Legacy repo recipe files (imported once into Astonish).
+	m.HasRecipe = files[envbuilder.LegacyRecipePath]
+	m.HasStartScript = files[envbuilder.LegacyStartScript]
 	for k := range kinds {
 		m.Languages = append(m.Languages, k)
 	}

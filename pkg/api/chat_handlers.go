@@ -357,6 +357,9 @@ type StudioChatRuntimeRequest struct {
 	// NativeTools are daemon-side tools composed into the runtime (Code
 	// Cloud git_push/git_pull). They run in-process, not in the sandbox.
 	NativeTools []tool.Tool
+	// Secrets are Code Cloud project secret values pushed into the session
+	// (label -> value), registered on the chat redactor.
+	Secrets map[string]string
 }
 
 type StudioChatRuntime struct {
@@ -1568,6 +1571,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
 			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID, &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
+			Secrets:     codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, sessionID),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup

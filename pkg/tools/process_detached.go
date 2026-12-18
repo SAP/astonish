@@ -107,7 +107,7 @@ func (d *detachedProcs) Start(command, workDir string) (string, error) {
 	}
 	cmd := exec.Command("sh", "-c", detachedWrapper)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Env = append(secretenv.Environ(),
+	cmd.Env = append(append(secretenv.Environ(), ProjectEnv()...),
 		"EDITOR=true", "VISUAL=true", "TERM=xterm-256color",
 		"PAGER=cat", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0",
 		"D="+dir, "W="+workDir, "CMD="+command,

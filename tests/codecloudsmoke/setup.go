@@ -16,6 +16,7 @@ func init() {
 	register("services", servicesStage)
 	register("resources", resourcesStage)
 	register("checklist", checklistStage)
+	register("recipe", recipeStage)
 }
 
 type setupStartResponse struct {
@@ -57,8 +58,9 @@ func (h *harness) startSetup(projectID, step string, bodies *[]string) (*setupSt
 
 // setupStage imports a docs-only and a code repository, checks the setup
 // advice, then runs the environment step: the recipe is written in the
-// step session, saved, built from the session branch and proven (with a
-// smoke check), and a new project session boots on Env v1.
+// step session's recipe dir, saved as a recipe revision, built from the
+// default branch and proven (with a smoke check), the repository gets no
+// branch, commit or pull request, and a new project session boots on Env v1.
 func setupStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
@@ -91,13 +93,14 @@ func setupStage(h *harness) error {
 	h.pass("docs-repo-advice")
 
 	content := "hello-setup-" + randToken()
-	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n", ".astonish/start-services.sh": startServicesScript() + "\n"}, &bodies)
+	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n"}, &bodies)
 	if p != nil {
 		defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/projects/"+p.ID, nil) }()
 	}
 	if err != nil {
 		return h.fail("import", err)
 	}
+	refsBefore, _ := exec.Command("git", "ls-remote", p.CloneURL).Output()
 	h.pass("import")
 
 	mainOut, _ := exec.Command("git", "ls-remote", p.CloneURL, "refs/heads/main").Output()
@@ -119,15 +122,14 @@ func setupStage(h *harness) error {
 	}
 	h.pass("environment-step-session")
 
-	// The session is on its own setup branch; the user only edits files —
-	// Save commits, pushes the branch and opens the pull request.
+	// The recipe is written in the session's recipe dir, outside the
+	// checkout; the session stays on the default branch.
 	envYAML := fmt.Sprintf("version: 1\nready:\n  - port: %d\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
-	wantBranch := "astonish/environment-" + sid[:8]
-	cmd := "cd /root/workspace && [ \"$(git symbolic-ref --short HEAD)\" = " + wantBranch + " ] && printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && echo RECIPE-OK"
+	cmd := "cd /root/workspace && [ \"$(git symbolic-ref --short HEAD)\" = main ] && " + writeRecipeCmd(envYAML, startServicesScript()) + " && [ -z \"$(git status --porcelain)\" ] && echo RECIPE-OK"
 	if _, err := h.termExec(sid, cmd, "RECIPE-OK", 60*time.Second); err != nil {
-		return h.fail("write-recipe-on-setup-branch", err)
+		return h.fail("write-recipe-outside-repo", err)
 	}
-	h.pass("write-recipe-on-setup-branch")
+	h.pass("write-recipe-outside-repo")
 
 	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid})
 	if err != nil || code != http.StatusAccepted {
@@ -159,28 +161,21 @@ func setupStage(h *harness) error {
 	if st, _, _ := setupStep(cur, "checks"); st != "done" {
 		return h.fail("env-v1", fmt.Errorf("checks step %s", st))
 	}
-	h.pass("env-v1-from-session-branch-steps-done")
+	h.pass("env-v1-from-default-branch-steps-done")
 
-	// Save pushed the setup branch and opened a PR; the default branch is untouched.
-	remote, err := exec.Command("git", "ls-remote", ready.CloneURL).Output()
-	if err != nil || !strings.Contains(string(remote), "refs/heads/"+wantBranch) {
-		return h.fail("branch-and-pr", fmt.Errorf("remote refs %s %v", remote, err))
+	// The recipe is revision 1 in Astonish; the repository is untouched.
+	rec, err := h.projectRecipe(p.ID)
+	if err != nil || rec.Current == nil || rec.Current.Source != "session" || rec.Current.SessionID != sid || rec.Current.RecipeYAML != envYAML || !strings.Contains(rec.Current.StartScript, "http.server") {
+		return h.fail("recipe-revision", fmt.Errorf("recipe %+v %v", rec, err))
 	}
-	if out, _ := exec.Command("git", "ls-remote", ready.CloneURL, "refs/heads/main").Output(); mainBefore == "" || !strings.Contains(string(out), mainBefore) {
-		return h.fail("branch-and-pr", fmt.Errorf("main moved: %s (was %s)", out, mainBefore))
+	if len(ready.Envs) == 0 || ready.Envs[0].RecipeRevision != rec.Current.Revision {
+		return h.fail("recipe-revision", fmt.Errorf("env %+v revision %d", ready.Envs, rec.Current.Revision))
 	}
-	var prView struct {
-		PR *struct {
-			Number int    `json:"number"`
-			URL    string `json:"url"`
-		} `json:"pr"`
+	h.pass("recipe-revision-saved-from-session")
+	if err := h.repoUntouched(ready.CloneURL, string(refsBefore), mainBefore); err != nil {
+		return h.fail("repo-untouched", err)
 	}
-	_, pdata, _ := h.importedProject(p.ID)
-	_ = json.Unmarshal([]byte(pdata), &prView)
-	if prView.PR == nil || prView.PR.Number == 0 {
-		return h.fail("branch-and-pr", fmt.Errorf("no pull request: %s", pdata))
-	}
-	h.pass("setup-branch-pushed-pr-opened-main-untouched")
+	h.pass("repo-untouched")
 
 	psid, err := h.startProjectSessionAndCheck(p.ID, 1, content)
 	if err != nil {

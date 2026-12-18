@@ -29,6 +29,8 @@ const (
 	FieldCommitSha = "commit_sha"
 	// FieldEnvYamlHash holds the string denoting the env_yaml_hash field in the database.
 	FieldEnvYamlHash = "env_yaml_hash"
+	// FieldRecipeRevision holds the string denoting the recipe_revision field in the database.
+	FieldRecipeRevision = "recipe_revision"
 	// FieldSizeBytes holds the string denoting the size_bytes field in the database.
 	FieldSizeBytes = "size_bytes"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -59,6 +61,7 @@ var Columns = []string{
 	FieldLayerChain,
 	FieldCommitSha,
 	FieldEnvYamlHash,
+	FieldRecipeRevision,
 	FieldSizeBytes,
 	FieldStatus,
 	FieldReason,
@@ -88,6 +91,8 @@ var (
 	DefaultCommitSha string
 	// DefaultEnvYamlHash holds the default value on creation for the "env_yaml_hash" field.
 	DefaultEnvYamlHash string
+	// DefaultRecipeRevision holds the default value on creation for the "recipe_revision" field.
+	DefaultRecipeRevision int
 	// DefaultSizeBytes holds the default value on creation for the "size_bytes" field.
 	DefaultSizeBytes int64
 	// DefaultReason holds the default value on creation for the "reason" field.
@@ -164,6 +169,11 @@ func ByCommitSha(opts ...sql.OrderTermOption) OrderOption {
 // ByEnvYamlHash orders the results by the env_yaml_hash field.
 func ByEnvYamlHash(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldEnvYamlHash, opts...).ToFunc()
+}
+
+// ByRecipeRevision orders the results by the recipe_revision field.
+func ByRecipeRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecipeRevision, opts...).ToFunc()
 }
 
 // BySizeBytes orders the results by the size_bytes field.

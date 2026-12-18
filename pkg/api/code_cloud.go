@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
@@ -17,10 +18,13 @@ import (
 // ("astonish_code") so the three never share session state.
 const CodeCloudAppName = "astonish_cloud"
 
-// CodeCloudBootstrapScript is the workspace-relative run contract. The agent
-// writes idempotent start commands here; resume replays it. Project
-// environment templates (P2) ship the same file as their bootstrap file.
-const CodeCloudBootstrapScript = ".astonish/start-services.sh"
+// codeBootstrapScriptPath is the run contract: the start script in the
+// session's recipe dir, outside the repository checkout. The agent writes
+// idempotent start commands there; resume replays it; environment layers
+// carry it.
+func codeBootstrapScriptPath(workspace string) string {
+	return envbuilder.RecipeDirFor(workspace) + "/" + envbuilder.StartScriptName
+}
 
 // IsCodeCloudApp reports whether app is the Code Cloud namespace.
 func IsCodeCloudApp(app string) bool { return app == CodeCloudAppName }
@@ -94,8 +98,8 @@ func CodeCloudSystemContext(workspace string) string {
 		"- Preinstalled: node 22 (npm/npx), python3, git, ripgrep. You may freely install anything else with apt-get, npm, or pip — the container is disposable and isolated.",
 		"- Dev servers must bind 0.0.0.0 (not 127.0.0.1) on a fixed port and keep running in the background via the process tool (shell_command with background=true); never block the turn on a foreground server.",
 		"- Astonish automatically detects listening ports and shows them to the user in the Preview tab — you do not need to expose or forward ports.",
-		"- Before ending a turn that leaves an app running, write idempotent start command(s) that launch the background servers to " + workspace + "/" + CodeCloudBootstrapScript + " (create the .astonish directory if needed; e.g. `cd " + workspace + " && nohup npm run dev -- --host 0.0.0.0 --port 5173 >/tmp/dev.log 2>&1 &`). Astonish replays it when the paused session resumes.",
-		"- Keep " + workspace + "/.astonish/env.yaml in sync whenever you add dependencies or change how the app runs. Schema (version 1, no secrets): `version: 1`, `packages: [apt packages]`, `install: [commands]`, `build: [commands]`, `start: .astonish/start-services.sh`, `ready: [{port: 5173, path: /}]`, optional `env: {NON_SECRET: value}`. Astonish uses it to rebuild this environment in a clean container when the session is published to GitHub.",
+		"- Before ending a turn that leaves an app running, write idempotent start command(s) that launch the background servers to " + codeBootstrapScriptPath(workspace) + " (create the directory if needed; e.g. `cd " + workspace + " && nohup npm run dev -- --host 0.0.0.0 --port 5173 >/tmp/dev.log 2>&1 &`). Astonish replays it when the paused session resumes.",
+		"- Keep " + envbuilder.RecipeDirFor(workspace) + "/env.yaml in sync whenever you add dependencies or change how the app runs. Schema (version 1, no secrets): `version: 1`, `packages: [apt packages]`, `install: [commands]`, `build: [commands]`, `ready: [{port: 5173, path: /}]`, optional `env: {NON_SECRET: value}`. Astonish stores it (with start-services.sh next to it) as the project's environment recipe and rebuilds the environment from it in a clean container. These files live outside the repository: never copy them into " + workspace + " and never commit a .astonish/ folder.",
 		"- Git: the workspace checkout is shared with the user's terminal and the session UI. When the session is published, `origin` is its GitHub repository, but the container has no GitHub credentials: never run `git push`, `git pull` or `git fetch origin` in the shell. Commit with normal git commands, then use the git_push tool (it commits pending changes when given a message) and git_pull to sync. If git_push reports the session is not published, tell the user to click Publish to GitHub (standalone sessions) — project sessions are already linked to their repository; do not ask for a repository name.",
 		"- Verify a server really works with a readiness check (curl http://localhost:<port>) or browser_navigate http://localhost:<port> before telling the user it is ready.",
 	}, "\n")

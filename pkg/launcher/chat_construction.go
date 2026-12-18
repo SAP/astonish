@@ -292,6 +292,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 				}
 			})
 		}
+		registerCodeCloudSecrets(runtime.ChatAgent, req.Secrets)
 		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup, Notices: notices}
 		if turn != nil {
 			api.BindStudioChatLifecycle(ctx, result, func(call context.Context, completed bool) error {
@@ -2206,4 +2207,25 @@ func cloneChatToolView(view ChatToolView) ChatToolView {
 	}
 	view.Groups = groups
 	return view
+}
+
+// registerCodeCloudSecrets adds Code Cloud project secret values pushed into
+// the session to the chat redactor, so tool output and replies never show
+// them.
+func registerCodeCloudSecrets(chat *agent.ChatAgent, secrets map[string]string) {
+	if chat == nil || len(secrets) == 0 {
+		return
+	}
+	if chat.Redactor == nil {
+		chat.Redactor = credentials.NewRedactor()
+	}
+	for label, v := range secrets {
+		chat.Redactor.AddSecret("code-secret/"+label, v)
+		// Multi-line values (files) are also matched line by line.
+		for _, line := range strings.Split(v, "\n") {
+			if line = strings.TrimSpace(line); len(line) >= 8 && line != v {
+				chat.Redactor.AddSecret("code-secret/"+label, line)
+			}
+		}
+	}
 }

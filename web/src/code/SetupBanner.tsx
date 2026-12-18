@@ -32,6 +32,8 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Recipe revision and env version of the last Save in this banner.
+  const [saved, setSaved] = useState<{ revision: number; env: number } | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -58,15 +60,20 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
   const running = envRun && project.status === 'publishing'
   const failedStep = envRun && project.status === 'failed' ? project.steps.find(s => s.status === 'failed') : undefined
   const runningStep = running ? project.steps.find(s => s.status === 'running') : undefined
-  const prUrl = step.prUrl || (envRun ? project.pr?.url : undefined)
-  const prNumber = step.prNumber || (envRun ? project.pr?.number : undefined)
+  // Only the understand step works on a branch with a pull request; older
+  // environment rows may still carry theirs.
+  const prUrl = step.prUrl
+  const prNumber = step.prNumber
 
   const save = async () => {
     setBusy(true)
     setError(null)
     setMessage(null)
     try {
-      setProject(await saveEnvironment(projectId, sessionId))
+      const next = await saveEnvironment(projectId, sessionId)
+      const env = Math.max(next.currentEnv, ...(next.envs ?? []).filter(v => v.status !== 'building').map(v => v.version)) + 1
+      setProject(next)
+      setSaved(next.recipeRevision ? { revision: next.recipeRevision, env } : null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -108,10 +115,11 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
           {running ? (
             <span className="inline-flex items-center gap-1 text-muted-foreground" data-testid="setup-banner-building">
               <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              Building environment{runningStep ? ` — ${codeStepLabel(runningStep.id)}` : '…'}
+              {saved ? `Recipe revision ${saved.revision} saved · building Env v${saved.env}` : 'Building environment'}
+              {runningStep ? ` — ${codeStepLabel(runningStep.id)}` : '…'}
             </span>
           ) : savesEnv ? (
-            <Button size="sm" variant={done ? 'ghost' : 'outline'} onClick={() => { void save() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : 'Commit this branch, push it, open a pull request and build the environment'}>
+            <Button size="sm" variant={done ? 'ghost' : 'outline'} onClick={() => { void save() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : 'Store the recipe in Astonish and build the environment from the default branch'}>
               {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
               {done ? 'Save again' : 'Save as environment'}
             </Button>
@@ -132,11 +140,6 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
             {codeStepLabel(failedStep.id)} failed: {failedStep.error || 'see the project page'}.{' '}
             <a href={`#${buildPath('code', { projectId })}`} className="font-medium underline">Details</a>
           </span>
-        </p>
-      )}
-      {envRun && project.pushError && !running && (
-        <p className="text-muted-foreground" data-testid="setup-banner-push-error">
-          Not pushed to GitHub: {project.pushError}. The environment is built from this session's commit; push the branch yourself to open a pull request.
         </p>
       )}
       {(message || step.note) && !done && !failedStep && (

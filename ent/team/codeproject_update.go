@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/SAP/astonish/ent/team/codeproject"
 	"github.com/SAP/astonish/ent/team/predicate"
@@ -194,6 +195,45 @@ func (_u *CodeProjectUpdate) SetResources(v map[string]interface{}) *CodeProject
 // ClearResources clears the value of the "resources" field.
 func (_u *CodeProjectUpdate) ClearResources() *CodeProjectUpdate {
 	_u.mutation.ClearResources()
+	return _u
+}
+
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeProjectUpdate) SetRecipeRevision(v int) *CodeProjectUpdate {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableRecipeRevision(v *int) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeProjectUpdate) AddRecipeRevision(v int) *CodeProjectUpdate {
+	_u.mutation.AddRecipeRevision(v)
+	return _u
+}
+
+// SetSecretRequirements sets the "secret_requirements" field.
+func (_u *CodeProjectUpdate) SetSecretRequirements(v []map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetSecretRequirements(v)
+	return _u
+}
+
+// AppendSecretRequirements appends value to the "secret_requirements" field.
+func (_u *CodeProjectUpdate) AppendSecretRequirements(v []map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.AppendSecretRequirements(v)
+	return _u
+}
+
+// ClearSecretRequirements clears the value of the "secret_requirements" field.
+func (_u *CodeProjectUpdate) ClearSecretRequirements() *CodeProjectUpdate {
+	_u.mutation.ClearSecretRequirements()
 	return _u
 }
 
@@ -420,6 +460,23 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.ResourcesCleared() {
 		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeproject.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeproject.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.SecretRequirements(); ok {
+		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedSecretRequirements(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, codeproject.FieldSecretRequirements, value)
+		})
+	}
+	if _u.mutation.SecretRequirementsCleared() {
+		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 	}
@@ -633,6 +690,45 @@ func (_u *CodeProjectUpdateOne) SetResources(v map[string]interface{}) *CodeProj
 // ClearResources clears the value of the "resources" field.
 func (_u *CodeProjectUpdateOne) ClearResources() *CodeProjectUpdateOne {
 	_u.mutation.ClearResources()
+	return _u
+}
+
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeProjectUpdateOne) SetRecipeRevision(v int) *CodeProjectUpdateOne {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableRecipeRevision(v *int) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeProjectUpdateOne) AddRecipeRevision(v int) *CodeProjectUpdateOne {
+	_u.mutation.AddRecipeRevision(v)
+	return _u
+}
+
+// SetSecretRequirements sets the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) SetSecretRequirements(v []map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetSecretRequirements(v)
+	return _u
+}
+
+// AppendSecretRequirements appends value to the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) AppendSecretRequirements(v []map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.AppendSecretRequirements(v)
+	return _u
+}
+
+// ClearSecretRequirements clears the value of the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) ClearSecretRequirements() *CodeProjectUpdateOne {
+	_u.mutation.ClearSecretRequirements()
 	return _u
 }
 
@@ -888,6 +984,23 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if _u.mutation.ResourcesCleared() {
 		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeproject.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeproject.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.SecretRequirements(); ok {
+		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedSecretRequirements(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, codeproject.FieldSecretRequirements, value)
+		})
+	}
+	if _u.mutation.SecretRequirementsCleared() {
+		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

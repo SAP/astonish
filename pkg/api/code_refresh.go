@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -17,9 +16,11 @@ import (
 // Code Cloud refresh: keep every project's environment in step with its
 // default branch without webhooks. A check reads the branch tip with
 // `git ls-remote` (creator's token, on the host) and records it. When the tip
-// moved, the commit's recipe and lockfiles are hashed; if either differs
-// from the current env, a rebuild builds the next Env version. App-only
-// commits just update the recorded tip (sessions fast-forward on boot).
+// moved, the commit's lockfiles are hashed; if they differ from the current
+// env, a rebuild builds the next Env version with the project's current
+// recipe revision. Recipes live in Astonish, so recipe edits rebuild from
+// Project settings, never from a commit. App-only commits just update the
+// recorded tip (sessions fast-forward on boot).
 
 const codeSessionRefreshTimeout = 2 * time.Minute
 
@@ -77,7 +78,7 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 }
 
 // codeRefreshProject records the default branch tip of p and starts a
-// rebuild when the commit's recipe or lockfiles differ from the current env.
+// rebuild when the commit's lockfiles differ from the current env.
 // A rebuild that failed for a commit is not retried for that same commit.
 func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token string) error {
 	if p.CloneURL == "" || !codeRebuildable(p) || codeJobRunning(p.ID) {
@@ -120,32 +121,12 @@ func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool san
 		return fmt.Errorf("read the commit: %w", err)
 	}
 	defer cleanup()
-	// The environment follows the recipe on the default branch: without one
-	// (e.g. it still lives on a setup branch) there is nothing to rebuild.
-	onDefault := files[envbuilder.RecipePath]
-	if onDefault != cur.Setup.RecipeOnDefault {
-		cur.Setup.RecipeOnDefault = onDefault
-		if err := ps.UpdateProject(ctx, cur); err != nil {
-			return err
-		}
-	}
-	if !onDefault {
-		codeRefreshEvaluated.Store(cur.ID, head)
-		return nil
-	}
+	// The recipe lives in Astonish; the repository only drives rebuilds
+	// through its lockfiles.
 	reason := ""
-	r, _, rerr := codeRecipeFromFiles(files, read)
-	switch {
-	case rerr != nil:
-		// An invalid recipe is surfaced by a manual rebuild, not by a loop
-		// that would fail the same commit over and over.
-		codeRefreshEvaluated.Store(cur.ID, head)
-		return nil
-	case r.Hash() != env.EnvYAMLHash:
-		reason = "env.yaml changed"
-	case codeLockHashFromFiles(files, read) != env.LockHash:
+	if codeLockHashFromFiles(files, read) != env.LockHash {
 		reason = "lockfile changed"
-	default:
+	} else {
 		codeRefreshEvaluated.Store(cur.ID, head)
 		return nil
 	}

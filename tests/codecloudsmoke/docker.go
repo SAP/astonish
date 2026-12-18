@@ -185,7 +185,7 @@ func dockerEnvStage(h *harness) error {
 
 	envYAML := fmt.Sprintf("version: 1\nrequires: [docker]\nready:\n  - port: %d\n    timeout_sec: 180\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
 	start := fmt.Sprintf("#!/bin/sh\ncd /root/workspace\ndocker rm -f web >/dev/null 2>&1\ndocker run -d --name web -p %d:80 -v \"$PWD\":/www busybox httpd -f -p 80 -h /www\n", previewPort)
-	cmd := "cd /root/workspace && printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && printf '%s' " + shellSingle(start) + " > .astonish/start-services.sh && echo DOCKER-RECIPE-OK"
+	cmd := writeRecipeCmd(envYAML, start) + " && echo DOCKER-RECIPE-OK"
 	if _, err := h.termExec(sid, cmd, "DOCKER-RECIPE-OK", 60*time.Second); err != nil {
 		return h.fail("write-recipe", err)
 	}

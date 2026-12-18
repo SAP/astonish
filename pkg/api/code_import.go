@@ -199,7 +199,6 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		p.RemoteSHA = sha
 		now := time.Now().UTC()
 		p.CheckedAt = &now
-		p.Setup.RecipeOnDefault = p.Setup.RepoMap.HasRecipe
 	}
 	if err := codeCreateProjectWithSlug(r.Context(), ps, p); err != nil {
 		status := http.StatusInternalServerError

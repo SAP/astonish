@@ -150,11 +150,14 @@ func TestBuildRunsStepsAndCapturesAndDestroys(t *testing.T) {
 	assertNoForbidden(t, m)
 
 	pushes := m.PushFileCalls()
-	if len(pushes) != 2 || pushes[0].Path != "/tmp/astonish-src.bundle" || string(pushes[0].Content) != "bundle-bytes" {
+	if len(pushes) != 3 || pushes[0].Path != "/tmp/astonish-src.bundle" || string(pushes[0].Content) != "bundle-bytes" {
 		t.Fatalf("pushes = %+v", pushes)
 	}
-	if pushes[1].Path != "/tmp/astonish-scan.pat" || !strings.Contains(string(pushes[1].Content), testToken) {
-		t.Errorf("pattern file not pushed: %+v", pushes[1])
+	if pushes[1].Path != "/root/.astonish/project/env.yaml" {
+		t.Errorf("recipe not written to the recipe dir: %+v", pushes[1].Path)
+	}
+	if pushes[2].Path != "/tmp/astonish-scan.pat" || !strings.Contains(string(pushes[2].Content), testToken) {
+		t.Errorf("pattern file not pushed: %+v", pushes[2])
 	}
 	if strings.Contains(cmds[indexOf(cmds, "grep -rIlF")], "rm -f /tmp/astonish-scan.pat") == false {
 		t.Error("pattern file not removed after scan")
@@ -253,12 +256,12 @@ func TestProveRunsStartAndReadyChecks(t *testing.T) {
 		t.Errorf("prove spec: %+v", spec)
 	}
 	cmds := execScripts(m)
-	si := indexOf(cmds, "nohup sh '.astonish/start-services.sh'")
+	si := indexOf(cmds, "exec sh /root/.astonish/project/start-services.sh")
 	ri := indexOf(cmds, "http://127.0.0.1:5173/")
 	if si < 0 || ri < 0 || si > ri {
 		t.Fatalf("start/ready order wrong: %v", cmds)
 	}
-	if !strings.Contains(cmds[si], "test -f '.astonish/start-services.sh'") {
+	if !strings.Contains(cmds[si], "test -f '/root/.astonish/project/start-services.sh'") {
 		t.Errorf("start not guarded: %s", cmds[si])
 	}
 	if d := m.DestroySessionCalls(); len(d) != 1 || d[0] != spec.SessionID {
@@ -463,7 +466,7 @@ func TestProveRequiresDockerStartsEngineBeforeStart(t *testing.T) {
 		t.Fatalf("Prove: %v", err)
 	}
 	cmds := execScripts(m)
-	up, start := indexOf(cmds, "sh -lc "+DockerUpPath), indexOf(cmds, "nohup sh '.astonish/start-services.sh'")
+	up, start := indexOf(cmds, "sh -lc "+DockerUpPath), indexOf(cmds, "exec sh /root/.astonish/project/start-services.sh")
 	if up < 0 || start < 0 || up > start {
 		t.Fatalf("dockerd-up must precede the start script: %v", cmds)
 	}
@@ -517,6 +520,95 @@ func TestBuildPassesLimits(t *testing.T) {
 	for _, c := range calls {
 		if c.Spec.Limits.CPUs != 3 || c.Spec.Limits.MemoryMiB != 4096 {
 			t.Fatalf("session %s limits = %+v", c.Spec.SessionID, c.Spec.Limits)
+		}
+	}
+}
+
+func TestBuildWritesRecipeDir(t *testing.T) {
+	m := mock.New()
+	o := testOptions(t, m)
+	o.StartScript = "#!/bin/sh\necho start\n"
+	if _, err := Build(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	var env, start bool
+	for _, c := range m.PushFileCalls() {
+		if strings.Contains(c.Path, "/workspace/.astonish") {
+			t.Fatalf("recipe written into the workspace: %s", c.Path)
+		}
+		if c.Path == "/root/.astonish/project/env.yaml" {
+			env = true
+		}
+		if c.Path == "/root/.astonish/project/start-services.sh" {
+			start = c.Mode == 0o755
+		}
+	}
+	if !env || !start {
+		t.Fatalf("recipe dir not written: %+v", m.PushFileCalls())
+	}
+}
+
+func TestBuildNeverAppliesSecrets(t *testing.T) {
+	m := mock.New()
+	o := testOptions(t, m)
+	o.Secrets = &Secrets{Env: map[string]string{"STRIPE_API_KEY": "sk_test_buildleak"}, Files: []SecretFile{{Path: "~/.config/x.json", Content: "filesecret-buildleak"}}}
+	if _, err := Build(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range m.PushFileCalls() {
+		if strings.HasPrefix(c.Path, SecretDir) || c.Path == SecretProfilePath {
+			t.Fatalf("builder received secret file %s", c.Path)
+		}
+	}
+	for _, c := range execScripts(m) {
+		if strings.Contains(c, "buildleak") {
+			t.Fatalf("secret in builder exec: %s", c)
+		}
+	}
+}
+
+func TestProveAppliesSecretsAndRunsRecipeDirScript(t *testing.T) {
+	m := mock.New()
+	script(m, scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}})
+	o := testOptions(t, m)
+	o.Secrets = &Secrets{Env: map[string]string{"STRIPE_API_KEY": "sk_test_provesecret"}, Files: []SecretFile{{Path: "~/.config/x/creds.json", Content: "{\"k\":\"filesecretvalue\"}", Mode: 0o600}}}
+	log, err := Prove(context.Background(), o, []string{"@base", "l1"})
+	if err != nil {
+		t.Fatalf("Prove: %v\n%s", err, log)
+	}
+	paths := map[string]bool{}
+	for _, c := range m.PushFileCalls() {
+		paths[c.Path] = true
+	}
+	if !paths[SecretEnvPath] || !paths[SecretProfilePath] || !paths["/run/astonish/files/0-creds.json"] {
+		t.Fatalf("secrets not pushed: %v", paths)
+	}
+	cmds := execScripts(m)
+	if indexOf(cmds, "ln -sfn '/run/astonish/files/0-creds.json' '/root/.config/x/creds.json'") < 0 {
+		t.Fatalf("file not symlinked: %v", cmds)
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "sk_test_provesecret") || strings.Contains(c, "filesecretvalue") {
+			t.Fatalf("secret value in exec argv: %s", c)
+		}
+	}
+	if indexOf(cmds, "exec sh /root/.astonish/project/start-services.sh") < 0 {
+		t.Fatalf("start script not run from recipe dir: %v", cmds)
+	}
+	if strings.Contains(log, "sk_test_provesecret") {
+		t.Fatal("secret in proof log")
+	}
+}
+
+func TestSecretEnvFileRoundTrip(t *testing.T) {
+	env := map[string]string{"A": "plain", "B": "it's \"quoted\" $HOME", "C": "multi\nline\nvalue", "D": ""}
+	got := ParseSecretEnvFile(SecretEnvFile(env) + "garbage line\n")
+	if len(got) != len(env) {
+		t.Fatalf("parsed %v", got)
+	}
+	for k, v := range env {
+		if got[k] != v {
+			t.Fatalf("%s = %q, want %q", k, got[k], v)
 		}
 	}
 }

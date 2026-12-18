@@ -34,7 +34,7 @@ func TestCodeRepoMapGoAndWeb(t *testing.T) {
 	m := codeRepoMapFromFiles(codeRepoMapOf(t, map[string]string{
 		"go.mod": "module x", "main.go": "package main",
 		"web/package.json": `{"scripts":{"dev":"vite","build":"vite build"}}`, "web/src/App.tsx": "",
-		envbuilder.RecipePath: "version: 1\n", "AGENTS.md": "x",
+		envbuilder.LegacyRecipePath: "version: 1\n", "AGENTS.md": "x",
 	}))
 	if m.Shape != "single" {
 		// one go dir and one node dir: still a single project per kind
@@ -66,13 +66,13 @@ func TestCodeRepoMapNpmWorkspaces(t *testing.T) {
 
 func TestCodeRepoMapComposeAndCI(t *testing.T) {
 	m := codeRepoMapFromFiles(codeRepoMapOf(t, map[string]string{
-		"docker-compose.yml":       "services:\n  db:\n    image: postgres\n  web:\n    build: .\n    ports:\n      - \"8080:80\"\n",
-		".github/workflows/ci.yml": "on: push",
-		".github/workflows/x.txt":  "",
-		"Jenkinsfile":              "",
-		"app.py":                   "",
-		"requirements.txt":         "flask",
-		envbuilder.StartScript:     "#!/bin/sh",
+		"docker-compose.yml":         "services:\n  db:\n    image: postgres\n  web:\n    build: .\n    ports:\n      - \"8080:80\"\n",
+		".github/workflows/ci.yml":   "on: push",
+		".github/workflows/x.txt":    "",
+		"Jenkinsfile":                "",
+		"app.py":                     "",
+		"requirements.txt":           "flask",
+		envbuilder.LegacyStartScript: "#!/bin/sh",
 	}))
 	if !reflect.DeepEqual(m.ComposeServices, []string{"db", "web"}) || !reflect.DeepEqual(m.WebHints, []string{"web"}) {
 		t.Fatalf("compose %v web %v", m.ComposeServices, m.WebHints)

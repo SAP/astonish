@@ -25,6 +25,8 @@ type publishEnv struct {
 	Status    string `json:"status"`
 	CommitSHA string `json:"commitSha"`
 	Reason    string `json:"reason"`
+	// RecipeRevision is the recipe revision the version was built from.
+	RecipeRevision int `json:"recipeRevision"`
 }
 
 type publishProject struct {
@@ -156,6 +158,20 @@ func hostCommit(cloneURL string, files map[string]string, msg string) (string, e
 	return run("rev-parse", "HEAD")
 }
 
+// recipeDir is the session recipe dir (outside the workspace) Astonish
+// stores as the project's environment recipe.
+const recipeDir = "/root/.astonish/project"
+
+// writeRecipeCmd writes env.yaml (and start-services.sh when non-empty) to
+// the session's recipe dir.
+func writeRecipeCmd(envYAML, start string) string {
+	cmd := "mkdir -p " + recipeDir + " && printf '%s' " + shellSingle(envYAML) + " > " + recipeDir + "/env.yaml"
+	if start != "" {
+		cmd += " && printf '%s\\n' " + shellSingle(start) + " > " + recipeDir + "/start-services.sh"
+	}
+	return cmd
+}
+
 // publishToEnv connects GitHub, creates a session with index.html (content),
 // the start script and envYAML, publishes it and waits for Env v1. Returns
 // the project, origin session ID and the fake token.
@@ -177,9 +193,8 @@ func (h *harness) publishToEnv(content, envYAML string, bodies *[]string) (*publ
 		return nil, s.ID, token, err
 	}
 	marker := "files-ready-" + randToken()
-	cmd := "mkdir -p /root/workspace/.astonish && cd /root/workspace && echo " + content + " > index.html && " +
-		"printf '%s\\n' " + shellSingle(startServicesScript()) + " > .astonish/start-services.sh && " +
-		"printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && echo " + marker
+	cmd := "cd /root/workspace && echo " + content + " > index.html && " +
+		writeRecipeCmd(envYAML, startServicesScript()) + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return nil, s.ID, token, err
 	}
@@ -251,9 +266,8 @@ func publishStage(h *harness) error {
 	content := "hello-published-" + randToken()
 	envYAML := "version: 1\ninstall:\n  - touch /root/.astonish-install-ran\nready:\n  - port: " + fmt.Sprint(previewPort) + "\n"
 	marker := "files-ready-" + randToken()
-	cmd := "mkdir -p /root/workspace/.astonish && cd /root/workspace && echo " + content + " > index.html && " +
-		"printf '%s\\n' " + shellSingle(startServicesScript()) + " > .astonish/start-services.sh && " +
-		"printf '%s' " + shellSingle(envYAML) + " > .astonish/env.yaml && echo " + marker
+	cmd := "cd /root/workspace && echo " + content + " > index.html && " +
+		writeRecipeCmd(envYAML, startServicesScript()) + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return h.fail("write-files", err)
 	}
@@ -311,10 +325,12 @@ func publishStage(h *harness) error {
 	if out, err := exec.Command("git", "clone", "-q", proj.CloneURL, filepath.Join(dir, "repo")).CombinedOutput(); err != nil {
 		return h.fail("clone", fmt.Errorf("%v: %s", err, out))
 	}
-	for _, f := range []string{"index.html", ".astonish/env.yaml", ".astonish/start-services.sh"} {
-		if _, err := os.Stat(filepath.Join(dir, "repo", f)); err != nil {
-			return h.fail("clone", fmt.Errorf("missing %s in pushed repo", f))
-		}
+	if _, err := os.Stat(filepath.Join(dir, "repo", "index.html")); err != nil {
+		return h.fail("clone", fmt.Errorf("missing index.html in pushed repo"))
+	}
+	// The recipe lives in Astonish, never in the repository.
+	if _, err := os.Stat(filepath.Join(dir, "repo", ".astonish")); err == nil {
+		return h.fail("clone", fmt.Errorf("pushed repo has a .astonish folder"))
 	}
 	if out, _ := exec.Command("grep", "-rIl", "-F", "--", token, filepath.Join(dir, "repo")).Output(); len(strings.TrimSpace(string(out))) > 0 {
 		return h.fail("clone", fmt.Errorf("token found in repo: %s", out))

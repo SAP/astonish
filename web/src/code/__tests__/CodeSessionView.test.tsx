@@ -156,21 +156,22 @@ describe('CodeSessionView', () => {
   })
   const bound = (): CodeSession => ({ ...session('running'), projectId: 'p1', role: 'project' })
 
-  it('shows the setup banner and saves the environment', async () => {
+  it('shows the setup banner and saves the environment as a recipe revision', async () => {
     getCodeProject.mockResolvedValue(stepProject({}))
-    getCodeProject.mockResolvedValue(stepProject({ branch: 'astonish/environment-s1' }))
     saveEnvironment.mockResolvedValue({
-      ...stepProject({ branch: 'astonish/environment-s1' }), status: 'publishing', pipeline: 'environment',
-      steps: [{ id: 'sync', status: 'done' }, { id: 'build', status: 'running' }],
+      ...stepProject({}), status: 'publishing', pipeline: 'environment', recipeRevision: 2, currentEnv: 0,
+      envs: [{ version: 1, status: 'building', sizeBytes: 0, createdAt: now }],
+      steps: [{ id: 'fetch', status: 'done' }, { id: 'build', status: 'running' }],
     })
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     const banner = await screen.findByTestId('setup-banner')
     expect(banner).toHaveTextContent('Setup step: Set up the environment')
     expect(banner).toHaveTextContent('In progress')
-    expect(screen.getByTestId('setup-banner-branch')).toHaveTextContent('astonish/environment-s1')
+    expect(screen.queryByTestId('setup-banner-branch')).toBeNull()
+    expect(screen.queryByTestId('setup-banner-pr')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: /Save as environment/ }))
     await waitFor(() => expect(saveEnvironment).toHaveBeenCalledWith('p1', 's1'))
-    expect(await screen.findByTestId('setup-banner-building')).toHaveTextContent('Building environment — Build template')
+    expect(await screen.findByTestId('setup-banner-building')).toHaveTextContent('Recipe revision 2 saved · building Env v1 — Build template')
     expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
   })
 
@@ -184,17 +185,24 @@ describe('CodeSessionView', () => {
     expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
   })
 
-  it('shows a failed build, the pull request and push problems', async () => {
+  it('shows a failed build without branch, pull request or push problems', async () => {
     getCodeProject.mockResolvedValue({
-      ...stepProject({ prUrl: 'https://github.com/o/p/pull/4', prNumber: 4 }), status: 'failed', pipeline: 'environment',
+      ...stepProject({}), status: 'failed', pipeline: 'environment',
       pushError: 'push to GitHub: Permission denied',
-      steps: [{ id: 'sync', status: 'done' }, { id: 'prove', status: 'failed', error: 'ready check failed on port 9393' }],
+      steps: [{ id: 'fetch', status: 'done' }, { id: 'prove', status: 'failed', error: 'ready check failed on port 9393' }],
     })
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     expect(await screen.findByTestId('setup-banner-failed')).toHaveTextContent('Prove in a fresh container failed: ready check failed on port 9393')
-    expect(screen.getByTestId('setup-banner-pr')).toHaveAttribute('href', 'https://github.com/o/p/pull/4')
-    expect(screen.getByTestId('setup-banner-push-error')).toHaveTextContent('Permission denied')
+    expect(screen.queryByTestId('setup-banner-pr')).toBeNull()
+    expect(screen.queryByTestId('setup-banner-push-error')).toBeNull()
     expect(screen.getByRole('button', { name: /Save as environment/ })).toBeEnabled()
+  })
+
+  it('keeps the branch and pull request of the understand step', async () => {
+    getCodeProject.mockResolvedValue(stepProject({ id: 'understand', title: 'Understand the project', branch: 'astonish/understand-s1', prUrl: 'https://github.com/o/p/pull/4', prNumber: 4 }))
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('setup-banner-branch')).toHaveTextContent('astonish/understand-s1')
+    expect(screen.getByTestId('setup-banner-pr')).toHaveAttribute('href', 'https://github.com/o/p/pull/4')
   })
 
   it('shows Done for a finished step and no banner for other sessions', async () => {

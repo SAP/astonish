@@ -43,6 +43,10 @@ type CodeProject struct {
 	SetupState map[string]interface{} `json:"setup_state,omitempty"`
 	// Resources holds the value of the "resources" field.
 	Resources map[string]interface{} `json:"resources,omitempty"`
+	// RecipeRevision holds the value of the "recipe_revision" field.
+	RecipeRevision int `json:"recipe_revision,omitempty"`
+	// SecretRequirements holds the value of the "secret_requirements" field.
+	SecretRequirements []map[string]interface{} `json:"secret_requirements,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeproject.Status `json:"status,omitempty"`
 	// Source holds the value of the "source" field.
@@ -67,11 +71,11 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case codeproject.FieldPublishState, codeproject.FieldSetupState, codeproject.FieldResources:
+		case codeproject.FieldPublishState, codeproject.FieldSetupState, codeproject.FieldResources, codeproject.FieldSecretRequirements:
 			values[i] = new([]byte)
 		case codeproject.FieldPrivate:
 			values[i] = new(sql.NullBool)
-		case codeproject.FieldCurrentEnv:
+		case codeproject.FieldCurrentEnv, codeproject.FieldRecipeRevision:
 			values[i] = new(sql.NullInt64)
 		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldSource, codeproject.FieldRemoteSha, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
 			values[i] = new(sql.NullString)
@@ -176,6 +180,20 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 			} else if value != nil && len(*value) > 0 {
 				if err := json.Unmarshal(*value, &_m.Resources); err != nil {
 					return fmt.Errorf("unmarshal field resources: %w", err)
+				}
+			}
+		case codeproject.FieldRecipeRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field recipe_revision", values[i])
+			} else if value.Valid {
+				_m.RecipeRevision = int(value.Int64)
+			}
+		case codeproject.FieldSecretRequirements:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field secret_requirements", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.SecretRequirements); err != nil {
+					return fmt.Errorf("unmarshal field secret_requirements: %w", err)
 				}
 			}
 		case codeproject.FieldStatus:
@@ -298,6 +316,12 @@ func (_m *CodeProject) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("resources=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Resources))
+	builder.WriteString(", ")
+	builder.WriteString("recipe_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecipeRevision))
+	builder.WriteString(", ")
+	builder.WriteString("secret_requirements=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SecretRequirements))
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))

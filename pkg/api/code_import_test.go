@@ -113,7 +113,7 @@ func (e *codeImportTestEnv) importRepo(t *testing.T) CodeProjectResponse {
 const codeImportStartScript = "cd /root/workspace && nohup python3 -m http.server 8765 --bind 0.0.0.0 >/tmp/srv.log 2>&1 &\n"
 
 func TestCodeImportIsReadyImmediately(t *testing.T) {
-	env := newCodeImportTestEnv(t, map[string]string{"index.html": "hi", envbuilder.StartScript: codeImportStartScript})
+	env := newCodeImportTestEnv(t, map[string]string{"index.html": "hi", envbuilder.LegacyStartScript: codeImportStartScript})
 	start := time.Now()
 	p := env.importRepo(t)
 	if time.Since(start) > 5*time.Second {
@@ -146,12 +146,20 @@ func TestCodeImportIsReadyImmediately(t *testing.T) {
 	}
 }
 
-func TestCodeImportRecordsRecipeOnDefault(t *testing.T) {
-	env := newCodeImportTestEnv(t, map[string]string{envbuilder.RecipePath: "version: 1\n", "go.mod": "module x\n"})
+func TestCodeImportDoesNotWriteRepo(t *testing.T) {
+	env := newCodeImportTestEnv(t, map[string]string{envbuilder.LegacyRecipePath: "version: 1\n", "go.mod": "module x\n"})
 	p := env.importRepo(t)
 	cur, _ := env.projects.GetProject(context.Background(), p.ID)
-	if !cur.Setup.RecipeOnDefault || cur.Setup.RepoMap == nil || cur.Setup.RepoMap.Shape != "single" {
+	if cur.Setup.RecipeOnDefault || cur.Setup.RepoMap == nil || cur.Setup.RepoMap.Shape != "single" {
 		t.Fatalf("setup %+v", cur.Setup)
+	}
+	for _, c := range env.gh.callList() {
+		if strings.Contains(c, "/pulls") || strings.Contains(c, "/git/") || strings.HasPrefix(c, "POST") || strings.HasPrefix(c, "PUT") {
+			t.Fatalf("import wrote to the repository: %s", c)
+		}
+	}
+	if len(env.pushes) != 0 {
+		t.Fatalf("import pushed %v", env.pushes)
 	}
 }
 

@@ -13,6 +13,10 @@ export interface SetupStepsProps {
   onOpenSession: (sessionId: string) => void
   /** The step currently being started, if any. */
   starting?: CodeSetupStepId | null
+  /** Why steps cannot start (missing required secrets), if any. */
+  blockedReason?: string
+  /** Element id of where the block is resolved (scrolled to; the app uses hash routing). */
+  blockedTarget?: string
 }
 
 const ADVICE_LABEL: Record<CodeSetupAdvice, string> = {
@@ -41,7 +45,7 @@ function StepIcon({ step }: { step: CodeSetupStep }) {
 }
 
 /** The project's "Get started" list of optional, redoable setup steps. */
-export default function SetupSteps({ project, onStart, onOpenSession, starting = null }: SetupStepsProps) {
+export default function SetupSteps({ project, onStart, onOpenSession, starting = null, blockedReason, blockedTarget }: SetupStepsProps) {
   const steps = project.setup?.steps ?? []
   const repoMap = project.setup?.repoMap
   const summary = repoSummary(project)
@@ -57,6 +61,12 @@ export default function SetupSteps({ project, onStart, onOpenSession, starting =
           <p className="text-xs text-muted-foreground" data-testid="repo-map-error">Couldn't read the repository: {repoMap.error}</p>
         )}
       </div>
+      {blockedReason && steps.length > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="setup-steps-blocked">
+          {blockedReason}
+          {blockedTarget && <> — <button type="button" className="font-medium text-primary hover:underline" onClick={() => document.getElementById(blockedTarget)?.scrollIntoView({ behavior: 'smooth' })}>Required secrets</button></>}
+        </p>
+      )}
       {steps.length === 0 ? (
         <p className="text-xs text-muted-foreground">Setup steps aren't available for this project yet.</p>
       ) : (
@@ -79,6 +89,7 @@ export default function SetupSteps({ project, onStart, onOpenSession, starting =
                   </div>
                   {step.reason && <p className={cn('text-xs', muted ? 'text-muted-foreground/80' : 'text-muted-foreground')}>{step.reason}</p>}
                   {step.note && <p className="text-xs text-muted-foreground" data-testid="setup-step-note">{step.note}</p>}
+                  {/* Only the understand step works on a branch now; older rows may still carry one. */}
                   {(step.branch || step.prUrl) && (
                     <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       {step.branch && <span className="inline-flex items-center gap-1 font-mono"><GitBranch className="size-3" aria-hidden />{step.branch}</span>}
@@ -100,7 +111,8 @@ export default function SetupSteps({ project, onStart, onOpenSession, starting =
                     size="sm"
                     variant={step.status === 'pending' && step.advice === 'recommended' ? 'default' : 'ghost'}
                     onClick={() => onStart(step.id)}
-                    disabled={starting !== null}
+                    disabled={starting !== null || !!blockedReason}
+                    title={blockedReason}
                   >
                     {busy ? <Loader2 className="animate-spin" aria-hidden /> : step.status === 'pending' ? <Play aria-hidden /> : <RotateCcw aria-hidden />}
                     {step.status === 'pending' ? 'Start' : step.status === 'done' ? 'Redo' : 'Restart'}

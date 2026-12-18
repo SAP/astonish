@@ -67,7 +67,7 @@ func TestCodeRefreshAppOnlyPushUpdatesRemoteSHA(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
 	head := strings.Repeat("b", 40)
 	e.head.Store(head)
-	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe, "index.html": "new page"})
+	e.setFiles(map[string]string{envbuilder.LegacyRecipePath: codeRefreshRecipe, "index.html": "new page"})
 	e.refresh(t, p.ID)
 	if codeJobRunning(p.ID) {
 		t.Fatal("app-only push started a rebuild")
@@ -84,29 +84,25 @@ func TestCodeRefreshAppOnlyPushUpdatesRemoteSHA(t *testing.T) {
 	}
 }
 
-func TestCodeRefreshEnvYAMLChangeStartsRebuild(t *testing.T) {
+func TestCodeRefreshRepoEnvYAMLChangeIgnored(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
 	head := strings.Repeat("c", 40)
 	e.head.Store(head)
-	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe + "smoke:\n  - port: 5173\n"})
+	builds := e.builds
+	e.setFiles(map[string]string{envbuilder.LegacyRecipePath: codeRefreshRecipe + "smoke:\n  - port: 5173\n"})
 	e.refresh(t, p.ID)
-	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 2 || got.Reason != "env.yaml changed" || got.Pipeline != store.CodeJobRebuild {
+	if codeJobRunning(p.ID) || e.builds != builds {
+		t.Fatal("a repository env.yaml change started a rebuild; the recipe lives in Astonish")
+	}
+	if got := e.getProject(t, p.ID); got.RemoteSHA != head || got.CurrentEnv != 1 {
 		t.Fatalf("after env.yaml push %+v", got)
-	}
-	if got.Envs[0].Reason != "env.yaml changed" || got.Envs[1].Status != store.CodeEnvSuperseded {
-		t.Fatalf("envs %+v", got.Envs)
-	}
-	cur, _ := e.projects.GetProject(context.Background(), p.ID)
-	if cur.Publish.SourceSHA != head {
-		t.Fatalf("source sha %q", cur.Publish.SourceSHA)
 	}
 }
 
 func TestCodeRefreshLockfileChangeStartsRebuild(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
 	e.head.Store(strings.Repeat("d", 40))
-	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe, "package-lock.json": `{"lockfileVersion":3}`})
+	e.setFiles(map[string]string{envbuilder.LegacyRecipePath: codeRefreshRecipe, "package-lock.json": `{"lockfileVersion":3}`})
 	e.refresh(t, p.ID)
 	got := e.waitProject(t, p.ID, store.CodeProjectReady)
 	if got.CurrentEnv != 2 || got.Reason != "lockfile changed" {
@@ -118,7 +114,7 @@ func TestCodeRefreshSkipsFailedRebuildForSameCommit(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
 	head := strings.Repeat("e", 40)
 	e.head.Store(head)
-	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe + "packages:\n  - jq\n"})
+	e.setFiles(map[string]string{envbuilder.LegacyRecipePath: codeRefreshRecipe, "package-lock.json": `{"lockfileVersion":3}`})
 	codeEnvBuildFn = func(context.Context, envbuilder.Options) (*envbuilder.BuildResult, error) {
 		e.mu2.Lock()
 		e.builds++
@@ -136,8 +132,9 @@ func TestCodeRefreshSkipsFailedRebuildForSameCommit(t *testing.T) {
 	if codeJobRunning(p.ID) || e.builds != builds {
 		t.Fatal("a failed automatic rebuild was retried for the same commit")
 	}
-	// A newer commit is tried again.
+	// A newer commit with other lockfiles is tried again.
 	e.head.Store(strings.Repeat("f", 40))
+	e.setFiles(map[string]string{"package-lock.json": `{"lockfileVersion":4}`})
 	e.refresh(t, p.ID)
 	e.waitProject(t, p.ID, store.CodeProjectFailed)
 	if e.builds != builds+1 {
@@ -188,22 +185,15 @@ func TestCodeRefreshSessionStartTriggersCheck(t *testing.T) {
 	}
 }
 
-func TestCodeRefreshSkipsDefaultBranchWithoutRecipe(t *testing.T) {
+func TestCodeRefreshLockfileWithoutRepoRecipe(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
+	// The default branch never carries a recipe: lockfile changes still
+	// rebuild with the stored revision.
 	e.setFiles(map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`, "package-lock.json": "{\"v\":2}"})
 	e.head.Store(strings.Repeat("d", 40))
-	builds := e.builds
 	e.refresh(t, p.ID)
-	cur, _ := e.projects.GetProject(context.Background(), p.ID)
-	if cur.RemoteSHA != strings.Repeat("d", 40) || cur.Setup.RecipeOnDefault || codeJobRunning(p.ID) || e.builds != builds {
-		t.Fatalf("remote %s recipeOnDefault %v running %v builds %d", cur.RemoteSHA, cur.Setup.RecipeOnDefault, codeJobRunning(p.ID), e.builds)
-	}
-	// Once the recipe lands on the default branch it is recorded.
-	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe})
-	e.head.Store(strings.Repeat("e", 40))
-	e.refresh(t, p.ID)
-	cur, _ = e.projects.GetProject(context.Background(), p.ID)
-	if !cur.Setup.RecipeOnDefault {
-		t.Fatal("recipeOnDefault not recorded")
+	got := e.waitProject(t, p.ID, store.CodeProjectReady)
+	if got.CurrentEnv != 2 || got.Reason != "lockfile changed" || got.Envs[0].RecipeRevision != 1 {
+		t.Fatalf("after lockfile push %+v", got)
 	}
 }

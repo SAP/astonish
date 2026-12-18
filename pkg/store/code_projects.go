@@ -123,14 +123,65 @@ type CodeResources struct {
 	CPUs      int `json:"cpus,omitempty"`
 }
 
+// CodeRecipeSource says where a recipe revision came from.
+type CodeRecipeSource string
+
+const (
+	CodeRecipeFromSession  CodeRecipeSource = "session"
+	CodeRecipeFromSettings CodeRecipeSource = "settings"
+	CodeRecipeImported     CodeRecipeSource = "imported"
+	CodeRecipeDetected     CodeRecipeSource = "detected"
+	CodeRecipeRestored     CodeRecipeSource = "restored"
+)
+
+// CodeRecipeRevision is one revision of a project's environment recipe.
+// Recipes are stored in Astonish, never in the project's repository.
+type CodeRecipeRevision struct {
+	ID          string           `json:"id"`
+	ProjectID   string           `json:"projectId"`
+	Revision    int              `json:"revision"`
+	RecipeYAML  string           `json:"recipeYaml"`
+	StartScript string           `json:"startScript"`
+	Source      CodeRecipeSource `json:"source"`
+	SessionID   string           `json:"sessionId,omitempty"`
+	Author      string           `json:"author,omitempty"`
+	Note        string           `json:"note,omitempty"`
+	CreatedAt   time.Time        `json:"createdAt"`
+}
+
+// CodeSecretEnv injects one credential field as an environment variable.
+type CodeSecretEnv struct {
+	Var   string `json:"var"`
+	Field string `json:"field"`
+}
+
+// CodeSecretFile materializes one credential field as a file.
+type CodeSecretFile struct {
+	Path  string `json:"path"`
+	Field string `json:"field"`
+	Mode  string `json:"mode,omitempty"`
+}
+
+// CodeSecretRequirement declares a credential the project's code needs and
+// where sessions receive it. It never holds a value: the value is resolved
+// per user (personal credential first, then team) at session start.
+type CodeSecretRequirement struct {
+	Name        string           `json:"name"`
+	Type        CredentialType   `json:"type"`
+	Description string           `json:"description,omitempty"`
+	Required    bool             `json:"required"`
+	Env         []CodeSecretEnv  `json:"env,omitempty"`
+	Files       []CodeSecretFile `json:"files,omitempty"`
+}
+
 // CodeSetupState is the persisted setup state of a project.
 type CodeSetupState struct {
 	RepoMap *CodeRepoMap                           `json:"repoMap,omitempty"`
 	Steps   map[CodeSetupStepID]CodeSetupStepState `json:"steps,omitempty"`
-	// EnvBranch is the branch the current env was built from.
+	// EnvBranch is the branch the current env was built from. Legacy: kept
+	// so old rows decode and for the one-time recipe import; unused otherwise.
 	EnvBranch string `json:"envBranch,omitempty"`
-	// RecipeOnDefault records whether the default branch carries
-	// .astonish/env.yaml (updated by every refresh check).
+	// RecipeOnDefault is legacy (recipes now live in Astonish). Unused.
 	RecipeOnDefault bool `json:"recipeOnDefault,omitempty"`
 }
 
@@ -190,8 +241,10 @@ func CodePipeline(kind CodeJobKind) []CodeStepID {
 			CodeStepPublish,
 		}
 	case CodeJobEnvironment:
+		// The recipe is a stored revision; the environment is built from
+		// the default branch. (CodeStepSync only renders older rows.)
 		return []CodeStepID{
-			CodeStepSync,
+			CodeStepFetch,
 			CodeStepCodify,
 			CodeStepBuild,
 			CodeStepCapture,
@@ -264,8 +317,11 @@ type CodePublishState struct {
 	// SourceBranch overrides the branch a rebuild fetches.
 	SourceBranch string `json:"sourceBranch,omitempty"`
 	// PushError is why an environment job could not push its branch (the
-	// environment is then built from the session's own commit).
+	// environment is then built from the session's own commit). Legacy.
 	PushError string `json:"pushError,omitempty"`
+	// RecipeRevision is the recipe revision the job builds (0 = resolve the
+	// project's current revision at codify time).
+	RecipeRevision int `json:"recipeRevision,omitempty"`
 }
 
 // EffectiveKind returns the pipeline kind, defaulting to publish.
@@ -292,6 +348,10 @@ type CodeProject struct {
 	Publish         CodePublishState  `json:"publish"`
 	Setup           CodeSetupState    `json:"setup"`
 	Resources       CodeResources     `json:"resources"`
+	// RecipeRevision is the current environment recipe revision (0 = none).
+	RecipeRevision int `json:"recipeRevision"`
+	// SecretRequirements declares the credentials the project's code needs.
+	SecretRequirements []CodeSecretRequirement `json:"secretRequirements,omitempty"`
 	Source          CodeProjectSource `json:"source"`
 	RemoteSHA       string            `json:"remoteSha,omitempty"`
 	CheckedAt       *time.Time        `json:"checkedAt,omitempty"`
@@ -327,6 +387,8 @@ type CodeEnvVersion struct {
 	Reason       string        `json:"reason,omitempty"`
 	LockHash     string        `json:"lockHash,omitempty"`
 	TestBaseline string        `json:"testBaseline,omitempty"`
+	// RecipeRevision is the recipe revision the version was built from.
+	RecipeRevision int `json:"recipeRevision,omitempty"`
 	ProofLog     string        `json:"proofLog,omitempty"`
 	ProvenAt     *time.Time    `json:"provenAt,omitempty"`
 	CreatedAt    time.Time     `json:"createdAt"`
@@ -360,6 +422,9 @@ var (
 	// ErrCodeProjectExists is returned when a project slug or repo
 	// owner/name pair is already taken.
 	ErrCodeProjectExists = errors.New("code project already exists")
+	// ErrCodeRecipeRevisionNotFound is returned when a recipe revision does
+	// not exist. It wraps ErrCodeProjectNotFound.
+	ErrCodeRecipeRevisionNotFound = fmt.Errorf("%w: recipe revision not found", ErrCodeProjectNotFound)
 )
 
 // CodeProjectStore persists team-scoped Code Cloud projects, their
@@ -380,6 +445,13 @@ type CodeProjectStore interface {
 	// DeleteEnvVersion removes one env version row; it returns
 	// ErrCodeEnvVersionNotFound when the version is absent.
 	DeleteEnvVersion(ctx context.Context, projectID string, version int) error
+
+	// PutRecipeRevision inserts a revision; a duplicate (project, revision)
+	// returns ErrCodeProjectExists.
+	PutRecipeRevision(ctx context.Context, r *CodeRecipeRevision) error
+	GetRecipeRevision(ctx context.Context, projectID string, revision int) (*CodeRecipeRevision, error)
+	// ListRecipeRevisions returns the project's revisions, newest first.
+	ListRecipeRevisions(ctx context.Context, projectID string) ([]*CodeRecipeRevision, error)
 
 	BindSession(ctx context.Context, b *CodeSessionBinding) error
 	// GetBinding returns nil, nil when the session is unbound.

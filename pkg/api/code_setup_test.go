@@ -69,16 +69,52 @@ type codeSetupEnv struct {
 	branch   string
 	pushes   []string
 	pushErr  error
+	// recipe holds files the agent wrote in a session (session/path ->
+	// content); daemon pushes are read back from the mock backend.
+	recipe map[string]string
+}
+
+// sessionFile returns a file a test or the daemon wrote into session id.
+func (e *codeSetupEnv) sessionFile(id, p string) (string, bool) {
+	e.mu.Lock()
+	v, ok := e.recipe[id+":"+p]
+	e.mu.Unlock()
+	if ok {
+		return v, true
+	}
+	calls := e.backend.PushFileCalls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].SessionID == id && calls[i].Path == p {
+			return string(calls[i].Content), true
+		}
+	}
+	return "", false
+}
+
+// writeRecipe simulates the agent editing the session's recipe dir.
+func (e *codeSetupEnv) writeRecipe(sid, yaml, script string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.recipe[sid+":/root/.astonish/project/env.yaml"] = yaml
+	if script != "" {
+		e.recipe[sid+":/root/.astonish/project/start-services.sh"] = script
+	}
 }
 
 func newCodeSetupEnv(t *testing.T) (*codeSetupEnv, CodeProjectResponse) {
 	t.Helper()
 	base := newCodeImportTestEnv(t, map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`, "index.html": "hi"})
-	e := &codeSetupEnv{codeImportTestEnv: base, checked: map[string]bool{}, branch: "astonish/setup"}
+	e := &codeSetupEnv{codeImportTestEnv: base, checked: map[string]bool{}, branch: "astonish/setup", recipe: map[string]string{}}
 	base.backend.ExecResultFn = func(id string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
 		cmd := strings.Join(spec.Command, " ")
 		if strings.Contains(cmd, codeProjectTestToken) {
 			t.Errorf("token reached the container: %s", cmd)
+		}
+		if len(spec.Command) == 3 && spec.Command[0] == "test" && spec.Command[1] == "-f" {
+			if _, ok := e.sessionFile(id, spec.Command[2]); !ok {
+				return &sandbox.ExecResult{ExitCode: 1}, nil
+			}
+			return &sandbox.ExecResult{}, nil
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -102,7 +138,10 @@ func newCodeSetupEnv(t *testing.T) (*codeSetupEnv, CodeProjectResponse) {
 		}
 		return &sandbox.ExecResult{}, nil
 	}
-	base.backend.PullFileFn = func(string, string) (io.ReadCloser, error) {
+	base.backend.PullFileFn = func(id, p string) (io.ReadCloser, error) {
+		if v, ok := e.sessionFile(id, p); ok {
+			return io.NopCloser(strings.NewReader(v)), nil
+		}
 		return io.NopCloser(strings.NewReader("bundle")), nil
 	}
 	codeHostPushFn = func(_ context.Context, _, url, branch, token string, force bool) error {
@@ -157,19 +196,28 @@ func TestCodeSetupStartStepCreatesSession(t *testing.T) {
 	if st.Status != store.CodeSetupInProgress || st.SessionID != out.Session.ID || st.StartedAt == nil || st.Title != "Set up the environment" {
 		t.Fatalf("step %+v", st)
 	}
-	if want := "astonish/environment-" + out.Session.ID[:8]; st.Branch != want {
-		t.Fatalf("branch %q, want %q", st.Branch, want)
+	if st.Branch != "" {
+		t.Fatalf("environment step got a branch %q", st.Branch)
 	}
 	e.mu.Lock()
-	sawCheckout := false
 	for _, c := range e.cmds {
-		if strings.Contains(c, "git checkout -q -b 'astonish/environment-") {
-			sawCheckout = true
+		if strings.Contains(c, "git checkout -q -b") || strings.Contains(c, "git commit") {
+			e.mu.Unlock()
+			t.Fatalf("environment step touched git: %q", c)
 		}
 	}
 	e.mu.Unlock()
-	if !sawCheckout {
-		t.Fatal("setup session did not get its own branch")
+	// The current (here: detected) recipe is written to the recipe dir.
+	if y, ok := e.sessionFile(out.Session.ID, "/root/.astonish/project/env.yaml"); !ok || !strings.Contains(y, "version: 1") {
+		t.Fatalf("recipe not pushed to the session: %q", y)
+	}
+	if cur, _ := e.projects.GetProject(context.Background(), p.ID); cur.RecipeRevision != 1 {
+		t.Fatalf("recipe revision %d", cur.RecipeRevision)
+	}
+	// The understand step still gets its own branch.
+	und := e.start(t, p.ID, store.CodeSetupUnderstand)
+	if want := "astonish/understand-" + und.Session.ID[:8]; codeSetupStepView(e.getProject(t, p.ID), store.CodeSetupUnderstand).Branch != want {
+		t.Fatalf("understand branch, want %q", want)
 	}
 	// Redo of a done step resets it to in progress in a new session.
 	cur, _ := e.projects.GetProject(context.Background(), p.ID)
@@ -201,7 +249,7 @@ func TestCodeSetupContextForStepSession(t *testing.T) {
 		t.Fatalf("docker question missing:\n%s", ctx)
 	}
 	ctx := CodeCloudSetupContext(step, cur, "/root/workspace", true)
-	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "Do not commit, push", "astonish/environment-", "ask the user", "there is no time limit", "setup_checklist", "ask_user", "service_start", "astonish setup", "Makefile", "astonish-service start"} {
+	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "does not change the repository", "/root/.astonish/project/env.yaml", "ask the user", "there is no time limit", "setup_checklist", "ask_user", "service_start", "astonish setup", "Makefile", "astonish-service start"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
 		}
@@ -271,17 +319,14 @@ func TestCodeSetupPreviewCheck(t *testing.T) {
 func TestCodeSetupRefreshCheck(t *testing.T) {
 	e, p := newCodeSetupEnv(t)
 	sid := e.start(t, p.ID, store.CodeSetupRefresh).Session.ID
-	if out := e.complete(t, p.ID, store.CodeSetupRefresh, sid); out.Done || !strings.Contains(out.Message, "Merge the branch") {
-		t.Fatalf("no recipe = %+v", out)
+	if out := e.complete(t, p.ID, store.CodeSetupRefresh, sid); out.Done || !strings.Contains(out.Message, "Set up the environment first") {
+		t.Fatalf("no env = %+v", out)
 	}
-	e.mu2.Lock()
-	e.bundleFiles[envbuilder.RecipePath] = "version: 1\n"
-	e.mu2.Unlock()
+	cur, _ := e.projects.GetProject(context.Background(), p.ID)
+	cur.CurrentEnv = 1
+	_ = e.projects.UpdateProject(context.Background(), cur)
 	if out := e.complete(t, p.ID, store.CodeSetupRefresh, sid); !out.Done {
-		t.Fatalf("recipe on main = %+v", out)
-	}
-	if cur, _ := e.projects.GetProject(context.Background(), p.ID); !cur.Setup.RecipeOnDefault {
-		t.Fatal("recipeOnDefault not set")
+		t.Fatalf("with env = %+v", out)
 	}
 }
 
@@ -293,62 +338,61 @@ func (e *codeSetupEnv) saveEnv(t *testing.T, id, sid string) {
 	}
 }
 
-func TestCodeEnvironmentPipelineFromSessionBranch(t *testing.T) {
+const codeSetupRecipe = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
+
+func TestCodeEnvironmentSaveStoresRevisionWithoutGit(t *testing.T) {
 	e, p := newCodeSetupEnv(t)
 	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
-	e.mu.Lock()
-	e.branch = "astonish/environment-" + sid[:8]
-	e.mu.Unlock()
-	e.mu2.Lock()
-	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
-	e.mu2.Unlock()
+	e.writeRecipe(sid, codeSetupRecipe, "cd /root/workspace && npm run dev &\n")
 	fetchesBefore := e.fetches
 	e.saveEnv(t, p.ID, sid)
 	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven {
+	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven || got.Envs[0].RecipeRevision != 2 {
 		t.Fatalf("project %+v", got)
 	}
-	if got.Steps[0].ID != store.CodeStepSync || got.Steps[0].Status != store.CodeStepDone || !strings.Contains(got.Steps[0].Log, "Pull request #1") {
-		t.Fatalf("steps %+v", got.Steps)
+	if got.Steps[0].ID != store.CodeStepFetch || got.RecipeRevision != 2 || !strings.Contains(got.Reason, "recipe revision 2") {
+		t.Fatalf("steps %+v reason %q rev %d", got.Steps, got.Reason, got.RecipeRevision)
+	}
+	rev, err := e.projects.GetRecipeRevision(context.Background(), p.ID, 2)
+	if err != nil || rev.Source != store.CodeRecipeFromSession || rev.SessionID != sid || rev.RecipeYAML != codeSetupRecipe || !strings.Contains(rev.StartScript, "npm run dev") {
+		t.Fatalf("revision %+v %v", rev, err)
+	}
+	// The default branch is fetched; nothing is pushed and no PR opened.
+	if e.fetches == fetchesBefore {
+		t.Fatal("save did not build from the default branch")
 	}
 	e.mu.Lock()
 	pushes := append([]string(nil), e.pushes...)
+	for _, c := range e.cmds {
+		if strings.Contains(c, "git commit") || strings.Contains(c, "git bundle create") {
+			e.mu.Unlock()
+			t.Fatalf("save touched git: %s", c)
+		}
+	}
 	e.mu.Unlock()
-	if len(pushes) != 1 || pushes[0] != e.branch {
+	if len(pushes) != 0 {
 		t.Fatalf("pushes %v", pushes)
 	}
-	// The env is built from the session's own commit, not re-fetched.
-	if e.fetches != fetchesBefore {
-		t.Fatalf("save fetched from GitHub (%d -> %d)", fetchesBefore, e.fetches)
-	}
 	e.gh.mu.Lock()
-	pulls := append([]map[string]any(nil), e.gh.pulls...)
+	pulls := len(e.gh.pulls)
 	e.gh.mu.Unlock()
-	if len(pulls) != 1 || pulls[0]["head"].(map[string]any)["ref"] != e.branch || pulls[0]["base"].(map[string]any)["ref"] != "main" {
-		t.Fatalf("pulls %+v", pulls)
+	if pulls != 0 || got.PR != nil {
+		t.Fatalf("pull requests %d / %+v", pulls, got.PR)
 	}
 	st := codeSetupStepView(got, store.CodeSetupEnvironment)
-	if st.Status != store.CodeSetupDone || st.CompletedAt == nil || st.Branch != e.branch || st.PRNumber != 1 || st.PRURL == "" || got.PR == nil {
-		t.Fatalf("environment step %+v pr %+v", st, got.PR)
+	if st.Status != store.CodeSetupDone || st.CompletedAt == nil || st.Branch != "" || st.PRNumber != 0 {
+		t.Fatalf("environment step %+v", st)
 	}
-	cur, _ := e.projects.GetProject(context.Background(), p.ID)
-	if cur.Setup.EnvBranch != e.branch {
-		t.Fatalf("env branch %q", cur.Setup.EnvBranch)
-	}
-	// The fake proof records a test baseline: checks counts as done.
 	if st := codeSetupStepView(got, store.CodeSetupChecks); st.Status != store.CodeSetupDone {
 		t.Fatalf("checks step %+v", st)
 	}
-	// Saving again reuses the open pull request.
+	// Saving the unchanged recipe reuses the revision.
 	e.saveEnv(t, p.ID, sid)
-	e.waitProject(t, p.ID, store.CodeProjectReady)
-	e.gh.mu.Lock()
-	n := len(e.gh.pulls)
-	e.gh.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("second save opened another PR: %d", n)
+	got = e.waitProject(t, p.ID, store.CodeProjectReady)
+	if revs, _ := e.projects.ListRecipeRevisions(context.Background(), p.ID); len(revs) != 2 || got.CurrentEnv != 2 {
+		t.Fatalf("revisions %d env %d", len(revs), got.CurrentEnv)
 	}
-	// A rebuild follows the setup branch while the default branch has no recipe.
+	// Rebuild fetches the default branch with the current revision.
 	var fetched []string
 	inner := codeHostFetchBundleFn
 	codeHostFetchBundleFn = func(ctx context.Context, url, branch, token string) (string, string, error) {
@@ -360,65 +404,24 @@ func TestCodeEnvironmentPipelineFromSessionBranch(t *testing.T) {
 	if rec := e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); rec.Code != http.StatusAccepted {
 		t.Fatalf("rebuild = %d %s", rec.Code, rec.Body.String())
 	}
-	e.waitProject(t, p.ID, store.CodeProjectReady)
+	got = e.waitProject(t, p.ID, store.CodeProjectReady)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(fetched) == 0 || fetched[0] != e.branch {
-		t.Fatalf("rebuild fetched %v", fetched)
+	if len(fetched) == 0 || fetched[0] != "main" || got.Envs[0].RecipeRevision != 2 {
+		t.Fatalf("rebuild fetched %v env %+v", fetched, got.Envs[0])
 	}
 }
 
-func TestCodeEnvironmentSaveWithoutPushAccessStillBuilds(t *testing.T) {
+func TestCodeEnvironmentSaveRejectsInvalidRecipe(t *testing.T) {
 	e, p := newCodeSetupEnv(t)
 	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
-	e.mu.Lock()
-	e.branch = "astonish/environment-" + sid[:8]
-	e.pushErr = errors.New("remote: Permission to acme/shop.git denied to tester. 403")
-	e.mu.Unlock()
-	e.mu2.Lock()
-	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
-	e.mu2.Unlock()
-	e.saveEnv(t, p.ID, sid)
-	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 1 || !strings.Contains(got.PushError, "Permission to acme/shop.git denied") || got.PR != nil {
-		t.Fatalf("project %+v", got)
+	e.writeRecipe(sid, "version: 99\n", "")
+	rec := e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "version") {
+		t.Fatalf("invalid recipe = %d %s", rec.Code, rec.Body.String())
 	}
-	st := codeSetupStepView(got, store.CodeSetupEnvironment)
-	if st.Status != store.CodeSetupDone || !strings.Contains(st.Note, "not pushed") {
-		t.Fatalf("step %+v", st)
-	}
-	cur, _ := e.projects.GetProject(context.Background(), p.ID)
-	if cur.Setup.EnvBranch != "" {
-		t.Fatalf("an unpushed branch must not become the env branch: %q", cur.Setup.EnvBranch)
-	}
-	e.gh.mu.Lock()
-	defer e.gh.mu.Unlock()
-	if len(e.gh.pulls) != 0 {
-		t.Fatal("PR opened without a pushed branch")
-	}
-}
-
-func TestCodeEnvironmentSaveMovesDefaultBranchWork(t *testing.T) {
-	e, p := newCodeSetupEnv(t)
-	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
-	// An older session committed on main: Save must never push main.
-	e.mu.Lock()
-	e.branch = "main"
-	e.mu.Unlock()
-	e.mu2.Lock()
-	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
-	e.mu2.Unlock()
-	e.saveEnv(t, p.ID, sid)
-	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, b := range e.pushes {
-		if b == "main" {
-			t.Fatal("pushed the default branch")
-		}
-	}
-	if !strings.Contains(got.PushError, "default branch") {
-		t.Fatalf("push error %q", got.PushError)
+	if codeJobRunning(p.ID) {
+		t.Fatal("job started for an invalid recipe")
 	}
 }
 
@@ -451,8 +454,8 @@ func TestCodeSetupSessionHasNoGitPushTool(t *testing.T) {
 func TestCodeEnvironmentFailureKeepsStepInProgress(t *testing.T) {
 	e, p := newCodeSetupEnv(t)
 	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	e.writeRecipe(sid, codeSetupRecipe, "")
 	e.mu2.Lock()
-	e.bundleFiles[envbuilder.RecipePath] = "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n"
 	e.proveErr = &envbuilder.StepError{Step: envbuilder.StepReady, ExitCode: 7, Tail: "never ready"}
 	e.mu2.Unlock()
 	e.saveEnv(t, p.ID, sid)
@@ -591,6 +594,11 @@ func TestCodeRunBootstrapStartsDockerFirst(t *testing.T) {
 		if strings.Contains(c, "start-services.sh") {
 			cmd = c
 		}
+	}
+	// The recipe dir script runs first; the legacy workspace script is the
+	// fallback for environments built before recipes moved out of the repo.
+	if a, b := strings.Index(cmd, "/root/.astonish/project/start-services.sh"), strings.Index(cmd, "/root/workspace/.astonish/start-services.sh"); a < 0 || b < a {
+		t.Fatalf("bootstrap order recipe dir=%d legacy=%d: %s", a, b, cmd)
 	}
 	up, start := strings.Index(cmd, envbuilder.DockerUpPath), strings.Index(cmd, "; sh ")
 	if up < 0 || start < 0 || up > start || !strings.Contains(cmd, "[ -x "+envbuilder.DockerUpPath+" ]") {

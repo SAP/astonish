@@ -139,6 +139,27 @@ func (_u *CodeEnvVersionUpdate) SetNillableEnvYamlHash(v *string) *CodeEnvVersio
 	return _u
 }
 
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdate) SetRecipeRevision(v int) *CodeEnvVersionUpdate {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableRecipeRevision(v *int) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdate) AddRecipeRevision(v int) *CodeEnvVersionUpdate {
+	_u.mutation.AddRecipeRevision(v)
+	return _u
+}
+
 // SetSizeBytes sets the "size_bytes" field.
 func (_u *CodeEnvVersionUpdate) SetSizeBytes(v int64) *CodeEnvVersionUpdate {
 	_u.mutation.ResetSizeBytes()
@@ -348,6 +369,12 @@ func (_u *CodeEnvVersionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if value, ok := _u.mutation.EnvYamlHash(); ok {
 		_spec.SetField(codeenvversion.FieldEnvYamlHash, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
 	if value, ok := _u.mutation.SizeBytes(); ok {
 		_spec.SetField(codeenvversion.FieldSizeBytes, field.TypeInt64, value)
 	}
@@ -507,6 +534,27 @@ func (_u *CodeEnvVersionUpdateOne) SetNillableEnvYamlHash(v *string) *CodeEnvVer
 	if v != nil {
 		_u.SetEnvYamlHash(*v)
 	}
+	return _u
+}
+
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdateOne) SetRecipeRevision(v int) *CodeEnvVersionUpdateOne {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableRecipeRevision(v *int) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdateOne) AddRecipeRevision(v int) *CodeEnvVersionUpdateOne {
+	_u.mutation.AddRecipeRevision(v)
 	return _u
 }
 
@@ -748,6 +796,12 @@ func (_u *CodeEnvVersionUpdateOne) sqlSave(ctx context.Context) (_node *CodeEnvV
 	}
 	if value, ok := _u.mutation.EnvYamlHash(); ok {
 		_spec.SetField(codeenvversion.FieldEnvYamlHash, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.SizeBytes(); ok {
 		_spec.SetField(codeenvversion.FieldSizeBytes, field.TypeInt64, value)

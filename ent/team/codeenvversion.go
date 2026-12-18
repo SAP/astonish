@@ -33,6 +33,8 @@ type CodeEnvVersion struct {
 	CommitSha string `json:"commit_sha,omitempty"`
 	// EnvYamlHash holds the value of the "env_yaml_hash" field.
 	EnvYamlHash string `json:"env_yaml_hash,omitempty"`
+	// RecipeRevision holds the value of the "recipe_revision" field.
+	RecipeRevision int `json:"recipe_revision,omitempty"`
 	// SizeBytes holds the value of the "size_bytes" field.
 	SizeBytes int64 `json:"size_bytes,omitempty"`
 	// Status holds the value of the "status" field.
@@ -59,7 +61,7 @@ func (*CodeEnvVersion) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case codeenvversion.FieldLayerChain:
 			values[i] = new([]byte)
-		case codeenvversion.FieldVersion, codeenvversion.FieldSizeBytes:
+		case codeenvversion.FieldVersion, codeenvversion.FieldRecipeRevision, codeenvversion.FieldSizeBytes:
 			values[i] = new(sql.NullInt64)
 		case codeenvversion.FieldTemplateSlug, codeenvversion.FieldLayerID, codeenvversion.FieldCommitSha, codeenvversion.FieldEnvYamlHash, codeenvversion.FieldStatus, codeenvversion.FieldReason, codeenvversion.FieldLockHash, codeenvversion.FieldTestBaseline, codeenvversion.FieldProofLog:
 			values[i] = new(sql.NullString)
@@ -131,6 +133,12 @@ func (_m *CodeEnvVersion) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field env_yaml_hash", values[i])
 			} else if value.Valid {
 				_m.EnvYamlHash = value.String
+			}
+		case codeenvversion.FieldRecipeRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field recipe_revision", values[i])
+			} else if value.Valid {
+				_m.RecipeRevision = int(value.Int64)
 			}
 		case codeenvversion.FieldSizeBytes:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -237,6 +245,9 @@ func (_m *CodeEnvVersion) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("env_yaml_hash=")
 	builder.WriteString(_m.EnvYamlHash)
+	builder.WriteString(", ")
+	builder.WriteString("recipe_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecipeRevision))
 	builder.WriteString(", ")
 	builder.WriteString("size_bytes=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SizeBytes))

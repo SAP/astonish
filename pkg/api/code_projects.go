@@ -148,6 +148,8 @@ type CodeProjectEnvVersionView struct {
 	ProvenAt     *time.Time          `json:"provenAt,omitempty"`
 	CreatedAt    string              `json:"createdAt"`
 	TestBaseline string              `json:"testBaseline,omitempty"`
+	// RecipeRevision is the recipe revision the version was built from.
+	RecipeRevision int `json:"recipeRevision,omitempty"`
 }
 
 // CodeProjectPRView is the onboarding pull request of an imported project.
@@ -208,6 +210,8 @@ type CodeProjectResponse struct {
 	// PushError explains why the last environment save could not push.
 	PushError string               `json:"pushError,omitempty"`
 	Setup     CodeProjectSetupView `json:"setup"`
+	// RecipeRevision is the current environment recipe revision (0 = none).
+	RecipeRevision int `json:"recipeRevision"`
 	// Resources is the project's session sizing.
 	Resources CodeProjectResourcesView `json:"resources"`
 	CreatedAt string                   `json:"createdAt"`
@@ -221,7 +225,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		CurrentEnv: p.CurrentEnv, Status: p.Status, OriginSessionID: p.OriginSessionID,
 		Steps: []CodeProjectStepView{}, Sessions: []string{}, Envs: []CodeProjectEnvVersionView{},
 		Source: p.Source, Pipeline: p.Publish.EffectiveKind(), RemoteSHA: p.RemoteSHA, CheckedAt: p.CheckedAt,
-		Reason: p.Publish.Reason, PushError: p.Publish.PushError,
+		Reason: p.Publish.Reason, PushError: p.Publish.PushError, RecipeRevision: p.RecipeRevision,
 		CreatedAt: p.CreatedAt.Format(time.RFC3339), UpdatedAt: p.UpdatedAt.Format(time.RFC3339),
 	}
 	if out.Source == "" {
@@ -259,7 +263,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 			out.Envs = append(out.Envs, CodeProjectEnvVersionView{
 				Version: e.Version, Status: e.Status, CommitSHA: e.CommitSHA, SizeBytes: e.SizeBytes,
 				Reason: e.Reason, ProvenAt: e.ProvenAt, CreatedAt: e.CreatedAt.Format(time.RFC3339),
-				TestBaseline: e.TestBaseline,
+				TestBaseline: e.TestBaseline, RecipeRevision: e.RecipeRevision,
 			})
 		}
 	}
@@ -646,6 +650,9 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Available once the repository is created")
 		return
 	}
+	if !codeRequireProjectSecrets(w, r, p) {
+		return
+	}
 	var req struct {
 		Title string `json:"title"`
 	}
@@ -898,5 +905,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	registerCodeSetupRoutes(router)
 	registerCodeServiceRoutes(router)
 	registerCodeResourceRoutes(router)
+	registerCodeRecipeRoutes(router)
+	registerCodeSecretRoutes(router)
 	registerCodeGitRoutes(router)
 }

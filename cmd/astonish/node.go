@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/sessioncreds"
 	"github.com/SAP/astonish/pkg/store"
@@ -197,6 +198,10 @@ func handleNodeCommand(args []string) error {
 			continue
 		}
 
+		// Code Cloud project secrets are pushed by the daemon into a file;
+		// reload it per call so a newly provided value applies at once.
+		loadProjectSecretEnv()
+
 		// Extract caller identity (injected by host-side NodeTool for cache scoping)
 		caller := ""
 		if c, ok := req.Args["_caller"].(string); ok {
@@ -231,4 +236,15 @@ func handleNodeCommand(args []string) error {
 
 	// stdin closed — clean exit
 	return nil
+}
+
+// loadProjectSecretEnv loads the daemon-pushed project secret env file (if
+// any) into the environment of commands this node starts.
+func loadProjectSecretEnv() {
+	data, err := os.ReadFile(envbuilder.SecretEnvPath)
+	if err != nil {
+		tools.SetProjectEnv(nil)
+		return
+	}
+	tools.SetProjectEnv(envbuilder.ParseSecretEnvFile(string(data)))
 }

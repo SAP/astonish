@@ -57,21 +57,26 @@ function sessionPath(id: string, suffix = ''): string {
 /** Error from a Code API call, carrying the HTTP status. */
 export class CodeApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  /** Required project secrets the caller is missing (412). */
+  missingSecrets?: string[]
+  constructor(message: string, status: number, missingSecrets?: string[]) {
     super(message)
     this.name = 'CodeApiError'
     this.status = status
+    if (missingSecrets?.length) this.missingSecrets = missingSecrets
   }
 }
 
 async function errorFrom(response: Response): Promise<Error> {
   let message = ''
+  let missing: string[] | undefined
   try {
     const text = await response.text()
     if (text) {
       try {
-        const parsed = JSON.parse(text) as { error?: unknown }
+        const parsed = JSON.parse(text) as { error?: unknown; missingSecrets?: unknown }
         message = typeof parsed.error === 'string' ? parsed.error : text
+        if (Array.isArray(parsed.missingSecrets)) missing = parsed.missingSecrets.filter((x): x is string => typeof x === 'string')
       } catch {
         message = text
       }
@@ -79,7 +84,7 @@ async function errorFrom(response: Response): Promise<Error> {
   } catch {
     // Body unreadable — fall back to the status text.
   }
-  return new CodeApiError(message || response.statusText || `HTTP ${response.status}`, response.status)
+  return new CodeApiError(message || response.statusText || `HTTP ${response.status}`, response.status, missing)
 }
 
 async function json<T>(response: Response): Promise<T> {
@@ -238,7 +243,7 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
   onboard: 'Onboard environment',
   branch: 'Push onboarding branch',
   fetch: 'Fetch latest commit',
-  sync: 'Push session branch',
+  sync: 'Push session branch (legacy)',
   codify: 'Codify environment',
   build: 'Build template',
   capture: 'Capture',
@@ -253,7 +258,7 @@ export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]
   publish: ['create_repo', 'push', 'codify', 'build', 'capture', 'prove', 'publish'],
   rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
   import: ['connect'],
-  environment: ['sync', 'codify', 'build', 'capture', 'prove', 'publish'],
+  environment: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
 }
 
 /** Publish pipeline steps in execution order with their UI labels. */
@@ -294,6 +299,8 @@ export interface CodeEnvVersion {
   createdAt: string
   /** Output tail of the env.yaml `test` command recorded at prove time. */
   testBaseline?: string
+  /** Recipe revision the version was built from (0/absent on older envs). */
+  recipeRevision?: number
 }
 
 export interface CodeProjectPR {
@@ -386,6 +393,8 @@ export interface CodeProject {
   setup?: CodeProjectSetup
   /** Session memory/CPU sizing; absent on older servers. */
   resources?: CodeProjectResources
+  /** Current environment recipe revision (0 = none yet). */
+  recipeRevision?: number
   createdAt: string
   updatedAt: string
 }
@@ -516,7 +525,7 @@ export async function completeSetupStep(projectId: string, step: CodeSetupStepId
   }))
 }
 
-/** Builds, proves and publishes the next env version from a session's branch (202). */
+/** Stores the session's recipe as the next revision, then builds, proves and publishes the next env version from the default branch (202). */
 export async function saveEnvironment(projectId: string, sessionId: string, message?: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(projectId, '/environment'), {
     method: 'POST',
@@ -538,6 +547,129 @@ export async function createProjectSession(projectId: string, title?: string): P
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(title ? { title } : {}),
   }))
+}
+
+// ── Environment recipe (stored in Astonish, never in the repository) ───────
+
+export type CodeRecipeSource = 'session' | 'settings' | 'imported' | 'detected' | 'restored'
+
+export interface CodeRecipeRevision {
+  revision: number
+  recipeYaml: string
+  startScript: string
+  source: CodeRecipeSource
+  sessionId?: string
+  author?: string
+  note?: string
+  createdAt: string
+}
+
+export interface CodeProjectRecipe {
+  /** Current revision; null when the project has no repository yet. */
+  current: CodeRecipeRevision | null
+  /** All revisions, newest first. */
+  revisions: CodeRecipeRevision[]
+}
+
+export interface CodeRecipeSaveResult {
+  revision: CodeRecipeRevision
+  /** False when the content matched the current revision. */
+  changed: boolean
+}
+
+export async function getProjectRecipe(id: string): Promise<CodeProjectRecipe> {
+  const data = await json<CodeProjectRecipe>(await teamFetch(projectPath(id, '/recipe')))
+  return { current: data?.current ?? null, revisions: Array.isArray(data?.revisions) ? data.revisions : [] }
+}
+
+/** Saves a new recipe revision; a 400 carries the validation message. */
+export async function saveProjectRecipe(id: string, recipe: { recipeYaml: string; startScript: string; note?: string }): Promise<CodeRecipeSaveResult> {
+  return json<CodeRecipeSaveResult>(await teamFetch(projectPath(id, '/recipe'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(recipe),
+  }))
+}
+
+/** Restores an old revision as a new one. */
+export async function restoreRecipeRevision(id: string, revision: number): Promise<CodeRecipeSaveResult> {
+  return json<CodeRecipeSaveResult>(await teamFetch(projectPath(id, `/recipe/revisions/${revision}/restore`), { method: 'POST' }))
+}
+
+// ── Required secrets (values never come back from the server) ─────────────
+
+export type CodeSecretType = 'api_key' | 'bearer' | 'basic' | 'password' | 'oauth_client_credentials' | 'raw_content'
+export type CodeSecretStatus = 'personal' | 'team' | 'missing'
+
+export interface CodeSecretEnv { var: string; field: string }
+export interface CodeSecretFile { path: string; field: string; mode?: string }
+
+/** A secret the project's code needs and where sessions receive it. */
+export interface CodeSecretRequirement {
+  name: string
+  type: CodeSecretType
+  description?: string
+  required: boolean
+  env?: CodeSecretEnv[]
+  files?: CodeSecretFile[]
+}
+
+export interface CodeSecretView extends CodeSecretRequirement {
+  /** How it resolves for the caller: personal credential, team credential or missing. */
+  status: CodeSecretStatus
+  /** Credential fields the type stores. */
+  fields: string[]
+}
+
+export interface CodeProjectSecrets {
+  requirements: CodeSecretView[]
+  /** Required secrets the caller cannot resolve. */
+  missing: string[]
+}
+
+/** Fields each credential type stores (mirrors the server). */
+export const CODE_SECRET_FIELDS: Record<CodeSecretType, string[]> = {
+  api_key: ['value'],
+  bearer: ['token'],
+  basic: ['username', 'password'],
+  password: ['username', 'password'],
+  oauth_client_credentials: ['client_id', 'client_secret', 'token_url', 'scope', 'auth_url'],
+  raw_content: ['content'],
+}
+
+function normalizeSecrets(data: CodeProjectSecrets | null): CodeProjectSecrets {
+  return {
+    requirements: Array.isArray(data?.requirements) ? data.requirements : [],
+    missing: Array.isArray(data?.missing) ? data.missing : [],
+  }
+}
+
+export async function getProjectSecrets(id: string): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, '/secrets'))))
+}
+
+/** Replaces the project's secret declarations; a 400 carries the validation message. */
+export async function saveProjectSecretRequirements(id: string, requirements: CodeSecretRequirement[]): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, '/secrets'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements }),
+  })))
+}
+
+/** Stores the caller's value for a declared secret as their personal credential. */
+export async function provideProjectSecret(id: string, name: string, fields: Record<string, string>): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, `/secrets/${encodeURIComponent(name)}/value`), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  })))
+}
+
+/** "Provide 2 required secrets: a, b" */
+export function missingSecretsReason(missing: string[]): string {
+  const n = missing.length
+  return `Provide ${n} required secret${n === 1 ? '' : 's'}: ${missing.join(', ')}`
 }
 
 export async function deleteCodeProject(id: string): Promise<void> {

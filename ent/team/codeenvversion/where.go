@@ -85,6 +85,11 @@ func EnvYamlHash(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldEnvYamlHash, v))
 }
 
+// RecipeRevision applies equality check predicate on the "recipe_revision" field. It's identical to RecipeRevisionEQ.
+func RecipeRevision(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldEQ(FieldRecipeRevision, v))
+}
+
 // SizeBytes applies equality check predicate on the "size_bytes" field. It's identical to SizeBytesEQ.
 func SizeBytes(v int64) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldSizeBytes, v))
@@ -468,6 +473,46 @@ func EnvYamlHashEqualFold(v string) predicate.CodeEnvVersion {
 // EnvYamlHashContainsFold applies the ContainsFold predicate on the "env_yaml_hash" field.
 func EnvYamlHashContainsFold(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldEnvYamlHash, v))
+}
+
+// RecipeRevisionEQ applies the EQ predicate on the "recipe_revision" field.
+func RecipeRevisionEQ(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldEQ(FieldRecipeRevision, v))
+}
+
+// RecipeRevisionNEQ applies the NEQ predicate on the "recipe_revision" field.
+func RecipeRevisionNEQ(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldNEQ(FieldRecipeRevision, v))
+}
+
+// RecipeRevisionIn applies the In predicate on the "recipe_revision" field.
+func RecipeRevisionIn(vs ...int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldIn(FieldRecipeRevision, vs...))
+}
+
+// RecipeRevisionNotIn applies the NotIn predicate on the "recipe_revision" field.
+func RecipeRevisionNotIn(vs ...int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldRecipeRevision, vs...))
+}
+
+// RecipeRevisionGT applies the GT predicate on the "recipe_revision" field.
+func RecipeRevisionGT(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldGT(FieldRecipeRevision, v))
+}
+
+// RecipeRevisionGTE applies the GTE predicate on the "recipe_revision" field.
+func RecipeRevisionGTE(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldGTE(FieldRecipeRevision, v))
+}
+
+// RecipeRevisionLT applies the LT predicate on the "recipe_revision" field.
+func RecipeRevisionLT(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldLT(FieldRecipeRevision, v))
+}
+
+// RecipeRevisionLTE applies the LTE predicate on the "recipe_revision" field.
+func RecipeRevisionLTE(v int) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldLTE(FieldRecipeRevision, v))
 }
 
 // SizeBytesEQ applies the EQ predicate on the "size_bytes" field.

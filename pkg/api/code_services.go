@@ -72,7 +72,7 @@ launch() {
   rm -f "$dir/stopped" "$dir/exit"
   if [ -f "$dir/out.log" ] && [ "$(wc -c < "$dir/out.log")" -gt 5242880 ]; then : > "$dir/out.log"; fi
   date +%s > "$dir/started"
-  D="$dir" setsid sh -c 'cd "$(cat "$D/cwd")" 2>/dev/null; sh -c "$(cat "$D/cmd")"; echo $? > "$D/exit"' </dev/null >>"$dir/out.log" 2>&1 &
+  D="$dir" setsid sh -c '[ -r /run/astonish/secrets.env ] && . /run/astonish/secrets.env; cd "$(cat "$D/cwd")" 2>/dev/null; sh -c "$(cat "$D/cmd")"; echo $? > "$D/exit"' </dev/null >>"$dir/out.log" 2>&1 &
   echo $! > "$dir/pid"
 }
 

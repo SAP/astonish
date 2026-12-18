@@ -19,8 +19,8 @@ env:
 	if err != nil {
 		t.Fatalf("ParseRecipe: %v", err)
 	}
-	if r.Start != StartScript {
-		t.Errorf("Start default = %q", r.Start)
+	if r.Start != "" {
+		t.Errorf("Start must not be defaulted, got %q", r.Start)
 	}
 	if len(r.Ready) != 1 || r.Ready[0].Path != "/" || r.Ready[0].TimeoutSec != 90 {
 		t.Errorf("ready defaults not applied: %+v", r.Ready)
@@ -99,10 +99,10 @@ func TestDetectNodeVite(t *testing.T) {
 	files, read := fileReader(map[string]string{
 		"package.json":      `{"scripts":{"dev":"vite","build":"vite build"}}`,
 		"package-lock.json": `{}`,
-		StartScript:         "#!/bin/sh\nnpx vite --host 0.0.0.0 --port 5173\n",
+		LegacyStartScript:   "#!/bin/sh\nnpx vite --host 0.0.0.0 --port 5173\n",
 	})
 	r := Detect(files, read)
-	if r.Version != 1 || r.Start != StartScript {
+	if r.Version != 1 || r.Start != "" {
 		t.Fatalf("bad header: %+v", r)
 	}
 	if strings.Join(r.Install, "|") != "npm ci" {
@@ -136,7 +136,7 @@ func TestDetectNodeVite(t *testing.T) {
 func TestDetectPython(t *testing.T) {
 	files, read := fileReader(map[string]string{
 		"requirements.txt": "flask\n",
-		StartScript:        "#!/bin/sh\n.venv/bin/python -m http.server 8000 &\nPORT=9000 .venv/bin/flask run\n",
+		LegacyStartScript:  "#!/bin/sh\n.venv/bin/python -m http.server 8000 &\nPORT=9000 .venv/bin/flask run\n",
 	})
 	r := Detect(files, read)
 	if strings.Join(r.Install, "|") != "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" {
@@ -264,5 +264,28 @@ func TestDockerScriptsShape(t *testing.T) {
 	}
 	if got := DockerUpCommand(); !strings.Contains(got, "[ -x "+DockerUpPath+" ]") {
 		t.Errorf("DockerUpCommand = %q", got)
+	}
+}
+
+func TestRecipeDirFor(t *testing.T) {
+	if got := RecipeDirFor("/root/workspace"); got != "/root/.astonish/project" {
+		t.Fatalf("docker = %q", got)
+	}
+	if got := RecipeDirFor("/sandbox/workspace"); got != "/sandbox/.astonish/project" {
+		t.Fatalf("openshell = %q", got)
+	}
+}
+
+func TestRecipeHashIgnoresStart(t *testing.T) {
+	a, err := ParseRecipe([]byte("version: 1\ninstall: [x]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseRecipe([]byte("version: 1\nstart: .astonish/start-services.sh\ninstall: [x]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Hash() != b.Hash() {
+		t.Fatal("hash depends on the deprecated start field")
 	}
 }

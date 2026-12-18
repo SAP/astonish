@@ -10,9 +10,9 @@ import (
 // Detect deterministically derives a recipe from the workspace root listing.
 // files holds workspace-root-relative paths that exist (e.g. "package.json",
 // ".astonish/start-services.sh"); readFile reads a workspace-relative file and
-// may be nil. The result always has Version 1 and Start StartScript.
+// may be nil. The result always has Version 1.
 func Detect(files map[string]bool, readFile func(string) ([]byte, error)) *Recipe {
-	r := &Recipe{Version: RecipeVersion, Start: StartScript}
+	r := &Recipe{Version: RecipeVersion}
 	read := func(p string) []byte {
 		if readFile == nil || !files[p] {
 			return nil
@@ -63,7 +63,7 @@ func Detect(files map[string]bool, readFile func(string) ([]byte, error)) *Recip
 	}
 
 	// Ready ports from the start script.
-	if b := read(StartScript); b != nil {
+	if b := read(LegacyStartScript); b != nil {
 		for _, p := range parsePorts(string(b)) {
 			r.Ready = append(r.Ready, Ready{Port: p, Path: defaultReadyPath, TimeoutSec: defaultReadyTimeout})
 		}

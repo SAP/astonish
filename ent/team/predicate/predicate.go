@@ -72,6 +72,9 @@ type CodeEnvVersion func(*sql.Selector)
 // CodeProject is the predicate function for codeproject builders.
 type CodeProject func(*sql.Selector)
 
+// CodeRecipeRevision is the predicate function for codereciperevision builders.
+type CodeRecipeRevision func(*sql.Selector)
+
 // CodeSessionBinding is the predicate function for codesessionbinding builders.
 type CodeSessionBinding func(*sql.Selector)
 

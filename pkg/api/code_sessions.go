@@ -323,6 +323,13 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 			slog.Warn("code prepare nested docker", "session", id, "error", err)
 		}
 	}
+	// Project secrets: pushed (never passed as container env), re-pushed on
+	// every provision so changed values and resumed containers are current.
+	if project != nil {
+		if err := codePushProjectSecrets(ctx, r, pool, project, id); err != nil {
+			return fmt.Errorf("deliver project secrets: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -489,6 +496,9 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	if p := codeBoundProject(r, m.ID); p != nil && !codeRequireProjectSecrets(w, r, p) {
+		return
+	}
 	if err := codeProvision(r.Context(), r, pool, m.ID); err != nil {
 		resp := codeSessionView(r.Context(), r, pool, *m)
 		resp.Status, resp.Error = CodeSessionError, err.Error()
@@ -500,14 +510,21 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": bootstrap})
 }
 
-// codeRunBootstrap replays the workspace run contract in the background.
+// codeRunBootstrap replays the run contract in the background: the start
+// script in the recipe dir (outside the repository), or, for environments
+// built before recipes moved to Astonish, the workspace's legacy
+// .astonish/start-services.sh. Pushed project secrets are sourced first.
 func codeRunBootstrap(ctx context.Context, pool sandbox.ToolNodePool, id string) string {
 	ws := codeWorkspace(pool)
-	script := ws + "/" + CodeCloudBootstrapScript
+	script, legacy := codeBootstrapScriptPath(ws), ws+"/"+envbuilder.LegacyStartScript
+	src := "[ -r " + envbuilder.SecretEnvPath + " ] && . " + envbuilder.SecretEnvPath + "; "
 	// Environments that installed Docker start it first (a no-op otherwise).
-	body := envbuilder.DockerUpCommand() + "; sh " + shellQuote(CodeCloudBootstrapScript)
-	cmd := "if [ -f " + shellQuote(script) + " ]; then cd " + shellQuote(ws) +
-		" && (nohup sh -c " + shellQuote(body) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran; else echo absent; fi"
+	run := func(p string) string {
+		body := src + envbuilder.DockerUpCommand() + "; sh " + shellQuote(p)
+		return "cd " + shellQuote(ws) + " && (nohup sh -c " + shellQuote(body) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran"
+	}
+	cmd := "if [ -f " + shellQuote(script) + " ]; then " + run(script) +
+		"; elif [ -f " + shellQuote(legacy) + " ]; then " + run(legacy) + "; else echo absent; fi"
 	ctx, cancel := context.WithTimeout(ctx, codeExecTimeout)
 	defer cancel()
 	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
@@ -543,6 +560,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("code session unbind", "session", m.ID, "error", err)
 		}
 	}
+	codeSessionSecrets.Delete(m.ID)
 	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
 }
 

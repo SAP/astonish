@@ -30,10 +30,11 @@ type memCodeProjects struct {
 	projects      map[string]*store.CodeProject
 	envs          map[string]*store.CodeEnvVersion
 	bindings      map[string]*store.CodeSessionBinding
+	revisions     map[string][]*store.CodeRecipeRevision
 }
 
 func newMemCodeProjects() *memCodeProjects {
-	return &memCodeProjects{projects: map[string]*store.CodeProject{}, envs: map[string]*store.CodeEnvVersion{}, bindings: map[string]*store.CodeSessionBinding{}}
+	return &memCodeProjects{projects: map[string]*store.CodeProject{}, envs: map[string]*store.CodeEnvVersion{}, bindings: map[string]*store.CodeSessionBinding{}, revisions: map[string][]*store.CodeRecipeRevision{}}
 }
 
 func cloneJSON[T any](v *T) *T {
@@ -90,7 +91,45 @@ func (m *memCodeProjects) DeleteProject(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.projects, id)
+	delete(m.revisions, id)
 	return nil
+}
+func (m *memCodeProjects) PutRecipeRevision(_ context.Context, r *store.CodeRecipeRevision) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.revisions[r.ProjectID] {
+		if e.Revision == r.Revision {
+			return store.ErrCodeProjectExists
+		}
+	}
+	if r.ID == "" {
+		r.ID = uuid.NewString()
+	}
+	if r.Source == "" {
+		r.Source = store.CodeRecipeFromSettings
+	}
+	r.CreatedAt = time.Now()
+	m.revisions[r.ProjectID] = append(m.revisions[r.ProjectID], cloneJSON(r))
+	return nil
+}
+func (m *memCodeProjects) GetRecipeRevision(_ context.Context, p string, rev int) (*store.CodeRecipeRevision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.revisions[p] {
+		if e.Revision == rev {
+			return cloneJSON(e), nil
+		}
+	}
+	return nil, store.ErrCodeRecipeRevisionNotFound
+}
+func (m *memCodeProjects) ListRecipeRevisions(_ context.Context, p string) ([]*store.CodeRecipeRevision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []*store.CodeRecipeRevision{}
+	for i := len(m.revisions[p]) - 1; i >= 0; i-- {
+		out = append(out, cloneJSON(m.revisions[p][i]))
+	}
+	return out, nil
 }
 func envKey(p string, v int) string { return p + "#" + string(rune('0'+v)) }
 func (m *memCodeProjects) PutEnvVersion(_ context.Context, v *store.CodeEnvVersion) error {
@@ -186,7 +225,7 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 	t.Helper()
 	base := newCodeTestEnv(t, true)
 	env := &codeProjectTestEnv{codeTestEnv: base, projects: newMemCodeProjects(), bundleFiles: map[string]string{
-		envbuilder.RecipePath: "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n",
+		envbuilder.LegacyRecipePath: "version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n",
 	}}
 	codeProjectStoreOverride = env.projects
 	t.Cleanup(func() { codeProjectStoreOverride = nil })

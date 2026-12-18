@@ -439,11 +439,25 @@ func stripMrkdwn(text string) string {
 }
 
 func truncateText(text string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(text) <= maxLen {
 		return text
 	}
-	if maxLen <= 1 {
-		return text[:maxLen]
+
+	// Count characters but slice at byte offsets. Reserve the last character
+	// for an ellipsis only once we know the text actually overflows.
+	count, last := 0, 0
+	for i := range text {
+		if count == maxLen {
+			if maxLen == 1 {
+				return text[:i]
+			}
+			return strings.TrimSpace(text[:last]) + "…"
+		}
+		last = i
+		count++
 	}
-	return strings.TrimSpace(text[:maxLen-1]) + "…"
+	return text
 }

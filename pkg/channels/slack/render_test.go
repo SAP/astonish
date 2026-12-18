@@ -189,3 +189,21 @@ func TestRenderOutboundMessageChunksLongPlainText(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateTextUnicode(t *testing.T) {
+	for _, tt := range []struct {
+		text  string
+		limit int
+		want  string
+	}{
+		{"東京", 0, ""},
+		{"東京", 2, "東京"},
+		{"a🚀bc", 3, "a🚀…"},
+		{"東京", 1, "東"},
+		{"abcd", 3, "ab…"},
+	} {
+		if got := truncateText(tt.text, tt.limit); got != tt.want {
+			t.Errorf("truncateText(%q, %d) = %q, want %q", tt.text, tt.limit, got, tt.want)
+		}
+	}
+}

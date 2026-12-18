@@ -384,6 +384,9 @@ func PlatformAdminCreateUserHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Store the address in the same form that login and verification look up.
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+
 	if req.Email == "" || req.DisplayName == "" {
 		respondError(w, http.StatusBadRequest, "email and display_name are required")
 		return

@@ -33,7 +33,7 @@ func codePipeIndex(kind store.CodeJobKind, id store.CodeStepID) int {
 }
 
 func TestCodeResumeIndexDependencies(t *testing.T) {
-	const d, f, w = store.CodeStepDone, store.CodeStepFailed, store.CodeStepWaiting
+	const d, f = store.CodeStepDone, store.CodeStepFailed
 	cases := []struct {
 		name  string
 		kind  store.CodeJobKind
@@ -49,9 +49,8 @@ func TestCodeResumeIndexDependencies(t *testing.T) {
 		{"rebuild build failure resumes at fetch", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, f), store.CodeStepFetch},
 		{"rebuild prove failure resumes at fetch", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, d, d, f), store.CodeStepFetch},
 		{"rebuild publish failure resumes at publish", store.CodeJobRebuild, codeStepsWith(store.CodeJobRebuild, d, d, d, d, d, f), store.CodeStepPublish},
-		{"import merge waiting resumes at merge", store.CodeJobImport, codeStepsWith(store.CodeJobImport, d, d, d, d, d, d, d, d, d, w), store.CodeStepMerge},
-		{"import pr failure resumes at pr", store.CodeJobImport, codeStepsWith(store.CodeJobImport, d, d, d, d, d, d, d, d, f), store.CodeStepPR},
-		{"import prove failure resumes at branch", store.CodeJobImport, codeStepsWith(store.CodeJobImport, d, d, d, d, d, d, d, f), store.CodeStepBranch},
+		{"environment prove failure resumes at sync", store.CodeJobEnvironment, codeStepsWith(store.CodeJobEnvironment, d, d, d, d, f), store.CodeStepSync},
+		{"environment publish failure resumes at publish", store.CodeJobEnvironment, codeStepsWith(store.CodeJobEnvironment, d, d, d, d, d, f), store.CodeStepPublish},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -212,21 +211,33 @@ func TestCodeProjectViewListsEnvs(t *testing.T) {
 	}
 }
 
-func TestCodeSessionCreateBlockedWhileAwaitingMerge(t *testing.T) {
+func TestCodeSessionCreateAllowedWithoutEnv(t *testing.T) {
 	env := newCodeProjectTestEnv(t)
-	p := &store.CodeProject{Slug: "imp", Name: "imp", RepoOwner: "o", RepoName: "imp", Status: store.CodeProjectAwaitingMerge,
-		Source: store.CodeSourceImport, CurrentEnv: 0,
-		Publish: store.CodePublishState{Kind: store.CodeJobImport, TargetVersion: 1, PRNumber: 7, PRURL: "https://gh.example/o/imp/pull/7"}}
+	p := &store.CodeProject{Slug: "imp", Name: "imp", RepoOwner: "o", RepoName: "imp", Status: store.CodeProjectReady,
+		Source: store.CodeSourceImport, CloneURL: "https://gh.example/o/imp.git", DefaultBranch: "main"}
 	if err := env.projects.CreateProject(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "onboarding PR is merged") {
-		t.Fatalf("session while awaiting merge = %d %s", rec.Code, rec.Body.String())
+	env.backend.ExecResultFn = func(_ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		if strings.Contains(strings.Join(spec.Command, " "), "rev-parse -q --verify HEAD") {
+			return &sandbox.ExecResult{ExitCode: 1}, nil
+		}
+		return &sandbox.ExecResult{}, nil
 	}
-	got := env.getProject(t, p.ID)
-	if got.PR == nil || got.PR.Number != 7 || got.Pipeline != store.CodeJobImport || len(got.Steps) != len(store.CodePipeline(store.CodeJobImport)) {
-		t.Fatalf("import view = %+v", got)
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("session without env = %d %s", rec.Code, rec.Body.String())
+	}
+	if s := decodeCodeSession(t, rec); s.EnvVersion != 0 || s.Error != "" {
+		t.Fatalf("session %+v", s)
+	}
+	// A project whose repository is not created yet still refuses.
+	np := &store.CodeProject{Slug: "pub", Name: "pub", RepoOwner: "o", RepoName: "pub", Status: store.CodeProjectPublishing}
+	if err := env.projects.CreateProject(context.Background(), np); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/projects/"+np.ID+"/sessions", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("session before repo = %d", rec.Code)
 	}
 }
 

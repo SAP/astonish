@@ -233,10 +233,9 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
             <div className="rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm">
               <p className="font-medium text-foreground">What happens next</p>
               <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-muted-foreground">
-                <li>Astonish clones the repository into an isolated onboarding session. Your token stays on the server.</li>
-                <li>It uses the repo's <code className="font-mono text-xs">.astonish/env.yaml</code> if present; otherwise an agent sets up toolchains and services inside the container.</li>
-                <li>The environment is built and proven in a fresh container.</li>
-                <li>An onboarding pull request adds <code className="font-mono text-xs">.astonish/</code>. Merge it to publish Env v1.</li>
+                <li>Astonish connects the repository and maps its projects — no build, ready in seconds. Your token stays on the server.</li>
+                <li>Open a session to edit, commit and push right away.</li>
+                <li>Optional setup steps (environment, preview, checks) run as conversations when you want them.</li>
               </ol>
             </div>
 
@@ -250,7 +249,7 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
             <div className="flex justify-end">
               <Button type="submit" disabled={!canSubmit}>
                 {submitting ? <Loader2 className="animate-spin" aria-hidden /> : <Download aria-hidden />}
-                Import and onboard
+                Import
               </Button>
             </div>
           </form>

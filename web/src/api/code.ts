@@ -220,13 +220,13 @@ const PROJECTS_API = '/api/code/projects'
 export type CodeStepId =
   | 'create_repo' | 'push'
   | 'connect' | 'clone' | 'onboard' | 'branch'
-  | 'fetch'
+  | 'fetch' | 'sync'
   | 'codify' | 'build' | 'capture' | 'prove'
   | 'pr' | 'merge'
   | 'publish'
 export type CodeStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed'
 export type CodeProjectStatus = 'publishing' | 'awaiting_merge' | 'ready' | 'failed'
-export type CodePipelineKind = 'publish' | 'rebuild' | 'import'
+export type CodePipelineKind = 'publish' | 'rebuild' | 'import' | 'environment'
 export type CodeProjectSource = 'publish' | 'import'
 
 /** UI label for every pipeline step id. */
@@ -238,6 +238,7 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
   onboard: 'Onboard environment',
   branch: 'Push onboarding branch',
   fetch: 'Fetch latest commit',
+  sync: 'Push session branch',
   codify: 'Codify environment',
   build: 'Build template',
   capture: 'Capture',
@@ -251,7 +252,8 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
 export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]> = {
   publish: ['create_repo', 'push', 'codify', 'build', 'capture', 'prove', 'publish'],
   rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
-  import: ['connect', 'clone', 'onboard', 'branch', 'codify', 'build', 'capture', 'prove', 'pr', 'merge', 'publish'],
+  import: ['connect'],
+  environment: ['sync', 'codify', 'build', 'capture', 'prove', 'publish'],
 }
 
 /** Publish pipeline steps in execution order with their UI labels. */
@@ -299,6 +301,51 @@ export interface CodeProjectPR {
   url: string
 }
 
+export type CodeSetupStepId = 'understand' | 'environment' | 'preview' | 'checks' | 'refresh'
+export type CodeSetupStatus = 'pending' | 'in_progress' | 'done'
+export type CodeSetupAdvice = 'recommended' | 'optional' | 'not_needed' | 'after_environment'
+
+export interface CodeRepoManifest {
+  path: string
+  kind: string
+}
+
+/** Static summary of a repository, computed at import without running it. */
+export interface CodeRepoMap {
+  fileCount: number
+  shape: 'docs' | 'single' | 'multi' | ''
+  manifests?: CodeRepoManifest[]
+  workspaces?: string[]
+  composeServices?: string[]
+  ciFiles?: string[]
+  hasAgentsMd: boolean
+  hasRecipe: boolean
+  hasStartScript: boolean
+  languages?: string[]
+  webHints?: string[]
+  error?: string
+  computedAt?: string
+  commitSha?: string
+}
+
+/** One optional, redoable setup step of a project. */
+export interface CodeSetupStep {
+  id: CodeSetupStepId
+  title: string
+  status: CodeSetupStatus
+  advice: CodeSetupAdvice
+  reason: string
+  sessionId?: string
+  startedAt?: string
+  completedAt?: string
+  note?: string
+}
+
+export interface CodeProjectSetup {
+  repoMap?: CodeRepoMap
+  steps: CodeSetupStep[]
+}
+
 export interface CodeProject {
   id: string
   slug: string
@@ -327,6 +374,8 @@ export interface CodeProject {
   checkedAt?: string
   /** Why the current pipeline run started (e.g. "lockfile changed"). */
   reason?: string
+  /** Repo map and optional setup steps; absent on older servers. */
+  setup?: CodeProjectSetup
   createdAt: string
   updatedAt: string
 }
@@ -390,17 +439,52 @@ export async function rebuildCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/rebuild'), { method: 'POST' }))
 }
 
-/** Checks the remote now (and the onboarding PR when awaiting merge). */
+/** Checks the default branch now (projects with an environment). */
 export async function checkCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/check'), { method: 'POST' }))
 }
 
-/** Imports an existing GitHub repository as a project (202). */
+/** Imports an existing GitHub repository as a project; ready at once (201). */
 export async function importCodeProject(request: CodeImportRequest): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(`${PROJECTS_API}/import`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
+  }))
+}
+
+export interface CodeSetupStartResult {
+  session: CodeSession
+  /** First message to send in the step session. */
+  kickoff: string
+}
+
+/** Starts (or redoes) a setup step in a new personal session (201). */
+export async function startSetupStep(projectId: string, step: CodeSetupStepId): Promise<CodeSetupStartResult> {
+  return json<CodeSetupStartResult>(await teamFetch(projectPath(projectId, `/setup/${encodeURIComponent(step)}`), { method: 'POST' }))
+}
+
+export interface CodeSetupCompleteResult {
+  done: boolean
+  message: string
+  project: CodeProject
+}
+
+/** Runs the completion check of a setup step for one of its sessions. */
+export async function completeSetupStep(projectId: string, step: CodeSetupStepId, sessionId: string): Promise<CodeSetupCompleteResult> {
+  return json<CodeSetupCompleteResult>(await teamFetch(projectPath(projectId, `/setup/${encodeURIComponent(step)}/complete`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  }))
+}
+
+/** Builds, proves and publishes the next env version from a session's branch (202). */
+export async function saveEnvironment(projectId: string, sessionId: string, message?: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(projectId, '/environment'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(message ? { sessionId, message } : { sessionId }),
   }))
 }
 

@@ -10,6 +10,7 @@ import CodeTranscript from './CodeTranscript'
 import PublishDialog from './PublishDialog'
 import GitSyncControls from './GitSyncControls'
 import SandboxPanel from './SandboxPanel'
+import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
 
@@ -67,7 +68,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const running = session.status === 'running'
   const pill = STATUS_PILL[session.status] ?? STATUS_PILL.running
   const bound = !!session.projectId
-  const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : 'project · origin'
+  const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : session.role === 'origin' ? 'project · origin' : 'project · no environment'
   const publishBlocked = paused ? 'Resume the session to publish' : chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : ''
 
   const lifecycle = async (kind: 'pause' | 'resume' | 'delete') => {
@@ -172,6 +173,9 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             onNavigate(buildPath('code', { projectId: project.id }))
           }}
         />
+      )}
+      {bound && session.projectId && (
+        <SetupBanner sessionId={session.id} projectId={session.projectId} refreshSignal={refreshSignal} streaming={chat.isStreaming} />
       )}
       {paused && (
         <div className="flex items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground" role="status">

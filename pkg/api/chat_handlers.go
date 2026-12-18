@@ -1605,7 +1605,12 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		if requestConfig != nil {
 			kind = sandbox.BackendKind(requestConfig.Sandbox.BackendKind())
 		}
-		runner.InjectSessionContext(CodeCloudSystemContext(CodeCloudWorkspaceFor(kind)))
+		ws := CodeCloudWorkspaceFor(kind)
+		sessionCtx := CodeCloudSystemContext(ws)
+		if setup := codeCloudSetupSessionContext(r, sessionID, ws); setup != "" {
+			sessionCtx += "\n\n" + setup
+		}
+		runner.InjectSessionContext(sessionCtx)
 	}
 
 	// Construction must supply verification before the runtime becomes authority.
@@ -2552,5 +2557,5 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		slog.Warn("code git tools", "session", sessionID, "error", err)
 		return nil
 	}
-	return ts
+	return append(ts, codeSetupTools(r, pool, sessionID)...)
 }

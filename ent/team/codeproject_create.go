@@ -146,6 +146,12 @@ func (_c *CodeProjectCreate) SetPublishState(v map[string]interface{}) *CodeProj
 	return _c
 }
 
+// SetSetupState sets the "setup_state" field.
+func (_c *CodeProjectCreate) SetSetupState(v map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetSetupState(v)
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *CodeProjectCreate) SetStatus(v codeproject.Status) *CodeProjectCreate {
 	_c.mutation.SetStatus(v)
@@ -511,6 +517,10 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.PublishState(); ok {
 		_spec.SetField(codeproject.FieldPublishState, field.TypeJSON, value)
 		_node.PublishState = value
+	}
+	if value, ok := _c.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+		_node.SetupState = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

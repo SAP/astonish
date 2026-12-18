@@ -18,13 +18,10 @@ import (
 )
 
 // Code Cloud pipeline engine. One engine runs every job kind (publish,
-// rebuild, import); store.CodePipeline(kind) gives the step order. Every
+// rebuild, environment); store.CodePipeline(kind) gives the step order. Every
 // step transition is persisted to CodeProject.Publish so the UI can poll.
 
 var (
-	// errCodeAwaitingMerge is returned by a gate step (merge) to park the
-	// job: the step becomes waiting and the project awaiting_merge.
-	errCodeAwaitingMerge = errors.New("awaiting merge")
 	// errCodeJobRunning reports a pipeline already running for a project.
 	errCodeJobRunning = errors.New("A pipeline is already running for this project")
 	// errCodeNotRebuildable reports a project without a published env.
@@ -42,8 +39,8 @@ var (
 // consumes (bundle, recipe, build artifact). Producers that are not part
 // of a kind's pipeline are ignored.
 var codeStepNeeds = map[store.CodeStepID][]store.CodeStepID{
-	store.CodeStepCodify:  {store.CodeStepPush, store.CodeStepFetch, store.CodeStepBranch},
-	store.CodeStepBuild:   {store.CodeStepCodify, store.CodeStepPush, store.CodeStepFetch, store.CodeStepBranch},
+	store.CodeStepCodify:  {store.CodeStepPush, store.CodeStepFetch, store.CodeStepSync},
+	store.CodeStepBuild:   {store.CodeStepCodify, store.CodeStepPush, store.CodeStepFetch, store.CodeStepSync},
 	store.CodeStepCapture: {store.CodeStepBuild},
 	store.CodeStepProve:   {store.CodeStepCodify},
 }
@@ -121,6 +118,9 @@ type codeJob struct {
 	req       *http.Request
 	kind      store.CodeJobKind
 	pool      sandbox.ToolNodePool
+	// syncMessage is the commit message an environment job's sync step
+	// uses for uncommitted changes.
+	syncMessage string
 }
 
 // codeNewJobCtx builds a job from a context carrying the tenant scope (a
@@ -177,6 +177,11 @@ func codeStartRebuild(ctx context.Context, ps store.CodeProjectStore, pool sandb
 	p.Publish = store.CodePublishState{
 		Kind: store.CodeJobRebuild, Steps: codePendingSteps(store.CodeJobRebuild),
 		TargetVersion: target, Reason: reason, SourceSHA: sourceSHA,
+	}
+	// Until the recipe reaches the default branch, the environment follows
+	// the branch it was built from.
+	if !p.Setup.RecipeOnDefault && p.Setup.EnvBranch != "" {
+		p.Publish.SourceBranch = p.Setup.EnvBranch
 	}
 	p.Status = store.CodeProjectPublishing
 	if err := ps.UpdateProject(ctx, p); err != nil {
@@ -290,8 +295,7 @@ type codeStepFunc func(ctx context.Context, p *store.CodeProject, log func(strin
 
 // codeShortSteps run under codeShortStepTimeout; the rest get codeStepTimeout.
 var codeShortSteps = map[store.CodeStepID]bool{
-	store.CodeStepCreateRepo: true, store.CodeStepConnect: true, store.CodeStepCodify: true,
-	store.CodeStepPR: true, store.CodeStepMerge: true, store.CodeStepPublish: true,
+	store.CodeStepCreateRepo: true, store.CodeStepCodify: true, store.CodeStepPublish: true,
 }
 
 func (j *codeJob) stepFuncs(st *codePublishScratch) map[store.CodeStepID]codeStepFunc {
@@ -302,74 +306,13 @@ func (j *codeJob) stepFuncs(st *codePublishScratch) map[store.CodeStepID]codeSte
 		store.CodeStepCreateRepo: j.stepCreateRepo,
 		store.CodeStepPush:       with(j.stepPush),
 		store.CodeStepFetch:      with(j.stepFetch),
+		store.CodeStepSync:       with(j.stepSync),
 		store.CodeStepCodify:     with(j.stepCodify),
 		store.CodeStepBuild:      with(j.stepBuild),
 		store.CodeStepCapture:    with(j.stepCapture),
 		store.CodeStepProve:      with(j.stepProve),
 		store.CodeStepPublish:    with(j.stepPublish),
-		store.CodeStepConnect:    j.stepConnect,
-		store.CodeStepClone:      j.stepClone,
-		store.CodeStepOnboard:    j.stepOnboard,
-		store.CodeStepBranch:     with(j.stepBranch),
-		store.CodeStepPR:         j.stepPR,
-		store.CodeStepMerge:      j.stepMerge,
 	}
-}
-
-// codeMaxRepairAttempts bounds how often a failed import build/prove is
-// handed back to the onboarding agent.
-const codeMaxRepairAttempts = 3
-
-const codeRepairHint = "Open the onboarding session to fix .astonish/env.yaml, then Retry."
-
-// tryRepair hands a failed import build/prove back to the onboarding agent.
-// It returns true when the agent was asked to fix the environment and the
-// pipeline should continue from the branch step; otherwise the caller fails
-// the step with the returned (possibly annotated) error.
-func (j *codeJob) tryRepair(ctx context.Context, kind store.CodeJobKind, id store.CodeStepID, stepErr error) (bool, error) {
-	if kind != store.CodeJobImport || (id != store.CodeStepBuild && id != store.CodeStepProve) {
-		return false, stepErr
-	}
-	var se *envbuilder.StepError
-	if !errors.As(stepErr, &se) || ctx.Err() != nil {
-		return false, stepErr
-	}
-	p, err := j.store.GetProject(ctx, j.projectID)
-	if err != nil {
-		return false, stepErr
-	}
-	withHint := fmt.Errorf("%w. %s", stepErr, codeRepairHint)
-	if j.req == nil || p.Publish.RepairAttempts >= codeMaxRepairAttempts {
-		return false, withHint
-	}
-	attempt := p.Publish.RepairAttempts + 1
-	_, _ = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.RepairAttempts = attempt })
-	note := fmt.Sprintf("Repair attempt %d/%d after %s failed", attempt, codeMaxRepairAttempts, id)
-	j.appendStepLog(ctx, store.CodeStepOnboard, note)
-	reply, err := codeOnboardTurnFn(ctx, j.req, p.OriginSessionID, CodeCloudOnboardingRepairPrompt(string(id), j.scrub(se.Tail+"\n"+stepErr.Error())))
-	if err != nil {
-		return false, fmt.Errorf("%w (repair turn failed: %s). %s", stepErr, j.scrub(err.Error()), codeRepairHint)
-	}
-	_, _ = j.update(ctx, func(cur *store.CodeProject) {
-		cur.Publish.OnboardNote = codeTailString(j.scrub(reply))
-		reset := false
-		for i := range cur.Publish.Steps {
-			if cur.Publish.Steps[i].ID == store.CodeStepBranch {
-				reset = true
-			}
-			if reset {
-				cur.Publish.Steps[i] = store.CodePublishStep{ID: cur.Publish.Steps[i].ID, Status: store.CodeStepPending}
-			}
-		}
-	})
-	return true, nil
-}
-
-// appendStepLog appends a line to a persisted step log.
-func (j *codeJob) appendStepLog(ctx context.Context, id store.CodeStepID, line string) {
-	j.setStep(ctx, id, func(s *store.CodePublishStep) {
-		s.Log = codeTailString(s.Log + line + "\n")
-	})
 }
 
 // run executes the project's pipeline from codeResumeIndex.
@@ -431,25 +374,6 @@ func (j *codeJob) run(ctx context.Context) {
 		tail := codeTailString(sl.String())
 		if err == nil && ctx.Err() != nil {
 			err = ctx.Err()
-		}
-		if errors.Is(err, errCodeAwaitingMerge) && ctx.Err() == nil {
-			j.setStep(persist, id, func(s *store.CodePublishStep) {
-				s.Status, s.FinishedAt, s.Log, s.Error = store.CodeStepWaiting, nil, tail, ""
-			})
-			_, _ = j.update(persist, func(p *store.CodeProject) { p.Status = store.CodeProjectAwaitingMerge })
-			return
-		}
-		if err != nil && ctx.Err() == nil {
-			repaired, rerr := j.tryRepair(ctx, kind, id, err)
-			if repaired {
-				for k, pid := range pipe {
-					if pid == store.CodeStepBranch {
-						i = k - 1
-					}
-				}
-				continue
-			}
-			err = rerr
 		}
 		if err != nil {
 			msg := j.scrub(err.Error())
@@ -578,26 +502,19 @@ func (j *codeJob) stepPush(ctx context.Context, p *store.CodeProject, log func(s
 	return err
 }
 
-func (j *codeJob) execOut(ctx context.Context, sessionID, script string) (string, int, error) {
-	res, err := j.backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}})
-	if err != nil {
-		return "", -1, err
-	}
-	if res == nil {
-		return "", -1, errors.New("no exec result")
-	}
-	return string(res.Stdout), res.ExitCode, nil
-}
-
 // stepFetch (rebuild) fetches the default branch tip as a bundle on the host.
 func (j *codeJob) stepFetch(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
 	if p.CloneURL == "" {
 		return errors.New("project has no repository URL")
 	}
-	log("Fetching " + p.RepoOwner + "/" + p.RepoName + " (" + j.branch(p) + ")")
-	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, j.branch(p), j.token)
+	branch := j.branch(p)
+	if p.Publish.SourceBranch != "" {
+		branch = p.Publish.SourceBranch
+	}
+	log("Fetching " + p.RepoOwner + "/" + p.RepoName + " (" + branch + ")")
+	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, j.token)
 	if err != nil {
-		return fmt.Errorf("fetch %s: %w", j.branch(p), err)
+		return fmt.Errorf("fetch %s: %w", branch, err)
 	}
 	st.setBundle(bundle)
 	log("Commit " + sha)
@@ -700,9 +617,6 @@ func codeEnvReason(p *store.CodeProject) string {
 	if r := strings.TrimSpace(p.Publish.Reason); r != "" {
 		return r
 	}
-	if p.Publish.EffectiveKind() == store.CodeJobImport {
-		return "Initial (import)"
-	}
 	return "Initial (published from session)"
 }
 
@@ -771,6 +685,9 @@ func (j *codeJob) stepPublish(ctx context.Context, p *store.CodeProject, log fun
 		cur.Status = store.CodeProjectReady
 		if cur.RemoteSHA == "" {
 			cur.RemoteSHA = cur.Publish.CommitSHA
+		}
+		if cur.Publish.EffectiveKind() == store.CodeJobEnvironment {
+			codeMarkEnvironmentSteps(cur, env)
 		}
 	})
 	if err != nil {

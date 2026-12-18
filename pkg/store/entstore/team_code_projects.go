@@ -41,6 +41,31 @@ func codePublishStateToMap(st store.CodePublishState) (map[string]any, error) {
 	return out, nil
 }
 
+func codeSetupStateToMap(st store.CodeSetupState) (map[string]any, error) {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return nil, fmt.Errorf("marshal setup state: %w", err)
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("unmarshal setup state: %w", err)
+	}
+	return out, nil
+}
+
+func codeSetupStateFromMap(m map[string]any) store.CodeSetupState {
+	var st store.CodeSetupState
+	if len(m) == 0 {
+		return st
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(raw, &st)
+	return st
+}
+
 func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	var st store.CodePublishState
 	if len(m) == 0 {
@@ -81,6 +106,7 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.CurrentEnv = row.CurrentEnv
 	p.Status = store.CodeProjectStatus(row.Status)
 	p.Publish = codePublishStateFromMap(row.PublishState)
+	p.Setup = codeSetupStateFromMap(row.SetupState)
 	p.Source = store.CodeProjectSource(row.Source)
 	if p.Source == "" {
 		p.Source = store.CodeSourcePublish
@@ -109,6 +135,10 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 	if err != nil {
 		return err
 	}
+	setup, err := codeSetupStateToMap(p.Setup)
+	if err != nil {
+		return err
+	}
 	branch := p.DefaultBranch
 	if branch == "" {
 		branch = "main"
@@ -131,6 +161,7 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetPrivate(p.Private).
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
+		SetSetupState(setup).
 		SetStatus(codeProjectStatus(p.Status)).
 		SetSource(codeProjectSource(p.Source)).
 		SetRemoteSha(p.RemoteSHA).
@@ -193,6 +224,10 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	if err != nil {
 		return err
 	}
+	setup, err := codeSetupStateToMap(p.Setup)
+	if err != nil {
+		return err
+	}
 	if err := teamcodeproject.StatusValidator(codeProjectStatus(p.Status)); err != nil {
 		return err
 	}
@@ -203,6 +238,7 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 		SetRemoteSha(p.RemoteSHA).
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
+		SetSetupState(setup).
 		SetOriginSessionID(p.OriginSessionID).
 		SetRepoOwner(p.RepoOwner).
 		SetRepoName(p.RepoName).

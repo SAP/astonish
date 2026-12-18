@@ -156,6 +156,26 @@ type CodeProjectPRView struct {
 	URL    string `json:"url"`
 }
 
+// CodeProjectSetupView is the setup section of a project: the repo map and
+// the optional setup steps.
+type CodeProjectSetupView struct {
+	RepoMap *store.CodeRepoMap  `json:"repoMap,omitempty"`
+	Steps   []CodeSetupStepView `json:"steps"`
+}
+
+// CodeSetupStepView is the API view of one setup step.
+type CodeSetupStepView struct {
+	ID          store.CodeSetupStepID `json:"id"`
+	Title       string                `json:"title"`
+	Status      store.CodeSetupStatus `json:"status"`
+	Advice      string                `json:"advice"`
+	Reason      string                `json:"reason"`
+	SessionID   string                `json:"sessionId,omitempty"`
+	StartedAt   *time.Time            `json:"startedAt,omitempty"`
+	CompletedAt *time.Time            `json:"completedAt,omitempty"`
+	Note        string                `json:"note,omitempty"`
+}
+
 // CodeProjectResponse is the API view of a project.
 type CodeProjectResponse struct {
 	ID              string                      `json:"id"`
@@ -180,6 +200,7 @@ type CodeProjectResponse struct {
 	RemoteSHA       string                      `json:"remoteSha,omitempty"`
 	CheckedAt       *time.Time                  `json:"checkedAt,omitempty"`
 	Reason          string                      `json:"reason,omitempty"`
+	Setup           CodeProjectSetupView        `json:"setup"`
 	CreatedAt       string                      `json:"createdAt"`
 	UpdatedAt       string                      `json:"updatedAt"`
 }
@@ -197,10 +218,16 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 	if out.Source == "" {
 		out.Source = store.CodeSourcePublish
 	}
+	out.Setup = codeSetupView(ctx, ps, p)
 	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
 		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
 	}
-	for _, s := range codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps) {
+	// Projects that never ran a job (imports) have no pipeline to show.
+	var steps []store.CodePublishStep
+	if len(p.Publish.Steps) > 0 {
+		steps = codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps)
+	}
+	for _, s := range steps {
 		out.Steps = append(out.Steps, CodeProjectStepView{ID: s.ID, Status: s.Status, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, Log: s.Log, Error: s.Error})
 	}
 	if bindings, err := ps.ListBindings(ctx, p.ID); err == nil {
@@ -265,7 +292,7 @@ func codeGetProject(w http.ResponseWriter, r *http.Request, ps store.CodeProject
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return nil, false
 	}
-	return p, true
+	return codeNormalizeLegacyProject(r.Context(), ps, p), true
 }
 
 var codeSlugInvalid = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -412,6 +439,7 @@ func CodeProjectListHandler(w http.ResponseWriter, r *http.Request) {
 	out := make([]CodeProjectResponse, 0, len(list))
 	uid := effectiveUserID(r)
 	for _, p := range list {
+		p = codeNormalizeLegacyProject(r.Context(), ps, p)
 		out = append(out, codeProjectView(r.Context(), ps, p, uid))
 	}
 	respondJSON(w, http.StatusOK, out)
@@ -427,7 +455,6 @@ func CodeProjectGetHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	codeMaybeCheckMergeGate(r, ps, p)
 	respondJSON(w, http.StatusOK, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
 }
 
@@ -465,11 +492,17 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 	kind := p.Publish.EffectiveKind()
 	steps := codeNormalizedSteps(kind, p.Publish.Steps)
 	resume := codeRetryResumeIndex(kind, steps)
-	// Import re-provisions its onboarding session itself (clone/onboard/
-	// branch resume the container), so only publish needs it running.
-	if kind != store.CodeJobImport && p.OriginSessionID != "" && codeRetryNeedsOrigin(kind, resume) {
-		codeBindScope(r, pool, p.OriginSessionID)
-		if state, _ := pool.GetBackend().SessionState(r.Context(), p.OriginSessionID); state != sandbox.SessionStateRunning {
+	origin := p.OriginSessionID
+	if kind == store.CodeJobEnvironment {
+		origin = p.Publish.SyncSessionID
+	}
+	if origin != "" && codeRetryNeedsOrigin(kind, resume) {
+		codeBindScope(r, pool, origin)
+		if state, _ := pool.GetBackend().SessionState(r.Context(), origin); state != sandbox.SessionStateRunning {
+			if kind == store.CodeJobEnvironment {
+				respondError(w, http.StatusConflict, "Resume the setup session to retry saving its environment")
+				return
+			}
 			if state == sandbox.SessionStateGone || state == "" {
 				respondError(w, http.StatusConflict, "The session this project was published from no longer exists, so publishing can't be retried. Delete the project and publish again from a session.")
 				return
@@ -495,7 +528,6 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.Publish.Steps = steps
-	p.Publish.RepairAttempts = 0
 	p.Status = store.CodeProjectPublishing
 	if err := ps.UpdateProject(r.Context(), p); err != nil {
 		codeJobDone(p.ID)
@@ -532,8 +564,8 @@ func codeRetryNeedsOrigin(kind store.CodeJobKind, resume int) bool {
 	switch kind {
 	case store.CodeJobPublish:
 		needs = []store.CodeStepID{store.CodeStepPush}
-	case store.CodeJobImport:
-		needs = []store.CodeStepID{store.CodeStepClone, store.CodeStepOnboard, store.CodeStepBranch}
+	case store.CodeJobEnvironment:
+		needs = []store.CodeStepID{store.CodeStepSync}
 	}
 	pipe := store.CodePipeline(kind)
 	for i := resume; i < len(pipe); i++ {
@@ -600,12 +632,8 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if p.Status == store.CodeProjectAwaitingMerge {
-		respondError(w, http.StatusConflict, "Available after the onboarding PR is merged")
-		return
-	}
-	if p.CurrentEnv <= 0 {
-		respondError(w, http.StatusConflict, "Available after the first environment is proven")
+	if p.CurrentEnv <= 0 && p.CloneURL == "" {
+		respondError(w, http.StatusConflict, "Available once the repository is created")
 		return
 	}
 	var req struct {
@@ -635,24 +663,65 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	provErr := codeProvision(r.Context(), r, pool, meta.ID)
-	if provErr == nil {
-		codeFastForward(r, pool, p, meta.ID)
-		t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: meta.ID, project: p}
-		if err := t.link(r.Context()); err != nil {
-			slog.Info("code project session: link origin", "session", meta.ID, "error", err)
-		}
-		codeRunBootstrap(r.Context(), pool, meta.ID)
-		if token, err := codeGitHubTokenFn(r); err == nil {
-			codeSessionStartRefresh(r.Context(), ps, pool, p, token)
-		}
-	}
+	provErr := codePrepareProjectSession(r, ps, pool, p, meta.ID)
 	resp := codeSessionView(r.Context(), r, pool, meta)
 	if provErr != nil {
 		slog.Warn("code project session provisioning failed", "session", meta.ID, "error", provErr)
 		resp.Status, resp.Error = CodeSessionError, provErr.Error()
 	}
 	respondJSON(w, http.StatusCreated, resp)
+}
+
+// codePrepareProjectSession provisions a project session and brings its
+// checkout to the default branch: projects without an environment check the
+// repository out from a bundle, others fast-forward the template checkout.
+func codePrepareProjectSession(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID string) error {
+	if err := codeProvision(r.Context(), r, pool, sessionID); err != nil {
+		return err
+	}
+	token, _ := codeGitHubTokenFn(r)
+	if p.CurrentEnv <= 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
+		err := codeSeedCheckoutFn(ctx, pool.GetBackend(), codeWorkspace(pool), p, sessionID, token)
+		cancel()
+		if err != nil {
+			return err
+		}
+	} else {
+		codeFastForward(r, pool, p, sessionID)
+		t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: sessionID, project: p}
+		if err := t.link(r.Context()); err != nil {
+			slog.Info("code project session: link origin", "session", sessionID, "error", err)
+		}
+	}
+	codeRunBootstrap(r.Context(), pool, sessionID)
+	if token != "" {
+		codeSessionStartRefresh(r.Context(), ps, pool, p, token)
+	}
+	return nil
+}
+
+// codeSeedCheckoutFn is a test seam for codeSeedCheckout.
+var codeSeedCheckoutFn = codeSeedCheckout
+
+// codeNormalizeLegacyProject turns imports left by the removed onboarding
+// pipeline (awaiting merge, failed or orphaned while publishing, with no
+// environment) into ready projects without an environment.
+func codeNormalizeLegacyProject(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject) *store.CodeProject {
+	if p == nil || p.Source != store.CodeSourceImport || p.CurrentEnv > 0 || codeJobRunning(p.ID) {
+		return p
+	}
+	legacy := p.Status == store.CodeProjectAwaitingMerge ||
+		(p.Publish.Kind == store.CodeJobImport && (p.Status == store.CodeProjectFailed || p.Status == store.CodeProjectPublishing))
+	if !legacy {
+		return p
+	}
+	p.Status = store.CodeProjectReady
+	p.Publish = store.CodePublishState{}
+	if err := ps.UpdateProject(ctx, p); err != nil {
+		slog.Warn("code project: normalize legacy import", "project", p.ID, "error", err)
+	}
+	return p
 }
 
 // codeFastForward brings the template checkout up to the default branch tip
@@ -816,5 +885,6 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}/rebuild", CodeProjectRebuildHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/check", CodeProjectCheckHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/sessions", CodeProjectSessionCreateHandler).Methods("POST")
+	registerCodeSetupRoutes(router)
 	registerCodeGitRoutes(router)
 }

@@ -188,25 +188,22 @@ func TestCodeRefreshSessionStartTriggersCheck(t *testing.T) {
 	}
 }
 
-func TestCodeRefreshAwaitingMergeResumesWhenMerged(t *testing.T) {
-	env := newCodeImportTestEnv(t, map[string]string{"index.html": "hi", envbuilder.StartScript: codeImportStartScript})
-	p := env.importRepo(t)
-	env.waitProject(t, p.ID, store.CodeProjectAwaitingMerge)
-	team := CodeCloudTeam{TeamSlug: "general", Projects: env.projects, TokenFor: func(context.Context, string) (string, error) {
-		return codeProjectTestToken, nil
-	}}
-	if err := CodeCloudRefreshTeam(context.Background(), team); err != nil {
-		t.Fatal(err)
+func TestCodeRefreshSkipsDefaultBranchWithoutRecipe(t *testing.T) {
+	e, p := newCodeRefreshEnv(t)
+	e.setFiles(map[string]string{"package.json": `{"scripts":{"dev":"vite"}}`, "package-lock.json": "{\"v\":2}"})
+	e.head.Store(strings.Repeat("d", 40))
+	builds := e.builds
+	e.refresh(t, p.ID)
+	cur, _ := e.projects.GetProject(context.Background(), p.ID)
+	if cur.RemoteSHA != strings.Repeat("d", 40) || cur.Setup.RecipeOnDefault || codeJobRunning(p.ID) || e.builds != builds {
+		t.Fatalf("remote %s recipeOnDefault %v running %v builds %d", cur.RemoteSHA, cur.Setup.RecipeOnDefault, codeJobRunning(p.ID), e.builds)
 	}
-	if got := env.getProject(t, p.ID); got.Status != store.CodeProjectAwaitingMerge {
-		t.Fatalf("open PR: %s", got.Status)
-	}
-	env.gh.set("closed", true)
-	if err := CodeCloudRefreshTeam(context.Background(), team); err != nil {
-		t.Fatal(err)
-	}
-	env.waitProject(t, p.ID, store.CodeProjectReady)
-	if got := env.getProject(t, p.ID); got.CurrentEnv != 1 {
-		t.Fatalf("after merge %+v", got)
+	// Once the recipe lands on the default branch it is recorded.
+	e.setFiles(map[string]string{envbuilder.RecipePath: codeRefreshRecipe})
+	e.head.Store(strings.Repeat("e", 40))
+	e.refresh(t, p.ID)
+	cur, _ = e.projects.GetProject(context.Background(), p.ID)
+	if !cur.Setup.RecipeOnDefault {
+		t.Fatal("recipeOnDefault not recorded")
 	}
 }

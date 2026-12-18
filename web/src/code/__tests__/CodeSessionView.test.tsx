@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import type { CodeSession } from '@/api/code'
+import type { CodeProject, CodeSession, CodeSetupStep } from '@/api/code'
 import type { ChatMsg, PlanMessage } from '@/components/chat/chatTypes'
 
 const chat = {
@@ -17,7 +17,13 @@ vi.mock('@/api/code', async (orig) => ({
   deleteCodeSession: (...a: unknown[]) => deleteCodeSession(...a),
   pauseCodeSession: vi.fn().mockResolvedValue({}),
   resumeCodeSession: vi.fn().mockResolvedValue({}),
+  getCodeProject: (...a: unknown[]) => getCodeProject(...a),
+  saveEnvironment: (...a: unknown[]) => saveEnvironment(...a),
+  completeSetupStep: (...a: unknown[]) => completeSetupStep(...a),
 }))
+const getCodeProject = vi.fn()
+const saveEnvironment = vi.fn()
+const completeSetupStep = vi.fn()
 
 import CodeSessionView from '../CodeSessionView'
 
@@ -29,6 +35,9 @@ describe('CodeSessionView', () => {
     chat.messages = []
     chat.approvePlan.mockReset()
     deleteCodeSession.mockReset().mockResolvedValue(undefined)
+    getCodeProject.mockReset().mockRejectedValue(new Error('no project'))
+    saveEnvironment.mockReset()
+    completeSetupStep.mockReset()
   })
 
   it('disables the composer and shows the banner when paused', () => {
@@ -116,5 +125,48 @@ describe('CodeSessionView', () => {
     render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: /Approve/ }))
     expect(chat.approvePlan).toHaveBeenCalledWith(true)
+  })
+
+  const stepProject = (step: Partial<CodeSetupStep>): CodeProject => ({
+    id: 'p1', slug: 'p', name: 'p', repoOwner: 'o', repoName: 'p', repoUrl: '', defaultBranch: 'main', private: true,
+    currentEnv: 0, status: 'ready', steps: [], sessions: ['s1'], createdAt: now, updatedAt: now,
+    setup: { steps: [{ id: 'environment', title: 'Set up the environment', status: 'in_progress', advice: 'recommended', reason: '', sessionId: 's1', ...step } as CodeSetupStep] },
+  })
+  const bound = (): CodeSession => ({ ...session('running'), projectId: 'p1', role: 'project' })
+
+  it('shows the setup banner and saves the environment', async () => {
+    getCodeProject.mockResolvedValue(stepProject({}))
+    saveEnvironment.mockResolvedValue({ ...stepProject({}), status: 'publishing' })
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const banner = await screen.findByTestId('setup-banner')
+    expect(banner).toHaveTextContent('Setup step: Set up the environment')
+    expect(banner).toHaveTextContent('In progress')
+    await userEvent.click(screen.getByRole('button', { name: /Save as environment/ }))
+    await waitFor(() => expect(saveEnvironment).toHaveBeenCalledWith('p1', 's1'))
+    expect(await screen.findByText(/Building environment… see the/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'project page' })).toHaveAttribute('href', '#/code/p/p1')
+  })
+
+  it('Mark step done shows why the step is not done yet', async () => {
+    getCodeProject.mockResolvedValue(stepProject({ id: 'understand', title: 'Understand the project' }))
+    completeSetupStep.mockResolvedValue({ done: false, message: 'Commit AGENTS.md first', project: stepProject({ id: 'understand', title: 'Understand the project' }) })
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: /Mark step done/ }))
+    await waitFor(() => expect(completeSetupStep).toHaveBeenCalledWith('p1', 'understand', 's1'))
+    expect(await screen.findByTestId('setup-banner-note')).toHaveTextContent('Commit AGENTS.md first')
+    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
+  })
+
+  it('shows Done for a finished step and no banner for other sessions', async () => {
+    getCodeProject.mockResolvedValue(stepProject({ status: 'done' }))
+    const { unmount } = render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const banner = await screen.findByTestId('setup-banner')
+    expect(banner).toHaveTextContent('Done')
+    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
+    unmount()
+    getCodeProject.mockResolvedValue(stepProject({ sessionId: 'other' }))
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(getCodeProject).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('setup-banner')).toBeNull()
   })
 })

@@ -779,6 +779,7 @@ var (
 		{Name: "private", Type: field.TypeBool, Default: false},
 		{Name: "current_env", Type: field.TypeInt, Default: 0},
 		{Name: "publish_state", Type: field.TypeJSON, Nullable: true},
+		{Name: "setup_state", Type: field.TypeJSON, Nullable: true},
 		{Name: "status", Type: field.TypeEnum, Enums: []string{"publishing", "ready", "failed", "awaiting_merge"}, Default: "publishing"},
 		{Name: "source", Type: field.TypeEnum, Enums: []string{"publish", "import"}, Default: "publish"},
 		{Name: "remote_sha", Type: field.TypeString, Default: ""},

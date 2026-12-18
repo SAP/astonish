@@ -6,17 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
 
-func init() {
-	register("import", importStage)
-	register("import-agent", importAgentStage)
-}
+func init() { register("import", importStage) }
 
 // fakeGitHubPost posts a JSON body to the fake GitHub's control API.
 func fakeGitHubPost(path string, body any) (int, []byte, error) {
@@ -39,151 +34,135 @@ func fakeGitHubPost(path string, body any) (int, []byte, error) {
 	return resp.StatusCode, data, nil
 }
 
-// importStage seeds a repository with a start script but no env.yaml,
-// imports it, waits at the onboarding PR gate, merges the PR on the fake
-// GitHub and checks that the project becomes ready on Env v1 and a project
-// session serves the repository's page.
-func importStage(h *harness) error {
-	return h.runImport(map[string]string{".astonish/start-services.sh": startServicesScript() + "\n"}, 20*time.Minute)
+// importedProject is the import response with its setup state.
+type importedProject struct {
+	publishProject
+	OriginSessionID string `json:"originSessionId"`
+	PR              *struct {
+		Number int `json:"number"`
+	} `json:"pr"`
+	Setup struct {
+		RepoMap *struct {
+			Shape     string `json:"shape"`
+			FileCount int    `json:"fileCount"`
+		} `json:"repoMap"`
+		Steps []struct {
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			Advice    string `json:"advice"`
+			SessionID string `json:"sessionId"`
+		} `json:"steps"`
+	} `json:"setup"`
 }
 
-// importAgentStage imports a repository without .astonish/, so the
-// onboarding agent writes the environment. It needs a configured LLM.
-func importAgentStage(h *harness) error {
-	if os.Getenv("ASTONISH_CC_LLM") != "1" {
-		h.skip("all", "set ASTONISH_CC_LLM=1 to run the onboarding agent against the configured model")
-		return nil
+// importRepo seeds a repository on the fake GitHub and imports it; the
+// project must be ready with no environment right away.
+func (h *harness) importRepo(files map[string]string, bodies *[]string) (*importedProject, string, error) {
+	var none []string
+	if st, err := h.githubStatus(&none); err != nil || !st.Connected {
+		if err := h.githubConnect(&none); err != nil {
+			return nil, "", fmt.Errorf("connect: %w", err)
+		}
 	}
-	return h.runImport(map[string]string{}, 40*time.Minute)
+	name := "cc-" + h.stage + "-" + randToken()
+	if code, data, err := fakeGitHubPost("/__fake/seed?owner=codecloud-tester&name="+name, files); err != nil || code != http.StatusCreated {
+		return nil, "", fmt.Errorf("seed: HTTP %d %s %v", code, data, err)
+	}
+	start := time.Now()
+	code, data, err := h.request(http.MethodPost, "/api/code/projects/import", map[string]string{"owner": "codecloud-tester", "name": name})
+	if err != nil || code != http.StatusCreated {
+		return nil, "", fmt.Errorf("import: HTTP %d %s %v", code, data, err)
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		return nil, "", fmt.Errorf("import took %s", d)
+	}
+	*bodies = append(*bodies, string(data))
+	var p importedProject
+	if err := json.Unmarshal(data, &p); err != nil || p.ID == "" {
+		return nil, "", fmt.Errorf("bad import body %s", data)
+	}
+	return &p, name, nil
 }
 
-func (h *harness) runImport(extra map[string]string, timeout time.Duration) error {
+// importStage imports a repository, checks it is ready at once with no
+// environment, then edits, commits and pushes from a project session.
+func importStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
 		return nil
 	}
 	var bodies []string
-	if st, err := h.githubStatus(&bodies); err != nil || !st.Connected {
-		if err := h.githubConnect(&bodies); err != nil {
-			return h.fail("connect", err)
-		}
-	}
 	token, err := fakeGitHubToken()
 	if err != nil {
 		return h.fail("connect", err)
 	}
-	h.pass("connect")
-
-	name := "cc-" + h.stage + "-" + randToken()
 	content := "hello-imported-" + randToken()
-	files := map[string]string{"index.html": content + "\n"}
-	for k, v := range extra {
-		files[k] = v
+	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n", ".astonish/start-services.sh": startServicesScript() + "\n"}, &bodies)
+	if p != nil {
+		defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/projects/"+p.ID, nil) }()
 	}
-	if code, data, err := fakeGitHubPost("/__fake/seed?owner=codecloud-tester&name="+name, files); err != nil || code != http.StatusCreated {
-		return h.fail("seed", fmt.Errorf("HTTP %d %s %v", code, data, err))
-	}
-	h.pass("seed")
-
-	code, data, err := h.request(http.MethodGet, "/api/code/github/repos", nil)
-	if err != nil || code != http.StatusOK || !strings.Contains(string(data), `"fullName":"codecloud-tester/`+name+`"`) {
-		return h.fail("list-repos", fmt.Errorf("HTTP %d %s %v", code, data, err))
-	}
-	bodies = append(bodies, string(data))
-	h.pass("list-repos")
-
-	code, data, err = h.request(http.MethodPost, "/api/code/projects/import", map[string]string{"owner": "codecloud-tester", "name": name})
-	if err != nil || code != http.StatusAccepted {
-		return h.fail("import-accepted", fmt.Errorf("HTTP %d %s %v", code, data, err))
-	}
-	bodies = append(bodies, string(data))
-	var created publishProject
-	if err := json.Unmarshal(data, &created); err != nil || created.ID == "" || created.Source != "import" {
-		return h.fail("import-accepted", fmt.Errorf("bad body %s", data))
-	}
-	var origin struct {
-		OriginSessionID string `json:"originSessionId"`
-	}
-	_ = json.Unmarshal(data, &origin)
-	if origin.OriginSessionID != "" {
-		h.created[origin.OriginSessionID] = true
-	}
-	defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/projects/"+created.ID, nil) }()
-	h.pass("import-accepted")
-
-	gate, err := h.waitProjectStatus(created.ID, timeout, &bodies, func(p *publishProject) bool { return p.Status == "awaiting_merge" })
 	if err != nil {
-		return h.fail("pipeline-to-pr", err)
+		return h.fail("import-ready", err)
 	}
-	if gate.PR == nil || gate.PR.Number == 0 || gate.PR.URL == "" {
-		return h.fail("pipeline-to-pr", fmt.Errorf("no PR: %+v", gate))
+	if p.Status != "ready" || p.CurrentEnv != 0 || p.Source != "import" || p.PR != nil || p.OriginSessionID != "" || len(p.Steps) != 0 {
+		return h.fail("import-ready", fmt.Errorf("project %+v", p))
 	}
-	for _, st := range gate.Steps {
-		if st.ID == "merge" && st.Status != "waiting" {
-			return h.fail("pipeline-to-pr", fmt.Errorf("merge step %s", st.Status))
-		}
+	if p.Setup.RepoMap == nil || p.Setup.RepoMap.FileCount != 2 || p.Setup.RepoMap.Shape == "" {
+		return h.fail("import-ready", fmt.Errorf("repo map %+v", p.Setup.RepoMap))
 	}
-	h.pass("awaiting-merge-with-pr")
+	h.pass("import-ready-no-env")
 
-	code, data, _ = h.request(http.MethodPost, "/api/code/projects/"+created.ID+"/sessions", map[string]string{})
-	if code != http.StatusConflict || !strings.Contains(string(data), "onboarding PR is merged") {
-		return h.fail("sessions-blocked", fmt.Errorf("HTTP %d %s", code, data))
+	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", map[string]string{})
+	if err != nil || code != http.StatusCreated {
+		return h.fail("session", fmt.Errorf("HTTP %d %s %v", code, data, err))
 	}
-	h.pass("sessions-blocked-until-merge")
+	bodies = append(bodies, string(data))
+	var s codeSession
+	_ = json.Unmarshal(data, &s)
+	h.created[s.ID] = true
+	if s.Error != "" || strings.Contains(string(data), `"envVersion":`) && !strings.Contains(string(data), `"envVersion":0`) {
+		return h.fail("session", fmt.Errorf("session %s", data))
+	}
+	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
+		return h.fail("session", err)
+	}
+	if _, err := h.termExec(s.ID, "cd /root/workspace && grep -q "+content+" index.html && echo SEED-OK", "SEED-OK", 30*time.Second); err != nil {
+		return h.fail("checkout", err)
+	}
+	h.pass("session-has-checkout")
 
-	if code, data, err := fakeGitHubPost(fmt.Sprintf("/__fake/merge?owner=codecloud-tester&name=%s&number=%d", name, gate.PR.Number), nil); err != nil || code != http.StatusOK {
-		return h.fail("merge", fmt.Errorf("HTTP %d %s %v", code, data, err))
+	edit := "edited-" + randToken()
+	cmd := "cd /root/workspace && echo " + edit + " > NOTES.md && git add NOTES.md && git -c user.email=smoke@example.com -c user.name=smoke commit -qm 'smoke: edit' && echo COMMIT-OK"
+	if _, err := h.termExec(s.ID, cmd, "COMMIT-OK", 30*time.Second); err != nil {
+		return h.fail("commit", err)
 	}
-	code, data, err = h.request(http.MethodPost, "/api/code/projects/"+created.ID+"/check", nil)
+	before, _ := exec.Command("git", "ls-remote", p.CloneURL, "refs/heads/main").Output()
+	code, data, err = h.request(http.MethodPost, "/api/code/sessions/"+s.ID+"/git/push", map[string]string{})
 	if err != nil || code != http.StatusOK {
-		return h.fail("check", fmt.Errorf("HTTP %d %s %v", code, data, err))
+		return h.fail("push", fmt.Errorf("HTTP %d %s %v", code, data, err))
 	}
 	bodies = append(bodies, string(data))
-	ready, err := h.waitProjectReady(created.ID, 1, &bodies)
+	err = waitFor(30*time.Second, func() (bool, error) {
+		out, err := exec.Command("git", "ls-remote", p.CloneURL).Output()
+		if err != nil {
+			return false, err
+		}
+		return len(out) > 0 && string(out) != string(before) && strings.Count(string(out), "\n") >= 1, fmt.Errorf("remote unchanged: %s", out)
+	})
 	if err != nil {
-		return h.fail("ready-after-merge", err)
+		return h.fail("push", err)
 	}
-	if ready.Source != "import" || len(ready.Envs) != 1 || ready.Envs[0].Status != "proven" {
-		return h.fail("ready-after-merge", fmt.Errorf("project %+v", ready))
-	}
-	h.pass("ready-env-v1-after-merge")
-
-	dir, err := os.MkdirTemp("", "cc-import-clone-")
-	if err != nil {
-		return h.fail("main-has-recipe", err)
-	}
-	defer os.RemoveAll(dir)
-	if out, err := exec.Command("git", "clone", "-q", ready.CloneURL, filepath.Join(dir, "repo")).CombinedOutput(); err != nil {
-		return h.fail("main-has-recipe", fmt.Errorf("%v: %s", err, out))
-	}
-	if _, err := os.Stat(filepath.Join(dir, "repo", ".astonish", "env.yaml")); err != nil {
-		return h.fail("main-has-recipe", fmt.Errorf("main has no .astonish/env.yaml after the merge"))
-	}
-	if out, _ := exec.Command("grep", "-rIl", "-F", "--", token, filepath.Join(dir, "repo")).Output(); len(strings.TrimSpace(string(out))) > 0 {
-		return h.fail("main-has-recipe", fmt.Errorf("token found in repo: %s", out))
-	}
-	h.pass("main-has-recipe-no-token")
-
-	sid, err := h.startProjectSessionAndCheck(created.ID, 1, content)
-	if err != nil {
-		return h.fail("project-session-preview", err)
-	}
-	h.pass("project-session-preview")
+	h.pass("commit-and-push")
 
 	if err := noTokenIn(bodies, token); err != nil {
 		return h.fail("no-token-in-api", err)
 	}
 	h.pass("no-token-in-api")
 
-	if code, err := h.deleteSession(sid); err != nil || code != http.StatusNoContent {
-		return h.fail("cleanup", fmt.Errorf("delete project session HTTP %d %v", code, err))
+	if code, err := h.deleteSession(s.ID); err != nil || code != http.StatusNoContent {
+		return h.fail("cleanup", fmt.Errorf("delete session HTTP %d %v", code, err))
 	}
-	if origin.OriginSessionID != "" {
-		if code, err := h.deleteSession(origin.OriginSessionID); err != nil || code != http.StatusNoContent {
-			return h.fail("cleanup", fmt.Errorf("delete onboarding session HTTP %d %v", code, err))
-		}
-	}
-	if code, data, _ := h.request(http.MethodDelete, "/api/code/projects/"+created.ID, nil); code != http.StatusNoContent {
+	if code, data, _ := h.request(http.MethodDelete, "/api/code/projects/"+p.ID, nil); code != http.StatusNoContent {
 		return h.fail("cleanup", fmt.Errorf("delete project HTTP %d %s", code, data))
 	}
 	h.pass("cleanup")

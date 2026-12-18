@@ -173,6 +173,18 @@ func (_u *CodeProjectUpdate) ClearPublishState() *CodeProjectUpdate {
 	return _u
 }
 
+// SetSetupState sets the "setup_state" field.
+func (_u *CodeProjectUpdate) SetSetupState(v map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetSetupState(v)
+	return _u
+}
+
+// ClearSetupState clears the value of the "setup_state" field.
+func (_u *CodeProjectUpdate) ClearSetupState() *CodeProjectUpdate {
+	_u.mutation.ClearSetupState()
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *CodeProjectUpdate) SetStatus(v codeproject.Status) *CodeProjectUpdate {
 	_u.mutation.SetStatus(v)
@@ -384,6 +396,12 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.PublishStateCleared() {
 		_spec.ClearField(codeproject.FieldPublishState, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+	}
+	if _u.mutation.SetupStateCleared() {
+		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 	}
@@ -573,6 +591,18 @@ func (_u *CodeProjectUpdateOne) SetPublishState(v map[string]interface{}) *CodeP
 // ClearPublishState clears the value of the "publish_state" field.
 func (_u *CodeProjectUpdateOne) ClearPublishState() *CodeProjectUpdateOne {
 	_u.mutation.ClearPublishState()
+	return _u
+}
+
+// SetSetupState sets the "setup_state" field.
+func (_u *CodeProjectUpdateOne) SetSetupState(v map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetSetupState(v)
+	return _u
+}
+
+// ClearSetupState clears the value of the "setup_state" field.
+func (_u *CodeProjectUpdateOne) ClearSetupState() *CodeProjectUpdateOne {
+	_u.mutation.ClearSetupState()
 	return _u
 }
 
@@ -816,6 +846,12 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if _u.mutation.PublishStateCleared() {
 		_spec.ClearField(codeproject.FieldPublishState, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+	}
+	if _u.mutation.SetupStateCleared() {
+		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

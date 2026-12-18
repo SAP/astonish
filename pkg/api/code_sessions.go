@@ -570,12 +570,11 @@ func CodeSessionPortsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
-	res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; true"}})
-	if err != nil || res == nil {
+	listening, err := codeScanPorts(ctx, backend, m.ID)
+	if err != nil {
 		respondError(w, http.StatusBadGateway, fmt.Sprintf("scan ports: %v", err))
 		return
 	}
-	listening := codeUserPorts(string(res.Stdout))
 	pruneCodePreviews(r, container, m.ID, listening)
 	ports := make([]CodePreviewPort, 0, len(listening))
 	for _, p := range listening {

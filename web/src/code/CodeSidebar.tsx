@@ -1,4 +1,4 @@
-import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Lock, Pause, Plus, RotateCcw } from 'lucide-react'
+import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -59,7 +59,6 @@ function StatusIcon({ session }: { session: CodeSession }) {
 
 function ProjectStatusIcon({ project }: { project: CodeProject }) {
   if (project.status === 'publishing') return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
-  if (project.status === 'awaiting_merge') return <Lock className="size-3.5 text-[color:var(--warning)]" aria-hidden />
   if (project.status === 'failed') return <span className="size-2 rounded-full bg-destructive" aria-hidden />
   return <span className={SUCCESS_DOT} aria-hidden />
 }
@@ -171,9 +170,8 @@ export default function CodeSidebar({
           <div className="space-y-0.5" role="list" aria-label="Projects">
             {projects.map(p => {
               const nested = sessions.filter(s => s.projectId === p.id)
-              const awaitingMerge = p.status === 'awaiting_merge'
-              const canCreate = p.currentEnv > 0 && !awaitingMerge
-              const blockedTitle = awaitingMerge ? 'Available after the onboarding PR is merged' : 'Available after the first environment is proven'
+              const canCreate = p.currentEnv > 0 || !!p.cloneUrl
+              const blockedTitle = 'Available once the repository is created'
               return (
                 <div role="listitem" key={p.id}>
                   <div className={cn('flex items-center rounded-lg border', p.id === activeProjectId ? ROW_ACTIVE : ROW_IDLE)}>

@@ -107,7 +107,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
     if (projectId) void refreshProjects()
   }, [projectId, refreshProjects])
 
-  const projectsPublishing = projects.some(p => p.status === 'publishing' || p.status === 'awaiting_merge')
+  const projectsPublishing = projects.some(p => p.status === 'publishing')
   useEffect(() => {
     if (!projectsPublishing) return
     const timer = window.setInterval(() => { void refreshProjects() }, PROJECT_POLL_MS)

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -38,9 +39,8 @@ type CodeCloudTeam struct {
 // codeRefreshPoolFn resolves the sandbox pool for background checks.
 var codeRefreshPoolFn = codeSandboxPoolCtx
 
-// CodeCloudRefreshTeam checks every idle project of a team: awaiting
-// projects resume once their onboarding PR is merged; published projects
-// are rebuilt when their recipe or lockfiles changed upstream.
+// CodeCloudRefreshTeam checks every idle project with an environment and
+// rebuilds it when its recipe or lockfiles changed upstream.
 func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 	if t.Projects == nil || t.TokenFor == nil {
 		return nil
@@ -54,8 +54,7 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 		if codeJobRunning(p.ID) || p.CreatedBy == "" {
 			continue
 		}
-		awaiting := p.Status == store.CodeProjectAwaitingMerge
-		if !awaiting && !codeRebuildable(p) {
+		if !codeRebuildable(p) {
 			continue
 		}
 		token, err := t.TokenFor(ctx, p.CreatedBy)
@@ -68,11 +67,7 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 			}
 		}
 		pctx, cancel := context.WithTimeout(ctx, codeShortStepTimeout)
-		if awaiting {
-			err = codeCheckMergeGate(pctx, t.Projects, pool, p, token, p.CreatedBy)
-		} else {
-			err = codeRefreshProject(pctx, t.Projects, pool, p, token)
-		}
+		err = codeRefreshProject(pctx, t.Projects, pool, p, token)
 		cancel()
 		if err != nil && !errors.Is(err, errCodeJobRunning) {
 			slog.Info("code refresh: project", "project", p.ID, "error", codeScrub(err.Error(), token))
@@ -125,6 +120,19 @@ func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool san
 		return fmt.Errorf("read the commit: %w", err)
 	}
 	defer cleanup()
+	// The environment follows the recipe on the default branch: without one
+	// (e.g. it still lives on a setup branch) there is nothing to rebuild.
+	onDefault := files[envbuilder.RecipePath]
+	if onDefault != cur.Setup.RecipeOnDefault {
+		cur.Setup.RecipeOnDefault = onDefault
+		if err := ps.UpdateProject(ctx, cur); err != nil {
+			return err
+		}
+	}
+	if !onDefault {
+		codeRefreshEvaluated.Store(cur.ID, head)
+		return nil
+	}
 	reason := ""
 	r, _, rerr := codeRecipeFromFiles(files, read)
 	switch {

@@ -1,40 +1,30 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/githubclient"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
-	"google.golang.org/adk/session"
 )
 
-// Code Cloud import (P3): bring an existing GitHub repository in as a
-// project. The import pipeline clones the default branch into an onboarding
-// session, makes the environment reproducible (existing recipe, deterministic
-// detection, or one agent turn), pushes only .astonish/ to an onboarding
-// branch, proves it in a clean container, opens a pull request and waits for
-// it to be merged before the project becomes ready.
+// Code Cloud import: bring an existing GitHub repository in as a project.
+// Import is connect-only and synchronous: it resolves the repository, maps
+// it from a host-fetched bundle (no build, no agent) and saves the project
+// ready with no environment. Sessions start from the base image with the
+// repository checked out; building an environment is an optional setup step.
 
-const (
-	codeOnboardingBranch  = "astonish/onboarding"
-	codeImportBundlePath  = "/tmp/astonish-import.bundle"
-	codeOnboardTurnBudget = 20 * time.Minute
-	codeMergeCheckEvery   = 15 * time.Second
-)
+// codeSeedBundlePath is where a checkout bundle is copied in a session.
+const codeSeedBundlePath = "/tmp/astonish-seed.bundle"
 
 var codeBranchRe = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
 
@@ -43,9 +33,6 @@ func codeValidBranch(b string) bool {
 	return codeBranchRe.MatchString(b) && !strings.HasPrefix(b, "-") && !strings.Contains(b, "..") &&
 		!strings.HasPrefix(b, "/") && !strings.HasSuffix(b, "/")
 }
-
-// codeOnboardTurnFn runs one agent turn in the onboarding session (test seam).
-var codeOnboardTurnFn = codeRunAgentTurn
 
 // codeCreateProjectWithSlug creates p, disambiguating its slug with a numeric
 // suffix when different repositories normalize to the same slug.
@@ -172,24 +159,47 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "A project for "+req.Owner+"/"+req.Name+" already exists")
 		return
 	}
-	pool, err := codeSandboxPool(r)
-	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, err.Error())
+	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
+	defer cancel()
+	repo, err := codeGitHubConfig().WithToken(token).GetRepo(ctx, req.Owner, req.Name)
+	if errors.Is(err, githubclient.ErrUnauthorized) {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
 		return
 	}
-	if req.Branch == "" {
-		// Default to the repository's default branch; an unreachable repo
-		// fails the connect step with a clear message.
-		if repo, err := codeGitHubConfig().WithToken(token).GetRepo(r.Context(), req.Owner, req.Name); err == nil && codeValidBranch(repo.DefaultBranch) {
-			req.Branch = repo.DefaultBranch
-		}
+	if errors.Is(err, githubclient.ErrNotFound) {
+		respondError(w, http.StatusNotFound, "repository "+req.Owner+"/"+req.Name+" not found or no access")
+		return
 	}
-	userID := effectiveUserID(r)
+	if err != nil {
+		respondError(w, http.StatusBadGateway, "check repository: "+codeScrub(err.Error(), token))
+		return
+	}
+	branch := req.Branch
+	if branch == "" && codeValidBranch(repo.DefaultBranch) {
+		branch = repo.DefaultBranch
+	}
+	if branch == "" {
+		branch = "main"
+	}
 	p := &store.CodeProject{
 		Name: req.Name, RepoOwner: req.Owner, RepoName: req.Name,
-		DefaultBranch: req.Branch, Private: true, Status: store.CodeProjectPublishing,
-		Source: store.CodeSourceImport, CreatedBy: userID,
-		Publish: store.CodePublishState{Kind: store.CodeJobImport, Steps: codePendingSteps(store.CodeJobImport), TargetVersion: 1, Reason: "Initial (import)"},
+		RepoURL: repo.HTMLURL, CloneURL: repo.CloneURL, Private: repo.Private,
+		DefaultBranch: branch, Status: store.CodeProjectReady, CurrentEnv: 0,
+		Source: store.CodeSourceImport, CreatedBy: effectiveUserID(r),
+	}
+	if repo.Owner.Login != "" {
+		p.RepoOwner = repo.Owner.Login
+	}
+	bundle, sha, ferr := codeHostFetchBundleFn(ctx, p.CloneURL, branch, token)
+	if ferr != nil {
+		p.Setup.RepoMap = &store.CodeRepoMap{Error: "fetch " + branch + ": " + codeScrub(ferr.Error(), token), ComputedAt: time.Now().UTC()}
+	} else {
+		p.Setup.RepoMap = codeRepoMapFromBundle(ctx, bundle, sha)
+		_ = os.Remove(bundle)
+		p.RemoteSHA = sha
+		now := time.Now().UTC()
+		p.CheckedAt = &now
+		p.Setup.RecipeOnDefault = p.Setup.RepoMap.HasRecipe
 	}
 	if err := codeCreateProjectWithSlug(r.Context(), ps, p); err != nil {
 		status := http.StatusInternalServerError
@@ -199,126 +209,73 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, status, err.Error())
 		return
 	}
-	meta, err := codeCreateChatSession(r, "Onboard "+req.Owner+"/"+req.Name)
-	if err != nil {
-		_ = ps.DeleteProject(r.Context(), p.ID)
-		respondError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := ps.BindSession(r.Context(), &store.CodeSessionBinding{SessionID: meta.ID, ProjectID: p.ID, Role: store.CodeSessionOrigin, UserID: userID}); err != nil {
-		_ = ps.DeleteProject(r.Context(), p.ID)
-		codeDeleteChatSession(r, meta.ID)
-		respondError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	p.OriginSessionID = meta.ID
-	if err := ps.UpdateProject(r.Context(), p); err != nil {
-		_ = ps.DeleteProject(r.Context(), p.ID)
-		codeDeleteChatSession(r, meta.ID)
-		respondError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	jctx, started := codeJobStart(p.ID, r.Context())
-	if !started {
-		respondError(w, http.StatusConflict, errCodeJobRunning.Error())
-		return
-	}
-	job := codeNewJob(r, ps, pool, p.ID, token)
-	job.kind = store.CodeJobImport
-	go job.run(jctx)
-	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, userID))
+	respondJSON(w, http.StatusCreated, codeProjectView(r.Context(), ps, p, p.CreatedBy))
 }
 
-// codeDeleteChatSession removes a chat session created for a failed import.
-func codeDeleteChatSession(r *http.Request, id string) {
-	svc, _ := codeSessionServices(r)
-	if svc == nil {
-		return
+// codeSeedCheckout checks out p's default branch in a session that has no
+// repository yet, from a daemon-fetched bundle (the token never enters the
+// container), and links it to origin. A session that already has a
+// checkout is left untouched.
+func codeSeedCheckout(ctx context.Context, backend sandbox.Backend, ws string, p *store.CodeProject, sessionID, token string) error {
+	if p.CloneURL == "" {
+		return errors.New("project has no repository URL")
 	}
-	if err := svc.Delete(r.Context(), &session.DeleteRequest{AppName: CodeCloudAppName, UserID: effectiveUserID(r), SessionID: id}); err != nil {
-		slog.Warn("code import: delete onboarding session", "session", id, "error", err)
-	}
-}
-
-// codeMergeChecks rate-limits merge-gate checks triggered by project polls.
-var codeMergeChecks sync.Map // project ID -> time.Time
-
-// codeMaybeCheckMergeGate checks an awaiting project's PR in the
-// background, at most every codeMergeCheckEvery, when the caller created it.
-func codeMaybeCheckMergeGate(r *http.Request, ps store.CodeProjectStore, p *store.CodeProject) {
-	if p.Status != store.CodeProjectAwaitingMerge || p.CreatedBy == "" || p.CreatedBy != effectiveUserID(r) || codeJobRunning(p.ID) {
-		return
-	}
-	now := time.Now()
-	if last, ok := codeMergeChecks.Load(p.ID); ok && now.Sub(last.(time.Time)) < codeMergeCheckEvery {
-		return
-	}
-	codeMergeChecks.Store(p.ID, now)
-	token, err := codeGitHubTokenFn(r)
-	if err != nil || token == "" {
-		return
-	}
-	pool, err := codeSandboxPool(r)
-	if err != nil {
-		return
-	}
-	ctx := context.WithoutCancel(r.Context())
-	go func() {
-		ctx, cancel := context.WithTimeout(ctx, codeShortStepTimeout)
-		defer cancel()
-		if err := codeCheckMergeGate(ctx, ps, pool, p, token, p.CreatedBy); err != nil && !errors.Is(err, errCodeJobRunning) {
-			slog.Info("code import: merge check", "project", p.ID, "error", codeScrub(err.Error(), token))
+	run := func(script string) (string, int, error) {
+		res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}})
+		if err != nil {
+			return "", -1, err
 		}
-	}()
-}
-
-// codeCheckMergeGate resumes an awaiting_merge project once its onboarding PR
-// is merged (only merge and publish then run), fails it when the PR was
-// closed without merging, and does nothing while the PR is open.
-func codeCheckMergeGate(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token, author string) error {
-	if p.Status != store.CodeProjectAwaitingMerge {
+		if res == nil {
+			return "", -1, errors.New("no exec result")
+		}
+		return string(res.Stdout) + string(res.Stderr), res.ExitCode, nil
+	}
+	if _, code, err := run("cd " + shellQuote(ws) + " 2>/dev/null && git rev-parse -q --verify HEAD >/dev/null 2>&1"); err == nil && code == 0 {
 		return nil
 	}
-	if codeJobRunning(p.ID) {
-		return errCodeJobRunning
+	if token == "" {
+		return errors.New("Connect GitHub to check out the repository")
 	}
-	if p.Publish.PRNumber > 0 {
-		pr, err := codeGitHubConfig().WithToken(token).GetPull(ctx, p.RepoOwner, p.RepoName, p.Publish.PRNumber)
-		if err != nil {
-			return fmt.Errorf("check PR #%d: %w", p.Publish.PRNumber, err)
-		}
-		if !pr.Merged {
-			if pr.State != "closed" {
-				return nil
-			}
-			now := time.Now().UTC()
-			cur, err := ps.GetProject(ctx, p.ID)
-			if err != nil {
-				return err
-			}
-			cur.Publish.Steps = codeNormalizedSteps(store.CodeJobImport, cur.Publish.Steps)
-			for i := range cur.Publish.Steps {
-				if cur.Publish.Steps[i].ID == store.CodeStepMerge {
-					cur.Publish.Steps[i].Status, cur.Publish.Steps[i].FinishedAt, cur.Publish.Steps[i].Error = store.CodeStepFailed, &now, codePRClosedMsg
-				}
-			}
-			cur.Status = store.CodeProjectFailed
-			return ps.UpdateProject(ctx, cur)
-		}
+	branch := p.DefaultBranch
+	if branch == "" {
+		branch = "main"
 	}
-	jctx, started := codeJobStart(p.ID, ctx)
-	if !started {
-		return errCodeJobRunning
+	bundle, _, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, token)
+	if err != nil {
+		return fmt.Errorf("fetch %s: %s", branch, codeScrub(err.Error(), token))
 	}
-	job := codeNewJobCtx(ctx, ps, pool, p.ID, token, author)
-	job.kind = store.CodeJobImport
-	go job.run(jctx)
+	defer os.Remove(bundle)
+	f, err := os.Open(bundle)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := backend.PushFile(ctx, sessionID, codeSeedBundlePath, f, 0o600); err != nil {
+		return fmt.Errorf("copy the checkout into the session: %w", err)
+	}
+	b := shellQuote(branch)
+	script := "set -e\nmkdir -p " + shellQuote(ws) + "\ncd " + shellQuote(ws) + "\n" +
+		"git init -q\n" +
+		"git fetch -q " + codeSeedBundlePath + " \"+refs/heads/\"" + b + "\":refs/remotes/origin/\"" + b + "\n" +
+		"git checkout -q -B " + b + " \"refs/remotes/origin/\"" + b + "\n" +
+		"rm -f " + codeSeedBundlePath + "\n"
+	out, code, err := run(script)
+	if err != nil {
+		return fmt.Errorf("check out %s: %w", branch, err)
+	}
+	if code != 0 {
+		return fmt.Errorf("check out %s failed (exit %d): %s", branch, code, strings.TrimSpace(out))
+	}
+	t := codeSyncTarget{backend: backend, ws: ws, sessionID: sessionID, project: p}
+	if err := t.link(ctx); err != nil {
+		slog.Info("code seed checkout: link origin", "session", sessionID, "error", err)
+	}
 	return nil
 }
 
 // CodeProjectCheckHandler handles POST /api/code/projects/{id}/check: check
-// the onboarding PR of an awaiting project, or the default branch of a
-// published one (rebuilding when its recipe or lockfiles changed), now.
+// the default branch of a project with an environment now (rebuilding when
+// its recipe or lockfiles changed).
 func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 	ps, ok := codeRequireProjectStore(w, r)
 	if !ok {
@@ -331,7 +288,7 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 	if !codeRequireProjectActor(w, r, p, true) {
 		return
 	}
-	if p.Status == store.CodeProjectAwaitingMerge || codeRebuildable(p) {
+	if codeRebuildable(p) {
 		token, err := codeGitHubTokenFn(r)
 		if err != nil || token == "" {
 			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
@@ -342,14 +299,8 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		if p.Status == store.CodeProjectAwaitingMerge {
-			codeMergeChecks.Store(p.ID, time.Now())
-			err = codeCheckMergeGate(r.Context(), ps, pool, p, token, effectiveUserID(r))
-		} else {
-			codeRefreshEvaluated.Delete(p.ID)
-			err = codeRefreshProject(r.Context(), ps, pool, p, token)
-		}
-		if err != nil && !errors.Is(err, errCodeJobRunning) {
+		codeRefreshEvaluated.Delete(p.ID)
+		if err := codeRefreshProject(r.Context(), ps, pool, p, token); err != nil && !errors.Is(err, errCodeJobRunning) {
 			respondError(w, http.StatusBadGateway, codeScrub(err.Error(), token))
 			return
 		}
@@ -358,417 +309,4 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 		p = cur
 	}
 	respondJSON(w, http.StatusOK, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
-}
-
-const codePRClosedMsg = "The onboarding PR was closed without merging. Reopen it or delete the project."
-
-// stepConnect resolves the repository and records its URLs.
-func (j *codeJob) stepConnect(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	repo, err := j.gh.WithToken(j.token).GetRepo(ctx, p.RepoOwner, p.RepoName)
-	if errors.Is(err, githubclient.ErrNotFound) {
-		return fmt.Errorf("repository %s/%s not found or no access", p.RepoOwner, p.RepoName)
-	}
-	if err != nil {
-		return fmt.Errorf("check repository: %w", err)
-	}
-	branch := p.DefaultBranch
-	if branch == "" {
-		branch = repo.DefaultBranch
-	}
-	if branch == "" {
-		branch = "main"
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) {
-		cur.RepoURL, cur.CloneURL, cur.Private, cur.DefaultBranch = repo.HTMLURL, repo.CloneURL, repo.Private, branch
-	})
-	log("Connected " + repo.FullName + " (" + branch + ")")
-	return err
-}
-
-// stepClone boots the onboarding session from @base and checks out the
-// default branch from a daemon-fetched bundle (no credentials in the
-// container).
-func (j *codeJob) stepClone(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	if j.req == nil {
-		return errors.New("the onboarding session can only be started from a request; Retry from the project page")
-	}
-	if p.OriginSessionID == "" {
-		return errors.New("project has no onboarding session")
-	}
-	log("Starting the onboarding session")
-	if err := codeProvision(ctx, j.req, j.pool, p.OriginSessionID); err != nil {
-		return fmt.Errorf("start onboarding session: %w", err)
-	}
-	branch := j.branch(p)
-	log("Fetching " + p.RepoOwner + "/" + p.RepoName + " (" + branch + ")")
-	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, j.token)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", branch, err)
-	}
-	defer os.Remove(bundle)
-	f, err := os.Open(bundle)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := j.backend.PushFile(ctx, p.OriginSessionID, codeImportBundlePath, f, 0o600); err != nil {
-		return fmt.Errorf("copy the checkout into the session: %w", err)
-	}
-	b := shellQuote(branch)
-	script := "set -e\ncd " + shellQuote(j.ws) + "\n" +
-		"git init -q\n" +
-		"git fetch -q " + codeImportBundlePath + " \"+refs/heads/\"" + b + "\":refs/remotes/origin/\"" + b + "\n" +
-		"git checkout -q -B " + b + " \"refs/remotes/origin/\"" + b + "\n" +
-		"rm -f " + codeImportBundlePath + "\n"
-	out, code, err := j.execOut(ctx, p.OriginSessionID, script)
-	if err != nil {
-		return fmt.Errorf("check out %s: %w", branch, err)
-	}
-	if code != 0 {
-		return fmt.Errorf("check out %s failed (exit %d): %s", branch, code, strings.TrimSpace(out))
-	}
-	t := codeSyncTarget{backend: j.backend, ws: j.ws, sessionID: p.OriginSessionID, project: p}
-	if err := t.link(ctx); err != nil {
-		log("Could not link the checkout to origin: " + err.Error())
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA = sha })
-	log("Checked out " + branch + " at " + sha)
-	return err
-}
-
-// ensureOrigin resumes the onboarding session container when the job was
-// started from a request (retry after a pause or daemon restart).
-func (j *codeJob) ensureOrigin(ctx context.Context, p *store.CodeProject) error {
-	if j.req == nil || j.pool == nil || p.OriginSessionID == "" {
-		return nil
-	}
-	if err := codeProvision(ctx, j.req, j.pool, p.OriginSessionID); err != nil {
-		return fmt.Errorf("resume the onboarding session: %w", err)
-	}
-	return nil
-}
-
-// codeWorkspaceFiles lists the onboarding checkout (tracked, untracked and
-// everything under .astonish) and returns a reader for workspace paths.
-func (j *codeJob) codeWorkspaceFiles(ctx context.Context, sessionID string) (map[string]bool, func(string) ([]byte, error), error) {
-	script := "cd " + shellQuote(j.ws) + " && { git ls-files -co --exclude-standard 2>/dev/null; ls -1A .astonish 2>/dev/null | sed 's|^|.astonish/|'; }"
-	out, code, err := j.execOut(ctx, sessionID, script)
-	if err != nil {
-		return nil, nil, err
-	}
-	if code != 0 {
-		return nil, nil, fmt.Errorf("list the workspace (exit %d)", code)
-	}
-	files := map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			files[line] = true
-		}
-	}
-	read := func(path string) ([]byte, error) {
-		rc, err := j.backend.PullFile(ctx, sessionID, j.ws+"/"+path)
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		return io.ReadAll(io.LimitReader(rc, codeBundleFileLimit))
-	}
-	return files, read, nil
-}
-
-// codeOnboardedRecipe returns the workspace recipe when both env.yaml and the
-// start script are present and valid.
-func codeOnboardedRecipe(files map[string]bool, read func(string) ([]byte, error)) (*envbuilder.Recipe, error) {
-	if !files[envbuilder.RecipePath] {
-		return nil, fmt.Errorf("%s is missing", envbuilder.RecipePath)
-	}
-	raw, err := read(envbuilder.RecipePath)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", envbuilder.RecipePath, err)
-	}
-	r, err := envbuilder.ParseRecipe(raw)
-	if err != nil {
-		return nil, err
-	}
-	start := r.Start
-	if start == "" {
-		start = envbuilder.StartScript
-	}
-	if !files[start] {
-		return nil, fmt.Errorf("%s is missing", start)
-	}
-	return r, nil
-}
-
-// stepOnboard makes the environment reproducible: an existing recipe is
-// used as is; a start script alone is codified deterministically; otherwise
-// the onboarding agent writes .astonish/env.yaml and the start script.
-func (j *codeJob) stepOnboard(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	if err := j.ensureOrigin(ctx, p); err != nil {
-		return err
-	}
-	files, read, err := j.codeWorkspaceFiles(ctx, p.OriginSessionID)
-	if err != nil {
-		return err
-	}
-	if _, err := codeOnboardedRecipe(files, read); err == nil {
-		log("Repository already defines its environment (" + envbuilder.RecipePath + ")")
-		return nil
-	}
-	if files[envbuilder.StartScript] {
-		r := envbuilder.Detect(files, read)
-		if envbuilder.DetectRunnable(r) {
-			raw, err := r.Marshal()
-			if err != nil {
-				return err
-			}
-			if err := j.backend.PushFile(ctx, p.OriginSessionID, j.ws+"/"+envbuilder.RecipePath, bytes.NewReader(raw), 0o644); err != nil {
-				return fmt.Errorf("write %s: %w", envbuilder.RecipePath, err)
-			}
-			log("Synthesized " + envbuilder.RecipePath + " from the repository (no agent needed)")
-			log(string(raw))
-			return nil
-		}
-	}
-	if j.req == nil {
-		return errors.New("the onboarding agent can only run from a request; Retry from the project page")
-	}
-	log("Asking the onboarding agent to set up the environment (open the onboarding session to watch)")
-	reply, err := codeOnboardTurnFn(ctx, j.req, p.OriginSessionID, CodeCloudOnboardingPrompt(p.RepoOwner+"/"+p.RepoName, j.branch(p)))
-	note := codeTailString(j.scrub(reply))
-	_, _ = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.OnboardNote = note })
-	if err != nil {
-		return fmt.Errorf("onboarding agent: %w", err)
-	}
-	if note != "" {
-		log(note)
-	}
-	files, read, err = j.codeWorkspaceFiles(ctx, p.OriginSessionID)
-	if err != nil {
-		return err
-	}
-	if _, err := codeOnboardedRecipe(files, read); err != nil {
-		return fmt.Errorf("The onboarding agent did not produce a valid %s: %v", envbuilder.RecipePath, err)
-	}
-	log("The onboarding agent wrote " + envbuilder.RecipePath)
-	return nil
-}
-
-// stepBranch commits only .astonish/ onto the onboarding branch and pushes
-// it from the host. When the repository already has everything, the default
-// branch tip is built as is and no PR is opened.
-func (j *codeJob) stepBranch(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if err := j.ensureOrigin(ctx, p); err != nil {
-		return err
-	}
-	base := j.branch(p)
-	bundle, sha, err := codeCommitPathsAndBundleFn(ctx, j.backend, p.OriginSessionID, j.ws, codeOnboardingBranch, base, []string{".astonish"}, "Add Astonish environment (.astonish/)")
-	if errors.Is(err, errCodeNoChanges) {
-		log("No changes to .astonish/; building " + base + " as is (no onboarding PR needed)")
-		bundle, sha, err = codeHostFetchBundleFn(ctx, p.CloneURL, base, j.token)
-		if err != nil {
-			return fmt.Errorf("fetch %s: %w", base, err)
-		}
-		st.setBundle(bundle)
-		_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA, cur.Publish.PRBranch = sha, "" })
-		p.Publish.CommitSHA = sha
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	st.setBundle(bundle)
-	log("Commit " + sha)
-	log("Pushing " + codeOnboardingBranch + " to " + p.RepoOwner + "/" + p.RepoName)
-	// Force only on the branch Astonish owns.
-	if err := codeHostPushFn(ctx, bundle, p.CloneURL, codeOnboardingBranch, j.token, true); err != nil {
-		return err
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA, cur.Publish.PRBranch = sha, codeOnboardingBranch })
-	p.Publish.CommitSHA, p.Publish.PRBranch = sha, codeOnboardingBranch
-	return err
-}
-
-// stepPR opens (or finds) the onboarding pull request.
-func (j *codeJob) stepPR(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	if p.Publish.PRBranch == "" {
-		log("No onboarding PR needed")
-		return nil
-	}
-	if p.Publish.PRNumber > 0 {
-		log(fmt.Sprintf("Onboarding PR #%d: %s", p.Publish.PRNumber, p.Publish.PRURL))
-		return nil
-	}
-	gh := j.gh.WithToken(j.token)
-	body := "Astonish Code Cloud onboarding.\n\nThis PR adds only `.astonish/`:\n\n" +
-		"- `.astonish/env.yaml` — how to build this project's environment\n" +
-		"- `.astonish/start-services.sh` — how to start its services\n\n" +
-		"Astonish built this environment in a clean container from commit " + p.Publish.CommitSHA + " and proved it boots. " +
-		"Merge it to finish setting up the project; new sessions start from the proven environment."
-	pr, err := gh.CreatePull(ctx, p.RepoOwner, p.RepoName, codeOnboardingBranch, j.branch(p), "Astonish: onboard environment", body)
-	var apiErr *githubclient.APIError
-	if err != nil && errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
-		pulls, lerr := gh.ListPulls(ctx, p.RepoOwner, p.RepoName, p.RepoOwner+":"+codeOnboardingBranch, "open")
-		if lerr == nil && len(pulls) > 0 {
-			pr, err = &pulls[0], nil
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("open the onboarding PR: %w", err)
-	}
-	_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.PRNumber, cur.Publish.PRURL = pr.Number, pr.HTMLURL })
-	p.Publish.PRNumber, p.Publish.PRURL = pr.Number, pr.HTMLURL
-	log(fmt.Sprintf("Opened PR #%d: %s", pr.Number, pr.HTMLURL))
-	return err
-}
-
-// stepMerge is the required merge gate.
-func (j *codeJob) stepMerge(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	if p.Publish.PRNumber == 0 {
-		log("No onboarding PR to merge")
-		return nil
-	}
-	pr, err := j.gh.WithToken(j.token).GetPull(ctx, p.RepoOwner, p.RepoName, p.Publish.PRNumber)
-	if err != nil {
-		return fmt.Errorf("check PR #%d: %w", p.Publish.PRNumber, err)
-	}
-	switch {
-	case pr.Merged:
-		log(fmt.Sprintf("PR #%d is merged", pr.Number))
-		return nil
-	case pr.State == "closed":
-		return errors.New(codePRClosedMsg)
-	default:
-		log(fmt.Sprintf("Waiting for PR #%d to be merged: %s", pr.Number, pr.HTMLURL))
-		return errCodeAwaitingMerge
-	}
-}
-
-// codeTurnRecorder captures the SSE stream of an in-process chat turn,
-// keeping the tail of the agent's text and the last error event.
-type codeTurnRecorder struct {
-	header http.Header
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	text   strings.Builder
-	errMsg string
-}
-
-func (c *codeTurnRecorder) Header() http.Header {
-	if c.header == nil {
-		c.header = http.Header{}
-	}
-	return c.header
-}
-func (c *codeTurnRecorder) WriteHeader(int) {}
-func (c *codeTurnRecorder) Flush()          {}
-
-func (c *codeTurnRecorder) Write(b []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.buf.Write(b)
-	for {
-		raw := c.buf.Bytes()
-		i := bytes.Index(raw, []byte("\n\n"))
-		if i < 0 {
-			break
-		}
-		c.event(string(raw[:i]))
-		c.buf.Next(i + 2)
-	}
-	if c.buf.Len() > 1<<20 {
-		c.buf.Reset()
-	}
-	return len(b), nil
-}
-
-func (c *codeTurnRecorder) event(block string) {
-	var name, data string
-	for _, line := range strings.Split(block, "\n") {
-		switch {
-		case strings.HasPrefix(line, "event: "):
-			name = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			data += strings.TrimPrefix(line, "data: ")
-		}
-	}
-	var payload map[string]any
-	_ = json.Unmarshal([]byte(data), &payload)
-	switch name {
-	case "text":
-		if s, ok := payload["text"].(string); ok {
-			c.text.WriteString(s)
-			if c.text.Len() > 64<<10 {
-				tail := c.text.String()[c.text.Len()-32<<10:]
-				c.text.Reset()
-				c.text.WriteString(tail)
-			}
-		}
-	case "error":
-		if s, ok := payload["error"].(string); ok {
-			c.errMsg = s
-		} else {
-			c.errMsg = data
-		}
-	}
-}
-
-func (c *codeTurnRecorder) result() (string, string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.text.String(), c.errMsg
-}
-
-// codeRunAgentTurn runs one Code Cloud chat turn in sessionID (as the
-// request's user, auto-approving tool calls: the turn executes inside the
-// session's isolated container) and returns the tail of the agent's reply.
-func codeRunAgentTurn(ctx context.Context, base *http.Request, sessionID, prompt string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, codeOnboardTurnBudget)
-	defer cancel()
-	body, err := json.Marshal(StudioChatRequest{SessionID: sessionID, Message: prompt, AppName: CodeCloudAppName, AutoApprove: true})
-	if err != nil {
-		return "", err
-	}
-	req := base.Clone(ctx)
-	req.Method = http.MethodPost
-	req.URL.Path, req.URL.RawQuery, req.RequestURI = "/api/studio/chat", "", ""
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	req.ContentLength = int64(len(body))
-	req.Header = base.Header.Clone()
-	if req.Header == nil {
-		req.Header = http.Header{}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	rec := &codeTurnRecorder{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		StudioChatHandler(rec, req)
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		if runner := getChatRunnerRegistry().Get(sessionID); runner != nil && !runner.IsDone() {
-			runner.Stop()
-		}
-		<-done
-	}
-	// The handler may return when the request context ends while the
-	// runner still works: wait for it to finish within the budget.
-	for {
-		runner := getChatRunnerRegistry().Get(sessionID)
-		if runner == nil || runner.IsDone() || ctx.Err() != nil {
-			break
-		}
-		time.Sleep(time.Second)
-	}
-	text, errMsg := rec.result()
-	if ctx.Err() != nil {
-		return text, fmt.Errorf("the onboarding agent did not finish in %s", codeOnboardTurnBudget)
-	}
-	if errMsg != "" {
-		return text, errors.New(errMsg)
-	}
-	return text, nil
 }

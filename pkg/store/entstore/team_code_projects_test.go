@@ -444,3 +444,65 @@ func TestCodeProjectTeamIsolation(t *testing.T) {
 		t.Fatalf("alpha ListProjects = %+v, %v", list, err)
 	}
 }
+
+func TestCodeProjectSetupStateRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	p := newTestCodeProject("setup")
+	p.Setup = store.CodeSetupState{
+		RepoMap: &store.CodeRepoMap{
+			FileCount: 12, Shape: "multi",
+			Manifests:   []store.CodeRepoManifest{{Path: ".", Kind: "go"}, {Path: "web", Kind: "node"}},
+			Languages:   []string{"go", "node"},
+			HasAgentsMD: true, ComputedAt: now, CommitSHA: "abc",
+		},
+	}
+	p.Setup.SetStep(store.CodeSetupUnderstand, store.CodeSetupStepState{Status: store.CodeSetupDone, SessionID: "s1", StartedAt: &now, CompletedAt: &now})
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.Setup.RepoMap == nil || got.Setup.RepoMap.Shape != "multi" || len(got.Setup.RepoMap.Manifests) != 2 || !got.Setup.RepoMap.HasAgentsMD {
+		t.Fatalf("repo map not round-tripped: %+v", got.Setup.RepoMap)
+	}
+	if st := got.Setup.Step(store.CodeSetupUnderstand); st.Status != store.CodeSetupDone || st.SessionID != "s1" || st.CompletedAt == nil {
+		t.Fatalf("understand step = %+v", st)
+	}
+	got.Setup.SetStep(store.CodeSetupEnvironment, store.CodeSetupStepState{Status: store.CodeSetupInProgress, SessionID: "s2", StartedAt: &now})
+	got.Setup.EnvBranch = "astonish/s2"
+	got.Setup.RecipeOnDefault = true
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	again, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if st := again.Setup.Step(store.CodeSetupEnvironment); st.Status != store.CodeSetupInProgress || st.SessionID != "s2" {
+		t.Fatalf("environment step = %+v", st)
+	}
+	if again.Setup.EnvBranch != "astonish/s2" || !again.Setup.RecipeOnDefault {
+		t.Fatalf("env branch/recipeOnDefault = %q/%v", again.Setup.EnvBranch, again.Setup.RecipeOnDefault)
+	}
+	if st := again.Setup.Step(store.CodeSetupPreview); st.Status != store.CodeSetupPending {
+		t.Fatalf("absent step should be pending, got %+v", st)
+	}
+}
+
+func TestCodeProjectSetupStateEmpty(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("nosetup")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.Setup.RepoMap != nil || len(got.Setup.Steps) != 0 || got.Setup.EnvBranch != "" || got.Setup.RecipeOnDefault {
+		t.Fatalf("expected empty setup, got %+v", got.Setup)
+	}
+}

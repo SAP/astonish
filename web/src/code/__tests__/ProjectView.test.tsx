@@ -13,12 +13,14 @@ vi.mock('@/api/code', async (orig) => ({
   deleteCodeProject: vi.fn(),
   rebuildCodeProject: vi.fn(),
   checkCodeProject: vi.fn(),
+  startSetupStep: vi.fn(),
 }))
 
 import {
-  cancelCodeProject, checkCodeProject, createProjectSession, deleteCodeProject, getCodeProject, rebuildCodeProject, retryCodeProject,
+  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, rebuildCodeProject, retryCodeProject, startSetupStep,
 } from '@/api/code'
 import ProjectView from '../ProjectView'
+import { takePendingTurn } from '../pendingTurn'
 import { formatStepDuration } from '../projectFormat'
 
 const now = new Date().toISOString()
@@ -45,7 +47,7 @@ describe('ProjectView', () => {
     vi.mocked(retryCodeProject).mockReset()
     vi.mocked(createProjectSession).mockReset()
     vi.mocked(rebuildCodeProject).mockReset()
-    vi.mocked(checkCodeProject).mockReset()
+    vi.mocked(startSetupStep).mockReset()
   })
 
   it('renders the seven pipeline rows in order with the running log tail', async () => {
@@ -88,12 +90,57 @@ describe('ProjectView', () => {
     await waitFor(() => expect(retryCodeProject).toHaveBeenCalledWith('p1'))
   })
 
-  it('disables New session until an env is published', async () => {
+  it('disables New session until the repository exists', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project())
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     expect(await screen.findByRole('button', { name: /New session/ })).toBeDisabled()
-    expect(screen.getByText('Available after the first environment is proven')).toBeInTheDocument()
+    expect(screen.getByText('Available once the repository is created')).toBeInTheDocument()
     expect(screen.getByText('origin')).toBeInTheDocument()
+  })
+
+  it('enables New session on an imported project without an environment and hides the empty pipeline', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready', source: 'import', cloneUrl: 'https://github.com/octo/todo-app.git', originSessionId: undefined, sessions: [],
+      setup: { steps: [{ id: 'understand', title: 'Understand the project', status: 'pending', advice: 'recommended', reason: 'No AGENTS.md yet' }] },
+    }))
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: /New session/ })).toBeEnabled()
+    expect(screen.getByTestId('project-env-badge')).toHaveTextContent('no environment yet')
+    expect(screen.queryByText('Environment pipeline')).toBeNull()
+    expect(screen.getByText('Get started')).toBeInTheDocument()
+  })
+
+  it('starting a setup step opens its session with the kickoff queued once', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready', source: 'import', cloneUrl: 'https://github.com/octo/todo-app.git',
+      setup: { steps: [{ id: 'environment', title: 'Set up the environment', status: 'pending', advice: 'recommended', reason: 'Found node' }] },
+    }))
+    vi.mocked(startSetupStep).mockResolvedValue({
+      session: { id: 's9', title: 'Set up', status: 'starting', createdAt: now, updatedAt: now, projectId: 'p1', role: 'project' },
+      kickoff: "Let's set up the environment for this project.",
+    })
+    const onNavigate = vi.fn()
+    const onChanged = vi.fn()
+    render(<ProjectView projectId="p1" onNavigate={onNavigate} onChanged={onChanged} />)
+    const row = await screen.findByTestId('setup-step-environment')
+    await userEvent.click(within(row).getByRole('button', { name: /Start/ }))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/s9'))
+    expect(startSetupStep).toHaveBeenCalledWith('p1', 'environment')
+    expect(onChanged).toHaveBeenCalled()
+    const turn = takePendingTurn('s9')
+    expect(turn).toMatchObject({ text: "Let's set up the environment for this project.", autoApprove: false })
+    expect(takePendingTurn('s9')).toBeUndefined()
+  })
+
+  it('shows a setup start error inline', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready', cloneUrl: 'x',
+      setup: { steps: [{ id: 'understand', title: 'Understand the project', status: 'pending', advice: 'optional', reason: 'AGENTS.md found' }] },
+    }))
+    vi.mocked(startSetupStep).mockRejectedValue(new CodeApiError('Connect GitHub', 428))
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    await userEvent.click(within(await screen.findByTestId('setup-step-understand')).getByRole('button', { name: /Start/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Connect GitHub')
   })
 
   it('shows the env versions table and creates a project session when ready', async () => {
@@ -129,7 +176,7 @@ describe('ProjectView', () => {
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('boom')
     await userEvent.click(screen.getByRole('button', { name: /Retry/ }))
-    expect(await screen.findByRole('list', { name: 'Pipeline' })).toBeInTheDocument()
+    expect(await screen.findByText('Get started')).toBeInTheDocument()
   })
 
   it('cancels a running publish', async () => {
@@ -156,23 +203,19 @@ describe('ProjectView', () => {
     expect(onChanged).toHaveBeenCalled()
   })
 
-  it('renders server-ordered rebuild steps with labels and a waiting step', async () => {
+  it('renders server-ordered environment steps with labels', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
-      status: 'awaiting_merge', pipeline: 'import', source: 'import',
+      status: 'publishing', pipeline: 'environment', source: 'import',
       steps: [
-        { id: 'connect', status: 'done' }, { id: 'clone', status: 'done' }, { id: 'onboard', status: 'done' },
-        { id: 'branch', status: 'done' }, { id: 'codify', status: 'done' }, { id: 'build', status: 'done' },
-        { id: 'capture', status: 'done' }, { id: 'prove', status: 'done' }, { id: 'pr', status: 'done' },
-        { id: 'merge', status: 'waiting' }, { id: 'publish', status: 'pending' },
+        { id: 'sync', status: 'done' }, { id: 'codify', status: 'done' }, { id: 'build', status: 'running' },
+        { id: 'capture', status: 'pending' }, { id: 'prove', status: 'pending' }, { id: 'publish', status: 'pending' },
       ],
     }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     const pipeline = await screen.findByRole('list', { name: 'Pipeline' })
     const labels = within(pipeline).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))
-    expect(labels[0]).toBe('Connect repository done')
-    expect(labels[1]).toBe('Clone into the onboarding session done')
-    expect(labels[8]).toBe('Open onboarding PR done')
-    expect(labels[9]).toBe('Merge the onboarding PR waiting')
+    expect(labels[0]).toBe('Push session branch done')
+    expect(labels[2]).toBe('Build template running')
     expect(screen.getByTestId('project-source')).toHaveTextContent('imported')
   })
 
@@ -202,7 +245,7 @@ describe('ProjectView', () => {
   it('shows the empty env state', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project())
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    expect(await screen.findByText('No environment yet — it appears once the pipeline proves it.')).toBeInTheDocument()
+    expect(await screen.findByText('No environment yet — start “Set up the environment” above to build one.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Rebuild/ })).toBeDisabled()
   })
 
@@ -243,31 +286,5 @@ describe('ProjectView', () => {
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: /Rebuild/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('a pipeline is already running')
-  })
-
-  it('shows the merge gate with the PR link, Check now and a disabled New session', async () => {
-    const waiting = project({
-      status: 'awaiting_merge', pipeline: 'import', source: 'import', pr: { number: 7, url: 'https://github.com/octo/todo-app/pull/7' },
-      steps: [{ id: 'merge', status: 'waiting' }],
-    })
-    vi.mocked(getCodeProject).mockResolvedValue(waiting)
-    vi.mocked(checkCodeProject).mockResolvedValue({
-      ...waiting, status: 'ready', currentEnv: 1,
-      envs: [{ version: 1, status: 'proven', sizeBytes: 1024, provenAt: now, createdAt: now }],
-      steps: [{ id: 'merge', status: 'done' }, { id: 'publish', status: 'done' }],
-    })
-    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    const gate = await screen.findByTestId('project-merge-gate')
-    expect(gate).toHaveTextContent('Merge the onboarding PR to finish setting up this project')
-    expect(within(gate).getByRole('link', { name: '#7' })).toHaveAttribute('href', 'https://github.com/octo/todo-app/pull/7')
-    const newSession = screen.getByRole('button', { name: /New session/ })
-    expect(newSession).toBeDisabled()
-    expect(newSession).toHaveAttribute('title', 'Available after the onboarding PR is merged')
-    expect(screen.getByRole('button', { name: /Rebuild/ })).toBeDisabled()
-
-    await userEvent.click(within(gate).getByRole('button', { name: /Check now/ }))
-    await waitFor(() => expect(checkCodeProject).toHaveBeenCalledWith('p1'))
-    await waitFor(() => expect(screen.queryByTestId('project-merge-gate')).toBeNull())
-    expect(screen.getByRole('button', { name: /New session/ })).toBeEnabled()
   })
 })

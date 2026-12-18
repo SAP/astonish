@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import type { CodeProject, CodeSetupStep } from '@/api/code'
+import SetupSteps from '../SetupSteps'
+
+const now = new Date().toISOString()
+
+function step(id: CodeSetupStep['id'], partial: Partial<CodeSetupStep> = {}): CodeSetupStep {
+  const titles: Record<CodeSetupStep['id'], string> = {
+    understand: 'Understand the project', environment: 'Set up the environment', preview: 'Live preview',
+    checks: 'Smoke checks and tests', refresh: 'Keep it fresh',
+  }
+  return { id, title: titles[id], status: 'pending', advice: 'recommended', reason: 'r-' + id, ...partial }
+}
+
+function project(setup: CodeProject['setup']): CodeProject {
+  return {
+    id: 'p1', slug: 'p', name: 'p', repoOwner: 'o', repoName: 'p', repoUrl: '', defaultBranch: 'main', private: true,
+    currentEnv: 0, status: 'ready', steps: [], sessions: [], createdAt: now, updatedAt: now, setup,
+  }
+}
+
+describe('SetupSteps', () => {
+  it('lists the five steps with advice badges and a monorepo summary', () => {
+    const p = project({
+      repoMap: {
+        fileCount: 10, shape: 'multi', hasAgentsMd: false, hasRecipe: false, hasStartScript: false,
+        manifests: [{ path: '.', kind: 'go' }, { path: 'web', kind: 'node' }], languages: ['go', 'node'], composeServices: ['db'],
+      },
+      steps: [
+        step('understand'), step('environment'), step('preview', { advice: 'optional' }),
+        step('checks', { advice: 'after_environment' }), step('refresh', { advice: 'after_environment' }),
+      ],
+    })
+    render(<SetupSteps project={p} onStart={vi.fn()} onOpenSession={vi.fn()} />)
+    expect(screen.getByText('Get started')).toBeInTheDocument()
+    expect(screen.getByText(/Code is ready — open a session/)).toBeInTheDocument()
+    expect(screen.getByTestId('repo-summary')).toHaveTextContent('2 projects · go, node · 1 service')
+    expect(within(screen.getByTestId('setup-step-understand')).getByText('Recommended')).toBeInTheDocument()
+    expect(within(screen.getByTestId('setup-step-preview')).getByText('Optional')).toBeInTheDocument()
+    expect(within(screen.getByTestId('setup-step-checks')).getByText('After the environment')).toBeInTheDocument()
+  })
+
+  it('marks every step but Understand as not needed for a docs repo', () => {
+    const p = project({
+      repoMap: { fileCount: 3, shape: 'docs', hasAgentsMd: false, hasRecipe: false, hasStartScript: false },
+      steps: [
+        step('understand'), step('environment', { advice: 'not_needed' }), step('preview', { advice: 'not_needed' }),
+        step('checks', { advice: 'not_needed' }), step('refresh', { advice: 'not_needed' }),
+      ],
+    })
+    render(<SetupSteps project={p} onStart={vi.fn()} onOpenSession={vi.fn()} />)
+    expect(screen.getAllByText('Not needed for this repo')).toHaveLength(4)
+    expect(screen.getByTestId('repo-summary')).toHaveTextContent('Documentation')
+  })
+
+  it('Start, Continue, Restart and Redo call back with the step or session', async () => {
+    const onStart = vi.fn()
+    const onOpenSession = vi.fn()
+    const p = project({
+      steps: [step('understand', { status: 'done' }), step('environment', { status: 'in_progress', sessionId: 's7' }), step('preview')],
+    })
+    render(<SetupSteps project={p} onStart={onStart} onOpenSession={onOpenSession} />)
+    await userEvent.click(within(screen.getByTestId('setup-step-preview')).getByRole('button', { name: /Start/ }))
+    expect(onStart).toHaveBeenCalledWith('preview')
+    await userEvent.click(within(screen.getByTestId('setup-step-environment')).getByRole('button', { name: /Continue/ }))
+    expect(onOpenSession).toHaveBeenCalledWith('s7')
+    await userEvent.click(within(screen.getByTestId('setup-step-environment')).getByRole('button', { name: /Restart/ }))
+    expect(onStart).toHaveBeenCalledWith('environment')
+    await userEvent.click(within(screen.getByTestId('setup-step-understand')).getByRole('button', { name: /Redo/ }))
+    expect(onStart).toHaveBeenCalledWith('understand')
+  })
+
+  it('disables actions while a step is starting and shows notes and map errors', () => {
+    const p = project({
+      repoMap: { fileCount: 0, shape: '', hasAgentsMd: false, hasRecipe: false, hasStartScript: false, error: 'fetch main: boom' },
+      steps: [step('understand', { status: 'in_progress', note: 'Commit AGENTS.md first' })],
+    })
+    render(<SetupSteps project={p} onStart={vi.fn()} onOpenSession={vi.fn()} starting="understand" />)
+    expect(screen.getByTestId('repo-map-error')).toHaveTextContent("Couldn't read the repository: fetch main: boom")
+    expect(screen.getByTestId('setup-step-note')).toHaveTextContent('Commit AGENTS.md first')
+    expect(within(screen.getByTestId('setup-step-understand')).getByRole('button', { name: /Restart/ })).toBeDisabled()
+  })
+
+  it('explains when setup is unavailable', () => {
+    render(<SetupSteps project={project(undefined)} onStart={vi.fn()} onOpenSession={vi.fn()} />)
+    expect(screen.getByText("Setup steps aren't available for this project yet.")).toBeInTheDocument()
+  })
+})

@@ -24,7 +24,6 @@ const STATUS_CLASS: Record<CodeEnvVersionStatus, string> = {
 
 /** Why Rebuild is disabled, or null when it is available. */
 function rebuildBlockedReason(project: CodeProject): string | null {
-  if (project.status === 'awaiting_merge') return 'Available after the onboarding PR is merged'
   if (project.status === 'publishing') return 'A pipeline is already running'
   if (project.currentEnv <= 0) return 'Available after the first environment is proven'
   return null
@@ -67,7 +66,7 @@ export default function EnvVersionsCard({ project, onRebuild }: EnvVersionsCardP
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {envs.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No environment yet — it appears once the pipeline proves it.</p>
+        <p className="text-xs text-muted-foreground">No environment yet — start “Set up the environment” above to build one.</p>
       ) : (
         <Table aria-label="Environment versions">
           <TableHeader>

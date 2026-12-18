@@ -119,12 +119,10 @@ describe('CodeSidebar', () => {
     expect(onNavigate).toHaveBeenCalledWith('/code/import')
   })
 
-  it('disables a project + while it awaits the onboarding merge', () => {
-    const projects = [project({ id: 'p1', name: 'imported', currentEnv: 0, status: 'awaiting_merge' })]
+  it('enables a project + for an imported project without an environment', () => {
+    const projects = [project({ id: 'p1', name: 'imported', currentEnv: 0, status: 'ready', cloneUrl: 'https://github.com/o/imported.git' }), project({ id: 'p2', name: 'creating', currentEnv: 0, status: 'publishing' })]
     render(<CodeSidebar sessions={[]} projects={projects} loading={false} activeId="" onNavigate={vi.fn()} />)
-    const plus = screen.getByRole('button', { name: 'New session in imported' })
-    expect(plus).toBeDisabled()
-    expect(plus).toHaveAttribute('title', 'Available after the onboarding PR is merged')
-    expect(screen.getByRole('button', { name: 'project imported awaiting_merge' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New session in imported' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'New session in creating' })).toBeDisabled()
   })
 })

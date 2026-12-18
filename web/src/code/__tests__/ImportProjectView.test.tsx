@@ -18,7 +18,7 @@ const now = new Date().toISOString()
 function project(partial: Partial<CodeProject> = {}): CodeProject {
   return {
     id: 'p9', slug: 'api', name: 'api', repoOwner: 'octo', repoName: 'api', repoUrl: '', defaultBranch: 'main', private: true,
-    currentEnv: 0, status: 'publishing', steps: [], sessions: [], source: 'import', pipeline: 'import', createdAt: now, updatedAt: now, ...partial,
+    currentEnv: 0, status: 'ready', steps: [], sessions: [], source: 'import', createdAt: now, updatedAt: now, ...partial,
   }
 }
 
@@ -39,7 +39,7 @@ describe('ImportProjectView', () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
     render(<ImportProjectView onNavigate={vi.fn()} />)
     expect(await screen.findByRole('button', { name: /Connect GitHub/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Import and onboard/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Import$/ })).toBeNull()
     expect(listGitHubRepos).not.toHaveBeenCalled()
   })
 
@@ -64,7 +64,7 @@ describe('ImportProjectView', () => {
     await userEvent.click(await screen.findByRole('button', { name: /octo\/web/ }))
     expect(screen.getByLabelText('owner/name')).toHaveValue('octo/web')
     expect(screen.getByLabelText('Branch')).toHaveValue('develop')
-    await userEvent.click(screen.getByRole('button', { name: /Import and onboard/ }))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
     await waitFor(() => expect(importCodeProject).toHaveBeenCalledWith({ owner: 'octo', name: 'web', branch: 'develop' }))
     expect(onNavigate).toHaveBeenCalledWith('/code/p/p9')
     expect(onChanged).toHaveBeenCalled()
@@ -77,13 +77,22 @@ describe('ImportProjectView', () => {
     const onNavigate = vi.fn()
     render(<ImportProjectView onNavigate={onNavigate} />)
     expect(await screen.findByText('No repositories found — type owner/name below.')).toBeInTheDocument()
-    const submit = screen.getByRole('button', { name: /Import and onboard/ })
+    const submit = screen.getByRole('button', { name: /^Import$/ })
     expect(submit).toBeDisabled()
     await userEvent.type(screen.getByLabelText('owner/name'), 'octo/api')
     await userEvent.click(submit)
     expect(await screen.findByRole('alert')).toHaveTextContent('A project for octo/api already exists')
     expect(importCodeProject).toHaveBeenCalledWith({ owner: 'octo', name: 'api' })
     expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('explains the connect-only import', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: true, login: 'octo' })
+    render(<ImportProjectView onNavigate={vi.fn()} />)
+    expect(await screen.findByText(/maps its projects — no build, ready in seconds/)).toBeInTheDocument()
+    expect(screen.getByText('Open a session to edit, commit and push right away.')).toBeInTheDocument()
+    expect(screen.getByText(/Optional setup steps/)).toBeInTheDocument()
+    expect(screen.queryByText(/onboarding pull request/)).toBeNull()
   })
 
   it('shows the fallback when listing repositories fails', async () => {

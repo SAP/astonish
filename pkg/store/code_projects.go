@@ -14,8 +14,8 @@ const (
 	CodeProjectPublishing CodeProjectStatus = "publishing"
 	CodeProjectReady      CodeProjectStatus = "ready"
 	CodeProjectFailed     CodeProjectStatus = "failed"
-	// CodeProjectAwaitingMerge marks an imported project whose onboarding
-	// PR must be merged before the first env version is published.
+	// CodeProjectAwaitingMerge is legacy, no longer produced: imports left
+	// waiting on the removed onboarding PR gate read as ready.
 	CodeProjectAwaitingMerge CodeProjectStatus = "awaiting_merge"
 )
 
@@ -33,8 +33,111 @@ type CodeJobKind string
 const (
 	CodeJobPublish CodeJobKind = "publish"
 	CodeJobRebuild CodeJobKind = "rebuild"
-	CodeJobImport  CodeJobKind = "import"
+	// CodeJobImport is legacy: imports are connect-only and no longer run
+	// a pipeline. Kept so legacy rows still render.
+	CodeJobImport CodeJobKind = "import"
+	// CodeJobEnvironment builds an env version from a setup session's
+	// branch (sync -> codify -> build -> capture -> prove -> publish).
+	CodeJobEnvironment CodeJobKind = "environment"
 )
+
+// CodeSetupStepID identifies one optional, redoable project setup step.
+type CodeSetupStepID string
+
+const (
+	CodeSetupUnderstand  CodeSetupStepID = "understand"
+	CodeSetupEnvironment CodeSetupStepID = "environment"
+	CodeSetupPreview     CodeSetupStepID = "preview"
+	CodeSetupChecks      CodeSetupStepID = "checks"
+	CodeSetupRefresh     CodeSetupStepID = "refresh"
+)
+
+// CodeSetupSteps returns the setup steps in display order (fresh copy).
+func CodeSetupSteps() []CodeSetupStepID {
+	return []CodeSetupStepID{
+		CodeSetupUnderstand,
+		CodeSetupEnvironment,
+		CodeSetupPreview,
+		CodeSetupChecks,
+		CodeSetupRefresh,
+	}
+}
+
+// CodeSetupStatus is the status of one setup step.
+type CodeSetupStatus string
+
+const (
+	CodeSetupPending    CodeSetupStatus = "pending"
+	CodeSetupInProgress CodeSetupStatus = "in_progress"
+	CodeSetupDone       CodeSetupStatus = "done"
+)
+
+// CodeSetupNoteLimit bounds a setup step note (1 KiB).
+const CodeSetupNoteLimit = 1024
+
+// CodeSetupStepState is the persisted state of one setup step.
+type CodeSetupStepState struct {
+	Status      CodeSetupStatus `json:"status"`
+	SessionID   string          `json:"sessionId,omitempty"`
+	StartedAt   *time.Time      `json:"startedAt,omitempty"`
+	CompletedAt *time.Time      `json:"completedAt,omitempty"`
+	Note        string          `json:"note,omitempty"`
+}
+
+// CodeRepoManifest is one package manifest found in a repository.
+type CodeRepoManifest struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+// CodeRepoMap summarises a repository without running it.
+type CodeRepoMap struct {
+	FileCount       int                `json:"fileCount"`
+	Shape           string             `json:"shape"` // docs | single | multi
+	Manifests       []CodeRepoManifest `json:"manifests,omitempty"`
+	Workspaces      []string           `json:"workspaces,omitempty"`
+	ComposeServices []string           `json:"composeServices,omitempty"`
+	CIFiles         []string           `json:"ciFiles,omitempty"`
+	HasAgentsMD     bool               `json:"hasAgentsMd"`
+	HasRecipe       bool               `json:"hasRecipe"`
+	HasStartScript  bool               `json:"hasStartScript"`
+	Languages       []string           `json:"languages,omitempty"`
+	WebHints        []string           `json:"webHints,omitempty"`
+	Error           string             `json:"error,omitempty"`
+	ComputedAt      time.Time          `json:"computedAt"`
+	CommitSHA       string             `json:"commitSha,omitempty"`
+}
+
+// CodeSetupState is the persisted setup state of a project.
+type CodeSetupState struct {
+	RepoMap *CodeRepoMap                           `json:"repoMap,omitempty"`
+	Steps   map[CodeSetupStepID]CodeSetupStepState `json:"steps,omitempty"`
+	// EnvBranch is the branch the current env was built from.
+	EnvBranch string `json:"envBranch,omitempty"`
+	// RecipeOnDefault records whether the default branch carries
+	// .astonish/env.yaml (updated by every refresh check).
+	RecipeOnDefault bool `json:"recipeOnDefault,omitempty"`
+}
+
+// Step returns the state of id, pending when absent.
+func (s CodeSetupState) Step(id CodeSetupStepID) CodeSetupStepState {
+	st, ok := s.Steps[id]
+	if !ok || st.Status == "" {
+		st.Status = CodeSetupPending
+	}
+	return st
+}
+
+// SetStep stores st for id, bounding the note.
+func (s *CodeSetupState) SetStep(id CodeSetupStepID, st CodeSetupStepState) {
+	if s.Steps == nil {
+		s.Steps = map[CodeSetupStepID]CodeSetupStepState{}
+	}
+	if len(st.Note) > CodeSetupNoteLimit {
+		st.Note = st.Note[:CodeSetupNoteLimit]
+	}
+	s.Steps[id] = st
+}
 
 // CodeStepID identifies one step of a project pipeline.
 type CodeStepID string
@@ -54,6 +157,7 @@ const (
 	CodeStepFetch      CodeStepID = "fetch"
 	CodeStepPR         CodeStepID = "pr"
 	CodeStepMerge      CodeStepID = "merge"
+	CodeStepSync       CodeStepID = "sync"
 )
 
 // CodePipeline returns the ordered steps of the pipeline for kind. An empty
@@ -70,20 +174,18 @@ func CodePipeline(kind CodeJobKind) []CodeStepID {
 			CodeStepProve,
 			CodeStepPublish,
 		}
-	case CodeJobImport:
+	case CodeJobEnvironment:
 		return []CodeStepID{
-			CodeStepConnect,
-			CodeStepClone,
-			CodeStepOnboard,
-			CodeStepBranch,
+			CodeStepSync,
 			CodeStepCodify,
 			CodeStepBuild,
 			CodeStepCapture,
 			CodeStepProve,
-			CodeStepPR,
-			CodeStepMerge,
 			CodeStepPublish,
 		}
+	case CodeJobImport:
+		// Legacy: only used to render rows left by the removed pipeline.
+		return []CodeStepID{CodeStepConnect}
 	default:
 		return []CodeStepID{
 			CodeStepCreateRepo,
@@ -142,6 +244,10 @@ type CodePublishState struct {
 	RepairAttempts int    `json:"repairAttempts,omitempty"`
 	// OnboardNote is the tail of the onboarding agent's last message.
 	OnboardNote string `json:"onboardNote,omitempty"`
+	// SyncSessionID is the setup session an environment job pushes from.
+	SyncSessionID string `json:"syncSessionId,omitempty"`
+	// SourceBranch overrides the branch a rebuild fetches.
+	SourceBranch string `json:"sourceBranch,omitempty"`
 }
 
 // EffectiveKind returns the pipeline kind, defaulting to publish.
@@ -166,6 +272,7 @@ type CodeProject struct {
 	CurrentEnv      int               `json:"currentEnv"`
 	Status          CodeProjectStatus `json:"status"`
 	Publish         CodePublishState  `json:"publish"`
+	Setup           CodeSetupState    `json:"setup"`
 	Source          CodeProjectSource `json:"source"`
 	RemoteSHA       string            `json:"remoteSha,omitempty"`
 	CheckedAt       *time.Time        `json:"checkedAt,omitempty"`

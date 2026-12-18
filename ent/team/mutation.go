@@ -20246,6 +20246,7 @@ type CodeProjectMutation struct {
 	current_env       *int
 	addcurrent_env    *int
 	publish_state     *map[string]interface{}
+	setup_state       *map[string]interface{}
 	status            *codeproject.Status
 	source            *codeproject.Source
 	remote_sha        *string
@@ -20757,6 +20758,55 @@ func (m *CodeProjectMutation) ResetPublishState() {
 	delete(m.clearedFields, codeproject.FieldPublishState)
 }
 
+// SetSetupState sets the "setup_state" field.
+func (m *CodeProjectMutation) SetSetupState(value map[string]interface{}) {
+	m.setup_state = &value
+}
+
+// SetupState returns the value of the "setup_state" field in the mutation.
+func (m *CodeProjectMutation) SetupState() (r map[string]interface{}, exists bool) {
+	v := m.setup_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSetupState returns the old "setup_state" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldSetupState(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSetupState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSetupState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSetupState: %w", err)
+	}
+	return oldValue.SetupState, nil
+}
+
+// ClearSetupState clears the value of the "setup_state" field.
+func (m *CodeProjectMutation) ClearSetupState() {
+	m.setup_state = nil
+	m.clearedFields[codeproject.FieldSetupState] = struct{}{}
+}
+
+// SetupStateCleared returns if the "setup_state" field was cleared in this mutation.
+func (m *CodeProjectMutation) SetupStateCleared() bool {
+	_, ok := m.clearedFields[codeproject.FieldSetupState]
+	return ok
+}
+
+// ResetSetupState resets all changes to the "setup_state" field.
+func (m *CodeProjectMutation) ResetSetupState() {
+	m.setup_state = nil
+	delete(m.clearedFields, codeproject.FieldSetupState)
+}
+
 // SetStatus sets the "status" field.
 func (m *CodeProjectMutation) SetStatus(c codeproject.Status) {
 	m.status = &c
@@ -21105,7 +21155,7 @@ func (m *CodeProjectMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeProjectMutation) Fields() []string {
-	fields := make([]string, 0, 18)
+	fields := make([]string, 0, 19)
 	if m.slug != nil {
 		fields = append(fields, codeproject.FieldSlug)
 	}
@@ -21135,6 +21185,9 @@ func (m *CodeProjectMutation) Fields() []string {
 	}
 	if m.publish_state != nil {
 		fields = append(fields, codeproject.FieldPublishState)
+	}
+	if m.setup_state != nil {
+		fields = append(fields, codeproject.FieldSetupState)
 	}
 	if m.status != nil {
 		fields = append(fields, codeproject.FieldStatus)
@@ -21188,6 +21241,8 @@ func (m *CodeProjectMutation) Field(name string) (ent.Value, bool) {
 		return m.CurrentEnv()
 	case codeproject.FieldPublishState:
 		return m.PublishState()
+	case codeproject.FieldSetupState:
+		return m.SetupState()
 	case codeproject.FieldStatus:
 		return m.Status()
 	case codeproject.FieldSource:
@@ -21233,6 +21288,8 @@ func (m *CodeProjectMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldCurrentEnv(ctx)
 	case codeproject.FieldPublishState:
 		return m.OldPublishState(ctx)
+	case codeproject.FieldSetupState:
+		return m.OldSetupState(ctx)
 	case codeproject.FieldStatus:
 		return m.OldStatus(ctx)
 	case codeproject.FieldSource:
@@ -21327,6 +21384,13 @@ func (m *CodeProjectMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPublishState(v)
+		return nil
+	case codeproject.FieldSetupState:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSetupState(v)
 		return nil
 	case codeproject.FieldStatus:
 		v, ok := value.(codeproject.Status)
@@ -21432,6 +21496,9 @@ func (m *CodeProjectMutation) ClearedFields() []string {
 	if m.FieldCleared(codeproject.FieldPublishState) {
 		fields = append(fields, codeproject.FieldPublishState)
 	}
+	if m.FieldCleared(codeproject.FieldSetupState) {
+		fields = append(fields, codeproject.FieldSetupState)
+	}
 	if m.FieldCleared(codeproject.FieldCheckedAt) {
 		fields = append(fields, codeproject.FieldCheckedAt)
 	}
@@ -21454,6 +21521,9 @@ func (m *CodeProjectMutation) ClearField(name string) error {
 	switch name {
 	case codeproject.FieldPublishState:
 		m.ClearPublishState()
+		return nil
+	case codeproject.FieldSetupState:
+		m.ClearSetupState()
 		return nil
 	case codeproject.FieldCheckedAt:
 		m.ClearCheckedAt()
@@ -21498,6 +21568,9 @@ func (m *CodeProjectMutation) ResetField(name string) error {
 		return nil
 	case codeproject.FieldPublishState:
 		m.ResetPublishState()
+		return nil
+	case codeproject.FieldSetupState:
+		m.ResetSetupState()
 		return nil
 	case codeproject.FieldStatus:
 		m.ResetStatus()

@@ -39,6 +39,8 @@ type CodeProject struct {
 	CurrentEnv int `json:"current_env,omitempty"`
 	// PublishState holds the value of the "publish_state" field.
 	PublishState map[string]interface{} `json:"publish_state,omitempty"`
+	// SetupState holds the value of the "setup_state" field.
+	SetupState map[string]interface{} `json:"setup_state,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeproject.Status `json:"status,omitempty"`
 	// Source holds the value of the "source" field.
@@ -63,7 +65,7 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case codeproject.FieldPublishState:
+		case codeproject.FieldPublishState, codeproject.FieldSetupState:
 			values[i] = new([]byte)
 		case codeproject.FieldPrivate:
 			values[i] = new(sql.NullBool)
@@ -156,6 +158,14 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 			} else if value != nil && len(*value) > 0 {
 				if err := json.Unmarshal(*value, &_m.PublishState); err != nil {
 					return fmt.Errorf("unmarshal field publish_state: %w", err)
+				}
+			}
+		case codeproject.FieldSetupState:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field setup_state", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.SetupState); err != nil {
+					return fmt.Errorf("unmarshal field setup_state: %w", err)
 				}
 			}
 		case codeproject.FieldStatus:
@@ -272,6 +282,9 @@ func (_m *CodeProject) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("publish_state=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PublishState))
+	builder.WriteString(", ")
+	builder.WriteString("setup_state=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SetupState))
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))

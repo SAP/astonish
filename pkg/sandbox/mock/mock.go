@@ -80,6 +80,13 @@ type MockBackend struct {
 	NestedDockerErr   error
 	NestedDockerCalls []string
 
+	// ResizeErr is returned by UpdateSessionLimits when non-nil; ResizeCalls
+	// records each call. Capacity is returned by HostCapacity. Gating is via
+	// Caps.SupportsLiveResize (false by default).
+	ResizeErr   error
+	ResizeCalls []ResizeCall
+	Capacity    sandbox.HostCapacity
+
 	// State, keyed by SessionID.
 	sessions map[string]*sandbox.Session
 	ports    map[string]map[int]string    // sessionID → port → proto
@@ -232,6 +239,34 @@ func (m *MockBackend) NestedDockerCallsSnapshot() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.NestedDockerCalls...)
+}
+
+// ResizeCall records one UpdateSessionLimits call.
+type ResizeCall struct {
+	SessionID string
+	Limits    sandbox.ResourceLimits
+}
+
+// UpdateSessionLimits implements sandbox.SessionResizer.
+func (m *MockBackend) UpdateSessionLimits(_ context.Context, sessionID string, l sandbox.ResourceLimits) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ResizeCalls = append(m.ResizeCalls, ResizeCall{SessionID: sessionID, Limits: l})
+	return m.ResizeErr
+}
+
+// HostCapacity implements sandbox.SessionResizer.
+func (m *MockBackend) HostCapacity(context.Context) (sandbox.HostCapacity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Capacity, nil
+}
+
+// ResizeCallsSnapshot returns a copy of the UpdateSessionLimits calls.
+func (m *MockBackend) ResizeCallsSnapshot() []ResizeCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]ResizeCall(nil), m.ResizeCalls...)
 }
 
 func (m *MockBackend) Health(ctx context.Context) (*sandbox.BackendHealth, error) {

@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { buildPath } from '@/hooks/useHashRouter'
 import EnvVersionsCard from './EnvVersionsCard'
+import ProjectResources from './ProjectResources'
 import PublishPipeline from './PublishPipeline'
 import SetupSteps from './SetupSteps'
 import { setPendingTurn } from './pendingTurn'
@@ -273,6 +274,11 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
         )}
 
         <EnvVersionsCard project={project} onRebuild={rebuild} />
+
+        <ProjectResources
+          project={project}
+          onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
+        />
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">

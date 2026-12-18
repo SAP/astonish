@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "title": "How an Astonish Bot Works as an Employee",
+  "preset": "signal-flow",
+  "views": [
+    { "id": "overview", "type": "workflow", "input": "candidate.json" },
+    { "id": "employee", "type": "workflow", "input": "bot-employee-subflow.json" },
+    { "id": "learning", "type": "workflow", "input": "bot-employee-knowledge-lifecycle.json" },
+    { "id": "approval", "type": "lifecycle", "input": "bot-employee-approval-resume.json" },
+    { "id": "progress", "type": "lifecycle", "input": "bot-employee-progress-recovery.json" },
+    { "id": "supervisor", "type": "sequence", "input": "bot-supervisor-lease-reliability.json" },
+    { "id": "delivery", "type": "sequence", "input": "bot-publication-delivery.json" },
+    { "id": "lifecycle", "type": "lifecycle", "input": "bot-lifecycle-home.json" }
+  ],
+  "steps": [
+    {
+      "view": "overview",
+      "title": "Two entry points, one accountable employee",
+      "body": "An owner message and a scheduled occurrence follow different admission paths, but both create a durable, leased Bot run before the employee can work.",
+      "focus": ["ownerMessage", "schedule", "botRun", "employee"],
+      "trace": { "edges": ["message-admit", "interactive-run", "run-chat"], "action": "trace" }
+    },
+    {
+      "view": "employee",
+      "transition": { "from": "overview", "shared": [{ "id": "employee", "targetId": "assignedWork", "label": "Bot Employee" }] },
+      "title": "The employee works privately",
+      "body": "The employee receives the admitted assignment, opens a restricted private worker, records the dispatch, and runs the shared ChatRunner without exposing private worker activity directly to the owner.",
+      "focus": ["assignedWork", "prepareWorker", "journalStart", "chatRunner"],
+      "trace": { "edges": ["assign-prepare", "prepare-start", "start-run"], "action": "trace" }
+    },
+    {
+      "view": "employee",
+      "title": "Only established results return",
+      "body": "The worker returns text, artifacts, and limitations only after the dispatch is settled. Uncertain work remains unsettled rather than being represented as a success.",
+      "focus": ["completion", "employeeResult", "failed", "settleTrace", "parentCommit"],
+      "trace": { "edges": ["run-complete", "completion-result", "result-settle", "settle-parent"], "action": "trace" }
+    },
+    {
+      "view": "learning",
+      "transition": { "from": "employee", "shared": [{ "id": "parentCommit", "targetId": "committedTurn", "label": "Committed result" }] },
+      "title": "A stable job description guides each run",
+      "body": "Every run is bound to a frozen Bot version and one current assignment. History or memory can inform the employee, but current policy, budget, approval, and lease determine what is allowed.",
+      "focus": ["botVersion", "assignment", "authority", "employee"],
+      "trace": { "edges": ["version-assignment", "assignment-authority", "authority-employee"], "action": "trace" }
+    },
+    {
+      "view": "learning",
+      "title": "Learning begins only after commit",
+      "body": "Committed work can produce controlled knowledge extraction and selected memory updates for later recall. This does not silently rewrite the Bot's behavior or grant new authority.",
+      "focus": ["committedTurn", "extract", "knowledge", "memory"],
+      "trace": { "edges": ["employee-commit", "commit-extract", "extract-knowledge", "extract-memory"], "action": "trace" }
+    },
+    {
+      "view": "approval",
+      "transition": { "from": "learning", "shared": [{ "id": "employee", "targetId": "working", "label": "Employee work" }] },
+      "title": "Protected actions wait for exact owner approval",
+      "body": "The employee checkpoints before dispatch. A valid continuation consumes only the saved action once; an uncertain effect is reconciled rather than replayed.",
+      "focus": ["working", "waiting", "execute", "reconcile"],
+      "trace": { "edges": ["working~waiting", "waiting~execute", "execute~reported"], "action": "trace" }
+    },
+    {
+      "view": "progress",
+      "transition": { "from": "approval", "shared": [{ "id": "working", "label": "Working" }] },
+      "title": "Long-running work checkpoints only when settled",
+      "body": "The employee can checkpoint safe progress, pause for an owner or budget boundary, and restore repository-owned context under a fresh lease. Pending or uncertain dispatches cannot be checkpointed.",
+      "focus": ["working", "checkpoint", "suspended", "continue", "unsafe"],
+      "trace": { "edges": ["working~checkpoint", "checkpoint~suspended", "suspended~continue", "continue~working"], "action": "trace" }
+    },
+    {
+      "view": "supervisor",
+      "transition": { "from": "progress", "shared": [{ "id": "continue", "targetId": "daemon", "label": "Fresh continuation" }] },
+      "title": "The supervisor prevents stale work",
+      "body": "The daemon loads durable input, prepares fresh authority and budget, claims and renews a lease, and commits only under the latest fence. Lost authority or a lost lease prevents a late result from committing.",
+      "focus": ["daemon", "store", "ready", "employee"],
+      "trace": { "edges": ["daemon~store", "daemon~ready", "daemon~employee"], "action": "trace" }
+    },
+    {
+      "view": "delivery",
+      "transition": { "from": "supervisor", "shared": [{ "id": "employee", "targetId": "employee", "label": "Employee result" }, { "id": "store", "targetId": "store", "label": "Committed report" }] },
+      "title": "Delivery is a separate, receipt-backed step",
+      "body": "A committed report appears in Bot Home after commit. External notifications are evaluated, claimed for one exact target, and marked delivered only when the provider returns positive evidence.",
+      "focus": ["store", "home", "publisher", "notifier"],
+      "trace": { "edges": ["store~home", "store~publisher", "publisher~notifier"], "action": "trace" }
+    },
+    {
+      "view": "lifecycle",
+      "transition": { "from": "delivery", "shared": [{ "id": "home", "targetId": "homeReady", "label": "Retained Home" }] },
+      "title": "The employee has a controlled lifecycle",
+      "body": "A Bot can be paused, stopped, resumed after revalidation, deleted, or restored before its deadline. Its retained Home is separate from run cleanup and is purged only through authorized retention work.",
+      "focus": ["active", "paused", "stopped", "deleted", "homeReady"],
+      "trace": { "edges": ["active~paused", "paused~stopped", "paused~active", "active~homeReady"], "action": "trace" }
+    }
+  ]
+}

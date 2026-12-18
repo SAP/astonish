@@ -452,6 +452,39 @@ type BackendCapabilities struct {
 	// engine (privileged container plus a Docker data volume kept outside the
 	// overlay). Backends that set it implement NestedDockerBackend.
 	SupportsNestedDocker bool `json:"supports_nested_docker"`
+	// SupportsLiveResize reports that a running session's CPU and memory
+	// limits can be changed in place. Backends that set it implement
+	// SessionResizer.
+	SupportsLiveResize bool `json:"supports_live_resize"`
+}
+
+// HostCapacity is the compute available to sessions on a backend host.
+// Zero fields mean "unknown".
+type HostCapacity struct {
+	CPUs      int `json:"cpus"`
+	MemoryMiB int `json:"memory_mib"`
+}
+
+// SessionResizer is implemented by backends that can change the resource
+// limits of an existing session without recreating it.
+type SessionResizer interface {
+	// UpdateSessionLimits applies the non-zero CPU and memory fields of l to
+	// the session's container and records them so a later recreate keeps
+	// them. A session without a running container only has its stored
+	// limits updated. It is idempotent.
+	UpdateSessionLimits(ctx context.Context, sessionID string, l ResourceLimits) error
+	// HostCapacity reports the CPUs and memory of the host sessions run on.
+	HostCapacity(ctx context.Context) (HostCapacity, error)
+}
+
+// SupportsLiveResize returns the backend's SessionResizer when it both
+// advertises the capability and implements the interface.
+func SupportsLiveResize(b Backend) (SessionResizer, bool) {
+	if b == nil || !b.Capabilities().SupportsLiveResize {
+		return nil, false
+	}
+	r, ok := b.(SessionResizer)
+	return r, ok
 }
 
 // ErrNestedDockerUnsupported is returned when a caller needs Docker inside a

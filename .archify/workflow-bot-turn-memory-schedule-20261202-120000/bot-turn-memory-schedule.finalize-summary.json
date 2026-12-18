@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "189dbf7f3ec448f57bc88db79318d24f5d6341c855e57e6b7c709d23e7c452f3",
+    "bytes": 11862
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html"
+  },
+  "gates": {
+    "validate": "fail",
+    "deliver": "not-run",
+    "check": "not-run",
+    "browser-check": "not-run"
+  },
+  "failedStage": "validate",
+  "diagnostics": [
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"ownerMessage\" and \"schedule\" are less than 8px apart in lane \"owner\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "schedule",
+        "path": "/nodes/1"
+      },
+      "evidence": {
+        "lane": "owner",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "ownerMessage",
+            "rect": {
+              "x": 66,
+              "y": 86,
+              "width": 164,
+              "height": 68
+            }
+          },
+          {
+            "id": "schedule",
+            "rect": {
+              "x": 48,
+              "y": 86,
+              "width": 200,
+              "height": 68
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"homeDelivery\" and \"delivery\" are less than 8px apart in lane \"owner\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "delivery",
+        "path": "/nodes/13"
+      },
+      "evidence": {
+        "lane": "owner",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "homeDelivery",
+            "rect": {
+              "x": 1037.6,
+              "y": 86,
+              "width": 164,
+              "height": 68
+            }
+          },
+          {
+            "id": "delivery",
+            "rect": {
+              "x": 1039.6,
+              "y": 86,
+              "width": 160,
+              "height": 68
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"admission\" and \"scheduler\" are less than 8px apart in lane \"admission\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "scheduler",
+        "path": "/nodes/3"
+      },
+      "evidence": {
+        "lane": "admission",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "admission",
+            "rect": {
+              "x": 168,
+              "y": 219,
+              "width": 200,
+              "height": 68
+            }
+          },
+          {
+            "id": "scheduler",
+            "rect": {
+              "x": 174,
+              "y": 227,
+              "width": 188,
+              "height": 52
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"committedTurn\" and \"knowledge\" are less than 8px apart in lane \"state\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "knowledge",
+        "path": "/nodes/9"
+      },
+      "evidence": {
+        "lane": "state",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "committedTurn",
+            "rect": {
+              "x": 706.8,
+              "y": 495,
+              "width": 200,
+              "height": 52
+            }
+          },
+          {
+            "id": "knowledge",
+            "rect": {
+              "x": 706.8,
+              "y": 487,
+              "width": 200,
+              "height": 68
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"memory\" and \"outbox\" are less than 8px apart in lane \"state\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "outbox",
+        "path": "/nodes/12"
+      },
+      "evidence": {
+        "lane": "state",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "memory",
+            "rect": {
+              "x": 1025.6,
+              "y": 487,
+              "width": 188,
+              "height": 68
+            }
+          },
+          {
+            "id": "outbox",
+            "rect": {
+              "x": 1025.6,
+              "y": 487,
+              "width": 188,
+              "height": 68
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"chatRuntime\" and \"recall\" are less than 8px apart in lane \"runtime\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "recall",
+        "path": "/nodes/7"
+      },
+      "evidence": {
+        "lane": "runtime",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "chatRuntime",
+            "rect": {
+              "x": 586.8,
+              "y": 353,
+              "width": 200,
+              "height": 68
+            }
+          },
+          {
+            "id": "recall",
+            "rect": {
+              "x": 630.8,
+              "y": 353,
+              "width": 112,
+              "height": 68
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 6,
+    "shown": 6,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "network",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 758,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "nextAction": {
+    "action": "edit-in-place",
+    "candidate": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "constraint": "Preserve unaffected semantics and geometry; apply each diagnostic's supportedFixes, or the fix its message names, and do not replace the whole candidate.",
+    "then": "finalize-once"
+  }
+}

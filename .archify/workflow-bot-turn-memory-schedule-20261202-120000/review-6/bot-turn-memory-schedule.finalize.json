@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T19:40:07.283Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "ebbe1d989cb6e3e5f48daacba1e5e294c50aaee7197d88a82e32393c0605a401",
+    "bytes": 8747
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "13a23877-7662-49aa-a811-f1b890380d3d",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "error": "Workflow layout validation failed:\n- [composition/proper-crossing] showcase workflow edges[3] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[4] id \"run-chat\" \"botRun\" -> \"chatRuntime\" at [396, 448] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+        "diagnostics": [
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[3] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[4] id \"run-chat\" \"botRun\" -> \"chatRuntime\" at [396, 448] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 3,
+              "id": "scheduled-run",
+              "from": "scheduledAdmission",
+              "to": "botRun"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 4,
+                "id": "run-chat",
+                "from": "botRun",
+                "to": "chatRuntime"
+              },
+              "point": [
+                396,
+                448
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[3] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[4] id \"run-chat\" \"botRun\" -> \"chatRuntime\" at [396, 448] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 3,
+        "id": "scheduled-run",
+        "from": "scheduledAdmission",
+        "to": "botRun"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 4,
+          "id": "run-chat",
+          "from": "botRun",
+          "to": "chatRuntime"
+        },
+        "point": [
+          396,
+          448
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/review-6/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/review-6/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T19:40:08.193Z",
+  "durationMs": 909,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

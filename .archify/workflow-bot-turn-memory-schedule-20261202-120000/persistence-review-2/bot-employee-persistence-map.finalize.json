@@ -1,0 +1,1061 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "dataflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T20:40:59.554Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+    "sha256": "a14cbf550e1d7b24411fc830b490a378eb3e1464f8dc612fa0c3b310fcd377bf",
+    "bytes": 8000
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "dataflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "4dc2047d-972a-4318-871e-ecf568703f9b",
+        "stage": "render",
+        "type": "dataflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html",
+        "error": "Data-flow layout validation failed:\n- Node \"versionEditor\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].\n- Node \"skillDir\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].\n- Node \"employee\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].\n- Flow \"save version\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.\n- Flow \"persist body\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.\n- Flow \"read SKILL.md\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.\n- Flow \"parse definition\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.\n- Flow \"write request\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.\n- [clean-flow/edge-through-node] dataflow flows[9] id \"record-work\" \"employee\" -> \"records\" crosses node \"fileGuard\" (unrelated to this relationship) on segment 0 [192, 613] -> [438, 613] (2px clearance) — adjust fromSide/toSide, set route/via or channelX/channelY, or move the node to another stage/row.\n- [composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.\n- [composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.\n- Label \"guarded write\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"fileGuard\" rect: [223, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)\n- Label \"guarded write\" overlaps node \"records\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"records\" rect: [438, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)\n- Label \"read bootstrap\" overlaps node \"skillDefinition\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [595, 360, 81, 27]\n  node \"skillDefinition\" rect: [438, 356, 184, 58]\n  Suggested fix: set labelAt [636, 429] or set labelDx 1 with labelDy 59 (below); or set labelAt [636, 336] or set labelDx 1 with labelDy -34 (above)\n- [composition/label-route-clearance] showcase dataflow label \"guarded write\" on flows[7] id \"home-write\" \"fileGuard\" -> \"homeFiles\" label \"guarded write\" is 0px from flows[9] id \"record-work\" \"employee\" -> \"records\" label \"commit result\" segment 0 [192, 613] -> [438, 613] (label rect [355, 592, 135, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [595, 360, 81, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" segment 1 [635.5, 613] -> [635.5, 280] (label rect [595, 360, 81, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [593, 426, 86, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" segment 1 [635.5, 499] -> [635.5, 262] (label rect [593, 426, 86, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+        "diagnostics": [
+          {
+            "code": "clean-flow/edge-through-node",
+            "severity": "error",
+            "message": "[clean-flow/edge-through-node] dataflow flows[9] id \"record-work\" \"employee\" -> \"records\" crosses node \"fileGuard\" (unrelated to this relationship) on segment 0 [192, 613] -> [438, 613] (2px clearance) — adjust fromSide/toSide, set route/via or channelX/channelY, or move the node to another stage/row.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 9,
+              "id": "record-work",
+              "from": "employee",
+              "to": "records"
+            },
+            "evidence": {
+              "obstacleKind": "node",
+              "obstacleId": "fileGuard",
+              "segmentIndex": 0,
+              "from": [
+                192,
+                613
+              ],
+              "to": [
+                438,
+                613
+              ],
+              "clearancePx": 2
+            },
+            "supportedFixes": [
+              "adjust fromSide/toSide, set route/via or channelX/channelY, or move the node to another stage/row"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 5,
+              "id": "skill-recall",
+              "from": "skillDefinition",
+              "to": "methodRecall"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 8,
+                "id": "home-read",
+                "from": "homeFiles",
+                "to": "nextPrompt"
+              },
+              "point": [
+                635.5,
+                442
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 5,
+              "id": "skill-recall",
+              "from": "skillDefinition",
+              "to": "methodRecall"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 10,
+                "id": "record-read",
+                "from": "records",
+                "to": "nextPrompt"
+              },
+              "point": [
+                635.5,
+                442
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"guarded write\" on flows[7] id \"home-write\" \"fileGuard\" -> \"homeFiles\" label \"guarded write\" is 0px from flows[9] id \"record-work\" \"employee\" -> \"records\" label \"commit result\" segment 0 [192, 613] -> [438, 613] (label rect [355, 592, 135, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 7,
+              "id": "home-write",
+              "from": "fileGuard",
+              "to": "homeFiles"
+            },
+            "evidence": {
+              "label": "guarded write",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 9,
+                "id": "record-work",
+                "from": "employee",
+                "to": "records"
+              },
+              "segmentIndex": 0,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "home-write",
+                  "from": "fileGuard",
+                  "to": "homeFiles",
+                  "label": "guarded write",
+                  "classification": "create or expected digest",
+                  "variant": "security",
+                  "route": "straight"
+                },
+                "relationIndex": 7,
+                "label": "guarded write",
+                "x": 355.25,
+                "y": 592,
+                "width": 134.5,
+                "height": 27,
+                "lx": 422.5,
+                "ly": 603
+              },
+              "from": [
+                192,
+                613
+              ],
+              "to": [
+                438,
+                613
+              ]
+            },
+            "supportedFixes": [
+              "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [595, 360, 81, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 8,
+              "id": "home-read",
+              "from": "homeFiles",
+              "to": "nextPrompt"
+            },
+            "evidence": {
+              "label": "read bootstrap",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 5,
+                "id": "skill-recall",
+                "from": "skillDefinition",
+                "to": "methodRecall"
+              },
+              "segmentIndex": 0,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "home-read",
+                  "from": "homeFiles",
+                  "to": "nextPrompt",
+                  "label": "read bootstrap",
+                  "classification": "critical files",
+                  "variant": "default"
+                },
+                "relationIndex": 8,
+                "label": "read bootstrap",
+                "x": 595.2,
+                "y": 359.5,
+                "width": 80.6,
+                "height": 27,
+                "lx": 635.5,
+                "ly": 370.5
+              },
+              "from": [
+                622,
+                385
+              ],
+              "to": [
+                649,
+                499
+              ]
+            },
+            "supportedFixes": [
+              "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" segment 1 [635.5, 613] -> [635.5, 280] (label rect [595, 360, 81, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 8,
+              "id": "home-read",
+              "from": "homeFiles",
+              "to": "nextPrompt"
+            },
+            "evidence": {
+              "label": "read bootstrap",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 10,
+                "id": "record-read",
+                "from": "records",
+                "to": "nextPrompt"
+              },
+              "segmentIndex": 1,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "home-read",
+                  "from": "homeFiles",
+                  "to": "nextPrompt",
+                  "label": "read bootstrap",
+                  "classification": "critical files",
+                  "variant": "default"
+                },
+                "relationIndex": 8,
+                "label": "read bootstrap",
+                "x": 595.2,
+                "y": 359.5,
+                "width": 80.6,
+                "height": 27,
+                "lx": 635.5,
+                "ly": 370.5
+              },
+              "from": [
+                635.5,
+                613
+              ],
+              "to": [
+                635.5,
+                280
+              ]
+            },
+            "supportedFixes": [
+              "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [593, 426, 86, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 10,
+              "id": "record-read",
+              "from": "records",
+              "to": "nextPrompt"
+            },
+            "evidence": {
+              "label": "recall history",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 5,
+                "id": "skill-recall",
+                "from": "skillDefinition",
+                "to": "methodRecall"
+              },
+              "segmentIndex": 0,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "record-read",
+                  "from": "records",
+                  "to": "nextPrompt",
+                  "label": "recall history",
+                  "classification": "bounded context",
+                  "variant": "dashed"
+                },
+                "relationIndex": 10,
+                "label": "recall history",
+                "x": 592.75,
+                "y": 425.5,
+                "width": 85.5,
+                "height": 27,
+                "lx": 635.5,
+                "ly": 436.5
+              },
+              "from": [
+                622,
+                385
+              ],
+              "to": [
+                649,
+                499
+              ]
+            },
+            "supportedFixes": [
+              "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" segment 1 [635.5, 499] -> [635.5, 262] (label rect [593, 426, 86, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 10,
+              "id": "record-read",
+              "from": "records",
+              "to": "nextPrompt"
+            },
+            "evidence": {
+              "label": "recall history",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 8,
+                "id": "home-read",
+                "from": "homeFiles",
+                "to": "nextPrompt"
+              },
+              "segmentIndex": 1,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "record-read",
+                  "from": "records",
+                  "to": "nextPrompt",
+                  "label": "recall history",
+                  "classification": "bounded context",
+                  "variant": "dashed"
+                },
+                "relationIndex": 10,
+                "label": "recall history",
+                "x": 592.75,
+                "y": 425.5,
+                "width": 85.5,
+                "height": 27,
+                "lx": 635.5,
+                "ly": 436.5
+              },
+              "from": [
+                635.5,
+                499
+              ],
+              "to": [
+                635.5,
+                262
+              ]
+            },
+            "supportedFixes": [
+              "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"versionEditor\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"skillDir\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"employee\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Flow \"save version\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Flow \"persist body\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Flow \"read SKILL.md\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Flow \"parse definition\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Flow \"write request\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"guarded write\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"fileGuard\" rect: [223, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"guarded write\" overlaps node \"records\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"records\" rect: [438, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"read bootstrap\" overlaps node \"skillDefinition\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [595, 360, 81, 27]\n  node \"skillDefinition\" rect: [438, 356, 184, 58]\n  Suggested fix: set labelAt [636, 429] or set labelDx 1 with labelDy 59 (below); or set labelAt [636, 336] or set labelDx 1 with labelDy -34 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "clean-flow/edge-through-node",
+      "severity": "error",
+      "message": "[clean-flow/edge-through-node] dataflow flows[9] id \"record-work\" \"employee\" -> \"records\" crosses node \"fileGuard\" (unrelated to this relationship) on segment 0 [192, 613] -> [438, 613] (2px clearance) — adjust fromSide/toSide, set route/via or channelX/channelY, or move the node to another stage/row.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 9,
+        "id": "record-work",
+        "from": "employee",
+        "to": "records"
+      },
+      "evidence": {
+        "obstacleKind": "node",
+        "obstacleId": "fileGuard",
+        "segmentIndex": 0,
+        "from": [
+          192,
+          613
+        ],
+        "to": [
+          438,
+          613
+        ],
+        "clearancePx": 2
+      },
+      "supportedFixes": [
+        "adjust fromSide/toSide, set route/via or channelX/channelY, or move the node to another stage/row"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 5,
+        "id": "skill-recall",
+        "from": "skillDefinition",
+        "to": "methodRecall"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 8,
+          "id": "home-read",
+          "from": "homeFiles",
+          "to": "nextPrompt"
+        },
+        "point": [
+          635.5,
+          442
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase dataflow flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" crosses flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" at [635.5, 442] (segments 0 and 1) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 5,
+        "id": "skill-recall",
+        "from": "skillDefinition",
+        "to": "methodRecall"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 10,
+          "id": "record-read",
+          "from": "records",
+          "to": "nextPrompt"
+        },
+        "point": [
+          635.5,
+          442
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust route/via or channelX/channelY so the flows use separate stage corridors"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"guarded write\" on flows[7] id \"home-write\" \"fileGuard\" -> \"homeFiles\" label \"guarded write\" is 0px from flows[9] id \"record-work\" \"employee\" -> \"records\" label \"commit result\" segment 0 [192, 613] -> [438, 613] (label rect [355, 592, 135, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 7,
+        "id": "home-write",
+        "from": "fileGuard",
+        "to": "homeFiles"
+      },
+      "evidence": {
+        "label": "guarded write",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 9,
+          "id": "record-work",
+          "from": "employee",
+          "to": "records"
+        },
+        "segmentIndex": 0,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "home-write",
+            "from": "fileGuard",
+            "to": "homeFiles",
+            "label": "guarded write",
+            "classification": "create or expected digest",
+            "variant": "security",
+            "route": "straight"
+          },
+          "relationIndex": 7,
+          "label": "guarded write",
+          "x": 355.25,
+          "y": 592,
+          "width": 134.5,
+          "height": 27,
+          "lx": 422.5,
+          "ly": 603
+        },
+        "from": [
+          192,
+          613
+        ],
+        "to": [
+          438,
+          613
+        ]
+      },
+      "supportedFixes": [
+        "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [595, 360, 81, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 8,
+        "id": "home-read",
+        "from": "homeFiles",
+        "to": "nextPrompt"
+      },
+      "evidence": {
+        "label": "read bootstrap",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 5,
+          "id": "skill-recall",
+          "from": "skillDefinition",
+          "to": "methodRecall"
+        },
+        "segmentIndex": 0,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "home-read",
+            "from": "homeFiles",
+            "to": "nextPrompt",
+            "label": "read bootstrap",
+            "classification": "critical files",
+            "variant": "default"
+          },
+          "relationIndex": 8,
+          "label": "read bootstrap",
+          "x": 595.2,
+          "y": 359.5,
+          "width": 80.6,
+          "height": 27,
+          "lx": 635.5,
+          "ly": 370.5
+        },
+        "from": [
+          622,
+          385
+        ],
+        "to": [
+          649,
+          499
+        ]
+      },
+      "supportedFixes": [
+        "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"read bootstrap\" on flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" is 0px from flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" segment 1 [635.5, 613] -> [635.5, 280] (label rect [595, 360, 81, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 8,
+        "id": "home-read",
+        "from": "homeFiles",
+        "to": "nextPrompt"
+      },
+      "evidence": {
+        "label": "read bootstrap",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 10,
+          "id": "record-read",
+          "from": "records",
+          "to": "nextPrompt"
+        },
+        "segmentIndex": 1,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "home-read",
+            "from": "homeFiles",
+            "to": "nextPrompt",
+            "label": "read bootstrap",
+            "classification": "critical files",
+            "variant": "default"
+          },
+          "relationIndex": 8,
+          "label": "read bootstrap",
+          "x": 595.2,
+          "y": 359.5,
+          "width": 80.6,
+          "height": 27,
+          "lx": 635.5,
+          "ly": 370.5
+        },
+        "from": [
+          635.5,
+          613
+        ],
+        "to": [
+          635.5,
+          280
+        ]
+      },
+      "supportedFixes": [
+        "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[5] id \"skill-recall\" \"skillDefinition\" -> \"methodRecall\" label \"use method\" segment 0 [622, 385] -> [649, 499] (label rect [593, 426, 86, 27]; minimum 4px) — if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 10,
+        "id": "record-read",
+        "from": "records",
+        "to": "nextPrompt"
+      },
+      "evidence": {
+        "label": "recall history",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 5,
+          "id": "skill-recall",
+          "from": "skillDefinition",
+          "to": "methodRecall"
+        },
+        "segmentIndex": 0,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "record-read",
+            "from": "records",
+            "to": "nextPrompt",
+            "label": "recall history",
+            "classification": "bounded context",
+            "variant": "dashed"
+          },
+          "relationIndex": 10,
+          "label": "recall history",
+          "x": 592.75,
+          "y": 425.5,
+          "width": 85.5,
+          "height": 27,
+          "lx": 635.5,
+          "ly": 436.5
+        },
+        "from": [
+          622,
+          385
+        ],
+        "to": [
+          649,
+          499
+        ]
+      },
+      "supportedFixes": [
+        "if the authored route are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"recall history\" on flows[10] id \"record-read\" \"records\" -> \"nextPrompt\" label \"recall history\" is 0px from flows[8] id \"home-read\" \"homeFiles\" -> \"nextPrompt\" label \"read bootstrap\" segment 1 [635.5, 499] -> [635.5, 262] (label rect [593, 426, 86, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 10,
+        "id": "record-read",
+        "from": "records",
+        "to": "nextPrompt"
+      },
+      "evidence": {
+        "label": "recall history",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 8,
+          "id": "home-read",
+          "from": "homeFiles",
+          "to": "nextPrompt"
+        },
+        "segmentIndex": 1,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "record-read",
+            "from": "records",
+            "to": "nextPrompt",
+            "label": "recall history",
+            "classification": "bounded context",
+            "variant": "dashed"
+          },
+          "relationIndex": 10,
+          "label": "recall history",
+          "x": 592.75,
+          "y": 425.5,
+          "width": 85.5,
+          "height": 27,
+          "lx": 635.5,
+          "ly": 436.5
+        },
+        "from": [
+          635.5,
+          499
+        ],
+        "to": [
+          635.5,
+          262
+        ]
+      },
+      "supportedFixes": [
+        "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"versionEditor\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"skillDir\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"employee\" exceeds the horizontal bounds of the viewBox — reduce node.width or increase meta.viewBox[0].",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Flow \"save version\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Flow \"persist body\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Flow \"read SKILL.md\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Flow \"parse definition\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Flow \"write request\" is too short (31px; minimum 34px) — route it through a channel or spread its nodes.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"guarded write\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"fileGuard\" rect: [223, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"guarded write\" overlaps node \"records\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [355, 592, 135, 27]\n  node \"records\" rect: [438, 584, 184, 58]\n  Suggested fix: set labelAt [423, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [423, 564] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"read bootstrap\" overlaps node \"skillDefinition\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [595, 360, 81, 27]\n  node \"skillDefinition\" rect: [438, 356, 184, 58]\n  Suggested fix: set labelAt [636, 429] or set labelDx 1 with labelDy 59 (below); or set labelAt [636, 336] or set labelDx 1 with labelDy -34 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-2/bot-employee-persistence-map.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-2/bot-employee-persistence-map.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T20:40:59.833Z",
+  "durationMs": 279,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

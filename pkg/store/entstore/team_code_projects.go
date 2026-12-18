@@ -66,6 +66,30 @@ func codeSetupStateFromMap(m map[string]any) store.CodeSetupState {
 	return st
 }
 
+func codeResourcesToMap(r store.CodeResources) map[string]any {
+	out := map[string]any{}
+	if r.MemoryMiB > 0 {
+		out["memoryMiB"] = r.MemoryMiB
+	}
+	if r.CPUs > 0 {
+		out["cpus"] = r.CPUs
+	}
+	return out
+}
+
+func codeResourcesFromMap(m map[string]any) store.CodeResources {
+	var r store.CodeResources
+	if len(m) == 0 {
+		return r
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return r
+	}
+	_ = json.Unmarshal(raw, &r)
+	return r
+}
+
 func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	var st store.CodePublishState
 	if len(m) == 0 {
@@ -107,6 +131,7 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.Status = store.CodeProjectStatus(row.Status)
 	p.Publish = codePublishStateFromMap(row.PublishState)
 	p.Setup = codeSetupStateFromMap(row.SetupState)
+	p.Resources = codeResourcesFromMap(row.Resources)
 	p.Source = store.CodeProjectSource(row.Source)
 	if p.Source == "" {
 		p.Source = store.CodeSourcePublish
@@ -162,6 +187,7 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
 		SetSetupState(setup).
+		SetResources(codeResourcesToMap(p.Resources)).
 		SetStatus(codeProjectStatus(p.Status)).
 		SetSource(codeProjectSource(p.Source)).
 		SetRemoteSha(p.RemoteSHA).
@@ -239,6 +265,7 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
 		SetSetupState(setup).
+		SetResources(codeResourcesToMap(p.Resources)).
 		SetOriginSessionID(p.OriginSessionID).
 		SetRepoOwner(p.RepoOwner).
 		SetRepoName(p.RepoName).

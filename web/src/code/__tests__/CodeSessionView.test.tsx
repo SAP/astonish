@@ -117,6 +117,28 @@ describe('CodeSessionView', () => {
     expect(screen.queryByRole('button', { name: /Publish to GitHub/ })).not.toBeInTheDocument()
   })
 
+  it('renders the setup checklist without an Approve button', () => {
+    chat.messages = [{
+      type: 'plan', goal: 'Set up the environment — astonish',
+      steps: [
+        { name: 'install-go', description: 'Install Go 1.26.1', status: 'pending' },
+        { name: 'setup', description: 'Run astonish setup', status: 'pending' },
+      ],
+      snapshot: {
+        plan_id: 'setup-checklist-s1', revision: 1, sequence: 1, goal: 'Set up the environment — astonish',
+        document: { lifecycle: 'executing' },
+        steps: [
+          { name: 'install-go', description: 'Install Go 1.26.1', status: 'pending' },
+          { name: 'setup', description: 'Run astonish setup', status: 'pending' },
+        ],
+      },
+    } as unknown as PlanMessage]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByText('Install Go 1.26.1')).toBeInTheDocument()
+    expect(screen.getByText('Run astonish setup')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Approve plan/ })).toBeNull()
+  })
+
   it('approving the plan card calls approvePlan', async () => {
     chat.messages = [{
       type: 'plan', goal: 'Add index.html', context: 'ctx',

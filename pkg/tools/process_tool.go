@@ -24,6 +24,9 @@ type ProcessReadResult struct {
 }
 
 func processRead(_ tool.Context, args ProcessReadArgs) (ProcessReadResult, error) {
+	if d := detachedManager(); d != nil {
+		return d.Read(args.SessionID, args.Offset)
+	}
 	pm := GetProcessManager()
 	sess := pm.Get(args.SessionID)
 	if sess == nil {
@@ -71,6 +74,9 @@ type ProcessWriteResult struct {
 }
 
 func processWrite(_ tool.Context, args ProcessWriteArgs) (ProcessWriteResult, error) {
+	if d := detachedManager(); d != nil {
+		return d.Write(args.SessionID, normalizeProcessInput(args.Input))
+	}
 	pm := GetProcessManager()
 	sess := pm.Get(args.SessionID)
 	if sess == nil {
@@ -88,14 +94,7 @@ func processWrite(_ tool.Context, args ProcessWriteArgs) (ProcessWriteResult, er
 	// two-character string `\n`) instead of actual control characters.
 	// Convert the literal `\n` to a real newline so that interactive prompts
 	// (e.g., SSH password) receive proper keypresses.
-	input := strings.ReplaceAll(args.Input, `\n`, "\n")
-
-	// Ensure input ends with a newline so the Enter keypress is always sent.
-	// Some models omit the trailing \n despite the schema instruction, which
-	// causes interactive prompts (e.g., SSH password) to hang indefinitely.
-	if len(input) > 0 && !strings.HasSuffix(input, "\n") {
-		input += "\n"
-	}
+	input := normalizeProcessInput(args.Input)
 
 	n, err := sess.Write([]byte(input))
 	if err != nil {
@@ -128,6 +127,18 @@ func processWrite(_ tool.Context, args ProcessWriteArgs) (ProcessWriteResult, er
 	return result, nil
 }
 
+// normalizeProcessInput converts literal "\n" escapes to newlines and makes
+// sure the input ends with one, so the Enter keypress is always sent. Some
+// models send the two-character `\n` or omit the trailing newline, which
+// leaves interactive prompts (e.g. SSH password) hanging.
+func normalizeProcessInput(in string) string {
+	input := strings.ReplaceAll(in, `\n`, "\n")
+	if len(input) > 0 && !strings.HasSuffix(input, "\n") {
+		input += "\n"
+	}
+	return input
+}
+
 // --- process_list tool ---
 
 type ProcessListArgs struct {
@@ -149,6 +160,9 @@ type ProcessListResult struct {
 }
 
 func processList(_ tool.Context, args ProcessListArgs) (ProcessListResult, error) {
+	if d := detachedManager(); d != nil {
+		return d.List(args.Filter), nil
+	}
 	pm := GetProcessManager()
 	sessions := pm.List()
 
@@ -196,6 +210,9 @@ type ProcessKillResult struct {
 }
 
 func processKill(_ tool.Context, args ProcessKillArgs) (ProcessKillResult, error) {
+	if d := detachedManager(); d != nil {
+		return d.Kill(args.SessionID)
+	}
 	pm := GetProcessManager()
 	sess := pm.Get(args.SessionID)
 	if sess == nil {

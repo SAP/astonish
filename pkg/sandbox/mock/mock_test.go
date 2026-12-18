@@ -511,3 +511,25 @@ func TestMockBackend_HealthDetailsShape(t *testing.T) {
 		t.Errorf("Health Details backend = %q, want mock", h.Details["backend"])
 	}
 }
+
+func TestMockSessionResizer(t *testing.T) {
+	m := mock.New()
+	if _, ok := sandbox.SupportsLiveResize(m); ok {
+		t.Fatal("live resize must be gated off by default")
+	}
+	m.Caps.SupportsLiveResize = true
+	m.Capacity = sandbox.HostCapacity{CPUs: 4, MemoryMiB: 8192}
+	r, ok := sandbox.SupportsLiveResize(m)
+	if !ok {
+		t.Fatal("expected SessionResizer")
+	}
+	if err := r.UpdateSessionLimits(context.Background(), "s", sandbox.ResourceLimits{CPUs: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := m.ResizeCallsSnapshot(); len(calls) != 1 || calls[0].Limits.CPUs != 2 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if c, _ := r.HostCapacity(context.Background()); c.CPUs != 4 {
+		t.Fatalf("capacity = %+v", c)
+	}
+}

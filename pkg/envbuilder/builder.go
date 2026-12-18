@@ -67,6 +67,9 @@ type Options struct {
 	Log          func(step, line string)
 	OrgSlug      string
 	TeamSlug     string
+	// Limits sizes the builder and prover sessions (Code Cloud per-project
+	// resources). Zero fields use the backend default.
+	Limits sandbox.ResourceLimits
 }
 
 // BuildResult is the outcome of a successful Build.
@@ -209,6 +212,7 @@ func (o Options) startSession(ctx context.Context, r *runner, id string, chain [
 		OrgSlug:    o.OrgSlug,
 		TeamSlug:   o.TeamSlug,
 		Labels:     o.labels(purpose),
+		Limits:     o.Limits,
 	})
 	if err != nil {
 		return fmt.Errorf("envbuilder: create session: %s", r.scrub(err.Error()))

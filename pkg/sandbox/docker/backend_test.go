@@ -177,6 +177,12 @@ func TestCapabilities(t *testing.T) {
 	if _, ok := sandbox.SupportsNestedDocker(b); !ok {
 		t.Error("docker backend must implement sandbox.NestedDockerBackend")
 	}
+	if !caps.SupportsLiveResize {
+		t.Error("expected SupportsLiveResize = true")
+	}
+	if _, ok := sandbox.SupportsLiveResize(b); !ok {
+		t.Error("docker backend must implement sandbox.SessionResizer")
+	}
 }
 
 func TestServerArchitecture(t *testing.T) {

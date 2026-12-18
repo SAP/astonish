@@ -152,6 +152,12 @@ func (_c *CodeProjectCreate) SetSetupState(v map[string]interface{}) *CodeProjec
 	return _c
 }
 
+// SetResources sets the "resources" field.
+func (_c *CodeProjectCreate) SetResources(v map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetResources(v)
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *CodeProjectCreate) SetStatus(v codeproject.Status) *CodeProjectCreate {
 	_c.mutation.SetStatus(v)
@@ -521,6 +527,10 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SetupState(); ok {
 		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
 		_node.SetupState = value
+	}
+	if value, ok := _c.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+		_node.Resources = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

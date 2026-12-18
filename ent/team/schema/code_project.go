@@ -44,6 +44,8 @@ func (CodeProject) Fields() []ent.Field {
 			Optional(),
 		field.JSON("setup_state", map[string]any{}).
 			Optional(),
+		field.JSON("resources", map[string]any{}).
+			Optional(),
 		field.Enum("status").
 			Values("publishing", "ready", "failed", "awaiting_merge").
 			Default("publishing"),

@@ -384,8 +384,29 @@ export interface CodeProject {
   pushError?: string
   /** Repo map and optional setup steps; absent on older servers. */
   setup?: CodeProjectSetup
+  /** Session memory/CPU sizing; absent on older servers. */
+  resources?: CodeProjectResources
   createdAt: string
   updatedAt: string
+}
+
+/** Project session sizing. memoryMiB/cpus 0 = use the default. Max 0 = unknown host. */
+export interface CodeProjectResources {
+  memoryMiB: number
+  cpus: number
+  defaultMemoryMiB: number
+  defaultCpus: number
+  maxMemoryMiB: number
+  maxCpus: number
+  liveResize: boolean
+}
+
+export interface CodeProjectResourcesResult {
+  project: CodeProject
+  /** Running sessions resized in place. */
+  applied: number
+  failed: number
+  liveResize: boolean
 }
 
 export interface CodeGitHubRepo {
@@ -443,6 +464,14 @@ export async function cancelCodeProject(id: string): Promise<CodeProject> {
 }
 
 /** Starts a rebuild of the project's env from the default branch tip (202). */
+export async function updateProjectResources(id: string, resources: { memoryMiB: number; cpus: number }): Promise<CodeProjectResourcesResult> {
+  return json<CodeProjectResourcesResult>(await teamFetch(projectPath(id, '/resources'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(resources),
+  }))
+}
+
 export async function rebuildCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/rebuild'), { method: 'POST' }))
 }
@@ -652,3 +681,41 @@ export const commitCodeGit = (id: string, message: string, opts: { all?: boolean
   gitWrite(id, 'commit', { message, ...opts })
 export const checkoutCodeGit = (id: string, branch: string, create = false) => gitWrite(id, 'checkout', { branch, create })
 export const initCodeGit = (id: string) => gitWrite(id, 'init')
+
+// ── Services (named long-running processes in a session) ──────────────────
+
+export type CodeServiceStatus = 'running' | 'exited' | 'stopped'
+export type CodeServiceAction = 'start' | 'stop' | 'restart'
+
+export interface CodeService {
+  name: string
+  status: CodeServiceStatus
+  command: string
+  pid?: number
+  port?: number
+  /** Unix seconds as a string. */
+  startedAt?: string
+  exitCode?: number
+}
+
+export async function listCodeServices(id: string): Promise<CodeService[]> {
+  const data = await json<{ services: CodeService[] | null }>(await teamFetch(sessionPath(id, '/services')))
+  return data.services ?? []
+}
+
+export async function startCodeService(id: string, req: { name: string; command: string; cwd?: string; port?: number }): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(id, '/services'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req),
+  }))
+  return data.service
+}
+
+export async function controlCodeService(id: string, name: string, action: CodeServiceAction): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(id, `/services/${encodeURIComponent(name)}/${action}`), { method: 'POST' }))
+  return data.service
+}
+
+export async function fetchCodeServiceLogs(id: string, name: string, tail = 200): Promise<string> {
+  const data = await json<{ log: string }>(await teamFetch(sessionPath(id, `/services/${encodeURIComponent(name)}/logs?tail=${tail}`)))
+  return data.log ?? ''
+}

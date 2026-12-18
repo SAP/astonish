@@ -201,7 +201,7 @@ func TestCodeSetupContextForStepSession(t *testing.T) {
 		t.Fatalf("docker question missing:\n%s", ctx)
 	}
 	ctx := CodeCloudSetupContext(step, cur, "/root/workspace", true)
-	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "Do not commit, push", "astonish/environment-", "ask the user", "there is no time limit"} {
+	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "Do not commit, push", "astonish/environment-", "ask the user", "there is no time limit", "setup_checklist", "ask_user", "service_start", "astonish setup", "Makefile", "astonish-service start"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
 		}
@@ -431,7 +431,7 @@ func TestCodeSetupSessionHasNoGitPushTool(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
 	var names []string
-	for _, tl := range codeCloudNativeTools(req, true, pool, sid) {
+	for _, tl := range codeCloudNativeTools(req, true, pool, sid, nil) {
 		names = append(names, tl.Name())
 	}
 	joined := strings.Join(names, ",")
@@ -440,7 +440,7 @@ func TestCodeSetupSessionHasNoGitPushTool(t *testing.T) {
 	}
 	plain := decodeCodeSession(t, e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil))
 	names = nil
-	for _, tl := range codeCloudNativeTools(req, true, pool, plain.ID) {
+	for _, tl := range codeCloudNativeTools(req, true, pool, plain.ID, nil) {
 		names = append(names, tl.Name())
 	}
 	if !strings.Contains(strings.Join(names, ","), "git_push") {

@@ -287,4 +287,15 @@ describe('ProjectView', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Rebuild/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('a pipeline is already running')
   })
+
+  it('shows the Resources card when the server reports sizing', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready',
+      resources: { memoryMiB: 4096, cpus: 0, defaultMemoryMiB: 2048, defaultCpus: 2, maxMemoryMiB: 15872, maxCpus: 8, liveResize: true },
+    }))
+    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
+    const card = await screen.findByTestId('project-resources')
+    expect(within(card).getByLabelText('Memory')).toHaveValue('4096')
+    expect(within(card).getByLabelText('CPUs')).toHaveValue('0')
+  })
 })

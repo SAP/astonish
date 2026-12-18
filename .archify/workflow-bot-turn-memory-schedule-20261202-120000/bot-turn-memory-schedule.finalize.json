@@ -1,0 +1,511 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T19:38:02.026Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "189dbf7f3ec448f57bc88db79318d24f5d6341c855e57e6b7c709d23e7c452f3",
+    "bytes": 11862
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "06df9167-e517-40c6-bece-e1da17980872",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "error": "Workflow node overlap:\n- Workflow nodes \"ownerMessage\" and \"schedule\" are less than 8px apart in lane \"owner\".\n- Workflow nodes \"homeDelivery\" and \"delivery\" are less than 8px apart in lane \"owner\".\n- Workflow nodes \"admission\" and \"scheduler\" are less than 8px apart in lane \"admission\".\n- Workflow nodes \"committedTurn\" and \"knowledge\" are less than 8px apart in lane \"state\".\n- Workflow nodes \"memory\" and \"outbox\" are less than 8px apart in lane \"state\".\n- Workflow nodes \"chatRuntime\" and \"recall\" are less than 8px apart in lane \"runtime\".",
+        "diagnostics": [
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"ownerMessage\" and \"schedule\" are less than 8px apart in lane \"owner\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "schedule",
+              "path": "/nodes/1"
+            },
+            "evidence": {
+              "lane": "owner",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "ownerMessage",
+                  "rect": {
+                    "x": 66,
+                    "y": 86,
+                    "width": 164,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "schedule",
+                  "rect": {
+                    "x": 48,
+                    "y": 86,
+                    "width": 200,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          },
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"homeDelivery\" and \"delivery\" are less than 8px apart in lane \"owner\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "delivery",
+              "path": "/nodes/13"
+            },
+            "evidence": {
+              "lane": "owner",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "homeDelivery",
+                  "rect": {
+                    "x": 1037.6,
+                    "y": 86,
+                    "width": 164,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "delivery",
+                  "rect": {
+                    "x": 1039.6,
+                    "y": 86,
+                    "width": 160,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          },
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"admission\" and \"scheduler\" are less than 8px apart in lane \"admission\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "scheduler",
+              "path": "/nodes/3"
+            },
+            "evidence": {
+              "lane": "admission",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "admission",
+                  "rect": {
+                    "x": 168,
+                    "y": 219,
+                    "width": 200,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "scheduler",
+                  "rect": {
+                    "x": 174,
+                    "y": 227,
+                    "width": 188,
+                    "height": 52
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          },
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"committedTurn\" and \"knowledge\" are less than 8px apart in lane \"state\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "knowledge",
+              "path": "/nodes/9"
+            },
+            "evidence": {
+              "lane": "state",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "committedTurn",
+                  "rect": {
+                    "x": 706.8,
+                    "y": 495,
+                    "width": 200,
+                    "height": 52
+                  }
+                },
+                {
+                  "id": "knowledge",
+                  "rect": {
+                    "x": 706.8,
+                    "y": 487,
+                    "width": 200,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          },
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"memory\" and \"outbox\" are less than 8px apart in lane \"state\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "outbox",
+              "path": "/nodes/12"
+            },
+            "evidence": {
+              "lane": "state",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "memory",
+                  "rect": {
+                    "x": 1025.6,
+                    "y": 487,
+                    "width": 188,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "outbox",
+                  "rect": {
+                    "x": 1025.6,
+                    "y": 487,
+                    "width": 188,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          },
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"chatRuntime\" and \"recall\" are less than 8px apart in lane \"runtime\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "recall",
+              "path": "/nodes/7"
+            },
+            "evidence": {
+              "lane": "runtime",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "chatRuntime",
+                  "rect": {
+                    "x": 586.8,
+                    "y": 353,
+                    "width": 200,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "recall",
+                  "rect": {
+                    "x": 630.8,
+                    "y": 353,
+                    "width": 112,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": []
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"ownerMessage\" and \"schedule\" are less than 8px apart in lane \"owner\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "schedule",
+        "path": "/nodes/1"
+      },
+      "evidence": {
+        "lane": "owner",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "ownerMessage",
+            "rect": {
+              "x": 66,
+              "y": 86,
+              "width": 164,
+              "height": 68
+            }
+          },
+          {
+            "id": "schedule",
+            "rect": {
+              "x": 48,
+              "y": 86,
+              "width": 200,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"homeDelivery\" and \"delivery\" are less than 8px apart in lane \"owner\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "delivery",
+        "path": "/nodes/13"
+      },
+      "evidence": {
+        "lane": "owner",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "homeDelivery",
+            "rect": {
+              "x": 1037.6,
+              "y": 86,
+              "width": 164,
+              "height": 68
+            }
+          },
+          {
+            "id": "delivery",
+            "rect": {
+              "x": 1039.6,
+              "y": 86,
+              "width": 160,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"admission\" and \"scheduler\" are less than 8px apart in lane \"admission\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "scheduler",
+        "path": "/nodes/3"
+      },
+      "evidence": {
+        "lane": "admission",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "admission",
+            "rect": {
+              "x": 168,
+              "y": 219,
+              "width": 200,
+              "height": 68
+            }
+          },
+          {
+            "id": "scheduler",
+            "rect": {
+              "x": 174,
+              "y": 227,
+              "width": 188,
+              "height": 52
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"committedTurn\" and \"knowledge\" are less than 8px apart in lane \"state\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "knowledge",
+        "path": "/nodes/9"
+      },
+      "evidence": {
+        "lane": "state",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "committedTurn",
+            "rect": {
+              "x": 706.8,
+              "y": 495,
+              "width": 200,
+              "height": 52
+            }
+          },
+          {
+            "id": "knowledge",
+            "rect": {
+              "x": 706.8,
+              "y": 487,
+              "width": 200,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"memory\" and \"outbox\" are less than 8px apart in lane \"state\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "outbox",
+        "path": "/nodes/12"
+      },
+      "evidence": {
+        "lane": "state",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "memory",
+            "rect": {
+              "x": 1025.6,
+              "y": 487,
+              "width": 188,
+              "height": 68
+            }
+          },
+          {
+            "id": "outbox",
+            "rect": {
+              "x": 1025.6,
+              "y": 487,
+              "width": 188,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"chatRuntime\" and \"recall\" are less than 8px apart in lane \"runtime\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "recall",
+        "path": "/nodes/7"
+      },
+      "evidence": {
+        "lane": "runtime",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "chatRuntime",
+            "rect": {
+              "x": 586.8,
+              "y": 353,
+              "width": 200,
+              "height": 68
+            }
+          },
+          {
+            "id": "recall",
+            "rect": {
+              "x": 630.8,
+              "y": 353,
+              "width": 112,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": []
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T19:38:02.785Z",
+  "durationMs": 758,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "network",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

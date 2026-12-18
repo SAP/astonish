@@ -624,6 +624,18 @@ func ShellCommand(ctx tool.Context, args ShellCommandArgs) (ShellCommandResult, 
 		timeout = 3600
 	}
 
+	// Inside a sandbox node every tool call is a separate process; background
+	// commands run detached so later calls can still read and kill them.
+	if d := detachedManager(); d != nil && args.Background {
+		id, err := d.Start(args.Command, args.WorkingDir)
+		if err != nil {
+			return ShellCommandResult{}, err
+		}
+		time.Sleep(300 * time.Millisecond)
+		first, _ := d.Read(id, 0)
+		return ShellCommandResult{Stdout: first.Output, SessionID: id}, nil
+	}
+
 	pm := GetProcessManager()
 
 	// Start process with PTY

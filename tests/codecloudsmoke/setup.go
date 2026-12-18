@@ -12,6 +12,10 @@ import (
 func init() {
 	register("setup", setupStage)
 	registerDockerStages()
+	register("procs", procsStage)
+	register("services", servicesStage)
+	register("resources", resourcesStage)
+	register("checklist", checklistStage)
 }
 
 type setupStartResponse struct {

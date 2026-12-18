@@ -655,6 +655,16 @@ func SetupStateNotNil() predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldNotNull(FieldSetupState))
 }
 
+// ResourcesIsNil applies the IsNil predicate on the "resources" field.
+func ResourcesIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldResources))
+}
+
+// ResourcesNotNil applies the NotNil predicate on the "resources" field.
+func ResourcesNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldResources))
+}
+
 // StatusEQ applies the EQ predicate on the "status" field.
 func StatusEQ(v Status) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldStatus, v))

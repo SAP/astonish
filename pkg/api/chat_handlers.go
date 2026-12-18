@@ -1567,7 +1567,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			SessionService: sessionService, SessionID: sessionID, UserID: userID, AppName: effectiveApp,
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
-			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID),
+			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID, &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup
@@ -2548,7 +2548,7 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 
 // codeCloudNativeTools builds the daemon-side git tools for a Code Cloud
 // turn. Failures only drop the tools (the agent then has no push path).
-func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNodePool, sessionID string) []tool.Tool {
+func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNodePool, sessionID string, checklist *codeChecklistSink) []tool.Tool {
 	if !codeCloud || pool == nil {
 		return nil
 	}
@@ -2570,5 +2570,7 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		ts = kept
 	}
 	ts = append(ts, setup...)
-	return append(ts, codeDockerTools(r, pool, sessionID)...)
+	ts = append(ts, codeChecklistTools(r, sessionID, checklist)...)
+	ts = append(ts, codeDockerTools(r, pool, sessionID)...)
+	return append(ts, codeServiceTools(r, pool, sessionID)...)
 }

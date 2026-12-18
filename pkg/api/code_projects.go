@@ -208,8 +208,10 @@ type CodeProjectResponse struct {
 	// PushError explains why the last environment save could not push.
 	PushError string               `json:"pushError,omitempty"`
 	Setup     CodeProjectSetupView `json:"setup"`
-	CreatedAt string               `json:"createdAt"`
-	UpdatedAt string               `json:"updatedAt"`
+	// Resources is the project's session sizing.
+	Resources CodeProjectResourcesView `json:"resources"`
+	CreatedAt string                   `json:"createdAt"`
+	UpdatedAt string                   `json:"updatedAt"`
 }
 
 func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject, userID string) CodeProjectResponse {
@@ -226,6 +228,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		out.Source = store.CodeSourcePublish
 	}
 	out.Setup = codeSetupView(ctx, ps, p)
+	out.Resources = codeResourcesView(ctx, p, codeCurrentPool())
 	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
 		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
 	}
@@ -893,5 +896,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}/check", CodeProjectCheckHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/sessions", CodeProjectSessionCreateHandler).Methods("POST")
 	registerCodeSetupRoutes(router)
+	registerCodeServiceRoutes(router)
+	registerCodeResourceRoutes(router)
 	registerCodeGitRoutes(router)
 }

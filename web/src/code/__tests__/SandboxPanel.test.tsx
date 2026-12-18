@@ -8,6 +8,7 @@ vi.mock('@/api/code', async (orig) => ({
   fetchCodePorts: (...a: unknown[]) => fetchCodePorts(...a),
   listCodeFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
+  listCodeServices: vi.fn().mockResolvedValue([]),
 }))
 const terminalMounts = vi.fn()
 vi.mock('@/components/SandboxTerminal', () => ({
@@ -71,5 +72,14 @@ describe('SandboxPanel', () => {
     expect(terminalMounts.mock.calls.length).toBeGreaterThanOrEqual(1)
     // Same instance: the mock function component re-renders, but never unmounted → one data-testid.
     expect(screen.getAllByTestId('terminal')).toHaveLength(1)
+  })
+
+  it('has a Services tab that mounts the services pane', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    const tabs = screen.getAllByRole('tab').map(t => t.textContent)
+    expect(tabs.slice(0, 2)).toEqual(['Preview', 'Services'])
+    await userEvent.click(screen.getByRole('tab', { name: /Services/ }))
+    expect(await screen.findByText('No services yet')).toBeInTheDocument()
   })
 })

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "e22ff997-b3b8-4aa8-aa1b-66d5d6a7797e",
+  "status": "current",
+  "command": "deliver",
+  "type": "lifecycle",
+  "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-lifecycle-home.json",
+  "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-lifecycle-home.html",
+  "specification": {
+    "sha256": "a0343739f56d5ab8abd5d7aa4aef9c0fd61658ac9e3e4989d41da3272177d5d4",
+    "bytes": 3985
+  },
+  "artifact": {
+    "sha256": "d6bd6ee482b02cb1d96c75f3b3e64f8c3e92029b4925a7039eb84849bc5a5c04",
+    "bytes": 943141
+  }
+}

@@ -680,19 +680,19 @@ func init() {
 	// codeproject.DefaultCurrentEnv holds the default value on creation for the current_env field.
 	codeproject.DefaultCurrentEnv = codeprojectDescCurrentEnv.Default.(int)
 	// codeprojectDescRemoteSha is the schema descriptor for remote_sha field.
-	codeprojectDescRemoteSha := codeprojectFields[14].Descriptor()
+	codeprojectDescRemoteSha := codeprojectFields[15].Descriptor()
 	// codeproject.DefaultRemoteSha holds the default value on creation for the remote_sha field.
 	codeproject.DefaultRemoteSha = codeprojectDescRemoteSha.Default.(string)
 	// codeprojectDescCreatedBy is the schema descriptor for created_by field.
-	codeprojectDescCreatedBy := codeprojectFields[17].Descriptor()
+	codeprojectDescCreatedBy := codeprojectFields[18].Descriptor()
 	// codeproject.DefaultCreatedBy holds the default value on creation for the created_by field.
 	codeproject.DefaultCreatedBy = codeprojectDescCreatedBy.Default.(string)
 	// codeprojectDescCreatedAt is the schema descriptor for created_at field.
-	codeprojectDescCreatedAt := codeprojectFields[18].Descriptor()
+	codeprojectDescCreatedAt := codeprojectFields[19].Descriptor()
 	// codeproject.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeproject.DefaultCreatedAt = codeprojectDescCreatedAt.Default.(func() time.Time)
 	// codeprojectDescUpdatedAt is the schema descriptor for updated_at field.
-	codeprojectDescUpdatedAt := codeprojectFields[19].Descriptor()
+	codeprojectDescUpdatedAt := codeprojectFields[20].Descriptor()
 	// codeproject.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	codeproject.DefaultUpdatedAt = codeprojectDescUpdatedAt.Default.(func() time.Time)
 	// codeproject.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

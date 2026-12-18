@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.json",
+    "sha256": "9faee2e0eb8c0f7e7b72bd7a5d2c84d915999bb734e268d0a7ba592fb83a7f9b",
+    "bytes": 4001
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.html",
+    "sha256": "4969f87c039125cc6b00efd37b9c2f1d4133fec9920a11e1b75128356ecb5eb4",
+    "bytes": 944529
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/progress-repair-4/bot-employee-progress-recovery.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/progress-repair-4/bot-employee-progress-recovery.finalize-summary.json",
+    "browserCheckReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/progress-repair-4/bot-employee-progress-recovery.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "d01b3d3058d523868406342a78ab01b886fb15c5",
+    "count": 9
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2520,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

@@ -674,13 +674,14 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	case store.CodeSetupEnvironment:
 		b.WriteString(strings.Join([]string{
 			"Goal: make this project's environment reproducible so new sessions start ready to run.",
-			"1. First present the projects and services from the map and ask the user which to set up. For a single project, confirm briefly. In a monorepo, never set everything up without asking.",
-			"2. Install only what the chosen projects need inside this container, including services such as Postgres or Redis (they run in this same container).",
-			"3. Prefer installing dependencies over full builds; build only what is needed to start the app. Run long commands in the background and poll.",
-			"4. Start the app and confirm its ports answer (curl http://localhost:<port>).",
-			"5. Write .astonish/env.yaml (version 1: packages, install, build, start, ready ports, optional smoke checks and test command, requires, non-secret env only) and an idempotent .astonish/start-services.sh that reflect exactly what worked. Never write secrets.",
-			"6. Stop and hand over: tell the user what runs where and what to check in Preview and the terminal, then ask them to click Save as environment when it works for them. Saving commits this branch, pushes it, opens a pull request and builds the environment in a clean container.",
-			"7. After the user saves, use environment_status to follow the build. If it fails, read the failed step's error, fix the recipe and ask the user to save again.",
+			"1. Inspect cheaply first: manifests, Makefile targets, README/AGENTS.md, CI files and documented setup commands (for example `make build-all`, `make install`, `astonish setup`). In a monorepo, ask which projects and services to set up; never set everything up without asking.",
+			"2. Before installing or building anything, call setup_checklist with `items`: the concrete steps you plan, in order — exact toolchain versions (\"Install Go 1.26.1\"), the project's own commands (prefer its Makefile targets and CLI setup commands such as `astonish setup` over writing config by hand), one item per service to start with its port (\"Start daemon on :9393\"), and the recipe files (.astonish/env.yaml, .astonish/start-services.sh). If a config file has to be written by hand, make that its own item and say so.",
+			"3. Ask the user with ask_user whether the checklist looks right. Apply their corrections by calling setup_checklist again with the full `items` list, and ask again if the change was large.",
+			"4. Execute in order. Before each item call setup_checklist with `updates` to mark it running; after it, mark it done, failed or skipped with a short note. Install only what the chosen projects need, including services such as Postgres or Redis (they run in this same container). Prefer installing dependencies over full builds. Run long commands with shell_command background: true and poll with process_read.",
+			"5. Start every long-running process (servers, web UIs, dev servers, watchers, databases) with service_start, never nohup or &, so it shows in the Services tab. Make .astonish/start-services.sh idempotent and start each one with `astonish-service start <name> --port <port> -- <command>`. Confirm the ports answer (curl http://localhost:<port>).",
+			"6. Write .astonish/env.yaml (version 1: packages, install, build, start, ready ports, optional smoke checks and test command, requires, non-secret env only) reflecting exactly what worked. Never write secrets.",
+			"7. Stop and hand over: tell the user what runs where and what to check in Preview, Services and the terminal, then ask them to click Save as environment when it works for them. Saving commits this branch, pushes it, opens a pull request and builds the environment in a clean container.",
+			"8. After the user saves, use environment_status to follow the build. If it fails, read the failed step's error, fix the recipe and ask the user to save again.",
 		}, "\n"))
 	case store.CodeSetupPreview:
 		b.WriteString(strings.Join([]string{

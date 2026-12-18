@@ -37,6 +37,8 @@ const (
 	FieldPublishState = "publish_state"
 	// FieldSetupState holds the string denoting the setup_state field in the database.
 	FieldSetupState = "setup_state"
+	// FieldResources holds the string denoting the resources field in the database.
+	FieldResources = "resources"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldSource holds the string denoting the source field in the database.
@@ -71,6 +73,7 @@ var Columns = []string{
 	FieldCurrentEnv,
 	FieldPublishState,
 	FieldSetupState,
+	FieldResources,
 	FieldStatus,
 	FieldSource,
 	FieldRemoteSha,

@@ -924,6 +924,16 @@ Some sessions must run their own Docker engine (Code Cloud environments whose re
 - **Docker backend:** reports `true`. Session containers are already privileged; each also mounts a named volume `astonish-session-<id>-docker` at `/var/astonish/docker`. `PrepareNestedDocker` `docker exec`s into the outer container and bind-mounts that volume onto `<rootfs>/var/lib/docker` (`/sandbox/rootfs/var/lib/docker`), guarded by `/proc/mounts` so it is idempotent. The chroot shares the outer mount namespace, so the workload sees the bind. Docker's data therefore lives on the VM's ext4 volume (overlay2 works) and never in the overlay upper, so it is never captured into a template layer. A container restart drops the bind; every caller that is about to use Docker calls `PrepareNestedDocker` again. `DestroySession` removes the volume with the overlay volume. The entrypoint and sandbox image are unchanged, and no host Docker socket is ever mounted.
 - **Kubernetes / OpenShell:** report `false` (pods are unprivileged by default). Privileged Kubernetes pods with an emptyDir data volume are a follow-up.
 
+### 3.7.2 Live resize (`SupportsLiveResize`)
+
+Code Cloud projects size their sessions individually (memory / CPUs) and can change that while sessions run.
+
+- `BackendCapabilities.SupportsLiveResize` advertises it; backends that set it implement the optional `sandbox.SessionResizer` interface: `UpdateSessionLimits(ctx, sessionID, ResourceLimits) error` (applies the non-zero CPU and memory fields; idempotent) and `HostCapacity(ctx) (HostCapacity, error)` (host CPUs and MiB; zero = unknown). Callers use `sandbox.SupportsLiveResize(b)`, which requires both.
+- **Docker backend:** reports `true`. `UpdateSessionLimits` runs `docker update --cpus=N --memory=Mm --memory-swap=2Mm <container>` (a missing container is skipped), then, under the session lifecycle lock, rewrites `Limits` in the session's recovery metadata so `recoverySpec` re-applies the new limits after a recreate. `HostCapacity` reads `docker info --format '{{.NCPU}} {{.MemTotal}}'`.
+- **Kubernetes / OpenShell:** report `false`; a changed size applies to new sessions only.
+- **Pool override:** limits are otherwise pool-wide (`NewBackendPool(b, limits)`). `sandbox.SetPoolSessionLimits(pool, sessionID, l)` sets a per-session override (zero fields fall back to the pool default) used on create and recreate, and updates an existing client; `sandbox.PoolDefaultLimits(pool)` returns the pool default. Both are no-ops/zero for pools without per-session limits.
+- `envbuilder.Options.Limits` sizes builder and prover sessions the same way.
+
 ### 3.8 Template hierarchy, scope, and resolution
 
 Templates form a **DAG** through a `parent_template_id` pointer. Every template except the global `@base` points at a parent; cycles are rejected at write time by a check constraint + application-side validation.

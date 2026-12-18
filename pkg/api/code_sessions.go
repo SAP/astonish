@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -231,6 +232,19 @@ func codeBinding(r *http.Request, sessionID string) *store.CodeSessionBinding {
 	return b
 }
 
+// codeBoundProject returns the project a session is bound to, or nil.
+func codeBoundProject(r *http.Request, sessionID string) *store.CodeProject {
+	b := codeBinding(r, sessionID)
+	if b == nil || b.ProjectID == "" {
+		return nil
+	}
+	p, err := codeProjectStore(r).GetProject(r.Context(), b.ProjectID)
+	if err != nil {
+		return nil
+	}
+	return p
+}
+
 // errCodeEnvUnavailable means a project session's pinned environment can't
 // be used; the session fails instead of booting a different template.
 var errCodeEnvUnavailable = errors.New("environment version missing or not proven")
@@ -269,6 +283,11 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	}
 	// Code Cloud sessions are durable: daemon shutdown must not destroy them.
 	sandbox.RetainPoolSession(pool, id)
+	// Project sessions use the project's memory/CPU sizing.
+	project := codeBoundProject(r, id)
+	if project != nil {
+		sandbox.SetPoolSessionLimits(pool, id, codeProjectLimits(project, pool))
+	}
 	client := sandbox.GetPoolClientFromContext(ctx, pool, id)
 	if client == nil {
 		return fmt.Errorf("sandbox pool unavailable")
@@ -278,6 +297,12 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if err := sandbox.EnsureToolClientReady(ctx, client, id); err != nil {
 		return err
 	}
+	// A resumed container may predate a sizing change: re-apply (idempotent).
+	if project != nil {
+		if _, err := codeApplyProjectLimits(ctx, pool, project, id); err != nil {
+			slog.Warn("code apply project limits", "session", id, "error", err)
+		}
+	}
 	ws := codeWorkspace(pool)
 	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", "mkdir -p " + shellQuote(ws+"/.astonish")}})
 	if err != nil {
@@ -285,6 +310,11 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	}
 	if res != nil && res.ExitCode != 0 {
 		return fmt.Errorf("prepare workspace: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	// Service helper: lets the agent, start scripts and the Services tab
+	// manage long-running processes.
+	if err := codeEnsureServiceHelper(ctx, pool.GetBackend(), id); err != nil {
+		slog.Warn("code service helper", "session", id, "error", err)
 	}
 	// Nested Docker: keep /var/lib/docker on its own volume, outside the
 	// overlay. Idempotent; re-applied after container restarts.
@@ -605,7 +635,57 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+	if codeTestRoutesEnabled() {
+		router.HandleFunc("/api/code/sessions/{id}/_tool", CodeSessionTestToolHandler).Methods("POST")
+		router.HandleFunc("/api/code/sessions/{id}/_checklist", CodeSessionTestChecklistHandler).Methods("POST")
+	}
 	registerCodeProjectRoutes(router)
+}
+
+// codeTestRoutesEnabled gates test-only routes (smoke harness). They are
+// never registered unless ASTONISH_CODE_TEST_ROUTES=1.
+func codeTestRoutesEnabled() bool { return os.Getenv("ASTONISH_CODE_TEST_ROUTES") == "1" }
+
+// CodeSessionTestToolHandler handles POST /api/code/sessions/{id}/_tool
+// (test-only): it runs one sandbox node tool call for the session owner, so
+// the smoke harness can exercise node tools across separate calls.
+func CodeSessionTestToolHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	var body struct {
+		Tool string         `json:"tool"`
+		Args map[string]any `json:"args"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Tool == "" {
+		respondError(w, http.StatusBadRequest, "tool is required")
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	ctx, err := codeSandboxSelection(r.Context(), r, m.ID)
+	if err != nil {
+		respondError(w, http.StatusConflict, err.Error())
+		return
+	}
+	client := sandbox.GetPoolClientFromContext(ctx, pool, m.ID)
+	if client == nil {
+		respondError(w, http.StatusServiceUnavailable, "sandbox pool unavailable")
+		return
+	}
+	raw, err := client.Call(m.ID, body.Tool, body.Args)
+	if err != nil {
+		respondJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"result":`))
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte(`}`))
 }
 
 // CodeFileEntry is one workspace entry returned by the files endpoint.

@@ -116,6 +116,13 @@ type CodeRepoMap struct {
 	CommitSHA   string    `json:"commitSha,omitempty"`
 }
 
+// CodeResources is a project's sandbox sizing override. Zero fields mean
+// "use the daemon's global default".
+type CodeResources struct {
+	MemoryMiB int `json:"memoryMiB,omitempty"`
+	CPUs      int `json:"cpus,omitempty"`
+}
+
 // CodeSetupState is the persisted setup state of a project.
 type CodeSetupState struct {
 	RepoMap *CodeRepoMap                           `json:"repoMap,omitempty"`
@@ -284,6 +291,7 @@ type CodeProject struct {
 	Status          CodeProjectStatus `json:"status"`
 	Publish         CodePublishState  `json:"publish"`
 	Setup           CodeSetupState    `json:"setup"`
+	Resources       CodeResources     `json:"resources"`
 	Source          CodeProjectSource `json:"source"`
 	RemoteSHA       string            `json:"remoteSha,omitempty"`
 	CheckedAt       *time.Time        `json:"checkedAt,omitempty"`

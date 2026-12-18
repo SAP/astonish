@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+    "sha256": "2ceaf25d01340200df5342bf00ad874e5026d7c1acb50071c5bf4f58db7c8aac",
+    "bytes": 6905
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html"
+  },
+  "gates": {
+    "validate": "fail",
+    "deliver": "not-run",
+    "check": "not-run",
+    "browser-check": "not-run"
+  },
+  "failedStage": "validate",
+  "diagnostics": [
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"versionChange\" and \"skillMD\" are less than 8px apart in lane \"definition\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "skillMD",
+        "path": "/nodes/1"
+      },
+      "evidence": {
+        "lane": "definition",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "versionChange",
+            "rect": {
+              "x": 48,
+              "y": 86,
+              "width": 124,
+              "height": 68
+            }
+          },
+          {
+            "id": "skillMD",
+            "rect": {
+              "x": 64,
+              "y": 86,
+              "width": 92,
+              "height": 68
+            }
+          }
+        ]
+      }
+    },
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"versionDocument\" and \"skillDefinition\" are less than 8px apart in lane \"definition\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "skillDefinition",
+        "path": "/nodes/3"
+      },
+      "evidence": {
+        "lane": "definition",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "versionDocument",
+            "rect": {
+              "x": 266.8,
+              "y": 86,
+              "width": 144,
+              "height": 68
+            }
+          },
+          {
+            "id": "skillDefinition",
+            "rect": {
+              "x": 262.8,
+              "y": 86,
+              "width": 152,
+              "height": 68
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 2,
+    "shown": 2,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-6/bot-employee-persistence-map.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-6/bot-employee-persistence-map.finalize-summary.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 339,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "nextAction": {
+    "action": "edit-in-place",
+    "candidate": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+    "constraint": "Preserve unaffected semantics and geometry; apply each diagnostic's supportedFixes, or the fix its message names, and do not replace the whole candidate.",
+    "then": "finalize-once"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Bot Result: Publication and Notification Delivery",
+    "subtitle": "A committed report can be projected to Home and evaluated for exact-target notification; delivery needs a positive provider receipt.",
+    "locale": "en",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-publication-delivery.html",
+    "parentHref": "bot-employee-subflow.html",
+    "repository": { "url": "git@github-rschardosin:SAP/astonish.git", "link_mode": "local-only", "revision": "d01b3d3058d523868406342a78ab01b886fb15c5" },
+    "column_fit": "spread"
+  },
+  "participants": [
+    { "id": "employee", "type": "backend", "label": "Employee", "sublabel": "completed work", "sources": [{ "path": "pkg/api/bot_runner_report.go", "line": 738, "end_line": 775, "label": "completion report" }] },
+    { "id": "store", "type": "database", "label": "Committed report", "sublabel": "publication source", "sources": [{ "path": "pkg/bot/notifications.go", "line": 95, "end_line": 104, "label": "PublishReport" }] },
+    { "id": "home", "type": "frontend", "label": "Bot Home", "sublabel": "post-commit projection", "sources": [{ "path": "pkg/api/bot_runner_work_delivery.go", "line": 19, "end_line": 44, "label": "Home delivery context" }] },
+    { "id": "publisher", "type": "backend", "label": "Publisher", "sublabel": "notification policy", "sources": [{ "path": "pkg/bot/notifications.go", "line": 76, "end_line": 136, "label": "Publisher" }] },
+    { "id": "notifier", "type": "external", "label": "External notifier", "sublabel": "exact target", "sources": [{ "path": "pkg/bot/runtime.go", "line": 506, "end_line": 526, "label": "Notifier receipt" }] }
+  ],
+  "segments": [
+    { "from": 150, "to": 300, "label": "Commit and project" },
+    { "from": 310, "to": 480, "label": "Decide and claim" },
+    { "from": 490, "to": 660, "label": "Send and receipt" }
+  ],
+  "messages": [
+    { "from": "employee", "to": "store", "y": 165, "label": "commit report and evidence", "variant": "emphasis" },
+    { "from": "store", "to": "home", "y": 205, "label": "publish after commit", "variant": "return", "note": "Prepublication checks readiness, not delivery." },
+    { "from": "store", "to": "publisher", "y": 270, "label": "publish committed report", "variant": "emphasis", "note": "Publisher evaluates skip, defer or send." },
+    { "from": "publisher", "to": "store", "y": 330, "label": "claim exact notification", "variant": "security" },
+    { "from": "store", "to": "publisher", "y": 365, "label": "claimed entry or do not send", "variant": "return" },
+    { "from": "publisher", "to": "notifier", "y": 415, "label": "send exact target", "variant": "emphasis" },
+    { "from": "notifier", "to": "publisher", "y": 450, "label": "provider receipt or uncertainty", "variant": "return" },
+    { "from": "publisher", "to": "store", "y": 500, "label": "finish with receipt evidence", "variant": "security" },
+    { "from": "store", "to": "publisher", "y": 535, "label": "Delivered only with provider ID", "variant": "return" },
+    { "from": "publisher", "to": "store", "y": 590, "label": "uncertain claim is never blindly resent", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Two delivery meanings", "items": ["Home publication occurs after accepted commit; readiness before commit is not proof of posting.", "External delivery is separate from report quality and needs a real transport receipt."] },
+    { "dot": "rose", "title": "Replay safety", "items": ["Deferred notifications are revalidated once when due.", "Claimed or uncertain notifications are not blindly sent again."] }
+  ]
+}

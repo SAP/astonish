@@ -185,6 +185,18 @@ func (_u *CodeProjectUpdate) ClearSetupState() *CodeProjectUpdate {
 	return _u
 }
 
+// SetResources sets the "resources" field.
+func (_u *CodeProjectUpdate) SetResources(v map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetResources(v)
+	return _u
+}
+
+// ClearResources clears the value of the "resources" field.
+func (_u *CodeProjectUpdate) ClearResources() *CodeProjectUpdate {
+	_u.mutation.ClearResources()
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *CodeProjectUpdate) SetStatus(v codeproject.Status) *CodeProjectUpdate {
 	_u.mutation.SetStatus(v)
@@ -402,6 +414,12 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.SetupStateCleared() {
 		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+	}
+	if _u.mutation.ResourcesCleared() {
+		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 	}
@@ -603,6 +621,18 @@ func (_u *CodeProjectUpdateOne) SetSetupState(v map[string]interface{}) *CodePro
 // ClearSetupState clears the value of the "setup_state" field.
 func (_u *CodeProjectUpdateOne) ClearSetupState() *CodeProjectUpdateOne {
 	_u.mutation.ClearSetupState()
+	return _u
+}
+
+// SetResources sets the "resources" field.
+func (_u *CodeProjectUpdateOne) SetResources(v map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetResources(v)
+	return _u
+}
+
+// ClearResources clears the value of the "resources" field.
+func (_u *CodeProjectUpdateOne) ClearResources() *CodeProjectUpdateOne {
+	_u.mutation.ClearResources()
 	return _u
 }
 
@@ -852,6 +882,12 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if _u.mutation.SetupStateCleared() {
 		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+	}
+	if _u.mutation.ResourcesCleared() {
+		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

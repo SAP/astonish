@@ -608,6 +608,7 @@ func (j *codeJob) envOptions(p *store.CodeProject, st *codePublishScratch, log f
 		Labels:    map[string]string{"astonish.io/template-slug": j.templateSlug(p)},
 		Log:       func(step, line string) { log(line) },
 		OrgSlug:   j.org, TeamSlug: j.team,
+		Limits: codeProjectLimits(p, j.pool),
 	}
 }
 

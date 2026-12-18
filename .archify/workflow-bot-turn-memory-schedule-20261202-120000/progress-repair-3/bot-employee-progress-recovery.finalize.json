@@ -1,0 +1,209 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T21:08:34.811Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.json",
+    "sha256": "75fd383dbf4c9de7e251e79af201589d4f597e12c6bd8ab8622f1a7aaa7e9ac4",
+    "bytes": 5464
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "lifecycle",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "62558302-736f-4a24-9479-b7a1bb15b814",
+        "stage": "render",
+        "type": "lifecycle",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.html",
+        "error": "Lifecycle layout validation failed:\n- The lifecycle is 2210px wide; at 8px text it stays readable on a desktop only up to 1240px. Transition labels or notes widen their main-path gaps.",
+        "diagnostics": [
+          {
+            "code": "lifecycle/too-wide",
+            "severity": "error",
+            "message": "The lifecycle is 2210px wide; at 8px text it stays readable on a desktop only up to 1240px. Transition labels or notes widen their main-path gaps.",
+            "subject": {
+              "diagramType": "lifecycle",
+              "path": "/mainPath"
+            },
+            "evidence": {
+              "viewBoxWidth": 2210,
+              "budgetPx": 1240,
+              "mainPathStates": 6,
+              "lowerRowStates": 5,
+              "wideStepLabels": [
+                {
+                  "from": "suspended",
+                  "to": "continue",
+                  "label": "explicit or recovery continuation",
+                  "excessPx": 164,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "evaluate",
+                  "to": "checkpoint",
+                  "label": "continue or synthesize",
+                  "excessPx": 98,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "working",
+                  "to": "settled",
+                  "label": "dispatch settles",
+                  "excessPx": 62,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "settled",
+                  "to": "evaluate",
+                  "label": "cadence or yield",
+                  "excessPx": 62,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "checkpoint",
+                  "to": "suspended",
+                  "label": "worker yield",
+                  "excessPx": 38,
+                  "widthDriver": "label"
+                }
+              ],
+              "spacingWideners": []
+            },
+            "supportedFixes": [
+              "review the width-driving main-path transition text: \"suspended\" -> \"continue\" label (+164px), \"evaluate\" -> \"checkpoint\" label (+98px), \"working\" -> \"settled\" label (+62px), \"settled\" -> \"evaluate\" label (+62px), \"checkpoint\" -> \"suspended\" label (+38px); preserve every condition; shorten wording only, or move complete detail to a card explicitly associated with the same transition; shorter wording may not resolve other layout constraints",
+              "shorten state labels and sublabels",
+              "move secondary phases off mainPath or merge adjacent phases",
+              "split the lifecycle into two diagrams"
+            ]
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "lifecycle/too-wide",
+      "severity": "error",
+      "message": "The lifecycle is 2210px wide; at 8px text it stays readable on a desktop only up to 1240px. Transition labels or notes widen their main-path gaps.",
+      "subject": {
+        "diagramType": "lifecycle",
+        "path": "/mainPath"
+      },
+      "evidence": {
+        "viewBoxWidth": 2210,
+        "budgetPx": 1240,
+        "mainPathStates": 6,
+        "lowerRowStates": 5,
+        "wideStepLabels": [
+          {
+            "from": "suspended",
+            "to": "continue",
+            "label": "explicit or recovery continuation",
+            "excessPx": 164,
+            "widthDriver": "label"
+          },
+          {
+            "from": "evaluate",
+            "to": "checkpoint",
+            "label": "continue or synthesize",
+            "excessPx": 98,
+            "widthDriver": "label"
+          },
+          {
+            "from": "working",
+            "to": "settled",
+            "label": "dispatch settles",
+            "excessPx": 62,
+            "widthDriver": "label"
+          },
+          {
+            "from": "settled",
+            "to": "evaluate",
+            "label": "cadence or yield",
+            "excessPx": 62,
+            "widthDriver": "label"
+          },
+          {
+            "from": "checkpoint",
+            "to": "suspended",
+            "label": "worker yield",
+            "excessPx": 38,
+            "widthDriver": "label"
+          }
+        ],
+        "spacingWideners": []
+      },
+      "supportedFixes": [
+        "review the width-driving main-path transition text: \"suspended\" -> \"continue\" label (+164px), \"evaluate\" -> \"checkpoint\" label (+98px), \"working\" -> \"settled\" label (+62px), \"settled\" -> \"evaluate\" label (+62px), \"checkpoint\" -> \"suspended\" label (+38px); preserve every condition; shorten wording only, or move complete detail to a card explicitly associated with the same transition; shorter wording may not resolve other layout constraints",
+        "shorten state labels and sublabels",
+        "move secondary phases off mainPath or merge adjacent phases",
+        "split the lifecycle into two diagrams"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/progress-repair-3/bot-employee-progress-recovery.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/progress-repair-3/bot-employee-progress-recovery.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T21:08:35.093Z",
+  "durationMs": 282,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

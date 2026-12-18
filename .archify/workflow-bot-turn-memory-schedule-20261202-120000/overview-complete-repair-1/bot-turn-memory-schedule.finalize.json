@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T21:12:54.373Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "e00ee99d1215dfc788df00ee4a82d3c1ee8039d1bf6c38c7e99eb0d5ffc1374f",
+    "bytes": 9533
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+    "sha256": "76d4fc033d50364e0f6949c88c7c71bb90a972e1d6998c9eed933b3edc712c47",
+    "bytes": 958754
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "e40f389f-b9e0-40dc-bcf5-e42c4ac3bcd4",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "error": "Workflow nodes \"botLifecycle\" and \"ownerMessage\" are less than 8px apart in lane \"owner\".",
+        "diagnostics": [
+          {
+            "code": "workflow/node-overlap",
+            "severity": "error",
+            "message": "Workflow nodes \"botLifecycle\" and \"ownerMessage\" are less than 8px apart in lane \"owner\".",
+            "subject": {
+              "diagramType": "workflow",
+              "node": "ownerMessage",
+              "path": "/nodes/1"
+            },
+            "evidence": {
+              "lane": "owner",
+              "minimumClearancePx": 8,
+              "nodes": [
+                {
+                  "id": "botLifecycle",
+                  "rect": {
+                    "x": 48,
+                    "y": 138,
+                    "width": 200,
+                    "height": 68
+                  }
+                },
+                {
+                  "id": "ownerMessage",
+                  "rect": {
+                    "x": 102,
+                    "y": 190,
+                    "width": 92,
+                    "height": 68
+                  }
+                }
+              ]
+            },
+            "supportedFixes": [
+              "set /nodes/1/col to verified free column 1"
+            ]
+          }
+        ],
+        "provenance": "failed",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "workflow/node-overlap",
+      "severity": "error",
+      "message": "Workflow nodes \"botLifecycle\" and \"ownerMessage\" are less than 8px apart in lane \"owner\".",
+      "subject": {
+        "diagramType": "workflow",
+        "node": "ownerMessage",
+        "path": "/nodes/1"
+      },
+      "evidence": {
+        "lane": "owner",
+        "minimumClearancePx": 8,
+        "nodes": [
+          {
+            "id": "botLifecycle",
+            "rect": {
+              "x": 48,
+              "y": 138,
+              "width": 200,
+              "height": 68
+            }
+          },
+          {
+            "id": "ownerMessage",
+            "rect": {
+              "x": 102,
+              "y": 190,
+              "width": 92,
+              "height": 68
+            }
+          }
+        ]
+      },
+      "supportedFixes": [
+        "set /nodes/1/col to verified free column 1"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-complete-repair-1/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-complete-repair-1/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T21:12:55.156Z",
+  "durationMs": 783,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

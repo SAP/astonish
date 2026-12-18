@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { FolderTree, GitBranch, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Activity, FolderTree, GitBranch, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
@@ -9,12 +9,14 @@ import BrowserPane from './BrowserPane'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
+import ServicesPane from './ServicesPane'
 
-const SandboxTab = { Preview: 'preview', Terminal: 'terminal', Files: 'files', Git: 'git', Browser: 'browser' } as const
+const SandboxTab = { Preview: 'preview', Services: 'services', Terminal: 'terminal', Files: 'files', Git: 'git', Browser: 'browser' } as const
 type SandboxTabId = typeof SandboxTab[keyof typeof SandboxTab]
 
 const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Preview, label: 'Preview', Icon: Globe },
+  { id: SandboxTab.Services, label: 'Services', Icon: Activity },
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
   { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
@@ -52,6 +54,8 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
     switch (id) {
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
+      case SandboxTab.Services:
+        return <ServicesPane sessionId={sessionId} visible={visible} />
       case SandboxTab.Terminal:
         return (
           <div className="h-full p-2">

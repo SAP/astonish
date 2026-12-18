@@ -214,6 +214,7 @@ func (db *DockerBackend) Capabilities() sandbox.BackendCapabilities {
 		SupportsOrgIsolation: true,  // per-org Docker networks
 		SupportsLiveEvict:    false, // not implemented yet
 		SupportsNestedDocker: true,  // privileged container + per-session Docker volume
+		SupportsLiveResize:   true,  // docker update + recovery metadata
 	}
 }
 

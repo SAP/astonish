@@ -1,0 +1,43 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Bot Employee: Lifecycle and Retained Home",
+    "subtitle": "Lifecycle controls work; the Home is an independently retained, server-registered storage binding.",
+    "locale": "en",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-lifecycle-home.html",
+    "parentHref": "bot-turn-memory-schedule.html",
+    "repository": { "url": "git@github-rschardosin:SAP/astonish.git", "link_mode": "local-only", "revision": "d01b3d3058d523868406342a78ab01b886fb15c5" }
+  },
+  "mainPath": ["active", "paused", "stopped"],
+  "states": [
+    { "id": "active", "type": "start", "label": "Active", "tag": "may admit eligible work", "sources": [{ "path": "pkg/bot/runtime.go", "line": 31, "end_line": 64, "label": "lifecycle state" }] },
+    { "id": "paused", "type": "waiting", "label": "Paused", "tag": "fence work and schedules", "sources": [{ "path": "pkg/bot/runtime.go", "line": 43, "end_line": 46, "label": "pause transition" }] },
+    { "id": "stopped", "type": "neutral", "label": "Stopped", "tag": "executable work stopped", "sources": [{ "path": "pkg/bot/runtime.go", "line": 47, "end_line": 50, "label": "stop transition" }] },
+    { "id": "deleted", "type": "failure", "label": "Deleted", "tag": "retention cleanup state", "sources": [{ "path": "pkg/bot/runtime.go", "line": 39, "end_line": 42, "label": "delete transition" }] },
+    { "id": "restoreWindow", "type": "decision", "label": "Within restore window", "tag": "deadline check", "sources": [{ "path": "pkg/bot/runtime.go", "line": 55, "end_line": 61, "label": "restore transition" }] },
+    { "id": "purged", "type": "neutral", "label": "Authorized Home purge", "tag": "separate from run cleanup", "sources": [{ "path": "pkg/sandbox/bot_home.go", "line": 80, "end_line": 104, "label": "Home deletion boundary" }] },
+    { "id": "homeReady", "type": "external", "label": "Registered Home", "tag": "explicit Ensure or exact Recover", "sources": [{ "path": "pkg/sandbox/bot_home.go", "line": 46, "end_line": 91, "label": "opaque Home binding" }] }
+  ],
+  "transitions": [
+    { "from": "active", "to": "paused", "label": "pause", "variant": "security" },
+    { "from": "paused", "to": "stopped", "label": "stop", "variant": "security" },
+    { "from": "paused", "to": "active", "label": "resume after revalidation", "variant": "emphasis" },
+    { "from": "stopped", "to": "active", "label": "resume after revalidation", "variant": "emphasis" },
+    { "from": "active", "to": "deleted", "label": "delete", "variant": "security" },
+    { "from": "paused", "to": "deleted", "label": "delete", "variant": "security" },
+    { "from": "stopped", "to": "deleted", "label": "delete", "variant": "security" },
+    { "from": "deleted", "to": "restoreWindow", "label": "restore request" },
+    { "from": "restoreWindow", "to": "paused", "label": "before deadline" },
+    { "from": "restoreWindow", "to": "purged", "label": "expired or authorized purge", "variant": "security" },
+    { "from": "active", "to": "homeReady", "label": "explicit Home provision", "variant": "dashed" },
+    { "from": "paused", "to": "homeReady", "label": "recover exact binding", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Lifecycle versus Home", "items": ["Pause and stop fence or quiesce work; they do not delete the retained Home.", "A Home binding is opaque storage identity, not a path or an authorization grant."] },
+    { "dot": "amber", "title": "Activation and restoration", "items": ["Resume revalidates the current configuration and readiness before Active.", "Restore returns Deleted to Paused only inside its deadline and does not reactivate recurrence."] },
+    { "dot": "rose", "title": "Separate cleanup", "items": ["Run/session cleanup retains Home storage.", "Physical Home purge is a separately authorized retention operation."] }
+  ]
+}

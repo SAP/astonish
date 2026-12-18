@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "711600b4-42af-4bc0-aff8-dd390b0a8775",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-subflow.json",
+  "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-subflow.html",
+  "specification": {
+    "sha256": "1f0c8ebbb04fc83691d450a7298ad72ee919158722d6a4e416cc36e26399ceb7",
+    "bytes": 7618
+  },
+  "artifact": {
+    "sha256": "c9c10dc1266247d388f1d1a4ca3561c274c370d82f237c0a9d9115d8657477f9",
+    "bytes": 952009
+  }
+}

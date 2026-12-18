@@ -506,3 +506,37 @@ func TestCodeProjectSetupStateEmpty(t *testing.T) {
 		t.Fatalf("expected empty setup, got %+v", got.Setup)
 	}
 }
+
+func TestCodeProjectResourcesRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("res")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if got.Resources != (store.CodeResources{}) {
+		t.Fatalf("expected empty resources, got %+v", got.Resources)
+	}
+	got.Resources = store.CodeResources{MemoryMiB: 4096, CPUs: 3}
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatalf("UpdateProject: %v", err)
+	}
+	again, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProject: %v", err)
+	}
+	if again.Resources.MemoryMiB != 4096 || again.Resources.CPUs != 3 {
+		t.Fatalf("resources not persisted: %+v", again.Resources)
+	}
+	again.Resources = store.CodeResources{}
+	if err := cp.UpdateProject(ctx, again); err != nil {
+		t.Fatalf("UpdateProject reset: %v", err)
+	}
+	reset, _ := cp.GetProject(ctx, p.ID)
+	if reset.Resources != (store.CodeResources{}) {
+		t.Fatalf("expected reset resources, got %+v", reset.Resources)
+	}
+}

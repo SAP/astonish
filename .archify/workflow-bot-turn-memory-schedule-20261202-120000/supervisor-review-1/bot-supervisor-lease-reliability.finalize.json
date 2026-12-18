@@ -1,0 +1,281 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "sequence",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T21:09:41.740Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.json",
+    "sha256": "7d8f334b99b119543b557100b4cfeec65f5993b965196223379b2b58597f4986",
+    "bytes": 4361
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "sequence",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "8d8fd9ce-cebe-41b8-be00-598df98a2260",
+        "stage": "render",
+        "type": "sequence",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.html",
+        "error": "Sequence layout validation failed:\n- Messages \"load admitted run input\" and \"Bot, version, run and assignment\" are less than 28px apart and share horizontal space — spread their y values.\n- Messages \"prepare fresh authority and budget\" and \"current policy / caller authority\" are less than 28px apart and share horizontal space — spread their y values.\n- Messages \"recover exact Home binding\" and \"claim lease and fence\" are less than 28px apart and share horizontal space — spread their y values.\n- Messages \"claim lease and fence\" and \"current lease\" are less than 28px apart and share horizontal space — spread their y values.\n- Messages \"commit under latest fence\" and \"committed outcome\" are less than 28px apart and share horizontal space — spread their y values.\n- Messages \"renewal fails\" and \"cancel exact active lease\" are less than 28px apart and share horizontal space — spread their y values.\n- Note on message \"heartbeat: recheck authority and budget\" wraps to 2 lines (down to y=423) and reaches message \"renew current lease\" at y=425 — move \"renew current lease\" and later messages down so it sits at y=445 or below, or shorten the note.",
+        "diagnostics": [
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"load admitted run input\" and \"Bot, version, run and assignment\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"prepare fresh authority and budget\" and \"current policy / caller authority\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"recover exact Home binding\" and \"claim lease and fence\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"claim lease and fence\" and \"current lease\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"commit under latest fence\" and \"committed outcome\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Messages \"renewal fails\" and \"cancel exact active lease\" are less than 28px apart and share horizontal space — spread their y values.",
+            "subject": {
+              "diagramType": "sequence"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "sequence/note-overlap",
+            "severity": "error",
+            "message": "Note on message \"heartbeat: recheck authority and budget\" wraps to 2 lines (down to y=423) and reaches message \"renew current lease\" at y=425 — move \"renew current lease\" and later messages down so it sits at y=445 or below, or shorten the note.",
+            "subject": {
+              "diagramType": "sequence",
+              "message": "heartbeat: recheck authority and budget",
+              "path": "/messages/8/note",
+              "from": "daemon",
+              "to": "ready"
+            },
+            "evidence": {
+              "lines": 2,
+              "note": {
+                "x": 148.5,
+                "y": 399.6,
+                "width": 138.6,
+                "height": 23.4
+              },
+              "blocker": {
+                "message": "renew current lease",
+                "path": "/messages/9/y",
+                "y": 425,
+                "kind": "message label",
+                "bounds": {
+                  "x": 146.2,
+                  "y": 405,
+                  "width": 137.4,
+                  "height": 18
+                }
+              },
+              "requiredY": 445
+            },
+            "supportedFixes": []
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"load admitted run input\" and \"Bot, version, run and assignment\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"prepare fresh authority and budget\" and \"current policy / caller authority\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"recover exact Home binding\" and \"claim lease and fence\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"claim lease and fence\" and \"current lease\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"commit under latest fence\" and \"committed outcome\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Messages \"renewal fails\" and \"cancel exact active lease\" are less than 28px apart and share horizontal space — spread their y values.",
+      "subject": {
+        "diagramType": "sequence"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "sequence/note-overlap",
+      "severity": "error",
+      "message": "Note on message \"heartbeat: recheck authority and budget\" wraps to 2 lines (down to y=423) and reaches message \"renew current lease\" at y=425 — move \"renew current lease\" and later messages down so it sits at y=445 or below, or shorten the note.",
+      "subject": {
+        "diagramType": "sequence",
+        "message": "heartbeat: recheck authority and budget",
+        "path": "/messages/8/note",
+        "from": "daemon",
+        "to": "ready"
+      },
+      "evidence": {
+        "lines": 2,
+        "note": {
+          "x": 148.5,
+          "y": 399.6,
+          "width": 138.6,
+          "height": 23.4
+        },
+        "blocker": {
+          "message": "renew current lease",
+          "path": "/messages/9/y",
+          "y": 425,
+          "kind": "message label",
+          "bounds": {
+            "x": 146.2,
+            "y": 405,
+            "width": 137.4,
+            "height": 18
+          }
+        },
+        "requiredY": 445
+      },
+      "supportedFixes": []
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/supervisor-review-1/bot-supervisor-lease-reliability.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/supervisor-review-1/bot-supervisor-lease-reliability.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T21:09:42.051Z",
+  "durationMs": 311,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

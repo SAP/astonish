@@ -1,0 +1,58 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Bot Employee: Knowledge Lifecycle",
+    "subtitle": "A Bot runs with a frozen version and current assignment, recalls bounded context, then turns committed work into controlled memory, knowledge, and reusable methods for later runs.",
+    "locale": "en",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-knowledge-lifecycle.html",
+    "parentHref": "bot-employee-subflow.html",
+    "repository": { "url": "git@github-rschardosin:SAP/astonish.git", "link_mode": "local-only", "revision": "d01b3d3058d523868406342a78ab01b886fb15c5" },
+    "legend": { "entries": { "backend": { "label": "Employee reasoning" }, "database": { "label": "Durable knowledge" }, "security": { "label": "Version / authority boundary" }, "messagebus": { "label": "Asynchronous learning" } } },
+    "views": [
+      { "id": "run", "label": "What guides this run", "focus": ["botVersion", "assignment", "employee", "authority"], "note": "A run combines a fixed version with a current assignment and fresh authority." },
+      { "id": "recall", "label": "What the employee recalls", "focus": ["homeHistory", "memory", "skills", "employee"], "note": "History, memory and methods inform work but do not grant permissions." },
+      { "id": "learn", "label": "What it learns afterward", "focus": ["committedTurn", "extract", "knowledge", "skillProposal", "memory"], "note": "Only committed work enters controlled post-turn learning." }
+    ]
+  },
+  "lanes": [
+    { "id": "owner", "label": "Owner & Bot Definition" },
+    { "id": "employee", "label": "Employee Run" },
+    { "id": "learning", "label": "Durable Learning" }
+  ],
+  "phases": [
+    { "id": "frame", "label": "Frame the run", "fromCol": 0, "toCol": 1, "variant": "security" },
+    { "id": "work", "label": "Recall and work", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "retain", "label": "Retain useful learning", "fromCol": 4, "toCol": 4, "variant": "dashed" }
+  ],
+  "mainPath": ["botVersion", "assignment", "authority", "employee", "committedTurn", "extract", "knowledge"],
+  "semanticChecks": { "allowedRoots": ["botVersion", "assignment", "homeHistory", "memory"], "allowedTerminals": ["knowledge", "memory"], "requiredPaths": [{ "from": "botVersion", "to": "knowledge" }, { "from": "assignment", "to": "memory" }] },
+  "nodes": [
+    { "id": "botVersion", "lane": "owner", "col": 0, "type": "security", "label": "Frozen Bot version", "tag": "new changes create a new version", "explanation": "A version is immutable after it is saved. Later changes create another version, while this run remains bound to its own version.", "sources": [{ "path": "pkg/store/entstore/bot_content_codec.go", "line": 32, "end_line": 64, "label": "version snapshot encoding" }, { "path": "pkg/store/bots.go", "line": 612, "end_line": 626, "label": "run version binding" }] },
+    { "id": "assignment", "lane": "owner", "col": 1, "type": "frontend", "label": "Current assignment", "tag": "one admitted run", "sources": [{ "path": "pkg/bot/runtime.go", "line": 364, "end_line": 390, "label": "run request" }, { "path": "pkg/agent/bot_prompt.go", "line": 57, "end_line": 72, "label": "pinned work context" }] },
+    { "id": "authority", "lane": "owner", "col": 2, "type": "security", "label": "Fresh authority", "tag": "not learned from history", "sources": [{ "path": "pkg/api/bot_runner.go", "line": 604, "end_line": 659, "label": "run validation" }] },
+    { "id": "homeHistory", "lane": "employee", "col": 1, "type": "database", "label": "Bot Home history", "tag": "what happened before", "sources": [{ "path": "pkg/api/bot_runner.go", "line": 1305, "end_line": 1320, "label": "home transcript view" }, { "path": "pkg/store/entstore/bot_run_state.go", "line": 15, "end_line": 41, "label": "durable state event" }] },
+    { "id": "memory", "lane": "learning", "col": 2, "type": "database", "label": "Current Bot memory", "tag": "bounded context, not permission", "sources": [{ "path": "pkg/agent/bot_prompt.go", "line": 249, "end_line": 285, "label": "memory prompt semantics" }, { "path": "pkg/store/entstore/bot_memory_runtime.go", "line": 11, "end_line": 47, "label": "fenced memory mutations" }] },
+    { "id": "employee", "lane": "employee", "col": 3, "type": "backend", "label": "Employee works", "tag": "generates this run's result", "sources": [{ "path": "pkg/agent/bot_prompt.go", "line": 33, "end_line": 76, "label": "Bot prompt context" }, { "path": "pkg/api/bot_runner.go", "line": 461, "end_line": 498, "label": "private worker turn" }] },
+    { "id": "committedTurn", "lane": "employee", "col": 3, "type": "database", "label": "Commit result and evidence", "tag": "learning starts only after commit", "yOffset": 104, "sources": [{ "path": "pkg/api/bot_runner_report.go", "line": 738, "end_line": 775, "label": "completion report" }] },
+    { "id": "extract", "lane": "learning", "col": 4, "type": "messagebus", "label": "Extract knowledge", "tag": "every committed turn", "sources": [{ "path": "pkg/bot/knowledge_extractor.go", "line": 96, "end_line": 159, "label": "extraction start" }, { "path": "pkg/store/bot_knowledge_extraction.go", "line": 85, "end_line": 94, "label": "extraction input" }] },
+    { "id": "knowledge", "lane": "learning", "col": 4, "type": "database", "label": "Committed advisory knowledge", "tag": "recall in later work", "yOffset": 104, "sources": [{ "path": "pkg/launcher/bot_knowledge_tools.go", "line": 202, "end_line": 289, "label": "knowledge recall tools" }] }
+  ],
+  "edges": [
+    { "id": "version-assignment", "from": "botVersion", "to": "assignment", "label": "binds role to run", "variant": "security", "role": "main" },
+    { "id": "assignment-authority", "from": "assignment", "to": "authority", "label": "check current permission", "variant": "security", "role": "main" },
+    { "id": "authority-employee", "from": "authority", "to": "employee", "label": "authorize this execution", "variant": "security", "role": "main" },
+    { "id": "history-employee", "from": "homeHistory", "to": "employee", "label": "continuity", "variant": "dashed", "role": "return" },
+    { "id": "memory-employee", "from": "memory", "to": "employee", "label": "current observations", "variant": "dashed", "role": "return" },
+    { "id": "employee-commit", "from": "employee", "to": "committedTurn", "label": "result and evidence", "variant": "emphasis", "role": "main" },
+    { "id": "commit-extract", "from": "committedTurn", "to": "extract", "label": "committed turn only", "variant": "dashed", "role": "async" },
+    { "id": "extract-knowledge", "from": "extract", "to": "knowledge", "label": "publish advisory knowledge", "variant": "dashed", "role": "async" },
+    { "id": "extract-memory", "from": "extract", "to": "memory", "label": "persist selected observation", "variant": "dashed", "role": "async" }
+  ],
+  "cards": [
+    { "dot": "violet", "title": "What does not change automatically", "items": ["A memory, transcript, skill, or previous result does not change the Bot's persona or authority.", "Changing the Bot's role or standing behavior requires a new Bot version."] },
+    { "dot": "emerald", "title": "What learning means here", "items": ["Learning is controlled retention of useful facts, knowledge and methods after a committed turn.", "Later runs can recall those sources, but current policy, budget, approval and lease still decide what is allowed."] }
+  ]
+}

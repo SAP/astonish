@@ -502,3 +502,21 @@ func TestBuildWithoutDockerUnchanged(t *testing.T) {
 		t.Fatal("prepare called without requires: [docker]")
 	}
 }
+
+func TestBuildPassesLimits(t *testing.T) {
+	m := mock.New()
+	o := testOptions(t, m)
+	o.Limits = sandbox.ResourceLimits{CPUs: 3, MemoryMiB: 4096}
+	if _, err := Build(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	calls := m.CreateSessionCalls()
+	if len(calls) == 0 {
+		t.Fatal("no session created")
+	}
+	for _, c := range calls {
+		if c.Spec.Limits.CPUs != 3 || c.Spec.Limits.MemoryMiB != 4096 {
+			t.Fatalf("session %s limits = %+v", c.Spec.SessionID, c.Spec.Limits)
+		}
+	}
+}

@@ -74,7 +74,7 @@ func TestCodeCloudRuntimeUsesCodeModeWithoutHostFolderGate(t *testing.T) {
 		}
 		found := false
 		for _, call := range backend.ExecCalls() {
-			if call.SessionID == sessionID && strings.Join(call.Spec.Command, " ") == "test -d /root/workspace/.codegraph" {
+			if call.SessionID == sessionID && strings.Contains(strings.Join(call.Spec.Command, " "), "test -f '/root/workspace/.codegraph/codegraph.db'") {
 				found = true
 			}
 			if call.Spec.WorkDir != "" {

@@ -315,8 +315,11 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 // codeCloudReadyTimeout / codeCloudCodegraphTimeout bound the per-turn Code
 // Cloud container preparation (readiness + in-container codegraph index).
 var (
-	codeCloudReadyTimeout     = 120 * time.Second
-	codeCloudCodegraphTimeout = 90 * time.Second
+	codeCloudReadyTimeout = 120 * time.Second
+	// The index build runs detached in the container; this only bounds how
+	// long a turn waits for it before continuing with a "still
+	// indexing" notice. Large repositories take a few minutes.
+	codeCloudCodegraphTimeout = 3 * time.Minute
 )
 
 // routeMCPToolsetsToPool points every lazy stdio MCP server (including the

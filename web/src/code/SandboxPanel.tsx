@@ -1,20 +1,23 @@
-import { useState, type ReactNode } from 'react'
-import { Activity, FolderTree, GitBranch, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Activity, FolderTree, GitBranch, Globe, ListChecks, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
+import type { PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import CodePlanPane from './CodePlanPane'
+import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
 import ServicesPane from './ServicesPane'
 
-const SandboxTab = { Preview: 'preview', Services: 'services', Terminal: 'terminal', Files: 'files', Git: 'git', Browser: 'browser' } as const
-type SandboxTabId = typeof SandboxTab[keyof typeof SandboxTab]
+import { SandboxTab, type SandboxTabId } from './sandboxTabs'
 
 const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
+  { id: SandboxTab.Plan, label: 'Plan', Icon: ListChecks },
   { id: SandboxTab.Preview, label: 'Preview', Icon: Globe },
   { id: SandboxTab.Services, label: 'Services', Icon: Activity },
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
@@ -37,21 +40,36 @@ export interface SandboxPanelProps {
   gitSignal?: number
   /** Called after the Git tab changes the repository. */
   onGitChanged?: () => void
+  /** The session's latest plan or setup checklist (Plan tab). */
+  plan?: PlanMessage | null
+  onApprovePlan?: () => void
+  /** The agent is working (disables plan approval). */
+  streaming?: boolean
+  /** Selects a tab from outside; `seq` changes on every request. */
+  focus?: { tab: SandboxTabId; seq: number }
 }
 
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged }: SandboxPanelProps) {
-  const [tab, setTab] = useState<SandboxTabId>(SandboxTab.Preview)
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus }: SandboxPanelProps) {
+  const initial = focus?.tab ?? SandboxTab.Preview
+  const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
-  const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([SandboxTab.Preview]))
+  const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([initial]))
 
   const select = (id: SandboxTabId) => {
     setTab(id)
     setMounted(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
   }
+  useEffect(() => {
+    if (focus) select(focus.tab)
+  }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const progress = plan ? planProgress(plan) : null
 
   const pane = (id: SandboxTabId): ReactNode => {
     const visible = tab === id
     switch (id) {
+      case SandboxTab.Plan:
+        return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
@@ -80,7 +98,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
           <p className="text-[10px] text-muted-foreground">from {source} · isolated</p>
         </div>
       </div>
-      <div role="tablist" aria-label="Sandbox views" className="flex gap-1 border-b border-border px-2">
+      <div role="tablist" aria-label="Sandbox views" className="flex gap-1 overflow-x-auto border-b border-border px-2">
         {TABS.map(({ id, label, Icon }) => (
           <button
             key={id}
@@ -95,12 +113,17 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
           >
             <Icon className="size-3.5" aria-hidden />
             {label}
+            {id === SandboxTab.Plan && progress && progress.total > 0 && (
+              <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', progress.running ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground')} data-testid="plan-tab-count">
+                {progress.done}/{progress.total}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="relative min-h-0 flex-1">
-        {running ? (
-          TABS.map(({ id }) => mounted.has(id) && (
+        {tab === SandboxTab.Plan || running ? (
+          TABS.filter(({ id }) => running || id === SandboxTab.Plan).map(({ id }) => mounted.has(id) && (
             <div key={id} role="tabpanel" className={cn('absolute inset-0', tab === id ? 'block' : 'hidden')}>
               {pane(id)}
             </div>

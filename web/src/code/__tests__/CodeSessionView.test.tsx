@@ -10,7 +10,7 @@ const chat = {
   send: vi.fn(), stop: vi.fn(), approvePlan: vi.fn(), respondApproval: vi.fn(), answerQuestion: vi.fn(),
 }
 vi.mock('../useCodeChat', () => ({ default: () => chat }))
-vi.mock('../SandboxPanel', () => ({ default: ({ running, source }: { running: boolean; source?: string }) => <div data-testid="sandbox" data-source={source}>{running ? 'running' : 'stopped'}</div> }))
+vi.mock('../SandboxPanel', () => ({ default: ({ running, source, plan, focus }: { running: boolean; source?: string; plan?: { goal: string } | null; focus?: { tab: string } }) => <div data-testid="sandbox" data-source={source} data-plan={plan?.goal ?? ''} data-focus={focus?.tab ?? ''}>{running ? 'running' : 'stopped'}</div> }))
 const deleteCodeSession = vi.fn()
 vi.mock('@/api/code', async (orig) => ({
   ...(await orig<typeof import('@/api/code')>()),
@@ -117,36 +117,41 @@ describe('CodeSessionView', () => {
     expect(screen.queryByRole('button', { name: /Publish to GitHub/ })).not.toBeInTheDocument()
   })
 
-  it('renders the setup checklist without an Approve button', () => {
+  it('shows the setup checklist as a compact card and in the panel Plan tab, without Approve', () => {
     chat.messages = [{
       type: 'plan', goal: 'Set up the environment — astonish',
       steps: [
-        { name: 'install-go', description: 'Install Go 1.26.1', status: 'pending' },
+        { name: 'install-go', description: 'Install Go 1.26.1', status: 'running' },
         { name: 'setup', description: 'Run astonish setup', status: 'pending' },
       ],
       snapshot: {
         plan_id: 'setup-checklist-s1', revision: 1, sequence: 1, goal: 'Set up the environment — astonish',
         document: { lifecycle: 'executing' },
         steps: [
-          { name: 'install-go', description: 'Install Go 1.26.1', status: 'pending' },
+          { name: 'install-go', description: 'Install Go 1.26.1', status: 'running' },
           { name: 'setup', description: 'Run astonish setup', status: 'pending' },
         ],
       },
     } as unknown as PlanMessage]
     render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
-    expect(screen.getByText('Install Go 1.26.1')).toBeInTheDocument()
-    expect(screen.getByText('Run astonish setup')).toBeInTheDocument()
+    expect(screen.getByTestId('code-plan-summary')).toHaveTextContent('In progress · 0/2 phases · Install Go 1.26.1')
+    expect(screen.getByTestId('sandbox')).toHaveAttribute('data-plan', 'Set up the environment — astonish')
+    expect(screen.getByTestId('sandbox')).toHaveAttribute('data-focus', 'plan')
     expect(screen.queryByRole('button', { name: /Approve plan/ })).toBeNull()
   })
 
-  it('approving the plan card calls approvePlan', async () => {
+  it('approving from the plan card calls approvePlan; View plan reopens the panel', async () => {
     chat.messages = [{
       type: 'plan', goal: 'Add index.html', context: 'ctx',
       steps: [{ name: 'write', description: 'Write index.html', files: [], status: 'pending' }],
     } as unknown as PlanMessage]
     render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
-    await userEvent.click(screen.getByRole('button', { name: /Approve/ }))
+    await userEvent.click(screen.getByRole('button', { name: /Approve plan/ }))
     expect(chat.approvePlan).toHaveBeenCalledWith(true)
+    await userEvent.click(screen.getByRole('button', { name: 'Toggle sandbox panel' }))
+    expect(screen.queryByTestId('sandbox')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /View plan/ }))
+    expect(screen.getByTestId('sandbox')).toHaveAttribute('data-focus', 'plan')
   })
 
   const stepProject = (step: Partial<CodeSetupStep>): CodeProject => ({

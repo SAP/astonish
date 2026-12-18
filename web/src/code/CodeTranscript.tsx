@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { AlertCircle, ArrowDown, Check, Cloud, Info, Loader2, RotateCcw, ShieldQuestion } from 'lucide-react'
+import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import PlanPanel from '@/components/chat/PlanPanel'
@@ -12,6 +12,7 @@ import { markdownComponents } from '@/components/chat/markdownComponents'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import { planAwaitingApproval, planProgress } from './planProgress'
 
 export interface CodeTranscriptProps {
   messages: ChatMsg[]
@@ -22,6 +23,8 @@ export interface CodeTranscriptProps {
   /** What the container is built from, e.g. "Env v1" or "@base". */
   source?: string
   onApprovePlan: () => void
+  /** Opens the plan in the side panel. When set, plans render as a compact card here. */
+  onShowPlan?: () => void
   onApproval: (option: string) => void
   /** Answers an ask_user question; the answer is sent as the next user turn. */
   onAnswerQuestion?: (questionId: string, answer: string) => void
@@ -74,7 +77,25 @@ function AgentBubble({ content }: { content: string }) {
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting, container, source = '@base', onApprovePlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
+/** Compact in-chat plan card; the full live checklist is in the panel's Plan tab. */
+function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMessage; disabled: boolean; onApprove: () => void; onShow: () => void }) {
+  const p = planProgress(plan)
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm" data-testid="code-plan-summary">
+      <ListChecks className="size-4 shrink-0 text-primary" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold text-foreground" title={plan.goal}>{plan.goal}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {p.label} · {p.done}/{p.total} phases{p.running ? ` · ${p.running.description || p.running.name}` : ''}
+        </p>
+      </div>
+      {planAwaitingApproval(plan) && <Button size="sm" onClick={onApprove} disabled={disabled}>Approve plan</Button>}
+      <Button size="sm" variant="outline" onClick={onShow}><PanelRight className="size-3.5" aria-hidden /> View plan</Button>
+    </div>
+  )
+}
+
+export default function CodeTranscript({ messages, isStreaming, loading, starting, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -123,6 +144,9 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
       case 'agent':
         return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} /> : null
       case 'plan':
+        if (onShowPlan) {
+          return <PlanSummaryCard key={index} plan={msg as PlanMessage} disabled={isStreaming} onApprove={onApprovePlan} onShow={onShowPlan} />
+        }
         return (
           <div key={index} className="rounded-2xl border border-border bg-card p-1 shadow-sm">
             <PlanPanel data={msg as PlanMessage} disabled={isStreaming} onApprove={onApprovePlan} />

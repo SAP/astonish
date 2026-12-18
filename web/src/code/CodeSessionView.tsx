@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
 import { deleteCodeSession, pauseCodeSession, resumeCodeSession, type CodeSession, type CodeSessionStatus } from '@/api/code'
@@ -9,7 +9,10 @@ import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PublishDialog from './PublishDialog'
 import GitSyncControls from './GitSyncControls'
+import type { PlanMessage } from '@/components/chat/chatTypes'
+import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
+import { SandboxTab, type SandboxTabId } from './sandboxTabs'
 import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
@@ -58,6 +61,30 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // The latest plan (or setup checklist) lives in the panel's Plan tab, with
+  // its own scroll, instead of scrolling away in the transcript.
+  const plan = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      if (chat.messages[i].type === 'plan') return chat.messages[i] as PlanMessage
+    }
+    return null
+  }, [chat.messages])
+  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const showPlan = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
+  }, [])
+  // A newly proposed plan opens the Plan tab once (not on every progress update).
+  const shownPlan = useRef<string | null>(null)
+  const currentKey = plan ? planKey(plan) : null
+  useEffect(() => {
+    if (!currentKey) return
+    if (shownPlan.current === null && chat.loading) return
+    if (shownPlan.current !== currentKey) {
+      shownPlan.current = currentKey
+      showPlan()
+    }
+  }, [currentKey, chat.loading, showPlan])
 
   useEffect(() => { saveCodeMode(mode) }, [mode])
   useEffect(() => {
@@ -197,6 +224,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             container={session.container}
             source={containerSource}
             onApprovePlan={() => chat.approvePlan(autoApprove)}
+            onShowPlan={showPlan}
             onApproval={opt => chat.respondApproval(opt, autoApprove)}
             onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
             onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
@@ -241,6 +269,10 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 resuming={busy === 'resume'}
                 gitSignal={gitSignal}
                 onGitChanged={bumpGit}
+                plan={plan}
+                onApprovePlan={() => chat.approvePlan(autoApprove)}
+                streaming={chat.isStreaming}
+                focus={panelFocus}
               />
             </div>
           </div>

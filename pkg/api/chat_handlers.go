@@ -1607,7 +1607,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		ws := CodeCloudWorkspaceFor(kind)
 		sessionCtx := CodeCloudSystemContext(ws)
-		if setup := codeCloudSetupSessionContext(r, sessionID, ws); setup != "" {
+		if setup := codeCloudSetupSessionContext(r, sessionID, ws, codeDockerCapable(comp.SandboxPool)); setup != "" {
 			sessionCtx += "\n\n" + setup
 		}
 		runner.InjectSessionContext(sessionCtx)
@@ -2569,5 +2569,6 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		}
 		ts = kept
 	}
-	return append(ts, setup...)
+	ts = append(ts, setup...)
+	return append(ts, codeDockerTools(r, pool, sessionID)...)
 }

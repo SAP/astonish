@@ -48,6 +48,24 @@ func TestMockBackend_KindAndCapabilities(t *testing.T) {
 	}
 }
 
+func TestMockNestedDocker(t *testing.T) {
+	m := mock.New()
+	if _, ok := sandbox.SupportsNestedDocker(m); ok {
+		t.Fatal("mock must not report nested Docker by default")
+	}
+	m.Caps.SupportsNestedDocker = true
+	nd, ok := sandbox.SupportsNestedDocker(m)
+	if !ok {
+		t.Fatal("mock with capability must report nested Docker")
+	}
+	if err := nd.PrepareNestedDocker(context.Background(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.NestedDockerCallsSnapshot(); len(got) != 1 || got[0] != "s1" {
+		t.Fatalf("calls = %v", got)
+	}
+}
+
 func TestMockBackend_HealthDefaultHealthy(t *testing.T) {
 	m := mock.New()
 	h, err := m.Health(context.Background())

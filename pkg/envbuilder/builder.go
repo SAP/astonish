@@ -272,6 +272,21 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 		return fail(err)
 	}
 
+	// (1b) nested Docker: install the engine into this layer and start it so
+	// install/build commands may use it. Its data stays on the builder's
+	// Docker volume and is never captured.
+	if o.Recipe.RequiresDocker() {
+		if err := prepareDocker(ctx, r); err != nil {
+			return fail(err)
+		}
+		if _, err := r.mustExec(ctx, StepDocker, DockerInstallScript()); err != nil {
+			return fail(err)
+		}
+		if _, err := r.mustExec(ctx, StepDocker, DockerUpPath); err != nil {
+			return fail(err)
+		}
+	}
+
 	// (2) apt packages
 	if len(o.Recipe.Packages) > 0 {
 		q := make([]string, len(o.Recipe.Packages))
@@ -305,7 +320,11 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 	}
 
 	// (5) cleanup
-	if _, err := r.mustExec(ctx, StepCleanup, "rm -rf /tmp/astonish-* /root/.cache/pip"); err != nil {
+	cleanup := "rm -rf /tmp/astonish-* /root/.cache/pip"
+	if o.Recipe.RequiresDocker() {
+		cleanup = DockerDownPath + "; " + cleanup
+	}
+	if _, err := r.mustExec(ctx, StepCleanup, cleanup); err != nil {
 		return fail(err)
 	}
 
@@ -327,6 +346,20 @@ func Build(ctx context.Context, o Options) (*BuildResult, error) {
 		}
 	}
 	return &BuildResult{Artifact: art, Chain: append(base, art.LayerID), Log: r.String()}, nil
+}
+
+// prepareDocker gives the runner's session its Docker data volume, or fails
+// clearly when the backend cannot run Docker.
+func prepareDocker(ctx context.Context, r *runner) error {
+	nd, ok := sandbox.SupportsNestedDocker(r.o.Backend)
+	if !ok {
+		return &StepError{Step: StepDocker, ExitCode: -1, Tail: sandbox.ErrNestedDockerUnsupported.Error() + " (requires: [docker] in " + RecipePath + ")"}
+	}
+	if err := nd.PrepareNestedDocker(ctx, r.id); err != nil {
+		return fmt.Errorf("envbuilder: prepare docker: %s", r.scrub(err.Error()))
+	}
+	r.logf(StepDocker, "docker data volume ready")
+	return nil
 }
 
 func secretScan(ctx context.Context, r *runner) error {
@@ -412,6 +445,14 @@ func ProveWith(ctx context.Context, o Options, chain []string) (ProofResult, err
 	}()
 	if err := o.startSession(ctx, r, r.id, append([]string(nil), chain...), "code-env-prover"); err != nil {
 		return done(err)
+	}
+	if o.Recipe.RequiresDocker() {
+		if err := prepareDocker(ctx, r); err != nil {
+			return done(err)
+		}
+		if _, err := r.mustExec(ctx, StepDocker, DockerUpPath); err != nil {
+			return done(err)
+		}
 	}
 	ws := shq(o.Workspace)
 

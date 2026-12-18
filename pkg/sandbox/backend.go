@@ -19,6 +19,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -447,6 +448,34 @@ type BackendCapabilities struct {
 	SupportsPortExpose    bool        `json:"supports_port_expose"`
 	SupportsOrgIsolation  bool        `json:"supports_org_isolation"`
 	MaxConcurrentSessions int         `json:"max_concurrent_sessions,omitempty"` // 0 = no advertised cap
+	// SupportsNestedDocker reports that sessions can run their own Docker
+	// engine (privileged container plus a Docker data volume kept outside the
+	// overlay). Backends that set it implement NestedDockerBackend.
+	SupportsNestedDocker bool `json:"supports_nested_docker"`
+}
+
+// ErrNestedDockerUnsupported is returned when a caller needs Docker inside a
+// session on a backend that cannot provide it.
+var ErrNestedDockerUnsupported = errors.New("this sandbox backend cannot run Docker")
+
+// NestedDockerBackend is implemented by backends that can run a Docker engine
+// inside a session.
+type NestedDockerBackend interface {
+	// PrepareNestedDocker makes /var/lib/docker inside the session a dedicated
+	// volume outside the session overlay, so Docker's storage works and its
+	// data is never captured into a template layer. It is idempotent and must
+	// be called again after the session container restarts.
+	PrepareNestedDocker(ctx context.Context, sessionID string) error
+}
+
+// SupportsNestedDocker returns the backend's NestedDockerBackend when it both
+// advertises the capability and implements the interface.
+func SupportsNestedDocker(b Backend) (NestedDockerBackend, bool) {
+	if b == nil || !b.Capabilities().SupportsNestedDocker {
+		return nil, false
+	}
+	nd, ok := b.(NestedDockerBackend)
+	return nd, ok
 }
 
 // BackendHealth is a structured health probe result.

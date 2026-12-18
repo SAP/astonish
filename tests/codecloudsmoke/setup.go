@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-func init() { register("setup", setupStage) }
+func init() {
+	register("setup", setupStage)
+	registerDockerStages()
+}
 
 type setupStartResponse struct {
 	Session codeSession `json:"session"`

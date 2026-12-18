@@ -7,6 +7,8 @@
 set -euo pipefail
 
 STAGES="${1:-all}"
+# "docker" runs both nested-Docker stages.
+STAGES="$(printf '%s' "$STAGES" | sed -E 's/(^|,)docker(,|$)/\1docker-session,docker-env\2/')"
 PORT="${ASTONISH_CC_PORT:-9494}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${TMPDIR:-/tmp}/astonish-codecloud"
@@ -28,7 +30,7 @@ go build -o "$BIN" .
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,rebuild,*|*,import,*|*,setup,*|*,refresh,*)
+  *,all,*|*,github,*|*,publish,*|*,rebuild,*|*,import,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"

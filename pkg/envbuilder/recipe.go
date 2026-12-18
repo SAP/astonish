@@ -56,7 +56,7 @@ type Recipe struct {
 }
 
 // RecipeCapabilities are the values allowed in Recipe.Requires.
-var RecipeCapabilities = map[string]bool{"docker": true}
+var RecipeCapabilities = map[string]bool{CapabilityDocker: true}
 
 // Smoke is an HTTP GET against a port inside the sandbox that must answer
 // with status < 400 and (when Expect is set) a body containing Expect.

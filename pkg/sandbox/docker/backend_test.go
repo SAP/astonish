@@ -171,6 +171,12 @@ func TestCapabilities(t *testing.T) {
 	if !caps.SupportsOrgIsolation {
 		t.Error("expected SupportsOrgIsolation = true")
 	}
+	if !caps.SupportsNestedDocker {
+		t.Error("expected SupportsNestedDocker = true")
+	}
+	if _, ok := sandbox.SupportsNestedDocker(b); !ok {
+		t.Error("docker backend must implement sandbox.NestedDockerBackend")
+	}
 }
 
 func TestServerArchitecture(t *testing.T) {

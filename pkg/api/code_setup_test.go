@@ -13,6 +13,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/sandbox/mock"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -192,14 +193,14 @@ func TestCodeSetupContextForStepSession(t *testing.T) {
 	if !ok || step != store.CodeSetupEnvironment {
 		t.Fatalf("lookup = %v %s", ok, step)
 	}
-	if strings.Contains(CodeCloudSetupContext(step, cur, "/root/workspace"), "Docker:") {
+	if strings.Contains(CodeCloudSetupContext(step, cur, "/root/workspace", true), "Docker:") {
 		t.Fatal("docker question without docker hints")
 	}
 	cur.Setup.RepoMap.DockerHints = []string{"Dockerfile: Dockerfile"}
-	if ctx := CodeCloudSetupContext(step, cur, "/root/workspace"); !strings.Contains(ctx, "requires: [docker]") {
+	if ctx := CodeCloudSetupContext(step, cur, "/root/workspace", true); !strings.Contains(ctx, "requires: [docker]") {
 		t.Fatalf("docker question missing:\n%s", ctx)
 	}
-	ctx := CodeCloudSetupContext(step, cur, "/root/workspace")
+	ctx := CodeCloudSetupContext(step, cur, "/root/workspace", true)
 	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "environment_status", "Do not commit, push", "astonish/environment-", "ask the user", "there is no time limit"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
@@ -473,5 +474,139 @@ func TestCodeEnvironmentFailureKeepsStepInProgress(t *testing.T) {
 	got = e.waitProject(t, p.ID, store.CodeProjectReady)
 	if st := codeSetupStepView(got, store.CodeSetupEnvironment); st.Status != store.CodeSetupDone || got.CurrentEnv != 2 {
 		t.Fatalf("after second save %+v env %d", st, got.CurrentEnv)
+	}
+}
+
+func TestCodeDockerToolUnsupported(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	ok, msg := codeEnableDocker(context.Background(), e.backend, sid, nil)
+	if ok || msg != "this sandbox backend cannot run Docker" {
+		t.Fatalf("unsupported backend = %v %q", ok, msg)
+	}
+	rec := e.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/docker", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "cannot run Docker") || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("route = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeDockerToolEnables(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	e.backend.Caps.SupportsNestedDocker = true
+	inner := e.backend.ExecResultFn
+	e.backend.ExecResultFn = func(id string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		if strings.Contains(strings.Join(spec.Command, " "), "ServerVersion") {
+			e.mu.Lock()
+			e.cmds = append(e.cmds, strings.Join(spec.Command, " "))
+			e.mu.Unlock()
+			return &sandbox.ExecResult{Stdout: []byte("27.3.1\n")}, nil
+		}
+		return inner(id, spec)
+	}
+	e.mu.Lock()
+	e.cmds = nil
+	e.mu.Unlock()
+	rec := e.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/docker", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) || !strings.Contains(rec.Body.String(), "Docker 27.3.1 is running") {
+		t.Fatalf("route = %d %s", rec.Code, rec.Body.String())
+	}
+	if calls := e.backend.NestedDockerCallsSnapshot(); len(calls) == 0 || calls[len(calls)-1] != sid {
+		t.Fatalf("prepare calls %v", calls)
+	}
+	e.mu.Lock()
+	var cmds []string
+	for _, c := range e.cmds {
+		cmds = append(cmds, c+"\x00")
+	}
+	e.mu.Unlock()
+	idx := func(sub string) int {
+		for i, c := range cmds {
+			if strings.Contains(c, sub) {
+				return i
+			}
+		}
+		return -1
+	}
+	install, up, info := idx("command -v dockerd"), idx("sh -c "+envbuilder.DockerUpPath+"\x00"), idx("ServerVersion")
+	if install < 0 || up <= install || info <= up {
+		t.Fatalf("order install=%d up=%d info=%d in %v", install, up, info, cmds)
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "git commit") || strings.Contains(c, "git push") {
+			t.Fatalf("enable_docker must not commit or push: %s", c)
+		}
+	}
+}
+
+func TestCodeSessionDockerRouteOwnerOnly(t *testing.T) {
+	e, _ := newCodeSetupEnv(t)
+	if rec := e.do(t, http.MethodPost, "/api/code/sessions/not-a-session/docker", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session = %d", rec.Code)
+	}
+}
+
+func TestCodeSetupContextDockerAdvice(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	out := e.start(t, p.ID, store.CodeSetupEnvironment)
+	cur, step, _ := codeSetupStepForSession(context.Background(), e.projects, out.Session.ID)
+	cur.Setup.RepoMap.DockerHints = []string{"Dockerfile: Dockerfile"}
+	capable := CodeCloudSetupContext(step, cur, "/root/workspace", true)
+	for _, want := range []string{"enable_docker", "requires: [docker]", "images are not saved", "Never mount or reach a host Docker socket"} {
+		if !strings.Contains(capable, want) {
+			t.Fatalf("capable context lacks %q:\n%s", want, capable)
+		}
+	}
+	incapable := CodeCloudSetupContext(step, cur, "/root/workspace", false)
+	if !strings.Contains(incapable, "Docker is not available on this sandbox backend") || strings.Contains(incapable, "enable_docker") {
+		t.Fatalf("incapable context:\n%s", incapable)
+	}
+}
+
+func TestCodeProvisionPreparesNestedDocker(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	e.backend.Caps.SupportsNestedDocker = true
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	calls := e.backend.NestedDockerCallsSnapshot()
+	found := false
+	for _, c := range calls {
+		found = found || c == sid
+	}
+	if !found {
+		t.Fatalf("provision did not prepare nested docker for %s: %v", sid, calls)
+	}
+}
+
+func TestCodeRunBootstrapStartsDockerFirst(t *testing.T) {
+	env := newCodeTestEnv(t, true)
+	sp := GetChatManager().components.SandboxPool
+	sess := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	if got := codeRunBootstrap(context.Background(), sp, sess.ID); got != "absent" {
+		t.Fatalf("bootstrap = %q", got)
+	}
+	env.mu.Lock()
+	defer env.mu.Unlock()
+	var cmd string
+	for _, c := range env.execs {
+		if strings.Contains(c, "start-services.sh") {
+			cmd = c
+		}
+	}
+	up, start := strings.Index(cmd, envbuilder.DockerUpPath), strings.Index(cmd, "; sh ")
+	if up < 0 || start < 0 || up > start || !strings.Contains(cmd, "[ -x "+envbuilder.DockerUpPath+" ]") {
+		t.Fatalf("bootstrap must start Docker (when installed) before the start script: %s", cmd)
+	}
+}
+
+func TestCodeDockerScopedBackendForwardsNestedDocker(t *testing.T) {
+	m := mock.New()
+	b := &codeScopedBackend{Backend: m}
+	if _, ok := sandbox.SupportsNestedDocker(b); ok {
+		t.Fatal("scoped backend must follow the wrapped capability (off)")
+	}
+	m.Caps.SupportsNestedDocker = true
+	nd, ok := sandbox.SupportsNestedDocker(b)
+	if !ok || nd.PrepareNestedDocker(context.Background(), "envb-1") != nil || m.NestedDockerCallsSnapshot()[0] != "envb-1" {
+		t.Fatal("scoped backend must forward PrepareNestedDocker")
 	}
 }

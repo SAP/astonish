@@ -227,6 +227,17 @@ func (b *codeScopedBackend) AliasLayer(name, layerID string) error {
 	return nil
 }
 
+// PrepareNestedDocker forwards to the underlying backend so builders and
+// provers can run Docker (requires: [docker]). The capability flag still
+// comes from the wrapped backend's Capabilities.
+func (b *codeScopedBackend) PrepareNestedDocker(ctx context.Context, sessionID string) error {
+	nd, ok := sandbox.SupportsNestedDocker(b.Backend)
+	if !ok {
+		return sandbox.ErrNestedDockerUnsupported
+	}
+	return nd.PrepareNestedDocker(ctx, sessionID)
+}
+
 // codeTailString keeps the last CodeStepLogLimit bytes.
 func codeTailString(s string) string {
 	if len(s) > store.CodeStepLogLimit {

@@ -213,6 +213,7 @@ func (db *DockerBackend) Capabilities() sandbox.BackendCapabilities {
 		SupportsPortExpose:   true,  // docker port mapping
 		SupportsOrgIsolation: true,  // per-org Docker networks
 		SupportsLiveEvict:    false, // not implemented yet
+		SupportsNestedDocker: true,  // privileged container + per-session Docker volume
 	}
 }
 
@@ -290,6 +291,13 @@ func containerName(sessionID string) string {
 // survive `docker rm -f` and fill the Docker VM after a few base rebuilds.
 func overlayVolumeName(sessionID string) string {
 	return containerName(sessionID) + "-overlay"
+}
+
+// dockerVolumeName is the named Docker volume holding a session's nested
+// Docker data (/var/lib/docker), kept out of the overlay upper so it is never
+// captured into a layer. Removed by DestroySession.
+func dockerVolumeName(sessionID string) string {
+	return containerName(sessionID) + "-docker"
 }
 
 // layerDir is the host directory for a content-addressed layer (contains rootfs/).

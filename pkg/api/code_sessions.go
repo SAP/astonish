@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/adk/session"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -285,6 +286,13 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if res != nil && res.ExitCode != 0 {
 		return fmt.Errorf("prepare workspace: %s", strings.TrimSpace(string(res.Stderr)))
 	}
+	// Nested Docker: keep /var/lib/docker on its own volume, outside the
+	// overlay. Idempotent; re-applied after container restarts.
+	if nd, ok := sandbox.SupportsNestedDocker(pool.GetBackend()); ok {
+		if err := nd.PrepareNestedDocker(ctx, id); err != nil {
+			slog.Warn("code prepare nested docker", "session", id, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -466,8 +474,10 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 func codeRunBootstrap(ctx context.Context, pool sandbox.ToolNodePool, id string) string {
 	ws := codeWorkspace(pool)
 	script := ws + "/" + CodeCloudBootstrapScript
+	// Environments that installed Docker start it first (a no-op otherwise).
+	body := envbuilder.DockerUpCommand() + "; sh " + shellQuote(CodeCloudBootstrapScript)
 	cmd := "if [ -f " + shellQuote(script) + " ]; then cd " + shellQuote(ws) +
-		" && (nohup sh " + shellQuote(CodeCloudBootstrapScript) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran; else echo absent; fi"
+		" && (nohup sh -c " + shellQuote(body) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran; else echo absent; fi"
 	ctx, cancel := context.WithTimeout(ctx, codeExecTimeout)
 	defer cancel()
 	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})

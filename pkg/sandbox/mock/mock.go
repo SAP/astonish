@@ -74,9 +74,15 @@ type MockBackend struct {
 	// "StartSession", ...).
 	ErrForMethod func(method string) error
 
+	// NestedDockerErr is returned by PrepareNestedDocker when non-nil.
+	// NestedDockerCalls records the session IDs passed to it. Gating is via
+	// Caps.SupportsNestedDocker (false by default).
+	NestedDockerErr   error
+	NestedDockerCalls []string
+
 	// State, keyed by SessionID.
 	sessions map[string]*sandbox.Session
-	ports    map[string]map[int]string // sessionID → port → proto
+	ports    map[string]map[int]string    // sessionID → port → proto
 	files    map[string]map[string][]byte // sessionID → path → content
 
 	// Call logs (append-only).
@@ -211,6 +217,21 @@ func (m *MockBackend) Capabilities() sandbox.BackendCapabilities {
 		caps.Kind = sandbox.BackendKindMock
 	}
 	return caps
+}
+
+// PrepareNestedDocker implements sandbox.NestedDockerBackend.
+func (m *MockBackend) PrepareNestedDocker(_ context.Context, sessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.NestedDockerCalls = append(m.NestedDockerCalls, sessionID)
+	return m.NestedDockerErr
+}
+
+// NestedDockerCallsSnapshot returns a copy of the PrepareNestedDocker calls.
+func (m *MockBackend) NestedDockerCallsSnapshot() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.NestedDockerCalls...)
 }
 
 func (m *MockBackend) Health(ctx context.Context) (*sandbox.BackendHealth, error) {

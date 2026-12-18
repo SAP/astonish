@@ -417,3 +417,88 @@ func TestProveWrapperUnchanged(t *testing.T) {
 		t.Error("prover not destroyed")
 	}
 }
+
+func dockerOptions(t *testing.T, b sandbox.Backend) Options {
+	t.Helper()
+	o := testOptions(t, b)
+	r, err := ParseRecipe([]byte("version: 1\nrequires: [docker]\npackages: [curl]\ninstall: [\"npm ci\"]\nbuild: [\"npm run build\"]\nready: [{port: 5173, timeout_sec: 5}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Recipe = r
+	return o
+}
+
+func TestBuildRequiresDockerInstallsEngine(t *testing.T) {
+	m := mock.New()
+	m.Caps.SupportsNestedDocker = true
+	res, err := Build(context.Background(), dockerOptions(t, m))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cmds := execScripts(m)
+	order := []string{"git clone", "command -v dockerd", "sh -lc " + DockerUpPath, "apt-get install -y --no-install-recommends 'curl'", "npm ci", "npm run build", DockerDownPath + "; rm -rf /tmp/astonish-*"}
+	last := -1
+	for _, s := range order {
+		i := indexOf(cmds, s)
+		if i < 0 || i <= last {
+			t.Fatalf("step %q missing or out of order (idx %d after %d)\n%v", s, i, last, cmds)
+		}
+		last = i
+	}
+	id := m.CreateSessionCalls()[0].Spec.SessionID
+	if calls := m.NestedDockerCallsSnapshot(); len(calls) != 1 || calls[0] != id {
+		t.Fatalf("prepare calls %v, want [%s]", calls, id)
+	}
+	if len(m.SaveSessionAsTemplateCalls()) != 1 || !strings.Contains(res.Log, "[docker]") {
+		t.Fatalf("capture/log: %q", res.Log)
+	}
+}
+
+func TestProveRequiresDockerStartsEngineBeforeStart(t *testing.T) {
+	m := mock.New()
+	m.Caps.SupportsNestedDocker = true
+	script(m, scripted{match: "http://127.0.0.1", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}})
+	if _, err := Prove(context.Background(), dockerOptions(t, m), []string{"@base", "layer-1"}); err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	cmds := execScripts(m)
+	up, start := indexOf(cmds, "sh -lc "+DockerUpPath), indexOf(cmds, "nohup sh '.astonish/start-services.sh'")
+	if up < 0 || start < 0 || up > start {
+		t.Fatalf("dockerd-up must precede the start script: %v", cmds)
+	}
+	if id := m.CreateSessionCalls()[0].Spec.SessionID; len(m.NestedDockerCallsSnapshot()) != 1 || m.NestedDockerCallsSnapshot()[0] != id {
+		t.Fatalf("prover not prepared: %v", m.NestedDockerCallsSnapshot())
+	}
+}
+
+func TestBuildRequiresDockerUnsupportedBackend(t *testing.T) {
+	m := mock.New()
+	_, err := Build(context.Background(), dockerOptions(t, m))
+	var se *StepError
+	if !errors.As(err, &se) || se.Step != StepDocker || !strings.Contains(err.Error(), "this sandbox backend cannot run Docker") {
+		t.Fatalf("want docker StepError, got %v", err)
+	}
+	if indexOf(execScripts(m), "command -v dockerd") >= 0 || indexOf(execScripts(m), "npm ci") >= 0 {
+		t.Fatal("nothing must be installed on an unsupported backend")
+	}
+	if _, err := Prove(context.Background(), dockerOptions(t, m), []string{"@base"}); err == nil || !strings.Contains(err.Error(), "cannot run Docker") {
+		t.Fatalf("prove on unsupported backend: %v", err)
+	}
+}
+
+func TestBuildWithoutDockerUnchanged(t *testing.T) {
+	m := mock.New()
+	m.Caps.SupportsNestedDocker = true
+	if _, err := Build(context.Background(), testOptions(t, m)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range execScripts(m) {
+		if strings.Contains(c, "dockerd") {
+			t.Fatalf("docker step in a recipe without requires: %s", c)
+		}
+	}
+	if len(m.NestedDockerCallsSnapshot()) != 0 {
+		t.Fatal("prepare called without requires: [docker]")
+	}
+}

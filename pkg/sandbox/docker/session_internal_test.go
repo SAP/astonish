@@ -809,3 +809,49 @@ func TestDockerRequireRegistered_RejectsUnknownSession(t *testing.T) {
 		t.Fatalf("registered session must pass the registry gate, got %v", pullErr)
 	}
 }
+
+func TestDockerRunArgsMountsDockerDataVolume(t *testing.T) {
+	db := &DockerBackend{cfg: Config{LayersDir: "/tmp/layers", UppersDir: "/tmp/uppers"}}
+	spec := sandbox.SessionSpec{SessionID: "sess-d", Type: sandbox.SessionTypeChat}
+	joined := strings.Join(db.dockerRunArgs(spec, containerName(spec.SessionID), "seed", "/tmp/uppers/sess-d"), "\n")
+	want := dockerVolumeName("sess-d") + ":" + mountDocker
+	if !strings.Contains(joined, want) {
+		t.Fatalf("docker run args missing docker data volume %q\n%s", want, joined)
+	}
+	if strings.Contains(joined, "docker.sock") {
+		t.Fatalf("session must never mount a Docker socket\n%s", joined)
+	}
+}
+
+func TestDockerPrepareNestedDockerScript(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"`)
+	t.Setenv("DOCKER_TEST_LOG", logPath)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary}}
+	if err := db.PrepareNestedDocker(context.Background(), "sess-n"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(logPath)
+	got := string(data)
+	for _, want := range []string{"exec " + containerName("sess-n") + " sh -c", "/sandbox/rootfs/var/lib/docker", "mount --bind '/var/astonish/docker'", "/proc/mounts"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prepare exec missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestDockerDestroyRemovesDockerVolume(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"`)
+	t.Setenv("DOCKER_TEST_LOG", logPath)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary}}
+	if err := db.removeOverlayVolume(context.Background(), "sess-v"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(logPath)
+	for _, want := range []string{"volume rm " + overlayVolumeName("sess-v"), "volume rm " + dockerVolumeName("sess-v")} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("destroy volume cleanup missing %q:\n%s", want, data)
+		}
+	}
+}

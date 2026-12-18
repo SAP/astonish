@@ -641,7 +641,7 @@ func codeSetupRepoMapYAML(m *store.CodeRepoMap) string {
 
 // CodeCloudSetupContext is the extra per-turn context of a setup step
 // session: the step goal, the repository map and how to finish the step.
-func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, workspace string) string {
+func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, workspace string, dockerCapable bool) string {
 	branch := p.DefaultBranch
 	if branch == "" {
 		branch = "main"
@@ -657,7 +657,11 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	}
 	b.WriteString("Git: this session works on its own branch " + setupBranch + ", never on " + branch + ". Do not commit, push, merge or switch branches yourself. When the user clicks Save, Astonish commits everything on this branch, pushes it and opens a pull request into " + branch + ".\n")
 	if m := p.Setup.RepoMap; m != nil && len(m.DockerHints) > 0 {
-		b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must be able to run Docker containers itself. If yes, record `requires: [docker]` in .astonish/env.yaml and tell them which parts need it; never mount or reach a host Docker socket.\n")
+		if dockerCapable {
+			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must run Docker containers itself (compose services, building images, integration tests). If yes: call enable_docker, add `requires: [docker]` to .astonish/env.yaml, and write start-services.sh assuming Docker is already running (the platform starts it) — pull or build images there, because images are not saved with the environment. If no, install the services natively. Never mount or reach a host Docker socket.\n")
+		} else {
+			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "), but Docker is not available on this sandbox backend; install the services natively.\n")
+		}
 	}
 	switch step {
 	case store.CodeSetupUnderstand:
@@ -704,12 +708,115 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 
 // codeCloudSetupSessionContext returns the setup context for a setup step
 // session, or "".
-func codeCloudSetupSessionContext(r *http.Request, sessionID, workspace string) string {
+func codeCloudSetupSessionContext(r *http.Request, sessionID, workspace string, dockerCapable bool) string {
 	p, step, ok := codeSetupStepForSession(r.Context(), codeProjectStore(r), sessionID)
 	if !ok {
 		return ""
 	}
-	return CodeCloudSetupContext(step, p, workspace)
+	return CodeCloudSetupContext(step, p, workspace, dockerCapable)
+}
+
+// codeDockerCapable reports whether the pool's backend can run Docker inside
+// sessions.
+func codeDockerCapable(pool sandbox.ToolNodePool) bool {
+	if pool == nil {
+		return false
+	}
+	_, ok := sandbox.SupportsNestedDocker(pool.GetBackend())
+	return ok
+}
+
+// Timeouts of enable_docker's steps.
+const (
+	codeDockerInstallTimeout = 15 * time.Minute
+	codeDockerUpTimeout      = 2 * time.Minute
+)
+
+// codeEnableDocker installs and starts a Docker engine inside the session.
+// It never commits, pushes or saves anything.
+func codeEnableDocker(ctx context.Context, backend sandbox.Backend, sessionID string, forbidden []string) (bool, string) {
+	nd, ok := sandbox.SupportsNestedDocker(backend)
+	if !ok {
+		return false, sandbox.ErrNestedDockerUnsupported.Error()
+	}
+	scrub := func(s string) string {
+		for _, f := range forbidden {
+			s = codeScrub(s, f)
+		}
+		return s
+	}
+	if err := nd.PrepareNestedDocker(ctx, sessionID); err != nil {
+		return false, scrub(err.Error())
+	}
+	run := func(script string, timeout time.Duration) (string, bool) {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		res, err := backend.Exec(cctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-c", script}})
+		if err != nil {
+			return scrub(err.Error()), false
+		}
+		out := strings.TrimSpace(string(res.Stdout) + "\n" + string(res.Stderr))
+		if len(out) > 2000 {
+			out = out[len(out)-2000:]
+		}
+		return scrub(out), res.ExitCode == 0
+	}
+	if out, ok := run(envbuilder.DockerInstallScript(), codeDockerInstallTimeout); !ok {
+		return false, "Installing Docker failed: " + out
+	}
+	if out, ok := run(envbuilder.DockerUpPath, codeDockerUpTimeout); !ok {
+		return false, "Starting Docker failed: " + out
+	}
+	ver, ok := run("docker info --format '{{.ServerVersion}}'", codeExecTimeout)
+	if !ok {
+		return false, "Docker did not answer: " + ver
+	}
+	if i := strings.LastIndex(ver, "\n"); i >= 0 {
+		ver = ver[i+1:]
+	}
+	return true, "Docker " + strings.TrimSpace(ver) + " is running. Add `requires: [docker]` to .astonish/env.yaml so environments include it; the platform starts Docker before start-services.sh. Pull or build images in start-services.sh: images are not saved with the environment."
+}
+
+// codeDockerTools returns enable_docker for project-bound Code Cloud sessions.
+func codeDockerTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string) []tool.Tool {
+	ps := codeProjectStore(r)
+	if ps == nil || pool == nil || pool.GetBackend() == nil || sessionID == "" {
+		return nil
+	}
+	if b, err := ps.GetBinding(r.Context(), sessionID); err != nil || b == nil {
+		return nil
+	}
+	backend := pool.GetBackend()
+	token, _ := codeGitHubTokenFn(r)
+	t, err := functiontool.New(functiontool.Config{
+		Name:        "enable_docker",
+		Description: "Install and start a Docker engine in this session — only when the user agreed the project needs to run Docker itself. Docker data lives outside the environment snapshot; images are not saved with the environment. Returns enabled and a message.",
+	}, func(ctx tool.Context, _ CodeSetupCompleteArgs) (map[string]any, error) {
+		ok, msg := codeEnableDocker(ctx, backend, sessionID, []string{token})
+		return map[string]any{"enabled": ok, "message": msg}, nil
+	})
+	if err != nil {
+		slog.Warn("code docker tool", "session", sessionID, "error", err)
+		return nil
+	}
+	return []tool.Tool{t}
+}
+
+// CodeSessionDockerHandler handles POST /api/code/sessions/{id}/docker: the
+// same as the enable_docker tool, for the owner of the session.
+func CodeSessionDockerHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	token, _ := codeGitHubTokenFn(r)
+	enabled, msg := codeEnableDocker(r.Context(), pool.GetBackend(), m.ID, []string{token})
+	respondJSON(w, http.StatusOK, map[string]any{"enabled": enabled, "message": msg})
 }
 
 // CodeSetupCompleteArgs are the arguments of setup_step_complete (none).
@@ -972,4 +1079,5 @@ func registerCodeSetupRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}/setup/{step}", CodeSetupStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/setup/{step}/complete", CodeSetupCompleteHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/environment", CodeProjectEnvironmentHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/docker", CodeSessionDockerHandler).Methods("POST")
 }

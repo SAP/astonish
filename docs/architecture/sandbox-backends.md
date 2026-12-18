@@ -916,6 +916,14 @@ type SandboxBackend interface {
 
 All `SessionSpec`, `TemplateSpec`, `FleetSpec`, `ExecOpts`, `PTYOpts`, `ExecResult`, `ExecStream`, `Session`, `TemplateMeta`, `SessionState`, `ExposedAddr`, `BackendCapabilities`, `BackendHealth`, `ContainerFilter` live in `pkg/sandbox/types.go`. They are deliberately backend-neutral. Backend-specific fields (Incus snapshot names, K8s pod names) go into an opaque `backend_ref` string and are not interpreted by callers.
 
+### 3.7.1 Nested Docker (`SupportsNestedDocker`)
+
+Some sessions must run their own Docker engine (Code Cloud environments whose recipe says `requires: [docker]`). This is a capability, not a default:
+
+- `BackendCapabilities.SupportsNestedDocker` advertises it; backends that set it implement the optional `sandbox.NestedDockerBackend` interface (`PrepareNestedDocker(ctx, sessionID) error`). Callers use `sandbox.SupportsNestedDocker(b)`, which requires both, and report `sandbox.ErrNestedDockerUnsupported` ("this sandbox backend cannot run Docker") otherwise.
+- **Docker backend:** reports `true`. Session containers are already privileged; each also mounts a named volume `astonish-session-<id>-docker` at `/var/astonish/docker`. `PrepareNestedDocker` `docker exec`s into the outer container and bind-mounts that volume onto `<rootfs>/var/lib/docker` (`/sandbox/rootfs/var/lib/docker`), guarded by `/proc/mounts` so it is idempotent. The chroot shares the outer mount namespace, so the workload sees the bind. Docker's data therefore lives on the VM's ext4 volume (overlay2 works) and never in the overlay upper, so it is never captured into a template layer. A container restart drops the bind; every caller that is about to use Docker calls `PrepareNestedDocker` again. `DestroySession` removes the volume with the overlay volume. The entrypoint and sandbox image are unchanged, and no host Docker socket is ever mounted.
+- **Kubernetes / OpenShell:** report `false` (pods are unprivileged by default). Privileged Kubernetes pods with an emptyDir data volume are a follow-up.
+
 ### 3.8 Template hierarchy, scope, and resolution
 
 Templates form a **DAG** through a `parent_template_id` pointer. Every template except the global `@base` points at a parent; cycles are rejected at write time by a check constraint + application-side validation.

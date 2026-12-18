@@ -147,7 +147,7 @@ func TestCodeSessionPauseResumeRunsBootstrap(t *testing.T) {
 	defer env.mu.Unlock()
 	found := false
 	for _, c := range env.execs {
-		if strings.Contains(c, "nohup sh '.astonish/start-services.sh'") && strings.Contains(c, "/root/workspace") {
+		if strings.Contains(c, "nohup sh -c") && strings.Contains(c, ".astonish/start-services.sh") && strings.Contains(c, "/root/workspace") {
 			found = true
 		}
 	}

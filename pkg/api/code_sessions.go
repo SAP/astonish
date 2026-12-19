@@ -482,6 +482,11 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	releaseCodePreviews(m.ID, container, false)
+	// The container browser stopped with the container.
+	if shared := sandbox.SessionDialBackend(pool.GetBackend().Kind()); shared != nil {
+		sandbox.ResetSessionBrowser(shared, m.ID)
+	}
+	sandbox.ResetSessionBrowser(pool.GetBackend(), m.ID)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -651,6 +656,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/resume", CodeSessionResumeHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/terminal", CodeSessionTerminalHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
 	if codeTestRoutesEnabled() {
@@ -811,4 +817,49 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 func codeConfinedPathScript(workspace, target, body string) string {
 	return fmt.Sprintf(`W=$(realpath -e %s 2>/dev/null) || exit 3; P=$(realpath -e %s 2>/dev/null) || exit 3; case "$P" in "$W"|"$W"/*) ;; *) exit 3;; esac; %s`,
 		shellQuote(workspace), shellQuote(target), body)
+}
+
+// CodeSessionBrowserStartHandler handles POST /api/code/sessions/{id}/browser:
+// start (or reuse) the session's container browser so the user can open the
+// Browser tab without a tool call. The agent's browser tools attach to the
+// same browser (CDP), so either side sees what the other does.
+func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	backend := pool.GetBackend()
+	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+		respondError(w, http.StatusConflict, "Resume the session to use its browser")
+		return
+	}
+	// Share the controller with the agent's browser tools and the VNC proxy:
+	// they key it by the process's runtime backend.
+	if shared := sandbox.SessionDialBackend(backend.Kind()); shared != nil {
+		backend = shared
+	} else {
+		sandbox.SetSessionDialBackend(backend)
+	}
+	sb := sandbox.GetSessionBrowser(backend, m.ID, sandbox.Viewport{W: 1920, H: 1080}, 0)
+	if sb == nil {
+		respondError(w, http.StatusNotImplemented, "this sandbox backend has no container browser")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	if _, err := sb.Ensure(ctx); err != nil {
+		respondError(w, http.StatusBadGateway, "start browser: "+err.Error())
+		return
+	}
+	st := sb.Status()
+	respondJSON(w, http.StatusOK, SessionBrowserStatusResponse{
+		State: string(st.State), ViewAvailable: st.ViewAvailable,
+		IdleTimeoutSeconds: int(st.IdleTimeout / time.Second),
+		ProxyURL:           "/api/browser/vnc/" + m.ID + "/",
+	})
 }

@@ -709,6 +709,11 @@ export interface CodeBrowserStatus {
   proxy_url: string
 }
 
+/** Starts (or reuses) the session's container browser for the Browser tab. */
+export async function startCodeBrowser(id: string): Promise<CodeBrowserStatus> {
+  return json<CodeBrowserStatus>(await teamFetch(`/api/code/sessions/${encodeURIComponent(id)}/browser`, { method: 'POST' }))
+}
+
 /** Container browser (KasmVNC) status — the existing per-session endpoint. */
 export async function fetchCodeBrowserStatus(id: string): Promise<CodeBrowserStatus> {
   return json<CodeBrowserStatus>(await teamFetch(`/api/sessions/${encodeURIComponent(id)}/browser`))

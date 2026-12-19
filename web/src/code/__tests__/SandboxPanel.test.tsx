@@ -8,6 +8,7 @@ vi.mock('@/api/code', async (orig) => ({
   fetchCodePorts: (...a: unknown[]) => fetchCodePorts(...a),
   listCodeFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
+  startCodeBrowser: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   listCodeServices: vi.fn().mockResolvedValue([]),
 }))
 const terminalMounts = vi.fn()

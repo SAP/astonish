@@ -85,7 +85,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Browser:
-        return <BrowserPane sessionId={sessionId} visible={visible} />
+        return <BrowserPane sessionId={sessionId} visible={visible} running={running} />
     }
   }
 

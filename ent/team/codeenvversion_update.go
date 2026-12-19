@@ -139,6 +139,27 @@ func (_u *CodeEnvVersionUpdate) SetNillableEnvYamlHash(v *string) *CodeEnvVersio
 	return _u
 }
 
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdate) SetRecipeRevision(v int) *CodeEnvVersionUpdate {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableRecipeRevision(v *int) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdate) AddRecipeRevision(v int) *CodeEnvVersionUpdate {
+	_u.mutation.AddRecipeRevision(v)
+	return _u
+}
+
 // SetSizeBytes sets the "size_bytes" field.
 func (_u *CodeEnvVersionUpdate) SetSizeBytes(v int64) *CodeEnvVersionUpdate {
 	_u.mutation.ResetSizeBytes()
@@ -171,6 +192,54 @@ func (_u *CodeEnvVersionUpdate) SetNillableStatus(v *codeenvversion.Status) *Cod
 	if v != nil {
 		_u.SetStatus(*v)
 	}
+	return _u
+}
+
+// SetReason sets the "reason" field.
+func (_u *CodeEnvVersionUpdate) SetReason(v string) *CodeEnvVersionUpdate {
+	_u.mutation.SetReason(v)
+	return _u
+}
+
+// SetNillableReason sets the "reason" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableReason(v *string) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetReason(*v)
+	}
+	return _u
+}
+
+// SetLockHash sets the "lock_hash" field.
+func (_u *CodeEnvVersionUpdate) SetLockHash(v string) *CodeEnvVersionUpdate {
+	_u.mutation.SetLockHash(v)
+	return _u
+}
+
+// SetNillableLockHash sets the "lock_hash" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableLockHash(v *string) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetLockHash(*v)
+	}
+	return _u
+}
+
+// SetTestBaseline sets the "test_baseline" field.
+func (_u *CodeEnvVersionUpdate) SetTestBaseline(v string) *CodeEnvVersionUpdate {
+	_u.mutation.SetTestBaseline(v)
+	return _u
+}
+
+// SetNillableTestBaseline sets the "test_baseline" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableTestBaseline(v *string) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetTestBaseline(*v)
+	}
+	return _u
+}
+
+// ClearTestBaseline clears the value of the "test_baseline" field.
+func (_u *CodeEnvVersionUpdate) ClearTestBaseline() *CodeEnvVersionUpdate {
+	_u.mutation.ClearTestBaseline()
 	return _u
 }
 
@@ -300,6 +369,12 @@ func (_u *CodeEnvVersionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if value, ok := _u.mutation.EnvYamlHash(); ok {
 		_spec.SetField(codeenvversion.FieldEnvYamlHash, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
 	if value, ok := _u.mutation.SizeBytes(); ok {
 		_spec.SetField(codeenvversion.FieldSizeBytes, field.TypeInt64, value)
 	}
@@ -308,6 +383,18 @@ func (_u *CodeEnvVersionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeenvversion.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Reason(); ok {
+		_spec.SetField(codeenvversion.FieldReason, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.LockHash(); ok {
+		_spec.SetField(codeenvversion.FieldLockHash, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.TestBaseline(); ok {
+		_spec.SetField(codeenvversion.FieldTestBaseline, field.TypeString, value)
+	}
+	if _u.mutation.TestBaselineCleared() {
+		_spec.ClearField(codeenvversion.FieldTestBaseline, field.TypeString)
 	}
 	if value, ok := _u.mutation.ProofLog(); ok {
 		_spec.SetField(codeenvversion.FieldProofLog, field.TypeString, value)
@@ -450,6 +537,27 @@ func (_u *CodeEnvVersionUpdateOne) SetNillableEnvYamlHash(v *string) *CodeEnvVer
 	return _u
 }
 
+// SetRecipeRevision sets the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdateOne) SetRecipeRevision(v int) *CodeEnvVersionUpdateOne {
+	_u.mutation.ResetRecipeRevision()
+	_u.mutation.SetRecipeRevision(v)
+	return _u
+}
+
+// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableRecipeRevision(v *int) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetRecipeRevision(*v)
+	}
+	return _u
+}
+
+// AddRecipeRevision adds value to the "recipe_revision" field.
+func (_u *CodeEnvVersionUpdateOne) AddRecipeRevision(v int) *CodeEnvVersionUpdateOne {
+	_u.mutation.AddRecipeRevision(v)
+	return _u
+}
+
 // SetSizeBytes sets the "size_bytes" field.
 func (_u *CodeEnvVersionUpdateOne) SetSizeBytes(v int64) *CodeEnvVersionUpdateOne {
 	_u.mutation.ResetSizeBytes()
@@ -482,6 +590,54 @@ func (_u *CodeEnvVersionUpdateOne) SetNillableStatus(v *codeenvversion.Status) *
 	if v != nil {
 		_u.SetStatus(*v)
 	}
+	return _u
+}
+
+// SetReason sets the "reason" field.
+func (_u *CodeEnvVersionUpdateOne) SetReason(v string) *CodeEnvVersionUpdateOne {
+	_u.mutation.SetReason(v)
+	return _u
+}
+
+// SetNillableReason sets the "reason" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableReason(v *string) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetReason(*v)
+	}
+	return _u
+}
+
+// SetLockHash sets the "lock_hash" field.
+func (_u *CodeEnvVersionUpdateOne) SetLockHash(v string) *CodeEnvVersionUpdateOne {
+	_u.mutation.SetLockHash(v)
+	return _u
+}
+
+// SetNillableLockHash sets the "lock_hash" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableLockHash(v *string) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetLockHash(*v)
+	}
+	return _u
+}
+
+// SetTestBaseline sets the "test_baseline" field.
+func (_u *CodeEnvVersionUpdateOne) SetTestBaseline(v string) *CodeEnvVersionUpdateOne {
+	_u.mutation.SetTestBaseline(v)
+	return _u
+}
+
+// SetNillableTestBaseline sets the "test_baseline" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableTestBaseline(v *string) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetTestBaseline(*v)
+	}
+	return _u
+}
+
+// ClearTestBaseline clears the value of the "test_baseline" field.
+func (_u *CodeEnvVersionUpdateOne) ClearTestBaseline() *CodeEnvVersionUpdateOne {
+	_u.mutation.ClearTestBaseline()
 	return _u
 }
 
@@ -641,6 +797,12 @@ func (_u *CodeEnvVersionUpdateOne) sqlSave(ctx context.Context) (_node *CodeEnvV
 	if value, ok := _u.mutation.EnvYamlHash(); ok {
 		_spec.SetField(codeenvversion.FieldEnvYamlHash, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.RecipeRevision(); ok {
+		_spec.SetField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
+		_spec.AddField(codeenvversion.FieldRecipeRevision, field.TypeInt, value)
+	}
 	if value, ok := _u.mutation.SizeBytes(); ok {
 		_spec.SetField(codeenvversion.FieldSizeBytes, field.TypeInt64, value)
 	}
@@ -649,6 +811,18 @@ func (_u *CodeEnvVersionUpdateOne) sqlSave(ctx context.Context) (_node *CodeEnvV
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeenvversion.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Reason(); ok {
+		_spec.SetField(codeenvversion.FieldReason, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.LockHash(); ok {
+		_spec.SetField(codeenvversion.FieldLockHash, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.TestBaseline(); ok {
+		_spec.SetField(codeenvversion.FieldTestBaseline, field.TypeString, value)
+	}
+	if _u.mutation.TestBaselineCleared() {
+		_spec.ClearField(codeenvversion.FieldTestBaseline, field.TypeString)
 	}
 	if value, ok := _u.mutation.ProofLog(); ok {
 		_spec.SetField(codeenvversion.FieldProofLog, field.TypeString, value)

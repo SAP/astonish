@@ -1,0 +1,16 @@
+[
+  {
+    "session_id": "3cfcb1bb-b7d0-4c9a-8fd4-49c0ba464658",
+    "chat_session_id": "3cfcb1bb-b7d0-4c9a-8fd4-49c0ba464658",
+    "backend": "docker",
+    "container_name": "astonish-session-3cfcb1bb-b7d0-4c9a-8-ee2852b45471",
+    "template_id": "@base",
+    "image": "sha256:cc23e69354c472cbb631051888bdf9611bf114770a07a54f8989fff674cedbc3",
+    "state": "running",
+    "pod_name": "astonish-session-3cfcb1bb-b7d0-4c9a-8-ee2852b45471",
+    "created_by": "8e977476-fe79-4954-a8b4-7195b431d218",
+    "created_at": "2026-12-05T20:10:36.13176Z",
+    "updated_at": "2026-12-05T20:10:36.131766Z",
+    "last_active_at": "2026-12-05T20:10:36.131765Z"
+  }
+]

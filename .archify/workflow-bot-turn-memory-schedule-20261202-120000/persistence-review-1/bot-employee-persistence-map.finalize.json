@@ -1,0 +1,807 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "dataflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T20:40:00.150Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+    "sha256": "8a7fe18dea07d9c3c84c8042dc392b6541a7c9909b127088d1e16db648d823cc",
+    "bytes": 9565
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "dataflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "68855338-24a5-492e-87a8-50f3991be681",
+        "stage": "render",
+        "type": "dataflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html",
+        "error": "Data-flow layout validation failed:\n- Label \"Owner updates Bot definition\" (~174px) is wider than component \"versionEditor\" (152px) — shorten the label or increase node.width.\n- Label \"Version and run binding\" (~143px) is wider than component \"versionGuard\" (113px) — shorten the label or increase node.width.\n- Label \"Skill records and revisions\" (~167px) is wider than component \"skillStore\" (122px) — shorten the label or increase node.width.\n- Node \"transcript\" uses invalid row 6 — valid rows are 0..4.\n- Node \"transcript\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.\n- Node \"memory\" uses invalid row 8 — valid rows are 0..4.\n- Node \"memory\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.\n- Label \"Optional method and knowledge recall\" (~223px) is wider than component \"methodRecall\" (168px) — shorten the label or increase node.width.\n- Label \"save new version\" overlaps node \"versionEditor\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionEditor\" rect: [24, 128, 152, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)\n- Label \"save new version\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)\n- Label \"write immutable body\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)\n- Label \"write immutable body\" overlaps node \"versionDocument\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionDocument\" rect: [446, 128, 168, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)\n- Label \"read SKILL.md\" overlaps node \"skillDir\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillDir\" rect: [44, 356, 112, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)\n- Label \"read SKILL.md\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)\n- Label \"load method metadata\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)\n- Label \"load method metadata\" overlaps node \"skillStore\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillStore\" rect: [469, 356, 122, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)\n- Label \"request file write\" overlaps node \"employee\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [130, 594, 100, 27]\n  node \"employee\" rect: [44, 584, 112, 58]\n  Suggested fix: set labelAt [180, 657] or set labelDy 53 (below); or set labelAt [180, 564] or set labelDy -40 (above)\n- Label \"create-only or expected-digest update\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"fileGuard\" rect: [238, 584, 155, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)\n- Label \"create-only or expected-digest update\" overlaps node \"homeFiles\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"homeFiles\" rect: [455, 584, 151, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)\n- [composition/label-route-clearance] showcase dataflow label \"read / select revision\" on flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" is 0px from flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" segment 1 [633.3, 613] -> [633.3, 265] (label rect [566, 478, 120, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"read bounded bootstrap files\" on flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" is 0px from flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" segment 1 [626, 385] -> [626, 613] (label rect [559, 418, 149, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.\n- [composition/label-route-clearance] showcase dataflow label \"request file write\" on flows[7] id \"employee-filewrite\" \"employee\" -> \"fileGuard\" label \"request file write\" is 0px from flows[9] id \"record-run\" \"employee\" -> \"transcript\" label \"persist result and evidence\" segment 0 [156, 613] -> [207.5, 613] (label rect [130, 594, 100, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+        "diagnostics": [
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"read / select revision\" on flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" is 0px from flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" segment 1 [633.3, 613] -> [633.3, 265] (label rect [566, 478, 120, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 5,
+              "id": "select-method",
+              "from": "skillStore",
+              "to": "methodRecall"
+            },
+            "evidence": {
+              "label": "read / select revision",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 6,
+                "id": "home-read",
+                "from": "homeFiles",
+                "to": "prompt"
+              },
+              "segmentIndex": 1,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "select-method",
+                  "from": "skillStore",
+                  "to": "methodRecall",
+                  "label": "read / select revision",
+                  "classification": "optional method",
+                  "variant": "dashed"
+                },
+                "relationIndex": 5,
+                "label": "read / select revision",
+                "x": 566.1,
+                "y": 478,
+                "width": 119.8,
+                "height": 27,
+                "lx": 626,
+                "ly": 489
+              },
+              "from": [
+                633.25,
+                613
+              ],
+              "to": [
+                633.25,
+                265
+              ]
+            },
+            "supportedFixes": [
+              "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"read bounded bootstrap files\" on flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" is 0px from flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" segment 1 [626, 385] -> [626, 613] (label rect [559, 418, 149, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 6,
+              "id": "home-read",
+              "from": "homeFiles",
+              "to": "prompt"
+            },
+            "evidence": {
+              "label": "read bounded bootstrap files",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 5,
+                "id": "select-method",
+                "from": "skillStore",
+                "to": "methodRecall"
+              },
+              "segmentIndex": 1,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "home-read",
+                  "from": "homeFiles",
+                  "to": "prompt",
+                  "label": "read bounded bootstrap files",
+                  "classification": "actual critical files",
+                  "variant": "default"
+                },
+                "relationIndex": 6,
+                "label": "read bounded bootstrap files",
+                "x": 558.65,
+                "y": 418,
+                "width": 149.2,
+                "height": 27,
+                "lx": 633.25,
+                "ly": 429
+              },
+              "from": [
+                626,
+                385
+              ],
+              "to": [
+                626,
+                613
+              ]
+            },
+            "supportedFixes": [
+              "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "composition/label-route-clearance",
+            "severity": "error",
+            "message": "[composition/label-route-clearance] showcase dataflow label \"request file write\" on flows[7] id \"employee-filewrite\" \"employee\" -> \"fileGuard\" label \"request file write\" is 0px from flows[9] id \"record-run\" \"employee\" -> \"transcript\" label \"persist result and evidence\" segment 0 [156, 613] -> [207.5, 613] (label rect [130, 594, 100, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+            "subject": {
+              "diagramType": "dataflow",
+              "collection": "flows",
+              "index": 7,
+              "id": "employee-filewrite",
+              "from": "employee",
+              "to": "fileGuard"
+            },
+            "evidence": {
+              "label": "request file write",
+              "otherRelationship": {
+                "diagramType": "dataflow",
+                "collection": "flows",
+                "index": 9,
+                "id": "record-run",
+                "from": "employee",
+                "to": "transcript"
+              },
+              "segmentIndex": 0,
+              "clearancePx": 0,
+              "minimumPx": 4,
+              "labelRect": {
+                "relation": {
+                  "id": "employee-filewrite",
+                  "from": "employee",
+                  "to": "fileGuard",
+                  "label": "request file write",
+                  "classification": "current run",
+                  "variant": "security"
+                },
+                "relationIndex": 7,
+                "label": "request file write",
+                "x": 129.9,
+                "y": 593.5,
+                "width": 100.2,
+                "height": 27,
+                "lx": 180,
+                "ly": 604.5
+              },
+              "from": [
+                156,
+                613
+              ],
+              "to": [
+                207.5,
+                613
+              ]
+            },
+            "supportedFixes": [
+              "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+            ]
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Owner updates Bot definition\" (~174px) is wider than component \"versionEditor\" (152px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Version and run binding\" (~143px) is wider than component \"versionGuard\" (113px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Skill records and revisions\" (~167px) is wider than component \"skillStore\" (122px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"transcript\" uses invalid row 6 — valid rows are 0..4.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"transcript\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"memory\" uses invalid row 8 — valid rows are 0..4.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Node \"memory\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Optional method and knowledge recall\" (~223px) is wider than component \"methodRecall\" (168px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"save new version\" overlaps node \"versionEditor\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionEditor\" rect: [24, 128, 152, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"save new version\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"write immutable body\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"write immutable body\" overlaps node \"versionDocument\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionDocument\" rect: [446, 128, 168, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"read SKILL.md\" overlaps node \"skillDir\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillDir\" rect: [44, 356, 112, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"read SKILL.md\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"load method metadata\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"load method metadata\" overlaps node \"skillStore\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillStore\" rect: [469, 356, 122, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"request file write\" overlaps node \"employee\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [130, 594, 100, 27]\n  node \"employee\" rect: [44, 584, 112, 58]\n  Suggested fix: set labelAt [180, 657] or set labelDy 53 (below); or set labelAt [180, 564] or set labelDy -40 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"create-only or expected-digest update\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"fileGuard\" rect: [238, 584, 155, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"create-only or expected-digest update\" overlaps node \"homeFiles\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"homeFiles\" rect: [455, 584, 151, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)",
+            "subject": {
+              "diagramType": "dataflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"read / select revision\" on flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" is 0px from flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" segment 1 [633.3, 613] -> [633.3, 265] (label rect [566, 478, 120, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 5,
+        "id": "select-method",
+        "from": "skillStore",
+        "to": "methodRecall"
+      },
+      "evidence": {
+        "label": "read / select revision",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 6,
+          "id": "home-read",
+          "from": "homeFiles",
+          "to": "prompt"
+        },
+        "segmentIndex": 1,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "select-method",
+            "from": "skillStore",
+            "to": "methodRecall",
+            "label": "read / select revision",
+            "classification": "optional method",
+            "variant": "dashed"
+          },
+          "relationIndex": 5,
+          "label": "read / select revision",
+          "x": 566.1,
+          "y": 478,
+          "width": 119.8,
+          "height": 27,
+          "lx": 626,
+          "ly": 489
+        },
+        "from": [
+          633.25,
+          613
+        ],
+        "to": [
+          633.25,
+          265
+        ]
+      },
+      "supportedFixes": [
+        "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"read bounded bootstrap files\" on flows[6] id \"home-read\" \"homeFiles\" -> \"prompt\" label \"read bounded bootstrap files\" is 0px from flows[5] id \"select-method\" \"skillStore\" -> \"methodRecall\" label \"read / select revision\" segment 1 [626, 385] -> [626, 613] (label rect [559, 418, 149, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 6,
+        "id": "home-read",
+        "from": "homeFiles",
+        "to": "prompt"
+      },
+      "evidence": {
+        "label": "read bounded bootstrap files",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 5,
+          "id": "select-method",
+          "from": "skillStore",
+          "to": "methodRecall"
+        },
+        "segmentIndex": 1,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "home-read",
+            "from": "homeFiles",
+            "to": "prompt",
+            "label": "read bounded bootstrap files",
+            "classification": "actual critical files",
+            "variant": "default"
+          },
+          "relationIndex": 6,
+          "label": "read bounded bootstrap files",
+          "x": 558.65,
+          "y": 418,
+          "width": 149.2,
+          "height": 27,
+          "lx": 633.25,
+          "ly": 429
+        },
+        "from": [
+          626,
+          385
+        ],
+        "to": [
+          626,
+          613
+        ]
+      },
+      "supportedFixes": [
+        "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "composition/label-route-clearance",
+      "severity": "error",
+      "message": "[composition/label-route-clearance] showcase dataflow label \"request file write\" on flows[7] id \"employee-filewrite\" \"employee\" -> \"fileGuard\" label \"request file write\" is 0px from flows[9] id \"record-run\" \"employee\" -> \"transcript\" label \"persist result and evidence\" segment 0 [156, 613] -> [207.5, 613] (label rect [130, 594, 100, 27]; minimum 4px) — adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY.",
+      "subject": {
+        "diagramType": "dataflow",
+        "collection": "flows",
+        "index": 7,
+        "id": "employee-filewrite",
+        "from": "employee",
+        "to": "fileGuard"
+      },
+      "evidence": {
+        "label": "request file write",
+        "otherRelationship": {
+          "diagramType": "dataflow",
+          "collection": "flows",
+          "index": 9,
+          "id": "record-run",
+          "from": "employee",
+          "to": "transcript"
+        },
+        "segmentIndex": 0,
+        "clearancePx": 0,
+        "minimumPx": 4,
+        "labelRect": {
+          "relation": {
+            "id": "employee-filewrite",
+            "from": "employee",
+            "to": "fileGuard",
+            "label": "request file write",
+            "classification": "current run",
+            "variant": "security"
+          },
+          "relationIndex": 7,
+          "label": "request file write",
+          "x": 129.9,
+          "y": 593.5,
+          "width": 100.2,
+          "height": 27,
+          "lx": 180,
+          "ly": 604.5
+        },
+        "from": [
+          156,
+          613
+        ],
+        "to": [
+          207.5,
+          613
+        ]
+      },
+      "supportedFixes": [
+        "adjust labelAt, labelDx, labelDy, or labelSegment; otherwise adjust the other flow route/via/channelX/channelY"
+      ]
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Owner updates Bot definition\" (~174px) is wider than component \"versionEditor\" (152px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Version and run binding\" (~143px) is wider than component \"versionGuard\" (113px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Skill records and revisions\" (~167px) is wider than component \"skillStore\" (122px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"transcript\" uses invalid row 6 — valid rows are 0..4.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"transcript\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"memory\" uses invalid row 8 — valid rows are 0..4.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Node \"memory\" produced non-finite coordinates — check stage, row, width, height, and yOffset are numbers.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Optional method and knowledge recall\" (~223px) is wider than component \"methodRecall\" (168px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"save new version\" overlaps node \"versionEditor\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionEditor\" rect: [24, 128, 152, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"save new version\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [172, 136, 90, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [217, 201] or set labelDy 54 (below); or set labelAt [217, 108] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"write immutable body\" overlaps node \"versionGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionGuard\" rect: [259, 128, 113, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"write immutable body\" overlaps node \"versionDocument\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [354, 136, 110, 27]\n  node \"versionDocument\" rect: [446, 128, 168, 58]\n  Suggested fix: set labelAt [409, 201] or set labelDy 54 (below); or set labelAt [409, 108] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"read SKILL.md\" overlaps node \"skillDir\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillDir\" rect: [44, 356, 112, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"read SKILL.md\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [114, 364, 159, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [194, 429] or set labelDx 1 with labelDy 54 (below); or set labelAt [194, 336] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"load method metadata\" overlaps node \"skillLoader\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillLoader\" rect: [231, 356, 168, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"load method metadata\" overlaps node \"skillStore\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [379, 364, 110, 27]\n  node \"skillStore\" rect: [469, 356, 122, 58]\n  Suggested fix: set labelAt [434, 429] or set labelDy 54 (below); or set labelAt [434, 336] or set labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"request file write\" overlaps node \"employee\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [130, 594, 100, 27]\n  node \"employee\" rect: [44, 584, 112, 58]\n  Suggested fix: set labelAt [180, 657] or set labelDy 53 (below); or set labelAt [180, 564] or set labelDy -40 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"create-only or expected-digest update\" overlaps node \"fileGuard\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"fileGuard\" rect: [238, 584, 155, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"create-only or expected-digest update\" overlaps node \"homeFiles\" — adjust labelDx/labelDy/labelSegment or set labelAt.\n  label rect: [327, 592, 193, 27]\n  node \"homeFiles\" rect: [455, 584, 151, 58]\n  Suggested fix: set labelAt [424, 657] or set labelDx 1 with labelDy 54 (below); or set labelAt [424, 564] or set labelDx 1 with labelDy -39 (above)",
+      "subject": {
+        "diagramType": "dataflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-1/bot-employee-persistence-map.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/persistence-review-1/bot-employee-persistence-map.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T20:40:00.559Z",
+  "durationMs": 409,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

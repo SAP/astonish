@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "509c2aa3ad34e02e26ad3f79572c8f7be294e3d0f6963e512e2743f5f31ae923",
+    "bytes": 9044
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+    "sha256": "76d4fc033d50364e0f6949c88c7c71bb90a972e1d6998c9eed933b3edc712c47",
+    "bytes": 958754
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-review-13/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-review-13/bot-turn-memory-schedule.finalize-summary.json",
+    "browserCheckReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-review-13/bot-turn-memory-schedule.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "d01b3d3058d523868406342a78ab01b886fb15c5",
+    "count": 16
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2709,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

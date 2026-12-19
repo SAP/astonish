@@ -33,10 +33,18 @@ type CodeEnvVersion struct {
 	CommitSha string `json:"commit_sha,omitempty"`
 	// EnvYamlHash holds the value of the "env_yaml_hash" field.
 	EnvYamlHash string `json:"env_yaml_hash,omitempty"`
+	// RecipeRevision holds the value of the "recipe_revision" field.
+	RecipeRevision int `json:"recipe_revision,omitempty"`
 	// SizeBytes holds the value of the "size_bytes" field.
 	SizeBytes int64 `json:"size_bytes,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeenvversion.Status `json:"status,omitempty"`
+	// Reason holds the value of the "reason" field.
+	Reason string `json:"reason,omitempty"`
+	// LockHash holds the value of the "lock_hash" field.
+	LockHash string `json:"lock_hash,omitempty"`
+	// TestBaseline holds the value of the "test_baseline" field.
+	TestBaseline string `json:"test_baseline,omitempty"`
 	// ProofLog holds the value of the "proof_log" field.
 	ProofLog string `json:"proof_log,omitempty"`
 	// ProvenAt holds the value of the "proven_at" field.
@@ -53,9 +61,9 @@ func (*CodeEnvVersion) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case codeenvversion.FieldLayerChain:
 			values[i] = new([]byte)
-		case codeenvversion.FieldVersion, codeenvversion.FieldSizeBytes:
+		case codeenvversion.FieldVersion, codeenvversion.FieldRecipeRevision, codeenvversion.FieldSizeBytes:
 			values[i] = new(sql.NullInt64)
-		case codeenvversion.FieldTemplateSlug, codeenvversion.FieldLayerID, codeenvversion.FieldCommitSha, codeenvversion.FieldEnvYamlHash, codeenvversion.FieldStatus, codeenvversion.FieldProofLog:
+		case codeenvversion.FieldTemplateSlug, codeenvversion.FieldLayerID, codeenvversion.FieldCommitSha, codeenvversion.FieldEnvYamlHash, codeenvversion.FieldStatus, codeenvversion.FieldReason, codeenvversion.FieldLockHash, codeenvversion.FieldTestBaseline, codeenvversion.FieldProofLog:
 			values[i] = new(sql.NullString)
 		case codeenvversion.FieldProvenAt, codeenvversion.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -126,6 +134,12 @@ func (_m *CodeEnvVersion) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.EnvYamlHash = value.String
 			}
+		case codeenvversion.FieldRecipeRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field recipe_revision", values[i])
+			} else if value.Valid {
+				_m.RecipeRevision = int(value.Int64)
+			}
 		case codeenvversion.FieldSizeBytes:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field size_bytes", values[i])
@@ -137,6 +151,24 @@ func (_m *CodeEnvVersion) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
 			} else if value.Valid {
 				_m.Status = codeenvversion.Status(value.String)
+			}
+		case codeenvversion.FieldReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field reason", values[i])
+			} else if value.Valid {
+				_m.Reason = value.String
+			}
+		case codeenvversion.FieldLockHash:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field lock_hash", values[i])
+			} else if value.Valid {
+				_m.LockHash = value.String
+			}
+		case codeenvversion.FieldTestBaseline:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field test_baseline", values[i])
+			} else if value.Valid {
+				_m.TestBaseline = value.String
 			}
 		case codeenvversion.FieldProofLog:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -214,11 +246,23 @@ func (_m *CodeEnvVersion) String() string {
 	builder.WriteString("env_yaml_hash=")
 	builder.WriteString(_m.EnvYamlHash)
 	builder.WriteString(", ")
+	builder.WriteString("recipe_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecipeRevision))
+	builder.WriteString(", ")
 	builder.WriteString("size_bytes=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SizeBytes))
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))
+	builder.WriteString(", ")
+	builder.WriteString("reason=")
+	builder.WriteString(_m.Reason)
+	builder.WriteString(", ")
+	builder.WriteString("lock_hash=")
+	builder.WriteString(_m.LockHash)
+	builder.WriteString(", ")
+	builder.WriteString("test_baseline=")
+	builder.WriteString(_m.TestBaseline)
 	builder.WriteString(", ")
 	builder.WriteString("proof_log=")
 	builder.WriteString(_m.ProofLog)

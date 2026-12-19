@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "c07c855d-56c2-423c-93e4-8be2d8d4cf8b",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.json",
+  "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-supervisor-lease-reliability.html",
+  "specification": {
+    "sha256": "a7d677ab30cdc858ae1a7861d7ece10d9cf835faf7daa0ff2b04e36f75fe4c28",
+    "bytes": 4284
+  },
+  "artifact": {
+    "sha256": "7b18fbc651609402c3cafcfa6029e16425907583af311ba3d6f31d339f41d071",
+    "bytes": 939112
+  }
+}

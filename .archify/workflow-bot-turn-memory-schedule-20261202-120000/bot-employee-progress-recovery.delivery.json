@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "9395fcd3-7b8e-4df3-8788-f7bd866f02ac",
+  "status": "current",
+  "command": "deliver",
+  "type": "lifecycle",
+  "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.json",
+  "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-progress-recovery.html",
+  "specification": {
+    "sha256": "9faee2e0eb8c0f7e7b72bd7a5d2c84d915999bb734e268d0a7ba592fb83a7f9b",
+    "bytes": 4001
+  },
+  "artifact": {
+    "sha256": "4969f87c039125cc6b00efd37b9c2f1d4133fec9920a11e1b75128356ecb5eb4",
+    "bytes": 944529
+  }
+}

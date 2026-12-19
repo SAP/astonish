@@ -2,10 +2,12 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 )
@@ -13,6 +15,13 @@ import (
 // codegraphInitFailedNotice is emitted when the .codegraph/ index cannot be
 // created. It instructs the model to call gplan_gaps to skip the graph phase
 // rather than failing or downgrading the mode.
+// codegraphStillIndexingNotice is emitted when the in-container index build
+// is still running when the turn stops waiting for it. It is not an error:
+// the build continues and later turns use the finished index.
+const codegraphStillIndexingNotice = "The code index for this project is still being built in the background (large repository). " +
+	"Until it finishes, codegraph_explore may return little or nothing: use grep_search, find_files and read_file instead " +
+	"(in Graph-Optimized Plan mode, call `gplan_gaps` to unlock them)."
+
 const codegraphInitFailedNotice = "codegraph index is not available for this project " +
 	"(npx @colbymchenry/codegraph init failed). " +
 	"codegraph_explore will not be usable — call `gplan_gaps` immediately to skip to the GAP phase."
@@ -46,31 +55,95 @@ func (hostCodegraphExecutor) Init(ctx context.Context, dir string) (string, erro
 // sandboxCodegraphExecutor indexes inside a sandbox session container via
 // Backend.Exec. It never sets ExecSpec.WorkDir (docker exec -w fails when the
 // directory does not exist yet); it cds inside the shell instead.
+//
+// Large repositories take minutes to index, longer than one turn should
+// block on a single exec. Init therefore starts `codegraph init` detached
+// (setsid, state under codegraphRunDir) so a deadline on the waiting side
+// never kills a half-built index, and then polls for its exit status. A
+// later turn finds the running build and waits for it instead of starting
+// another one.
 type sandboxCodegraphExecutor struct {
 	backend   sandbox.Backend
 	sessionID string
+	// poll is the interval between status checks (tests shorten it).
+	poll time.Duration
 }
 
+// codegraphRunDir holds the detached build's pid, exit status and log inside
+// the container. /tmp/astonish-* is scrubbed from environment layers.
+const codegraphRunDir = "/tmp/astonish-codegraph"
+
+// errCodegraphStillIndexing means the detached build was still running when
+// the caller stopped waiting. It is not a failure.
+var errCodegraphStillIndexing = errors.New("codegraph index is still being built")
+
+// codegraphRunningShell is a shell condition: the detached build is running.
+const codegraphRunningShell = `[ -f ` + codegraphRunDir + `/pid ] && [ ! -f ` + codegraphRunDir + `/exit ] && kill -0 "$(cat ` + codegraphRunDir + `/pid)" 2>/dev/null`
+
+func (s sandboxCodegraphExecutor) exec(ctx context.Context, script string) (*sandbox.ExecResult, error) {
+	return s.backend.Exec(ctx, s.sessionID, sandbox.ExecSpec{Command: []string{"sh", "-c", script}})
+}
+
+// IndexExists reports a finished index: the database exists and no build is
+// running (a running build's database is incomplete).
 func (s sandboxCodegraphExecutor) IndexExists(ctx context.Context, dir string) bool {
-	res, err := s.backend.Exec(ctx, s.sessionID, sandbox.ExecSpec{
-		Command: []string{"test", "-d", filepath.ToSlash(filepath.Join(dir, ".codegraph"))},
-	})
+	db := shellQuote(filepath.ToSlash(filepath.Join(dir, ".codegraph", "codegraph.db")))
+	res, err := s.exec(ctx, "test -f "+db+" && ! { "+codegraphRunningShell+"; }")
 	return err == nil && res != nil && res.ExitCode == 0
 }
 
 func (s sandboxCodegraphExecutor) Init(ctx context.Context, dir string) (string, error) {
 	q := shellQuote(dir)
-	res, err := s.backend.Exec(ctx, s.sessionID, sandbox.ExecSpec{
-		Command: []string{"sh", "-lc", "mkdir -p " + q + " && cd " + q + " && npx --yes @colbymchenry/codegraph init"},
-	})
+	r := codegraphRunDir
+	start := "set -e; mkdir -p " + q + " " + r + "\n" +
+		"if " + codegraphRunningShell + "; then echo running; exit 0; fi\n" +
+		"rm -f " + r + "/exit " + r + "/pid " + r + "/log\n" +
+		"cd " + q + "\n" +
+		"setsid sh -lc 'npx --yes @colbymchenry/codegraph init >" + r + "/log 2>&1; echo $? >" + r + "/exit.tmp; mv " + r + "/exit.tmp " + r + "/exit' </dev/null >/dev/null 2>&1 &\n" +
+		"echo $! >" + r + "/pid\necho started\n"
+	res, err := s.exec(ctx, start)
 	if err != nil {
 		return "", err
 	}
-	out := string(res.Stdout) + string(res.Stderr)
 	if res.ExitCode != 0 {
-		return out, &codegraphExitError{code: res.ExitCode}
+		return string(res.Stdout) + string(res.Stderr), &codegraphExitError{code: res.ExitCode}
 	}
-	return out, nil
+	poll := s.poll
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	status := "if [ -f " + r + "/exit ]; then echo \"exit $(cat " + r + "/exit)\"; tail -c 2000 " + r + "/log; " +
+		"elif " + codegraphRunningShell + "; then echo running; else echo lost; tail -c 2000 " + r + "/log 2>/dev/null; fi"
+	for {
+		select {
+		case <-ctx.Done():
+			return "", errCodegraphStillIndexing
+		case <-time.After(poll):
+		}
+		// Each check gets its own short deadline so a stalled exec cannot
+		// outlive the caller's wait.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		res, err := s.exec(cctx, status)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", errCodegraphStillIndexing
+			}
+			continue
+		}
+		out := string(res.Stdout)
+		first, rest, _ := strings.Cut(out, "\n")
+		switch {
+		case first == "running":
+			continue
+		case first == "exit 0":
+			return rest, nil
+		case strings.HasPrefix(first, "exit "):
+			return rest, &codegraphExitError{code: 1}
+		default: // build vanished (container restarted): report its log
+			return rest, &codegraphExitError{code: -1}
+		}
+	}
 }
 
 type codegraphExitError struct{ code int }
@@ -126,6 +199,9 @@ func ensureCodegraphWith(ctx context.Context, ex codegraphExecutor, dir string, 
 	}
 
 	if out, err := ex.Init(ctx, dir); err != nil {
+		if errors.Is(err, errCodegraphStillIndexing) {
+			return codegraphStillIndexingNotice
+		}
 		detail := strings.TrimSpace(out)
 		if detail != "" {
 			return codegraphInitFailedNotice + " (detail: " + detail + ")"

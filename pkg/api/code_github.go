@@ -76,7 +76,16 @@ func codeGitHubToken(r *http.Request) (string, error) {
 			slog.Warn("code github: removed legacy GitHub credential that was readable by users and agents; reconnect GitHub and revoke the old token")
 		}
 	}
-	cred := cs.Get(r.Context(), codeGitHubCredential)
+	return CodeGitHubTokenFrom(r.Context(), cs)
+}
+
+// CodeGitHubTokenFrom reads the Code Cloud GitHub token from a user's
+// personal credential store (background jobs such as the refresh loop).
+func CodeGitHubTokenFrom(ctx context.Context, cs store.CredentialStore) (string, error) {
+	if cs == nil {
+		return "", errCodeGitHubNotConnected
+	}
+	cred := cs.Get(ctx, codeGitHubCredential)
 	if cred == nil || cred.Token == "" {
 		return "", errCodeGitHubNotConnected
 	}
@@ -289,5 +298,6 @@ func registerCodeGitHubRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/github/device/start", CodeGitHubDeviceStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/device/poll", CodeGitHubDevicePollHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/owners", CodeGitHubOwnersHandler).Methods("GET")
+	router.HandleFunc("/api/code/github/repos", CodeGitHubReposHandler).Methods("GET")
 	router.HandleFunc("/api/code/github", CodeGitHubDisconnectHandler).Methods("DELETE")
 }

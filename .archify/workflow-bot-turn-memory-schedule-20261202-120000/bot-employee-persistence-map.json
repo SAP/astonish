@@ -1,0 +1,53 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Bot Employee: What Is Persisted and When",
+    "subtitle": "Behavior, reusable instructions, working files, and history are stored separately and read for different reasons.",
+    "locale": "en",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-persistence-map.html",
+    "parentHref": "bot-employee-subflow.html",
+    "repository": { "url": "git@github-rschardosin:SAP/astonish.git", "link_mode": "local-only", "revision": "d01b3d3058d523868406342a78ab01b886fb15c5" },
+    "legend": { "entries": { "frontend": { "label": "Owner / source" }, "backend": { "label": "Reader / worker" }, "database": { "label": "Durable form" }, "security": { "label": "Guarded write" }, "messagebus": { "label": "Later recall" } } }
+  },
+  "lanes": [
+    { "id": "definition", "label": "Behavior & Reusable Instructions" },
+    { "id": "employee", "label": "Employee Run" },
+    { "id": "durable", "label": "Working Files & History" }
+  ],
+  "phases": [
+    { "id": "define", "label": "Define or load", "fromCol": 0, "toCol": 1, "variant": "security" },
+    { "id": "run", "label": "Current run", "fromCol": 2, "toCol": 2, "variant": "emphasis" },
+    { "id": "reuse", "label": "Later run", "fromCol": 3, "toCol": 4, "variant": "dashed" }
+  ],
+  "mainPath": ["versionChange", "versionDocument", "employee", "runHistory", "nextPrompt"],
+  "semanticChecks": { "allowedRoots": ["versionChange", "skillMD", "employee"], "allowedTerminals": ["nextPrompt", "methodRecall"], "requiredPaths": [{ "from": "versionChange", "to": "nextPrompt" }, { "from": "employee", "to": "nextPrompt" }] },
+  "nodes": [
+    { "id": "versionChange", "lane": "definition", "col": 0, "type": "frontend", "label": "Change Bot behavior", "sublabel": "charter, Soul, Identity, User", "tag": "creates a new version", "sources": [{ "path": "pkg/store/entstore/bot_content_codec.go", "line": 32, "end_line": 64, "label": "version encoding" }] },
+    { "id": "skillMD", "lane": "definition", "col": 0, "type": "frontend", "label": "SKILL.md", "sublabel": "<skill-dir>/SKILL.md", "tag": "filesystem input", "yOffset": 104, "sources": [{ "path": "pkg/skills/loader.go", "line": 278, "end_line": 310, "label": "disk skill read" }] },
+    { "id": "versionDocument", "lane": "definition", "col": 1, "type": "database", "label": "Versioned Bot document", "sublabel": "Soul is here—not SOUL.md", "tag": "immutable per version", "explanation": "A saved version body includes charter, Soul, Identity, User, delivery preferences and triggers. It does not change; a behavior change creates another version.", "sources": [{ "path": "pkg/store/entstore/bot_content_codec.go", "line": 32, "end_line": 64, "label": "version body" }, { "path": "pkg/store/entstore/bot_content_codec.go", "line": 85, "end_line": 130, "label": "version read" }] },
+    { "id": "skillDefinition", "lane": "definition", "col": 1, "type": "database", "label": "Loaded skill definition", "sublabel": "parsed from SKILL.md", "tag": "instruction, not authority", "yOffset": 104, "sources": [{ "path": "pkg/skills/loader.go", "line": 89, "end_line": 118, "label": "skill parsing" }] },
+    { "id": "employee", "lane": "employee", "col": 2, "type": "backend", "label": "Bot Employee", "sublabel": "works within current run", "tag": "current authority only", "sources": [{ "path": "pkg/api/bot_runner.go", "line": 461, "end_line": 498, "label": "worker turn" }] },
+    { "id": "homeFiles", "lane": "durable", "col": 2, "type": "security", "label": "Bot Home files", "sublabel": "read / guarded write", "tag": "create-only or expected digest", "sources": [{ "path": "pkg/sandbox/docker/bot_home_files.go", "line": 459, "end_line": 500, "label": "open and list" }, { "path": "pkg/sandbox/docker/bot_home_files.go", "line": 563, "end_line": 568, "label": "write semantics" }] },
+    { "id": "runHistory", "lane": "durable", "col": 3, "type": "database", "label": "Run history and memory", "sublabel": "transcript, report, state and observations", "tag": "committed evidence", "sources": [{ "path": "pkg/store/entstore/bot_run_state.go", "line": 15, "end_line": 41, "label": "run state" }, { "path": "pkg/store/entstore/bot_memory_runtime.go", "line": 11, "end_line": 47, "label": "memory write guard" }] },
+    { "id": "nextPrompt", "lane": "employee", "col": 4, "type": "backend", "label": "Next-run context", "sublabel": "version, files, history and memory", "tag": "bounded recall", "sources": [{ "path": "pkg/agent/bot_prompt.go", "line": 33, "end_line": 76, "label": "version prompt" }, { "path": "pkg/agent/bot_prompt.go", "line": 221, "end_line": 285, "label": "files and memory prompts" }] },
+    { "id": "methodRecall", "lane": "definition", "col": 4, "type": "messagebus", "label": "Optional method recall", "sublabel": "skill or knowledge", "tag": "never grants authority", "sources": [{ "path": "pkg/launcher/bot_knowledge_tools.go", "line": 202, "end_line": 289, "label": "knowledge recall" }] }
+  ],
+  "edges": [
+    { "id": "save-version", "from": "versionChange", "to": "versionDocument", "label": "save new version", "variant": "security", "role": "main" },
+    { "id": "read-version", "from": "versionDocument", "to": "employee", "label": "bind selected version", "variant": "default", "role": "main" },
+    { "id": "read-skill", "from": "skillMD", "to": "skillDefinition", "label": "scan and parse", "variant": "default", "role": "main" },
+    { "id": "skill-method", "from": "skillDefinition", "to": "methodRecall", "label": "optional method", "variant": "dashed", "role": "async" },
+    { "id": "work-files", "from": "employee", "to": "homeFiles", "label": "guarded write", "variant": "security", "role": "branch" },
+    { "id": "work-record", "from": "employee", "to": "runHistory", "label": "commit result and observation", "variant": "emphasis", "role": "main" },
+    { "id": "files-prompt", "from": "homeFiles", "to": "nextPrompt", "label": "read bounded files", "variant": "default", "role": "return" },
+    { "id": "history-prompt", "from": "runHistory", "to": "nextPrompt", "label": "bounded history and memory", "variant": "dashed", "role": "return" }
+  ],
+  "cards": [
+    { "dot": "violet", "title": "No SOUL.md", "items": ["Soul, Identity and User are fields inside the versioned Bot document.", "A saved version is frozen; changed behavior is a new version."] },
+    { "dot": "cyan", "title": "What SKILL.md does", "items": ["The loader reads SKILL.md from immediate skill subdirectories.", "It supplies reusable instructions, not policy, approval or permissions."] },
+    { "dot": "amber", "title": "Write conditions", "items": ["Home files use guarded create-or-update semantics.", "Run history and memory are durable records; memory writes require the producing run, attribution and a current lease."] }
+  ]
+}

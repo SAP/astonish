@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/SAP/astonish/pkg/config"
@@ -98,6 +99,25 @@ func PruneOrphansForBackend(ctx context.Context, b Backend, registry *SessionReg
 	return PruneOrphansForBackendFiltered(ctx, b, registry, existingSessionIDs, nil)
 }
 
+// Env builder sessions (pkg/envbuilder) are short-lived builder/prover
+// containers that destroy themselves when the build or proof ends. They are
+// never chat sessions, so the orphan reaper must not treat a running one as
+// an orphan; only ones left behind well past any step timeout are pruned.
+const (
+	EnvBuilderSessionPrefix = "envb-"
+	EnvProverSessionPrefix  = "envp-"
+	envBuilderOrphanAge     = 3 * time.Hour
+)
+
+// isLiveEnvBuilderSession reports whether id names an env builder/prover
+// session young enough to still be in use.
+func isLiveEnvBuilderSession(id string, createdAt time.Time) bool {
+	if !strings.HasPrefix(id, EnvBuilderSessionPrefix) && !strings.HasPrefix(id, EnvProverSessionPrefix) {
+		return false
+	}
+	return createdAt.IsZero() || time.Since(createdAt) < envBuilderOrphanAge
+}
+
 type orphanSnapshotBoundaryKey struct{}
 
 // WithOrphanSnapshotBoundary attaches the timestamp at which the authoritative
@@ -153,6 +173,9 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		}
 		if entry.Pinned {
 			continue // manually created, exempt from cleanup
+		}
+		if isLiveEnvBuilderSession(entry.SessionID, entry.CreatedAt) {
+			continue // env builder/prover in progress; it destroys itself
 		}
 		if hasSnapshotBoundary && !entry.CreatedAt.IsZero() && !entry.CreatedAt.Before(snapshotAt) {
 			continue // created at or after the live-chat snapshot was captured
@@ -214,6 +237,9 @@ func PruneOrphansForBackendFiltered(ctx context.Context, b Backend, registry *Se
 		}
 		if registeredIDs[s.SessionID] {
 			continue // already handled above
+		}
+		if isLiveEnvBuilderSession(s.SessionID, s.CreatedAt) {
+			continue
 		}
 		if existingSessionIDs[s.SessionID] {
 			continue // session still alive in chat store

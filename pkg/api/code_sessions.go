@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/adk/session"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -56,8 +58,14 @@ type codeSessionMeta struct {
 // codeSandboxPool returns the shared chat sandbox pool. The same pool serves
 // the chat runtime, so tools of later turns reuse the provisioned container.
 func codeSandboxPool(r *http.Request) (sandbox.ToolNodePool, error) {
+	return codeSandboxPoolCtx(r.Context())
+}
+
+// codeSandboxPoolCtx is codeSandboxPool for callers without a request
+// (background jobs such as the refresh loop).
+func codeSandboxPoolCtx(ctx context.Context) (sandbox.ToolNodePool, error) {
 	cm := GetChatManager()
-	if err := cm.ensureReady(r.Context()); err != nil {
+	if err := cm.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	if cm.components == nil || cm.components.SandboxPool == nil || cm.components.SandboxPool.GetBackend() == nil {
@@ -224,6 +232,19 @@ func codeBinding(r *http.Request, sessionID string) *store.CodeSessionBinding {
 	return b
 }
 
+// codeBoundProject returns the project a session is bound to, or nil.
+func codeBoundProject(r *http.Request, sessionID string) *store.CodeProject {
+	b := codeBinding(r, sessionID)
+	if b == nil || b.ProjectID == "" {
+		return nil
+	}
+	p, err := codeProjectStore(r).GetProject(r.Context(), b.ProjectID)
+	if err != nil {
+		return nil
+	}
+	return p
+}
+
 // errCodeEnvUnavailable means a project session's pinned environment can't
 // be used; the session fails instead of booting a different template.
 var errCodeEnvUnavailable = errors.New("environment version missing or not proven")
@@ -262,6 +283,11 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	}
 	// Code Cloud sessions are durable: daemon shutdown must not destroy them.
 	sandbox.RetainPoolSession(pool, id)
+	// Project sessions use the project's memory/CPU sizing.
+	project := codeBoundProject(r, id)
+	if project != nil {
+		sandbox.SetPoolSessionLimits(pool, id, codeProjectLimits(project, pool))
+	}
 	client := sandbox.GetPoolClientFromContext(ctx, pool, id)
 	if client == nil {
 		return fmt.Errorf("sandbox pool unavailable")
@@ -271,6 +297,12 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if err := sandbox.EnsureToolClientReady(ctx, client, id); err != nil {
 		return err
 	}
+	// A resumed container may predate a sizing change: re-apply (idempotent).
+	if project != nil {
+		if _, err := codeApplyProjectLimits(ctx, pool, project, id); err != nil {
+			slog.Warn("code apply project limits", "session", id, "error", err)
+		}
+	}
 	ws := codeWorkspace(pool)
 	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", "mkdir -p " + shellQuote(ws+"/.astonish")}})
 	if err != nil {
@@ -278,6 +310,25 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	}
 	if res != nil && res.ExitCode != 0 {
 		return fmt.Errorf("prepare workspace: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	// Service helper: lets the agent, start scripts and the Services tab
+	// manage long-running processes.
+	if err := codeEnsureServiceHelper(ctx, pool.GetBackend(), id); err != nil {
+		slog.Warn("code service helper", "session", id, "error", err)
+	}
+	// Nested Docker: keep /var/lib/docker on its own volume, outside the
+	// overlay. Idempotent; re-applied after container restarts.
+	if nd, ok := sandbox.SupportsNestedDocker(pool.GetBackend()); ok {
+		if err := nd.PrepareNestedDocker(ctx, id); err != nil {
+			slog.Warn("code prepare nested docker", "session", id, "error", err)
+		}
+	}
+	// Project secrets: pushed (never passed as container env), re-pushed on
+	// every provision so changed values and resumed containers are current.
+	if project != nil {
+		if err := codePushProjectSecrets(ctx, r, pool, project, id); err != nil {
+			return fmt.Errorf("deliver project secrets: %w", err)
+		}
 	}
 	return nil
 }
@@ -431,6 +482,11 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	releaseCodePreviews(m.ID, container, false)
+	// The container browser stopped with the container.
+	if shared := sandbox.SessionDialBackend(pool.GetBackend().Kind()); shared != nil {
+		sandbox.ResetSessionBrowser(shared, m.ID)
+	}
+	sandbox.ResetSessionBrowser(pool.GetBackend(), m.ID)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -445,6 +501,9 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	if p := codeBoundProject(r, m.ID); p != nil && !codeRequireProjectSecrets(w, r, p) {
+		return
+	}
 	if err := codeProvision(r.Context(), r, pool, m.ID); err != nil {
 		resp := codeSessionView(r.Context(), r, pool, *m)
 		resp.Status, resp.Error = CodeSessionError, err.Error()
@@ -456,12 +515,21 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": bootstrap})
 }
 
-// codeRunBootstrap replays the workspace run contract in the background.
+// codeRunBootstrap replays the run contract in the background: the start
+// script in the recipe dir (outside the repository), or, for environments
+// built before recipes moved to Astonish, the workspace's legacy
+// .astonish/start-services.sh. Pushed project secrets are sourced first.
 func codeRunBootstrap(ctx context.Context, pool sandbox.ToolNodePool, id string) string {
 	ws := codeWorkspace(pool)
-	script := ws + "/" + CodeCloudBootstrapScript
-	cmd := "if [ -f " + shellQuote(script) + " ]; then cd " + shellQuote(ws) +
-		" && (nohup sh " + shellQuote(CodeCloudBootstrapScript) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran; else echo absent; fi"
+	script, legacy := codeBootstrapScriptPath(ws), ws+"/"+envbuilder.LegacyStartScript
+	src := "[ -r " + envbuilder.SecretEnvPath + " ] && . " + envbuilder.SecretEnvPath + "; "
+	// Environments that installed Docker start it first (a no-op otherwise).
+	run := func(p string) string {
+		body := src + envbuilder.DockerUpCommand() + "; sh " + shellQuote(p)
+		return "cd " + shellQuote(ws) + " && (nohup sh -c " + shellQuote(body) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran"
+	}
+	cmd := "if [ -f " + shellQuote(script) + " ]; then " + run(script) +
+		"; elif [ -f " + shellQuote(legacy) + " ]; then " + run(legacy) + "; else echo absent; fi"
 	ctx, cancel := context.WithTimeout(ctx, codeExecTimeout)
 	defer cancel()
 	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
@@ -497,6 +565,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("code session unbind", "session", m.ID, "error", err)
 		}
 	}
+	codeSessionSecrets.Delete(m.ID)
 	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
 }
 
@@ -564,12 +633,11 @@ func CodeSessionPortsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
-	res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null; true"}})
-	if err != nil || res == nil {
+	listening, err := codeScanPorts(ctx, backend, m.ID)
+	if err != nil {
 		respondError(w, http.StatusBadGateway, fmt.Sprintf("scan ports: %v", err))
 		return
 	}
-	listening := codeUserPorts(string(res.Stdout))
 	pruneCodePreviews(r, container, m.ID, listening)
 	ports := make([]CodePreviewPort, 0, len(listening))
 	for _, p := range listening {
@@ -588,9 +656,60 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/resume", CodeSessionResumeHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/terminal", CodeSessionTerminalHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+	if codeTestRoutesEnabled() {
+		router.HandleFunc("/api/code/sessions/{id}/_tool", CodeSessionTestToolHandler).Methods("POST")
+		router.HandleFunc("/api/code/sessions/{id}/_checklist", CodeSessionTestChecklistHandler).Methods("POST")
+	}
 	registerCodeProjectRoutes(router)
+}
+
+// codeTestRoutesEnabled gates test-only routes (smoke harness). They are
+// never registered unless ASTONISH_CODE_TEST_ROUTES=1.
+func codeTestRoutesEnabled() bool { return os.Getenv("ASTONISH_CODE_TEST_ROUTES") == "1" }
+
+// CodeSessionTestToolHandler handles POST /api/code/sessions/{id}/_tool
+// (test-only): it runs one sandbox node tool call for the session owner, so
+// the smoke harness can exercise node tools across separate calls.
+func CodeSessionTestToolHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	var body struct {
+		Tool string         `json:"tool"`
+		Args map[string]any `json:"args"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Tool == "" {
+		respondError(w, http.StatusBadRequest, "tool is required")
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	ctx, err := codeSandboxSelection(r.Context(), r, m.ID)
+	if err != nil {
+		respondError(w, http.StatusConflict, err.Error())
+		return
+	}
+	client := sandbox.GetPoolClientFromContext(ctx, pool, m.ID)
+	if client == nil {
+		respondError(w, http.StatusServiceUnavailable, "sandbox pool unavailable")
+		return
+	}
+	raw, err := client.Call(m.ID, body.Tool, body.Args)
+	if err != nil {
+		respondJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"result":`))
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte(`}`))
 }
 
 // CodeFileEntry is one workspace entry returned by the files endpoint.
@@ -698,4 +817,49 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 func codeConfinedPathScript(workspace, target, body string) string {
 	return fmt.Sprintf(`W=$(realpath -e %s 2>/dev/null) || exit 3; P=$(realpath -e %s 2>/dev/null) || exit 3; case "$P" in "$W"|"$W"/*) ;; *) exit 3;; esac; %s`,
 		shellQuote(workspace), shellQuote(target), body)
+}
+
+// CodeSessionBrowserStartHandler handles POST /api/code/sessions/{id}/browser:
+// start (or reuse) the session's container browser so the user can open the
+// Browser tab without a tool call. The agent's browser tools attach to the
+// same browser (CDP), so either side sees what the other does.
+func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	backend := pool.GetBackend()
+	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+		respondError(w, http.StatusConflict, "Resume the session to use its browser")
+		return
+	}
+	// Share the controller with the agent's browser tools and the VNC proxy:
+	// they key it by the process's runtime backend.
+	if shared := sandbox.SessionDialBackend(backend.Kind()); shared != nil {
+		backend = shared
+	} else {
+		sandbox.SetSessionDialBackend(backend)
+	}
+	sb := sandbox.GetSessionBrowser(backend, m.ID, sandbox.Viewport{W: 1920, H: 1080}, 0)
+	if sb == nil {
+		respondError(w, http.StatusNotImplemented, "this sandbox backend has no container browser")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	if _, err := sb.Ensure(ctx); err != nil {
+		respondError(w, http.StatusBadGateway, "start browser: "+err.Error())
+		return
+	}
+	st := sb.Status()
+	respondJSON(w, http.StatusOK, SessionBrowserStatusResponse{
+		State: string(st.State), ViewAvailable: st.ViewAvailable,
+		IdleTimeoutSeconds: int(st.IdleTimeout / time.Second),
+		ProxyURL:           "/api/browser/vnc/" + m.ID + "/",
+	})
 }

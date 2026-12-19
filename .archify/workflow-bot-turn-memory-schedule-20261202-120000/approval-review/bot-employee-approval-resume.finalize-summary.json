@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.json",
+    "sha256": "d191b33936cdb3924a8f42a135b8b63c0ef89dcc4063472eefe04f2a3230e160",
+    "bytes": 3101
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html",
+    "sha256": "3e902e47b9f6475f808736b826a0849bf976dee2295ddfd1ec1fb8080c0cd328",
+    "bytes": 935913
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/approval-review/bot-employee-approval-resume.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/approval-review/bot-employee-approval-resume.finalize-summary.json",
+    "browserCheckReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/approval-review/bot-employee-approval-resume.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "d01b3d3058d523868406342a78ab01b886fb15c5",
+    "count": 6
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2143,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

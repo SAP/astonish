@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T21:06:29.148Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.json",
+    "sha256": "4c3cb3d9929e4c12c4c2b164ee2e565b58860387b2c773c503579b4069833e29",
+    "bytes": 4897
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "lifecycle",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "f2e3aa8c-ec5a-449f-bd5b-2c061a476d0e",
+        "stage": "render",
+        "type": "lifecycle",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html",
+        "error": "Lifecycle layout validation failed:\n- The lifecycle is 2660px wide; at 9px text it stays readable on a desktop only up to 1395px. Transition labels or notes widen their main-path gaps.",
+        "diagnostics": [
+          {
+            "code": "lifecycle/too-wide",
+            "severity": "error",
+            "message": "The lifecycle is 2660px wide; at 9px text it stays readable on a desktop only up to 1395px. Transition labels or notes widen their main-path gaps.",
+            "subject": {
+              "diagramType": "lifecycle",
+              "path": "/mainPath"
+            },
+            "evidence": {
+              "viewBoxWidth": 2660,
+              "budgetPx": 1395,
+              "mainPathStates": 7,
+              "lowerRowStates": 3,
+              "wideStepLabels": [
+                {
+                  "from": "requestApproval",
+                  "to": "waiting",
+                  "label": "persist checkpoint before dispatch",
+                  "excessPx": 170,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "waiting",
+                  "to": "approved",
+                  "label": "owner approves or answers",
+                  "excessPx": 116,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "resumeCheck",
+                  "to": "executeOnce",
+                  "label": "exact checkpoint matches",
+                  "excessPx": 110,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "working",
+                  "to": "requestApproval",
+                  "label": "effect needs approval",
+                  "excessPx": 92,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "approved",
+                  "to": "resumeCheck",
+                  "label": "explicit continuation",
+                  "excessPx": 92,
+                  "widthDriver": "label"
+                },
+                {
+                  "from": "executeOnce",
+                  "to": "reported",
+                  "label": "settled result",
+                  "excessPx": 50,
+                  "widthDriver": "label"
+                }
+              ],
+              "spacingWideners": []
+            },
+            "supportedFixes": [
+              "review the width-driving main-path transition text: \"requestApproval\" -> \"waiting\" label (+170px), \"waiting\" -> \"approved\" label (+116px), \"resumeCheck\" -> \"executeOnce\" label (+110px), \"working\" -> \"requestApproval\" label (+92px), \"approved\" -> \"resumeCheck\" label (+92px), \"executeOnce\" -> \"reported\" label (+50px); preserve every condition; shorten wording only, or move complete detail to a card explicitly associated with the same transition; shorter wording may not resolve other layout constraints",
+              "shorten state labels and sublabels",
+              "move secondary phases off mainPath or merge adjacent phases",
+              "split the lifecycle into two diagrams"
+            ]
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "lifecycle/too-wide",
+      "severity": "error",
+      "message": "The lifecycle is 2660px wide; at 9px text it stays readable on a desktop only up to 1395px. Transition labels or notes widen their main-path gaps.",
+      "subject": {
+        "diagramType": "lifecycle",
+        "path": "/mainPath"
+      },
+      "evidence": {
+        "viewBoxWidth": 2660,
+        "budgetPx": 1395,
+        "mainPathStates": 7,
+        "lowerRowStates": 3,
+        "wideStepLabels": [
+          {
+            "from": "requestApproval",
+            "to": "waiting",
+            "label": "persist checkpoint before dispatch",
+            "excessPx": 170,
+            "widthDriver": "label"
+          },
+          {
+            "from": "waiting",
+            "to": "approved",
+            "label": "owner approves or answers",
+            "excessPx": 116,
+            "widthDriver": "label"
+          },
+          {
+            "from": "resumeCheck",
+            "to": "executeOnce",
+            "label": "exact checkpoint matches",
+            "excessPx": 110,
+            "widthDriver": "label"
+          },
+          {
+            "from": "working",
+            "to": "requestApproval",
+            "label": "effect needs approval",
+            "excessPx": 92,
+            "widthDriver": "label"
+          },
+          {
+            "from": "approved",
+            "to": "resumeCheck",
+            "label": "explicit continuation",
+            "excessPx": 92,
+            "widthDriver": "label"
+          },
+          {
+            "from": "executeOnce",
+            "to": "reported",
+            "label": "settled result",
+            "excessPx": 50,
+            "widthDriver": "label"
+          }
+        ],
+        "spacingWideners": []
+      },
+      "supportedFixes": [
+        "review the width-driving main-path transition text: \"requestApproval\" -> \"waiting\" label (+170px), \"waiting\" -> \"approved\" label (+116px), \"resumeCheck\" -> \"executeOnce\" label (+110px), \"working\" -> \"requestApproval\" label (+92px), \"approved\" -> \"resumeCheck\" label (+92px), \"executeOnce\" -> \"reported\" label (+50px); preserve every condition; shorten wording only, or move complete detail to a card explicitly associated with the same transition; shorter wording may not resolve other layout constraints",
+        "shorten state labels and sublabels",
+        "move secondary phases off mainPath or merge adjacent phases",
+        "split the lifecycle into two diagrams"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/approval-repair-1/bot-employee-approval-resume.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/approval-repair-1/bot-employee-approval-resume.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T21:06:29.438Z",
+  "durationMs": 289,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

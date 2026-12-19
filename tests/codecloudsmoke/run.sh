@@ -7,6 +7,8 @@
 set -euo pipefail
 
 STAGES="${1:-all}"
+# "docker" runs both nested-Docker stages.
+STAGES="$(printf '%s' "$STAGES" | sed -E 's/(^|,)docker(,|$)/\1docker-session,docker-env\2/')"
 PORT="${ASTONISH_CC_PORT:-9494}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${TMPDIR:-/tmp}/astonish-codecloud"
@@ -24,11 +26,29 @@ if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/index.html -newer we
 fi
 go build -o "$BIN" .
 
+# Stages that run new node tools inside sessions need the sandbox image's
+# astonish binary to match this checkout.
+case ",${STAGES}," in
+  *,all,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+    if [ "${ASTONISH_CC_SKIP_IMAGE:-}" != "1" ]; then
+      echo "rebuilding sandbox image (make docker-sandbox-base)..."
+      if ! make docker-sandbox-base >/tmp/astonish-cc-sbx.log 2>&1; then
+        echo "sandbox image build failed" >&2
+        tail -n 40 /tmp/astonish-cc-sbx.log >&2
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
+# Test-only daemon routes (/_tool, /_checklist) for the smoke stages.
+export ASTONISH_CODE_TEST_ROUTES=1
+
 # Fake GitHub (device flow + REST + file:// bare remotes) for the github and
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,startscript,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -55,6 +75,10 @@ case ",${STAGES}," in
     export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
     ;;
 esac
+
+# Short Code Cloud refresh interval so the refresh stage sees upstream
+# commits within seconds.
+export ASTONISH_CODE_REFRESH_INTERVAL="${ASTONISH_CODE_REFRESH_INTERVAL:-5s}"
 
 "$BIN" daemon run --port "$PORT" >"$LOG" 2>&1 &
 DAEMON_PID=$!

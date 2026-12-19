@@ -39,8 +39,22 @@ type CodeProject struct {
 	CurrentEnv int `json:"current_env,omitempty"`
 	// PublishState holds the value of the "publish_state" field.
 	PublishState map[string]interface{} `json:"publish_state,omitempty"`
+	// SetupState holds the value of the "setup_state" field.
+	SetupState map[string]interface{} `json:"setup_state,omitempty"`
+	// Resources holds the value of the "resources" field.
+	Resources map[string]interface{} `json:"resources,omitempty"`
+	// RecipeRevision holds the value of the "recipe_revision" field.
+	RecipeRevision int `json:"recipe_revision,omitempty"`
+	// SecretRequirements holds the value of the "secret_requirements" field.
+	SecretRequirements []map[string]interface{} `json:"secret_requirements,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeproject.Status `json:"status,omitempty"`
+	// Source holds the value of the "source" field.
+	Source codeproject.Source `json:"source,omitempty"`
+	// RemoteSha holds the value of the "remote_sha" field.
+	RemoteSha string `json:"remote_sha,omitempty"`
+	// CheckedAt holds the value of the "checked_at" field.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// OriginSessionID holds the value of the "origin_session_id" field.
 	OriginSessionID string `json:"origin_session_id,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
@@ -57,15 +71,15 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case codeproject.FieldPublishState:
+		case codeproject.FieldPublishState, codeproject.FieldSetupState, codeproject.FieldResources, codeproject.FieldSecretRequirements:
 			values[i] = new([]byte)
 		case codeproject.FieldPrivate:
 			values[i] = new(sql.NullBool)
-		case codeproject.FieldCurrentEnv:
+		case codeproject.FieldCurrentEnv, codeproject.FieldRecipeRevision:
 			values[i] = new(sql.NullInt64)
-		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
+		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldSource, codeproject.FieldRemoteSha, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
 			values[i] = new(sql.NullString)
-		case codeproject.FieldCreatedAt, codeproject.FieldUpdatedAt:
+		case codeproject.FieldCheckedAt, codeproject.FieldCreatedAt, codeproject.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
 		case codeproject.FieldID:
 			values[i] = new(uuid.UUID)
@@ -152,11 +166,60 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 					return fmt.Errorf("unmarshal field publish_state: %w", err)
 				}
 			}
+		case codeproject.FieldSetupState:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field setup_state", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.SetupState); err != nil {
+					return fmt.Errorf("unmarshal field setup_state: %w", err)
+				}
+			}
+		case codeproject.FieldResources:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field resources", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.Resources); err != nil {
+					return fmt.Errorf("unmarshal field resources: %w", err)
+				}
+			}
+		case codeproject.FieldRecipeRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field recipe_revision", values[i])
+			} else if value.Valid {
+				_m.RecipeRevision = int(value.Int64)
+			}
+		case codeproject.FieldSecretRequirements:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field secret_requirements", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.SecretRequirements); err != nil {
+					return fmt.Errorf("unmarshal field secret_requirements: %w", err)
+				}
+			}
 		case codeproject.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
 			} else if value.Valid {
 				_m.Status = codeproject.Status(value.String)
+			}
+		case codeproject.FieldSource:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field source", values[i])
+			} else if value.Valid {
+				_m.Source = codeproject.Source(value.String)
+			}
+		case codeproject.FieldRemoteSha:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field remote_sha", values[i])
+			} else if value.Valid {
+				_m.RemoteSha = value.String
+			}
+		case codeproject.FieldCheckedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field checked_at", values[i])
+			} else if value.Valid {
+				_m.CheckedAt = new(time.Time)
+				*_m.CheckedAt = value.Time
 			}
 		case codeproject.FieldOriginSessionID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -248,8 +311,31 @@ func (_m *CodeProject) String() string {
 	builder.WriteString("publish_state=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PublishState))
 	builder.WriteString(", ")
+	builder.WriteString("setup_state=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SetupState))
+	builder.WriteString(", ")
+	builder.WriteString("resources=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Resources))
+	builder.WriteString(", ")
+	builder.WriteString("recipe_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.RecipeRevision))
+	builder.WriteString(", ")
+	builder.WriteString("secret_requirements=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SecretRequirements))
+	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))
+	builder.WriteString(", ")
+	builder.WriteString("source=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Source))
+	builder.WriteString(", ")
+	builder.WriteString("remote_sha=")
+	builder.WriteString(_m.RemoteSha)
+	builder.WriteString(", ")
+	if v := _m.CheckedAt; v != nil {
+		builder.WriteString("checked_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("origin_session_id=")
 	builder.WriteString(_m.OriginSessionID)

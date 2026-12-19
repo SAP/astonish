@@ -144,6 +144,10 @@ export function parseHash(hash: string): RouterPath {
 
   if (view === 'code') {
     // Routes: #/code (home) · #/code/s/:sessionId (session workspace) · #/code/p/:projectId (project)
+    //         · #/code/import (import a repository)
+    if (parts[1] === 'import') {
+      return { view: 'code', params: { sessionId: '', subView: 'import' } }
+    }
     if (parts[1] === 's' && parts[2]) {
       try {
         return { view: 'code', params: { sessionId: decodeURIComponent(parts[2]) } }
@@ -235,6 +239,9 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
       }
       if (params.projectId) {
         return `/code/p/${encodeURIComponent(params.projectId)}`
+      }
+      if (params.subView === 'import') {
+        return '/code/import'
       }
       return '/code'
     case 'fleet':

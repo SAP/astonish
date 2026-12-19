@@ -132,6 +132,14 @@ func TestCodeHostFetchBundle(t *testing.T) {
 	if !strings.Contains(heads, sha) || !strings.Contains(heads, "refs/heads/main") {
 		t.Fatalf("bundle heads = %q", heads)
 	}
+	// The env builder `git clone`s the bundle: it must check the branch out.
+	cloned := filepath.Join(t.TempDir(), "c")
+	if o, err := exec.Command("git", "clone", "-q", out, cloned).CombinedOutput(); err != nil {
+		t.Fatalf("clone bundle: %v %s", err, o)
+	}
+	if got := strings.TrimSpace(runGitT(t, cloned, "rev-parse", "HEAD")); got != sha {
+		t.Fatalf("cloned HEAD = %q, want %s (bundle without HEAD checks out nothing)", got, sha)
+	}
 
 	if _, _, err := codeHostFetchBundle(context.Background(), url, "nope", ""); err == nil {
 		t.Fatal("expected error for missing branch")
@@ -262,5 +270,52 @@ func TestCodeCommitAndBundleHappyPath(t *testing.T) {
 	}
 	if got := runGitT(t, bare, "--git-dir", bare, "rev-parse", "main"); got != sha {
 		t.Fatalf("remote main = %s, want %s", got, sha)
+	}
+}
+
+func TestCodeBundleFilesListsAndReads(t *testing.T) {
+	requireHostGit(t)
+	dir := t.TempDir()
+	runGitT(t, dir, "init", "-q")
+	runGitT(t, dir, "symbolic-ref", "HEAD", "refs/heads/main")
+	if err := os.MkdirAll(filepath.Join(dir, ".astonish"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recipe := "version: 1\ninstall:\n  - npm ci\n"
+	big := strings.Repeat("x", (1<<20)+100)
+	for p, body := range map[string]string{".astonish/env.yaml": recipe, "package-lock.json": "{}", "big.txt": big} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitT(t, dir, "add", "-A")
+	runGitT(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first")
+	// An uncommitted file must not appear: codify reads the commit only.
+	if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("no"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(t.TempDir(), "x.bundle")
+	runGitT(t, dir, "bundle", "create", bundle, "HEAD", "main")
+
+	files, read, cleanup, err := codeBundleFiles(context.Background(), bundle)
+	if err != nil {
+		t.Fatalf("codeBundleFiles: %v", err)
+	}
+	if !files[".astonish/env.yaml"] || !files["package-lock.json"] || files["untracked.txt"] || files[".astonish"] {
+		t.Fatalf("files = %v", files)
+	}
+	b, err := read(".astonish/env.yaml")
+	if err != nil || string(b) != recipe {
+		t.Fatalf("read env.yaml = %q, %v", b, err)
+	}
+	if b, err := read("big.txt"); err != nil || len(b) != 1<<20 {
+		t.Fatalf("big read = %d bytes, %v", len(b), err)
+	}
+	if _, err := read("missing.txt"); err == nil {
+		t.Fatal("reading a missing path must fail")
+	}
+	cleanup()
+	if _, _, _, err := codeBundleFiles(context.Background(), filepath.Join(t.TempDir(), "nope.bundle")); err == nil {
+		t.Fatal("missing bundle must fail")
 	}
 }

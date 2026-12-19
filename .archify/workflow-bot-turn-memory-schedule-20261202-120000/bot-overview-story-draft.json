@@ -1,0 +1,128 @@
+{
+  "version": 2,
+  "title": "Astonish Bot: Message, Memory, and Recurring Delivery Diagram",
+  "intro": "",
+  "outro": "",
+  "scenes": [
+    {
+      "title": "Owner / Studio › Trigger",
+      "points": [
+        {
+          "anchor": "botLifecycle",
+          "title": "Manage Bot lifecycle",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Owner / Studio › Authorize / admit",
+      "points": [
+        {
+          "anchor": "ownerMessage",
+          "title": "Owner message",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Owner / Studio › Learn and deliver",
+      "points": [
+        {
+          "anchor": "homeReply",
+          "title": "Reply in Bot Home",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Admission & Scheduling › Authorize / admit",
+      "points": [
+        {
+          "anchor": "interactiveAdmission",
+          "title": "Interactive admission",
+          "text": ""
+        },
+        {
+          "anchor": "scheduledAdmission",
+          "title": "Scheduled admission",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Admission & Scheduling › Learn and deliver",
+      "points": [
+        {
+          "anchor": "delivery",
+          "title": "Scheduled delivery",
+          "text": ""
+        },
+        {
+          "anchor": "outbox",
+          "title": "Bot outbox",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Bot Runtime › Authorize / admit",
+      "points": [
+        {
+          "anchor": "botRun",
+          "title": "Persist Bot run",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Bot Runtime › Execute and commit",
+      "points": [
+        {
+          "anchor": "employee",
+          "title": "Bot Employee",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Bot Runtime › Learn and deliver",
+      "points": [
+        {
+          "anchor": "knowledge",
+          "title": "Extract turn knowledge",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Durable State & Delivery › Trigger",
+      "points": [
+        {
+          "anchor": "schedule",
+          "title": "Due schedule",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Durable State & Delivery › Execute and commit",
+      "points": [
+        {
+          "anchor": "committedTurn",
+          "title": "Commit run and report",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "title": "Durable State & Delivery › Learn and deliver",
+      "points": [
+        {
+          "anchor": "memory",
+          "title": "Update Bot memory",
+          "text": ""
+        }
+      ]
+    }
+  ]
+}

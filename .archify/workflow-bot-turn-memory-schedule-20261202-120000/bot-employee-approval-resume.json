@@ -1,0 +1,36 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Bot Employee: Exact-Action Approval",
+    "subtitle": "The employee pauses before dispatch. A valid continuation runs only the saved action once.",
+    "locale": "en",
+    "visual_preset": "signal-flow",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html",
+    "parentHref": "bot-employee-subflow.html",
+    "repository": { "url": "git@github-rschardosin:SAP/astonish.git", "link_mode": "local-only", "revision": "d01b3d3058d523868406342a78ab01b886fb15c5" }
+  },
+  "mainPath": ["working", "waiting", "execute", "reported"],
+  "states": [
+    { "id": "working", "type": "start", "label": "Working", "tag": "protected action proposed", "sources": [{ "path": "pkg/api/bot_runner_resume.go", "line": 50, "end_line": 101, "label": "capture approval" }] },
+    { "id": "waiting", "type": "waiting", "label": "Waiting for owner", "tag": "checkpoint before dispatch", "sources": [{ "path": "pkg/api/bot_runner_resume.go", "line": 103, "end_line": 121, "label": "waiting checkpoint" }] },
+    { "id": "execute", "type": "active", "label": "Execute once", "tag": "saved action only", "sources": [{ "path": "pkg/api/bot_runner_resume.go", "line": 417, "end_line": 490, "label": "exact resume" }] },
+    { "id": "reported", "type": "success", "label": "Final report", "tag": "terminal" },
+    { "id": "expired", "type": "failure", "label": "Expired or revoked", "tag": "new approval needed", "sources": [{ "path": "pkg/bot/runtime.go", "line": 88, "end_line": 99, "label": "approval transition" }] },
+    { "id": "denied", "type": "waiting", "label": "Still waiting", "tag": "pre-dispatch denial", "sources": [{ "path": "pkg/api/bot_runner_resume.go", "line": 451, "end_line": 466, "label": "unused approval" }] },
+    { "id": "reconcile", "type": "failure", "label": "Partial: reconcile", "tag": "never replay", "sources": [{ "path": "pkg/api/bot_runner_resume.go", "line": 469, "end_line": 484, "label": "uncertain effect" }] }
+  ],
+  "transitions": [
+    { "from": "working", "to": "waiting", "label": "checkpoint", "variant": "security" },
+    { "from": "waiting", "to": "execute", "label": "valid continuation", "variant": "emphasis" },
+    { "from": "waiting", "to": "expired", "label": "expired or revoked", "variant": "security" },
+    { "from": "execute", "to": "reported", "label": "report", "variant": "emphasis" },
+    { "from": "execute", "to": "denied", "label": "denied before dispatch", "variant": "security" },
+    { "from": "execute", "to": "reconcile", "label": "uncertain", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "rose", "title": "Exact action only", "items": ["The checkpoint binds run, version, lease and action digest.", "A continuation cannot repeat earlier work or add tools."] },
+    { "dot": "amber", "title": "No blind replay", "items": ["A consumed or possibly-dispatched action becomes partial and requires reconciliation.", "A checkpoint preserves state; it never grants authority."] }
+  ]
+}

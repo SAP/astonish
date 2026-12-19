@@ -27,6 +27,7 @@ import (
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
 	"github.com/SAP/astonish/ent/team/codeenvversion"
 	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codereciperevision"
 	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
@@ -621,12 +622,24 @@ func init() {
 	codeenvversionDescEnvYamlHash := codeenvversionFields[7].Descriptor()
 	// codeenvversion.DefaultEnvYamlHash holds the default value on creation for the env_yaml_hash field.
 	codeenvversion.DefaultEnvYamlHash = codeenvversionDescEnvYamlHash.Default.(string)
+	// codeenvversionDescRecipeRevision is the schema descriptor for recipe_revision field.
+	codeenvversionDescRecipeRevision := codeenvversionFields[8].Descriptor()
+	// codeenvversion.DefaultRecipeRevision holds the default value on creation for the recipe_revision field.
+	codeenvversion.DefaultRecipeRevision = codeenvversionDescRecipeRevision.Default.(int)
 	// codeenvversionDescSizeBytes is the schema descriptor for size_bytes field.
-	codeenvversionDescSizeBytes := codeenvversionFields[8].Descriptor()
+	codeenvversionDescSizeBytes := codeenvversionFields[9].Descriptor()
 	// codeenvversion.DefaultSizeBytes holds the default value on creation for the size_bytes field.
 	codeenvversion.DefaultSizeBytes = codeenvversionDescSizeBytes.Default.(int64)
+	// codeenvversionDescReason is the schema descriptor for reason field.
+	codeenvversionDescReason := codeenvversionFields[11].Descriptor()
+	// codeenvversion.DefaultReason holds the default value on creation for the reason field.
+	codeenvversion.DefaultReason = codeenvversionDescReason.Default.(string)
+	// codeenvversionDescLockHash is the schema descriptor for lock_hash field.
+	codeenvversionDescLockHash := codeenvversionFields[12].Descriptor()
+	// codeenvversion.DefaultLockHash holds the default value on creation for the lock_hash field.
+	codeenvversion.DefaultLockHash = codeenvversionDescLockHash.Default.(string)
 	// codeenvversionDescCreatedAt is the schema descriptor for created_at field.
-	codeenvversionDescCreatedAt := codeenvversionFields[12].Descriptor()
+	codeenvversionDescCreatedAt := codeenvversionFields[16].Descriptor()
 	// codeenvversion.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeenvversion.DefaultCreatedAt = codeenvversionDescCreatedAt.Default.(func() time.Time)
 	// codeenvversionDescID is the schema descriptor for id field.
@@ -671,16 +684,24 @@ func init() {
 	codeprojectDescCurrentEnv := codeprojectFields[9].Descriptor()
 	// codeproject.DefaultCurrentEnv holds the default value on creation for the current_env field.
 	codeproject.DefaultCurrentEnv = codeprojectDescCurrentEnv.Default.(int)
+	// codeprojectDescRecipeRevision is the schema descriptor for recipe_revision field.
+	codeprojectDescRecipeRevision := codeprojectFields[13].Descriptor()
+	// codeproject.DefaultRecipeRevision holds the default value on creation for the recipe_revision field.
+	codeproject.DefaultRecipeRevision = codeprojectDescRecipeRevision.Default.(int)
+	// codeprojectDescRemoteSha is the schema descriptor for remote_sha field.
+	codeprojectDescRemoteSha := codeprojectFields[17].Descriptor()
+	// codeproject.DefaultRemoteSha holds the default value on creation for the remote_sha field.
+	codeproject.DefaultRemoteSha = codeprojectDescRemoteSha.Default.(string)
 	// codeprojectDescCreatedBy is the schema descriptor for created_by field.
-	codeprojectDescCreatedBy := codeprojectFields[13].Descriptor()
+	codeprojectDescCreatedBy := codeprojectFields[20].Descriptor()
 	// codeproject.DefaultCreatedBy holds the default value on creation for the created_by field.
 	codeproject.DefaultCreatedBy = codeprojectDescCreatedBy.Default.(string)
 	// codeprojectDescCreatedAt is the schema descriptor for created_at field.
-	codeprojectDescCreatedAt := codeprojectFields[14].Descriptor()
+	codeprojectDescCreatedAt := codeprojectFields[21].Descriptor()
 	// codeproject.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeproject.DefaultCreatedAt = codeprojectDescCreatedAt.Default.(func() time.Time)
 	// codeprojectDescUpdatedAt is the schema descriptor for updated_at field.
-	codeprojectDescUpdatedAt := codeprojectFields[15].Descriptor()
+	codeprojectDescUpdatedAt := codeprojectFields[22].Descriptor()
 	// codeproject.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	codeproject.DefaultUpdatedAt = codeprojectDescUpdatedAt.Default.(func() time.Time)
 	// codeproject.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
@@ -689,6 +710,28 @@ func init() {
 	codeprojectDescID := codeprojectFields[0].Descriptor()
 	// codeproject.DefaultID holds the default value on creation for the id field.
 	codeproject.DefaultID = codeprojectDescID.Default.(func() uuid.UUID)
+	codereciperevisionFields := schema.CodeRecipeRevision{}.Fields()
+	_ = codereciperevisionFields
+	// codereciperevisionDescSessionID is the schema descriptor for session_id field.
+	codereciperevisionDescSessionID := codereciperevisionFields[6].Descriptor()
+	// codereciperevision.DefaultSessionID holds the default value on creation for the session_id field.
+	codereciperevision.DefaultSessionID = codereciperevisionDescSessionID.Default.(string)
+	// codereciperevisionDescAuthor is the schema descriptor for author field.
+	codereciperevisionDescAuthor := codereciperevisionFields[7].Descriptor()
+	// codereciperevision.DefaultAuthor holds the default value on creation for the author field.
+	codereciperevision.DefaultAuthor = codereciperevisionDescAuthor.Default.(string)
+	// codereciperevisionDescNote is the schema descriptor for note field.
+	codereciperevisionDescNote := codereciperevisionFields[8].Descriptor()
+	// codereciperevision.DefaultNote holds the default value on creation for the note field.
+	codereciperevision.DefaultNote = codereciperevisionDescNote.Default.(string)
+	// codereciperevisionDescCreatedAt is the schema descriptor for created_at field.
+	codereciperevisionDescCreatedAt := codereciperevisionFields[9].Descriptor()
+	// codereciperevision.DefaultCreatedAt holds the default value on creation for the created_at field.
+	codereciperevision.DefaultCreatedAt = codereciperevisionDescCreatedAt.Default.(func() time.Time)
+	// codereciperevisionDescID is the schema descriptor for id field.
+	codereciperevisionDescID := codereciperevisionFields[0].Descriptor()
+	// codereciperevision.DefaultID holds the default value on creation for the id field.
+	codereciperevision.DefaultID = codereciperevisionDescID.Default.(func() uuid.UUID)
 	codesessionbindingFields := schema.CodeSessionBinding{}.Fields()
 	_ = codesessionbindingFields
 	// codesessionbindingDescEnvVersion is the schema descriptor for env_version field.

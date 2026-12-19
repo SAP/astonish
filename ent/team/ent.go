@@ -34,6 +34,7 @@ import (
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
 	"github.com/SAP/astonish/ent/team/codeenvversion"
 	"github.com/SAP/astonish/ent/team/codeproject"
+	"github.com/SAP/astonish/ent/team/codereciperevision"
 	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
@@ -142,6 +143,7 @@ func checkColumn(t, c string) error {
 			chatsessionevent.Table:       chatsessionevent.ValidColumn,
 			codeenvversion.Table:         codeenvversion.ValidColumn,
 			codeproject.Table:            codeproject.ValidColumn,
+			codereciperevision.Table:     codereciperevision.ValidColumn,
 			codesessionbinding.Table:     codesessionbinding.ValidColumn,
 			credential.Table:             credential.ValidColumn,
 			deck.Table:                   deck.ValidColumn,

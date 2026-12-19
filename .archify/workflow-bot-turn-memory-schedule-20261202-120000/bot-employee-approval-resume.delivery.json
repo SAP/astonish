@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "5b3d4ff8-787b-4627-b0c5-f47a111173da",
+  "status": "current",
+  "command": "deliver",
+  "type": "lifecycle",
+  "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.json",
+  "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-employee-approval-resume.html",
+  "specification": {
+    "sha256": "d191b33936cdb3924a8f42a135b8b63c0ef89dcc4063472eefe04f2a3230e160",
+    "bytes": 3101
+  },
+  "artifact": {
+    "sha256": "3e902e47b9f6475f808736b826a0849bf976dee2295ddfd1ec1fb8080c0cd328",
+    "bytes": 935913
+  }
+}

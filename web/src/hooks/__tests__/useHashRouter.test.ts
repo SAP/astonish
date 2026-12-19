@@ -120,4 +120,10 @@ describe('code routes', () => {
     expect(parseHash('#/code/p/p%2F1')).toEqual({ view: 'code', params: { sessionId: '', projectId: 'p/1' } })
     expect(parseHash('#/code/p')).toEqual({ view: 'code', params: { sessionId: '' } })
   })
+
+  it('parses and builds #/code/import', () => {
+    expect(parseHash('#/code/import')).toEqual({ view: 'code', params: { sessionId: '', subView: 'import' } })
+    expect(buildPath('code', { subView: 'import' })).toBe('/code/import')
+    expect(parseHash(`#${buildPath('code', { subView: 'import' })}`)).toEqual({ view: 'code', params: { sessionId: '', subView: 'import' } })
+  })
 })

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Camera, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
 import { deleteCodeSession, pauseCodeSession, resumeCodeSession, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
@@ -8,8 +8,13 @@ import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PublishDialog from './PublishDialog'
+import SaveEnvironmentDialog from './SaveEnvironmentDialog'
 import GitSyncControls from './GitSyncControls'
+import type { PlanMessage } from '@/components/chat/chatTypes'
+import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
+import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
+import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
 
@@ -54,9 +59,53 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [saveEnvOpen, setSaveEnvOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // The latest plan (or setup checklist) lives in the panel's Plan tab, with
+  // its own scroll, instead of scrolling away in the transcript.
+  const plan = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      if (chat.messages[i].type === 'plan') return chat.messages[i] as PlanMessage
+    }
+    return null
+  }, [chat.messages])
+  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const showPlan = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
+  }, [])
+  // A newly proposed plan opens the Plan tab once (not on every progress update).
+  const shownPlan = useRef<string | null>(null)
+  const currentKey = plan ? planKey(plan) : null
+  useEffect(() => {
+    if (!currentKey) return
+    if (shownPlan.current === null && chat.loading) return
+    if (shownPlan.current !== currentKey) {
+      shownPlan.current = currentKey
+      showPlan()
+    }
+  }, [currentKey, chat.loading, showPlan])
+
+  // The agent's browser tools drive the container browser: a new browser
+  // tool call opens the Compute tab and shows that browser live.
+  const browserCalls = useMemo(() => chat.messages.filter(m => m.type === 'tool_call' && isBrowserTool(m.toolName)).length, [chat.messages])
+  const seenBrowserCalls = useRef<number | null>(null)
+  const [browserSignal, setBrowserSignal] = useState(0)
+  useEffect(() => {
+    if (seenBrowserCalls.current === null) {
+      if (chat.loading) return
+      seenBrowserCalls.current = browserCalls
+      return
+    }
+    if (browserCalls > seenBrowserCalls.current) {
+      setBrowserSignal(n => n + 1)
+      setPanelOpen(true)
+      setPanelFocus(f => ({ tab: SandboxTab.Compute, seq: (f?.seq ?? 0) + 1 }))
+    }
+    seenBrowserCalls.current = browserCalls
+  }, [browserCalls, chat.loading])
 
   useEffect(() => { saveCodeMode(mode) }, [mode])
   useEffect(() => {
@@ -67,7 +116,10 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const running = session.status === 'running'
   const pill = STATUS_PILL[session.status] ?? STATUS_PILL.running
   const bound = !!session.projectId
-  const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : 'project · origin'
+  // Project sessions bound to Env vN boot from that env's layer chain;
+  // everything else (standalone, origin, no env yet) boots from @base.
+  const containerSource = session.envVersion ? `Env v${session.envVersion}` : '@base'
+  const envLabel = session.envVersion ? `project · Env v${session.envVersion}` : session.role === 'origin' ? 'project · origin' : 'project · no environment'
   const publishBlocked = paused ? 'Resume the session to publish' : chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : ''
 
   const lifecycle = async (kind: 'pause' | 'resume' | 'delete') => {
@@ -135,6 +187,13 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           </span>
         )}
         {bound && !paused && (
+          <span title={chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : 'Save a snapshot of this session as the project environment'}>
+            <Button size="sm" variant="ghost" onClick={() => setSaveEnvOpen(true)} disabled={chat.isStreaming || !running || busy !== null} data-testid="header-save-env">
+              <Camera className="size-3.5" aria-hidden /> Save as environment
+            </Button>
+          </span>
+        )}
+        {bound && !paused && (
           <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal + gitSignal} disabled={chat.isStreaming} onSynced={bumpGit} />
         )}
         {paused ? (
@@ -173,6 +232,18 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           }}
         />
       )}
+      {bound && session.projectId && saveEnvOpen && (
+        <SaveEnvironmentDialog
+          projectId={session.projectId}
+          sessionId={session.id}
+          open={saveEnvOpen}
+          onOpenChange={setSaveEnvOpen}
+          onSaved={() => { onChanged(); setRefreshSignal(n => n + 1) }}
+        />
+      )}
+      {bound && session.projectId && (
+        <SetupBanner sessionId={session.id} projectId={session.projectId} refreshSignal={refreshSignal} streaming={chat.isStreaming} />
+      )}
       {paused && (
         <div className="flex items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground" role="status">
           <Pause className="size-3.5" aria-hidden />
@@ -188,7 +259,9 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             loading={chat.loading}
             starting={session.status === 'starting'}
             container={session.container}
+            source={containerSource}
             onApprovePlan={() => chat.approvePlan(autoApprove)}
+            onShowPlan={showPlan}
             onApproval={opt => chat.respondApproval(opt, autoApprove)}
             onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
             onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
@@ -225,6 +298,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
               <SandboxPanel
                 sessionId={session.id}
                 container={session.container}
+                source={containerSource}
                 theme={theme}
                 running={!paused}
                 refreshSignal={refreshSignal}
@@ -232,6 +306,11 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 resuming={busy === 'resume'}
                 gitSignal={gitSignal}
                 onGitChanged={bumpGit}
+                plan={plan}
+                onApprovePlan={() => chat.approvePlan(autoApprove)}
+                streaming={chat.isStreaming}
+                focus={panelFocus}
+                browserSignal={browserSignal}
               />
             </div>
           </div>

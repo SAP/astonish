@@ -140,7 +140,9 @@ func sessionPlanSnapshot(sess session.Session) (agent.PlanSnapshot, bool) {
 	}
 	messages := eventsToMessages(sess.Events(), nil)
 	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Snapshot != nil {
+		// The Code Cloud setup checklist is rendered as a plan but is never
+		// the session's plan runtime.
+		if messages[i].Snapshot != nil && !isCodeChecklistPlanID(messages[i].Snapshot.PlanID) {
 			return messages[i].Snapshot.Clone(), true
 		}
 	}

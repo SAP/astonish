@@ -1,0 +1,651 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T19:38:48.507Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "4e4d07e5a8d6b6d97cb5c43ce3a744452bd8018181c8102d3cb840a550f9f814",
+    "bytes": 12120
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html"
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "957b93b9-af51-4062-b64d-8029f30af481",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "error": "Workflow layout validation failed:\n- Label \"Build context and run ChatRunner\" (~218px) is wider than component \"chatRuntime\" (200px) — shorten the label or increase node.width.\n- Label \"Commit run, report and transcript\" (~224px) is wider than component \"committedTurn\" (200px) — shorten the label or increase node.width.\n- Label \"Extract knowledge from committed turn\" (~252px) is wider than component \"knowledge\" (200px) — shorten the label or increase node.width.\n- Phase \"admit\" (1..2) overlaps phase \"trigger\" (0..1) — start at col 2 or later, or end the earlier phase at col 0.\n- Phase \"learnDeliver\" (4..5) overlaps phase \"execute\" (3..4) — start at col 5 or later, or end the earlier phase at col 3.\n- [composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[3] id \"scheduler-admission\" \"scheduler\" -> \"scheduledAdmission\" at [378, 357] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [386, 594] (segments 1 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/proper-crossing] showcase workflow edges[4] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [486, 594] (segments 0 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" at [842, 758] (segments 1 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [848, 758] (segments 1 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/proper-crossing] showcase workflow edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [842, 820] (segments 2 and 0) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- [composition/ambiguous-corridor] showcase workflow edges[11] id \"extract-memory\" \"knowledge\" -> \"memory\" shares a 86px corridor with edges[13] id \"outbox-delivery\" \"outbox\" -> \"delivery\" at [1062, 830] -> [1062, 916] (segments 2 and 1; minimum 8px) — adjust route/via, bias, or channel coordinates so unrelated edges do not visually merge.",
+        "diagnostics": [
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Build context and run ChatRunner\" (~218px) is wider than component \"chatRuntime\" (200px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "workflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Commit run, report and transcript\" (~224px) is wider than component \"committedTurn\" (200px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "workflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Label \"Extract knowledge from committed turn\" (~252px) is wider than component \"knowledge\" (200px) — shorten the label or increase node.width.",
+            "subject": {
+              "diagramType": "workflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Phase \"admit\" (1..2) overlaps phase \"trigger\" (0..1) — start at col 2 or later, or end the earlier phase at col 0.",
+            "subject": {
+              "diagramType": "workflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "layout/constraint",
+            "severity": "error",
+            "message": "Phase \"learnDeliver\" (4..5) overlaps phase \"execute\" (3..4) — start at col 5 or later, or end the earlier phase at col 3.",
+            "subject": {
+              "diagramType": "workflow"
+            },
+            "evidence": {},
+            "supportedFixes": []
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[3] id \"scheduler-admission\" \"scheduler\" -> \"scheduledAdmission\" at [378, 357] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 1,
+              "id": "admission-run",
+              "from": "admission",
+              "to": "botRun"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 3,
+                "id": "scheduler-admission",
+                "from": "scheduler",
+                "to": "scheduledAdmission"
+              },
+              "point": [
+                378,
+                357
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [386, 594] (segments 1 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 1,
+              "id": "admission-run",
+              "from": "admission",
+              "to": "botRun"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 5,
+                "id": "run-runtime",
+                "from": "botRun",
+                "to": "chatRuntime"
+              },
+              "point": [
+                386,
+                594
+              ],
+              "segmentIndex": 1,
+              "otherSegmentIndex": 3
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[4] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [486, 594] (segments 0 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 4,
+              "id": "scheduled-run",
+              "from": "scheduledAdmission",
+              "to": "botRun"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 5,
+                "id": "run-runtime",
+                "from": "botRun",
+                "to": "chatRuntime"
+              },
+              "point": [
+                486,
+                594
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 3
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" at [842, 758] (segments 1 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 6,
+              "id": "memory-recall",
+              "from": "memory",
+              "to": "recall"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 8,
+                "id": "runtime-commit",
+                "from": "chatRuntime",
+                "to": "committedTurn"
+              },
+              "point": [
+                842,
+                758
+              ],
+              "segmentIndex": 1,
+              "otherSegmentIndex": 2
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [848, 758] (segments 1 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 6,
+              "id": "memory-recall",
+              "from": "memory",
+              "to": "recall"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 9,
+                "id": "commit-home",
+                "from": "committedTurn",
+                "to": "homeDelivery"
+              },
+              "point": [
+                848,
+                758
+              ],
+              "segmentIndex": 1,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [842, 820] (segments 2 and 0) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 8,
+              "id": "runtime-commit",
+              "from": "chatRuntime",
+              "to": "committedTurn"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 9,
+                "id": "commit-home",
+                "from": "committedTurn",
+                "to": "homeDelivery"
+              },
+              "point": [
+                842,
+                820
+              ],
+              "segmentIndex": 2,
+              "otherSegmentIndex": 0
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "composition/ambiguous-corridor",
+            "severity": "error",
+            "message": "[composition/ambiguous-corridor] showcase workflow edges[11] id \"extract-memory\" \"knowledge\" -> \"memory\" shares a 86px corridor with edges[13] id \"outbox-delivery\" \"outbox\" -> \"delivery\" at [1062, 830] -> [1062, 916] (segments 2 and 1; minimum 8px) — adjust route/via, bias, or channel coordinates so unrelated edges do not visually merge.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 11,
+              "id": "extract-memory",
+              "from": "knowledge",
+              "to": "memory"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 13,
+                "id": "outbox-delivery",
+                "from": "outbox",
+                "to": "delivery"
+              },
+              "overlapLengthPx": 86,
+              "minimumPx": 8,
+              "from": [
+                1062,
+                830
+              ],
+              "to": [
+                1062,
+                916
+              ],
+              "segmentIndex": 2,
+              "otherSegmentIndex": 1
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so unrelated edges do not visually merge"
+            ]
+          }
+        ],
+        "provenance": "absent",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Build context and run ChatRunner\" (~218px) is wider than component \"chatRuntime\" (200px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "workflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Commit run, report and transcript\" (~224px) is wider than component \"committedTurn\" (200px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "workflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Label \"Extract knowledge from committed turn\" (~252px) is wider than component \"knowledge\" (200px) — shorten the label or increase node.width.",
+      "subject": {
+        "diagramType": "workflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Phase \"admit\" (1..2) overlaps phase \"trigger\" (0..1) — start at col 2 or later, or end the earlier phase at col 0.",
+      "subject": {
+        "diagramType": "workflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "layout/constraint",
+      "severity": "error",
+      "message": "Phase \"learnDeliver\" (4..5) overlaps phase \"execute\" (3..4) — start at col 5 or later, or end the earlier phase at col 3.",
+      "subject": {
+        "diagramType": "workflow"
+      },
+      "evidence": {},
+      "supportedFixes": []
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[3] id \"scheduler-admission\" \"scheduler\" -> \"scheduledAdmission\" at [378, 357] (segments 0 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 1,
+        "id": "admission-run",
+        "from": "admission",
+        "to": "botRun"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 3,
+          "id": "scheduler-admission",
+          "from": "scheduler",
+          "to": "scheduledAdmission"
+        },
+        "point": [
+          378,
+          357
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[1] id \"admission-run\" \"admission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [386, 594] (segments 1 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 1,
+        "id": "admission-run",
+        "from": "admission",
+        "to": "botRun"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 5,
+          "id": "run-runtime",
+          "from": "botRun",
+          "to": "chatRuntime"
+        },
+        "point": [
+          386,
+          594
+        ],
+        "segmentIndex": 1,
+        "otherSegmentIndex": 3
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[4] id \"scheduled-run\" \"scheduledAdmission\" -> \"botRun\" crosses edges[5] id \"run-runtime\" \"botRun\" -> \"chatRuntime\" at [486, 594] (segments 0 and 3) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 4,
+        "id": "scheduled-run",
+        "from": "scheduledAdmission",
+        "to": "botRun"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 5,
+          "id": "run-runtime",
+          "from": "botRun",
+          "to": "chatRuntime"
+        },
+        "point": [
+          486,
+          594
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 3
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" at [842, 758] (segments 1 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 6,
+        "id": "memory-recall",
+        "from": "memory",
+        "to": "recall"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 8,
+          "id": "runtime-commit",
+          "from": "chatRuntime",
+          "to": "committedTurn"
+        },
+        "point": [
+          842,
+          758
+        ],
+        "segmentIndex": 1,
+        "otherSegmentIndex": 2
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[6] id \"memory-recall\" \"memory\" -> \"recall\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [848, 758] (segments 1 and 1) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 6,
+        "id": "memory-recall",
+        "from": "memory",
+        "to": "recall"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 9,
+          "id": "commit-home",
+          "from": "committedTurn",
+          "to": "homeDelivery"
+        },
+        "point": [
+          848,
+          758
+        ],
+        "segmentIndex": 1,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[8] id \"runtime-commit\" \"chatRuntime\" -> \"committedTurn\" crosses edges[9] id \"commit-home\" \"committedTurn\" -> \"homeDelivery\" at [842, 820] (segments 2 and 0) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 8,
+        "id": "runtime-commit",
+        "from": "chatRuntime",
+        "to": "committedTurn"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 9,
+          "id": "commit-home",
+          "from": "committedTurn",
+          "to": "homeDelivery"
+        },
+        "point": [
+          842,
+          820
+        ],
+        "segmentIndex": 2,
+        "otherSegmentIndex": 0
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "composition/ambiguous-corridor",
+      "severity": "error",
+      "message": "[composition/ambiguous-corridor] showcase workflow edges[11] id \"extract-memory\" \"knowledge\" -> \"memory\" shares a 86px corridor with edges[13] id \"outbox-delivery\" \"outbox\" -> \"delivery\" at [1062, 830] -> [1062, 916] (segments 2 and 1; minimum 8px) — adjust route/via, bias, or channel coordinates so unrelated edges do not visually merge.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 11,
+        "id": "extract-memory",
+        "from": "knowledge",
+        "to": "memory"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 13,
+          "id": "outbox-delivery",
+          "from": "outbox",
+          "to": "delivery"
+        },
+        "overlapLengthPx": 86,
+        "minimumPx": 8,
+        "from": [
+          1062,
+          830
+        ],
+        "to": [
+          1062,
+          916
+        ],
+        "segmentIndex": 2,
+        "otherSegmentIndex": 1
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so unrelated edges do not visually merge"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/review-2/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/review-2/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T19:38:49.246Z",
+  "durationMs": 738,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

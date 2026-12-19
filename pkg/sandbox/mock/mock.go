@@ -74,9 +74,29 @@ type MockBackend struct {
 	// "StartSession", ...).
 	ErrForMethod func(method string) error
 
+	// NestedDockerErr is returned by PrepareNestedDocker when non-nil.
+	// NestedDockerCalls records the session IDs passed to it. Gating is via
+	// Caps.SupportsNestedDocker (false by default).
+	NestedDockerErr   error
+	NestedDockerCalls []string
+
+	// ResizeErr is returned by UpdateSessionLimits when non-nil; ResizeCalls
+	// records each call. Capacity is returned by HostCapacity. Gating is via
+	// Caps.SupportsLiveResize (false by default).
+	ResizeErr   error
+	ResizeCalls []ResizeCall
+	Capacity    sandbox.HostCapacity
+
+	// SnapshotFn / SnapshotSizeFn override SnapshotSession / SnapshotSize.
+	// Defaults: a deterministic artifact {LayerID: "snap-<n>", SizeBytes: 100}
+	// and a size of 100.
+	SnapshotFn     func(sessionID string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error)
+	SnapshotSizeFn func(sessionID string, o sandbox.SnapshotOptions) (int64, error)
+	snapshotCalls  []SnapshotCall
+
 	// State, keyed by SessionID.
 	sessions map[string]*sandbox.Session
-	ports    map[string]map[int]string // sessionID → port → proto
+	ports    map[string]map[int]string    // sessionID → port → proto
 	files    map[string]map[string][]byte // sessionID → path → content
 
 	// Call logs (append-only).
@@ -211,6 +231,49 @@ func (m *MockBackend) Capabilities() sandbox.BackendCapabilities {
 		caps.Kind = sandbox.BackendKindMock
 	}
 	return caps
+}
+
+// PrepareNestedDocker implements sandbox.NestedDockerBackend.
+func (m *MockBackend) PrepareNestedDocker(_ context.Context, sessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.NestedDockerCalls = append(m.NestedDockerCalls, sessionID)
+	return m.NestedDockerErr
+}
+
+// NestedDockerCallsSnapshot returns a copy of the PrepareNestedDocker calls.
+func (m *MockBackend) NestedDockerCallsSnapshot() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.NestedDockerCalls...)
+}
+
+// ResizeCall records one UpdateSessionLimits call.
+type ResizeCall struct {
+	SessionID string
+	Limits    sandbox.ResourceLimits
+}
+
+// UpdateSessionLimits implements sandbox.SessionResizer.
+func (m *MockBackend) UpdateSessionLimits(_ context.Context, sessionID string, l sandbox.ResourceLimits) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ResizeCalls = append(m.ResizeCalls, ResizeCall{SessionID: sessionID, Limits: l})
+	return m.ResizeErr
+}
+
+// HostCapacity implements sandbox.SessionResizer.
+func (m *MockBackend) HostCapacity(context.Context) (sandbox.HostCapacity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Capacity, nil
+}
+
+// ResizeCallsSnapshot returns a copy of the UpdateSessionLimits calls.
+func (m *MockBackend) ResizeCallsSnapshot() []ResizeCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]ResizeCall(nil), m.ResizeCalls...)
 }
 
 func (m *MockBackend) Health(ctx context.Context) (*sandbox.BackendHealth, error) {
@@ -533,6 +596,52 @@ func (m *MockBackend) BuildTemplate(ctx context.Context, spec sandbox.TemplateBu
 		SizeBytes: 0,
 		CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+// SnapshotCall records one SnapshotSession invocation.
+type SnapshotCall struct {
+	SessionID string
+	Options   sandbox.SnapshotOptions
+}
+
+// SnapshotCalls returns a copy of the recorded SnapshotSession calls.
+func (m *MockBackend) SnapshotCalls() []SnapshotCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]SnapshotCall(nil), m.snapshotCalls...)
+}
+
+// SnapshotSize implements sandbox.SessionSnapshotter.
+func (m *MockBackend) SnapshotSize(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := m.injectedErr("SnapshotSize"); err != nil {
+		return 0, err
+	}
+	if m.SnapshotSizeFn != nil {
+		return m.SnapshotSizeFn(sessionID, o)
+	}
+	return 100, nil
+}
+
+// SnapshotSession implements sandbox.SessionSnapshotter.
+func (m *MockBackend) SnapshotSession(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := m.injectedErr("SnapshotSession"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.snapshotCalls = append(m.snapshotCalls, SnapshotCall{SessionID: sessionID, Options: o})
+	n := len(m.snapshotCalls)
+	fn := m.SnapshotFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(sessionID, o)
+	}
+	return &sandbox.TemplateArtifact{LayerID: fmt.Sprintf("snap-%d", n), SizeBytes: 100, CreatedAt: time.Now().UTC()}, nil
 }
 
 func (m *MockBackend) SaveSessionAsTemplate(ctx context.Context, sessionID string) (*sandbox.TemplateArtifact, error) {

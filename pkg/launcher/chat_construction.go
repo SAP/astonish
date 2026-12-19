@@ -292,6 +292,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 				}
 			})
 		}
+		registerCodeCloudSecrets(runtime.ChatAgent, req.Secrets)
 		result := &api.StudioChatRuntime{ChatAgent: runtime.ChatAgent, Cleanup: cleanup, Notices: notices}
 		if turn != nil {
 			api.BindStudioChatLifecycle(ctx, result, func(call context.Context, completed bool) error {
@@ -315,8 +316,11 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 // codeCloudReadyTimeout / codeCloudCodegraphTimeout bound the per-turn Code
 // Cloud container preparation (readiness + in-container codegraph index).
 var (
-	codeCloudReadyTimeout     = 120 * time.Second
-	codeCloudCodegraphTimeout = 90 * time.Second
+	codeCloudReadyTimeout = 120 * time.Second
+	// The index build runs detached in the container; this only bounds how
+	// long a turn waits for it before continuing with a "still
+	// indexing" notice. Large repositories take a few minutes.
+	codeCloudCodegraphTimeout = 3 * time.Minute
 )
 
 // routeMCPToolsetsToPool points every lazy stdio MCP server (including the
@@ -620,6 +624,21 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 				}
 			} else if !errors.Is(runErr, sandbox.ErrComputeContainmentUnsupported) && !errors.Is(runErr, sandbox.ErrComputeLifecycleStale) {
 				return nil, runErr
+			} else if cfg.CodeMode && cfg.SandboxedCode {
+				// Code Cloud sessions are not admitted through a Chat compute
+				// turn (they own their container for the session's lifetime),
+				// so bind browser launches to this runtime's request context.
+				if err := r.BrowserManager.BindRun(ctx, owner); err != nil {
+					return nil, err
+				}
+				closeBrowser := r.BrowserManager.RunCloser(owner)
+				cleanupBrowser := browserCleanup
+				browserCleanup = func() {
+					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					_ = closeBrowser(call)
+					cleanupBrowser()
+				}
 			}
 		}
 		delegates = &scopedChatDelegates{pool: r.Pool, browser: r.BrowserManager}
@@ -2203,4 +2222,25 @@ func cloneChatToolView(view ChatToolView) ChatToolView {
 	}
 	view.Groups = groups
 	return view
+}
+
+// registerCodeCloudSecrets adds Code Cloud project secret values pushed into
+// the session to the chat redactor, so tool output and replies never show
+// them.
+func registerCodeCloudSecrets(chat *agent.ChatAgent, secrets map[string]string) {
+	if chat == nil || len(secrets) == 0 {
+		return
+	}
+	if chat.Redactor == nil {
+		chat.Redactor = credentials.NewRedactor()
+	}
+	for label, v := range secrets {
+		chat.Redactor.AddSecret("code-secret/"+label, v)
+		// Multi-line values (files) are also matched line by line.
+		for _, line := range strings.Split(v, "\n") {
+			if line = strings.TrimSpace(line); len(line) >= 8 && line != v {
+				chat.Redactor.AddSecret("code-secret/"+label, line)
+			}
+		}
+	}
 }

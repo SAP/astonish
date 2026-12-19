@@ -9,6 +9,7 @@ import { buildPath } from '@/hooks/useHashRouter'
 import CodeHome, { type StartRequest } from './CodeHome'
 import CodeSessionView from './CodeSessionView'
 import CodeSidebar from './CodeSidebar'
+import ImportProjectView from './ImportProjectView'
 import ProjectView from './ProjectView'
 import { setPendingTurn } from './pendingTurn'
 import { titleFrom } from './codeModes'
@@ -18,6 +19,8 @@ export interface CodeAppProps {
   sessionId: string
   /** Project page route (#/code/p/:projectId); empty when not on a project. */
   projectId?: string
+  /** Code sub-page ('import' for #/code/import); empty otherwise. */
+  subView?: string
   onNavigate: (path: string) => void
 }
 
@@ -49,7 +52,7 @@ export function CodeSessionPlaceholder({ session, missing }: { session?: CodeSes
   )
 }
 
-export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }: CodeAppProps) {
+export default function CodeApp({ theme, sessionId, projectId = '', subView = '', onNavigate }: CodeAppProps) {
   const [sessions, setSessions] = useState<CodeSession[]>([])
   const [projects, setProjects] = useState<CodeProject[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
@@ -209,6 +212,8 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
             onNavigate={onNavigate}
             onChanged={refreshAll}
           />
+        ) : subView === 'import' ? (
+          <ImportProjectView onNavigate={onNavigate} onChanged={() => { void refreshProjects() }} />
         ) : (
           <CodeHome
             onStart={req => { void start(req) }}
@@ -217,6 +222,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
             onRetry={lastStart ? () => { void start(lastStart) } : undefined}
             onDismissError={() => setStartError(null)}
             projects={projects}
+            onImport={() => onNavigate(buildPath('code', { subView: 'import' }))}
           />
         )}
       </main>

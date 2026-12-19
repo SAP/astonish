@@ -177,3 +177,32 @@ func TestPruneOrphansForBackend_CancelledContext(t *testing.T) {
 		t.Fatal("expected context error")
 	}
 }
+
+// A running env builder/prover session (Code Cloud publish/rebuild) is never
+// a chat session; the reaper must not destroy it mid-build.
+func TestPruneOrphansForBackend_SkipsInFlightEnvBuilderSessions(t *testing.T) {
+	st, err := sandbox.NewLocalSessionStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalSessionStore: %v", err)
+	}
+	registry := sandbox.NewSessionRegistryFromStore(st)
+	ctx := context.Background()
+	for _, id := range []string{sandbox.EnvBuilderSessionPrefix + "1", sandbox.EnvProverSessionPrefix + "2", "plain-orphan"} {
+		if err := registry.Put(id, "pod-"+id, "@base"); err != nil {
+			t.Fatalf("Put %s: %v", id, err)
+		}
+	}
+	mb := mock.New()
+	pruned, err := sandbox.PruneOrphansForBackend(ctx, mb, registry, map[string]bool{})
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("pruned = %d, want 1 (only the plain orphan)", pruned)
+	}
+	for _, c := range mb.DestroySessionCalls() {
+		if c != "plain-orphan" {
+			t.Fatalf("destroyed env builder session %q", c)
+		}
+	}
+}

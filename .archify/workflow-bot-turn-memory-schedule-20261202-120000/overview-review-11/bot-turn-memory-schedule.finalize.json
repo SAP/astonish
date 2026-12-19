@@ -1,0 +1,219 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "workflow",
+  "quality": "showcase",
+  "startedAt": "2026-12-02T20:14:04.581Z",
+  "specification": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+    "sha256": "91137c41955645bea2ef53666a36933b1888912e17f00b46ca0dc263a71d485a",
+    "bytes": 9047
+  },
+  "artifact": {
+    "path": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+    "sha256": "4ddc0fdc64b67cea6836d6f321721f203112c12138315e416be065a94c661946",
+    "bytes": 958156
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "/Users/I851355/.hermes/node/bin/node",
+        "/Users/I851355/Library/Application Support/astonish/skills/archify/bin/archify.mjs",
+        "deliver",
+        "workflow",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "--quality",
+        "showcase",
+        "--repo-root",
+        "/Users/I851355/Projects/astonish",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "cd6ffdb1-4322-40f2-8ce6-05ff600fdbab",
+        "stage": "render",
+        "type": "workflow",
+        "input": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/candidate.json",
+        "output": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/bot-turn-memory-schedule.html",
+        "error": "Workflow layout validation failed:\n- [composition/proper-crossing] showcase workflow edges[1] id \"interactive-run\" \"interactiveAdmission\" -> \"botRun\" crosses edges[2] id \"schedule-admit\" \"schedule\" -> \"scheduledAdmission\" at [232, 425] (segments 0 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.\n- mainPath references unknown node \"chatRuntime\".",
+        "diagnostics": [
+          {
+            "code": "composition/proper-crossing",
+            "severity": "error",
+            "message": "[composition/proper-crossing] showcase workflow edges[1] id \"interactive-run\" \"interactiveAdmission\" -> \"botRun\" crosses edges[2] id \"schedule-admit\" \"schedule\" -> \"scheduledAdmission\" at [232, 425] (segments 0 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+            "subject": {
+              "diagramType": "workflow",
+              "collection": "edges",
+              "index": 1,
+              "id": "interactive-run",
+              "from": "interactiveAdmission",
+              "to": "botRun"
+            },
+            "evidence": {
+              "otherRelationship": {
+                "diagramType": "workflow",
+                "collection": "edges",
+                "index": 2,
+                "id": "schedule-admit",
+                "from": "schedule",
+                "to": "scheduledAdmission"
+              },
+              "point": [
+                232,
+                425
+              ],
+              "segmentIndex": 0,
+              "otherSegmentIndex": 2
+            },
+            "supportedFixes": [
+              "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+            ]
+          },
+          {
+            "code": "workflow/unknown-endpoint",
+            "severity": "error",
+            "message": "mainPath references unknown node \"chatRuntime\".",
+            "subject": {
+              "diagramType": "workflow",
+              "mainPath": "chatRuntime",
+              "path": "/mainPath/3"
+            },
+            "evidence": {
+              "unknownNodeId": "chatRuntime",
+              "availableNodeIds": [
+                "botRun",
+                "committedTurn",
+                "delivery",
+                "employee",
+                "homeReply",
+                "interactiveAdmission",
+                "knowledge",
+                "memory",
+                "outbox",
+                "ownerMessage",
+                "schedule",
+                "scheduledAdmission"
+              ],
+              "fixVerification": "each candidate was verified by applying every listed repoint together and recompiling"
+            },
+            "supportedFixes": [
+              "set /mainPath/3 to verified node id \"employee\""
+            ]
+          }
+        ],
+        "provenance": "failed",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "composition/proper-crossing",
+      "severity": "error",
+      "message": "[composition/proper-crossing] showcase workflow edges[1] id \"interactive-run\" \"interactiveAdmission\" -> \"botRun\" crosses edges[2] id \"schedule-admit\" \"schedule\" -> \"scheduledAdmission\" at [232, 425] (segments 0 and 2) — adjust route/via, bias, or channel coordinates so the edges use separate lane corridors.",
+      "subject": {
+        "diagramType": "workflow",
+        "collection": "edges",
+        "index": 1,
+        "id": "interactive-run",
+        "from": "interactiveAdmission",
+        "to": "botRun"
+      },
+      "evidence": {
+        "otherRelationship": {
+          "diagramType": "workflow",
+          "collection": "edges",
+          "index": 2,
+          "id": "schedule-admit",
+          "from": "schedule",
+          "to": "scheduledAdmission"
+        },
+        "point": [
+          232,
+          425
+        ],
+        "segmentIndex": 0,
+        "otherSegmentIndex": 2
+      },
+      "supportedFixes": [
+        "adjust route/via, bias, or channel coordinates so the edges use separate lane corridors"
+      ]
+    },
+    {
+      "code": "workflow/unknown-endpoint",
+      "severity": "error",
+      "message": "mainPath references unknown node \"chatRuntime\".",
+      "subject": {
+        "diagramType": "workflow",
+        "mainPath": "chatRuntime",
+        "path": "/mainPath/3"
+      },
+      "evidence": {
+        "unknownNodeId": "chatRuntime",
+        "availableNodeIds": [
+          "botRun",
+          "committedTurn",
+          "delivery",
+          "employee",
+          "homeReply",
+          "interactiveAdmission",
+          "knowledge",
+          "memory",
+          "outbox",
+          "ownerMessage",
+          "schedule",
+          "scheduledAdmission"
+        ],
+        "fixVerification": "each candidate was verified by applying every listed repoint together and recompiling"
+      },
+      "supportedFixes": [
+        "set /mainPath/3 to verified node id \"employee\""
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-review-11/bot-turn-memory-schedule.finalize.json",
+    "summaryReceipt": "/Users/I851355/Projects/astonish/.archify/workflow-bot-turn-memory-schedule-20261202-120000/overview-review-11/bot-turn-memory-schedule.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-12-02T20:14:06.374Z",
+  "durationMs": 1792,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.4",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-02T19:38:02.108Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

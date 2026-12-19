@@ -21,6 +21,11 @@ import (
 // mock sandbox backend whose session already exists.
 func codeCloudRuntimeFixture(t *testing.T, appName string, autoApprove bool) (*api.StudioChatRuntime, *mock.MockBackend, string) {
 	t.Helper()
+	return codeCloudRuntimeFixtureWithSecrets(t, appName, autoApprove, nil)
+}
+
+func codeCloudRuntimeFixtureWithSecrets(t *testing.T, appName string, autoApprove bool, secrets map[string]string) (*api.StudioChatRuntime, *mock.MockBackend, string) {
+	t.Helper()
 	f := newBotFactoryFixture(t)
 	cfg := &config.AppConfig{}
 	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopePersonal, AppConfig: cfg})
@@ -47,6 +52,7 @@ func codeCloudRuntimeFixture(t *testing.T, appName string, autoApprove bool) (*a
 	runtime, err := factory(ctx, api.StudioChatRuntimeRequest{
 		Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: session.InMemoryService(),
 		SessionID: sessionID, UserID: f.req.Principal.Subject, AppName: appName, AutoApprove: autoApprove,
+		Secrets: secrets,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +80,7 @@ func TestCodeCloudRuntimeUsesCodeModeWithoutHostFolderGate(t *testing.T) {
 		}
 		found := false
 		for _, call := range backend.ExecCalls() {
-			if call.SessionID == sessionID && strings.Join(call.Spec.Command, " ") == "test -d /root/workspace/.codegraph" {
+			if call.SessionID == sessionID && strings.Contains(strings.Join(call.Spec.Command, " "), "test -f '/root/workspace/.codegraph/codegraph.db'") {
 				found = true
 			}
 			if call.Spec.WorkDir != "" {
@@ -171,5 +177,18 @@ func TestCodeCloudRuntimeWithholdsMCPCredentials(t *testing.T) {
 	}
 	if !secret.WithholdsCredentials() || !plain.WithholdsCredentials() {
 		t.Fatal("Code Cloud routing must withhold MCP credentials")
+	}
+}
+
+func TestCodeCloudRuntimeRedactsProjectSecrets(t *testing.T) {
+	secrets := map[string]string{"smoke-key/value": "sk-live-1234567890abcdef", "smoke-file/content": "{\n  \"client_secret\": \"cs-0987654321zyxw\"\n}"}
+	runtime, _, _ := codeCloudRuntimeFixtureWithSecrets(t, api.CodeCloudAppName, false, secrets)
+	red := runtime.ChatAgent.Redactor
+	if red == nil {
+		t.Fatal("no redactor")
+	}
+	out := red.Redact("key=sk-live-1234567890abcdef line=\"client_secret\": \"cs-0987654321zyxw\"")
+	if strings.Contains(out, "sk-live-1234567890abcdef") || strings.Contains(out, "cs-0987654321zyxw") {
+		t.Fatalf("secret not redacted: %s", out)
 	}
 }

@@ -704,3 +704,45 @@ func TestDialBackendSessionPortFallsBackWhenUnmanaged(t *testing.T) {
 		t.Fatalf("unmanaged session did not use the legacy path: trusted=%d exec=%d cmd=%q", b.trustedCalls, b.execCalls, b.execCommand)
 	}
 }
+
+// unmanagedServiceBackend has the session browser service, but its sessions
+// are unmanaged (Code Cloud): the service reports containment unsupported.
+type unmanagedServiceBackend struct {
+	pinnedBrowserBackend
+	starts int
+}
+
+func (b *unmanagedServiceBackend) StartSessionService(context.Context, string, SessionServiceID, Viewport) error {
+	b.starts++
+	return ErrComputeContainmentUnsupported
+}
+func (b *unmanagedServiceBackend) StopSessionService(context.Context, string, SessionServiceID) error {
+	return nil
+}
+func (b *unmanagedServiceBackend) SessionServiceStatus(context.Context, string, SessionServiceID) (SessionServiceState, error) {
+	return SessionServiceStopped, ErrComputeContainmentUnsupported
+}
+
+// Regression: browser_navigate in a Code Cloud session failed with "trusted
+// compute release verification unavailable": unmanaged sessions have no
+// session browser service, so the launch must fall back to the overlay.
+func TestBackendBrowserUnmanagedSessionFallsBackToOverlayLaunch(t *testing.T) {
+	s := &joinedBrowserStream{failedBrowserStream: failedBrowserStream{stdout: strings.NewReader("DONE: browser ready\n")}, joined: make(chan struct{})}
+	b := &unmanagedServiceBackend{pinnedBrowserBackend: pinnedBrowserBackend{stream: s}}
+	pool := NewBackendPool(b, ResourceLimits{})
+	mgr := browser.NewManager(browser.DefaultConfig())
+	WireBackendBrowserManager(mgr, b, nil, pool, nil)
+	defer ResetSessionBrowser(b, "code-owner")
+	if err := mgr.BindRun(context.Background(), "code-owner"); err != nil {
+		t.Fatal(err)
+	}
+	h, err := mgr.ContainerStartBrowserFunc("code-owner")
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	if b.starts != 1 || b.ctx == nil {
+		t.Fatalf("service starts=%d overlay launched=%v", b.starts, b.ctx != nil)
+	}
+	_ = h.Close()
+	_ = mgr.CloseRun(context.Background(), "code-owner")
+}

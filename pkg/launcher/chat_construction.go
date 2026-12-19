@@ -624,6 +624,21 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 				}
 			} else if !errors.Is(runErr, sandbox.ErrComputeContainmentUnsupported) && !errors.Is(runErr, sandbox.ErrComputeLifecycleStale) {
 				return nil, runErr
+			} else if cfg.CodeMode && cfg.SandboxedCode {
+				// Code Cloud sessions are not admitted through a Chat compute
+				// turn (they own their container for the session's lifetime),
+				// so bind browser launches to this runtime's request context.
+				if err := r.BrowserManager.BindRun(ctx, owner); err != nil {
+					return nil, err
+				}
+				closeBrowser := r.BrowserManager.RunCloser(owner)
+				cleanupBrowser := browserCleanup
+				browserCleanup = func() {
+					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					_ = closeBrowser(call)
+					cleanupBrowser()
+				}
 			}
 		}
 		delegates = &scopedChatDelegates{pool: r.Pool, browser: r.BrowserManager}

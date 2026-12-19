@@ -158,17 +158,22 @@ func WireBackendBrowserManager(mgr *browser.Manager, backend Backend, sessReg *S
 				if sb := GetSessionBrowser(backend, canonicalOwner(sessionID), browserViewport, bcfg.IdleTimeout); sb != nil {
 					reused := sb.Status().State == SessionBrowserRunning
 					restarted, err := sb.Ensure(run.ctx)
-					if err != nil {
+					if err == nil {
+						if restarted {
+							mgr.NoteBrowserRestarted()
+						}
+						if reused {
+							// Keep the tabs a previous turn or the user left open.
+							mgr.NoteBrowserReused()
+						}
+						return sessionBrowserHandle{}, nil
+					}
+					if !errors.Is(err, ErrComputeContainmentUnsupported) {
 						return nil, err
 					}
-					if restarted {
-						mgr.NoteBrowserRestarted()
-					}
-					if reused {
-						// Keep the tabs a previous turn or the user left open.
-						mgr.NoteBrowserReused()
-					}
-					return sessionBrowserHandle{}, nil
+					// Unmanaged sessions (Code Cloud) have no session service:
+					// launch Chromium in the overlay like unmanaged pools do.
+					ResetSessionBrowser(backend, canonicalOwner(sessionID))
 				}
 				h, err := startBackendBrowser(run.ctx, backend, sessionID, bcfg)
 				if err == nil {

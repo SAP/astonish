@@ -132,7 +132,13 @@ func extractOverlayTar(r io.Reader, dest string) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, tarFileMode(hdr)); err != nil {
+			mode := tarDirMode(hdr)
+			if err := os.MkdirAll(target, mode); err != nil {
+				return err
+			}
+			// MkdirAll keeps an existing dir's mode; apply the entry's mode
+			// (still owner-writable) so the later entry for it is honored.
+			if err := os.Chmod(target, mode); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
@@ -227,6 +233,18 @@ func tarFileMode(hdr *tar.Header) os.FileMode {
 		return 0o644
 	}
 	return mode
+}
+
+// tarDirMode is a directory entry's mode, always owner rwx. Read-only
+// directories (the Go module cache is 0555) would otherwise make the host
+// extract fail writing their children, and the host user could not remove
+// the staging dir or the layer later. Container root ignores the owner bits.
+func tarDirMode(hdr *tar.Header) os.FileMode {
+	mode := os.FileMode(hdr.Mode) & 0o777
+	if mode == 0 {
+		mode = 0o755
+	}
+	return mode | 0o700
 }
 
 func tarSafePath(root, name string) (string, error) {

@@ -11,7 +11,6 @@ vi.mock('@/api/code', async (orig) => ({
   createProjectSession: vi.fn(),
   cancelCodeProject: vi.fn(),
   deleteCodeProject: vi.fn(),
-  rebuildCodeProject: vi.fn(),
   checkCodeProject: vi.fn(),
   startSetupStep: vi.fn(),
   getProjectRecipe: vi.fn(),
@@ -19,7 +18,7 @@ vi.mock('@/api/code', async (orig) => ({
 }))
 
 import {
-  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, getProjectRecipe, getProjectSecrets, rebuildCodeProject, retryCodeProject, startSetupStep,
+  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, getProjectRecipe, getProjectSecrets, retryCodeProject, startSetupStep,
 } from '@/api/code'
 import ProjectView from '../ProjectView'
 import { takePendingTurn } from '../pendingTurn'
@@ -48,13 +47,12 @@ describe('ProjectView', () => {
     vi.mocked(getCodeProject).mockReset()
     vi.mocked(retryCodeProject).mockReset()
     vi.mocked(createProjectSession).mockReset()
-    vi.mocked(rebuildCodeProject).mockReset()
     vi.mocked(startSetupStep).mockReset()
     vi.mocked(getProjectRecipe).mockReset().mockResolvedValue({ current: null, revisions: [] })
     vi.mocked(getProjectSecrets).mockReset().mockResolvedValue({ requirements: [], missing: [] })
   })
 
-  it('renders the seven pipeline rows in order with the running log tail', async () => {
+  it('renders the five publish pipeline rows in order with the running log tail', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
       steps: [
         { id: 'create_repo', status: 'done', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:00:02Z' },
@@ -67,9 +65,7 @@ describe('ProjectView', () => {
     expect(rows.map(r => r.getAttribute('aria-label'))).toEqual([
       'Create repository done',
       'Commit and push running',
-      'Codify environment pending',
-      'Build template pending',
-      'Capture pending',
+      'Snapshot the session pending',
       'Prove in a fresh container pending',
       'Publish pending',
     ])
@@ -83,13 +79,13 @@ describe('ProjectView', () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
       status: 'failed',
       steps: [
-        { id: 'create_repo', status: 'done' }, { id: 'push', status: 'done' }, { id: 'codify', status: 'done' },
-        { id: 'build', status: 'failed', log: 'npm ERR! missing script', error: 'install exited 1' },
+        { id: 'create_repo', status: 'done' }, { id: 'push', status: 'done' },
+        { id: 'snapshot', status: 'failed', log: 'npm ERR! missing script', error: 'install exited 1' },
       ],
     }))
     vi.mocked(retryCodeProject).mockResolvedValue(project({ status: 'publishing' }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    expect(await screen.findByTestId('step-log-build')).toHaveTextContent(/npm ERR! missing script\s*install exited 1/)
+    expect(await screen.findByTestId('step-log-snapshot')).toHaveTextContent(/npm ERR! missing script\s*install exited 1/)
     await userEvent.click(screen.getByRole('button', { name: /Retry from this step/ }))
     await waitFor(() => expect(retryCodeProject).toHaveBeenCalledWith('p1'))
   })
@@ -211,23 +207,21 @@ describe('ProjectView', () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
       status: 'publishing', pipeline: 'environment', source: 'import',
       steps: [
-        { id: 'fetch', status: 'done' }, { id: 'codify', status: 'done' }, { id: 'build', status: 'running' },
-        { id: 'capture', status: 'pending' }, { id: 'prove', status: 'pending' }, { id: 'publish', status: 'pending' },
+        { id: 'snapshot', status: 'done' }, { id: 'prove', status: 'running' }, { id: 'publish', status: 'pending' },
       ],
     }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     const pipeline = await screen.findByRole('list', { name: 'Pipeline' })
     const labels = within(pipeline).getAllByRole('listitem').map(r => r.getAttribute('aria-label'))
-    expect(labels[0]).toBe('Fetch latest commit done')
-    expect(labels[2]).toBe('Build template running')
+    expect(labels).toEqual(['Snapshot the session done', 'Prove in a fresh container running', 'Publish pending'])
     expect(screen.getByTestId('project-source')).toHaveTextContent('imported')
   })
 
-  it('lists env versions newest first with a superseded row and expands the test baseline', async () => {
+  it('lists env versions newest first and expands the proof log; no Rebuild', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
       status: 'ready', currentEnv: 2,
       envs: [
-        { version: 2, status: 'proven', sizeBytes: 2048, provenAt: now, createdAt: now, reason: 'lockfile changed', testBaseline: 'exit 0\n3 passed' },
+        { version: 2, status: 'proven', sizeBytes: 2048, provenAt: now, createdAt: now, reason: 'Saved from session abcd1234', proofLog: 'start script exited 0\nPorts: 5173\n' },
         { version: 1, status: 'superseded', sizeBytes: 1024, provenAt: now, createdAt: now },
       ],
       steps: [{ id: 'publish', status: 'done' }],
@@ -237,59 +231,30 @@ describe('ProjectView', () => {
     const v2 = screen.getByTestId('env-row-2')
     const v1 = screen.getByTestId('env-row-1')
     expect(v2).toHaveTextContent('current')
-    expect(v2).toHaveTextContent('lockfile changed')
+    expect(v2).toHaveTextContent('Saved from session abcd1234')
     expect(v1).toHaveAttribute('data-status', 'superseded')
-    expect(v1).toHaveTextContent('superseded')
     expect(v1).not.toHaveTextContent('current')
-    expect(screen.queryByTestId('env-baseline-2')).toBeNull()
+    expect(screen.queryByTestId('env-proof-2')).toBeNull()
     await userEvent.click(v2)
-    expect(screen.getByTestId('env-baseline-2')).toHaveTextContent('3 passed')
+    expect(screen.getByTestId('env-proof-2')).toHaveTextContent('Ports: 5173')
+    expect(screen.queryByRole('button', { name: /Rebuild/ })).toBeNull()
   })
 
   it('shows the empty env state', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project())
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    expect(await screen.findByText('No environment yet — start “Set up the environment” above to build one.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Rebuild/ })).toBeDisabled()
+    expect(await screen.findByText('No environment yet — open a session, get it working and click Save as environment.')).toBeInTheDocument()
   })
 
-  it('Rebuild calls the API and shows the new building version', async () => {
-    const ready = project({
-      status: 'ready', currentEnv: 1,
-      envs: [{ version: 1, status: 'proven', sizeBytes: 1024, provenAt: now, createdAt: now }],
-      steps: [{ id: 'publish', status: 'done' }],
-    })
-    vi.mocked(getCodeProject).mockResolvedValue(ready)
-    vi.mocked(rebuildCodeProject).mockResolvedValue({
-      ...ready, status: 'publishing', pipeline: 'rebuild',
-      envs: [{ version: 2, status: 'building', sizeBytes: 0, createdAt: now, reason: 'manual rebuild' }, ...(ready.envs ?? [])],
-      steps: [{ id: 'fetch', status: 'running' }],
-    })
-    render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    const button = await screen.findByRole('button', { name: /Rebuild/ })
-    expect(button).toBeEnabled()
-    await userEvent.click(button)
-    await waitFor(() => expect(rebuildCodeProject).toHaveBeenCalledWith('p1'))
-    expect(await screen.findByTestId('env-row-2')).toHaveAttribute('data-status', 'building')
-    expect(screen.getByRole('button', { name: /Rebuild/ })).toBeDisabled()
-    expect(screen.getByRole('listitem', { name: 'Fetch latest commit running' })).toBeInTheDocument()
-    // Sessions stay available on the current env during a rebuild.
-    expect(screen.getByRole('button', { name: /New session/ })).toBeEnabled()
-  })
-
-  it('disables Rebuild while publishing and shows a rebuild error inline', async () => {
-    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'publishing', currentEnv: 1, steps: [{ id: 'build', status: 'running' }] }))
+  it('shows the behind notice only when the default branch moved', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', currentEnv: 3, behind: true }))
     const { unmount } = render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    const button = await screen.findByRole('button', { name: /Rebuild/ })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title', 'A pipeline is already running')
+    expect(await screen.findByTestId('project-behind')).toHaveTextContent('Default branch has moved since Env v3. New sessions use the latest code; save a new environment if dependencies changed.')
     unmount()
-
-    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', currentEnv: 1 }))
-    vi.mocked(rebuildCodeProject).mockRejectedValue(new CodeApiError('a pipeline is already running', 409))
+    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', currentEnv: 3, behind: false }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    await userEvent.click(await screen.findByRole('button', { name: /Rebuild/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('a pipeline is already running')
+    await screen.findByText('Environment versions')
+    expect(screen.queryByTestId('project-behind')).toBeNull()
   })
 
   it('shows the Resources card when the server reports sizing', async () => {
@@ -303,15 +268,16 @@ describe('ProjectView', () => {
     expect(within(card).getByLabelText('CPUs')).toHaveValue('0')
   })
 
-  it('shows the Environment recipe card with the current revision', async () => {
+  it('shows the Start script card with the current revision', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', recipeRevision: 2 }))
     vi.mocked(getProjectRecipe).mockResolvedValue({
-      current: { revision: 2, recipeYaml: 'version: 1\n', startScript: '', source: 'session', createdAt: now },
-      revisions: [{ revision: 2, recipeYaml: 'version: 1\n', startScript: '', source: 'session', createdAt: now }],
+      current: { revision: 2, recipeYaml: '', startScript: 'echo hi\n', source: 'session', createdAt: now },
+      revisions: [{ revision: 2, recipeYaml: '', startScript: 'echo hi\n', source: 'session', createdAt: now }],
     })
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
     const card = await screen.findByTestId('project-recipe')
-    expect(await within(card).findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from setup session')
+    expect(within(card).getByRole('heading', { name: 'Start script' })).toBeInTheDocument()
+    expect(await within(card).findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from saved session')
     expect(getProjectRecipe).toHaveBeenCalledWith('p1')
   })
 

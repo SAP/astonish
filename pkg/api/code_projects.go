@@ -16,7 +16,6 @@ import (
 
 	"github.com/gorilla/mux"
 
-	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -45,7 +44,6 @@ var (
 	codeCommitAndBundleFn = codeCommitAndBundle
 	codeHostPushFn        = codeHostPush
 	codeHostFetchBundleFn = codeHostFetchBundle
-	codeEnvBuildFn        = envbuilder.Build
 	codePersistTemplateFn = func(ctx context.Context, scope store.SandboxTemplateScope, owner, slug, name string, art *sandbox.TemplateArtifact) error {
 		pb := getPlatformBackend()
 		if pb == nil || art == nil {
@@ -148,8 +146,10 @@ type CodeProjectEnvVersionView struct {
 	ProvenAt     *time.Time          `json:"provenAt,omitempty"`
 	CreatedAt    string              `json:"createdAt"`
 	TestBaseline string              `json:"testBaseline,omitempty"`
-	// RecipeRevision is the recipe revision the version was built from.
+	// RecipeRevision is the start-script revision the version runs.
 	RecipeRevision int `json:"recipeRevision,omitempty"`
+	// ProofLog is the scrubbed log of the fresh-container proof.
+	ProofLog string `json:"proofLog,omitempty"`
 }
 
 // CodeProjectPRView is the onboarding pull request of an imported project.
@@ -205,8 +205,11 @@ type CodeProjectResponse struct {
 	Envs            []CodeProjectEnvVersionView `json:"envs"`
 	PR              *CodeProjectPRView          `json:"pr,omitempty"`
 	RemoteSHA       string                      `json:"remoteSha,omitempty"`
-	CheckedAt       *time.Time                  `json:"checkedAt,omitempty"`
-	Reason          string                      `json:"reason,omitempty"`
+	// Behind reports that the default branch moved since the current
+	// environment's commit (information only; nothing rebuilds).
+	Behind    bool       `json:"behind"`
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
 	// PushError explains why the last environment save could not push.
 	PushError string               `json:"pushError,omitempty"`
 	Setup     CodeProjectSetupView `json:"setup"`
@@ -255,6 +258,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 	if p.CurrentEnv > 0 {
 		if env, err := ps.GetEnvVersion(ctx, p.ID, p.CurrentEnv); err == nil && env != nil {
 			out.Env = &CodeProjectEnvView{Version: env.Version, SizeBytes: env.SizeBytes, ProvenAt: env.ProvenAt, CommitSHA: env.CommitSHA}
+			out.Behind = p.RemoteSHA != "" && env.CommitSHA != "" && p.RemoteSHA != env.CommitSHA
 		}
 	}
 	if envs, err := ps.ListEnvVersions(ctx, p.ID); err == nil {
@@ -263,7 +267,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 			out.Envs = append(out.Envs, CodeProjectEnvVersionView{
 				Version: e.Version, Status: e.Status, CommitSHA: e.CommitSHA, SizeBytes: e.SizeBytes,
 				Reason: e.Reason, ProvenAt: e.ProvenAt, CreatedAt: e.CreatedAt.Format(time.RFC3339),
-				TestBaseline: e.TestBaseline, RecipeRevision: e.RecipeRevision,
+				TestBaseline: e.TestBaseline, RecipeRevision: e.RecipeRevision, ProofLog: e.ProofLog,
 			})
 		}
 	}
@@ -592,48 +596,13 @@ func codeRetryNeedsOrigin(kind store.CodeJobKind, resume int) bool {
 	return false
 }
 
-// CodeProjectRebuildHandler handles POST /api/code/projects/{id}/rebuild:
-// build, prove and publish the next env version from the default branch.
+// codeRebuildGoneMsg answers the removed rebuild route.
+const codeRebuildGoneMsg = "Environments are saved from a session now — open a session and click Save as environment"
+
+// CodeProjectRebuildHandler handles POST /api/code/projects/{id}/rebuild,
+// which was removed: environments are snapshots of sessions (410).
 func CodeProjectRebuildHandler(w http.ResponseWriter, r *http.Request) {
-	ps, ok := codeRequireProjectStore(w, r)
-	if !ok {
-		return
-	}
-	p, ok := codeGetProject(w, r, ps)
-	if !ok {
-		return
-	}
-	if !codeRequireProjectActor(w, r, p, true) {
-		return
-	}
-	if codeJobRunning(p.ID) {
-		respondError(w, http.StatusConflict, errCodeJobRunning.Error())
-		return
-	}
-	if !codeRebuildable(p) {
-		respondError(w, http.StatusConflict, errCodeNotRebuildable.Error())
-		return
-	}
-	token, err := codeGitHubTokenFn(r)
-	if err != nil || token == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
-		return
-	}
-	pool, err := codeSandboxPool(r)
-	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	err = codeStartRebuild(r.Context(), ps, pool, p, token, effectiveUserID(r), "Manual rebuild", "")
-	switch {
-	case errors.Is(err, errCodeJobRunning), errors.Is(err, errCodeNotRebuildable):
-		respondError(w, http.StatusConflict, err.Error())
-		return
-	case err != nil:
-		respondError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
+	respondError(w, http.StatusGone, codeRebuildGoneMsg)
 }
 
 // CodeProjectSessionCreateHandler handles POST /api/code/projects/{id}/sessions.
@@ -705,11 +674,18 @@ func codePrepareProjectSession(r *http.Request, ps store.CodeProjectStore, pool 
 			return err
 		}
 	} else {
-		codeFastForward(r, pool, p, sessionID)
+		codeAlignCheckout(r, pool, p, sessionID)
 		t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: sessionID, project: p}
 		if err := t.link(r.Context()); err != nil {
 			slog.Info("code project session: link origin", "session", sessionID, "error", err)
 		}
+	}
+	// Astonish holds the start script; the session gets the current one
+	// (an environment snapshot may carry an older copy).
+	if rev, err := codeStoredStartScript(r.Context(), ps, p); err != nil {
+		slog.Info("code project session: load start script", "session", sessionID, "error", err)
+	} else if err := codePushStartScriptToSession(r.Context(), pool.GetBackend(), sessionID, codeRecipeDir(pool), rev); err != nil {
+		slog.Info("code project session: push start script", "session", sessionID, "error", err)
 	}
 	codeRunBootstrap(r.Context(), pool, sessionID)
 	if token != "" {
@@ -741,9 +717,11 @@ func codeNormalizeLegacyProject(ctx context.Context, ps store.CodeProjectStore, 
 	return p
 }
 
-// codeFastForward brings the template checkout up to the default branch tip
-// via a daemon-fetched bundle. Best effort: failures are only logged.
-func codeFastForward(r *http.Request, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID string) {
+// codeAlignCheckout puts a new session's checkout (from an environment
+// snapshot) on the default branch tip via a daemon-fetched bundle: tracked
+// files are replaced, untracked and ignored files (node_modules, builds)
+// are kept. Only new sessions call it; resume never does. Best effort.
+func codeAlignCheckout(r *http.Request, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID string) {
 	if p.CloneURL == "" {
 		return
 	}
@@ -752,7 +730,7 @@ func codeFastForward(r *http.Request, pool sandbox.ToolNodePool, p *store.CodePr
 	defer cancel()
 	bundle, _, err := codeHostFetchBundleFn(ctx, p.CloneURL, p.DefaultBranch, token)
 	if err != nil {
-		slog.Info("code project session: fast-forward skipped", "session", sessionID, "error", codeScrub(err.Error(), token))
+		slog.Info("code project session: align checkout skipped", "session", sessionID, "error", codeScrub(err.Error(), token))
 		return
 	}
 	defer os.Remove(bundle)
@@ -772,9 +750,9 @@ func codeFastForward(r *http.Request, pool sandbox.ToolNodePool, p *store.CodePr
 	if branch == "" {
 		branch = "main"
 	}
-	script := "cd " + shellQuote(ws) + " && git fetch -q " + remote + " \"+refs/heads/\"" + shellQuote(branch) + "\":refs/remotes/origin/\"" + shellQuote(branch) + " && git merge -q --ff-only \"refs/remotes/origin/\"" + shellQuote(branch) + "; rc=$?; rm -f " + remote + "; exit $rc"
+	script := "cd " + shellQuote(ws) + " && git fetch -q " + remote + " \"+refs/heads/\"" + shellQuote(branch) + "\":refs/remotes/origin/\"" + shellQuote(branch) + " && git checkout -q -f -B " + shellQuote(branch) + " \"refs/remotes/origin/\"" + shellQuote(branch) + "; rc=$?; rm -f " + remote + "; exit $rc"
 	if res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}}); err != nil || (res != nil && res.ExitCode != 0) {
-		slog.Info("code project session: fast-forward failed", "session", sessionID, "error", err)
+		slog.Info("code project session: align checkout failed", "session", sessionID, "error", err)
 	}
 }
 

@@ -16,7 +16,7 @@ func init() {
 	register("services", servicesStage)
 	register("resources", resourcesStage)
 	register("checklist", checklistStage)
-	register("recipe", recipeStage)
+	register("startscript", startScriptStage)
 }
 
 type setupStartResponse struct {
@@ -56,11 +56,49 @@ func (h *harness) startSetup(projectID, step string, bodies *[]string) (*setupSt
 	return &out, nil
 }
 
-// setupStage imports a docs-only and a code repository, checks the setup
-// advice, then runs the environment step: the recipe is written in the
-// step session's recipe dir, saved as a recipe revision, built from the
-// default branch and proven (with a smoke check), the repository gets no
-// branch, commit or pull request, and a new project session boots on Env v1.
+// serviceStartScript is a start script that runs the page as a managed
+// service (stopped and restarted around the snapshot).
+func serviceStartScript() string {
+	return fmt.Sprintf("#!/bin/sh\nastonish-service start web --port %d --cwd /root/workspace -- python3 -m http.server %d --bind 0.0.0.0\n", previewPort, previewPort)
+}
+
+// envPreview mirrors CodeEnvironmentPreview.
+type envPreview struct {
+	Supported           bool     `json:"supported"`
+	SizeBytes           int64    `json:"sizeBytes"`
+	Excludes            []string `json:"excludes"`
+	TotalTrackedChanges int      `json:"totalTrackedChanges"`
+	Services            []string `json:"services"`
+}
+
+func (h *harness) environmentPreview(projectID, sid string) (*envPreview, string, error) {
+	code, data, err := h.request(http.MethodGet, "/api/code/projects/"+projectID+"/environment/preview?sessionId="+sid, nil)
+	if err != nil || code != http.StatusOK {
+		return nil, string(data), fmt.Errorf("preview: HTTP %d %s %v", code, data, err)
+	}
+	var out envPreview
+	return &out, string(data), json.Unmarshal(data, &out)
+}
+
+// saveEnvironment clicks Save as environment for sid and waits for Env vN.
+func (h *harness) saveEnvironment(projectID, sid string, want int, bodies *[]string) (*publishProject, error) {
+	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+projectID+"/environment", map[string]string{"sessionId": sid})
+	if err != nil || code != http.StatusAccepted {
+		return nil, fmt.Errorf("save: HTTP %d %s %v", code, data, err)
+	}
+	*bodies = append(*bodies, string(data))
+	return h.waitProjectReady(projectID, want, bodies)
+}
+
+// setupStage imports a docs-only and a web repository. In the web
+// project's environment step session it installs a file under /opt, leaves
+// a gitignored build output, a /tmp marker and shell history, starts the
+// page as a service from a start script and saves the session as the
+// environment: Env v1 is a proven snapshot (the proof sees the port), the
+// repository gets no branch, commit or pull request, and a new session on
+// Env v1 has /opt and the build output but not /tmp or the history, is on
+// the default branch tip and serves the page. The docs repo saves too, with
+// no start script.
 func setupStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
@@ -79,21 +117,19 @@ func setupStage(h *harness) error {
 	if err != nil {
 		return h.fail("docs-advice", err)
 	}
-	if docs.Setup.RepoMap == nil || docs.Setup.RepoMap.Shape != "docs" || len(docs.Setup.Steps) != 5 {
+	if docs.Setup.RepoMap == nil || docs.Setup.RepoMap.Shape != "docs" || len(docs.Setup.Steps) != 3 {
 		return h.fail("docs-advice", fmt.Errorf("setup %+v", docs.Setup))
 	}
-	for _, id := range []string{"environment", "preview", "checks", "refresh"} {
-		if _, advice, _ := setupStep(docs, id); advice != "not_needed" && advice != "after_environment" {
-			return h.fail("docs-advice", fmt.Errorf("%s advice %q", id, advice))
-		}
+	if _, advice, _ := setupStep(docs, "preview"); advice != "not_needed" {
+		return h.fail("docs-advice", fmt.Errorf("preview advice %q", advice))
 	}
 	if _, advice, _ := setupStep(docs, "understand"); advice != "recommended" {
 		return h.fail("docs-advice", fmt.Errorf("understand advice %q", advice))
 	}
-	h.pass("docs-repo-advice")
+	h.pass("docs-repo-three-steps")
 
 	content := "hello-setup-" + randToken()
-	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n"}, &bodies)
+	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n", ".gitignore": "build/\n"}, &bodies)
 	if p != nil {
 		defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/projects/"+p.ID, nil) }()
 	}
@@ -101,13 +137,13 @@ func setupStage(h *harness) error {
 		return h.fail("import", err)
 	}
 	refsBefore, _ := exec.Command("git", "ls-remote", p.CloneURL).Output()
-	h.pass("import")
-
 	mainOut, _ := exec.Command("git", "ls-remote", p.CloneURL, "refs/heads/main").Output()
 	mainBefore := ""
 	if f := strings.Fields(string(mainOut)); len(f) > 0 {
 		mainBefore = f[0]
 	}
+	h.pass("import")
+
 	start, err := h.startSetup(p.ID, "environment", &bodies)
 	if err != nil {
 		return h.fail("start-environment", err)
@@ -122,34 +158,36 @@ func setupStage(h *harness) error {
 	}
 	h.pass("environment-step-session")
 
-	// The recipe is written in the session's recipe dir, outside the
-	// checkout; the session stays on the default branch.
-	envYAML := fmt.Sprintf("version: 1\nready:\n  - port: %d\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
-	cmd := "cd /root/workspace && [ \"$(git symbolic-ref --short HEAD)\" = main ] && " + writeRecipeCmd(envYAML, startServicesScript()) + " && [ -z \"$(git status --porcelain)\" ] && echo RECIPE-OK"
-	if _, err := h.termExec(sid, cmd, "RECIPE-OK", 60*time.Second); err != nil {
-		return h.fail("write-recipe-outside-repo", err)
+	// Work in the session: install something outside the workspace, build
+	// output (ignored), throwaway state, and a start script that runs the
+	// page as a service.
+	work := "cd /root/workspace && [ \"$(git symbolic-ref --short HEAD)\" = main ] && mkdir -p /opt build && echo keep > /opt/cc-marker && echo built > build/out.txt && echo tmp > /tmp/cc-tmp && echo cc-hist-marker >> /root/.bash_history && " +
+		writeStartScriptCmd(serviceStartScript()) + " && sh " + recipeDir + "/start-services.sh && [ -z \"$(git status --porcelain)\" ] && echo WORK-OK"
+	if _, err := h.termExec(sid, work, "WORK-OK", 60*time.Second); err != nil {
+		return h.fail("work-in-session", err)
 	}
-	h.pass("write-recipe-outside-repo")
+	h.pass("work-in-session")
 
-	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid})
-	if err != nil || code != http.StatusAccepted {
-		return h.fail("save-environment", fmt.Errorf("HTTP %d %s %v", code, data, err))
+	pv, raw, err := h.environmentPreview(p.ID, sid)
+	if err != nil || !pv.Supported || pv.SizeBytes <= 0 || len(pv.Excludes) == 0 || pv.TotalTrackedChanges != 0 || strings.Join(pv.Services, ",") != "web" {
+		return h.fail("save-preview", fmt.Errorf("preview %s %v", raw, err))
 	}
-	bodies = append(bodies, string(data))
-	h.pass("save-environment-accepted")
+	bodies = append(bodies, raw)
+	h.pass("save-preview-size-and-services")
 
-	ready, err := h.waitProjectReady(p.ID, 1, &bodies)
+	ready, err := h.saveEnvironment(p.ID, sid, 1, &bodies)
 	if err != nil {
 		return h.fail("env-v1", err)
 	}
-	var proveLog string
+	var ids []string
 	for _, st := range ready.Steps {
-		if st.ID == "prove" {
-			proveLog = st.Log
-		}
+		ids = append(ids, st.ID)
 	}
-	if !strings.Contains(proveLog, "smoke") {
-		return h.fail("env-v1", fmt.Errorf("prove log has no smoke check: %q", proveLog))
+	if strings.Join(ids, ",") != "snapshot,prove,publish" {
+		return h.fail("env-v1", fmt.Errorf("steps %v", ids))
+	}
+	if len(ready.Envs) == 0 || !strings.Contains(ready.Envs[0].ProofLog, fmt.Sprintf("Ports: %d", previewPort)) || ready.Envs[0].CommitSHA != mainBefore {
+		return h.fail("env-v1", fmt.Errorf("env %+v", ready.Envs))
 	}
 	cur, _, err = h.importedProject(p.ID)
 	if err != nil {
@@ -158,20 +196,18 @@ func setupStage(h *harness) error {
 	if st, _, _ := setupStep(cur, "environment"); st != "done" {
 		return h.fail("env-v1", fmt.Errorf("environment step %s", st))
 	}
-	if st, _, _ := setupStep(cur, "checks"); st != "done" {
-		return h.fail("env-v1", fmt.Errorf("checks step %s", st))
-	}
-	h.pass("env-v1-from-default-branch-steps-done")
+	h.pass("env-v1-snapshot-proven-with-port")
 
-	// The recipe is revision 1 in Astonish; the repository is untouched.
 	rec, err := h.projectRecipe(p.ID)
-	if err != nil || rec.Current == nil || rec.Current.Source != "session" || rec.Current.SessionID != sid || rec.Current.RecipeYAML != envYAML || !strings.Contains(rec.Current.StartScript, "http.server") {
-		return h.fail("recipe-revision", fmt.Errorf("recipe %+v %v", rec, err))
+	if err != nil || rec.Current == nil || rec.Current.Source != "session" || rec.Current.SessionID != sid || rec.Current.RecipeYAML != "" || !strings.Contains(rec.Current.StartScript, "astonish-service start web") {
+		return h.fail("start-script-revision", fmt.Errorf("start script %+v %v", rec, err))
 	}
-	if len(ready.Envs) == 0 || ready.Envs[0].RecipeRevision != rec.Current.Revision {
-		return h.fail("recipe-revision", fmt.Errorf("env %+v revision %d", ready.Envs, rec.Current.Revision))
+	h.pass("start-script-saved-from-session")
+	// The session's service was restarted after the snapshot.
+	if _, err := h.termExec(sid, "astonish-service list --json | grep -q '\"status\":\"running\"' && echo SVC-OK", "SVC-OK", 30*time.Second); err != nil {
+		return h.fail("services-restarted", err)
 	}
-	h.pass("recipe-revision-saved-from-session")
+	h.pass("services-restarted")
 	if err := h.repoUntouched(ready.CloneURL, string(refsBefore), mainBefore); err != nil {
 		return h.fail("repo-untouched", err)
 	}
@@ -181,24 +217,35 @@ func setupStage(h *harness) error {
 	if err != nil {
 		return h.fail("project-session-env-v1", err)
 	}
-	h.pass("project-session-env-v1-preview")
+	check := "cd /root/workspace && test -f /opt/cc-marker && test -f build/out.txt && ! test -e /tmp/cc-tmp && ! grep -qs 'cc-hist-[m]arker' /root/.bash_history && ! test -e " + recipeDir + "/env.yaml && [ \"$(git rev-parse HEAD)\" = " + mainBefore + " ] && echo SNAP-OK"
+	if _, err := h.termExec(psid, check, "SNAP-OK", 60*time.Second); err != nil {
+		return h.fail("project-session-env-v1", fmt.Errorf("snapshot contents: %w", err))
+	}
+	h.pass("new-session-has-installs-not-tmp-or-history-and-serves-page")
 
-	redo, err := h.startSetup(p.ID, "environment", &bodies)
+	// A docs-only repository saves with no start script.
+	dstart, err := h.startSetup(docs.ID, "environment", &bodies)
 	if err != nil {
-		return h.fail("redo", err)
+		return h.fail("docs-save", err)
 	}
-	cur, _, _ = h.importedProject(p.ID)
-	if st, _, ssid := setupStep(cur, "environment"); ssid != redo.Session.ID || redo.Session.ID == sid || st == "pending" {
-		return h.fail("redo", fmt.Errorf("step %s session %s", st, ssid))
+	if err := h.waitRunning(dstart.Session.ID, 180*time.Second); err != nil {
+		return h.fail("docs-save", err)
 	}
-	h.pass("redo-new-session")
+	dready, err := h.saveEnvironment(docs.ID, dstart.Session.ID, 1, &bodies)
+	if err != nil {
+		return h.fail("docs-save", err)
+	}
+	if len(dready.Envs) == 0 || !strings.Contains(dready.Envs[0].ProofLog, "no start script") || strings.Contains(dready.Envs[0].ProofLog, "Warnings:") {
+		return h.fail("docs-save", fmt.Errorf("env %+v", dready.Envs))
+	}
+	h.pass("docs-repo-saves-without-start-script")
 
 	if err := noTokenIn(bodies, token); err != nil {
 		return h.fail("no-token-in-api", err)
 	}
 	h.pass("no-token-in-api")
 
-	for _, s := range []string{sid, psid, redo.Session.ID} {
+	for _, s := range []string{sid, psid, dstart.Session.ID} {
 		if code, err := h.deleteSession(s); err != nil || code != http.StatusNoContent {
 			return h.fail("cleanup", fmt.Errorf("delete session HTTP %d %v", code, err))
 		}

@@ -1,15 +1,10 @@
 package envbuilder
 
-// Nested Docker support for environments whose recipe declares
-// `requires: [docker]`. The engine is installed into the environment layer
+// Nested Docker support for environments (sessions with Docker enabled). The engine is installed into the environment layer
 // (never into @base); its data lives on a per-session volume outside the
 // overlay (see sandbox.NestedDockerBackend), so images are never captured.
 
 const (
-	// CapabilityDocker is the Recipe.Requires entry that asks for a Docker
-	// engine inside the environment.
-	CapabilityDocker = "docker"
-
 	// StepDocker is the build/prove step that installs or starts Docker.
 	StepDocker = "docker"
 
@@ -18,19 +13,6 @@ const (
 	// DockerDownPath stops dockerd and scrubs its runtime files.
 	DockerDownPath = "/usr/local/bin/astonish-dockerd-down"
 )
-
-// RequiresDocker reports whether the recipe asks for a Docker engine.
-func (r *Recipe) RequiresDocker() bool {
-	if r == nil {
-		return false
-	}
-	for _, c := range r.Requires {
-		if c == CapabilityDocker {
-			return true
-		}
-	}
-	return false
-}
 
 // DockerUpCommand starts Docker when the environment installed the helper and
 // is a no-op otherwise. The cgroup fix runs here too, so environments whose

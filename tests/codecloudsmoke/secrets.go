@@ -184,6 +184,29 @@ func secretsStage(h *harness) error {
 	}
 	h.pass("team-credential-satisfies-and-reaches-session")
 
+	// A secret value written into a file blocks Save as environment; the
+	// error names the file, never the value. Removing it lets the save pass.
+	if _, err := h.nodeTool(s2.ID, "shell_command", map[string]any{"command": "mkdir -p /opt && printf '%s' \"$SMOKE_API_KEY\" > /opt/leak.txt"}); err != nil {
+		return h.fail("save-refuses-secret", err)
+	}
+	code, data, err = h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": s2.ID})
+	if err != nil || code != http.StatusAccepted {
+		return h.fail("save-refuses-secret", fmt.Errorf("save HTTP %d %s %v", code, data, err))
+	}
+	bodies = append(bodies, string(data))
+	failed, ferr := h.waitProjectStatus(p.ID, 10*time.Minute, &bodies, func(*publishProject) bool { return false })
+	if ferr == nil || !strings.Contains(ferr.Error(), "step snapshot failed") || !strings.Contains(ferr.Error(), "/opt/leak.txt") || strings.Contains(ferr.Error(), teamVal) {
+		return h.fail("save-refuses-secret", fmt.Errorf("want a snapshot failure naming /opt/leak.txt: %v (%+v)", ferr, failed))
+	}
+	h.pass("save-refused-names-file-not-value")
+	if _, err := h.nodeTool(s2.ID, "shell_command", map[string]any{"command": "rm -f /opt/leak.txt"}); err != nil {
+		return h.fail("save-after-removal", err)
+	}
+	if _, err := h.saveEnvironment(p.ID, s2.ID, 1, &bodies); err != nil {
+		return h.fail("save-after-removal", err)
+	}
+	h.pass("save-succeeds-after-removal")
+
 	for _, b := range bodies {
 		for _, v := range []string{keyVal, teamVal, "cs-smoke-"} {
 			if strings.Contains(b, v) {

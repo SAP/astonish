@@ -87,6 +87,13 @@ type MockBackend struct {
 	ResizeCalls []ResizeCall
 	Capacity    sandbox.HostCapacity
 
+	// SnapshotFn / SnapshotSizeFn override SnapshotSession / SnapshotSize.
+	// Defaults: a deterministic artifact {LayerID: "snap-<n>", SizeBytes: 100}
+	// and a size of 100.
+	SnapshotFn     func(sessionID string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error)
+	SnapshotSizeFn func(sessionID string, o sandbox.SnapshotOptions) (int64, error)
+	snapshotCalls  []SnapshotCall
+
 	// State, keyed by SessionID.
 	sessions map[string]*sandbox.Session
 	ports    map[string]map[int]string    // sessionID → port → proto
@@ -589,6 +596,52 @@ func (m *MockBackend) BuildTemplate(ctx context.Context, spec sandbox.TemplateBu
 		SizeBytes: 0,
 		CreatedAt: time.Now().UTC(),
 	}, nil
+}
+
+// SnapshotCall records one SnapshotSession invocation.
+type SnapshotCall struct {
+	SessionID string
+	Options   sandbox.SnapshotOptions
+}
+
+// SnapshotCalls returns a copy of the recorded SnapshotSession calls.
+func (m *MockBackend) SnapshotCalls() []SnapshotCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]SnapshotCall(nil), m.snapshotCalls...)
+}
+
+// SnapshotSize implements sandbox.SessionSnapshotter.
+func (m *MockBackend) SnapshotSize(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := m.injectedErr("SnapshotSize"); err != nil {
+		return 0, err
+	}
+	if m.SnapshotSizeFn != nil {
+		return m.SnapshotSizeFn(sessionID, o)
+	}
+	return 100, nil
+}
+
+// SnapshotSession implements sandbox.SessionSnapshotter.
+func (m *MockBackend) SnapshotSession(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := m.injectedErr("SnapshotSession"); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.snapshotCalls = append(m.snapshotCalls, SnapshotCall{SessionID: sessionID, Options: o})
+	n := len(m.snapshotCalls)
+	fn := m.SnapshotFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(sessionID, o)
+	}
+	return &sandbox.TemplateArtifact{LayerID: fmt.Sprintf("snap-%d", n), SizeBytes: 100, CreatedAt: time.Now().UTC()}, nil
 }
 
 func (m *MockBackend) SaveSessionAsTemplate(ctx context.Context, sessionID string) (*sandbox.TemplateArtifact, error) {

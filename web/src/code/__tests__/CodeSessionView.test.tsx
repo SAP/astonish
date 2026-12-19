@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { CodeProject, CodeSession, CodeSetupStep } from '@/api/code'
@@ -19,10 +19,12 @@ vi.mock('@/api/code', async (orig) => ({
   resumeCodeSession: vi.fn().mockResolvedValue({}),
   getCodeProject: (...a: unknown[]) => getCodeProject(...a),
   saveEnvironment: (...a: unknown[]) => saveEnvironment(...a),
+  getEnvironmentPreview: (...a: unknown[]) => getEnvironmentPreview(...a),
   completeSetupStep: (...a: unknown[]) => completeSetupStep(...a),
 }))
 const getCodeProject = vi.fn()
 const saveEnvironment = vi.fn()
+const getEnvironmentPreview = vi.fn()
 const completeSetupStep = vi.fn()
 
 import CodeSessionView from '../CodeSessionView'
@@ -37,6 +39,7 @@ describe('CodeSessionView', () => {
     deleteCodeSession.mockReset().mockResolvedValue(undefined)
     getCodeProject.mockReset().mockRejectedValue(new Error('no project'))
     saveEnvironment.mockReset()
+    getEnvironmentPreview.mockReset().mockResolvedValue({ supported: true, sizeBytes: 2 * 1024 * 1024 * 1024, excludes: ['tmp'], trackedChanges: [], totalTrackedChanges: 0, services: [], branch: 'main' })
     completeSetupStep.mockReset()
   })
 
@@ -161,12 +164,12 @@ describe('CodeSessionView', () => {
   })
   const bound = (): CodeSession => ({ ...session('running'), projectId: 'p1', role: 'project' })
 
-  it('shows the setup banner and saves the environment as a recipe revision', async () => {
+  it('the setup banner opens the Save dialog and shows the snapshot progress', async () => {
     getCodeProject.mockResolvedValue(stepProject({}))
     saveEnvironment.mockResolvedValue({
-      ...stepProject({}), status: 'publishing', pipeline: 'environment', recipeRevision: 2, currentEnv: 0,
+      ...stepProject({}), status: 'publishing', pipeline: 'environment', currentEnv: 0,
       envs: [{ version: 1, status: 'building', sizeBytes: 0, createdAt: now }],
-      steps: [{ id: 'fetch', status: 'done' }, { id: 'build', status: 'running' }],
+      steps: [{ id: 'snapshot', status: 'running' }, { id: 'prove', status: 'pending' }, { id: 'publish', status: 'pending' }],
     })
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     const banner = await screen.findByTestId('setup-banner')
@@ -174,10 +177,37 @@ describe('CodeSessionView', () => {
     expect(banner).toHaveTextContent('In progress')
     expect(screen.queryByTestId('setup-banner-branch')).toBeNull()
     expect(screen.queryByTestId('setup-banner-pr')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: /Save as environment/ }))
-    await waitFor(() => expect(saveEnvironment).toHaveBeenCalledWith('p1', 's1'))
-    expect(await screen.findByTestId('setup-banner-building')).toHaveTextContent('Recipe revision 2 saved · building Env v1 — Build template')
-    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
+    await userEvent.click(within(banner).getByRole('button', { name: /Save as environment/ }))
+    expect(saveEnvironment).not.toHaveBeenCalled()
+    const dialog = await screen.findByTestId('save-env-dialog')
+    expect(await within(dialog).findByTestId('save-env-size')).toHaveTextContent('2.0 GB')
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Save$/ }))
+    await waitFor(() => expect(saveEnvironment).toHaveBeenCalledWith('p1', 's1', undefined))
+    expect(await screen.findByTestId('setup-banner-building')).toHaveTextContent('Saving snapshot · building Env v1 — Snapshot the session')
+    expect(within(screen.getByTestId('setup-banner')).queryByRole('button', { name: /Save as environment/ })).toBeNull()
+  })
+
+  it('shows Save as environment in the header of project sessions only', async () => {
+    getCodeProject.mockResolvedValue(stepProject({ sessionId: 'other' }))
+    const { unmount } = render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const header = screen.getByTestId('header-save-env')
+    expect(header).toBeEnabled()
+    await userEvent.click(header)
+    expect(await screen.findByTestId('save-env-dialog')).toBeInTheDocument()
+    expect(getEnvironmentPreview).toHaveBeenCalledWith('p1', 's1')
+    unmount()
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.queryByTestId('header-save-env')).toBeNull()
+    expect(screen.getByRole('button', { name: /Publish to GitHub/ })).toBeInTheDocument()
+  })
+
+  it('shows the snapshot error with the file that holds a secret', async () => {
+    getCodeProject.mockResolvedValue({
+      ...stepProject({}), status: 'failed', pipeline: 'environment',
+      steps: [{ id: 'snapshot', status: 'failed', error: 'secret value found in: /opt/leak.txt — remove it (secrets are injected at session start)' }],
+    })
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('setup-banner-failed')).toHaveTextContent('Snapshot the session failed: secret value found in: /opt/leak.txt')
   })
 
   it('Mark step done shows why the step is not done yet', async () => {
@@ -187,20 +217,20 @@ describe('CodeSessionView', () => {
     await userEvent.click(await screen.findByRole('button', { name: /Mark step done/ }))
     await waitFor(() => expect(completeSetupStep).toHaveBeenCalledWith('p1', 'understand', 's1'))
     expect(await screen.findByTestId('setup-banner-note')).toHaveTextContent('Commit AGENTS.md first')
-    expect(screen.queryByRole('button', { name: /Save as environment/ })).toBeNull()
+    expect(within(screen.getByTestId('setup-banner')).queryByRole('button', { name: /Save as environment/ })).toBeNull()
   })
 
   it('shows a failed build without branch, pull request or push problems', async () => {
     getCodeProject.mockResolvedValue({
       ...stepProject({}), status: 'failed', pipeline: 'environment',
       pushError: 'push to GitHub: Permission denied',
-      steps: [{ id: 'fetch', status: 'done' }, { id: 'prove', status: 'failed', error: 'ready check failed on port 9393' }],
+      steps: [{ id: 'snapshot', status: 'done' }, { id: 'prove', status: 'failed', error: 'prover could not boot' }],
     })
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
-    expect(await screen.findByTestId('setup-banner-failed')).toHaveTextContent('Prove in a fresh container failed: ready check failed on port 9393')
+    expect(await screen.findByTestId('setup-banner-failed')).toHaveTextContent('Prove in a fresh container failed: prover could not boot')
     expect(screen.queryByTestId('setup-banner-pr')).toBeNull()
     expect(screen.queryByTestId('setup-banner-push-error')).toBeNull()
-    expect(screen.getByRole('button', { name: /Save as environment/ })).toBeEnabled()
+    expect(within(screen.getByTestId('setup-banner')).getByRole('button', { name: /Save as environment/ })).toBeEnabled()
   })
 
   it('keeps the branch and pull request of the understand step', async () => {

@@ -20,10 +20,77 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 )
+
+// SnapshotOptions controls SessionSnapshotter captures. Exclude entries are
+// root-relative paths (no leading slash); a path also excludes everything
+// under it. Forbidden values must not appear in any captured file.
+type SnapshotOptions struct {
+	Exclude   []string
+	Forbidden []string
+}
+
+// ErrSnapshotUnsupported is returned by backends that cannot capture a live
+// session as an environment layer.
+var ErrSnapshotUnsupported = errors.New("saving a session as an environment is not supported on this sandbox backend")
+
+// SnapshotSecretError reports files that contain a forbidden value. It
+// carries paths only — never the value.
+type SnapshotSecretError struct {
+	Paths []string
+}
+
+func (e *SnapshotSecretError) Error() string {
+	return fmt.Sprintf("secret value found in: %s — remove it (secrets are injected at session start)", strings.Join(e.Paths, ", "))
+}
+
+// SessionSnapshotter is an optional Backend capability: capture a running
+// session's writable layer (minus excludes) as a new immutable layer.
+type SessionSnapshotter interface {
+	SnapshotSize(ctx context.Context, sessionID string, o SnapshotOptions) (int64, error)
+	SnapshotSession(ctx context.Context, sessionID string, o SnapshotOptions) (*TemplateArtifact, error)
+}
+
+// SupportsSnapshot reports whether b can snapshot sessions.
+func SupportsSnapshot(b Backend) (SessionSnapshotter, bool) {
+	s, ok := b.(SessionSnapshotter)
+	return s, ok
+}
+
+// DefaultSnapshotExcludes keeps caches, history and run state out of
+// environment layers.
+var DefaultSnapshotExcludes = []string{
+	"tmp", "var/tmp", "run",
+	"root/.cache", "var/cache/apt", "var/lib/apt/lists", "var/log",
+	"root/.bash_history", "root/.zsh_history", "root/.python_history",
+	"root/.node_repl_history", "root/.lesshst", "root/.wget-hsts",
+	"sandbox/.bash_history",
+	"etc/profile.d/zz-astonish-secrets.sh",
+}
+
+var snapshotExcludeRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// ValidateSnapshotExcludes rejects entries that could break out of the
+// tar/grep argv or the capture root.
+func ValidateSnapshotExcludes(ex []string) error {
+	for _, e := range ex {
+		if e == "" || strings.HasPrefix(e, "/") || strings.HasPrefix(e, "-") || !snapshotExcludeRe.MatchString(e) {
+			return fmt.Errorf("invalid snapshot exclude %q", e)
+		}
+		for _, part := range strings.Split(e, "/") {
+			if part == ".." {
+				return fmt.Errorf("invalid snapshot exclude %q", e)
+			}
+		}
+	}
+	return nil
+}
 
 // Backend is the runtime abstraction over the sandbox tier. Implementations:
 //   - DockerBackend (pkg/sandbox/docker): local OverlayFS sessions

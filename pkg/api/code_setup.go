@@ -22,9 +22,10 @@ import (
 )
 
 // Code Cloud setup steps: optional, redoable conversations that follow an
-// import (understand the project, set up the environment, live preview,
-// smoke checks and tests, keep it fresh). Each step runs in its own personal
-// chat session; completion is checked by Astonish, never just declared.
+// import (understand the project, set up the environment, live preview).
+// Each step runs in its own personal chat session; completion is checked by
+// Astonish, never just declared. The former checks and refresh steps are
+// legacy: their stored state decodes but they are no longer offered.
 
 // CodeSetupAdvice is the recommendation shown for a setup step.
 type CodeSetupAdvice string
@@ -41,8 +42,6 @@ var codeSetupTitles = map[store.CodeSetupStepID]string{
 	store.CodeSetupUnderstand:  "Understand the project",
 	store.CodeSetupEnvironment: "Set up the environment",
 	store.CodeSetupPreview:     "Live preview",
-	store.CodeSetupChecks:      "Smoke checks and tests",
-	store.CodeSetupRefresh:     "Keep it fresh",
 }
 
 // codeSetupKickoffs are the first user message of each step session.
@@ -50,8 +49,6 @@ var codeSetupKickoffs = map[store.CodeSetupStepID]string{
 	store.CodeSetupUnderstand:  "Help me understand this project and write AGENTS.md.",
 	store.CodeSetupEnvironment: "Let's set up the environment for this project.",
 	store.CodeSetupPreview:     "Let's get the live preview working.",
-	store.CodeSetupChecks:      "Let's add smoke checks and a test baseline.",
-	store.CodeSetupRefresh:     "Let's make sure the environment stays up to date.",
 }
 
 func codeValidSetupStep(id store.CodeSetupStepID) bool {
@@ -62,18 +59,6 @@ func codeValidSetupStep(id store.CodeSetupStepID) bool {
 // codeSetupAdvice returns the advice and its reason for step id of p.
 func codeSetupAdvice(p *store.CodeProject, id store.CodeSetupStepID) (CodeSetupAdvice, string) {
 	m := p.Setup.RepoMap
-	switch id {
-	case store.CodeSetupChecks:
-		if p.CurrentEnv <= 0 {
-			return CodeSetupAfterEnvironment, "Available once the environment is set up"
-		}
-		return CodeSetupRecommended, "Prove every new environment really serves the app"
-	case store.CodeSetupRefresh:
-		if p.CurrentEnv <= 0 {
-			return CodeSetupAfterEnvironment, "Available once the environment is set up"
-		}
-		return CodeSetupRecommended, "Rebuilds when dependencies change on the default branch"
-	}
 	if m == nil {
 		return CodeSetupOptional, "The repository has not been mapped"
 	}
@@ -85,7 +70,7 @@ func codeSetupAdvice(p *store.CodeProject, id store.CodeSetupStepID) (CodeSetupA
 		return CodeSetupRecommended, "No AGENTS.md yet"
 	case store.CodeSetupEnvironment:
 		if m.Shape == "docs" {
-			return CodeSetupNotNeeded, "Documentation only — nothing to run"
+			return CodeSetupOptional, "Documentation only — save a session if you want tools installed"
 		}
 		what := strings.Join(m.Languages, ", ")
 		if what == "" {
@@ -109,14 +94,11 @@ func codeSetupAdvice(p *store.CodeProject, id store.CodeSetupStepID) (CodeSetupA
 }
 
 // codeSetupView builds the setup section of a project view. Derived
-// completion (an env exists, the recipe is on the default branch, the
-// current proof ran checks) is shown without rewriting stored state.
+// completion (an env exists) is shown without rewriting stored state.
 func codeSetupView(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject) CodeProjectSetupView {
 	out := CodeProjectSetupView{RepoMap: p.Setup.RepoMap, Steps: []CodeSetupStepView{}}
-	var env *store.CodeEnvVersion
-	if p.CurrentEnv > 0 {
-		env, _ = ps.GetEnvVersion(ctx, p.ID, p.CurrentEnv)
-	}
+	_ = ctx
+	_ = ps
 	for _, id := range store.CodeSetupSteps() {
 		st := p.Setup.Step(id)
 		advice, reason := codeSetupAdvice(p, id)
@@ -125,7 +107,7 @@ func codeSetupView(ctx context.Context, ps store.CodeProjectStore, p *store.Code
 			SessionID: st.SessionID, StartedAt: st.StartedAt, CompletedAt: st.CompletedAt, Note: st.Note,
 			Branch: st.Branch, PRNumber: st.PRNumber, PRURL: st.PRURL,
 		}
-		if v.Status != store.CodeSetupDone && codeSetupDerivedDone(p, env, id) {
+		if v.Status != store.CodeSetupDone && codeSetupDerivedDone(p, id) {
 			v.Status = store.CodeSetupDone
 		}
 		out.Steps = append(out.Steps, v)
@@ -133,22 +115,8 @@ func codeSetupView(ctx context.Context, ps store.CodeProjectStore, p *store.Code
 	return out
 }
 
-// codeEnvRanChecks reports whether an env's proof ran smoke checks or
-// recorded a test baseline.
-func codeEnvRanChecks(env *store.CodeEnvVersion) bool {
-	return env != nil && (strings.TrimSpace(env.TestBaseline) != "" || strings.Contains(env.ProofLog, "smoke "))
-}
-
-func codeSetupDerivedDone(p *store.CodeProject, env *store.CodeEnvVersion, id store.CodeSetupStepID) bool {
-	switch id {
-	case store.CodeSetupEnvironment:
-		return p.CurrentEnv > 0
-	case store.CodeSetupRefresh:
-		return p.CurrentEnv > 0
-	case store.CodeSetupChecks:
-		return codeEnvRanChecks(env)
-	}
-	return false
+func codeSetupDerivedDone(p *store.CodeProject, id store.CodeSetupStepID) bool {
+	return id == store.CodeSetupEnvironment && p.CurrentEnv > 0
 }
 
 // codeSetupStepForSession returns the project and setup step a session
@@ -261,8 +229,8 @@ func CodeSetupStartHandler(w http.ResponseWriter, r *http.Request) {
 
 // codePrepareSetupSession readies a step session: the understand step works
 // on its own branch (AGENTS.md is a code change the user commits); the
-// environment, preview and checks steps get the current recipe in the
-// session's recipe dir and never touch the repository.
+// environment and preview steps get the project's current start script (if
+// any) in the session's recipe dir and never touch the repository.
 func codePrepareSetupSession(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, step store.CodeSetupStepID, sessionID string) error {
 	if step == store.CodeSetupUnderstand {
 		branch := codeSetupBranch(step, sessionID)
@@ -272,9 +240,6 @@ func codePrepareSetupSession(r *http.Request, ps store.CodeProjectStore, pool sa
 		_, _ = codeSetPersistStep(r.Context(), ps, p.ID, step, func(st *store.CodeSetupStepState) { st.Branch = branch })
 		return nil
 	}
-	if step == store.CodeSetupRefresh {
-		return nil
-	}
 	token, _ := codeGitHubTokenFn(r)
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
@@ -282,13 +247,12 @@ func codePrepareSetupSession(r *http.Request, ps store.CodeProjectStore, pool sa
 	if err != nil {
 		return err
 	}
-	rev, err := codeCurrentRecipe(ctx, ps, cur, token)
+	rev, err := codeCurrentStartScript(ctx, ps, cur, token)
 	if err != nil {
-		// Without a recipe the agent writes one from scratch.
-		slog.Info("code setup: no recipe to seed", "project", p.ID, "error", codeScrub(err.Error(), token))
+		slog.Info("code setup: no start script to seed", "project", p.ID, "error", codeScrub(err.Error(), token))
 		return nil
 	}
-	return codePushRecipeToSession(ctx, pool.GetBackend(), sessionID, codeRecipeDir(pool), rev)
+	return codePushStartScriptToSession(ctx, pool.GetBackend(), sessionID, codeRecipeDir(pool), rev)
 }
 
 // codeRefreshRepoMap recomputes the repo map from the default branch tip
@@ -390,7 +354,7 @@ func (c codeSetupChecker) check(ctx context.Context, p *store.CodeProject, step 
 		if p.Setup.Step(step).Status == store.CodeSetupDone {
 			return true, fmt.Sprintf("Env v%d is ready", p.CurrentEnv)
 		}
-		return false, "Ask the user to test the app and click Save as environment"
+		return false, "Ask the user to click Save as environment when everything works"
 	case store.CodeSetupPreview:
 		start := codeRecipeDir(c.pool) + "/" + envbuilder.StartScriptName
 		if _, code, err := run("test -f " + shellQuote(start)); err != nil || code != 0 {
@@ -404,18 +368,8 @@ func (c codeSetupChecker) check(ctx context.Context, p *store.CodeProject, step 
 			return false, "Nothing is listening yet: start the app from " + start + " (bind 0.0.0.0)"
 		}
 		return true, fmt.Sprintf("The preview is listening on port %d", ports[0])
-	case store.CodeSetupChecks:
-		if p.CurrentEnv > 0 {
-			if env, err := c.ps.GetEnvVersion(ctx, p.ID, p.CurrentEnv); err == nil && codeEnvRanChecks(env) {
-				return true, fmt.Sprintf("Env v%d runs the checks", p.CurrentEnv)
-			}
-		}
-		return false, "Add smoke/test to the recipe's env.yaml, then ask the user to click Save as environment"
-	case store.CodeSetupRefresh:
-		if p.CurrentEnv > 0 {
-			return true, "Astonish rebuilds the environment when lockfiles change on the default branch"
-		}
-		return false, "Set up the environment first"
+	case store.CodeSetupChecks, store.CodeSetupRefresh:
+		return false, "This step was removed"
 	}
 	return false, "Unknown setup step"
 }
@@ -507,13 +461,10 @@ func CodeSetupCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, CodeSetupCompleteResponse{Done: done, Message: msg, Project: codeProjectView(r.Context(), ps, p, effectiveUserID(r))})
 }
 
-// codeStartEnvironment starts an environment job building Env v(max+1)
-// from the setup session's branch. The job is registered before any state
-// is written. Returns errCodeJobRunning when a pipeline already runs.
-func codeStartEnvironment(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID, token, author string, revision int) error {
-	if p.CloneURL == "" {
-		return errors.New("the project has no repository yet")
-	}
+// codeStartEnvironment starts an environment job that snapshots sessionID
+// as Env v(max+1). The job is registered before any state is written.
+// Returns errCodeJobRunning when a pipeline already runs.
+func codeStartEnvironment(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID, token, author, note string) error {
 	if codeJobRunning(p.ID) {
 		return errCodeJobRunning
 	}
@@ -538,14 +489,16 @@ func codeStartEnvironment(ctx context.Context, ps store.CodeProjectStore, pool s
 		}
 	}
 	target++
-	title := "session " + sessionID
-	if len(sessionID) > 8 {
-		title = "session " + sessionID[:8]
+	reason := "Saved from session " + codeShortID(sessionID)
+	if n := strings.TrimSpace(note); n != "" {
+		if len(n) > 300 {
+			n = n[:300]
+		}
+		reason += ": " + n
 	}
 	cur.Publish = store.CodePublishState{
 		Kind: store.CodeJobEnvironment, Steps: codePendingSteps(store.CodeJobEnvironment),
-		TargetVersion: target, Reason: fmt.Sprintf("Set up from %s (recipe revision %d)", title, revision), SyncSessionID: sessionID,
-		RecipeRevision: revision,
+		TargetVersion: target, Reason: reason, SnapshotSessionID: sessionID,
 	}
 	cur.Status = store.CodeProjectPublishing
 	if err := ps.UpdateProject(ctx, cur); err != nil {
@@ -558,11 +511,23 @@ func codeStartEnvironment(ctx context.Context, ps store.CodeProjectStore, pool s
 	return nil
 }
 
+// codeEnvironmentSession checks that sessionID is the caller's running
+// session bound to p and idle, or writes an error.
+func codeEnvironmentSession(w http.ResponseWriter, r *http.Request, ps store.CodeProjectStore, p *store.CodeProject, pool sandbox.ToolNodePool, sessionID string) bool {
+	if !codeSetupSessionFor(w, r, ps, p, sessionID) {
+		return false
+	}
+	if state, _ := pool.GetBackend().SessionState(r.Context(), sessionID); state != sandbox.SessionStateRunning {
+		respondError(w, http.StatusConflict, "Resume the session to save its environment")
+		return false
+	}
+	return true
+}
+
 // CodeProjectEnvironmentHandler handles POST
-// /api/code/projects/{id}/environment {sessionId, note?}: store the session's
-// recipe (its recipe dir) as the next revision, then build, prove and publish
-// the next env version from the default branch. The repository is not
-// changed.
+// /api/code/projects/{id}/environment {sessionId, note?}: snapshot one of
+// the caller's project sessions as the next env version, prove it in a
+// fresh container and publish it. The repository is not changed.
 func CodeProjectEnvironmentHandler(w http.ResponseWriter, r *http.Request) {
 	ps, ok := codeRequireProjectStore(w, r)
 	if !ok {
@@ -581,49 +546,33 @@ func CodeProjectEnvironmentHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !codeSetupSessionFor(w, r, ps, p, req.SessionID) {
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if !codeEnvironmentSession(w, r, ps, p, pool, req.SessionID) {
+		return
+	}
+	if _, ok := sandbox.SupportsSnapshot(pool.GetBackend()); !ok {
+		respondError(w, http.StatusNotImplemented, sandbox.ErrSnapshotUnsupported.Error())
 		return
 	}
 	if codeRunnerActive(req.SessionID) {
 		respondError(w, http.StatusConflict, "Wait for the agent to finish")
 		return
 	}
-	token, err := codeGitHubTokenFn(r)
-	if err != nil || token == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
-		return
-	}
-	pool, err := codeSandboxPool(r)
-	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	if state, _ := pool.GetBackend().SessionState(r.Context(), req.SessionID); state != sandbox.SessionStateRunning {
-		respondError(w, http.StatusConflict, "Resume the session to save its environment")
-		return
-	}
 	if codeJobRunning(p.ID) {
 		respondError(w, http.StatusConflict, errCodeJobRunning.Error())
 		return
 	}
-	pctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
-	yaml, script, err := codePullRecipeFromSession(pctx, pool.GetBackend(), req.SessionID, codeRecipeDir(pool))
-	if err == nil {
-		note := strings.TrimSpace(req.Note)
-		if note == "" {
-			note = strings.TrimSpace(req.Message)
-		}
-		var rev *store.CodeRecipeRevision
-		rev, _, err = codeSaveRecipeRevision(pctx, ps, p, yaml, script, store.CodeRecipeFromSession, req.SessionID, effectiveUserID(r), note)
-		if err == nil {
-			err = codeStartEnvironment(r.Context(), ps, pool, p, req.SessionID, token, effectiveUserID(r), rev.Revision)
-		}
+	token, _ := codeGitHubTokenFn(r)
+	note := strings.TrimSpace(req.Note)
+	if note == "" {
+		note = strings.TrimSpace(req.Message)
 	}
-	cancel()
+	err = codeStartEnvironment(r.Context(), ps, pool, p, req.SessionID, token, effectiveUserID(r), note)
 	switch {
-	case errors.Is(err, errCodeRecipeInvalid):
-		respondError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errCodeRecipeInvalid.Error()+": "))
-		return
 	case errors.Is(err, errCodeJobRunning):
 		respondError(w, http.StatusConflict, err.Error())
 		return
@@ -635,6 +584,84 @@ func CodeProjectEnvironmentHandler(w http.ResponseWriter, r *http.Request) {
 		p = cur
 	}
 	respondJSON(w, http.StatusAccepted, codeProjectView(r.Context(), ps, p, effectiveUserID(r)))
+}
+
+// CodeEnvironmentPreview is GET /api/code/projects/{id}/environment/preview:
+// what Save as environment would capture.
+type CodeEnvironmentPreview struct {
+	Supported           bool     `json:"supported"`
+	Message             string   `json:"message,omitempty"`
+	SizeBytes           int64    `json:"sizeBytes"`
+	Excludes            []string `json:"excludes"`
+	TrackedChanges      []string `json:"trackedChanges"`
+	TotalTrackedChanges int      `json:"totalTrackedChanges"`
+	Services            []string `json:"services"`
+	Branch              string   `json:"branch"`
+}
+
+// codeEnvironmentPreview inspects sessionID for the Save dialog.
+func codeEnvironmentPreview(ctx context.Context, backend sandbox.Backend, ws, sessionID, token, branch string) CodeEnvironmentPreview {
+	out := CodeEnvironmentPreview{Excludes: append([]string(nil), sandbox.DefaultSnapshotExcludes...), TrackedChanges: []string{}, Services: []string{}, Branch: branch}
+	snap, ok := sandbox.SupportsSnapshot(backend)
+	if !ok {
+		out.Message = sandbox.ErrSnapshotUnsupported.Error()
+		return out
+	}
+	out.Supported = true
+	if n, err := snap.SnapshotSize(ctx, sessionID, sandbox.SnapshotOptions{Exclude: sandbox.DefaultSnapshotExcludes}); err == nil {
+		out.SizeBytes = n
+	} else {
+		slog.Info("code environment preview: size", "session", sessionID, "error", err)
+	}
+	if res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", "cd " + shellQuote(ws) + " && git status --porcelain --untracked-files=no"}}); err == nil && res != nil && res.ExitCode == 0 {
+		for _, l := range strings.Split(strings.TrimRight(string(res.Stdout), "\n"), "\n") {
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			out.TotalTrackedChanges++
+			if len(out.TrackedChanges) < 20 {
+				out.TrackedChanges = append(out.TrackedChanges, strings.TrimSpace(l))
+			}
+		}
+	}
+	if services, err := codeListServices(ctx, backend, sessionID, token); err == nil {
+		for _, s := range services {
+			if s.Status == CodeServiceRunning {
+				out.Services = append(out.Services, s.Name)
+			}
+		}
+	}
+	return out
+}
+
+// CodeProjectEnvironmentPreviewHandler handles GET
+// /api/code/projects/{id}/environment/preview?sessionId=.
+func CodeProjectEnvironmentPreviewHandler(w http.ResponseWriter, r *http.Request) {
+	ps, ok := codeRequireProjectStore(w, r)
+	if !ok {
+		return
+	}
+	p, ok := codeGetProject(w, r, ps)
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	sid := r.URL.Query().Get("sessionId")
+	if !codeEnvironmentSession(w, r, ps, p, pool, sid) {
+		return
+	}
+	token, _ := codeGitHubTokenFn(r)
+	branch := p.DefaultBranch
+	if branch == "" {
+		branch = "main"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
+	defer cancel()
+	respondJSON(w, http.StatusOK, codeEnvironmentPreview(ctx, pool.GetBackend(), codeWorkspace(pool), sid, token, branch))
 }
 
 // codeSetupRepoMapYAML renders the repo map compactly for the agent.
@@ -686,8 +713,7 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	b.WriteString("This session works on one optional setup step of the project " + p.RepoOwner + "/" + p.RepoName + " (default branch " + branch + "). The repository is checked out in " + workspace + ".\n")
 	b.WriteString("Repository map (computed statically, nothing was run):\n")
 	b.WriteString(codeSetupRepoMapYAML(p.Setup.RepoMap))
-	rdir := envbuilder.RecipeDirFor(workspace)
-	recipe, start := rdir+"/"+envbuilder.RecipeFileName, rdir+"/"+envbuilder.StartScriptName
+	start := envbuilder.RecipeDirFor(workspace) + "/" + envbuilder.StartScriptName
 	if step == store.CodeSetupUnderstand {
 		setupBranch := p.Setup.Step(step).Branch
 		if setupBranch == "" {
@@ -695,11 +721,11 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 		}
 		b.WriteString("Git: this session works on its own branch " + setupBranch + ", never on " + branch + ". Do not push, merge or switch branches yourself.\n")
 	} else {
-		b.WriteString("Git: this step does not change the repository; do not commit. The environment recipe lives in Astonish, not in the repository: edit it as " + recipe + " and " + start + " (outside " + workspace + "). Never create a .astonish/ folder or recipe files in the repository. Save as environment stores the recipe in Astonish and builds the default branch with it.\n")
+		b.WriteString("Git: this step does not change the repository; do not commit. Never create a .astonish/ folder in the repository.\n")
 	}
 	if m := p.Setup.RepoMap; m != nil && len(m.DockerHints) > 0 {
 		if dockerCapable {
-			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must run Docker containers itself (compose services, building images, integration tests). If yes: call enable_docker, add `requires: [docker]` to " + recipe + ", and write start-services.sh assuming Docker is already running (the platform starts it) — pull or build images there, because images are not saved with the environment. If no, install the services natively. Never mount or reach a host Docker socket.\n")
+			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must run Docker containers itself (compose services, building images, integration tests). If yes, call enable_docker; new sessions start Docker before the start script, but images are not saved with the environment, so pull or build them in " + start + ". If no, install the services natively. Never mount or reach a host Docker socket.\n")
 		} else {
 			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "), but Docker is not available on this sandbox backend; install the services natively.\n")
 		}
@@ -714,34 +740,21 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 		}, "\n"))
 	case store.CodeSetupEnvironment:
 		b.WriteString(strings.Join([]string{
-			"Goal: make this project's environment reproducible so new sessions start ready to run.",
-			"1. Inspect cheaply first: manifests, Makefile targets, README/AGENTS.md, CI files and documented setup commands (for example `make build-all`, `make install`, `astonish setup`). In a monorepo, ask which projects and services to set up; never set everything up without asking.",
-			"2. Before installing or building anything, call setup_checklist with `items`: the concrete steps you plan, in order — exact toolchain versions (\"Install Go 1.26.1\"), the project's own commands (prefer its Makefile targets and CLI setup commands such as `astonish setup` over writing config by hand), one item per service to start with its port (\"Start daemon on :9393\"), and the recipe files (" + recipe + ", " + start + "). If a config file has to be written by hand, make that its own item and say so.",
-			"3. Ask the user with ask_user whether the checklist looks right. Apply their corrections by calling setup_checklist again with the full `items` list, and ask again if the change was large.",
-			"4. Execute in order. Before each item call setup_checklist with `updates` to mark it running; after it, mark it done, failed or skipped with a short note. Install only what the chosen projects need, including services such as Postgres or Redis (they run in this same container). Prefer installing dependencies over full builds. Run long commands with shell_command background: true and poll with process_read.",
-			"5. Start every long-running process (servers, web UIs, dev servers, watchers, databases) with service_start, never nohup or &, so it shows in the Services tab. Make " + start + " idempotent and start each one with `astonish-service start <name> --port <port> -- <command>`. Confirm the ports answer (curl http://localhost:<port>).",
-			"6. Write " + recipe + " (version 1: packages, install, build, ready ports, optional smoke checks and test command, requires, non-secret env only) reflecting exactly what worked. Never write secrets.",
-			"Secrets: when the code needs a credential (API key, password, OAuth client, a credentials file), call project_secret_declare with where it must appear (environment variable and/or file). Never write secret values into files, the recipe or the repository, and never ask for them in chat. Ask the user to provide the value in Project settings → Required secrets; it then appears in this session on the next tool call (restart affected services with service_restart).",
-			"7. Stop and hand over: tell the user what runs where and what to check in Preview, Services and the terminal, then ask them to click Save as environment when it works for them. Saving stores the recipe in Astonish (the repository is not changed) and builds the environment from the default branch in a clean container.",
-			"8. After the user saves, use environment_status to follow the build. If it fails, read the failed step's error, fix the recipe and ask the user to save again.",
+			"Goal: get the project working in this session the way the user wants. The environment is a snapshot of this container: when the user clicks Save as environment, Astonish saves everything installed and configured here (packages, toolchains, files, the workspace's ignored files such as node_modules and build output) as the project's environment, except /tmp, caches, logs and shell history. New sessions start from it on the latest " + branch + ".",
+			"1. Inspect cheaply first: manifests, Makefile targets, README/AGENTS.md, CI files and documented setup commands. Projects differ — some need nothing installed (text, docs, scripts). In a monorepo, ask which projects and services to set up; never set everything up without asking.",
+			"2. Before installing or building anything, call setup_checklist with `items`: the concrete steps you plan, in order (exact toolchain versions, the project's own setup commands, one item per service with its port). Ask the user with ask_user whether it looks right and apply their corrections.",
+			"3. Execute in order, marking items running/done/failed/skipped with setup_checklist `updates`. Run long commands with shell_command background: true and poll with process_read.",
+			"4. Start every long-running process (servers, dev servers, watchers, databases) with service_start, never nohup or &, so it shows in the Services tab.",
+			"5. Optional start script: if services should start in every new session, write an idempotent " + start + " (outside the repository) that starts each one with `astonish-service start <name> --port <port> -- <command>`. Leave it out when nothing needs to run.",
+			"Secrets: when the code needs a credential (API key, password, OAuth client, a credentials file), call project_secret_declare with where it must appear (environment variable and/or file). Never write secret values into files or the repository, and never ask for them in chat: secrets are injected at session start, and saving fails if a secret value is found in a file. Ask the user to provide the value in Project settings → Required secrets.",
+			"6. Uncommitted changes to tracked files are not kept (new sessions use the latest " + branch + "); commit code changes on a branch if they matter.",
+			"7. Hand over: tell the user what runs where and what to check in Preview, Services and the terminal, then ask them to click Save as environment when it works for them. After they save, follow it with environment_status; the proof boots a fresh container and reports the start script's result and the listening ports.",
 		}, "\n"))
 	case store.CodeSetupPreview:
 		b.WriteString(strings.Join([]string{
 			"Goal: make the app reachable through the live preview.",
-			"- Make sure " + start + " starts the app bound to 0.0.0.0 on a fixed port, then run it.",
+			"- Make sure " + start + " starts the app bound to 0.0.0.0 on a fixed port (with astonish-service start), then run it.",
 			"- Confirm the port answers, ask the user to check the Preview tab, then call setup_step_complete.",
-		}, "\n"))
-	case store.CodeSetupChecks:
-		b.WriteString(strings.Join([]string{
-			"Goal: let every new environment prove itself.",
-			"- From what you verified, add `smoke:` entries (port, path, expect) and a `test:` command to " + recipe + ".",
-			"- Ask the user to click Save as environment so the next proof runs them; follow the build with environment_status.",
-		}, "\n"))
-	case store.CodeSetupRefresh:
-		b.WriteString(strings.Join([]string{
-			"Goal: keep the environment in step with the default branch.",
-			"- Explain that Astonish checks " + branch + " regularly and rebuilds the environment automatically when lockfiles (package-lock.json, go.sum, ...) change there; recipe edits are made in Project settings → Environment recipe and rebuilt from there.",
-			"- Then call setup_step_complete.",
 		}, "\n"))
 	}
 	b.WriteString("\nAsk the user instead of guessing; there is no time limit.")
@@ -816,7 +829,7 @@ func codeEnableDocker(ctx context.Context, backend sandbox.Backend, sessionID st
 	if i := strings.LastIndex(ver, "\n"); i >= 0 {
 		ver = ver[i+1:]
 	}
-	return true, "Docker " + strings.TrimSpace(ver) + " is running. Add `requires: [docker]` to the recipe's env.yaml so environments include it; the platform starts Docker before start-services.sh. Pull or build images in start-services.sh: images are not saved with the environment."
+	return true, "Docker " + strings.TrimSpace(ver) + " is running. Environments saved from this session include it; new sessions start Docker before start-services.sh. Pull or build images in start-services.sh: images are not saved with the environment."
 }
 
 // codeDockerTools returns enable_docker for project-bound Code Cloud sessions.
@@ -868,7 +881,7 @@ type CodeSetupCompleteArgs struct{}
 func codeEnvironmentStatus(p *store.CodeProject, sessionID string) map[string]any {
 	out := map[string]any{"currentEnv": p.CurrentEnv, "projectStatus": p.Status}
 	if p.Publish.Kind != "" {
-		run := map[string]any{"kind": p.Publish.Kind, "targetVersion": p.Publish.TargetVersion, "fromThisSession": p.Publish.SyncSessionID == sessionID}
+		run := map[string]any{"kind": p.Publish.Kind, "targetVersion": p.Publish.TargetVersion, "fromThisSession": p.Publish.SnapshotSessionID == sessionID || p.Publish.SyncSessionID == sessionID}
 		var steps []map[string]any
 		for _, st := range codeNormalizedSteps(p.Publish.EffectiveKind(), p.Publish.Steps) {
 			e := map[string]any{"id": st.ID, "status": st.Status}
@@ -934,7 +947,7 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	}
 	status, err := functiontool.New(functiontool.Config{
 		Name:        "environment_status",
-		Description: "Show the project's environment build: the current env version, the last or running pipeline with each step's status and error, the setup branch, push problems and the pull request. Use it after the user clicks Save as environment.",
+		Description: "Show the project's environment save: the current env version and the last or running pipeline (snapshot, prove, publish) with each step's status, error and log tail. Use it after the user clicks Save as environment.",
 	}, func(ctx tool.Context, _ CodeSetupCompleteArgs) (map[string]any, error) {
 		cur, err := ps.GetProject(ctx, projectID)
 		if err != nil {
@@ -946,7 +959,7 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	if err == nil {
 		out = append(out, status)
 	}
-	if step == store.CodeSetupEnvironment || step == store.CodeSetupChecks {
+	if step == store.CodeSetupEnvironment {
 		if declare, err := codeSecretDeclareTool(ps, projectID, c.ws); err == nil {
 			out = append(out, declare)
 		}
@@ -954,36 +967,24 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	return out
 }
 
-// stepLegacySync renders pipeline rows left by the removed sync step
-// (setup sessions used to commit, push and open a pull request).
-func (j *codeJob) stepLegacySync(ctx context.Context, p *store.CodeProject, log func(string)) error {
-	return errors.New("legacy step: save the environment again")
-}
-
-// codeMarkEnvironmentSteps marks the setup steps an environment job
-// completed: the environment step of the session it was built from, and
-// the checks step when the proof ran smoke checks or a test baseline.
+// codeMarkEnvironmentSteps marks the environment setup step of the session
+// an environment job snapshotted as done.
 func codeMarkEnvironmentSteps(cur *store.CodeProject, env *store.CodeEnvVersion) {
-	sid := cur.Publish.SyncSessionID
+	_ = env
+	sid := cur.Publish.SnapshotSessionID
+	if sid == "" {
+		sid = cur.Publish.SyncSessionID
+	}
 	if sid == "" {
 		return
 	}
 	now := time.Now().UTC()
-	mark := func(id store.CodeSetupStepID) {
-		st := cur.Setup.Step(id)
-		if st.SessionID != sid {
-			return
-		}
-		st.Status, st.CompletedAt = store.CodeSetupDone, &now
-		if cur.Publish.PushError == "" {
-			st.Note = ""
-		}
-		cur.Setup.SetStep(id, st)
+	st := cur.Setup.Step(store.CodeSetupEnvironment)
+	if st.SessionID != sid {
+		return
 	}
-	mark(store.CodeSetupEnvironment)
-	if codeEnvRanChecks(env) {
-		mark(store.CodeSetupChecks)
-	}
+	st.Status, st.CompletedAt, st.Note = store.CodeSetupDone, &now, ""
+	cur.Setup.SetStep(store.CodeSetupEnvironment, st)
 }
 
 // codeScanPorts returns the user ports listening in a session container.
@@ -1002,5 +1003,6 @@ func registerCodeSetupRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/projects/{id}/setup/{step}", CodeSetupStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/setup/{step}/complete", CodeSetupCompleteHandler).Methods("POST")
 	router.HandleFunc("/api/code/projects/{id}/environment", CodeProjectEnvironmentHandler).Methods("POST")
+	router.HandleFunc("/api/code/projects/{id}/environment/preview", CodeProjectEnvironmentPreviewHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/docker", CodeSessionDockerHandler).Methods("POST")
 }

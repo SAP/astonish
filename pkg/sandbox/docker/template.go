@@ -458,6 +458,10 @@ func (db *DockerBackend) ReplaceBaseFromSession(ctx context.Context, sessionID s
 // container (image namespace, not chroot) so the layer lands at
 // LayersDir/<sha>/rootfs via the bind-mounted layers volume.
 func (db *DockerBackend) captureUpperAsLayer(ctx context.Context, sessionID, templateID string, report func(string)) (*sandbox.TemplateArtifact, error) {
+	return db.captureUpperAsLayerExcluding(ctx, sessionID, templateID, report, nil)
+}
+
+func (db *DockerBackend) captureUpperAsLayerExcluding(ctx context.Context, sessionID, templateID string, report func(string), exclude []string) (*sandbox.TemplateArtifact, error) {
 	_ = templateID
 	if report == nil {
 		report = func(string) {}
@@ -470,7 +474,7 @@ func (db *DockerBackend) captureUpperAsLayer(ctx context.Context, sessionID, tem
 	}
 	ch := make(chan capRes, 1)
 	go func() {
-		art, err := db.captureUpperToHost(ctx, cname, &copied)
+		art, err := db.captureUpperToHostExcluding(ctx, cname, &copied, exclude)
 		ch <- capRes{art, err}
 	}()
 

@@ -153,8 +153,8 @@ func dockerSessionStage(h *harness) error {
 	return nil
 }
 
-// dockerEnvStage saves a requires-docker recipe whose start script runs a
-// busybox httpd container, proves it, and boots a new session on it.
+// dockerEnvStage saves a session with Docker enabled whose start script
+// runs a busybox httpd container, proves it, and boots a new session on it.
 func dockerEnvStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
@@ -183,39 +183,30 @@ func dockerEnvStage(h *harness) error {
 	}
 	h.pass("enable-docker")
 
-	envYAML := fmt.Sprintf("version: 1\nrequires: [docker]\nready:\n  - port: %d\n    timeout_sec: 180\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
 	start := fmt.Sprintf("#!/bin/sh\ncd /root/workspace\ndocker rm -f web >/dev/null 2>&1\ndocker run -d --name web -p %d:80 -v \"$PWD\":/www busybox httpd -f -p 80 -h /www\n", previewPort)
-	cmd := writeRecipeCmd(envYAML, start) + " && echo DOCKER-RECIPE-OK"
-	if _, err := h.termExec(sid, cmd, "DOCKER-RECIPE-OK", 60*time.Second); err != nil {
-		return h.fail("write-recipe", err)
+	cmd := writeStartScriptCmd(start) + " && echo DOCKER-START-OK"
+	if _, err := h.termExec(sid, cmd, "DOCKER-START-OK", 60*time.Second); err != nil {
+		return h.fail("write-start-script", err)
 	}
-	h.pass("write-requires-docker-recipe")
+	h.pass("write-docker-start-script")
 
-	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid})
-	if err != nil || code != http.StatusAccepted {
-		return h.fail("save-environment", fmt.Errorf("HTTP %d %s %v", code, data, err))
-	}
-	bodies = append(bodies, string(data))
-	ready, err := h.waitProjectReady(p.ID, 1, &bodies)
+	ready, err := h.saveEnvironment(p.ID, sid, 1, &bodies)
 	if err != nil {
 		return h.fail("env-v1", err)
 	}
-	var buildLog, proveLog string
+	var proveLog string
 	for _, st := range ready.Steps {
-		switch st.ID {
-		case "build":
-			buildLog = st.Log
-		case "prove":
+		if st.ID == "prove" {
 			proveLog = st.Log
 		}
 	}
-	// Pipeline step logs carry the builder's lines without step prefixes.
+	// The prover starts Docker before the start script and sees the port.
 	const dockerReady = "docker data volume ready"
-	if !strings.Contains(buildLog, dockerReady) || !strings.Contains(proveLog, dockerReady) || !strings.Contains(proveLog, "smoke") {
-		raw, _ := json.Marshal(ready.Steps)
-		return h.fail("env-v1", fmt.Errorf("build/prove logs lack docker or smoke steps: %.3000s", raw))
+	if !strings.Contains(proveLog, dockerReady) || len(ready.Envs) == 0 || !strings.Contains(ready.Envs[0].ProofLog, fmt.Sprintf("Ports: %d", previewPort)) {
+		raw, _ := json.Marshal(ready)
+		return h.fail("env-v1", fmt.Errorf("prove lacks docker or the port: %.3000s", raw))
 	}
-	h.pass("env-v1-built-and-proven-with-docker")
+	h.pass("env-v1-snapshot-proven-with-docker")
 
 	psid, err := h.startProjectSessionAndCheck(p.ID, 1, content)
 	if err != nil {

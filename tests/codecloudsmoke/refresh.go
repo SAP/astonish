@@ -8,10 +8,10 @@ import (
 
 func init() { register("refresh", refreshStage) }
 
-// refreshStage publishes to Env v1 and pushes commits from the host with no
-// API call: an app-only commit must only update the project's remote SHA;
-// a lockfile commit must make the daemon's refresh loop (5s interval in
-// run.sh) build, prove and publish Env v2 by itself.
+// refreshStage publishes to Env v1 and pushes a commit from the host with no
+// API call: the daemon's refresh loop (5s interval in run.sh) only records
+// the new tip and marks the project behind — it never rebuilds — and a new
+// project session still boots on Env v1 with its checkout on the new tip.
 func refreshStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
@@ -19,8 +19,7 @@ func refreshStage(h *harness) error {
 	}
 	var bodies []string
 	content := "hello-refresh-v1-" + randToken()
-	envYAML := "version: 1\ninstall:\n  - touch /root/.astonish-install-ran\nready:\n  - port: " + fmt.Sprint(previewPort) + "\n"
-	proj, origin, token, err := h.publishToEnv(content, envYAML, &bodies)
+	proj, origin, token, err := h.publishToEnv(content, &bodies)
 	if origin != "" {
 		h.created[origin] = true
 	}
@@ -30,62 +29,49 @@ func refreshStage(h *harness) error {
 	if err != nil {
 		return h.fail("publish-v1", err)
 	}
+	if proj.Behind {
+		return h.fail("publish-v1", fmt.Errorf("fresh project reported behind"))
+	}
 	h.pass("publish-v1")
 
-	appOnly := "hello-refresh-app-" + randToken()
-	head, err := hostCommit(proj.CloneURL, map[string]string{"index.html": appOnly + "\n"}, "smoke: app-only change")
+	next := "hello-refresh-next-" + randToken()
+	head, err := hostCommit(proj.CloneURL, map[string]string{"index.html": next + "\n", "package-lock.json": `{"lockfileVersion":3}` + "\n"}, "smoke: new commit")
 	if err != nil {
-		return h.fail("app-only-commit", err)
+		return h.fail("host-commit", err)
 	}
 	if _, err := h.waitProjectStatus(proj.ID, 2*time.Minute, &bodies, func(p *publishProject) bool { return p.RemoteSHA == head }); err != nil {
-		return h.fail("app-only-remote-sha", err)
+		return h.fail("remote-sha", err)
 	}
 	// Give a wrongly started rebuild a moment to show up.
 	time.Sleep(8 * time.Second)
 	seen, _, err := h.getProject(proj.ID)
 	if err != nil {
-		return h.fail("app-only-no-rebuild", err)
+		return h.fail("no-rebuild", err)
 	}
-	if seen.CurrentEnv != 1 || len(seen.Envs) != 1 || seen.Status != "ready" {
-		return h.fail("app-only-no-rebuild", fmt.Errorf("status %s env %d versions %d", seen.Status, seen.CurrentEnv, len(seen.Envs)))
+	if seen.CurrentEnv != 1 || len(seen.Envs) != 1 || seen.Status != "ready" || !seen.Behind || len(seen.Steps) != 5 {
+		return h.fail("no-rebuild", fmt.Errorf("status %s env %d versions %d behind %v steps %d", seen.Status, seen.CurrentEnv, len(seen.Envs), seen.Behind, len(seen.Steps)))
 	}
-	h.pass("app-only-push-updates-remote-sha-without-rebuild")
+	h.pass("commit-marks-behind-without-rebuild")
 
-	// The recipe lives in Astonish: only a lockfile change on the default
-	// branch rebuilds the environment.
-	head2, err := hostCommit(proj.CloneURL, map[string]string{"package-lock.json": `{"lockfileVersion":3,"smoke":"` + randToken() + `"}` + "\n"}, "smoke: lockfile change")
+	sid, err := h.startProjectSessionAndCheck(proj.ID, 1, next)
 	if err != nil {
-		return h.fail("lockfile-commit", err)
+		return h.fail("project-session-latest-code", err)
 	}
-	p2, err := h.waitProjectReady(proj.ID, 2, &bodies)
-	if err != nil {
-		return h.fail("auto-rebuild", err)
+	ok := "aligned-" + randToken()
+	if _, err := h.termExec(sid, "cd /root/workspace && [ \"$(git rev-parse HEAD)\" = "+head+" ] && test -f "+envMarker+" && echo "+ok, ok, 60*time.Second); err != nil {
+		return h.fail("project-session-latest-code", fmt.Errorf("checkout not on the default branch tip: %w", err))
 	}
-	if len(p2.Envs) < 2 || p2.Envs[0].Reason != "lockfile changed" || p2.Envs[0].CommitSHA != head2 || p2.Envs[1].Status != "superseded" || p2.Envs[0].RecipeRevision != p2.Envs[1].RecipeRevision || p2.Envs[0].RecipeRevision == 0 {
-		return h.fail("auto-rebuild", fmt.Errorf("envs %+v", p2.Envs))
-	}
-	h.pass("lockfile-push-rebuilds-env-v2")
-
-	sid, err := h.startProjectSessionAndCheck(proj.ID, 2, appOnly)
-	if err != nil {
-		return h.fail("project-session-v2", err)
-	}
-	ok := "v2-marker-" + randToken()
-	if _, err := h.termExec(sid, "test -f /root/workspace/package-lock.json && test -f /root/.astonish-install-ran && echo "+ok, ok, 60*time.Second); err != nil {
-		return h.fail("project-session-v2", fmt.Errorf("Env v2 does not carry the new commit: %w", err))
-	}
-	h.pass("project-session-v2-latest-page")
+	h.pass("new-session-env-v1-on-latest-commit")
 
 	if err := noTokenIn(bodies, token); err != nil {
 		return h.fail("no-token-in-api", err)
 	}
 	h.pass("no-token-in-api")
 
-	if code, err := h.deleteSession(sid); err != nil || code != http.StatusNoContent {
-		return h.fail("cleanup", fmt.Errorf("delete project session HTTP %d %v", code, err))
-	}
-	if code, err := h.deleteSession(origin); err != nil || code != http.StatusNoContent {
-		return h.fail("cleanup", fmt.Errorf("delete origin session HTTP %d %v", code, err))
+	for _, s := range []string{sid, origin} {
+		if code, err := h.deleteSession(s); err != nil || code != http.StatusNoContent {
+			return h.fail("cleanup", fmt.Errorf("delete session HTTP %d %v", code, err))
+		}
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {

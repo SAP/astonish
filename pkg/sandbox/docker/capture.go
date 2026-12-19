@@ -17,14 +17,28 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
-// captureUpperToHost streams `tar -cf -` of the overlay upper out of the
+// captureUpperToHostExcluding streams `tar -cf -` of the overlay upper out of the
 // container and extracts it on the host LayersDir (APFS/ext4), hashing the
 // tar stream in one pass.
 //
 // Doing this on the host avoids writing hundreds of thousands of files
 // through Colima virtiofs from inside the VM, which is what stalled and
 // then killed in-container capture.
-func (db *DockerBackend) captureUpperToHost(ctx context.Context, cname string, copied *atomic.Int64) (*sandbox.TemplateArtifact, error) {
+func (db *DockerBackend) captureUpperToHostExcluding(ctx context.Context, cname string, copied *atomic.Int64, exclude []string) (*sandbox.TemplateArtifact, error) {
+	return db.captureUpper(ctx, cname, copied, exclude)
+}
+
+// captureTarArgs builds the in-container tar argv for capturing the
+// overlay upper, skipping the given root-relative paths.
+func captureTarArgs(cname string, exclude []string) []string {
+	args := []string{"exec", cname, "tar", "--numeric-owner", "-C", mountUpper}
+	for _, e := range exclude {
+		args = append(args, "--exclude=./"+e)
+	}
+	return append(args, "-cf", "-", ".")
+}
+
+func (db *DockerBackend) captureUpper(ctx context.Context, cname string, copied *atomic.Int64, exclude []string) (*sandbox.TemplateArtifact, error) {
 	builderID := fmt.Sprintf("%d", time.Now().UnixNano())
 	staging := filepath.Join(db.cfg.LayersDir, "__staging-"+builderID)
 	rootfs := filepath.Join(staging, "rootfs")
@@ -38,9 +52,7 @@ func (db *DockerBackend) captureUpperToHost(ctx context.Context, cname string, c
 		}
 	}()
 
-	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath,
-		"exec", cname,
-		"tar", "--numeric-owner", "-C", mountUpper, "-cf", "-", ".")
+	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, captureTarArgs(cname, exclude)...) // #nosec G204 -- fixed runtime binary, validated excludes
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

@@ -34,8 +34,8 @@ func (h *harness) projectRecipe(id string) (*projectRecipeView, error) {
 	return &out, json.Unmarshal(data, &out)
 }
 
-func (h *harness) putRecipe(id, yaml, script string) (int, recipeRevision, string, error) {
-	code, data, err := h.request(http.MethodPut, "/api/code/projects/"+id+"/recipe", map[string]string{"recipeYaml": yaml, "startScript": script, "note": "smoke edit"})
+func (h *harness) putStartScript(id, script string) (int, recipeRevision, string, error) {
+	code, data, err := h.request(http.MethodPut, "/api/code/projects/"+id+"/recipe", map[string]string{"startScript": script, "note": "smoke edit"})
 	var out struct {
 		Revision recipeRevision `json:"revision"`
 	}
@@ -91,11 +91,12 @@ func (h *harness) repoUntouched(cloneURL, refsBefore, mainBefore string) error {
 	return nil
 }
 
-// recipeStage imports a repository that still carries a legacy
-// .astonish/env.yaml: it is imported once as revision 1 and never written
-// back. An API edit makes revision 2, invalid YAML is rejected, Rebuild
-// builds Env v2 with revision 2, and restoring revision 1 makes revision 3.
-func recipeStage(h *harness) error {
+// startScriptStage imports a repository with a legacy
+// .astonish/start-services.sh (imported once as revision 1), saves Env v1
+// from a session, then edits the start script in Project settings: a new
+// session runs the edited script with no rebuild, restore makes a new
+// revision, and the repository is never written to.
+func startScriptStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
 		return nil
@@ -105,11 +106,9 @@ func recipeStage(h *harness) error {
 	if err != nil {
 		return h.fail("connect", err)
 	}
-	content := "hello-recipe-" + randToken()
-	legacy := fmt.Sprintf("version: 1\nready:\n  - port: %d\n", previewPort)
+	content := "hello-start-" + randToken()
 	p, _, err := h.importRepo(map[string]string{
 		"index.html":                  content + "\n",
-		".astonish/env.yaml":          legacy,
 		".astonish/start-services.sh": startServicesScript() + "\n",
 	}, &bodies)
 	if p != nil {
@@ -119,31 +118,12 @@ func recipeStage(h *harness) error {
 		return h.fail("import", err)
 	}
 	refsBefore, _ := exec.Command("git", "ls-remote", p.CloneURL).Output()
-
 	r1, err := h.projectRecipe(p.ID)
-	if err != nil || r1.Current == nil || r1.Current.Revision != 1 || r1.Current.Source != "imported" || r1.Current.RecipeYAML != legacy || !strings.Contains(r1.Current.StartScript, "http.server") {
+	if err != nil || r1.Current == nil || r1.Current.Revision != 1 || r1.Current.Source != "imported" || r1.Current.RecipeYAML != "" || !strings.Contains(r1.Current.StartScript, "http.server") {
 		return h.fail("legacy-imported-rev1", fmt.Errorf("%+v %v", r1, err))
 	}
-	h.pass("legacy-imported-rev1")
+	h.pass("legacy-start-script-imported-rev1")
 
-	edited := fmt.Sprintf("version: 1\ninstall:\n  - touch /root/.astonish-recipe-rev2\nready:\n  - port: %d\nsmoke:\n  - port: %d\n    path: /\n    expect: %s\n", previewPort, previewPort, content)
-	code, rev, body, err := h.putRecipe(p.ID, edited, startServicesScript()+"\n")
-	if err != nil || code != http.StatusOK || rev.Revision != 2 || rev.Source != "settings" {
-		return h.fail("edit-rev2", fmt.Errorf("HTTP %d %s %v", code, body, err))
-	}
-	bodies = append(bodies, body)
-	h.pass("edit-rev2")
-
-	if code, _, body, _ := h.putRecipe(p.ID, "version: 99\n", ""); code != http.StatusBadRequest || !strings.Contains(body, "version") {
-		return h.fail("invalid-400", fmt.Errorf("HTTP %d %s", code, body))
-	}
-	if cur, _ := h.projectRecipe(p.ID); cur == nil || cur.Current == nil || cur.Current.Revision != 2 {
-		return h.fail("invalid-400", fmt.Errorf("invalid recipe changed the current revision: %+v", cur))
-	}
-	h.pass("invalid-400")
-
-	// Rebuild needs an environment: the first build uses revision 2 via
-	// Save from a step session; then a manual Rebuild after editing again.
 	start, err := h.startSetup(p.ID, "environment", &bodies)
 	if err != nil {
 		return h.fail("env-v1", err)
@@ -152,68 +132,65 @@ func recipeStage(h *harness) error {
 	if err := h.waitRunning(sid, 180*time.Second); err != nil {
 		return h.fail("env-v1", err)
 	}
-	// The daemon put revision 2 in the session's recipe dir.
-	if _, err := h.termExec(sid, "grep -q astonish-recipe-rev2 "+recipeDir+"/env.yaml && test -x "+recipeDir+"/start-services.sh && echo PUSHED-OK", "PUSHED-OK", 60*time.Second); err != nil {
-		return h.fail("env-v1", fmt.Errorf("revision 2 not in the session recipe dir: %w", err))
+	// The daemon put revision 1 in the session's recipe dir.
+	if _, err := h.termExec(sid, "grep -q http.server "+recipeDir+"/start-services.sh && test -x "+recipeDir+"/start-services.sh && echo PUSHED-OK", "PUSHED-OK", 60*time.Second); err != nil {
+		return h.fail("env-v1", fmt.Errorf("revision 1 not in the session recipe dir: %w", err))
 	}
-	if code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/environment", map[string]string{"sessionId": sid}); err != nil || code != http.StatusAccepted {
-		return h.fail("env-v1", fmt.Errorf("save HTTP %d %s %v", code, data, err))
-	}
-	v1, err := h.waitProjectReady(p.ID, 1, &bodies)
+	v1, err := h.saveEnvironment(p.ID, sid, 1, &bodies)
 	if err != nil {
 		return h.fail("env-v1", err)
 	}
-	if v1.Envs[0].RecipeRevision != 2 {
-		return h.fail("env-v1", fmt.Errorf("Env v1 recipe revision %d", v1.Envs[0].RecipeRevision))
+	if v1.Envs[0].RecipeRevision != 1 {
+		return h.fail("env-v1", fmt.Errorf("Env v1 start script revision %d", v1.Envs[0].RecipeRevision))
 	}
-	h.pass("env-v1-uses-rev2")
+	h.pass("env-v1-uses-rev1")
 
-	edited3 := strings.Replace(edited, "astonish-recipe-rev2", "astonish-recipe-rev3", 1)
-	if code, rev, body, err := h.putRecipe(p.ID, edited3, startServicesScript()+"\n"); err != nil || code != http.StatusOK || rev.Revision != 3 {
-		return h.fail("edit-rev3", fmt.Errorf("HTTP %d %s %v", code, body, err))
+	edited := startServicesScript() + "\ntouch /root/.cc-start-rev2\n"
+	code, rev, body, err := h.putStartScript(p.ID, edited)
+	if err != nil || code != http.StatusOK || rev.Revision != 2 || rev.Source != "settings" {
+		return h.fail("edit-rev2", fmt.Errorf("HTTP %d %s %v", code, body, err))
 	}
-	if code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); err != nil || code != http.StatusAccepted {
-		return h.fail("rebuild-rev3", fmt.Errorf("HTTP %d %s %v", code, data, err))
-	}
-	v2, err := h.waitProjectReady(p.ID, 2, &bodies)
-	if err != nil {
-		return h.fail("rebuild-rev3", err)
-	}
-	if v2.Envs[0].Version != 2 || v2.Envs[0].RecipeRevision != 3 {
-		return h.fail("rebuild-rev3", fmt.Errorf("envs %+v", v2.Envs))
-	}
-	psid, err := h.startProjectSessionAndCheck(p.ID, 2, content)
-	if err != nil {
-		return h.fail("rebuild-rev3", err)
-	}
-	if _, err := h.termExec(psid, "test -f /root/.astonish-recipe-rev3 && test -f "+recipeDir+"/start-services.sh && echo REV3-OK", "REV3-OK", 60*time.Second); err != nil {
-		return h.fail("rebuild-rev3", err)
-	}
-	h.pass("rebuild-env-v2-rev3-serves-page")
+	bodies = append(bodies, body)
+	h.pass("edit-rev2")
 
-	if err := h.repoUntouched(p.CloneURL, string(refsBefore), ""); err != nil {
-		return h.fail("repo-untouched", err)
+	psid, err := h.startProjectSessionAndCheck(p.ID, 1, content)
+	if err != nil {
+		return h.fail("new-session-runs-rev2", err)
 	}
-	h.pass("repo-untouched")
+	if _, err := h.termExec(psid, "test -f /root/.cc-start-rev2 && grep -q cc-start-rev2 "+recipeDir+"/start-services.sh && echo REV2-OK", "REV2-OK", 60*time.Second); err != nil {
+		return h.fail("new-session-runs-rev2", err)
+	}
+	if cur, _, _ := h.getProject(p.ID); cur == nil || cur.CurrentEnv != 1 || len(cur.Envs) != 1 {
+		return h.fail("new-session-runs-rev2", fmt.Errorf("editing the start script rebuilt: %+v", cur))
+	}
+	h.pass("new-session-runs-rev2-without-rebuild")
 
 	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/recipe/revisions/1/restore", nil)
 	var restored struct {
 		Revision recipeRevision `json:"revision"`
 	}
 	_ = json.Unmarshal(data, &restored)
-	if err != nil || code != http.StatusOK || restored.Revision.Revision != 4 || restored.Revision.Source != "restored" || restored.Revision.RecipeYAML != legacy {
+	if err != nil || code != http.StatusOK || restored.Revision.Revision != 3 || restored.Revision.Source != "restored" || strings.Contains(restored.Revision.StartScript, "cc-start-rev2") {
 		return h.fail("restore", fmt.Errorf("HTTP %d %s %v", code, data, err))
 	}
-	if cur, _ := h.projectRecipe(p.ID); cur == nil || cur.Current == nil || cur.Current.Revision != 4 || len(cur.Revisions) != 4 {
+	if cur, _ := h.projectRecipe(p.ID); cur == nil || cur.Current == nil || cur.Current.Revision != 3 || len(cur.Revisions) != 3 {
 		return h.fail("restore", fmt.Errorf("history %+v", cur))
 	}
-	h.pass("restore-rev1-as-rev4")
+	h.pass("restore-rev1-as-rev3")
+
+	if err := h.repoUntouched(p.CloneURL, string(refsBefore), ""); err != nil {
+		return h.fail("repo-untouched", err)
+	}
+	h.pass("repo-untouched")
+	if code, data, _ := h.request(http.MethodPost, "/api/code/projects/"+p.ID+"/rebuild", nil); code != http.StatusGone {
+		return h.fail("rebuild-gone", fmt.Errorf("HTTP %d %s", code, data))
+	}
+	h.pass("rebuild-gone")
 
 	if err := noTokenIn(bodies, token); err != nil {
 		return h.fail("no-token-in-api", err)
 	}
 	h.pass("no-token-in-api")
-
 	for _, s := range []string{sid, psid} {
 		if code, err := h.deleteSession(s); err != nil || code != http.StatusNoContent {
 			return h.fail("cleanup", fmt.Errorf("delete session HTTP %d %v", code, err))

@@ -23,7 +23,7 @@ function project(setup: CodeProject['setup']): CodeProject {
 }
 
 describe('SetupSteps', () => {
-  it('lists the five steps with advice badges and a monorepo summary', () => {
+  it('lists the three steps with advice badges and a monorepo summary', () => {
     const p = project({
       repoMap: {
         fileCount: 10, shape: 'multi', hasAgentsMd: false, hasRecipe: false, hasStartScript: false,
@@ -31,28 +31,29 @@ describe('SetupSteps', () => {
       },
       steps: [
         step('understand'), step('environment'), step('preview', { advice: 'optional' }),
-        step('checks', { advice: 'after_environment' }), step('refresh', { advice: 'after_environment' }),
       ],
     })
     render(<SetupSteps project={p} onStart={vi.fn()} onOpenSession={vi.fn()} />)
+    for (const id of ['understand', 'environment', 'preview']) expect(screen.getByTestId(`setup-step-${id}`)).toBeInTheDocument()
     expect(screen.getByText('Get started')).toBeInTheDocument()
     expect(screen.getByText(/Code is ready — open a session/)).toBeInTheDocument()
     expect(screen.getByTestId('repo-summary')).toHaveTextContent('2 projects · go, node · 1 service')
     expect(within(screen.getByTestId('setup-step-understand')).getByText('Recommended')).toBeInTheDocument()
     expect(within(screen.getByTestId('setup-step-preview')).getByText('Optional')).toBeInTheDocument()
-    expect(within(screen.getByTestId('setup-step-checks')).getByText('After the environment')).toBeInTheDocument()
+    expect(screen.queryByTestId('setup-step-checks')).toBeNull()
+    expect(screen.queryByTestId('setup-step-refresh')).toBeNull()
   })
 
-  it('marks every step but Understand as not needed for a docs repo', () => {
+  it('marks the preview as not needed for a docs repo; the environment stays optional', () => {
     const p = project({
       repoMap: { fileCount: 3, shape: 'docs', hasAgentsMd: false, hasRecipe: false, hasStartScript: false },
       steps: [
-        step('understand'), step('environment', { advice: 'not_needed' }), step('preview', { advice: 'not_needed' }),
-        step('checks', { advice: 'not_needed' }), step('refresh', { advice: 'not_needed' }),
+        step('understand'), step('environment', { advice: 'optional' }), step('preview', { advice: 'not_needed' }),
       ],
     })
     render(<SetupSteps project={p} onStart={vi.fn()} onOpenSession={vi.fn()} />)
-    expect(screen.getAllByText('Not needed for this repo')).toHaveLength(4)
+    expect(screen.getAllByText('Not needed for this repo')).toHaveLength(1)
+    expect(within(screen.getByTestId('setup-step-environment')).getByText('Optional')).toBeInTheDocument()
     expect(screen.getByTestId('repo-summary')).toHaveTextContent('Documentation')
   })
 

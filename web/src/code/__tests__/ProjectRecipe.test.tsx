@@ -15,7 +15,7 @@ function project(partial: Partial<CodeProject> = {}): CodeProject {
 }
 
 function rev(revision: number, partial: Partial<CodeRecipeRevision> = {}): CodeRecipeRevision {
-  return { revision, recipeYaml: `version: 1\n# r${revision}\n`, startScript: '', source: 'settings', author: 'alice', createdAt: now, ...partial }
+  return { revision, recipeYaml: '', startScript: `#!/bin/sh\n# r${revision}\n`, source: 'settings', author: 'alice', createdAt: now, ...partial }
 }
 
 function api(recipe: CodeProjectRecipe) {
@@ -28,55 +28,57 @@ function api(recipe: CodeProjectRecipe) {
 
 describe('recipeSourceLabel', () => {
   it('labels every source', () => {
-    expect(recipeSourceLabel({ source: 'session' })).toBe('from setup session')
+    expect(recipeSourceLabel({ source: 'session' })).toBe('from saved session')
     expect(recipeSourceLabel({ source: 'settings' })).toBe('edited in settings')
     expect(recipeSourceLabel({ source: 'imported' })).toBe('imported from repository')
-    expect(recipeSourceLabel({ source: 'detected' })).toBe('detected')
     expect(recipeSourceLabel({ source: 'restored', note: 'restored from r3' })).toBe('restored from r3')
   })
 })
 
-describe('ProjectRecipe', () => {
+describe('ProjectRecipe (Start script)', () => {
   it('shows a skeleton while loading and an error with Retry', async () => {
     const a = api({ current: null, revisions: [] })
     a.get.mockReturnValueOnce(new Promise(() => {}))
-    const { unmount } = render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
+    const { unmount } = render(<ProjectRecipe project={project()} api={a} />)
     expect(screen.getByTestId('project-recipe-loading')).toBeInTheDocument()
     unmount()
 
     const b = api({ current: null, revisions: [] })
     b.get.mockRejectedValueOnce(new Error('boom'))
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={b} />)
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the recipe: boom")
+    render(<ProjectRecipe project={project()} api={b} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the start script: boom")
     await userEvent.click(screen.getByRole('button', { name: /Retry/ }))
     expect(await screen.findByTestId('project-recipe-empty')).toBeInTheDocument()
   })
 
-  it('empty state opens the editor on a version 1 template', async () => {
+  it('empty state opens the editor on a start script template', async () => {
     const a = api({ current: null, revisions: [] })
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
-    expect(await screen.findByText('No recipe yet — start ‘Set up the environment’ or write one here.')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /Write recipe/ }))
-    expect(screen.getByLabelText('env.yaml')).toHaveValue('version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n')
+    render(<ProjectRecipe project={project()} api={a} />)
+    expect(screen.getByRole('heading', { name: 'Start script' })).toBeInTheDocument()
+    expect(await screen.findByText('No start script — sessions start without services.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Write start script/ }))
+    expect((screen.getByLabelText('start-services.sh') as HTMLTextAreaElement).value).toContain('astonish-service start web --port 5173')
+    expect(screen.queryByLabelText('env.yaml')).toBeNull()
   })
 
-  it('shows the current revision with source, author and both files', async () => {
+  it('shows the current revision with source, author and the script; no Rebuild', async () => {
     const a = api({ current: rev(2, { source: 'session', startScript: 'npm run dev &\n' }), revisions: [rev(2, { source: 'session' }), rev(1)] })
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
-    expect(await screen.findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from setup session · alice')
-    expect(screen.getByTestId('project-recipe-yaml')).toHaveTextContent('# r2')
+    render(<ProjectRecipe project={project()} api={a} />)
+    expect(await screen.findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from saved session · alice')
     expect(screen.getByTestId('project-recipe-script')).toHaveTextContent('npm run dev &')
+    expect(screen.queryByTestId('project-recipe-yaml')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Rebuild/ })).toBeNull()
   })
 
-  it('says when there is no start script', async () => {
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={api({ current: rev(1), revisions: [rev(1)] })} />)
-    expect(await screen.findByText('No start script')).toBeInTheDocument()
+  it('says when the current script is empty', async () => {
+    render(<ProjectRecipe project={project()} api={api({ current: rev(1, { startScript: '' }), revisions: [rev(1)] })} />)
+    expect(await screen.findByText('Empty — sessions start without services.')).toBeInTheDocument()
   })
 
   it('edits and saves a new revision; Save is disabled while unchanged', async () => {
     const a = api({ current: rev(1), revisions: [rev(1)] })
     a.save.mockResolvedValue({ revision: rev(2), changed: true })
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
+    render(<ProjectRecipe project={project()} api={a} />)
     await userEvent.click(await screen.findByRole('button', { name: /Edit/ }))
     const editor = screen.getByTestId('project-recipe-editor')
     const save = within(editor).getByRole('button', { name: /^Save$/ })
@@ -86,31 +88,29 @@ describe('ProjectRecipe', () => {
     expect(save).toBeEnabled()
     a.get.mockResolvedValue({ current: rev(2), revisions: [rev(2), rev(1)] })
     await userEvent.click(save)
-    await waitFor(() => expect(a.save).toHaveBeenCalledWith('p1', { recipeYaml: 'version: 1\n# r1\n', startScript: 'echo hi', note: 'add start' }))
-    expect(await screen.findByTestId('project-recipe-message')).toHaveTextContent('Saved revision 2')
+    await waitFor(() => expect(a.save).toHaveBeenCalledWith('p1', { startScript: '#!/bin/sh\n# r1\necho hi', note: 'add start' }))
+    expect(await screen.findByTestId('project-recipe-message')).toHaveTextContent('Saved revision 2 — applies to new sessions')
     expect(await screen.findByTestId('project-recipe-header')).toHaveTextContent('Revision 2')
   })
 
   it('reports No changes when the server keeps the revision', async () => {
     const a = api({ current: rev(1), revisions: [rev(1)] })
     a.save.mockResolvedValue({ revision: rev(1), changed: false })
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
+    render(<ProjectRecipe project={project()} api={a} />)
     await userEvent.click(await screen.findByRole('button', { name: /Edit/ }))
     await userEvent.type(screen.getByLabelText('start-services.sh'), ' ')
     await userEvent.click(screen.getByRole('button', { name: /^Save$/ }))
     expect(await screen.findByTestId('project-recipe-message')).toHaveTextContent('No changes')
   })
 
-  it('shows the server validation message under the YAML and stays in the editor', async () => {
+  it('shows a 400 under the script and stays in the editor', async () => {
     const a = api({ current: rev(1), revisions: [rev(1)] })
-    a.save.mockRejectedValue(new CodeApiError('parse env.yaml: unsupported version 99', 400))
-    render(<ProjectRecipe project={project()} onRebuild={vi.fn()} api={a} />)
+    a.save.mockRejectedValue(new CodeApiError('start-services.sh is larger than 256 KiB', 400))
+    render(<ProjectRecipe project={project()} api={a} />)
     await userEvent.click(await screen.findByRole('button', { name: /Edit/ }))
-    const yaml = screen.getByLabelText('env.yaml')
-    await userEvent.clear(yaml)
-    await userEvent.type(yaml, 'version: 99')
+    await userEvent.type(screen.getByLabelText('start-services.sh'), 'x')
     await userEvent.click(screen.getByRole('button', { name: /^Save$/ }))
-    expect(await screen.findByTestId('project-recipe-save-error')).toHaveTextContent('unsupported version 99')
+    expect(await screen.findByTestId('project-recipe-save-error')).toHaveTextContent('256 KiB')
     expect(screen.getByTestId('project-recipe-editor')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Cancel/ }))
     expect(screen.getByTestId('project-recipe-view')).toBeInTheDocument()
@@ -120,7 +120,7 @@ describe('ProjectRecipe', () => {
     const a = api({ current: rev(2), revisions: [rev(2), rev(1, { source: 'imported', note: 'imported from main@abc1234' })] })
     a.restore.mockResolvedValue({ revision: rev(3, { source: 'restored', note: 'restored from r1' }), changed: true })
     const p = project({ envs: [{ version: 2, status: 'proven', sizeBytes: 1, createdAt: now, recipeRevision: 2 }, { version: 1, status: 'superseded', sizeBytes: 1, createdAt: now, recipeRevision: 1 }] })
-    render(<ProjectRecipe project={p} onRebuild={vi.fn()} api={a} />)
+    render(<ProjectRecipe project={p} api={a} />)
     await userEvent.click(await screen.findByRole('button', { name: /History \(2\)/ }))
     const r1 = screen.getByTestId('project-recipe-rev-1')
     expect(r1).toHaveTextContent('imported from repository')
@@ -133,18 +133,5 @@ describe('ProjectRecipe', () => {
     await waitFor(() => expect(a.restore).toHaveBeenCalledWith('p1', 1))
     expect(await screen.findByTestId('project-recipe-message')).toHaveTextContent('Restored r1 as revision 3')
     expect(await screen.findByTestId('project-recipe-header')).toHaveTextContent('Revision 3 · restored from r1')
-  })
-
-  it('Rebuild with revision N calls onRebuild and follows the env card rule', async () => {
-    const onRebuild = vi.fn().mockResolvedValue(undefined)
-    const a = api({ current: rev(3), revisions: [rev(3)] })
-    const { unmount } = render(<ProjectRecipe project={project()} onRebuild={onRebuild} api={a} />)
-    await userEvent.click(await screen.findByRole('button', { name: /Rebuild with revision 3/ }))
-    expect(onRebuild).toHaveBeenCalled()
-    unmount()
-    render(<ProjectRecipe project={project({ currentEnv: 0 })} onRebuild={onRebuild} api={a} />)
-    const button = await screen.findByRole('button', { name: /Rebuild with revision 3/ })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title', 'Available after the first environment is proven')
   })
 })

@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react'
 import { AlertCircle, Check, ExternalLink, GitBranch, Loader2, Rocket } from 'lucide-react'
 
 import {
-  codeStepLabel, completeSetupStep, getCodeProject, saveEnvironment,
+  codeStepLabel, completeSetupStep, getCodeProject,
   type CodeProject, type CodeSetupStep,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
+import SaveEnvironmentDialog from './SaveEnvironmentDialog'
 
 export interface SetupBannerProps {
   sessionId: string
@@ -32,8 +33,9 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // Recipe revision and env version of the last Save in this banner.
-  const [saved, setSaved] = useState<{ revision: number; env: number } | null>(null)
+  // Env version the last Save in this banner is building.
+  const [savedEnv, setSavedEnv] = useState<number | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -53,7 +55,7 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
 
   const step = project?.setup?.steps.find(s => s.sessionId === sessionId)
   if (!project || !step) return null
-  const savesEnv = step.id === 'environment' || step.id === 'checks'
+  const savesEnv = step.id === 'environment'
   const done = step.status === 'done'
   // Pipeline state only concerns this banner when it is an environment run.
   const envRun = project.pipeline === 'environment' && project.steps.length > 0
@@ -65,20 +67,12 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
   const prUrl = step.prUrl
   const prNumber = step.prNumber
 
-  const save = async () => {
-    setBusy(true)
+  const onSaved = (next: CodeProject) => {
+    const env = Math.max(next.currentEnv, ...(next.envs ?? []).filter(v => v.status !== 'building').map(v => v.version)) + 1
+    setProject(next)
+    setSavedEnv(env)
     setError(null)
     setMessage(null)
-    try {
-      const next = await saveEnvironment(projectId, sessionId)
-      const env = Math.max(next.currentEnv, ...(next.envs ?? []).filter(v => v.status !== 'building').map(v => v.version)) + 1
-      setProject(next)
-      setSaved(next.recipeRevision ? { revision: next.recipeRevision, env } : null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
   }
 
   const markDone = async () => {
@@ -115,12 +109,12 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
           {running ? (
             <span className="inline-flex items-center gap-1 text-muted-foreground" data-testid="setup-banner-building">
               <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              {saved ? `Recipe revision ${saved.revision} saved · building Env v${saved.env}` : 'Building environment'}
+              {savedEnv ? `Saving snapshot · building Env v${savedEnv}` : 'Saving environment'}
               {runningStep ? ` — ${codeStepLabel(runningStep.id)}` : '…'}
             </span>
           ) : savesEnv ? (
-            <Button size="sm" variant={done ? 'ghost' : 'outline'} onClick={() => { void save() }} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : 'Store the recipe in Astonish and build the environment from the default branch'}>
-              {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Rocket className="size-3.5" aria-hidden />}
+            <Button size="sm" variant={done ? 'ghost' : 'outline'} onClick={() => setDialogOpen(true)} disabled={busy || streaming} title={streaming ? 'Wait for the agent to finish' : 'Save a snapshot of this session as the project environment'}>
+              <Rocket className="size-3.5" aria-hidden />
               {done ? 'Save again' : 'Save as environment'}
             </Button>
           ) : done ? (
@@ -146,6 +140,9 @@ export default function SetupBanner({ sessionId, projectId, refreshSignal, strea
         <p className="text-muted-foreground" data-testid="setup-banner-note">{message || step.note}</p>
       )}
       {error && <p className="text-destructive" role="alert">{error}</p>}
+      {dialogOpen && (
+        <SaveEnvironmentDialog projectId={projectId} sessionId={sessionId} open={dialogOpen} onOpenChange={setDialogOpen} onSaved={onSaved} />
+      )}
     </div>
   )
 }

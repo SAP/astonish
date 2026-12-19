@@ -208,7 +208,7 @@ func TestCodeSecretGateAndProvide(t *testing.T) {
 	}
 }
 
-func TestCodeSecretsReachProverNotBuilder(t *testing.T) {
+func TestCodeSecretsForbiddenInSnapshotAndPushedToProver(t *testing.T) {
 	personal, team := codeSecretStoresFixture(t)
 	e, p := newCodeSetupEnv(t)
 	e.putSecrets(t, p.ID, codeSecretTestReqs())
@@ -217,28 +217,22 @@ func TestCodeSecretsReachProverNotBuilder(t *testing.T) {
 	savedJob := codeJobSecretStoresFn
 	t.Cleanup(func() { codeJobSecretStoresFn = savedJob })
 	codeJobSecretStoresFn = func(context.Context) (store.CredentialStore, store.CredentialStore) { return personal, team }
-	var built, proved envbuilder.Options
-	innerBuild, innerProve := codeEnvBuildFn, codeEnvProveWithFn
-	codeEnvBuildFn = func(ctx context.Context, o envbuilder.Options) (*envbuilder.BuildResult, error) {
-		built = o
-		o.Forbidden = []string{codeProjectTestToken}
-		return innerBuild(ctx, o)
+	var snapped sandbox.SnapshotOptions
+	e.backend.SnapshotFn = func(_ string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error) {
+		snapped = o
+		return &sandbox.TemplateArtifact{LayerID: "layer-s", SizeBytes: 1}, nil
 	}
-	codeEnvProveWithFn = func(ctx context.Context, o envbuilder.Options, chain []string) (envbuilder.ProofResult, error) {
+	var proved envbuilder.Options
+	codeEnvProveSnapshotFn = func(ctx context.Context, o envbuilder.Options, chain []string) (envbuilder.ProofResult, error) {
 		proved = o
-		return envbuilder.ProofResult{Log: "ready " + codeSecretTestKey}, nil
+		return envbuilder.ProofResult{Log: "ran " + codeSecretTestKey, Warnings: []string{"start script printed " + codeSecretTestKey}}, nil
 	}
-	_ = innerProve
 	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
-	e.writeRecipe(sid, codeSetupRecipe, "")
 	e.saveEnv(t, p.ID, sid)
 	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if built.Secrets != nil {
-		t.Fatal("builder received secrets")
-	}
-	joined := strings.Join(built.Forbidden, "\n")
+	joined := strings.Join(snapped.Forbidden, "\n")
 	if !strings.Contains(joined, codeSecretTestKey) || !strings.Contains(joined, "file-secret-abcdef") || !strings.Contains(joined, codeProjectTestToken) {
-		t.Fatalf("forbidden %q", built.Forbidden)
+		t.Fatalf("snapshot forbidden %q", snapped.Forbidden)
 	}
 	if proved.Secrets == nil || proved.Secrets.Env["SMOKE_API_KEY"] != codeSecretTestKey || len(proved.Secrets.Files) != 1 || proved.Secrets.Files[0].Content != codeSecretTestFile {
 		t.Fatalf("prover secrets %+v", proved.Secrets)

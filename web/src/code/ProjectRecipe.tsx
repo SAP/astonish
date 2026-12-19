@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight, Loader2, Pencil, RefreshCw, RotateCcw, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Loader2, Pencil, RotateCcw, X } from 'lucide-react'
 
 import {
   getProjectRecipe, restoreRecipeRevision, saveProjectRecipe,
@@ -14,26 +14,24 @@ import { formatTimeAgo } from '@/components/fleet/fleetUtils'
 
 export interface ProjectRecipeProps {
   project: CodeProject
-  /** Starts a rebuild; rejects with the server error to show inline. */
-  onRebuild: () => Promise<void>
   /** Injectable for tests. */
   api?: {
     get: (id: string) => Promise<CodeProjectRecipe>
-    save: (id: string, r: { recipeYaml: string; startScript: string; note?: string }) => Promise<CodeRecipeSaveResult>
+    save: (id: string, r: { startScript: string; note?: string }) => Promise<CodeRecipeSaveResult>
     restore: (id: string, revision: number) => Promise<CodeRecipeSaveResult>
   }
 }
 
 const DEFAULT_API = { get: getProjectRecipe, save: saveProjectRecipe, restore: restoreRecipeRevision }
 
-const TEMPLATE = 'version: 1\ninstall:\n  - npm ci\nready:\n  - port: 5173\n'
+const TEMPLATE = '#!/bin/sh\n# Start services for new sessions (idempotent)\n# astonish-service start web --port 5173 -- npm run dev -- --host 0.0.0.0\n'
 
 const CODE_CLASS = 'max-h-72 overflow-auto rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground whitespace-pre'
 
 /** Human label of where a revision came from. */
 export function recipeSourceLabel(r: Pick<CodeRecipeRevision, 'source' | 'note'>): string {
   const labels: Record<CodeRecipeSource, string> = {
-    session: 'from setup session',
+    session: 'from saved session',
     settings: 'edited in settings',
     imported: 'imported from repository',
     detected: 'detected',
@@ -46,23 +44,15 @@ export function recipeSourceLabel(r: Pick<CodeRecipeRevision, 'source' | 'note'>
   return labels[r.source] ?? r.source
 }
 
-/** Same rule as the Environment versions card. */
-function rebuildBlockedReason(project: CodeProject): string | null {
-  if (project.status === 'publishing') return 'A pipeline is already running'
-  if (project.currentEnv <= 0) return 'Available after the first environment is proven'
-  return null
-}
-
 type Load =
   | { kind: 'loading' }
   | { kind: 'error'; message: string }
   | { kind: 'ready'; recipe: CodeProjectRecipe }
 
-/** Project settings card: the environment recipe stored in Astonish, its history and Rebuild. */
-export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }: ProjectRecipeProps) {
+/** Project settings card: the optional start script stored in Astonish and its history. */
+export default function ProjectRecipe({ project, api = DEFAULT_API }: ProjectRecipeProps) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [editing, setEditing] = useState(false)
-  const [yaml, setYaml] = useState('')
   const [script, setScript] = useState('')
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
@@ -71,7 +61,6 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
   const [historyOpen, setHistoryOpen] = useState(false)
   const [confirmRestore, setConfirmRestore] = useState<number | null>(null)
   const [restoring, setRestoring] = useState(false)
-  const [rebuilding, setRebuilding] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const fetchRecipe = useCallback(async () => {
@@ -90,23 +79,22 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
   const revisions = load.kind === 'ready' ? load.recipe.revisions : []
 
   const startEdit = () => {
-    setYaml(current?.recipeYaml ?? TEMPLATE)
-    setScript(current?.startScript ?? '')
+    setScript(current?.startScript || TEMPLATE)
     setNote('')
     setSaveError(null)
     setMessage(null)
     setEditing(true)
   }
 
-  const changed = !current || yaml !== current.recipeYaml || script !== current.startScript
+  const changed = !current || script !== current.startScript
 
   const save = async () => {
     setSaving(true)
     setSaveError(null)
     setMessage(null)
     try {
-      const res = await api.save(project.id, { recipeYaml: yaml, startScript: script, note: note.trim() || undefined })
-      setMessage(res.changed ? `Saved revision ${res.revision.revision}` : 'No changes')
+      const res = await api.save(project.id, { startScript: script, note: note.trim() || undefined })
+      setMessage(res.changed ? `Saved revision ${res.revision.revision} — applies to new sessions` : 'No changes')
       setEditing(false)
       await fetchRecipe()
     } catch (err) {
@@ -132,19 +120,6 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
     }
   }
 
-  const rebuild = async () => {
-    setRebuilding(true)
-    setActionError(null)
-    try {
-      await onRebuild()
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setRebuilding(false)
-    }
-  }
-
-  const blocked = rebuildBlockedReason(project)
   const envsByRevision = new Map<number, number[]>()
   for (const e of project.envs ?? []) {
     if (!e.recipeRevision) continue
@@ -154,21 +129,15 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
   return (
     <section className="space-y-3 rounded-xl border border-border px-4 py-3" aria-labelledby="project-recipe-heading" data-testid="project-recipe">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="project-recipe-heading" className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Environment recipe</h2>
+        <h2 id="project-recipe-heading" className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Start script</h2>
         {load.kind === 'ready' && current && !editing && (
-          <span className="inline-flex items-center gap-1">
-            <Button size="sm" variant="ghost" onClick={startEdit}>
-              <Pencil aria-hidden /> Edit
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => { void rebuild() }} disabled={blocked !== null || rebuilding} title={blocked ?? undefined}>
-              {rebuilding ? <Loader2 className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
-              Rebuild with revision {current.revision}
-            </Button>
-          </span>
+          <Button size="sm" variant="ghost" onClick={startEdit}>
+            <Pencil aria-hidden /> Edit
+          </Button>
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        Stored in Astonish, not in the repository. Environments are built from the default branch with this recipe.
+        Optional. Stored in Astonish, not in the repository. New sessions run it (after Docker and secrets) to start services; edits apply to new sessions without saving a new environment.
       </p>
 
       {load.kind === 'loading' && (
@@ -180,7 +149,7 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
 
       {load.kind === 'error' && (
         <div className="flex items-center gap-2 text-xs" role="alert">
-          <span className="text-destructive">Couldn't load the recipe: {load.message}</span>
+          <span className="text-destructive">Couldn't load the start script: {load.message}</span>
           <Button size="sm" variant="ghost" onClick={() => { setLoad({ kind: 'loading' }); void fetchRecipe() }}>
             <RotateCcw aria-hidden /> Retry
           </Button>
@@ -189,8 +158,8 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
 
       {load.kind === 'ready' && !current && !editing && (
         <div className="flex flex-wrap items-center gap-2" data-testid="project-recipe-empty">
-          <p className="text-sm text-muted-foreground">No recipe yet — start ‘Set up the environment’ or write one here.</p>
-          <Button size="sm" variant="outline" onClick={startEdit}><Pencil aria-hidden /> Write recipe</Button>
+          <p className="text-sm text-muted-foreground">No start script — sessions start without services.</p>
+          <Button size="sm" variant="outline" onClick={startEdit}><Pencil aria-hidden /> Write start script</Button>
         </div>
       )}
 
@@ -201,30 +170,19 @@ export default function ProjectRecipe({ project, onRebuild, api = DEFAULT_API }:
             {current.author ? ` · ${current.author}` : ''}
             {current.createdAt ? ` · ${formatTimeAgo(current.createdAt)}` : ''}
           </p>
-          <div className="space-y-1">
-            <p className="text-[11px] font-medium text-muted-foreground">env.yaml</p>
-            <pre className={CODE_CLASS} data-testid="project-recipe-yaml">{current.recipeYaml}</pre>
-          </div>
-          <div className="space-y-1">
-            <p className="text-[11px] font-medium text-muted-foreground">start-services.sh</p>
-            {current.startScript
-              ? <pre className={CODE_CLASS} data-testid="project-recipe-script">{current.startScript}</pre>
-              : <p className="text-xs text-muted-foreground">No start script</p>}
-          </div>
+          {current.startScript
+            ? <pre className={CODE_CLASS} data-testid="project-recipe-script">{current.startScript}</pre>
+            : <p className="text-xs text-muted-foreground">Empty — sessions start without services.</p>}
         </div>
       )}
 
       {editing && (
         <div className="space-y-2" data-testid="project-recipe-editor">
           <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-muted-foreground">env.yaml</span>
-            <Textarea aria-label="env.yaml" className="min-h-40 font-mono text-xs" value={yaml} onChange={e => setYaml(e.target.value)} spellCheck={false} aria-invalid={saveError ? true : undefined} />
+            <span className="text-[11px] font-medium text-muted-foreground">start-services.sh</span>
+            <Textarea aria-label="start-services.sh" className="min-h-40 font-mono text-xs" value={script} onChange={e => setScript(e.target.value)} spellCheck={false} aria-invalid={saveError ? true : undefined} />
           </label>
           {saveError && <p role="alert" className="text-xs text-destructive" data-testid="project-recipe-save-error">{saveError}</p>}
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-muted-foreground">start-services.sh</span>
-            <Textarea aria-label="start-services.sh" className="min-h-24 font-mono text-xs" value={script} onChange={e => setScript(e.target.value)} spellCheck={false} />
-          </label>
           <Input aria-label="Note" placeholder="Note (optional)" value={note} onChange={e => setNote(e.target.value)} />
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={() => { void save() }} disabled={!changed || saving}>

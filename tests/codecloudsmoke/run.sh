@@ -48,7 +48,7 @@ export ASTONISH_CODE_TEST_ROUTES=1
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,rebuild,*|*,import,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,recipe,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,startscript,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"

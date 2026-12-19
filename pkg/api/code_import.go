@@ -298,7 +298,6 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		codeRefreshEvaluated.Delete(p.ID)
 		if err := codeRefreshProject(r.Context(), ps, pool, p, token); err != nil && !errors.Is(err, errCodeJobRunning) {
 			respondError(w, http.StatusBadGateway, codeScrub(err.Error(), token))
 			return

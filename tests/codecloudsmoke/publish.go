@@ -25,8 +25,9 @@ type publishEnv struct {
 	Status    string `json:"status"`
 	CommitSHA string `json:"commitSha"`
 	Reason    string `json:"reason"`
-	// RecipeRevision is the recipe revision the version was built from.
-	RecipeRevision int `json:"recipeRevision"`
+	// RecipeRevision is the start-script revision the version runs.
+	RecipeRevision int    `json:"recipeRevision"`
+	ProofLog       string `json:"proofLog"`
 }
 
 type publishProject struct {
@@ -36,6 +37,7 @@ type publishProject struct {
 	CurrentEnv int           `json:"currentEnv"`
 	CloneURL   string        `json:"cloneUrl"`
 	RemoteSHA  string        `json:"remoteSha"`
+	Behind     bool          `json:"behind"`
 	Steps      []publishStep `json:"steps"`
 	Sessions   []string      `json:"sessions"`
 	Envs       []publishEnv  `json:"envs"`
@@ -158,24 +160,24 @@ func hostCommit(cloneURL string, files map[string]string, msg string) (string, e
 	return run("rev-parse", "HEAD")
 }
 
-// recipeDir is the session recipe dir (outside the workspace) Astonish
-// stores as the project's environment recipe.
+// recipeDir is the session dir (outside the workspace) that holds the
+// project's optional start script.
 const recipeDir = "/root/.astonish/project"
 
-// writeRecipeCmd writes env.yaml (and start-services.sh when non-empty) to
-// the session's recipe dir.
-func writeRecipeCmd(envYAML, start string) string {
-	cmd := "mkdir -p " + recipeDir + " && printf '%s' " + shellSingle(envYAML) + " > " + recipeDir + "/env.yaml"
-	if start != "" {
-		cmd += " && printf '%s\\n' " + shellSingle(start) + " > " + recipeDir + "/start-services.sh"
-	}
-	return cmd
+// writeStartScriptCmd writes start-services.sh to the session's recipe dir.
+func writeStartScriptCmd(start string) string {
+	return "mkdir -p " + recipeDir + " && printf '%s\\n' " + shellSingle(start) + " > " + recipeDir + "/start-services.sh"
 }
 
+// envMarker is a file outside the workspace that only a saved environment
+// snapshot can carry into a new session.
+const envMarker = "/opt/cc-env-marker"
+
 // publishToEnv connects GitHub, creates a session with index.html (content),
-// the start script and envYAML, publishes it and waits for Env v1. Returns
-// the project, origin session ID and the fake token.
-func (h *harness) publishToEnv(content, envYAML string, bodies *[]string) (*publishProject, string, string, error) {
+// the start script and envMarker, publishes it and waits for Env v1 (a
+// snapshot of that session). Returns the project, origin session ID and
+// the fake token.
+func (h *harness) publishToEnv(content string, bodies *[]string) (*publishProject, string, string, error) {
 	if st, err := h.githubStatus(bodies); err != nil || !st.Connected {
 		if err := h.githubConnect(bodies); err != nil {
 			return nil, "", "", err
@@ -193,8 +195,8 @@ func (h *harness) publishToEnv(content, envYAML string, bodies *[]string) (*publ
 		return nil, s.ID, token, err
 	}
 	marker := "files-ready-" + randToken()
-	cmd := "cd /root/workspace && echo " + content + " > index.html && " +
-		writeRecipeCmd(envYAML, startServicesScript()) + " && echo " + marker
+	cmd := "cd /root/workspace && echo " + content + " > index.html && mkdir -p /opt && echo env > " + envMarker + " && " +
+		writeStartScriptCmd(startServicesScript()) + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return nil, s.ID, token, err
 	}
@@ -237,8 +239,9 @@ func (h *harness) getProject(id string) (*publishProject, string, error) {
 }
 
 // publishStage publishes a session to the fake GitHub, waits for the whole
-// pipeline (repo, push, codify, build, capture, prove, publish), checks the
-// bare repo and that no token leaked, then boots a project session from Env v1.
+// pipeline (repo, push, snapshot, prove, publish), checks the bare repo and
+// that no token leaked, then boots a project session from Env v1 (a
+// snapshot of the origin session).
 func publishStage(h *harness) error {
 	if fakeGitHubURL() == "" {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
@@ -264,10 +267,9 @@ func publishStage(h *harness) error {
 		return h.fail("create", err)
 	}
 	content := "hello-published-" + randToken()
-	envYAML := "version: 1\ninstall:\n  - touch /root/.astonish-install-ran\nready:\n  - port: " + fmt.Sprint(previewPort) + "\n"
 	marker := "files-ready-" + randToken()
-	cmd := "cd /root/workspace && echo " + content + " > index.html && " +
-		writeRecipeCmd(envYAML, startServicesScript()) + " && echo " + marker
+	cmd := "cd /root/workspace && echo " + content + " > index.html && mkdir -p /opt && echo env > " + envMarker + " && " +
+		writeStartScriptCmd(startServicesScript()) + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return h.fail("write-files", err)
 	}
@@ -314,6 +316,13 @@ func publishStage(h *harness) error {
 	}
 	if proj.CurrentEnv != 1 {
 		return h.fail("pipeline", fmt.Errorf("currentEnv %d", proj.CurrentEnv))
+	}
+	var ids []string
+	for _, st := range proj.Steps {
+		ids = append(ids, st.ID)
+	}
+	if strings.Join(ids, ",") != "create_repo,push,snapshot,prove,publish" {
+		return h.fail("pipeline", fmt.Errorf("steps %v", ids))
 	}
 	h.pass("pipeline-all-done")
 
@@ -365,10 +374,10 @@ func publishStage(h *harness) error {
 	}
 	h.pass("project-session-running")
 
-	// The install marker was baked into Env v1 by the clean build; the
-	// project session itself never ran the install command.
+	// The origin session's files outside the workspace came with the
+	// snapshot; no env.yaml exists anywhere.
 	ok := "env-ok-" + randToken()
-	if _, err := h.termExec(ps.ID, "test -f /root/workspace/index.html && test -f /root/.astonish-install-ran && echo "+ok, ok, 60*time.Second); err != nil {
+	if _, err := h.termExec(ps.ID, "test -f /root/workspace/index.html && test -f "+envMarker+" && ! test -e "+recipeDir+"/env.yaml && echo "+ok, ok, 60*time.Second); err != nil {
 		return h.fail("env-from-template", err)
 	}
 	h.pass("env-from-template")

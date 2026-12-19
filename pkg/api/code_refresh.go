@@ -5,28 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// Code Cloud refresh: keep every project's environment in step with its
-// default branch without webhooks. A check reads the branch tip with
-// `git ls-remote` (creator's token, on the host) and records it. When the tip
-// moved, the commit's lockfiles are hashed; if they differ from the current
-// env, a rebuild builds the next Env version with the project's current
-// recipe revision. Recipes live in Astonish, so recipe edits rebuild from
-// Project settings, never from a commit. App-only commits just update the
-// recorded tip (sessions fast-forward on boot).
+// Code Cloud refresh: record every project's default branch tip without
+// webhooks. A check reads the tip with `git ls-remote` (creator's token, on
+// the host) and stores it as RemoteSHA. It never rebuilds: environments are
+// snapshots of sessions, new sessions align their checkout to the tip, and
+// the project view reports "behind" when the tip differs from the current
+// environment's commit.
 
 const codeSessionRefreshTimeout = 2 * time.Minute
-
-// codeRefreshEvaluated remembers, per project, the branch tip whose commit
-// was fully evaluated, so app-only commits are fetched once, not every tick.
-var codeRefreshEvaluated sync.Map // project ID -> sha
 
 // CodeCloudTeam is one team the daemon refresh loop checks. The context
 // passed with it must carry the team's Services and TenantContext.
@@ -40,8 +32,8 @@ type CodeCloudTeam struct {
 // codeRefreshPoolFn resolves the sandbox pool for background checks.
 var codeRefreshPoolFn = codeSandboxPoolCtx
 
-// CodeCloudRefreshTeam checks every idle project with an environment and
-// rebuilds it when its recipe or lockfiles changed upstream.
+// CodeCloudRefreshTeam records the default branch tip of every idle
+// project with an environment.
 func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 	if t.Projects == nil || t.TokenFor == nil {
 		return nil
@@ -77,10 +69,10 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 	return nil
 }
 
-// codeRefreshProject records the default branch tip of p and starts a
-// rebuild when the commit's lockfiles differ from the current env.
-// A rebuild that failed for a commit is not retried for that same commit.
+// codeRefreshProject records the default branch tip of p. It never starts
+// a job.
 func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token string) error {
+	_ = pool
 	if p.CloneURL == "" || !codeRebuildable(p) || codeJobRunning(p.ID) {
 		return nil
 	}
@@ -98,49 +90,11 @@ func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool san
 	}
 	now := time.Now().UTC()
 	cur.RemoteSHA, cur.CheckedAt = head, &now
-	if err := ps.UpdateProject(ctx, cur); err != nil {
-		return err
-	}
-	env, err := ps.GetEnvVersion(ctx, cur.ID, cur.CurrentEnv)
-	if err != nil || env == nil {
-		return nil
-	}
-	if last, ok := codeRefreshEvaluated.Load(cur.ID); head == env.CommitSHA || (ok && last.(string) == head) {
-		return nil
-	}
-	if cur.Status == store.CodeProjectFailed && cur.Publish.SourceSHA == head {
-		return nil
-	}
-	bundle, _, err := codeHostFetchBundleFn(ctx, cur.CloneURL, branch, token)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", branch, err)
-	}
-	defer os.Remove(bundle)
-	files, read, cleanup, err := codeBundleFilesFn(ctx, bundle)
-	if err != nil {
-		return fmt.Errorf("read the commit: %w", err)
-	}
-	defer cleanup()
-	// The recipe lives in Astonish; the repository only drives rebuilds
-	// through its lockfiles.
-	reason := ""
-	if codeLockHashFromFiles(files, read) != env.LockHash {
-		reason = "lockfile changed"
-	} else {
-		codeRefreshEvaluated.Store(cur.ID, head)
-		return nil
-	}
-	slog.Info("code refresh: rebuilding", "project", cur.ID, "commit", head, "reason", reason)
-	if err := codeStartRebuild(ctx, ps, pool, cur, token, cur.CreatedBy, reason, head); err != nil {
-		return err
-	}
-	codeRefreshEvaluated.Store(cur.ID, head)
-	return nil
+	return ps.UpdateProject(ctx, cur)
 }
 
-// codeSessionStartRefresh checks p in the background when a project
-// session starts, so a changed environment is rebuilt without waiting for
-// the next refresh tick.
+// codeSessionStartRefresh records p's branch tip in the background when a
+// project session starts.
 func codeSessionStartRefresh(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token string) {
 	if token == "" || !codeRebuildable(p) {
 		return

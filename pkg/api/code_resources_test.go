@@ -106,12 +106,12 @@ func TestCodeResourcesNewSessionLimits(t *testing.T) {
 	}
 }
 
-func TestCodeEnvBuildUsesProjectLimits(t *testing.T) {
+func TestCodeEnvProveUsesProjectLimits(t *testing.T) {
 	p := &store.CodeProject{Resources: store.CodeResources{MemoryMiB: 4096}}
 	pool := sandbox.NewBackendPool(mock.New(), sandbox.ResourceLimits{CPUs: 2, MemoryMiB: 2048, PIDs: 100})
 	j := &codeJob{pool: pool}
-	o := j.envOptions(p, &codePublishScratch{}, func(string) {})
+	o := j.proveOptions(p, &codePublishScratch{}, "", func(string) {})
 	if o.Limits.MemoryMiB != 4096 || o.Limits.CPUs != 2 || o.Limits.PIDs != 100 {
-		t.Fatalf("env build limits %+v", o.Limits)
+		t.Fatalf("env prove limits %+v", o.Limits)
 	}
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+import { Camera, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
 import { deleteCodeSession, pauseCodeSession, resumeCodeSession, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PublishDialog from './PublishDialog'
+import SaveEnvironmentDialog from './SaveEnvironmentDialog'
 import GitSyncControls from './GitSyncControls'
 import type { PlanMessage } from '@/components/chat/chatTypes'
 import { planKey } from './planProgress'
@@ -58,6 +59,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  const [saveEnvOpen, setSaveEnvOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -166,6 +168,13 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           </span>
         )}
         {bound && !paused && (
+          <span title={chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : 'Save a snapshot of this session as the project environment'}>
+            <Button size="sm" variant="ghost" onClick={() => setSaveEnvOpen(true)} disabled={chat.isStreaming || !running || busy !== null} data-testid="header-save-env">
+              <Camera className="size-3.5" aria-hidden /> Save as environment
+            </Button>
+          </span>
+        )}
+        {bound && !paused && (
           <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal + gitSignal} disabled={chat.isStreaming} onSynced={bumpGit} />
         )}
         {paused ? (
@@ -202,6 +211,15 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
             onChanged()
             onNavigate(buildPath('code', { projectId: project.id }))
           }}
+        />
+      )}
+      {bound && session.projectId && saveEnvOpen && (
+        <SaveEnvironmentDialog
+          projectId={session.projectId}
+          sessionId={session.id}
+          open={saveEnvOpen}
+          onOpenChange={setSaveEnvOpen}
+          onSaved={() => { onChanged(); setRefreshSignal(n => n + 1) }}
         />
       )}
       {bound && session.projectId && (

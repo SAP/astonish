@@ -3,7 +3,7 @@ import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw, Sq
 
 import {
   CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject,
-  missingSecretsReason, rebuildCodeProject, retryCodeProject, startSetupStep,
+  missingSecretsReason, retryCodeProject, startSetupStep,
   type CodeProject, type CodeProjectSecrets, type CodeSession, type CodeSetupStepId,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
@@ -115,13 +115,6 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
     } finally {
       if (alive.current) setBusy(null)
     }
-  }
-
-  const rebuild = async () => {
-    // Errors propagate to EnvVersionsCard, which shows them inline.
-    const project = await rebuildCodeProject(projectId)
-    if (alive.current) setLoad({ kind: 'ready', project })
-    onChanged?.()
   }
 
   const startStep = async (step: CodeSetupStepId) => {
@@ -288,14 +281,20 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           </section>
         )}
 
-        <EnvVersionsCard project={project} onRebuild={rebuild} />
+        {project.behind && hasEnv && (
+          <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" data-testid="project-behind" role="status">
+            Default branch has moved since Env v{project.currentEnv}. New sessions use the latest code; save a new environment if dependencies changed.
+          </p>
+        )}
+
+        <EnvVersionsCard project={project} />
 
         <ProjectResources
           project={project}
           onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
         />
 
-        <ProjectRecipe project={project} onRebuild={rebuild} />
+        <ProjectRecipe project={project} />
 
         <ProjectSecrets projectId={project.id} onChange={onSecrets} />
 

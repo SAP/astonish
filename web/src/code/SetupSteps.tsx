@@ -44,7 +44,7 @@ function StepIcon({ step }: { step: CodeSetupStep }) {
   return <Circle className="size-4 text-muted-foreground" aria-label="Not started" />
 }
 
-/** The project's "Get started" list of optional, redoable setup steps. */
+/** The project's "Get started" list of optional, redoable setup steps (the server returns understand, environment and preview). */
 export default function SetupSteps({ project, onStart, onOpenSession, starting = null, blockedReason, blockedTarget }: SetupStepsProps) {
   const steps = project.setup?.steps ?? []
   const repoMap = project.setup?.repoMap

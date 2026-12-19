@@ -48,8 +48,10 @@ const (
 	CodeSetupUnderstand  CodeSetupStepID = "understand"
 	CodeSetupEnvironment CodeSetupStepID = "environment"
 	CodeSetupPreview     CodeSetupStepID = "preview"
-	CodeSetupChecks      CodeSetupStepID = "checks"
-	CodeSetupRefresh     CodeSetupStepID = "refresh"
+	// CodeSetupChecks and CodeSetupRefresh are legacy steps: their stored
+	// state still decodes but they are no longer offered.
+	CodeSetupChecks  CodeSetupStepID = "checks"
+	CodeSetupRefresh CodeSetupStepID = "refresh"
 )
 
 // CodeSetupSteps returns the setup steps in display order (fresh copy).
@@ -58,8 +60,6 @@ func CodeSetupSteps() []CodeSetupStepID {
 		CodeSetupUnderstand,
 		CodeSetupEnvironment,
 		CodeSetupPreview,
-		CodeSetupChecks,
-		CodeSetupRefresh,
 	}
 }
 
@@ -224,6 +224,9 @@ const (
 	CodeStepPR         CodeStepID = "pr"
 	CodeStepMerge      CodeStepID = "merge"
 	CodeStepSync       CodeStepID = "sync"
+	// CodeStepSnapshot captures a running session as the environment layer.
+	CodeStepSnapshot CodeStepID = "snapshot"
+	// codify, build, capture, fetch and sync only render older rows.
 )
 
 // CodePipeline returns the ordered steps of the pipeline for kind. An empty
@@ -241,13 +244,9 @@ func CodePipeline(kind CodeJobKind) []CodeStepID {
 			CodeStepPublish,
 		}
 	case CodeJobEnvironment:
-		// The recipe is a stored revision; the environment is built from
-		// the default branch. (CodeStepSync only renders older rows.)
+		// The environment is a snapshot of a working session.
 		return []CodeStepID{
-			CodeStepFetch,
-			CodeStepCodify,
-			CodeStepBuild,
-			CodeStepCapture,
+			CodeStepSnapshot,
 			CodeStepProve,
 			CodeStepPublish,
 		}
@@ -258,9 +257,7 @@ func CodePipeline(kind CodeJobKind) []CodeStepID {
 		return []CodeStepID{
 			CodeStepCreateRepo,
 			CodeStepPush,
-			CodeStepCodify,
-			CodeStepBuild,
-			CodeStepCapture,
+			CodeStepSnapshot,
 			CodeStepProve,
 			CodeStepPublish,
 		}
@@ -322,6 +319,8 @@ type CodePublishState struct {
 	// RecipeRevision is the recipe revision the job builds (0 = resolve the
 	// project's current revision at codify time).
 	RecipeRevision int `json:"recipeRevision,omitempty"`
+	// SnapshotSessionID is the session an environment job snapshots.
+	SnapshotSessionID string `json:"snapshotSessionId,omitempty"`
 }
 
 // EffectiveKind returns the pipeline kind, defaulting to publish.
@@ -334,31 +333,31 @@ func (s CodePublishState) EffectiveKind() CodeJobKind {
 
 // CodeProject is a team-visible Code Cloud project backed by a GitHub repo.
 type CodeProject struct {
-	ID              string            `json:"id"`
-	Slug            string            `json:"slug"`
-	Name            string            `json:"name"`
-	RepoOwner       string            `json:"repoOwner"`
-	RepoName        string            `json:"repoName"`
-	RepoURL         string            `json:"repoUrl"`
-	CloneURL        string            `json:"cloneUrl"`
-	DefaultBranch   string            `json:"defaultBranch"`
-	Private         bool              `json:"private"`
-	CurrentEnv      int               `json:"currentEnv"`
-	Status          CodeProjectStatus `json:"status"`
-	Publish         CodePublishState  `json:"publish"`
-	Setup           CodeSetupState    `json:"setup"`
-	Resources       CodeResources     `json:"resources"`
+	ID            string            `json:"id"`
+	Slug          string            `json:"slug"`
+	Name          string            `json:"name"`
+	RepoOwner     string            `json:"repoOwner"`
+	RepoName      string            `json:"repoName"`
+	RepoURL       string            `json:"repoUrl"`
+	CloneURL      string            `json:"cloneUrl"`
+	DefaultBranch string            `json:"defaultBranch"`
+	Private       bool              `json:"private"`
+	CurrentEnv    int               `json:"currentEnv"`
+	Status        CodeProjectStatus `json:"status"`
+	Publish       CodePublishState  `json:"publish"`
+	Setup         CodeSetupState    `json:"setup"`
+	Resources     CodeResources     `json:"resources"`
 	// RecipeRevision is the current environment recipe revision (0 = none).
 	RecipeRevision int `json:"recipeRevision"`
 	// SecretRequirements declares the credentials the project's code needs.
 	SecretRequirements []CodeSecretRequirement `json:"secretRequirements,omitempty"`
-	Source          CodeProjectSource `json:"source"`
-	RemoteSHA       string            `json:"remoteSha,omitempty"`
-	CheckedAt       *time.Time        `json:"checkedAt,omitempty"`
-	OriginSessionID string            `json:"originSessionId,omitempty"`
-	CreatedBy       string            `json:"createdBy"`
-	CreatedAt       time.Time         `json:"createdAt"`
-	UpdatedAt       time.Time         `json:"updatedAt"`
+	Source             CodeProjectSource       `json:"source"`
+	RemoteSHA          string                  `json:"remoteSha,omitempty"`
+	CheckedAt          *time.Time              `json:"checkedAt,omitempty"`
+	OriginSessionID    string                  `json:"originSessionId,omitempty"`
+	CreatedBy          string                  `json:"createdBy"`
+	CreatedAt          time.Time               `json:"createdAt"`
+	UpdatedAt          time.Time               `json:"updatedAt"`
 }
 
 // CodeEnvStatus is the status of one environment version.
@@ -388,10 +387,10 @@ type CodeEnvVersion struct {
 	LockHash     string        `json:"lockHash,omitempty"`
 	TestBaseline string        `json:"testBaseline,omitempty"`
 	// RecipeRevision is the recipe revision the version was built from.
-	RecipeRevision int `json:"recipeRevision,omitempty"`
-	ProofLog     string        `json:"proofLog,omitempty"`
-	ProvenAt     *time.Time    `json:"provenAt,omitempty"`
-	CreatedAt    time.Time     `json:"createdAt"`
+	RecipeRevision int        `json:"recipeRevision,omitempty"`
+	ProofLog       string     `json:"proofLog,omitempty"`
+	ProvenAt       *time.Time `json:"provenAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
 }
 
 // CodeSessionRole is the role of a session within a project.

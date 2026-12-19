@@ -24,13 +24,11 @@ import (
 var (
 	// errCodeJobRunning reports a pipeline already running for a project.
 	errCodeJobRunning = errors.New("A pipeline is already running for this project")
-	// errCodeNotRebuildable reports a project without a published env.
-	errCodeNotRebuildable = errors.New("Rebuild needs a published environment")
 )
 
 // Pipeline test seams.
 var (
-	codeEnvProveWithFn = envbuilder.ProveWith
+	codeEnvProveSnapshotFn = envbuilder.ProveSnapshot
 	// codeAfterPublishFn runs after a successful publish (env GC hook).
 	codeAfterPublishFn = func(ctx context.Context, j *codeJob, p *store.CodeProject) {}
 )
@@ -39,10 +37,7 @@ var (
 // consumes (bundle, recipe, build artifact). Producers that are not part
 // of a kind's pipeline are ignored.
 var codeStepNeeds = map[store.CodeStepID][]store.CodeStepID{
-	store.CodeStepCodify:  {store.CodeStepPush, store.CodeStepFetch, store.CodeStepSync},
-	store.CodeStepBuild:   {store.CodeStepCodify, store.CodeStepPush, store.CodeStepFetch, store.CodeStepSync},
-	store.CodeStepCapture: {store.CodeStepBuild},
-	store.CodeStepProve:   {store.CodeStepCodify},
+	store.CodeStepProve: {store.CodeStepSnapshot},
 }
 
 // codeResumeIndex returns the pipeline index a run of kind starts at: the
@@ -139,54 +134,9 @@ func codeNewJob(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNod
 }
 
 // codeRebuildable reports whether p has a published env and no job state
-// that a rebuild would clobber.
+// a new job would clobber.
 func codeRebuildable(p *store.CodeProject) bool {
 	return p.CurrentEnv > 0 && (p.Status == store.CodeProjectReady || p.Status == store.CodeProjectFailed)
-}
-
-// codeStartRebuild starts a rebuild job building Env v(max+1) from the tip
-// of p's default branch. The job is registered before any state is
-// written, so a concurrent Cancel or Retry always sees it. Returns
-// errCodeJobRunning or errCodeNotRebuildable.
-func codeStartRebuild(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token, author, reason, sourceSHA string) error {
-	if codeJobRunning(p.ID) {
-		return errCodeJobRunning
-	}
-	if !codeRebuildable(p) {
-		return errCodeNotRebuildable
-	}
-	jctx, started := codeJobStart(p.ID, ctx)
-	if !started {
-		return errCodeJobRunning
-	}
-	versions, err := ps.ListEnvVersions(ctx, p.ID)
-	if err != nil {
-		codeJobDone(p.ID)
-		return err
-	}
-	target := p.CurrentEnv
-	for _, v := range versions {
-		if v.Version > target {
-			target = v.Version
-		}
-	}
-	target++
-	p.Publish = store.CodePublishState{
-		Kind: store.CodeJobRebuild, Steps: codePendingSteps(store.CodeJobRebuild),
-		TargetVersion: target, Reason: reason, SourceSHA: sourceSHA,
-	}
-	// A rebuild builds the default branch with the project's current recipe
-	// revision (resolved, or imported once, at codify time).
-	p.Publish.RecipeRevision = p.RecipeRevision
-	p.Status = store.CodeProjectPublishing
-	if err := ps.UpdateProject(ctx, p); err != nil {
-		codeJobDone(p.ID)
-		return err
-	}
-	job := codeNewJobCtx(ctx, ps, pool, p.ID, token, author)
-	job.kind = store.CodeJobRebuild
-	go job.run(jctx)
-	return nil
 }
 
 // codeScopedBackend registers the tenant scope of every builder/prover
@@ -231,6 +181,24 @@ func (b *codeScopedBackend) PrepareNestedDocker(ctx context.Context, sessionID s
 		return sandbox.ErrNestedDockerUnsupported
 	}
 	return nd.PrepareNestedDocker(ctx, sessionID)
+}
+
+// SnapshotSize forwards to the underlying backend's SessionSnapshotter.
+func (b *codeScopedBackend) SnapshotSize(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (int64, error) {
+	s, ok := sandbox.SupportsSnapshot(b.Backend)
+	if !ok {
+		return 0, sandbox.ErrSnapshotUnsupported
+	}
+	return s.SnapshotSize(ctx, sessionID, o)
+}
+
+// SnapshotSession forwards to the underlying backend's SessionSnapshotter.
+func (b *codeScopedBackend) SnapshotSession(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (*sandbox.TemplateArtifact, error) {
+	s, ok := sandbox.SupportsSnapshot(b.Backend)
+	if !ok {
+		return nil, sandbox.ErrSnapshotUnsupported
+	}
+	return s.SnapshotSession(ctx, sessionID, o)
 }
 
 // codeTailString keeps the last CodeStepLogLimit bytes.
@@ -312,7 +280,7 @@ type codeStepFunc func(ctx context.Context, p *store.CodeProject, log func(strin
 
 // codeShortSteps run under codeShortStepTimeout; the rest get codeStepTimeout.
 var codeShortSteps = map[store.CodeStepID]bool{
-	store.CodeStepCreateRepo: true, store.CodeStepCodify: true, store.CodeStepPublish: true,
+	store.CodeStepCreateRepo: true, store.CodeStepPublish: true,
 }
 
 func (j *codeJob) stepFuncs(st *codePublishScratch) map[store.CodeStepID]codeStepFunc {
@@ -322,11 +290,12 @@ func (j *codeJob) stepFuncs(st *codePublishScratch) map[store.CodeStepID]codeSte
 	return map[store.CodeStepID]codeStepFunc{
 		store.CodeStepCreateRepo: j.stepCreateRepo,
 		store.CodeStepPush:       with(j.stepPush),
-		store.CodeStepFetch:      with(j.stepFetch),
-		store.CodeStepSync:       j.stepLegacySync,
-		store.CodeStepCodify:     with(j.stepCodify),
-		store.CodeStepBuild:      with(j.stepBuild),
-		store.CodeStepCapture:    with(j.stepCapture),
+		store.CodeStepSnapshot:   with(j.stepSnapshot),
+		store.CodeStepFetch:      j.stepLegacy,
+		store.CodeStepSync:       j.stepLegacy,
+		store.CodeStepCodify:     j.stepLegacy,
+		store.CodeStepBuild:      j.stepLegacy,
+		store.CodeStepCapture:    j.stepLegacy,
 		store.CodeStepProve:      with(j.stepProve),
 		store.CodeStepPublish:    with(j.stepPublish),
 	}
@@ -412,17 +381,12 @@ func (j *codeJob) run(ctx context.Context) {
 
 // codePublishScratch holds in-memory intermediate results of one job run.
 type codePublishScratch struct {
-	bundle string
-	recipe *envbuilder.Recipe
-	// recipeRev is the stored revision the recipe came from.
-	recipeRev *store.CodeRecipeRevision
-	envHash   string
-	lockHash  string
-	artifact  *sandbox.TemplateArtifact
-	chain     []string
-	proof     string
-	// secrets go to the prover only; secretValues are forbidden in every
-	// layer and log (builders never receive a secret).
+	bundle   string
+	artifact *sandbox.TemplateArtifact
+	chain    []string
+	proof    string
+	// secrets go to the prover; secretValues are forbidden in every
+	// snapshot and log.
 	secrets      *envbuilder.Secrets
 	secretValues []string
 	secretsSkip  []string
@@ -536,162 +500,14 @@ func (j *codeJob) stepPush(ctx context.Context, p *store.CodeProject, log func(s
 	return err
 }
 
-// stepFetch (rebuild) fetches the default branch tip as a bundle on the host.
-func (j *codeJob) stepFetch(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if p.CloneURL == "" {
-		return errors.New("project has no repository URL")
-	}
-	branch := j.branch(p)
-	if p.Publish.SourceBranch != "" {
-		branch = p.Publish.SourceBranch
-	}
-	log("Fetching " + p.RepoOwner + "/" + p.RepoName + " (" + branch + ")")
-	bundle, sha, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, j.token)
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", branch, err)
-	}
-	st.setBundle(bundle)
-	log("Commit " + sha)
-	_, err = j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA = sha })
-	p.Publish.CommitSHA = sha
-	return err
-}
-
-// stepCodify resolves the recipe revision the job builds (stored in
-// Astonish, never read from the repository) and records the recipe and
-// lockfile hashes of the commit.
-func (j *codeJob) stepCodify(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if st.bundle == "" {
-		return errors.New("internal: codify needs the commit bundle")
-	}
-	files, read, cleanup, err := codeBundleFilesFn(ctx, st.bundle)
-	if err != nil {
-		return fmt.Errorf("read the commit: %w", err)
-	}
-	defer cleanup()
-	rev, err := j.codifyRevision(ctx, p, files, read)
-	if err != nil {
-		return err
-	}
-	r, err := codeParseRevision(rev)
-	if err != nil {
-		return err
-	}
-	st.recipe, st.recipeRev = r, rev
-	log(fmt.Sprintf("Using recipe revision %d (%s)", rev.Revision, rev.Source))
-	if raw, err := st.recipe.Marshal(); err == nil {
-		log(string(raw))
-	}
-	st.envHash = st.recipe.Hash()
-	st.lockHash = codeLockHashFromFiles(files, read)
-	return nil
-}
-
-// codifyRevision picks the revision: the job's pinned revision, the
-// origin session's recipe dir (publish), or the project's current revision
-// (imported once from the repo for older projects).
-func (j *codeJob) codifyRevision(ctx context.Context, p *store.CodeProject, files map[string]bool, read func(string) ([]byte, error)) (*store.CodeRecipeRevision, error) {
-	if n := p.Publish.RecipeRevision; n > 0 {
-		return j.store.GetRecipeRevision(ctx, p.ID, n)
-	}
-	if p.Publish.EffectiveKind() == store.CodeJobPublish && p.OriginSessionID != "" {
-		yaml, script, err := codePullRecipeFromSession(ctx, j.backend, p.OriginSessionID, envbuilder.RecipeDirFor(j.ws))
-		if err == nil {
-			rev, _, err := codeSaveRecipeRevision(ctx, j.store, p, yaml, script, store.CodeRecipeFromSession, p.OriginSessionID, j.author, "published from session")
-			if err != nil {
-				return nil, err
-			}
-			return rev, j.pinRevision(ctx, p, rev.Revision)
-		}
-		if !errors.Is(err, errCodeRecipeInvalid) || !strings.Contains(err.Error(), "No env.yaml") {
-			return nil, err
-		}
-		// No recipe in the session's recipe dir: import the commit's legacy
-		// .astonish/env.yaml (older sessions), else detect one from the files.
-		yaml, script, found, rerr := codeRecipeFromRepoFiles(files, read)
-		if rerr != nil {
-			return nil, rerr
-		}
-		src, note := store.CodeRecipeImported, "imported from the published commit"
-		if !found {
-			raw, err := envbuilder.Detect(files, read).Marshal()
-			if err != nil {
-				return nil, err
-			}
-			yaml, src, note = string(raw), store.CodeRecipeDetected, "detected from the published commit"
-		}
-		rev, _, err := codeSaveRecipeRevision(ctx, j.store, p, yaml, script, src, p.OriginSessionID, j.author, note)
-		if err != nil {
-			return nil, err
-		}
-		return rev, j.pinRevision(ctx, p, rev.Revision)
-	}
-	rev, err := codeCurrentRecipe(ctx, j.store, p, j.token)
-	if err != nil {
-		return nil, err
-	}
-	return rev, j.pinRevision(ctx, p, rev.Revision)
-}
-
-// pinRevision records the revision a job builds so a resumed job builds it.
-func (j *codeJob) pinRevision(ctx context.Context, p *store.CodeProject, n int) error {
-	p.Publish.RecipeRevision = n
-	_, err := j.update(ctx, func(cur *store.CodeProject) { cur.Publish.RecipeRevision = n })
-	return err
-}
-
-// codeLockHashFromFiles hashes the commit's lockfiles.
-func codeLockHashFromFiles(files map[string]bool, read func(string) ([]byte, error)) string {
-	return envbuilder.LockHash(func(path string) ([]byte, bool) {
-		if !files[path] {
-			return nil, false
-		}
-		b, err := read(path)
-		return b, err == nil
-	})
+// stepLegacy is the step function of removed steps (fetch, sync, codify,
+// build, capture). Their ids only render older rows.
+func (j *codeJob) stepLegacy(context.Context, *store.CodeProject, func(string)) error {
+	return errors.New("this step was removed; environments are saved from a session now — save again")
 }
 
 func (j *codeJob) templateSlug(p *store.CodeProject) string {
 	return fmt.Sprintf("code-%s-env-v%d", p.Slug, p.Publish.TargetVersion)
-}
-
-func (j *codeJob) envOptions(p *store.CodeProject, st *codePublishScratch, log func(string)) envbuilder.Options {
-	origin := p.CloneURL
-	if !strings.HasPrefix(origin, "http") && p.RepoURL != "" {
-		origin = strings.TrimSuffix(p.RepoURL, "/") + ".git"
-	}
-	return envbuilder.Options{
-		Backend: j.backend, BaseChain: j.baseChain, Image: j.image, Workspace: j.ws,
-		BundlePath: st.bundle, RepoHTTPSURL: origin, Recipe: st.recipe,
-		RecipeDir: envbuilder.RecipeDirFor(j.ws), StartScript: codeRevisionScript(st.recipeRev),
-		Forbidden: append([]string{j.token}, st.secretValues...),
-		Labels:    map[string]string{"astonish.io/template-slug": j.templateSlug(p)},
-		Log:       func(step, line string) { log(line) },
-		OrgSlug:   j.org, TeamSlug: j.team,
-		Limits: codeProjectLimits(p, j.pool),
-	}
-}
-
-func codeRevisionScript(r *store.CodeRecipeRevision) string {
-	if r == nil {
-		return ""
-	}
-	return r.StartScript
-}
-
-func (j *codeJob) stepBuild(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if st.bundle == "" || st.recipe == nil {
-		return errors.New("internal: build needs the commit bundle and recipe")
-	}
-	st.resolveSecrets(ctx, p)
-	o := j.envOptions(p, st, log)
-	o.Secrets = nil // builders never receive secrets
-	res, err := codeEnvBuildFn(ctx, o)
-	if err != nil {
-		return err
-	}
-	st.artifact, st.chain = res.Artifact, res.Chain
-	return nil
 }
 
 // codeEnvReason returns the reason recorded on a new env version.
@@ -702,45 +518,236 @@ func codeEnvReason(p *store.CodeProject) string {
 	return "Initial (published from session)"
 }
 
-func (j *codeJob) stepCapture(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
-	if st.artifact == nil {
-		return errors.New("internal: no captured layer")
+// snapshotSession is the session a job snapshots: the saved session for
+// environment jobs, the origin session for publish.
+func (j *codeJob) snapshotSession(p *store.CodeProject) string {
+	if p.Publish.SnapshotSessionID != "" {
+		return p.Publish.SnapshotSessionID
+	}
+	return p.OriginSessionID
+}
+
+// codeSessionLowerChain is the layer chain a session booted from: its bound
+// env version's chain, else the base chain.
+func codeSessionLowerChain(ctx context.Context, ps store.CodeProjectStore, projectID, sessionID string, base []string) ([]string, error) {
+	b, err := ps.GetBinding(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("load session binding: %w", err)
+	}
+	if b != nil && b.ProjectID == projectID && b.EnvVersion > 0 {
+		env, err := ps.GetEnvVersion(ctx, projectID, b.EnvVersion)
+		if err != nil {
+			return nil, fmt.Errorf("load Env v%d: %w", b.EnvVersion, err)
+		}
+		if len(env.LayerChain) > 0 {
+			return append([]string(nil), env.LayerChain...), nil
+		}
+	}
+	if len(base) == 0 {
+		return []string{sandbox.BaseTemplateID}, nil
+	}
+	return append([]string(nil), base...), nil
+}
+
+// codeStopServices stops the session's running services and returns their
+// names; a session without the helper has none.
+func codeStopServices(ctx context.Context, backend sandbox.Backend, sessionID, token string, log func(string)) []string {
+	services, err := codeListServices(ctx, backend, sessionID, token)
+	if err != nil {
+		log("Could not list services: " + err.Error())
+		return nil
+	}
+	var stopped []string
+	for _, s := range services {
+		if s.Status != CodeServiceRunning {
+			continue
+		}
+		if out, code, err := codeServiceExec(ctx, backend, sessionID, token, "stop", s.Name); err != nil || code != 0 {
+			log(fmt.Sprintf("Could not stop service %s: %v %s", s.Name, err, strings.TrimSpace(out)))
+			continue
+		}
+		stopped = append(stopped, s.Name)
+	}
+	if len(stopped) > 0 {
+		log("Stopped services for the snapshot: " + strings.Join(stopped, ", "))
+	}
+	return stopped
+}
+
+// codeRestartServices restarts services stopped by codeStopServices.
+func codeRestartServices(ctx context.Context, backend sandbox.Backend, sessionID, token string, names []string, log func(string)) {
+	for _, n := range names {
+		if out, code, err := codeServiceExec(ctx, backend, sessionID, token, "restart", n); err != nil || code != 0 {
+			log(fmt.Sprintf("Could not restart service %s: %v %s", n, err, strings.TrimSpace(out)))
+		}
+	}
+	if len(names) > 0 {
+		log("Restarted services: " + strings.Join(names, ", "))
+	}
+}
+
+// stepSnapshot captures the saved (or origin) session as the target env
+// version: services are stopped and restarted around a capture of the
+// session's writable layer minus caches, history and run state; any file
+// holding a secret value fails the step (paths only).
+func (j *codeJob) stepSnapshot(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
+	sid := j.snapshotSession(p)
+	if sid == "" {
+		return errors.New("no session to save as the environment")
+	}
+	snap, ok := sandbox.SupportsSnapshot(j.backend)
+	if !ok {
+		return sandbox.ErrSnapshotUnsupported
+	}
+	if _, ok := sandbox.SupportsSnapshot(unwrapCodeBackend(j.backend)); !ok {
+		return sandbox.ErrSnapshotUnsupported
+	}
+	st.resolveSecrets(ctx, p)
+	forbidden := append([]string{}, st.secretValues...)
+	if j.token != "" {
+		forbidden = append(forbidden, j.token)
+	}
+	lower, err := codeSessionLowerChain(ctx, j.store, p.ID, sid, j.baseChain)
+	if err != nil {
+		return err
+	}
+	// The session's start script becomes the project's current one.
+	script, found, err := codePullStartScript(ctx, j.backend, sid, envbuilder.RecipeDirFor(j.ws))
+	if err != nil {
+		return fmt.Errorf("read the start script: %w", err)
+	}
+	if !found {
+		script = ""
+	}
+	rev, changed, err := codeSaveStartScript(ctx, j.store, p, script, store.CodeRecipeFromSession, sid, j.author, "saved from session "+codeShortID(sid))
+	if err != nil {
+		return err
+	}
+	switch {
+	case rev == nil:
+		log("No start script")
+	case changed:
+		log(fmt.Sprintf("Start script saved as revision %d", rev.Revision))
+	default:
+		log(fmt.Sprintf("Start script unchanged (revision %d)", rev.Revision))
+	}
+	stopped := codeStopServices(ctx, j.backend, sid, j.token, log)
+	log("Snapshotting session " + codeShortID(sid) + " (excluded: " + strings.Join(sandbox.DefaultSnapshotExcludes, ", ") + ")")
+	art, err := snap.SnapshotSession(ctx, sid, sandbox.SnapshotOptions{Exclude: sandbox.DefaultSnapshotExcludes, Forbidden: forbidden})
+	codeRestartServices(context.WithoutCancel(ctx), j.backend, sid, j.token, stopped, log)
+	if err != nil {
+		return err
+	}
+	if art == nil || art.LayerID == "" {
+		return errors.New("the snapshot returned no layer")
 	}
 	slug := j.templateSlug(p)
-	if err := codePersistTemplateFn(ctx, store.SandboxTemplateScopeTeam, j.team, slug, p.Name+" Env v"+fmt.Sprint(p.Publish.TargetVersion), st.artifact); err != nil {
+	if err := codePersistTemplateFn(ctx, store.SandboxTemplateScopeTeam, j.team, slug, p.Name+" Env v"+fmt.Sprint(p.Publish.TargetVersion), art); err != nil {
 		return fmt.Errorf("save template %s: %w", slug, err)
 	}
-	log(fmt.Sprintf("Layer %s (%d bytes) saved as %s", st.artifact.LayerID, st.artifact.SizeBytes, slug))
+	if a, ok := j.backend.(interface {
+		AliasLayer(name, layerID string) error
+	}); ok {
+		if err := a.AliasLayer(slug, art.LayerID); err != nil {
+			return fmt.Errorf("alias layer: %w", err)
+		}
+	}
+	head := ""
+	if p.CloneURL != "" {
+		if h, err := codeHostRemoteHeadFn(ctx, p.CloneURL, j.branch(p), j.token); err == nil {
+			head = h
+		} else {
+			log("Could not read the default branch tip: " + j.scrub(err.Error()))
+		}
+	}
+	if head == "" {
+		if out, _, code, err := (codeSyncTarget{backend: j.backend, ws: j.ws, sessionID: sid, project: p}).exec(ctx, "cd "+shellQuote(j.ws)+" && git rev-parse HEAD"); err == nil && code == 0 {
+			head = strings.TrimSpace(out)
+		}
+	}
+	st.artifact, st.chain = art, append(lower, art.LayerID)
+	log(fmt.Sprintf("Snapshot %.1f MB saved as %s", float64(art.SizeBytes)/(1<<20), slug))
+	revN := 0
+	if rev != nil {
+		revN = rev.Revision
+	}
+	if _, err := j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA = head }); err != nil {
+		return err
+	}
 	return j.store.PutEnvVersion(ctx, &store.CodeEnvVersion{
 		ProjectID: p.ID, Version: p.Publish.TargetVersion, TemplateSlug: slug,
-		LayerID: st.artifact.LayerID, LayerChain: st.chain, CommitSHA: p.Publish.CommitSHA,
-		EnvYAMLHash: st.envHash, LockHash: st.lockHash, Reason: codeEnvReason(p),
-		RecipeRevision: p.Publish.RecipeRevision,
-		SizeBytes:      st.artifact.SizeBytes, Status: store.CodeEnvBuilding,
+		LayerID: art.LayerID, LayerChain: st.chain, CommitSHA: head,
+		Reason: codeEnvReason(p), RecipeRevision: revN,
+		SizeBytes: art.SizeBytes, Status: store.CodeEnvBuilding,
 	})
 }
 
+// unwrapCodeBackend returns the backend a codeScopedBackend wraps.
+func unwrapCodeBackend(b sandbox.Backend) sandbox.Backend {
+	if s, ok := b.(*codeScopedBackend); ok {
+		return s.Backend
+	}
+	return b
+}
+
+func codeShortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// proveOptions configures the fresh-container proof of an env version.
+func (j *codeJob) proveOptions(p *store.CodeProject, st *codePublishScratch, script string, log func(string)) envbuilder.Options {
+	return envbuilder.Options{
+		Backend: j.backend, Image: j.image, Workspace: j.ws,
+		RecipeDir: envbuilder.RecipeDirFor(j.ws), StartScript: script,
+		Forbidden: append([]string{j.token}, st.secretValues...),
+		Secrets:   st.secrets,
+		Labels:    map[string]string{envbuilder.TemplateSlugLabel: j.templateSlug(p)},
+		Log:       func(step, line string) { log(line) },
+		OrgSlug:   j.org, TeamSlug: j.team,
+		Limits: codeProjectLimits(p, j.pool),
+	}
+}
+
+// stepProve boots the env version in a fresh container. Project problems
+// are warnings in the proof log; only infrastructure errors fail.
 func (j *codeJob) stepProve(ctx context.Context, p *store.CodeProject, log func(string), st *codePublishScratch) error {
 	env, err := j.store.GetEnvVersion(ctx, p.ID, p.Publish.TargetVersion)
 	if err != nil {
 		return fmt.Errorf("load env version: %w", err)
 	}
-	if st.recipe == nil {
-		return errors.New("internal: no recipe")
-	}
 	st.resolveSecrets(ctx, p)
 	if len(st.secretsSkip) > 0 {
 		log("Secrets not available to this proof: " + strings.Join(st.secretsSkip, ", "))
 	}
-	o := j.envOptions(p, st, log)
-	o.Secrets = st.secrets
-	res, err := codeEnvProveWithFn(ctx, o, env.LayerChain)
-	env.ProofLog = codeTailString(j.scrubAll(res.Log, st))
-	env.TestBaseline = codeTailString(j.scrubAll(res.TestBaseline, st))
+	script := ""
+	if env.RecipeRevision > 0 {
+		if rev, err := j.store.GetRecipeRevision(ctx, p.ID, env.RecipeRevision); err == nil {
+			script = rev.StartScript
+		}
+	}
+	res, err := codeEnvProveSnapshotFn(ctx, j.proveOptions(p, st, script, log), env.LayerChain)
+	proof := res.Log
+	if len(res.Ports) > 0 {
+		ports := make([]string, len(res.Ports))
+		for i, n := range res.Ports {
+			ports[i] = fmt.Sprint(n)
+		}
+		proof += "Ports: " + strings.Join(ports, ", ") + "\n"
+	}
+	if len(res.Warnings) > 0 {
+		proof += "Warnings: " + strings.Join(res.Warnings, "; ") + "\n"
+	}
+	env.ProofLog = codeTailString(j.scrubAll(proof, st))
 	if err != nil {
 		env.Status = store.CodeEnvFailed
 		_ = j.store.PutEnvVersion(context.WithoutCancel(ctx), env)
 		return err
+	}
+	for _, w := range res.Warnings {
+		log("Warning: " + j.scrubAll(w, st))
 	}
 	st.proof = res.Log
 	return j.store.PutEnvVersion(ctx, env)

@@ -226,6 +226,7 @@ export type CodeStepId =
   | 'create_repo' | 'push'
   | 'connect' | 'clone' | 'onboard' | 'branch'
   | 'fetch' | 'sync'
+  | 'snapshot'
   | 'codify' | 'build' | 'capture' | 'prove'
   | 'pr' | 'merge'
   | 'publish'
@@ -242,11 +243,12 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
   clone: 'Clone into the onboarding session',
   onboard: 'Onboard environment',
   branch: 'Push onboarding branch',
-  fetch: 'Fetch latest commit',
+  fetch: 'Fetch latest commit (legacy)',
   sync: 'Push session branch (legacy)',
-  codify: 'Codify environment',
-  build: 'Build template',
-  capture: 'Capture',
+  snapshot: 'Snapshot the session',
+  codify: 'Codify environment (legacy)',
+  build: 'Build template (legacy)',
+  capture: 'Capture (legacy)',
   prove: 'Prove in a fresh container',
   pr: 'Open onboarding PR',
   merge: 'Merge the onboarding PR',
@@ -255,10 +257,11 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
 
 /** Step order of each pipeline kind (the server's order is authoritative). */
 export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]> = {
-  publish: ['create_repo', 'push', 'codify', 'build', 'capture', 'prove', 'publish'],
+  publish: ['create_repo', 'push', 'snapshot', 'prove', 'publish'],
+  /** Legacy: rebuilds were removed; kept to render older runs. */
   rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
   import: ['connect'],
-  environment: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
+  environment: ['snapshot', 'prove', 'publish'],
 }
 
 /** Publish pipeline steps in execution order with their UI labels. */
@@ -297,10 +300,12 @@ export interface CodeEnvVersion {
   reason?: string
   provenAt?: string
   createdAt: string
-  /** Output tail of the env.yaml `test` command recorded at prove time. */
+  /** Legacy: test output of recipe-built versions. */
   testBaseline?: string
-  /** Recipe revision the version was built from (0/absent on older envs). */
+  /** Start-script revision the version runs (0/absent: none). */
   recipeRevision?: number
+  /** Log of the fresh-container proof (start script, ports, warnings). */
+  proofLog?: string
 }
 
 export interface CodeProjectPR {
@@ -384,6 +389,8 @@ export interface CodeProject {
   /** Onboarding pull request (import projects). */
   pr?: CodeProjectPR
   remoteSha?: string
+  /** The default branch moved since the current environment's commit. */
+  behind?: boolean
   checkedAt?: string
   /** Why the current pipeline run started (e.g. "lockfile changed"). */
   reason?: string
@@ -393,7 +400,7 @@ export interface CodeProject {
   setup?: CodeProjectSetup
   /** Session memory/CPU sizing; absent on older servers. */
   resources?: CodeProjectResources
-  /** Current environment recipe revision (0 = none yet). */
+  /** Current start-script revision (0 = none). */
   recipeRevision?: number
   createdAt: string
   updatedAt: string
@@ -472,17 +479,12 @@ export async function cancelCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/cancel'), { method: 'POST' }))
 }
 
-/** Starts a rebuild of the project's env from the default branch tip (202). */
 export async function updateProjectResources(id: string, resources: { memoryMiB: number; cpus: number }): Promise<CodeProjectResourcesResult> {
   return json<CodeProjectResourcesResult>(await teamFetch(projectPath(id, '/resources'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(resources),
   }))
-}
-
-export async function rebuildCodeProject(id: string): Promise<CodeProject> {
-  return json<CodeProject>(await teamFetch(projectPath(id, '/rebuild'), { method: 'POST' }))
 }
 
 /** Checks the default branch now (projects with an environment). */
@@ -525,13 +527,36 @@ export async function completeSetupStep(projectId: string, step: CodeSetupStepId
   }))
 }
 
-/** Stores the session's recipe as the next revision, then builds, proves and publishes the next env version from the default branch (202). */
-export async function saveEnvironment(projectId: string, sessionId: string, message?: string): Promise<CodeProject> {
+/** Snapshots one of the caller's project sessions as the next env version, proves it in a fresh container and publishes it (202). */
+export async function saveEnvironment(projectId: string, sessionId: string, note?: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(projectId, '/environment'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(message ? { sessionId, message } : { sessionId }),
+    body: JSON.stringify(note ? { sessionId, note } : { sessionId }),
   }))
+}
+
+/** What Save as environment would capture from a session. */
+export interface CodeEnvironmentPreview {
+  supported: boolean
+  message?: string
+  sizeBytes: number
+  excludes: string[]
+  trackedChanges: string[]
+  totalTrackedChanges: number
+  services: string[]
+  branch?: string
+}
+
+export async function getEnvironmentPreview(projectId: string, sessionId: string): Promise<CodeEnvironmentPreview> {
+  const q = new URLSearchParams({ sessionId }).toString()
+  const d = await json<CodeEnvironmentPreview>(await teamFetch(projectPath(projectId, `/environment/preview?${q}`)))
+  return {
+    ...d,
+    excludes: Array.isArray(d?.excludes) ? d.excludes : [],
+    trackedChanges: Array.isArray(d?.trackedChanges) ? d.trackedChanges : [],
+    services: Array.isArray(d?.services) ? d.services : [],
+  }
 }
 
 /** Repositories the caller's GitHub sign-in can access; 428 when not connected. */
@@ -549,12 +574,13 @@ export async function createProjectSession(projectId: string, title?: string): P
   }))
 }
 
-// ── Environment recipe (stored in Astonish, never in the repository) ───────
+// ── Start script (stored in Astonish, never in the repository) ───────────
 
 export type CodeRecipeSource = 'session' | 'settings' | 'imported' | 'detected' | 'restored'
 
 export interface CodeRecipeRevision {
   revision: number
+  /** Legacy env.yaml of recipe-era revisions; empty for start scripts. */
   recipeYaml: string
   startScript: string
   source: CodeRecipeSource
@@ -582,8 +608,8 @@ export async function getProjectRecipe(id: string): Promise<CodeProjectRecipe> {
   return { current: data?.current ?? null, revisions: Array.isArray(data?.revisions) ? data.revisions : [] }
 }
 
-/** Saves a new recipe revision; a 400 carries the validation message. */
-export async function saveProjectRecipe(id: string, recipe: { recipeYaml: string; startScript: string; note?: string }): Promise<CodeRecipeSaveResult> {
+/** Saves a new start-script revision; a 400 carries the validation message. */
+export async function saveProjectRecipe(id: string, recipe: { startScript: string; note?: string }): Promise<CodeRecipeSaveResult> {
   return json<CodeRecipeSaveResult>(await teamFetch(projectPath(id, '/recipe'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

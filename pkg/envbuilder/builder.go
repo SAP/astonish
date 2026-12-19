@@ -31,7 +31,6 @@ const (
 	// alias name on backends that support AliasLayer (Docker).
 	TemplateSlugLabel = "astonish.io/template-slug"
 
-	startLogPath   = "/tmp/astonish-start-services.log"
 	stepTimeout    = 20 * time.Minute
 	tailMaxLines   = 40
 	tailMaxBytes   = 4096
@@ -51,11 +50,6 @@ type Options struct {
 	// Limits sizes the prover session (Code Cloud per-project resources).
 	// Zero fields use the backend default.
 	Limits sandbox.ResourceLimits
-	// RecipeDir holds the start script (outside the workspace). Default
-	// RecipeDirFor(Workspace).
-	RecipeDir string
-	// StartScript is the project's optional start script content.
-	StartScript string
 	// Secrets are pushed into the prover session.
 	Secrets *Secrets
 }
@@ -328,17 +322,6 @@ func (o Options) labels(purpose string) map[string]string {
 	}
 	l[PurposeLabel] = purpose
 	return l
-}
-
-func (o Options) recipeDir() string {
-	if o.RecipeDir != "" {
-		return o.RecipeDir
-	}
-	return RecipeDirFor(o.Workspace)
-}
-
-func (o Options) startScript() string {
-	return path.Join(o.recipeDir(), StartScriptName)
 }
 
 func (o Options) startSession(ctx context.Context, r *runner, id string, chain []string, purpose string) error {

@@ -13,12 +13,11 @@ vi.mock('@/api/code', async (orig) => ({
   deleteCodeProject: vi.fn(),
   checkCodeProject: vi.fn(),
   startSetupStep: vi.fn(),
-  getProjectRecipe: vi.fn(),
   getProjectSecrets: vi.fn(),
 }))
 
 import {
-  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, getProjectRecipe, getProjectSecrets, retryCodeProject, startSetupStep,
+  cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, getProjectSecrets, retryCodeProject, startSetupStep,
 } from '@/api/code'
 import ProjectView from '../ProjectView'
 import { takePendingTurn } from '../pendingTurn'
@@ -48,7 +47,6 @@ describe('ProjectView', () => {
     vi.mocked(retryCodeProject).mockReset()
     vi.mocked(createProjectSession).mockReset()
     vi.mocked(startSetupStep).mockReset()
-    vi.mocked(getProjectRecipe).mockReset().mockResolvedValue({ current: null, revisions: [] })
     vi.mocked(getProjectSecrets).mockReset().mockResolvedValue({ requirements: [], missing: [] })
   })
 
@@ -268,17 +266,15 @@ describe('ProjectView', () => {
     expect(within(card).getByLabelText('CPUs')).toHaveValue('0')
   })
 
-  it('shows the Start script card with the current revision', async () => {
-    vi.mocked(getCodeProject).mockResolvedValue(project({ status: 'ready', recipeRevision: 2 }))
-    vi.mocked(getProjectRecipe).mockResolvedValue({
-      current: { revision: 2, recipeYaml: '', startScript: 'echo hi\n', source: 'session', createdAt: now },
-      revisions: [{ revision: 2, recipeYaml: '', startScript: 'echo hi\n', source: 'session', createdAt: now }],
-    })
+  it('has no Start script card', async () => {
+    vi.mocked(getCodeProject).mockResolvedValue(project({
+      status: 'ready', recipeRevision: 2,
+      resources: { memoryMiB: 0, cpus: 0, defaultMemoryMiB: 2048, defaultCpus: 2, maxMemoryMiB: 15872, maxCpus: 8, liveResize: true },
+    }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)
-    const card = await screen.findByTestId('project-recipe')
-    expect(within(card).getByRole('heading', { name: 'Start script' })).toBeInTheDocument()
-    expect(await within(card).findByTestId('project-recipe-header')).toHaveTextContent('Revision 2 · from saved session')
-    expect(getProjectRecipe).toHaveBeenCalledWith('p1')
+    await screen.findByTestId('project-resources')
+    expect(screen.queryByTestId('project-recipe')).not.toBeInTheDocument()
+    expect(screen.queryByText('Start script')).not.toBeInTheDocument()
   })
 
   it('disables New session and setup Start while a required secret is missing', async () => {

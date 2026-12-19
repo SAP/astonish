@@ -21,7 +21,10 @@ vi.mock('@/api/code', async (orig) => ({
   saveEnvironment: (...a: unknown[]) => saveEnvironment(...a),
   getEnvironmentPreview: (...a: unknown[]) => getEnvironmentPreview(...a),
   completeSetupStep: (...a: unknown[]) => completeSetupStep(...a),
+  getCodeSession: (...a: unknown[]) => getCodeSession(...a),
+  retryCodeSessionStartup: vi.fn(),
 }))
+const getCodeSession = vi.fn()
 const getCodeProject = vi.fn()
 const saveEnvironment = vi.fn()
 const getEnvironmentPreview = vi.fn()
@@ -41,6 +44,20 @@ describe('CodeSessionView', () => {
     saveEnvironment.mockReset()
     getEnvironmentPreview.mockReset().mockResolvedValue({ supported: true, sizeBytes: 2 * 1024 * 1024 * 1024, excludes: ['tmp'], trackedChanges: [], totalTrackedChanges: 0, services: [], branch: 'main' })
     completeSetupStep.mockReset()
+  })
+
+  it('shows the startup overlay and disables the composer until the session is ready', async () => {
+    const startup = { steps: [{ id: 'container', label: 'Starting container', status: 'running' }, { id: 'ready', label: 'Ready', status: 'pending' }], current: 'container', done: false }
+    const onChanged = vi.fn()
+    getCodeSession.mockReset().mockResolvedValue({ ...session('running'), startup: { ...startup, done: true, steps: startup.steps.map(s => ({ ...s, status: 'done' })) } })
+    render(<CodeSessionView session={{ ...session('starting'), startup } as CodeSession} theme="dark" onChanged={onChanged} onNavigate={vi.fn()} />)
+    expect(screen.getByText('Starting your session')).toBeInTheDocument()
+    const box = screen.getByLabelText('Message Astonish')
+    expect(box).toBeDisabled()
+    expect(box).toHaveAttribute('placeholder', 'Starting session…')
+    await waitFor(() => expect(screen.queryByText('Starting your session')).not.toBeInTheDocument(), { timeout: 4000 })
+    expect(screen.getByLabelText('Message Astonish')).not.toBeDisabled()
+    expect(onChanged).toHaveBeenCalled()
   })
 
   it('disables the composer and shows the banner when paused', () => {
@@ -262,7 +279,8 @@ describe('CodeSessionView', () => {
     unmount()
     getCodeProject.mockResolvedValue(stepProject({ sessionId: 'other' }))
     render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
-    await waitFor(() => expect(getCodeProject).toHaveBeenCalledTimes(2))
+    // Each render loads the project for the setup banner and the pinned targets.
+    await waitFor(() => expect(getCodeProject).toHaveBeenCalledTimes(4))
     expect(screen.queryByTestId('setup-banner')).toBeNull()
   })
 
@@ -274,5 +292,12 @@ describe('CodeSessionView', () => {
     render(<CodeSessionView session={session('starting')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     expect(screen.getByText('Provisioning @base container')).toBeInTheDocument()
     expect(screen.getByTestId('sandbox')).toHaveAttribute('data-source', '@base')
+  })
+
+  it('shows pinned Makefile targets as header Run buttons', async () => {
+    getCodeProject.mockResolvedValue({ ...stepProject({ sessionId: 'other' }), pinnedTargets: ['daemon', 'test'] })
+    render(<CodeSessionView session={bound()} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Run daemon' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Run test' })).toBeInTheDocument()
   })
 })

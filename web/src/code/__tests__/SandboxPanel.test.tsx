@@ -10,6 +10,7 @@ vi.mock('@/api/code', async (orig) => ({
   fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   startCodeBrowser: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   listCodeServices: vi.fn().mockResolvedValue([]),
+  fetchMakeTargets: vi.fn().mockResolvedValue({ hasMakefile: false, targets: [] }),
 }))
 const terminalMounts = vi.fn()
 vi.mock('@/components/SandboxTerminal', () => ({
@@ -81,7 +82,7 @@ describe('SandboxPanel', () => {
     const tabs = screen.getAllByRole('tab').map(t => t.textContent)
     expect(tabs.slice(0, 3)).toEqual(['Plan', 'Preview', 'Services'])
     await userEvent.click(screen.getByRole('tab', { name: /Services/ }))
-    expect(await screen.findByText('No services yet')).toBeInTheDocument()
+    expect(await screen.findByText('No Makefile')).toBeInTheDocument()
   })
 
   it('Plan tab shows the empty state, then the live plan with progress and approval', async () => {

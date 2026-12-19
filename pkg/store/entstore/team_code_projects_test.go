@@ -3,6 +3,7 @@ package entstore
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -474,6 +475,7 @@ func TestCodeProjectSetupStateRoundTrip(t *testing.T) {
 	got.Setup.SetStep(store.CodeSetupEnvironment, store.CodeSetupStepState{Status: store.CodeSetupInProgress, SessionID: "s2", StartedAt: &now})
 	got.Setup.EnvBranch = "astonish/s2"
 	got.Setup.RecipeOnDefault = true
+	got.Setup.PinnedTargets = []string{"daemon", "test"}
 	if err := cp.UpdateProject(ctx, got); err != nil {
 		t.Fatalf("UpdateProject: %v", err)
 	}
@@ -483,6 +485,9 @@ func TestCodeProjectSetupStateRoundTrip(t *testing.T) {
 	}
 	if st := again.Setup.Step(store.CodeSetupEnvironment); st.Status != store.CodeSetupInProgress || st.SessionID != "s2" {
 		t.Fatalf("environment step = %+v", st)
+	}
+	if strings.Join(again.Setup.PinnedTargets, ",") != "daemon,test" {
+		t.Fatalf("pinned targets = %v", again.Setup.PinnedTargets)
 	}
 	if again.Setup.EnvBranch != "astonish/s2" || !again.Setup.RecipeOnDefault {
 		t.Fatalf("env branch/recipeOnDefault = %q/%v", again.Setup.EnvBranch, again.Setup.RecipeOnDefault)

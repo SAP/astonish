@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { deleteCodeSession, pauseCodeSession, resumeCodeSession, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, getCodeProject, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
+import PinnedTargets from './PinnedTargets'
 import PublishDialog from './PublishDialog'
 import SaveEnvironmentDialog from './SaveEnvironmentDialog'
 import GitSyncControls from './GitSyncControls'
@@ -14,6 +15,7 @@ import type { PlanMessage } from '@/components/chat/chatTypes'
 import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
+import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
 import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
@@ -46,12 +48,58 @@ const STATUS_PILL: Record<CodeSessionStatus, { label: string; className: string 
   gone: { label: 'Gone', className: 'bg-muted text-muted-foreground' },
 }
 
-export default function CodeSessionView({ session, theme, onChanged, onNavigate }: CodeSessionViewProps) {
+const STARTUP_POLL_MS = 1500
+
+function startupInProgress(s: CodeSession): boolean {
+  return s.status === 'starting' || (!!s.startup && !s.startup.done && !s.startup.error)
+}
+
+export default function CodeSessionView({ session: initial, theme, onChanged, onNavigate }: CodeSessionViewProps) {
+  // The server's startup block drives the overlay and the sidebar status;
+  // poll the session while it is starting.
+  const [live, setLive] = useState<CodeSession>(initial)
+  useEffect(() => { setLive(initial) }, [initial])
+  const session = live
+  const polling = startupInProgress(session)
+  const onChangedRef = useRef(onChanged)
+  useEffect(() => { onChangedRef.current = onChanged }, [onChanged])
+  useEffect(() => {
+    if (!polling) return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      getCodeSession(session.id)
+        .then(next => {
+          if (cancelled) return
+          setLive(prev => {
+            if (prev.status !== next.status) onChangedRef.current()
+            return next
+          })
+        })
+        .catch(() => { /* keep the last state */ })
+    }, STARTUP_POLL_MS)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [polling, session.id])
+  const retryStartup = useCallback(async () => {
+    const next = await retryCodeSessionStartup(session.id)
+    setLive(next)
+    onChangedRef.current()
+  }, [session.id])
+
   const [refreshSignal, setRefreshSignal] = useState(0)
+  // Pinned Makefile targets of the bound project (header Run buttons).
+  const [pinned, setPinned] = useState<string[]>([])
+  const projectId = session.projectId
+  const reloadPins = useCallback(() => {
+    if (!projectId) return
+    getCodeProject(projectId)
+      .then(p => setPinned(p.pinnedTargets ?? []))
+      .catch(() => { /* keep the last pins */ })
+  }, [projectId])
+  useEffect(() => { reloadPins() }, [reloadPins])
   // Git state changed in the Git tab or by header push/pull: refresh the other.
   const [gitSignal, setGitSignal] = useState(0)
   const bumpGit = useCallback(() => setGitSignal(n => n + 1), [])
-  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []))
+  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running' })
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<CodeModeId>(loadCodeMode)
   const [autoApprove, setAutoApprove] = useState(true)
@@ -113,6 +161,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
   }, [panelWidth])
 
   const paused = session.status === 'paused' || session.status === 'gone'
+  const starting = startupVisible(session)
   const running = session.status === 'running'
   const pill = STATUS_PILL[session.status] ?? STATUS_PILL.running
   const bound = !!session.projectId
@@ -187,6 +236,9 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
           </span>
         )}
         {bound && !paused && (
+          <PinnedTargets sessionId={session.id} pinned={pinned} disabled={!running} onRan={() => setRefreshSignal(n => n + 1)} />
+        )}
+        {bound && !paused && (
           <span title={chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : 'Save a snapshot of this session as the project environment'}>
             <Button size="sm" variant="ghost" onClick={() => setSaveEnvOpen(true)} disabled={chat.isStreaming || !running || busy !== null} data-testid="header-save-env">
               <Camera className="size-3.5" aria-hidden /> Save as environment
@@ -252,7 +304,8 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
         </div>
       )}
       <div ref={bodyRef} className="flex min-h-0 flex-1">
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section className="relative flex min-w-0 flex-1 flex-col">
+          {starting && <SessionStartupOverlay session={session} onRetry={retryStartup} />}
           <CodeTranscript
             messages={chat.messages}
             isStreaming={chat.isStreaming}
@@ -276,8 +329,8 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
               onModeChange={setMode}
               autoApprove={autoApprove}
               onAutoApproveChange={setAutoApprove}
-              disabled={paused}
-              disabledReason="Session paused — resume to continue"
+              disabled={paused || starting}
+              disabledReason={starting ? 'Starting session…' : 'Session paused — resume to continue'}
               busy={chat.isStreaming}
               onStop={chat.stop}
               autoFocus
@@ -300,7 +353,8 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 container={session.container}
                 source={containerSource}
                 theme={theme}
-                running={!paused}
+                running={!paused && !starting}
+                starting={starting}
                 refreshSignal={refreshSignal}
                 onResume={() => { void lifecycle('resume') }}
                 resuming={busy === 'resume'}
@@ -311,6 +365,8 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 streaming={chat.isStreaming}
                 focus={panelFocus}
                 browserSignal={browserSignal}
+                projectId={projectId}
+                onPinsChanged={setPinned}
               />
             </div>
           </div>

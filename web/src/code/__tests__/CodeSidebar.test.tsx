@@ -105,6 +105,24 @@ describe('CodeSidebar', () => {
     expect(onNew).toHaveBeenCalledWith('p1')
   })
 
+  it('nests a pending session under its project, disabled, and disables the project +', () => {
+    const onNew = vi.fn()
+    render(
+      <CodeSidebar
+        sessions={[session({ id: 'pending-1', title: 'todo-app', status: 'starting', projectId: 'p1' })]}
+        loading={false}
+        activeId=""
+        onNavigate={vi.fn()}
+        projects={[project({ id: 'p1', name: 'todo-app' })]}
+        onNewProjectSession={onNew}
+      />,
+    )
+    const nested = within(screen.getByRole('list', { name: 'todo-app sessions' }))
+    const row = nested.getByRole('button', { name: 'session todo-app starting' })
+    expect(row).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New session in todo-app' })).toBeDisabled()
+  })
+
   it('New session navigates to /code', async () => {
     const onNavigate = vi.fn()
     render(<CodeSidebar sessions={[]} loading={false} activeId="x" onNavigate={onNavigate} />)

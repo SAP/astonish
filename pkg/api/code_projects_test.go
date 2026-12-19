@@ -504,6 +504,7 @@ func TestCodeProjectSessionUsesEnvChain(t *testing.T) {
 	if s.ProjectID != p.ID || s.EnvVersion != 1 || s.Role != string(store.CodeSessionProject) {
 		t.Fatalf("project session view = %+v", s)
 	}
+	waitCodeSessionReady(t, env, s.ID)
 	var spec *sandbox.SessionSpec
 	for _, c := range env.backend.CreateSessionCalls() {
 		if c.Spec.SessionID == s.ID {

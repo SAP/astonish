@@ -611,26 +611,6 @@ func (j *codeJob) stepSnapshot(ctx context.Context, p *store.CodeProject, log fu
 	if err != nil {
 		return err
 	}
-	// The session's start script becomes the project's current one.
-	script, found, err := codePullStartScript(ctx, j.backend, sid, envbuilder.RecipeDirFor(j.ws))
-	if err != nil {
-		return fmt.Errorf("read the start script: %w", err)
-	}
-	if !found {
-		script = ""
-	}
-	rev, changed, err := codeSaveStartScript(ctx, j.store, p, script, store.CodeRecipeFromSession, sid, j.author, "saved from session "+codeShortID(sid))
-	if err != nil {
-		return err
-	}
-	switch {
-	case rev == nil:
-		log("No start script")
-	case changed:
-		log(fmt.Sprintf("Start script saved as revision %d", rev.Revision))
-	default:
-		log(fmt.Sprintf("Start script unchanged (revision %d)", rev.Revision))
-	}
 	stopped := codeStopServices(ctx, j.backend, sid, j.token, log)
 	log("Snapshotting session " + codeShortID(sid) + " (excluded: " + strings.Join(sandbox.DefaultSnapshotExcludes, ", ") + ")")
 	art, err := snap.SnapshotSession(ctx, sid, sandbox.SnapshotOptions{Exclude: sandbox.DefaultSnapshotExcludes, Forbidden: forbidden})
@@ -667,17 +647,13 @@ func (j *codeJob) stepSnapshot(ctx context.Context, p *store.CodeProject, log fu
 	}
 	st.artifact, st.chain = art, append(lower, art.LayerID)
 	log(fmt.Sprintf("Snapshot %.1f MB saved as %s", float64(art.SizeBytes)/(1<<20), slug))
-	revN := 0
-	if rev != nil {
-		revN = rev.Revision
-	}
 	if _, err := j.update(ctx, func(cur *store.CodeProject) { cur.Publish.CommitSHA = head }); err != nil {
 		return err
 	}
 	return j.store.PutEnvVersion(ctx, &store.CodeEnvVersion{
 		ProjectID: p.ID, Version: p.Publish.TargetVersion, TemplateSlug: slug,
 		LayerID: art.LayerID, LayerChain: st.chain, CommitSHA: head,
-		Reason: codeEnvReason(p), RecipeRevision: revN,
+		Reason:    codeEnvReason(p),
 		SizeBytes: art.SizeBytes, Status: store.CodeEnvBuilding,
 	})
 }
@@ -698,10 +674,9 @@ func codeShortID(id string) string {
 }
 
 // proveOptions configures the fresh-container proof of an env version.
-func (j *codeJob) proveOptions(p *store.CodeProject, st *codePublishScratch, script string, log func(string)) envbuilder.Options {
+func (j *codeJob) proveOptions(p *store.CodeProject, st *codePublishScratch, log func(string)) envbuilder.Options {
 	return envbuilder.Options{
 		Backend: j.backend, Image: j.image, Workspace: j.ws,
-		RecipeDir: envbuilder.RecipeDirFor(j.ws), StartScript: script,
 		Forbidden: append([]string{j.token}, st.secretValues...),
 		Secrets:   st.secrets,
 		Labels:    map[string]string{envbuilder.TemplateSlugLabel: j.templateSlug(p)},
@@ -722,13 +697,7 @@ func (j *codeJob) stepProve(ctx context.Context, p *store.CodeProject, log func(
 	if len(st.secretsSkip) > 0 {
 		log("Secrets not available to this proof: " + strings.Join(st.secretsSkip, ", "))
 	}
-	script := ""
-	if env.RecipeRevision > 0 {
-		if rev, err := j.store.GetRecipeRevision(ctx, p.ID, env.RecipeRevision); err == nil {
-			script = rev.StartScript
-		}
-	}
-	res, err := codeEnvProveSnapshotFn(ctx, j.proveOptions(p, st, script, log), env.LayerChain)
+	res, err := codeEnvProveSnapshotFn(ctx, j.proveOptions(p, st, log), env.LayerChain)
 	proof := res.Log
 	if len(res.Ports) > 0 {
 		ports := make([]string, len(res.Ports))

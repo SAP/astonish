@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -74,11 +75,45 @@ func (e *codeTestEnv) do(t *testing.T, method, path string, body any) *httptest.
 	return rec
 }
 
+// waitCodeSessionReady waits for a session's background startup to finish
+// and fails the test when it failed.
+func waitCodeSessionReady(t *testing.T, _ any, id string) CodeStartupView {
+	t.Helper()
+	v := waitCodeStartup(t, id)
+	if v.Error != "" {
+		t.Fatalf("startup of %s failed at %s: %s", id, v.FailedStep, v.Error)
+	}
+	return v
+}
+
+// waitCodeStartup waits for a session's background startup to end (ok or failed).
+func waitCodeStartup(t *testing.T, id string) CodeStartupView {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		v, running, ok := codeStartup.get(id)
+		if !ok {
+			return v
+		}
+		if !running {
+			return v
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("startup of %s did not finish", id)
+	return CodeStartupView{}
+}
+
 func decodeCodeSession(t *testing.T, rec *httptest.ResponseRecorder) CodeSessionResponse {
 	t.Helper()
 	var out CodeSessionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	// Creates return at once with a background startup; let it end so the
+	// test sees the provisioned container (the returned view is unchanged).
+	if out.Startup != nil && !out.Startup.Done && out.Startup.Error == "" {
+		waitCodeStartup(t, out.ID)
 	}
 	return out
 }
@@ -90,6 +125,11 @@ func TestCodeSessionCreateListDelete(t *testing.T) {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
+	if s.Status != CodeSessionStarting || s.Startup == nil {
+		t.Fatalf("create should return a starting session: %+v", s)
+	}
+	waitCodeSessionReady(t, env, s.ID)
+	s = decodeCodeSession(t, env.do(t, http.MethodGet, "/api/code/sessions/"+s.ID, nil))
 	if s.ID == "" || s.Status != CodeSessionRunning || s.Title != "Todo app" || s.Workspace != "/root/workspace" {
 		t.Fatalf("unexpected session %+v", s)
 	}
@@ -118,9 +158,10 @@ func TestCodeSessionCreateListDelete(t *testing.T) {
 	}
 }
 
-func TestCodeSessionPauseResumeRunsBootstrap(t *testing.T) {
+func TestCodeSessionPauseResumeRunsNoStartScript(t *testing.T) {
 	env := newCodeTestEnv(t, true)
 	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
+	waitCodeSessionReady(t, env, s.ID)
 	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/pause", nil)
 	if rec.Code != http.StatusOK || decodeCodeSession(t, rec).Status != CodeSessionPaused {
 		t.Fatalf("pause = %d %s", rec.Code, rec.Body.String())
@@ -129,30 +170,20 @@ func TestCodeSessionPauseResumeRunsBootstrap(t *testing.T) {
 		Status    CodeSessionStatus `json:"status"`
 		Bootstrap string            `json:"bootstrap"`
 	}
-	rec = env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/resume", nil)
-	_ = json.Unmarshal(rec.Body.Bytes(), &resumed)
-	if rec.Code != http.StatusOK || resumed.Status != CodeSessionRunning || resumed.Bootstrap != "absent" {
-		t.Fatalf("resume = %d %s", rec.Code, rec.Body.String())
-	}
 	env.mu.Lock()
 	env.scripts[s.ID] = true
 	env.mu.Unlock()
-	env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/pause", nil)
 	rec = env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/resume", nil)
 	_ = json.Unmarshal(rec.Body.Bytes(), &resumed)
-	if resumed.Bootstrap != "ran" {
-		t.Fatalf("bootstrap not replayed: %s", rec.Body.String())
+	if rec.Code != http.StatusOK || resumed.Status != CodeSessionRunning || resumed.Bootstrap != "none" {
+		t.Fatalf("resume = %d %s", rec.Code, rec.Body.String())
 	}
 	env.mu.Lock()
 	defer env.mu.Unlock()
-	found := false
 	for _, c := range env.execs {
-		if strings.Contains(c, "nohup sh -c") && strings.Contains(c, ".astonish/start-services.sh") && strings.Contains(c, "/root/workspace") {
-			found = true
+		if strings.Contains(c, "start-services.sh") {
+			t.Fatalf("resume ran a start script: %s", c)
 		}
-	}
-	if !found {
-		t.Fatalf("start-services command not executed: %v", env.execs)
 	}
 }
 

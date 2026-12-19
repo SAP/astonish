@@ -31,10 +31,6 @@ func script(m *mock.MockBackend, rules ...scripted) {
 	}
 }
 
-func init() {
-	proveSettle = 0
-}
-
 func testOptions(b sandbox.Backend) Options {
 	return Options{
 		Backend:   b,
@@ -61,66 +57,57 @@ func indexOf(cmds []string, sub string) int {
 	return -1
 }
 
-const procTCP = "  sl  local_address rem_address   st\n" +
-	"   0: 00000000:1435 00000000:0000 0A 00000000:00000000\n" + // 5173
-	"   1: 00000000:1A0D 00000000:0000 0A 00000000:00000000\n" + // 6669
-	"   2: 00000000:1AF5 00000000:0000 0A 00000000:00000000\n" + // 6901 reserved
-	"   3: 00000000:0016 00000000:0000 0A 00000000:00000000\n" + // 22 reserved
-	"   4: 00000000:1F90 00000000:0000 01 00000000:00000000\n" // 8080 not LISTEN
-
-func TestProveSnapshotWarnsButSucceeds(t *testing.T) {
+func TestProveSnapshotListsMakeTargets(t *testing.T) {
 	m := mock.New()
-	script(m,
-		scripted{match: "start-services.sh' >", result: sandbox.ExecResult{ExitCode: 1, Stdout: []byte("boom " + testToken + "\n")}},
-		scripted{match: "/proc/net/tcp", result: sandbox.ExecResult{Stdout: []byte(procTCP)}},
-	)
-	o := testOptions(m)
-	o.StartScript = "#!/bin/sh\nexit 1\n"
-	res, err := ProveSnapshot(context.Background(), o, []string{"@base", "l1"})
+	script(m, scripted{match: "make -pRrq", result: sandbox.ExecResult{Stdout: []byte("4\n")}})
+	res, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base", "l1"})
 	if err != nil {
 		t.Fatalf("ProveSnapshot: %v\n%s", err, res.Log)
 	}
-	if len(res.Warnings) != 1 || res.Warnings[0] != "start script exited 1" {
-		t.Fatalf("warnings = %v", res.Warnings)
-	}
-	if len(res.Ports) != 2 || res.Ports[0] != 5173 || res.Ports[1] != 6669 {
-		t.Fatalf("ports = %v", res.Ports)
-	}
-	if strings.Contains(res.Log, testToken) {
-		t.Fatal("token in proof log")
-	}
-	pushed := false
-	for _, c := range m.PushFileCalls() {
-		if c.Path == "/root/.astonish/project/start-services.sh" {
-			pushed = true
-		}
-	}
-	if !pushed {
-		t.Fatal("start script not pushed to the recipe dir")
+	if !strings.Contains(res.Log, "makefile: 4 targets") || len(res.Warnings) != 0 || len(res.Ports) != 0 {
+		t.Fatalf("res = %+v", res)
 	}
 	if len(m.DestroySessionCalls()) != 1 {
 		t.Fatal("prover not destroyed")
 	}
 }
 
-func TestProveSnapshotNoStartScript(t *testing.T) {
+func TestProveSnapshotNoMakefile(t *testing.T) {
 	m := mock.New()
+	script(m, scripted{match: "make -pRrq", result: sandbox.ExecResult{Stdout: []byte("none\n")}})
 	res, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Log, "no start script") || len(res.Warnings) != 0 || len(res.Ports) != 0 {
+	if !strings.Contains(res.Log, "no Makefile") {
 		t.Fatalf("res = %+v", res)
 	}
-	if indexOf(execScripts(m), "start-services.sh") >= 0 {
-		t.Fatal("ran a start script that does not exist")
+}
+
+func TestProveSnapshotRunsNoTargets(t *testing.T) {
+	m := mock.New()
+	if _, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range execScripts(m) {
+		if strings.Contains(c, "start-services.sh") {
+			t.Fatalf("ran a start script: %s", c)
+		}
+		rest := strings.NewReplacer("make -pRrq", "", "command -v make", "").Replace(c)
+		if strings.Contains(rest, "make ") {
+			t.Fatalf("ran a make target: %s", c)
+		}
+	}
+	for _, c := range m.PushFileCalls() {
+		if strings.Contains(c.Path, "start-services.sh") {
+			t.Fatalf("pushed a start script: %s", c.Path)
+		}
 	}
 }
 
 func TestProveSnapshotPushesSecretsNotInArgv(t *testing.T) {
 	m := mock.New()
 	o := testOptions(m)
-	o.StartScript = "echo hi\n"
 	o.Secrets = &Secrets{Env: map[string]string{"STRIPE_API_KEY": "sk_test_provesecret"}, Files: []SecretFile{{Path: "~/.config/x/creds.json", Content: "{\"k\":\"filesecretvalue\"}", Mode: 0o600}}}
 	res, err := ProveSnapshot(context.Background(), o, []string{"@base", "l1"})
 	if err != nil {
@@ -139,8 +126,8 @@ func TestProveSnapshotPushesSecretsNotInArgv(t *testing.T) {
 			t.Fatalf("secret value in exec argv: %s", c)
 		}
 	}
-	if i, j := indexOf(cmds, "ln -sfn"), indexOf(cmds, "sh '/root/.astonish/project/start-services.sh'"); i < 0 || j < 0 || i > j {
-		t.Fatalf("secrets must be applied before the start script: %v", cmds)
+	if i, j := indexOf(cmds, "ln -sfn"), indexOf(cmds, "make -pRrq"); i < 0 || j < 0 || i > j {
+		t.Fatalf("secrets must be applied before the Makefile is read: %v", cmds)
 	}
 }
 

@@ -97,7 +97,7 @@ func importStage(h *harness) error {
 		return h.fail("connect", err)
 	}
 	content := "hello-imported-" + randToken()
-	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n", ".astonish/start-services.sh": startServicesScript() + "\n"}, &bodies)
+	p, _, err := h.importRepo(map[string]string{"index.html": content + "\n", "Makefile": serveMakefile()}, &bodies)
 	if p != nil {
 		defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/projects/"+p.ID, nil) }()
 	}

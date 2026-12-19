@@ -133,7 +133,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
     const title = titleFrom(request.text)
     const now = new Date().toISOString()
     const optimisticId = `pending-${Date.now()}`
-    setSessions(prev => [{ id: optimisticId, title, status: 'starting', createdAt: now, updatedAt: now }, ...prev])
+    setSessions(prev => [{ id: optimisticId, title, status: 'starting', createdAt: now, updatedAt: now, ...(request.projectId ? { projectId: request.projectId } : {}) }, ...prev])
     try {
       const created = request.projectId
         ? await createProjectSession(request.projectId, title)
@@ -153,16 +153,24 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
   }, [onNavigate, refreshProjects])
 
   const newProjectSession = useCallback(async (id: string) => {
+    // Show the session in the sidebar right away; the server returns a
+    // "starting" session and the session view shows its startup steps.
+    const now = new Date().toISOString()
+    const optimisticId = `pending-${Date.now()}`
+    const name = projects.find(p => p.id === id)?.name ?? 'New session'
+    setSessions(prev => [{ id: optimisticId, title: name, status: 'starting', projectId: id, createdAt: now, updatedAt: now }, ...prev])
     try {
       const created = await createProjectSession(id)
       if (!mounted.current) return
-      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id)])
+      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id && s.id !== optimisticId)])
       refreshAll()
       onNavigate(buildPath('code', { sessionId: created.id }))
     } catch (err) {
-      if (mounted.current) setListError(err instanceof Error ? err.message : String(err))
+      if (!mounted.current) return
+      setSessions(prev => prev.filter(s => s.id !== optimisticId))
+      setListError(err instanceof Error ? err.message : String(err))
     }
-  }, [onNavigate, refreshAll])
+  }, [onNavigate, refreshAll, projects])
 
   const listed = sessions.find(s => s.id === sessionId)
   const [direct, setDirect] = useState<{ id: string; session?: CodeSession; missing?: boolean } | null>(null)

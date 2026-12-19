@@ -49,6 +49,11 @@ type CodeService struct {
 	Port      int               `json:"port,omitempty"`
 	StartedAt string            `json:"startedAt,omitempty"`
 	ExitCode  *int              `json:"exitCode,omitempty"`
+	// FinishedAt is when an exited service ended (unix seconds).
+	FinishedAt string `json:"finishedAt,omitempty"`
+	// Target is the Makefile target a "make" service runs.
+	Target string `json:"target,omitempty"`
+	Kind   string `json:"kind,omitempty"`
 }
 
 var codeServiceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -58,8 +63,9 @@ var codeServiceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 func codeServiceScript() string {
 	return `#!/bin/sh
 # astonish-service: manage named long-running processes in this session.
-#   start <name> [--port N] [--cwd DIR] -- CMD...
+#   start <name> [--port N] [--cwd DIR] [--target T] -- CMD...
 #   stop <name> | restart <name> | list --json | logs <name> [--tail N]
+#   mark-resume (remember running Makefile targets) | resume (restart them)
 ROOT="${ASTONISH_SERVICE_ROOT:-/tmp/astonish-proc/services}"
 die() { echo "astonish-service: $*" >&2; exit 2; }
 valid() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' || die "invalid service name: $1"; }
@@ -90,11 +96,12 @@ stop_svc() {
 
 cmd_start() {
   name="$1"; shift; valid "$name"
-  port=""; cwd="$PWD"
+  port=""; cwd="$PWD"; target=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --port) port="$2"; shift 2 ;;
       --cwd) cwd="$2"; shift 2 ;;
+      --target) target="$2"; shift 2 ;;
       --) shift; break ;;
       *) break ;;
     esac
@@ -108,6 +115,7 @@ cmd_start() {
     printf '%s' "$c" > "$dir/cmd"
     printf '%s' "$cwd" > "$dir/cwd"
     printf '%s' "$port" > "$dir/port"
+    if [ -n "$target" ]; then printf '%s' "$target" > "$dir/target"; else rm -f "$dir/target"; fi
   fi
   [ -s "$dir/cmd" ] || die "no command for $name"
   launch "$name"
@@ -128,10 +136,35 @@ cmd_list() {
     [ -n "$pid" ] && printf ',"pid":%s' "$pid"
     p=$(cat "$dir/port" 2>/dev/null); [ -n "$p" ] && printf ',"port":%s' "$p"
     s=$(cat "$dir/started" 2>/dev/null); [ -n "$s" ] && printf ',"startedAt":%s' "$(jstr "$s")"
-    if [ "$st" = exited ] && [ -f "$dir/exit" ]; then printf ',"exitCode":%s' "$(cat "$dir/exit")"; fi
+    if [ "$st" = exited ] && [ -f "$dir/exit" ]; then
+      printf ',"exitCode":%s' "$(cat "$dir/exit")"
+      f=$(date -r "$dir/exit" +%s 2>/dev/null || stat -c %Y "$dir/exit" 2>/dev/null); [ -n "$f" ] && printf ',"finishedAt":%s' "$(jstr "$f")"
+    fi
+    if [ -f "$dir/target" ]; then printf ',"target":%s,"kind":"make"' "$(jstr "$(cat "$dir/target")")"; fi
     printf '}'
   done
   printf ']\n'
+}
+
+cmd_mark_resume() {
+  : > "$ROOT/.resume.tmp"
+  for dir in "$ROOT"/*/; do
+    [ -f "$dir/target" ] || continue
+    alive "$(cat "$dir/pid" 2>/dev/null)" && basename "$dir" >> "$ROOT/.resume.tmp"
+  done
+  mv "$ROOT/.resume.tmp" "$ROOT/.resume"
+  echo "marked $(wc -l < "$ROOT/.resume" | tr -d ' ')"
+}
+
+cmd_resume() {
+  [ -f "$ROOT/.resume" ] || { echo "nothing to resume"; exit 0; }
+  while read -r name; do
+    [ -n "$name" ] && [ -f "$ROOT/$name/cmd" ] || continue
+    alive "$(cat "$ROOT/$name/pid" 2>/dev/null)" && continue
+    launch "$name"
+    echo "resumed $name"
+  done < "$ROOT/.resume"
+  rm -f "$ROOT/.resume"
 }
 
 sub="$1"; [ $# -gt 0 ] && shift
@@ -141,6 +174,8 @@ case "$sub" in
   stop) valid "$1"; [ -f "$ROOT/$1/cmd" ] || die "unknown service: $1"; stop_svc "$1"; echo "stopped $1" ;;
   restart) valid "$1"; [ -f "$ROOT/$1/cmd" ] || die "unknown service: $1"; stop_svc "$1"; launch "$1"; echo "restarted $1" ;;
   list) cmd_list ;;
+  mark-resume) cmd_mark_resume ;;
+  resume) cmd_resume ;;
   logs) valid "$1"; [ -f "$ROOT/$1/cmd" ] || die "unknown service: $1"; n=200; [ "$2" = "--tail" ] && n="$3"; tail -n "$n" "$ROOT/$1/out.log" 2>/dev/null ;;
   *) die "usage: start|stop|restart|list|logs" ;;
 esac
@@ -212,8 +247,11 @@ func codeFindService(services []CodeService, name string) *CodeService {
 }
 
 // codeServiceStartArgs builds helper args for start.
-func codeServiceStartArgs(name, command, cwd string, port int) []string {
+func codeServiceStartArgs(name, command, cwd string, port int, target ...string) []string {
 	args := []string{"start", name}
+	if len(target) > 0 && target[0] != "" {
+		args = append(args, "--target", target[0])
+	}
 	if port > 0 {
 		args = append(args, "--port", strconv.Itoa(port))
 	}
@@ -224,7 +262,7 @@ func codeServiceStartArgs(name, command, cwd string, port int) []string {
 }
 
 // codeStartService registers (or restarts with a new command) and starts a service.
-func codeStartService(ctx context.Context, backend sandbox.Backend, id, token, name, command, cwd string, port int) (*CodeService, error) {
+func codeStartService(ctx context.Context, backend sandbox.Backend, id, token, name, command, cwd string, port int, target ...string) (*CodeService, error) {
 	if !codeServiceNameRE.MatchString(name) {
 		return nil, fmt.Errorf("invalid service name %q (lowercase letters, digits and -, up to 32)", name)
 	}
@@ -247,7 +285,7 @@ func codeStartService(ctx context.Context, backend sandbox.Backend, id, token, n
 			return nil, err
 		}
 	}
-	out, code, err := codeServiceExec(ctx, backend, id, token, codeServiceStartArgs(name, command, cwd, port)...)
+	out, code, err := codeServiceExec(ctx, backend, id, token, codeServiceStartArgs(name, command, cwd, port, target...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -420,6 +458,7 @@ func CodeServiceLogsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func registerCodeServiceRoutes(router *mux.Router) {
+	registerCodeMakeRoutes(router)
 	router.HandleFunc("/api/code/sessions/{id}/services", CodeServicesListHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/services", CodeServicesCreateHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/services/{name}/logs", CodeServiceLogsHandler).Methods("GET")
@@ -511,5 +550,6 @@ func codeServiceTools(r *http.Request, pool sandbox.ToolNodePool, sessionID stri
 		}
 		return map[string]any{"ok": true, "log": log}, nil
 	}))
+	codeMakeTools(backend, r, sessionID, ws, token, add)
 	return out
 }

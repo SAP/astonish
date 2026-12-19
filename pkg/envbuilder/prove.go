@@ -15,17 +15,11 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
-// Prover timings; variables so tests can shorten them.
-var (
-	proveStartTimeout = 5 * time.Minute
-	proveSettle       = 15 * time.Second
-)
-
 // ProofResult is the outcome of ProveSnapshot.
 type ProofResult struct {
 	// Log is the scrubbed proof log.
 	Log string
-	// Ports are the user ports listening after the start script ran.
+	// Ports is legacy (nothing runs during the proof); always empty.
 	Ports []int
 	// Warnings are project problems the proof observed. They never fail it.
 	Warnings []string
@@ -33,10 +27,10 @@ type ProofResult struct {
 
 // ProveSnapshot boots a fresh session from chain and checks what a new
 // session would get: nested Docker (when available), the project's secrets
-// and the optional start script. Project problems (a failing start script,
-// a Docker engine that does not start) are recorded as warnings; only
-// infrastructure errors (the session cannot boot or exec) return an error.
-// The prover session is always destroyed.
+// and the workspace Makefile's targets. Nothing is built or run. Project
+// problems (a Docker engine that does not start) are recorded as warnings;
+// only infrastructure errors (the session cannot boot or exec) return an
+// error. The prover session is always destroyed.
 func ProveSnapshot(ctx context.Context, o Options, chain []string) (ProofResult, error) {
 	if err := o.validate(); err != nil {
 		return ProofResult{}, err
@@ -84,54 +78,36 @@ func ProveSnapshot(ctx context.Context, o Options, chain []string) (ProofResult,
 		}
 		r.logf(StepStart, "pushed %d secret env vars and %d files", len(o.Secrets.Env), len(o.Secrets.Files))
 	}
-	if strings.TrimSpace(o.StartScript) == "" {
-		r.logf(StepStart, "no start script")
-		return done(nil)
-	}
-	dir := o.recipeDir()
-	if _, err := r.mustExec(ctx, StepStart, "mkdir -p "+shq(dir)); err != nil {
-		return done(err)
-	}
-	if err := o.Backend.PushFile(ctx, r.id, o.startScript(), strings.NewReader(o.StartScript), 0o755); err != nil {
-		return done(fmt.Errorf("envbuilder: push start script: %s", r.scrub(err.Error())))
-	}
-	src := "[ -r " + SecretEnvPath + " ] && . " + SecretEnvPath + "; "
-	script := src + "cd " + shq(o.Workspace) + " 2>/dev/null || cd /; sh " + shq(o.startScript()) + " > " + startLogPath + " 2>&1; rc=$?; tail -n 40 " + startLogPath + "; exit $rc"
-	r.logf(StepStart, "$ sh %s", o.startScript())
-	_, code, err := r.exec(ctx, StepStart, script, proveStartTimeout)
-	if err != nil {
-		if ctx.Err() != nil {
-			return done(ctx.Err())
-		}
-		// A start script that never returns (a foreground server) is a
-		// project problem, not an infrastructure failure.
-		warn("start script did not finish within %s", proveStartTimeout)
-		code = 0
-	}
-	if code != 0 {
-		warn("start script exited %d", code)
-	} else {
-		r.logf(StepStart, "start script exited 0")
-	}
-	if proveSettle > 0 {
-		select {
-		case <-ctx.Done():
-			return done(ctx.Err())
-		case <-time.After(proveSettle):
-		}
-	}
-	ports, err := ListeningPorts(ctx, o.Backend, r.id)
-	if err != nil {
-		warn("could not list listening ports: %v", err)
-		return done(nil)
-	}
-	res.Ports = ports
-	if len(ports) == 0 {
-		r.logf(StepPorts, "no listening ports")
-	} else {
-		r.logf(StepPorts, "listening ports: %s", joinInts(ports))
-	}
+	// Nothing is run: report what the Services tab will offer.
+	r.logf(StepStart, "%s", makefileSummary(ctx, r, o.Workspace))
 	return done(nil)
+}
+
+// makeCountScript prints the workspace Makefile's target count, "none" when
+// there is no Makefile, or "nomake" when make is not installed.
+func makeCountScript(ws string) string {
+	return "cd " + shq(ws) + " 2>/dev/null || { echo none; exit 0; }; f=''; for c in GNUmakefile makefile Makefile; do [ -f \"$c\" ] && { f=\"$c\"; break; }; done; " +
+		"[ -n \"$f\" ] || { echo none; exit 0; }; command -v make >/dev/null 2>&1 || { echo nomake; exit 0; }; " +
+		"make -pRrq -f \"$f\" : 2>/dev/null | sed -n '/^# Files/,/^# Finished/p' | grep -E '^[A-Za-z0-9_][A-Za-z0-9_.-]*:' | grep -vE '^(Makefile|makefile|GNUmakefile):' | sort -u | wc -l"
+}
+
+// makefileSummary is the proof log line about the workspace Makefile.
+func makefileSummary(ctx context.Context, r *runner, ws string) string {
+	out, code, err := r.exec(ctx, StepStart, makeCountScript(ws), time.Minute)
+	if err != nil || code != 0 {
+		return "makefile: could not be read"
+	}
+	switch v := strings.TrimSpace(lastLine(out)); v {
+	case "none":
+		return "no Makefile"
+	case "nomake":
+		return "makefile: found, but make is not installed"
+	default:
+		if n, err := strconv.Atoi(v); err == nil {
+			return fmt.Sprintf("makefile: %d targets", n)
+		}
+		return "makefile: could not be read"
+	}
 }
 
 // ListeningPorts returns the user-facing TCP ports listening in a session
@@ -193,14 +169,6 @@ func reservedPort(p int) bool {
 		return true
 	}
 	return false
-}
-
-func joinInts(v []int) string {
-	s := make([]string, len(v))
-	for i, n := range v {
-		s[i] = strconv.Itoa(n)
-	}
-	return strings.Join(s, ", ")
 }
 
 func lastLine(s string) string {

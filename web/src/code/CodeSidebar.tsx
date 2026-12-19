@@ -67,13 +67,21 @@ const ROW = 'group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-
 const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
 const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
 
+/** Optimistic rows shown while the create request is in flight. */
+export function isPendingSession(s: CodeSession): boolean {
+  return s.id.startsWith('pending-')
+}
+
 function SessionRow({ session, active, nested, onClick }: { session: CodeSession; active: boolean; nested?: boolean; onClick: () => void }) {
   const title = session.title || 'Untitled session'
   const status = sessionStatusLabel(session)
+  const pending = isPendingSession(session)
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={pending ? undefined : onClick}
+      disabled={pending}
+      data-pending={pending || undefined}
       aria-label={`session ${title} ${status}`}
       aria-current={active ? 'page' : undefined}
       className={cn(ROW, active ? ROW_ACTIVE : ROW_IDLE, nested && 'py-1.5')}
@@ -170,7 +178,8 @@ export default function CodeSidebar({
           <div className="space-y-0.5" role="list" aria-label="Projects">
             {projects.map(p => {
               const nested = sessions.filter(s => s.projectId === p.id)
-              const canCreate = p.currentEnv > 0 || !!p.cloneUrl
+              const creating = nested.some(isPendingSession)
+              const canCreate = (p.currentEnv > 0 || !!p.cloneUrl) && !creating
               const blockedTitle = 'Available once the repository is created'
               return (
                 <div role="listitem" key={p.id}>
@@ -189,12 +198,12 @@ export default function CodeSidebar({
                     <button
                       type="button"
                       aria-label={`New session in ${p.name}`}
-                      title={canCreate ? `New session in ${p.name}` : blockedTitle}
+                      title={creating ? 'Starting a session…' : canCreate ? `New session in ${p.name}` : blockedTitle}
                       disabled={!canCreate}
                       onClick={() => onNewProjectSession?.(p.id)}
                       className="mr-1.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
                     >
-                      <Plus className="size-3.5" aria-hidden />
+                      {creating ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Plus className="size-3.5" aria-hidden />}
                     </button>
                   </div>
                   {nested.length > 0 && (

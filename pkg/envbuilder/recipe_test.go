@@ -24,12 +24,3 @@ func TestDockerScriptsShape(t *testing.T) {
 		t.Errorf("DockerUpCommand = %q", got)
 	}
 }
-
-func TestRecipeDirFor(t *testing.T) {
-	if got := RecipeDirFor("/root/workspace"); got != "/root/.astonish/project" {
-		t.Fatalf("docker = %q", got)
-	}
-	if got := RecipeDirFor("/sandbox/workspace"); got != "/sandbox/.astonish/project" {
-		t.Fatalf("openshell = %q", got)
-	}
-}

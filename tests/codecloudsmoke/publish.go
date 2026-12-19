@@ -25,9 +25,7 @@ type publishEnv struct {
 	Status    string `json:"status"`
 	CommitSHA string `json:"commitSha"`
 	Reason    string `json:"reason"`
-	// RecipeRevision is the start-script revision the version runs.
-	RecipeRevision int    `json:"recipeRevision"`
-	ProofLog       string `json:"proofLog"`
+	ProofLog  string `json:"proofLog"`
 }
 
 type publishProject struct {
@@ -90,6 +88,13 @@ func (h *harness) waitProjectReady(id string, wantEnv int, bodies *[]string) (*p
 // startProjectSessionAndCheck creates a project session, checks it is bound
 // to wantEnv and that its preview serves wantBody. Returns the session ID.
 func (h *harness) startProjectSessionAndCheck(projectID string, wantEnv int, wantBody string) (string, error) {
+	return h.startProjectSessionAndServe(projectID, wantEnv, wantBody, "serve")
+}
+
+// startProjectSessionAndServe creates a project session; once it is ready
+// it checks nothing listens yet (nothing runs on start), runs the Makefile
+// target and waits for the preview to serve wantBody.
+func (h *harness) startProjectSessionAndServe(projectID string, wantEnv int, wantBody, target string) (string, error) {
 	code, data, err := h.request(http.MethodPost, "/api/code/projects/"+projectID+"/sessions", map[string]string{})
 	if err != nil || code != http.StatusCreated {
 		return "", fmt.Errorf("create project session: HTTP %d %s %v", code, data, err)
@@ -99,6 +104,16 @@ func (h *harness) startProjectSessionAndCheck(projectID string, wantEnv int, wan
 	h.created[ps.ID] = true
 	if err := h.waitRunning(ps.ID, 180*time.Second); err != nil {
 		return ps.ID, err
+	}
+	if target != "" {
+		idle := fmt.Sprintf("! (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -q ':%d ' && echo IDLE-OK", previewPort)
+		if _, err := h.termExec(ps.ID, idle, "IDLE-OK", 30*time.Second); err != nil {
+			return ps.ID, fmt.Errorf("something listens before the target ran: %w", err)
+		}
+		code, data, err := h.request(http.MethodPost, "/api/code/sessions/"+ps.ID+"/make/targets/"+target+"/run", nil)
+		if err != nil || code != http.StatusAccepted {
+			return ps.ID, fmt.Errorf("run %s: HTTP %d %s %v", target, code, data, err)
+		}
 	}
 	if !strings.Contains(string(data), `"projectId":"`+projectID+`"`) || !strings.Contains(string(data), fmt.Sprintf(`"envVersion":%d`, wantEnv)) {
 		return ps.ID, fmt.Errorf("session not bound to Env v%d: %s", wantEnv, data)
@@ -160,21 +175,15 @@ func hostCommit(cloneURL string, files map[string]string, msg string) (string, e
 	return run("rev-parse", "HEAD")
 }
 
-// recipeDir is the session dir (outside the workspace) that holds the
-// project's optional start script.
+// recipeDir is the old session dir that held the removed start script.
 const recipeDir = "/root/.astonish/project"
-
-// writeStartScriptCmd writes start-services.sh to the session's recipe dir.
-func writeStartScriptCmd(start string) string {
-	return "mkdir -p " + recipeDir + " && printf '%s\\n' " + shellSingle(start) + " > " + recipeDir + "/start-services.sh"
-}
 
 // envMarker is a file outside the workspace that only a saved environment
 // snapshot can carry into a new session.
 const envMarker = "/opt/cc-env-marker"
 
 // publishToEnv connects GitHub, creates a session with index.html (content),
-// the start script and envMarker, publishes it and waits for Env v1 (a
+// a Makefile with a serve target and envMarker, publishes it and waits for Env v1 (a
 // snapshot of that session). Returns the project, origin session ID and
 // the fake token.
 func (h *harness) publishToEnv(content string, bodies *[]string) (*publishProject, string, string, error) {
@@ -196,7 +205,7 @@ func (h *harness) publishToEnv(content string, bodies *[]string) (*publishProjec
 	}
 	marker := "files-ready-" + randToken()
 	cmd := "cd /root/workspace && echo " + content + " > index.html && mkdir -p /opt && echo env > " + envMarker + " && " +
-		writeStartScriptCmd(startServicesScript()) + " && echo " + marker
+		writeMakefileCmd() + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return nil, s.ID, token, err
 	}
@@ -269,7 +278,7 @@ func publishStage(h *harness) error {
 	content := "hello-published-" + randToken()
 	marker := "files-ready-" + randToken()
 	cmd := "cd /root/workspace && echo " + content + " > index.html && mkdir -p /opt && echo env > " + envMarker + " && " +
-		writeStartScriptCmd(startServicesScript()) + " && echo " + marker
+		writeMakefileCmd() + " && echo " + marker
 	if _, err := h.termExec(s.ID, cmd, marker, 60*time.Second); err != nil {
 		return h.fail("write-files", err)
 	}
@@ -382,6 +391,10 @@ func publishStage(h *harness) error {
 	}
 	h.pass("env-from-template")
 
+	// Nothing runs on start: the page is served once the serve target runs.
+	if err := h.runServeTarget(ps.ID); err != nil {
+		return h.fail("preview", err)
+	}
 	pp, err := h.waitPreviewPort(ps.ID, previewPort, 90*time.Second)
 	if err != nil {
 		return h.fail("preview", err)
@@ -389,7 +402,7 @@ func publishStage(h *harness) error {
 	if code, body, err := getBody(h.client, pp.PreviewURL, nil); err != nil || code != http.StatusOK || !strings.Contains(body, content) {
 		return h.fail("preview", fmt.Errorf("HTTP %d err=%v body=%.200q", code, err, body))
 	}
-	h.pass("preview-200-from-start-services")
+	h.pass("preview-200-from-serve-target")
 
 	if code, err := h.deleteSession(ps.ID); err != nil || code != http.StatusNoContent {
 		return h.fail("cleanup", fmt.Errorf("delete project session HTTP %d %v", code, err))

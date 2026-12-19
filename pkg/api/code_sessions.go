@@ -16,7 +16,6 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/adk/session"
 
-	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -48,6 +47,9 @@ type CodeSessionResponse struct {
 	ProjectID  string `json:"projectId,omitempty"`
 	EnvVersion int    `json:"envVersion,omitempty"`
 	Role       string `json:"role,omitempty"`
+	// Startup is the background startup progress (absent once forgotten,
+	// e.g. after a daemon restart).
+	Startup *CodeStartupView `json:"startup,omitempty"`
 }
 
 type codeSessionMeta struct {
@@ -201,6 +203,7 @@ func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNode
 	if b := codeBinding(r, m.ID); b != nil {
 		resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
 	}
+	codeApplyStartup(&resp)
 	return resp
 }
 
@@ -269,11 +272,11 @@ func codeEnvChain(r *http.Request, sessionID string) ([]string, error) {
 	return append([]string(nil), env.LayerChain...), nil
 }
 
-// codeProvision creates (or resumes) the session container and prepares the
+// codeProvisionContainer creates (or resumes) the session container and prepares the
 // workspace. It reuses the pool client so the chat runtime shares it. The
 // tenant scope is recorded first so the container row lands in the caller's
 // team registry (platform/SQLite multi-user modes fail closed otherwise).
-func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, id string) error {
+func codeProvisionContainer(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, id string) error {
 	if tc := store.TenantContextFrom(r.Context()); tc != nil && (tc.OrgSlug != "" || tc.TeamSlug != "") {
 		ctx = store.WithTeamSlug(store.WithOrgSlug(ctx, tc.OrgSlug), tc.TeamSlug)
 	}
@@ -311,7 +314,7 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 	if res != nil && res.ExitCode != 0 {
 		return fmt.Errorf("prepare workspace: %s", strings.TrimSpace(string(res.Stderr)))
 	}
-	// Service helper: lets the agent, start scripts and the Services tab
+	// Service helper: lets the agent, Makefile targets and the Services tab
 	// manage long-running processes.
 	if err := codeEnsureServiceHelper(ctx, pool.GetBackend(), id); err != nil {
 		slog.Warn("code service helper", "session", id, "error", err)
@@ -323,12 +326,29 @@ func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePo
 			slog.Warn("code prepare nested docker", "session", id, "error", err)
 		}
 	}
-	// Project secrets: pushed (never passed as container env), re-pushed on
-	// every provision so changed values and resumed containers are current.
-	if project != nil {
-		if err := codePushProjectSecrets(ctx, r, pool, project, id); err != nil {
-			return fmt.Errorf("deliver project secrets: %w", err)
-		}
+	return nil
+}
+
+// codeProvision creates (or resumes) the container and delivers the
+// project secrets: the synchronous path used by resume.
+func codeProvision(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, id string) error {
+	if err := codeProvisionContainer(ctx, r, pool, id); err != nil {
+		return err
+	}
+	return codeProvisionSecrets(ctx, r, pool, codeBoundProject(r, id), id)
+}
+
+// codeProvisionSecrets pushes the project secrets (never passed as container
+// env), re-pushed on every provision so changed values and resumed
+// containers are current. No-op without a project.
+func codeProvisionSecrets(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, project *store.CodeProject, id string) error {
+	if project == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, codeShortStepTimeout)
+	defer cancel()
+	if err := codePushProjectSecrets(ctx, r, pool, project, id); err != nil {
+		return fmt.Errorf("deliver project secrets: %w", err)
 	}
 	return nil
 }
@@ -424,13 +444,8 @@ func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	provErr := codeProvision(r.Context(), r, pool, meta.ID)
-	resp := codeSessionView(r.Context(), r, pool, meta)
-	if provErr != nil {
-		slog.Warn("code session provisioning failed", "session", meta.ID, "error", provErr)
-		resp.Status, resp.Error = CodeSessionError, provErr.Error()
-	}
-	respondJSON(w, http.StatusCreated, resp)
+	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{})
+	respondJSON(w, http.StatusCreated, codeSessionView(r.Context(), r, pool, meta))
 }
 
 // CodeSessionListHandler handles GET /api/code/sessions.
@@ -477,6 +492,11 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	container := codeContainerName(r, m.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 	defer cancel()
+	// Remember the running Makefile targets: resume restarts exactly those.
+	if st, err := pool.GetBackend().SessionState(ctx, m.ID); err == nil && st == sandbox.SessionStateRunning {
+		token, _ := codeGitHubTokenFn(r)
+		codeMarkResumeTargets(ctx, pool.GetBackend(), m.ID, token)
+	}
 	if err := pool.GetBackend().StopSession(ctx, m.ID); err != nil {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
@@ -510,36 +530,17 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": "failed"})
 		return
 	}
-	bootstrap := codeRunBootstrap(r.Context(), pool, m.ID)
+	codeStartup.forget(m.ID)
+	bootstrap := "none"
+	if codeDockerUp(r.Context(), pool, m.ID) {
+		bootstrap = "docker"
+	}
+	token, _ := codeGitHubTokenFn(r)
+	if err := codeResumeTargets(r.Context(), pool.GetBackend(), m.ID, token); err != nil {
+		slog.Info("code session resume targets", "session", m.ID, "error", err)
+	}
 	resp := codeSessionView(r.Context(), r, pool, *m)
 	respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": bootstrap})
-}
-
-// codeRunBootstrap replays the run contract in the background: the start
-// script in the recipe dir (outside the repository), or, for environments
-// built before recipes moved to Astonish, the workspace's legacy
-// .astonish/start-services.sh. Pushed project secrets are sourced first.
-func codeRunBootstrap(ctx context.Context, pool sandbox.ToolNodePool, id string) string {
-	ws := codeWorkspace(pool)
-	script, legacy := codeBootstrapScriptPath(ws), ws+"/"+envbuilder.LegacyStartScript
-	src := "[ -r " + envbuilder.SecretEnvPath + " ] && . " + envbuilder.SecretEnvPath + "; "
-	// Environments that installed Docker start it first (a no-op otherwise).
-	run := func(p string) string {
-		body := src + envbuilder.DockerUpCommand() + "; sh " + shellQuote(p)
-		return "cd " + shellQuote(ws) + " && (nohup sh -c " + shellQuote(body) + " > /tmp/astonish-start-services.log 2>&1 &) ; echo ran"
-	}
-	cmd := "if [ -f " + shellQuote(script) + " ]; then " + run(script) +
-		"; elif [ -f " + shellQuote(legacy) + " ]; then " + run(legacy) + "; else echo absent; fi"
-	ctx, cancel := context.WithTimeout(ctx, codeExecTimeout)
-	defer cancel()
-	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", cmd}})
-	if err != nil || res == nil || res.ExitCode != 0 {
-		return "failed"
-	}
-	if strings.Contains(string(res.Stdout), "ran") {
-		return "ran"
-	}
-	return "absent"
 }
 
 // CodeSessionDeleteHandler handles DELETE /api/code/sessions/{id}.
@@ -566,6 +567,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	codeSessionSecrets.Delete(m.ID)
+	codeStartup.forget(m.ID)
 	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
 }
 
@@ -654,6 +656,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}", CodeSessionDeleteHandler).Methods("DELETE")
 	router.HandleFunc("/api/code/sessions/{id}/pause", CodeSessionPauseHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/resume", CodeSessionResumeHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/startup/retry", CodeSessionStartupRetryHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/terminal", CodeSessionTerminalHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")

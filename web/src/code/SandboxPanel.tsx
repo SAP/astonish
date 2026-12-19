@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, Cpu, FolderTree, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
@@ -49,9 +49,15 @@ export interface SandboxPanelProps {
   focus?: { tab: SandboxTabId; seq: number }
   /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
   browserSignal?: number
+  /** The container is still starting (tabs wait for it). */
+  starting?: boolean
+  /** Bound project (Services tab pin toggles). */
+  projectId?: string
+  /** Called after the Services tab changed the pinned targets. */
+  onPinsChanged?: (pinned: string[]) => void
 }
 
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0 }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview
   const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
@@ -75,7 +81,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
-        return <ServicesPane sessionId={sessionId} visible={visible} />
+        return <ServicesPane sessionId={sessionId} visible={visible} projectId={projectId} onPinsChanged={onPinsChanged} />
       case SandboxTab.Terminal:
         return (
           <div className="h-full p-2">
@@ -130,6 +136,12 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
               {pane(id)}
             </div>
           ))
+        ) : starting ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="sandbox-starting">
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"><Loader2 className="size-5 animate-spin" aria-hidden /></span>
+            <p className="text-sm font-medium text-foreground">Container starting</p>
+            <p className="max-w-xs text-xs text-muted-foreground">The tabs open once the session is ready.</p>
+          </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"><Server className="size-5" aria-hidden /></span>

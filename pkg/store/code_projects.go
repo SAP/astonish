@@ -183,6 +183,8 @@ type CodeSetupState struct {
 	EnvBranch string `json:"envBranch,omitempty"`
 	// RecipeOnDefault is legacy (recipes now live in Astonish). Unused.
 	RecipeOnDefault bool `json:"recipeOnDefault,omitempty"`
+	// PinnedTargets are Makefile targets shown as buttons in the session header.
+	PinnedTargets []string `json:"pinnedTargets,omitempty"`
 }
 
 // Step returns the state of id, pending when absent.

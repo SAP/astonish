@@ -286,6 +286,7 @@ func TestCodeImportSessionSeedsCheckout(t *testing.T) {
 		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
 	if s.EnvVersion != 0 || s.Error != "" {
 		t.Fatalf("session %+v", s)
 	}
@@ -330,8 +331,12 @@ func TestCodeImportSessionWithoutTokenFailsProvisioning(t *testing.T) {
 	}
 	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
 	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
-	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), "Connect GitHub to check out the repository") {
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
+	}
+	v := waitCodeStartup(t, decodeCodeSession(t, rec).ID)
+	if v.FailedStep != CodeStartupCode || !strings.Contains(v.Error, "Connect GitHub to check out the repository") {
+		t.Fatalf("startup = %+v", v)
 	}
 }
 

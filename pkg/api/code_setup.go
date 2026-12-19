@@ -215,44 +215,24 @@ func CodeSetupStartHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	provErr := codePrepareProjectSession(r, ps, pool, p, meta.ID)
-	if provErr == nil {
-		provErr = codePrepareSetupSession(r, ps, pool, p, step, meta.ID)
-	}
+	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{project: p, setupStep: step, ps: ps})
 	resp := codeSessionView(r.Context(), r, pool, meta)
-	if provErr != nil {
-		slog.Warn("code setup session provisioning failed", "session", meta.ID, "error", provErr)
-		resp.Status, resp.Error = CodeSessionError, provErr.Error()
-	}
 	respondJSON(w, http.StatusCreated, CodeSetupStartResponse{Session: resp, Kickoff: codeSetupKickoffs[step]})
 }
 
 // codePrepareSetupSession readies a step session: the understand step works
 // on its own branch (AGENTS.md is a code change the user commits); the
-// environment and preview steps get the project's current start script (if
-// any) in the session's recipe dir and never touch the repository.
+// other steps never touch the repository and need nothing extra.
 func codePrepareSetupSession(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, step store.CodeSetupStepID, sessionID string) error {
-	if step == store.CodeSetupUnderstand {
-		branch := codeSetupBranch(step, sessionID)
-		if err := codeCheckoutSetupBranch(r.Context(), pool.GetBackend(), sessionID, codeWorkspace(pool), branch); err != nil {
-			return err
-		}
-		_, _ = codeSetPersistStep(r.Context(), ps, p.ID, step, func(st *store.CodeSetupStepState) { st.Branch = branch })
+	if step != store.CodeSetupUnderstand {
 		return nil
 	}
-	token, _ := codeGitHubTokenFn(r)
-	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
-	defer cancel()
-	cur, err := ps.GetProject(ctx, p.ID)
-	if err != nil {
+	branch := codeSetupBranch(step, sessionID)
+	if err := codeCheckoutSetupBranch(r.Context(), pool.GetBackend(), sessionID, codeWorkspace(pool), branch); err != nil {
 		return err
 	}
-	rev, err := codeCurrentStartScript(ctx, ps, cur, token)
-	if err != nil {
-		slog.Info("code setup: no start script to seed", "project", p.ID, "error", codeScrub(err.Error(), token))
-		return nil
-	}
-	return codePushStartScriptToSession(ctx, pool.GetBackend(), sessionID, codeRecipeDir(pool), rev)
+	_, _ = codeSetPersistStep(r.Context(), ps, p.ID, step, func(st *store.CodeSetupStepState) { st.Branch = branch })
+	return nil
 }
 
 // codeRefreshRepoMap recomputes the repo map from the default branch tip
@@ -356,16 +336,12 @@ func (c codeSetupChecker) check(ctx context.Context, p *store.CodeProject, step 
 		}
 		return false, "Ask the user to click Save as environment when everything works"
 	case store.CodeSetupPreview:
-		start := codeRecipeDir(c.pool) + "/" + envbuilder.StartScriptName
-		if _, code, err := run("test -f " + shellQuote(start)); err != nil || code != 0 {
-			return false, "Add " + start + " that starts the app"
-		}
 		ports, err := codeScanPortsFn(ctx, c.backend, c.sessionID)
 		if err != nil {
 			return false, "Could not scan ports: " + err.Error()
 		}
 		if len(ports) == 0 {
-			return false, "Nothing is listening yet: start the app from " + start + " (bind 0.0.0.0)"
+			return false, "Nothing is listening yet: run the Makefile target that starts the app (bound to 0.0.0.0) with make_run"
 		}
 		return true, fmt.Sprintf("The preview is listening on port %d", ports[0])
 	case store.CodeSetupChecks, store.CodeSetupRefresh:
@@ -713,7 +689,6 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	b.WriteString("This session works on one optional setup step of the project " + p.RepoOwner + "/" + p.RepoName + " (default branch " + branch + "). The repository is checked out in " + workspace + ".\n")
 	b.WriteString("Repository map (computed statically, nothing was run):\n")
 	b.WriteString(codeSetupRepoMapYAML(p.Setup.RepoMap))
-	start := envbuilder.RecipeDirFor(workspace) + "/" + envbuilder.StartScriptName
 	if step == store.CodeSetupUnderstand {
 		setupBranch := p.Setup.Step(step).Branch
 		if setupBranch == "" {
@@ -725,7 +700,7 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 	}
 	if m := p.Setup.RepoMap; m != nil && len(m.DockerHints) > 0 {
 		if dockerCapable {
-			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must run Docker containers itself (compose services, building images, integration tests). If yes, call enable_docker; new sessions start Docker before the start script, but images are not saved with the environment, so pull or build them in " + start + ". If no, install the services natively. Never mount or reach a host Docker socket.\n")
+			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "). Ask the user whether this environment must run Docker containers itself (compose services, building images, integration tests). If yes, call enable_docker; new sessions start Docker automatically, but images are not saved with the environment, so pull or build them in a Makefile target the user runs. If no, install the services natively. Never mount or reach a host Docker socket.\n")
 		} else {
 			b.WriteString("Docker: the repository uses Docker (" + strings.Join(m.DockerHints, "; ") + "), but Docker is not available on this sandbox backend; install the services natively.\n")
 		}
@@ -744,16 +719,16 @@ func CodeCloudSetupContext(step store.CodeSetupStepID, p *store.CodeProject, wor
 			"1. Inspect cheaply first: manifests, Makefile targets, README/AGENTS.md, CI files and documented setup commands. Projects differ — some need nothing installed (text, docs, scripts). In a monorepo, ask which projects and services to set up; never set everything up without asking.",
 			"2. Before installing or building anything, call setup_checklist with `items`: the concrete steps you plan, in order (exact toolchain versions, the project's own setup commands, one item per service with its port). Ask the user with ask_user whether it looks right and apply their corrections.",
 			"3. Execute in order, marking items running/done/failed/skipped with setup_checklist `updates`. Run long commands with shell_command background: true and poll with process_read.",
-			"4. Start every long-running process (servers, dev servers, watchers, databases) with service_start, never nohup or &, so it shows in the Services tab.",
-			"5. Optional start script: if services should start in every new session, write an idempotent " + start + " (outside the repository) that starts each one with `astonish-service start <name> --port <port> -- <command>`. Leave it out when nothing needs to run.",
+			"4. Start every long-running process (servers, dev servers, watchers, databases) with make_run or service_start, never nohup or &, so it shows in the Services tab. Nothing runs automatically when a session starts.",
+			"5. Makefile: the project's runnable tasks live in its Makefile, shown as targets in the Services tab. Read the repository's Makefile (make_targets) and tell the user its main targets. If there is none, create a Makefile in " + workspace + " with targets for build, test, dev/run (bound to 0.0.0.0 on a fixed port) and the project's other common tasks, each with a `## description` comment. Do not commit it: Save as environment keeps it in the snapshot and the user decides later whether to commit it. If the repository already has a Makefile, propose changes to the user instead of editing it silently — changes to tracked files only last once committed. Suggest which targets to pin to the session header.",
 			"Secrets: when the code needs a credential (API key, password, OAuth client, a credentials file), call project_secret_declare with where it must appear (environment variable and/or file). Never write secret values into files or the repository, and never ask for them in chat: secrets are injected at session start, and saving fails if a secret value is found in a file. Ask the user to provide the value in Project settings → Required secrets.",
 			"6. Uncommitted changes to tracked files are not kept (new sessions use the latest " + branch + "); commit code changes on a branch if they matter.",
-			"7. Hand over: tell the user what runs where and what to check in Preview, Services and the terminal, then ask them to click Save as environment when it works for them. After they save, follow it with environment_status; the proof boots a fresh container and reports the start script's result and the listening ports.",
+			"7. Hand over: tell the user what to run from the Services tab (which targets build, test and serve), then ask them to click Save as environment when it works for them. After they save, follow it with environment_status; the proof boots a fresh container and lists the Makefile targets.",
 		}, "\n"))
 	case store.CodeSetupPreview:
 		b.WriteString(strings.Join([]string{
 			"Goal: make the app reachable through the live preview.",
-			"- Make sure " + start + " starts the app bound to 0.0.0.0 on a fixed port (with astonish-service start), then run it.",
+			"- Make sure a Makefile target starts the app bound to 0.0.0.0 on a fixed port, then run it with make_run.",
 			"- Confirm the port answers, ask the user to check the Preview tab, then call setup_step_complete.",
 		}, "\n"))
 	}
@@ -829,7 +804,7 @@ func codeEnableDocker(ctx context.Context, backend sandbox.Backend, sessionID st
 	if i := strings.LastIndex(ver, "\n"); i >= 0 {
 		ver = ver[i+1:]
 	}
-	return true, "Docker " + strings.TrimSpace(ver) + " is running. Environments saved from this session include it; new sessions start Docker before start-services.sh. Pull or build images in start-services.sh: images are not saved with the environment."
+	return true, "Docker " + strings.TrimSpace(ver) + " is running. Environments saved from this session include it; new sessions start Docker automatically. Pull or build images in a Makefile target the user runs: images are not saved with the environment."
 }
 
 // codeDockerTools returns enable_docker for project-bound Code Cloud sessions.

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
@@ -17,14 +16,6 @@ import (
 // is distinct from Studio chat ("astonish") and local code mode
 // ("astonish_code") so the three never share session state.
 const CodeCloudAppName = "astonish_cloud"
-
-// codeBootstrapScriptPath is the run contract: the start script in the
-// session's recipe dir, outside the repository checkout. The agent writes
-// idempotent start commands there; resume replays it; environment layers
-// carry it.
-func codeBootstrapScriptPath(workspace string) string {
-	return envbuilder.RecipeDirFor(workspace) + "/" + envbuilder.StartScriptName
-}
 
 // IsCodeCloudApp reports whether app is the Code Cloud namespace.
 func IsCodeCloudApp(app string) bool { return app == CodeCloudAppName }
@@ -98,8 +89,8 @@ func CodeCloudSystemContext(workspace string) string {
 		"- Preinstalled: node 22 (npm/npx), python3, git, ripgrep. You may freely install anything else with apt-get, npm, or pip — the container is disposable and isolated.",
 		"- Dev servers must bind 0.0.0.0 (not 127.0.0.1) on a fixed port and keep running in the background via the process tool (shell_command with background=true); never block the turn on a foreground server.",
 		"- Astonish automatically detects listening ports and shows them to the user in the Preview tab — you do not need to expose or forward ports.",
-		"- Before ending a turn that leaves an app running, write idempotent start command(s) that launch the background servers to " + codeBootstrapScriptPath(workspace) + " (create the directory if needed; e.g. `cd " + workspace + " && nohup npm run dev -- --host 0.0.0.0 --port 5173 >/tmp/dev.log 2>&1 &`). Astonish replays it when the paused session resumes.",
-		"- Environments: the user can save this session as the project's environment (Save as environment takes a snapshot of this container, except /tmp, caches, logs and shell history), so new sessions start with what you installed here. Keep services startable with the optional idempotent start script " + codeBootstrapScriptPath(workspace) + " (outside the repository; never copy it into " + workspace + " and never commit a .astonish/ folder). Never write secret values into files: project secrets are injected at session start.",
+		"- Runnable tasks live in the project's Makefile: list them with make_targets and run them with make_run (they show in the Services tab, with their logs). Use the Makefile's targets instead of inventing commands. Nothing runs automatically when a session starts — start servers only when the user asks.",
+		"- Environments: the user can save this session as the project's environment (Save as environment takes a snapshot of this container, except /tmp, caches, logs and shell history), so new sessions start with what you installed here. Never commit a .astonish/ folder. Never write secret values into files: project secrets are injected at session start.",
 		"- Git: the workspace checkout is shared with the user's terminal and the session UI. When the session is published, `origin` is its GitHub repository, but the container has no GitHub credentials: never run `git push`, `git pull` or `git fetch origin` in the shell. Commit with normal git commands, then use the git_push tool (it commits pending changes when given a message) and git_pull to sync. If git_push reports the session is not published, tell the user to click Publish to GitHub (standalone sessions) — project sessions are already linked to their repository; do not ask for a repository name.",
 		"- Verify a server really works with a readiness check (curl http://localhost:<port>) or browser_navigate http://localhost:<port> before telling the user it is ready.",
 	}, "\n")

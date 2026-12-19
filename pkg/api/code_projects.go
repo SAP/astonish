@@ -215,6 +215,8 @@ type CodeProjectResponse struct {
 	Setup     CodeProjectSetupView `json:"setup"`
 	// RecipeRevision is the current environment recipe revision (0 = none).
 	RecipeRevision int `json:"recipeRevision"`
+	// PinnedTargets are the Makefile targets pinned to the session header.
+	PinnedTargets []string `json:"pinnedTargets"`
 	// Resources is the project's session sizing.
 	Resources CodeProjectResourcesView `json:"resources"`
 	CreatedAt string                   `json:"createdAt"`
@@ -235,6 +237,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		out.Source = store.CodeSourcePublish
 	}
 	out.Setup = codeSetupView(ctx, ps, p)
+	out.PinnedTargets = append([]string{}, codePinnedTargets(p)...)
 	out.Resources = codeResourcesView(ctx, p, codeCurrentPool())
 	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
 		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
@@ -649,49 +652,8 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	provErr := codePrepareProjectSession(r, ps, pool, p, meta.ID)
-	resp := codeSessionView(r.Context(), r, pool, meta)
-	if provErr != nil {
-		slog.Warn("code project session provisioning failed", "session", meta.ID, "error", provErr)
-		resp.Status, resp.Error = CodeSessionError, provErr.Error()
-	}
-	respondJSON(w, http.StatusCreated, resp)
-}
-
-// codePrepareProjectSession provisions a project session and brings its
-// checkout to the default branch: projects without an environment check the
-// repository out from a bundle, others fast-forward the template checkout.
-func codePrepareProjectSession(r *http.Request, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID string) error {
-	if err := codeProvision(r.Context(), r, pool, sessionID); err != nil {
-		return err
-	}
-	token, _ := codeGitHubTokenFn(r)
-	if p.CurrentEnv <= 0 {
-		ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
-		err := codeSeedCheckoutFn(ctx, pool.GetBackend(), codeWorkspace(pool), p, sessionID, token)
-		cancel()
-		if err != nil {
-			return err
-		}
-	} else {
-		codeAlignCheckout(r, pool, p, sessionID)
-		t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: sessionID, project: p}
-		if err := t.link(r.Context()); err != nil {
-			slog.Info("code project session: link origin", "session", sessionID, "error", err)
-		}
-	}
-	// Astonish holds the start script; the session gets the current one
-	// (an environment snapshot may carry an older copy).
-	if rev, err := codeStoredStartScript(r.Context(), ps, p); err != nil {
-		slog.Info("code project session: load start script", "session", sessionID, "error", err)
-	} else if err := codePushStartScriptToSession(r.Context(), pool.GetBackend(), sessionID, codeRecipeDir(pool), rev); err != nil {
-		slog.Info("code project session: push start script", "session", sessionID, "error", err)
-	}
-	codeRunBootstrap(r.Context(), pool, sessionID)
-	if token != "" {
-		codeSessionStartRefresh(r.Context(), ps, pool, p, token)
-	}
-	return nil
+	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{project: p})
+	respondJSON(w, http.StatusCreated, codeSessionView(r.Context(), r, pool, meta))
 }
 
 // codeSeedCheckoutFn is a test seam for codeSeedCheckout.
@@ -883,7 +845,6 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	registerCodeSetupRoutes(router)
 	registerCodeServiceRoutes(router)
 	registerCodeResourceRoutes(router)
-	registerCodeRecipeRoutes(router)
 	registerCodeSecretRoutes(router)
 	registerCodeGitRoutes(router)
 }

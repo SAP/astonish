@@ -183,12 +183,12 @@ func dockerEnvStage(h *harness) error {
 	}
 	h.pass("enable-docker")
 
-	start := fmt.Sprintf("#!/bin/sh\ncd /root/workspace\ndocker rm -f web >/dev/null 2>&1\ndocker run -d --name web -p %d:80 -v \"$PWD\":/www busybox httpd -f -p 80 -h /www\n", previewPort)
-	cmd := writeStartScriptCmd(start) + " && echo DOCKER-START-OK"
-	if _, err := h.termExec(sid, cmd, "DOCKER-START-OK", 60*time.Second); err != nil {
-		return h.fail("write-start-script", err)
+	mk := fmt.Sprintf("serve: ## Serve the page from a container\n\tdocker rm -f web >/dev/null 2>&1 || true\n\tdocker run --rm --name web -p %d:80 -v \"$$PWD\":/www busybox httpd -f -p 80 -h /www\n", previewPort)
+	cmd := "cd /root/workspace && " + printfFileCmd(mk, "Makefile") + " && (command -v make >/dev/null || (apt-get update -qq && apt-get install -y -qq make) >/tmp/cc-make.log 2>&1) && command -v make >/dev/null && echo DOCKER-MAKE-OK"
+	if _, err := h.termExec(sid, cmd, "DOCKER-MAKE-OK", 300*time.Second); err != nil {
+		return h.fail("write-makefile", err)
 	}
-	h.pass("write-docker-start-script")
+	h.pass("write-docker-makefile")
 
 	ready, err := h.saveEnvironment(p.ID, sid, 1, &bodies)
 	if err != nil {
@@ -200,11 +200,11 @@ func dockerEnvStage(h *harness) error {
 			proveLog = st.Log
 		}
 	}
-	// The prover starts Docker before the start script and sees the port.
+	// The prover starts Docker and lists the Makefile targets.
 	const dockerReady = "docker data volume ready"
-	if !strings.Contains(proveLog, dockerReady) || len(ready.Envs) == 0 || !strings.Contains(ready.Envs[0].ProofLog, fmt.Sprintf("Ports: %d", previewPort)) {
+	if !strings.Contains(proveLog, dockerReady) || len(ready.Envs) == 0 || !strings.Contains(ready.Envs[0].ProofLog, "makefile: 1 targets") {
 		raw, _ := json.Marshal(ready)
-		return h.fail("env-v1", fmt.Errorf("prove lacks docker or the port: %.3000s", raw))
+		return h.fail("env-v1", fmt.Errorf("prove lacks docker or the Makefile: %.3000s", raw))
 	}
 	h.pass("env-v1-snapshot-proven-with-docker")
 

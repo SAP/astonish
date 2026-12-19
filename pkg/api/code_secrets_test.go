@@ -166,6 +166,7 @@ func TestCodeSecretGateAndProvide(t *testing.T) {
 		t.Fatalf("create after provide = %d %s", rec.Code, rec.Body.String())
 	}
 	sid := decodeCodeSession(t, rec).ID
+	waitCodeSessionReady(t, e, sid)
 	envFile, ok := e.sessionFile(sid, envbuilder.SecretEnvPath)
 	if !ok || !strings.Contains(envFile, "export SMOKE_API_KEY='"+codeSecretTestKey+"'") {
 		t.Fatalf("env file %q", envFile)

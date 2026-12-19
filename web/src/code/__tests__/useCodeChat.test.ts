@@ -151,6 +151,18 @@ describe('useCodeChat', () => {
     expect(connectChat.mock.calls[0][0].planMode).toBeUndefined()
   })
 
+  it('holds the pending first turn until the session is ready', async () => {
+    setPendingTurn({ sessionId: 's4', text: 'later', mode: CodeMode.Normal, autoApprove: true })
+    const { result, rerender } = renderHook(({ ready }) => useCodeChat('s4', undefined, { ready }), { initialProps: { ready: false } })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(connectChat).not.toHaveBeenCalled()
+    rerender({ ready: true })
+    await waitFor(() => expect(connectChat).toHaveBeenCalledTimes(1))
+    expect(connectChat.mock.calls[0][0]).toMatchObject({ message: 'later' })
+    rerender({ ready: true })
+    expect(connectChat).toHaveBeenCalledTimes(1)
+  })
+
   it('sends the pending first turn exactly once', async () => {
     setPendingTurn({ sessionId: 's3', text: 'first', mode: CodeMode.Plan, autoApprove: true })
     const { result, rerender } = renderHook(() => useCodeChat('s3'))

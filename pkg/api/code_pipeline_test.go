@@ -164,3 +164,27 @@ func TestCodeSessionCreateAllowedWithoutEnv(t *testing.T) {
 		t.Fatalf("session before repo = %d", rec.Code)
 	}
 }
+
+// Save as environment stops running Makefile-target services around the
+// snapshot and restarts them after.
+func TestCodeEnvironmentSaveRestartsMakeServices(t *testing.T) {
+	e, p := newCodeSetupEnv(t)
+	sid := e.start(t, p.ID, store.CodeSetupEnvironment).Session.ID
+	e.withServices("mk-serve")
+	e.saveEnv(t, p.ID, sid)
+	e.waitProject(t, p.ID, store.CodeProjectReady)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	stop, restart := -1, -1
+	for i, c := range e.cmds {
+		if strings.Contains(c, "'stop' 'mk-serve'") {
+			stop = i
+		}
+		if strings.Contains(c, "'restart' 'mk-serve'") {
+			restart = i
+		}
+	}
+	if stop < 0 || restart < stop {
+		t.Fatalf("mk-serve stop=%d restart=%d", stop, restart)
+	}
+}

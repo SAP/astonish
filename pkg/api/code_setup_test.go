@@ -165,6 +165,7 @@ func (e *codeSetupEnv) start(t *testing.T, id string, step store.CodeSetupStepID
 	}
 	var out CodeSetupStartResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	waitCodeSessionReady(t, e, out.Session.ID)
 	return out
 }
 
@@ -249,12 +250,12 @@ func TestCodeSetupContextForStepSession(t *testing.T) {
 		t.Fatalf("docker question missing:\n%s", ctx)
 	}
 	ctx := CodeCloudSetupContext(step, cur, "/root/workspace", true)
-	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "snapshot", "environment_status", "does not change the repository", "/root/.astonish/project/start-services.sh", "project_secret_declare", "Uncommitted changes to tracked files are not kept", "there is no time limit", "setup_checklist", "ask_user", "service_start", "Makefile", "astonish-service start"} {
+	for _, want := range []string{"SETUP STEP — Set up the environment", "kind: node", "Save as environment", "snapshot", "environment_status", "does not change the repository", "make_targets", "create a Makefile", "Do not commit it", "project_secret_declare", "Uncommitted changes to tracked files are not kept", "there is no time limit", "setup_checklist", "ask_user", "service_start", "Makefile", "make_run"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
 		}
 	}
-	for _, bad := range []string{"env.yaml", "ready ports", "smoke", "requires: [docker]"} {
+	for _, bad := range []string{"env.yaml", "ready ports", "smoke", "requires: [docker]", "start-services", "start script"} {
 		if strings.Contains(ctx, bad) {
 			t.Fatalf("context still mentions %q:\n%s", bad, ctx)
 		}
@@ -353,7 +354,7 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	e.withServices("web")
 	e.saveEnv(t, p.ID, sid)
 	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven || got.Envs[0].RecipeRevision != 1 {
+	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven || got.Envs[0].RecipeRevision != 0 {
 		t.Fatalf("project %+v", got)
 	}
 	if len(got.Steps) != 3 || got.Steps[0].ID != store.CodeStepSnapshot || !strings.Contains(got.Reason, "Saved from session "+sid[:8]) {
@@ -367,13 +368,13 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	if len(ev.LayerChain) != 2 || ev.LayerChain[0] != "@base" || ev.LayerChain[1] != "layer-1" || ev.CommitSHA != strings.Repeat("d", 40) {
 		t.Fatalf("env v1 %+v", ev)
 	}
-	// The session's start script became revision 1 and reached the prover.
-	rev, err := e.projects.GetRecipeRevision(context.Background(), p.ID, 1)
-	if err != nil || rev.Source != store.CodeRecipeFromSession || rev.SessionID != sid || rev.RecipeYAML != "" || !strings.Contains(rev.StartScript, "npm run dev") {
-		t.Fatalf("revision %+v %v", rev, err)
+	// A leftover start script in the session is ignored: no revision is
+	// stored and the prover runs nothing.
+	if revs, _ := e.projects.ListRecipeRevisions(context.Background(), p.ID); len(revs) != 0 {
+		t.Fatalf("start-script revisions %d", len(revs))
 	}
 	e.mu2.Lock()
-	if len(e.proveOpts) != 1 || !strings.Contains(e.proveOpts[0].StartScript, "npm run dev") {
+	if len(e.proveOpts) != 1 {
 		e.mu2.Unlock()
 		t.Fatalf("prove options %+v", e.proveOpts)
 	}
@@ -411,22 +412,19 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	if st := codeSetupStepView(got, store.CodeSetupEnvironment); st.Status != store.CodeSetupDone || st.CompletedAt == nil || st.Branch != "" {
 		t.Fatalf("environment step %+v", st)
 	}
-	// A session on Env v1 saves Env v2 on top of Env v1's chain, and an
-	// unchanged start script keeps its revision.
+	// A session on Env v1 saves Env v2 on top of Env v1's chain.
 	plain := decodeCodeSession(t, e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil))
-	// The new session got the project's current start script at provision.
-	if v, ok := e.sessionFile(plain.ID, "/root/.astonish/project/start-services.sh"); !ok || !strings.Contains(v, "npm run dev") {
-		t.Fatalf("start script not pushed to the new session: %q", v)
+	waitCodeSessionReady(t, e, plain.ID)
+	// Nothing is pushed or run on start: no start script in the new session.
+	if _, ok := e.sessionFile(plain.ID, "/root/.astonish/project/start-services.sh"); ok {
+		t.Fatal("start script pushed to the new session")
 	}
 	e.writeRecipe(plain.ID, "", "cd /root/workspace && npm run dev &\n")
 	e.saveEnv(t, p.ID, plain.ID)
 	got = e.waitProject(t, p.ID, store.CodeProjectReady)
 	v2, _ := e.projects.GetEnvVersion(context.Background(), p.ID, 2)
-	if got.CurrentEnv != 2 || len(v2.LayerChain) != 3 || v2.LayerChain[1] != "layer-1" || v2.LayerChain[2] != "layer-2" || v2.RecipeRevision != 1 {
+	if got.CurrentEnv != 2 || len(v2.LayerChain) != 3 || v2.LayerChain[1] != "layer-1" || v2.LayerChain[2] != "layer-2" || v2.RecipeRevision != 0 {
 		t.Fatalf("env v2 %+v (project %+v)", v2, got)
-	}
-	if revs, _ := e.projects.ListRecipeRevisions(context.Background(), p.ID); len(revs) != 1 {
-		t.Fatalf("revisions %d", len(revs))
 	}
 }
 
@@ -626,29 +624,26 @@ func TestCodeProvisionPreparesNestedDocker(t *testing.T) {
 	}
 }
 
-func TestCodeRunBootstrapStartsDockerFirst(t *testing.T) {
+func TestCodeDockerUpRunsDockerdUp(t *testing.T) {
 	env := newCodeTestEnv(t, true)
 	sp := GetChatManager().components.SandboxPool
+	env.backend.Caps.SupportsNestedDocker = true
 	sess := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
-	if got := codeRunBootstrap(context.Background(), sp, sess.ID); got != "absent" {
-		t.Fatalf("bootstrap = %q", got)
+	waitCodeSessionReady(t, env, sess.ID)
+	if !codeDockerUp(context.Background(), sp, sess.ID) {
+		t.Fatal("docker up did not run")
 	}
 	env.mu.Lock()
 	defer env.mu.Unlock()
-	var cmd string
+	found := false
 	for _, c := range env.execs {
 		if strings.Contains(c, "start-services.sh") {
-			cmd = c
+			t.Fatalf("a start script ran: %s", c)
 		}
+		found = found || strings.Contains(c, "[ -x "+envbuilder.DockerUpPath+" ]")
 	}
-	// The recipe dir script runs first; the legacy workspace script is the
-	// fallback for environments built before recipes moved out of the repo.
-	if a, b := strings.Index(cmd, "/root/.astonish/project/start-services.sh"), strings.Index(cmd, "/root/workspace/.astonish/start-services.sh"); a < 0 || b < a {
-		t.Fatalf("bootstrap order recipe dir=%d legacy=%d: %s", a, b, cmd)
-	}
-	up, start := strings.Index(cmd, envbuilder.DockerUpPath), strings.Index(cmd, "; sh ")
-	if up < 0 || start < 0 || up > start || !strings.Contains(cmd, "[ -x "+envbuilder.DockerUpPath+" ]") {
-		t.Fatalf("bootstrap must start Docker (when installed) before the start script: %s", cmd)
+	if !found {
+		t.Fatalf("docker up not issued: %v", env.execs)
 	}
 }
 

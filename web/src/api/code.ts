@@ -29,6 +29,25 @@ export interface CodeSession {
   /** Env version the session booted from; absent/0 for the origin session. */
   envVersion?: number
   role?: CodeSessionRole
+  /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
+  startup?: CodeStartup
+}
+
+export type CodeStartupStepId = 'container' | 'code' | 'secrets' | 'docker' | 'ready'
+export type CodeStartupStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+
+export interface CodeStartupStep {
+  id: CodeStartupStepId
+  label: string
+  status: CodeStartupStepStatus
+}
+
+export interface CodeStartup {
+  steps: CodeStartupStep[]
+  current?: CodeStartupStepId
+  error?: string
+  failedStep?: CodeStartupStepId
+  done: boolean
 }
 
 export type CodeSessionRole = 'origin' | 'project'
@@ -36,7 +55,8 @@ export type CodeSessionRole = 'origin' | 'project'
 export interface CodeResumeResponse {
   session: CodeSession
   status: string
-  bootstrap: 'ran' | 'absent' | 'failed'
+  /** What resume started besides the container: Docker, or nothing. */
+  bootstrap: 'docker' | 'none' | 'failed'
 }
 
 export interface CodePort {
@@ -400,6 +420,8 @@ export interface CodeProject {
   setup?: CodeProjectSetup
   /** Session memory/CPU sizing; absent on older servers. */
   resources?: CodeProjectResources
+  /** Makefile targets pinned as header buttons. */
+  pinnedTargets?: string[]
   /** Current start-script revision (0 = none). */
   recipeRevision?: number
   createdAt: string
@@ -566,60 +588,17 @@ export async function listGitHubRepos(owner?: string): Promise<CodeGitHubRepo[]>
   return Array.isArray(repos) ? repos : []
 }
 
+/** Re-runs a failed session startup (202 with the session view). */
+export async function retryCodeSessionStartup(id: string): Promise<CodeSession> {
+  return json<CodeSession>(await teamFetch(sessionPath(id, '/startup/retry'), { method: 'POST' }))
+}
+
 export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {
   return json<CodeSession>(await teamFetch(projectPath(projectId, '/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(title ? { title } : {}),
   }))
-}
-
-// ── Start script (stored in Astonish, never in the repository) ───────────
-
-export type CodeRecipeSource = 'session' | 'settings' | 'imported' | 'detected' | 'restored'
-
-export interface CodeRecipeRevision {
-  revision: number
-  /** Legacy env.yaml of recipe-era revisions; empty for start scripts. */
-  recipeYaml: string
-  startScript: string
-  source: CodeRecipeSource
-  sessionId?: string
-  author?: string
-  note?: string
-  createdAt: string
-}
-
-export interface CodeProjectRecipe {
-  /** Current revision; null when the project has no repository yet. */
-  current: CodeRecipeRevision | null
-  /** All revisions, newest first. */
-  revisions: CodeRecipeRevision[]
-}
-
-export interface CodeRecipeSaveResult {
-  revision: CodeRecipeRevision
-  /** False when the content matched the current revision. */
-  changed: boolean
-}
-
-export async function getProjectRecipe(id: string): Promise<CodeProjectRecipe> {
-  const data = await json<CodeProjectRecipe>(await teamFetch(projectPath(id, '/recipe')))
-  return { current: data?.current ?? null, revisions: Array.isArray(data?.revisions) ? data.revisions : [] }
-}
-
-/** Saves a new start-script revision; a 400 carries the validation message. */
-export async function saveProjectRecipe(id: string, recipe: { startScript: string; note?: string }): Promise<CodeRecipeSaveResult> {
-  return json<CodeRecipeSaveResult>(await teamFetch(projectPath(id, '/recipe'), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(recipe),
-  }))
-}
-
-/** Restores an old revision as a new one. */
-export async function restoreRecipeRevision(id: string, revision: number): Promise<CodeRecipeSaveResult> {
-  return json<CodeRecipeSaveResult>(await teamFetch(projectPath(id, `/recipe/revisions/${revision}/restore`), { method: 'POST' }))
 }
 
 // ── Required secrets (values never come back from the server) ─────────────
@@ -859,6 +838,45 @@ export interface CodeService {
   /** Unix seconds as a string. */
   startedAt?: string
   exitCode?: number
+  /** Unix seconds as a string, when an exited service ended. */
+  finishedAt?: string
+  /** The Makefile target a make service runs. */
+  target?: string
+  kind?: 'make'
+}
+
+// ── Makefile targets (the session's runnable tasks and services) ──────────
+
+export interface CodeMakeTarget {
+  name: string
+  description?: string
+  pinned: boolean
+  /** The last run of this target, if any. */
+  service?: CodeService
+}
+
+export interface CodeMakeTargets {
+  hasMakefile: boolean
+  /** False when the environment has no make binary. */
+  makeAvailable?: boolean
+  file?: string
+  targets: CodeMakeTarget[]
+}
+
+export async function fetchMakeTargets(sessionId: string): Promise<CodeMakeTargets> {
+  const data = await json<CodeMakeTargets>(await teamFetch(sessionPath(sessionId, '/make/targets')))
+  return { ...data, targets: data.targets ?? [] }
+}
+
+export async function runMakeTarget(sessionId: string, target: string): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(sessionId, `/make/targets/${encodeURIComponent(target)}/run`), { method: 'POST' }))
+  return data.service
+}
+
+export async function setPinnedTargets(projectId: string, targets: string[]): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(`/api/code/projects/${encodeURIComponent(projectId)}/pinned-targets`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targets }),
+  }))
 }
 
 export async function listCodeServices(id: string): Promise<CodeService[]> {

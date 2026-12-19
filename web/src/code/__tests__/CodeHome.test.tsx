@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import CodeHome from '../CodeHome'
@@ -31,7 +31,7 @@ vi.mock('@/api/code', async () => {
   }
 })
 
-import { createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions, type CodeProject } from '@/api/code'
+import { createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions, type CodeProject, type CodeSession } from '@/api/code'
 
 function project(partial: Partial<CodeProject> & Pick<CodeProject, 'id' | 'name' | 'currentEnv'>): CodeProject {
   return {
@@ -205,6 +205,19 @@ describe('CodeApp', () => {
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/ps-1'))
     expect(createProjectSession).toHaveBeenCalledWith('p1', CODE_SUGGESTIONS[1])
     expect(createCodeSession).not.toHaveBeenCalled()
+  })
+
+  it('the optimistic row of a project start nests under the project', async () => {
+    vi.mocked(listCodeProjects).mockResolvedValue([project({ id: 'p1', name: 'todo', currentEnv: 1 })])
+    let resolve: (s: CodeSession) => void = () => {}
+    vi.mocked(createProjectSession).mockImplementation(() => new Promise(r => { resolve = r }))
+    render(<CodeApp theme="dark" sessionId="" onNavigate={vi.fn()} />)
+    await screen.findByRole('option', { name: 'todo · Env v1' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'p1')
+    await userEvent.click(screen.getByRole('button', { name: CODE_SUGGESTIONS[1] }))
+    const nested = await screen.findByRole('list', { name: 'todo sessions' })
+    expect(within(nested).getByRole('button', { name: /starting/ })).toBeDisabled()
+    resolve({ id: 'ps-1', title: 't', status: 'starting', projectId: 'p1', createdAt: '', updatedAt: '' })
   })
 
   it('renders the import page for #/code/import and the home link navigates there', async () => {

@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { buildPath } from '@/hooks/useHashRouter'
 import EnvVersionsCard from './EnvVersionsCard'
-import ProjectRecipe from './ProjectRecipe'
 import ProjectResources from './ProjectResources'
 import ProjectSecrets, { PROJECT_SECRETS_ANCHOR } from './ProjectSecrets'
 import PublishPipeline from './PublishPipeline'
@@ -293,8 +292,6 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           project={project}
           onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
         />
-
-        <ProjectRecipe project={project} />
 
         <ProjectSecrets projectId={project.id} onChange={onSecrets} />
 

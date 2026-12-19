@@ -58,6 +58,7 @@ func TestCodeResourcesAppliesToRunningSessions(t *testing.T) {
 		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
 	before := len(env.backend.ResizeCallsSnapshot())
 	rec = env.do(t, http.MethodPut, "/api/code/projects/"+p.ID+"/resources", map[string]int{"memoryMiB": 4096, "cpus": 3})
 	if rec.Code != http.StatusOK {
@@ -92,6 +93,7 @@ func TestCodeResourcesNewSessionLimits(t *testing.T) {
 		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
 	var found bool
 	for _, c := range env.backend.CreateSessionCalls() {
 		if c.Spec.SessionID == s.ID {
@@ -110,7 +112,7 @@ func TestCodeEnvProveUsesProjectLimits(t *testing.T) {
 	p := &store.CodeProject{Resources: store.CodeResources{MemoryMiB: 4096}}
 	pool := sandbox.NewBackendPool(mock.New(), sandbox.ResourceLimits{CPUs: 2, MemoryMiB: 2048, PIDs: 100})
 	j := &codeJob{pool: pool}
-	o := j.proveOptions(p, &codePublishScratch{}, "", func(string) {})
+	o := j.proveOptions(p, &codePublishScratch{}, func(string) {})
 	if o.Limits.MemoryMiB != 4096 || o.Limits.CPUs != 2 || o.Limits.PIDs != 100 {
 		t.Fatalf("env prove limits %+v", o.Limits)
 	}

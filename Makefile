@@ -29,6 +29,7 @@ help:
 	@echo "  make build-extension - Build the Chrome MV3 extension (extension/dist)"
 	@echo "  make build-all       - Build UI first, then Go binary"
 	@echo "  make dev-reinstall   - Rebuild, refresh Docker sandbox, reinstall and start daemon"
+	@echo "  make dev-reinstall-run - Same as dev-reinstall, but runs 'daemon run' in the foreground (no systemd)"
 	@echo "  make run             - Run the Go application"
 	@echo "  make daemon          - Run Astonish (serves Studio UI)"
 	@echo "  make daemon-dev      - Run with live UI reload"
@@ -143,6 +144,15 @@ dev-reinstall:
 	./$(BINARY_NAME) daemon uninstall
 	./$(BINARY_NAME) daemon install
 	./$(BINARY_NAME) daemon start
+
+# Same as dev-reinstall, but runs the daemon in the foreground instead of
+# installing it as a system service — for containers without systemd/launchd.
+.PHONY: dev-reinstall-run
+dev-reinstall-run:
+	$(MAKE) -j1 build-all
+	$(MAKE) -j1 docker-sandbox-base
+	./$(BINARY_NAME) sandbox refresh
+	./$(BINARY_NAME) daemon run
 
 # Setup git hooks (runs automatically on first build). Uses core.hooksPath so
 # updates to .githooks/pre-commit apply without re-copying into .git/hooks.

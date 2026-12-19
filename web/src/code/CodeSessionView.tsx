@@ -13,7 +13,7 @@ import GitSyncControls from './GitSyncControls'
 import type { PlanMessage } from '@/components/chat/chatTypes'
 import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
-import { SandboxTab, type SandboxTabId } from './sandboxTabs'
+import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
 import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
@@ -87,6 +87,25 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
       showPlan()
     }
   }, [currentKey, chat.loading, showPlan])
+
+  // The agent's browser tools drive the container browser: a new browser
+  // tool call opens the Compute tab and shows that browser live.
+  const browserCalls = useMemo(() => chat.messages.filter(m => m.type === 'tool_call' && isBrowserTool(m.toolName)).length, [chat.messages])
+  const seenBrowserCalls = useRef<number | null>(null)
+  const [browserSignal, setBrowserSignal] = useState(0)
+  useEffect(() => {
+    if (seenBrowserCalls.current === null) {
+      if (chat.loading) return
+      seenBrowserCalls.current = browserCalls
+      return
+    }
+    if (browserCalls > seenBrowserCalls.current) {
+      setBrowserSignal(n => n + 1)
+      setPanelOpen(true)
+      setPanelFocus(f => ({ tab: SandboxTab.Compute, seq: (f?.seq ?? 0) + 1 }))
+    }
+    seenBrowserCalls.current = browserCalls
+  }, [browserCalls, chat.loading])
 
   useEffect(() => { saveCodeMode(mode) }, [mode])
   useEffect(() => {
@@ -291,6 +310,7 @@ export default function CodeSessionView({ session, theme, onChanged, onNavigate 
                 onApprovePlan={() => chat.approvePlan(autoApprove)}
                 streaming={chat.isStreaming}
                 focus={panelFocus}
+                browserSignal={browserSignal}
               />
             </div>
           </div>

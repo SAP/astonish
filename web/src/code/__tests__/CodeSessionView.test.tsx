@@ -10,7 +10,7 @@ const chat = {
   send: vi.fn(), stop: vi.fn(), approvePlan: vi.fn(), respondApproval: vi.fn(), answerQuestion: vi.fn(),
 }
 vi.mock('../useCodeChat', () => ({ default: () => chat }))
-vi.mock('../SandboxPanel', () => ({ default: ({ running, source, plan, focus }: { running: boolean; source?: string; plan?: { goal: string } | null; focus?: { tab: string } }) => <div data-testid="sandbox" data-source={source} data-plan={plan?.goal ?? ''} data-focus={focus?.tab ?? ''}>{running ? 'running' : 'stopped'}</div> }))
+vi.mock('../SandboxPanel', () => ({ default: ({ running, source, plan, focus, browserSignal }: { running: boolean; source?: string; plan?: { goal: string } | null; focus?: { tab: string }; browserSignal?: number }) => <div data-testid="sandbox" data-source={source} data-plan={plan?.goal ?? ''} data-focus={focus?.tab ?? ''} data-browser={browserSignal ?? 0}>{running ? 'running' : 'stopped'}</div> }))
 const deleteCodeSession = vi.fn()
 vi.mock('@/api/code', async (orig) => ({
   ...(await orig<typeof import('@/api/code')>()),
@@ -50,6 +50,19 @@ describe('CodeSessionView', () => {
     expect(box).toBeDisabled()
     expect(box).toHaveAttribute('placeholder', 'Session paused — resume to continue')
     expect(screen.getByTestId('sandbox').textContent).toBe('stopped')
+  })
+
+  it('opens the Compute tab when the agent calls a browser tool, not for history', () => {
+    chat.messages = [{ type: 'tool_call', toolName: 'browser_navigate', toolArgs: {} }] as ChatMsg[]
+    const { rerender } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByTestId('sandbox').dataset.browser).toBe('0')
+    chat.messages = [...chat.messages, { type: 'tool_call', toolName: 'shell_command', toolArgs: {} }] as ChatMsg[]
+    rerender(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByTestId('sandbox').dataset.browser).toBe('0')
+    chat.messages = [...chat.messages, { type: 'tool_call', toolName: 'browser_request_human', toolArgs: {} }] as ChatMsg[]
+    rerender(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByTestId('sandbox').dataset.browser).toBe('1')
+    expect(screen.getByTestId('sandbox').dataset.focus).toBe('compute')
   })
 
   it('requires confirmation before deleting', async () => {

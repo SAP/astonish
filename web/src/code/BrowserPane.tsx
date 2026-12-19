@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Monitor, RotateCcw } from 'lucide-react'
+import { ExternalLink, Loader2, Monitor, MonitorOff, Play, RotateCcw } from 'lucide-react'
 
 import { fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 export interface BrowserPaneProps {
   sessionId: string
   visible: boolean
   /** The session container is running (a paused session has no browser). */
   running?: boolean
+  /**
+   * Bumped when the agent uses a browser tool: the pane launches the browser
+   * (if needed) and shows it, so the agent's actions are visible live.
+   */
+  activitySignal?: number
   /** Injectable for tests. */
   api?: { status: (id: string) => Promise<CodeBrowserStatus>; start: (id: string) => Promise<CodeBrowserStatus> }
 }
@@ -16,85 +22,146 @@ export interface BrowserPaneProps {
 const DEFAULT_API = { status: fetchCodeBrowserStatus, start: startCodeBrowser }
 const POLL_MS = 5000
 
-/** KasmVNC view of the container browser — same viewer settings as BrowserView. */
-function viewerUrlFor(proxyUrl: string): string {
-  const url = new URL(proxyUrl, window.location.origin)
+/**
+ * KasmVNC viewer URL for a proxy URL. KasmVNC builds its WebSocket URL from
+ * the `path` query parameter; without it the client dials `/websockify` at
+ * the site root and never connects (only its background renders). Remote
+ * resize is rejected by the fixed sandbox display, so scale locally.
+ */
+export function viewerUrlFor(proxyUrl: string, origin = window.location.origin): string {
+  const url = new URL(proxyUrl, origin)
+  if (!url.searchParams.has('path')) {
+    const base = url.pathname.replace(/^\/+/, '').replace(/\/?$/, '/')
+    url.searchParams.set('path', `${base}websockify`)
+  }
   const settings = new URLSearchParams(url.hash.slice(1))
   settings.set('resize', 'scale')
   url.hash = settings.toString()
   return url.toString()
 }
 
+const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' && s.view_available
+
 /**
- * The session's container browser. Opening the tab starts it when it is not
- * running, so the user can test inside the container without a tool call;
- * the agent's browser tools drive the same browser, so their actions show
- * here live.
+ * Compute pane: the session container's desktop. The browser in it is the
+ * same one the agent's browser tools drive, so their actions show here live.
+ * The user can launch it without a tool call to test inside the container.
  */
-export default function BrowserPane({ sessionId, visible, running = true, api = DEFAULT_API }: BrowserPaneProps) {
+export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, api = DEFAULT_API }: BrowserPaneProps) {
   const [status, setStatus] = useState<CodeBrowserStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [attempt, setAttempt] = useState(0)
+  const [shown, setShown] = useState(false)
+  const [reload, setReload] = useState(0)
 
-  // Wake the browser when the tab becomes visible.
+  const launch = async () => {
+    setStarting(true)
+    setError(null)
+    try {
+      const next = await api.start(sessionId)
+      setStatus(next)
+      setShown(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  // Read the current state when the pane opens (never starts the browser).
   useEffect(() => {
     if (!visible || !running) return
     let cancelled = false
-    setStarting(true)
-    setError(null)
-    api.start(sessionId)
-      .then(next => { if (!cancelled) setStatus(next) })
-      .catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
-      .finally(() => { if (!cancelled) setStarting(false) })
+    api.status(sessionId)
+      .then(next => {
+        if (cancelled) return
+        setStatus(next)
+        if (isRunning(next)) setShown(true)
+      })
+      .catch(() => { /* status is best effort */ })
     return () => { cancelled = true }
-  }, [api, sessionId, visible, running, attempt])
+  }, [api, sessionId, visible, running])
 
-  // Follow the browser while the tab is visible (idle release, agent restarts).
+  // The agent used a browser tool: show its browser.
   useEffect(() => {
-    if (!visible) return
+    if (activitySignal > 0 && running) void launch()
+  }, [activitySignal]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Follow the browser while the pane is visible (idle release, agent restarts).
+  useEffect(() => {
+    if (!visible || !running) return
     let cancelled = false
-    const poll = async () => {
-      try {
-        const next = await api.status(sessionId)
-        if (!cancelled) setStatus(next)
-      } catch {
-        /* keep the last state */
-      }
-    }
-    const timer = window.setInterval(() => { void poll() }, POLL_MS)
+    const timer = window.setInterval(() => {
+      api.status(sessionId).then(next => { if (!cancelled) setStatus(next) }).catch(() => { /* keep the last state */ })
+    }, POLL_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [api, sessionId, visible])
+  }, [api, sessionId, visible, running])
 
-  const viewer = useMemo(() => (status?.view_available && status.proxy_url ? viewerUrlFor(status.proxy_url) : ''), [status])
-
-  if (viewer) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <p className="border-b border-border px-3 py-2 text-[11px] text-muted-foreground">Container browser — the agent's browser tools use this same window. Click inside to use it.</p>
-        <iframe title="Container browser" src={viewer} className="h-full w-full flex-1 border-0 bg-black" />
-      </div>
-    )
-  }
+  const live = isRunning(status)
+  const viewer = useMemo(() => (live && status?.proxy_url ? viewerUrlFor(status.proxy_url) : ''), [live, status?.proxy_url])
+  const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : (status?.state && status.state !== 'running' ? status.state : 'not started')
 
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="browser-pane-idle">
-      <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-        {starting ? <Loader2 className="size-5 animate-spin" aria-hidden /> : <Monitor className="size-5" aria-hidden />}
-      </span>
-      {!running ? (
-        <>
-          <p className="text-sm font-medium text-foreground">Session paused</p>
-          <p className="max-w-xs text-xs text-muted-foreground">Resume the session to use its browser.</p>
-        </>
-      ) : error ? (
-        <>
-          <p className="text-sm font-medium text-foreground">The container browser did not start</p>
-          <p className="max-w-sm break-words text-xs text-destructive" role="alert">{error}</p>
-          <Button size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}><RotateCcw aria-hidden /> Try again</Button>
-        </>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+          <span className={cn('size-2 rounded-full', live ? 'bg-[color:var(--success)]' : starting ? 'bg-[color:var(--warning)]' : 'bg-muted-foreground/50')} aria-hidden />
+          Browser
+          <span className="font-normal text-muted-foreground" data-testid="browser-state">· {stateLabel}</span>
+        </span>
+        <div className="ml-auto flex items-center gap-1">
+          {running && !live && (
+            <Button size="sm" onClick={() => { void launch() }} disabled={starting}>
+              {starting ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />} Launch browser
+            </Button>
+          )}
+          {running && live && !shown && (
+            <Button size="sm" onClick={() => setShown(true)}><Monitor aria-hidden /> Show browser</Button>
+          )}
+          {running && live && shown && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => setReload(n => n + 1)} title="Reconnect the viewer"><RotateCcw aria-hidden /> Reconnect</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShown(false)} title="Hide the viewer (the browser keeps running)"><MonitorOff aria-hidden /> Hide</Button>
+              <Button size="sm" variant="ghost" asChild title="Open the viewer in a new window">
+                <a href={viewer} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden /> Pop out</a>
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {viewer && shown ? (
+        <iframe key={reload} title="Container browser" src={viewer} className="min-h-0 w-full flex-1 border-0 bg-black" />
       ) : (
-        <p className="text-sm font-medium text-foreground">Starting the container browser…</p>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" data-testid="browser-pane-idle">
+          <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+            {starting ? <Loader2 className="size-5 animate-spin" aria-hidden /> : <Monitor className="size-5" aria-hidden />}
+          </span>
+          {!running ? (
+            <>
+              <p className="text-sm font-medium text-foreground">Session paused</p>
+              <p className="max-w-xs text-xs text-muted-foreground">Resume the session to use its browser.</p>
+            </>
+          ) : error ? (
+            <>
+              <p className="text-sm font-medium text-foreground">The container browser did not start</p>
+              <p className="max-w-sm break-words text-xs text-destructive" role="alert">{error}</p>
+              <Button size="sm" variant="outline" onClick={() => { void launch() }}><RotateCcw aria-hidden /> Try again</Button>
+            </>
+          ) : starting ? (
+            <p className="text-sm font-medium text-foreground">Starting the container browser…</p>
+          ) : live ? (
+            <>
+              <p className="text-sm font-medium text-foreground">The browser is running</p>
+              <p className="max-w-xs text-xs text-muted-foreground">Show it to watch the agent or use it yourself.</p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-foreground">Browser not running</p>
+              <p className="max-w-xs text-xs text-muted-foreground">Launch it to test inside the container. It also starts when the agent uses a browser tool, and you can watch it here.</p>
+            </>
+          )}
+        </div>
       )}
     </div>
   )

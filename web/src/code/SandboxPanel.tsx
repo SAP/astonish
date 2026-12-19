@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, FolderTree, GitBranch, Globe, ListChecks, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Activity, Cpu, FolderTree, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
@@ -23,7 +23,7 @@ const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
   { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
-  { id: SandboxTab.Browser, label: 'Browser', Icon: Monitor },
+  { id: SandboxTab.Compute, label: 'Compute', Icon: Cpu },
 ]
 
 export interface SandboxPanelProps {
@@ -47,9 +47,11 @@ export interface SandboxPanelProps {
   streaming?: boolean
   /** Selects a tab from outside; `seq` changes on every request. */
   focus?: { tab: SandboxTabId; seq: number }
+  /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
+  browserSignal?: number
 }
 
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0 }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview
   const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
@@ -84,8 +86,8 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
         return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
-      case SandboxTab.Browser:
-        return <BrowserPane sessionId={sessionId} visible={visible} running={running} />
+      case SandboxTab.Compute:
+        return <BrowserPane sessionId={sessionId} visible={visible} running={running} activitySignal={browserSignal} />
     }
   }
 

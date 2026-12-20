@@ -38,7 +38,6 @@ import (
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
 	"github.com/SAP/astonish/ent/team/codeenvversion"
 	"github.com/SAP/astonish/ent/team/codeproject"
-	"github.com/SAP/astonish/ent/team/codereciperevision"
 	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
@@ -116,8 +115,6 @@ type Client struct {
 	CodeEnvVersion *CodeEnvVersionClient
 	// CodeProject is the client for interacting with the CodeProject builders.
 	CodeProject *CodeProjectClient
-	// CodeRecipeRevision is the client for interacting with the CodeRecipeRevision builders.
-	CodeRecipeRevision *CodeRecipeRevisionClient
 	// CodeSessionBinding is the client for interacting with the CodeSessionBinding builders.
 	CodeSessionBinding *CodeSessionBindingClient
 	// Credential is the client for interacting with the Credential builders.
@@ -203,7 +200,6 @@ func (c *Client) init() {
 	c.ChatSessionEvent = NewChatSessionEventClient(c.config)
 	c.CodeEnvVersion = NewCodeEnvVersionClient(c.config)
 	c.CodeProject = NewCodeProjectClient(c.config)
-	c.CodeRecipeRevision = NewCodeRecipeRevisionClient(c.config)
 	c.CodeSessionBinding = NewCodeSessionBindingClient(c.config)
 	c.Credential = NewCredentialClient(c.config)
 	c.Deck = NewDeckClient(c.config)
@@ -344,7 +340,6 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ChatSessionEvent:       NewChatSessionEventClient(cfg),
 		CodeEnvVersion:         NewCodeEnvVersionClient(cfg),
 		CodeProject:            NewCodeProjectClient(cfg),
-		CodeRecipeRevision:     NewCodeRecipeRevisionClient(cfg),
 		CodeSessionBinding:     NewCodeSessionBindingClient(cfg),
 		Credential:             NewCredentialClient(cfg),
 		Deck:                   NewDeckClient(cfg),
@@ -412,7 +407,6 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ChatSessionEvent:       NewChatSessionEventClient(cfg),
 		CodeEnvVersion:         NewCodeEnvVersionClient(cfg),
 		CodeProject:            NewCodeProjectClient(cfg),
-		CodeRecipeRevision:     NewCodeRecipeRevisionClient(cfg),
 		CodeSessionBinding:     NewCodeSessionBindingClient(cfg),
 		Credential:             NewCredentialClient(cfg),
 		Deck:                   NewDeckClient(cfg),
@@ -472,12 +466,12 @@ func (c *Client) Use(hooks ...Hook) {
 		c.BotKnowledgeExtraction, c.BotKnowledgeFileHead, c.BotOutbox, c.BotRun,
 		c.BotSkill, c.BotSkillRevision, c.BotTask, c.BotTaskRevision, c.BotTemplate,
 		c.BotTrackedItem, c.BotVersion, c.CacheDiagnostic, c.ChatSessionEvent,
-		c.CodeEnvVersion, c.CodeProject, c.CodeRecipeRevision, c.CodeSessionBinding,
-		c.Credential, c.Deck, c.DeckVersion, c.DrillReport, c.FleetMailboxMessage,
-		c.FleetMonitorState, c.FleetPlan, c.FleetRunState, c.FleetSetupDraft,
-		c.FleetSetupProfile, c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer,
-		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
-		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
+		c.CodeEnvVersion, c.CodeProject, c.CodeSessionBinding, c.Credential, c.Deck,
+		c.DeckVersion, c.DrillReport, c.FleetMailboxMessage, c.FleetMonitorState,
+		c.FleetPlan, c.FleetRunState, c.FleetSetupDraft, c.FleetSetupProfile,
+		c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer, c.Memory, c.NetworkPolicy,
+		c.SandboxSession, c.ScheduledJob, c.Session, c.SessionEvent, c.Setting,
+		c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Use(hooks...)
 	}
@@ -491,12 +485,12 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.BotKnowledgeExtraction, c.BotKnowledgeFileHead, c.BotOutbox, c.BotRun,
 		c.BotSkill, c.BotSkillRevision, c.BotTask, c.BotTaskRevision, c.BotTemplate,
 		c.BotTrackedItem, c.BotVersion, c.CacheDiagnostic, c.ChatSessionEvent,
-		c.CodeEnvVersion, c.CodeProject, c.CodeRecipeRevision, c.CodeSessionBinding,
-		c.Credential, c.Deck, c.DeckVersion, c.DrillReport, c.FleetMailboxMessage,
-		c.FleetMonitorState, c.FleetPlan, c.FleetRunState, c.FleetSetupDraft,
-		c.FleetSetupProfile, c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer,
-		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
-		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
+		c.CodeEnvVersion, c.CodeProject, c.CodeSessionBinding, c.Credential, c.Deck,
+		c.DeckVersion, c.DrillReport, c.FleetMailboxMessage, c.FleetMonitorState,
+		c.FleetPlan, c.FleetRunState, c.FleetSetupDraft, c.FleetSetupProfile,
+		c.FleetTask, c.FleetTemplate, c.Flow, c.McpServer, c.Memory, c.NetworkPolicy,
+		c.SandboxSession, c.ScheduledJob, c.Session, c.SessionEvent, c.Setting,
+		c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -549,8 +543,6 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.CodeEnvVersion.mutate(ctx, m)
 	case *CodeProjectMutation:
 		return c.CodeProject.mutate(ctx, m)
-	case *CodeRecipeRevisionMutation:
-		return c.CodeRecipeRevision.mutate(ctx, m)
 	case *CodeSessionBindingMutation:
 		return c.CodeSessionBinding.mutate(ctx, m)
 	case *CredentialMutation:
@@ -3915,139 +3907,6 @@ func (c *CodeProjectClient) mutate(ctx context.Context, m *CodeProjectMutation) 
 		return (&CodeProjectDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("team: unknown CodeProject mutation op: %q", m.Op())
-	}
-}
-
-// CodeRecipeRevisionClient is a client for the CodeRecipeRevision schema.
-type CodeRecipeRevisionClient struct {
-	config
-}
-
-// NewCodeRecipeRevisionClient returns a client for the CodeRecipeRevision from the given config.
-func NewCodeRecipeRevisionClient(c config) *CodeRecipeRevisionClient {
-	return &CodeRecipeRevisionClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `codereciperevision.Hooks(f(g(h())))`.
-func (c *CodeRecipeRevisionClient) Use(hooks ...Hook) {
-	c.hooks.CodeRecipeRevision = append(c.hooks.CodeRecipeRevision, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `codereciperevision.Intercept(f(g(h())))`.
-func (c *CodeRecipeRevisionClient) Intercept(interceptors ...Interceptor) {
-	c.inters.CodeRecipeRevision = append(c.inters.CodeRecipeRevision, interceptors...)
-}
-
-// Create returns a builder for creating a CodeRecipeRevision entity.
-func (c *CodeRecipeRevisionClient) Create() *CodeRecipeRevisionCreate {
-	mutation := newCodeRecipeRevisionMutation(c.config, OpCreate)
-	return &CodeRecipeRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of CodeRecipeRevision entities.
-func (c *CodeRecipeRevisionClient) CreateBulk(builders ...*CodeRecipeRevisionCreate) *CodeRecipeRevisionCreateBulk {
-	return &CodeRecipeRevisionCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *CodeRecipeRevisionClient) MapCreateBulk(slice any, setFunc func(*CodeRecipeRevisionCreate, int)) *CodeRecipeRevisionCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &CodeRecipeRevisionCreateBulk{err: fmt.Errorf("calling to CodeRecipeRevisionClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*CodeRecipeRevisionCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &CodeRecipeRevisionCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for CodeRecipeRevision.
-func (c *CodeRecipeRevisionClient) Update() *CodeRecipeRevisionUpdate {
-	mutation := newCodeRecipeRevisionMutation(c.config, OpUpdate)
-	return &CodeRecipeRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *CodeRecipeRevisionClient) UpdateOne(_m *CodeRecipeRevision) *CodeRecipeRevisionUpdateOne {
-	mutation := newCodeRecipeRevisionMutation(c.config, OpUpdateOne, withCodeRecipeRevision(_m))
-	return &CodeRecipeRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *CodeRecipeRevisionClient) UpdateOneID(id uuid.UUID) *CodeRecipeRevisionUpdateOne {
-	mutation := newCodeRecipeRevisionMutation(c.config, OpUpdateOne, withCodeRecipeRevisionID(id))
-	return &CodeRecipeRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for CodeRecipeRevision.
-func (c *CodeRecipeRevisionClient) Delete() *CodeRecipeRevisionDelete {
-	mutation := newCodeRecipeRevisionMutation(c.config, OpDelete)
-	return &CodeRecipeRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *CodeRecipeRevisionClient) DeleteOne(_m *CodeRecipeRevision) *CodeRecipeRevisionDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *CodeRecipeRevisionClient) DeleteOneID(id uuid.UUID) *CodeRecipeRevisionDeleteOne {
-	builder := c.Delete().Where(codereciperevision.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &CodeRecipeRevisionDeleteOne{builder}
-}
-
-// Query returns a query builder for CodeRecipeRevision.
-func (c *CodeRecipeRevisionClient) Query() *CodeRecipeRevisionQuery {
-	return &CodeRecipeRevisionQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeCodeRecipeRevision},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a CodeRecipeRevision entity by its id.
-func (c *CodeRecipeRevisionClient) Get(ctx context.Context, id uuid.UUID) (*CodeRecipeRevision, error) {
-	return c.Query().Where(codereciperevision.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *CodeRecipeRevisionClient) GetX(ctx context.Context, id uuid.UUID) *CodeRecipeRevision {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// Hooks returns the client hooks.
-func (c *CodeRecipeRevisionClient) Hooks() []Hook {
-	return c.hooks.CodeRecipeRevision
-}
-
-// Interceptors returns the client interceptors.
-func (c *CodeRecipeRevisionClient) Interceptors() []Interceptor {
-	return c.inters.CodeRecipeRevision
-}
-
-func (c *CodeRecipeRevisionClient) mutate(ctx context.Context, m *CodeRecipeRevisionMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&CodeRecipeRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&CodeRecipeRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&CodeRecipeRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&CodeRecipeRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("team: unknown CodeRecipeRevision mutation op: %q", m.Op())
 	}
 }
 
@@ -7644,8 +7503,8 @@ type (
 		BotKnowledgeExtraction, BotKnowledgeFileHead, BotOutbox, BotRun, BotSkill,
 		BotSkillRevision, BotTask, BotTaskRevision, BotTemplate, BotTrackedItem,
 		BotVersion, CacheDiagnostic, ChatSessionEvent, CodeEnvVersion, CodeProject,
-		CodeRecipeRevision, CodeSessionBinding, Credential, Deck, DeckVersion,
-		DrillReport, FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
+		CodeSessionBinding, Credential, Deck, DeckVersion, DrillReport,
+		FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
 		FleetSetupDraft, FleetSetupProfile, FleetTask, FleetTemplate, Flow, McpServer,
 		Memory, NetworkPolicy, SandboxSession, ScheduledJob, Session, SessionEvent,
 		Setting, Skill, SkillFile, Slide, TeamAuditLog []ent.Hook
@@ -7655,8 +7514,8 @@ type (
 		BotKnowledgeExtraction, BotKnowledgeFileHead, BotOutbox, BotRun, BotSkill,
 		BotSkillRevision, BotTask, BotTaskRevision, BotTemplate, BotTrackedItem,
 		BotVersion, CacheDiagnostic, ChatSessionEvent, CodeEnvVersion, CodeProject,
-		CodeRecipeRevision, CodeSessionBinding, Credential, Deck, DeckVersion,
-		DrillReport, FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
+		CodeSessionBinding, Credential, Deck, DeckVersion, DrillReport,
+		FleetMailboxMessage, FleetMonitorState, FleetPlan, FleetRunState,
 		FleetSetupDraft, FleetSetupProfile, FleetTask, FleetTemplate, Flow, McpServer,
 		Memory, NetworkPolicy, SandboxSession, ScheduledJob, Session, SessionEvent,
 		Setting, Skill, SkillFile, Slide, TeamAuditLog []ent.Interceptor

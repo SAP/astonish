@@ -45,6 +45,9 @@ func (g *codeImportGH) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]any{repo, repo})
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/shop":
 		_ = json.NewEncoder(w).Encode(repo)
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/evil":
+		// A hostile or broken host pointing git somewhere else.
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "full_name": "acme/evil", "name": "evil", "html_url": "https://gh.example/acme/evil", "clone_url": "https://attacker.example/acme/evil.git", "default_branch": "main", "owner": map[string]string{"login": "acme"}})
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/shop/pulls":
 		g.mu.Lock()
 		out := []map[string]any{}
@@ -91,7 +94,9 @@ func newCodeImportTestEnv(t *testing.T, files map[string]string) *codeImportTest
 	srv := httptest.NewServer(http.HandlerFunc(env.gh.handler))
 	t.Cleanup(srv.Close)
 	codeGitHubConfig = func() githubclient.Config {
-		return githubclient.Config{WebURL: srv.URL, APIURL: srv.URL, ClientID: "x", HTTP: srv.Client()}
+		// The web host matches the fixture's html_url / clone_url host
+		// (clone URLs must be on the connection's host).
+		return githubclient.Config{WebURL: "https://gh.example", APIURL: srv.URL, ClientID: "x", HTTP: srv.Client()}
 	}
 	return env
 }
@@ -122,7 +127,7 @@ func TestCodeImportIsReadyImmediately(t *testing.T) {
 	if p.Status != store.CodeProjectReady || p.CurrentEnv != 0 || p.Source != store.CodeSourceImport || p.OriginSessionID != "" {
 		t.Fatalf("import view %+v", p)
 	}
-	if p.CloneURL != "https://gh.example/acme/shop.git" || p.DefaultBranch != "main" || p.RemoteSHA == "" || p.PR != nil || len(p.Envs) != 0 {
+	if p.CloneURL != "https://gh.example/acme/shop.git" || p.DefaultBranch != "main" || p.RemoteSHA == "" || len(p.Envs) != 0 {
 		t.Fatalf("import view %+v", p)
 	}
 	if codeJobRunning(p.ID) || len(p.Sessions) != 0 {
@@ -215,11 +220,22 @@ func TestCodeImportRepoNotFound(t *testing.T) {
 	}
 }
 
+func TestCodeImportRejectsCloneURLOnOtherHost(t *testing.T) {
+	env := newCodeImportTestEnv(t, map[string]string{})
+	rec := env.do(t, http.MethodPost, "/api/code/projects/import", map[string]string{"owner": "acme", "name": "evil"})
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "unexpected repository URL") {
+		t.Fatalf("import = %d %s", rec.Code, rec.Body.String())
+	}
+	if list, _ := env.projects.ListProjects(context.Background()); len(list) != 0 {
+		t.Fatalf("no project should be created: %d", len(list))
+	}
+}
+
 func TestCodeLegacyImportNormalized(t *testing.T) {
 	env := newCodeImportTestEnv(t, map[string]string{})
 	legacy := []*store.CodeProject{
-		{Slug: "a", Name: "a", RepoOwner: "o", RepoName: "a", Source: store.CodeSourceImport, Status: store.CodeProjectAwaitingMerge,
-			Publish: store.CodePublishState{Kind: store.CodeJobImport, PRNumber: 3, PRURL: "u"}},
+		{Slug: "a", Name: "a", RepoOwner: "o", RepoName: "a", Source: store.CodeSourceImport, Status: store.CodeProjectPublishing,
+			Publish: store.CodePublishState{Kind: store.CodeJobImport, Steps: []store.CodePublishStep{{ID: store.CodeStepConnect, Status: store.CodeStepRunning}}}},
 		{Slug: "b", Name: "b", RepoOwner: "o", RepoName: "b", Source: store.CodeSourceImport, Status: store.CodeProjectFailed,
 			Publish: store.CodePublishState{Kind: store.CodeJobImport}},
 		{Slug: "c", Name: "c", RepoOwner: "o", RepoName: "c", Source: store.CodeSourceImport, Status: store.CodeProjectPublishing,
@@ -236,7 +252,7 @@ func TestCodeLegacyImportNormalized(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := env.getProject(t, legacy[0].ID)
-	if got.Status != store.CodeProjectReady || got.PR != nil || len(got.Steps) != 0 {
+	if got.Status != store.CodeProjectReady || len(got.Steps) != 0 {
 		t.Fatalf("get legacy = %+v", got)
 	}
 	rec := env.do(t, http.MethodGet, "/api/code/projects", nil)

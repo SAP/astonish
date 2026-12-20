@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { CodeApiError, type CodeBrowserStatus } from '@/api/code'
 import BrowserPane, { viewerUrlFor } from '../BrowserPane'
 
 const ready = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
@@ -67,5 +68,52 @@ describe('BrowserPane', () => {
     await userEvent.click(screen.getByRole('button', { name: /Try again/ }))
     await waitFor(() => expect(api.start).toHaveBeenCalledTimes(2))
     expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
+  })
+
+  it('ignores a status reply that started before a launch and lands after it', async () => {
+    let resolveStatus: (s: CodeBrowserStatus) => void = () => {}
+    const api = {
+      start: vi.fn().mockResolvedValue(ready),
+      status: vi.fn().mockImplementation(() => new Promise<CodeBrowserStatus>(r => { resolveStatus = r })),
+    }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    await userEvent.click(screen.getByRole('button', { name: /Launch browser/ }))
+    expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
+    await act(async () => { resolveStatus(stopped) })
+    expect(screen.getByTitle('Container browser')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Launch browser/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('browser-state')).toHaveTextContent('running')
+  })
+
+  it('ignores a reply for the previous session after the session changes', async () => {
+    const pending: Record<string, (s: CodeBrowserStatus) => void> = {}
+    const api = {
+      start: vi.fn(),
+      status: vi.fn().mockImplementation((id: string) => new Promise<CodeBrowserStatus>(r => { pending[id] = r })),
+    }
+    const { rerender } = render(<BrowserPane sessionId="s1" visible api={api} />)
+    rerender(<BrowserPane sessionId="s2" visible api={api} />)
+    await waitFor(() => expect(api.status).toHaveBeenCalledWith('s2'))
+    await act(async () => { pending.s1(ready) })
+    expect(screen.queryByTitle('Container browser')).not.toBeInTheDocument()
+    await act(async () => { pending.s2(stopped) })
+    expect(screen.getByText('Browser not running')).toBeInTheDocument()
+  })
+
+  it('shows a persistent status error instead of looking not started', async () => {
+    const api = { start: vi.fn(), status: vi.fn().mockRejectedValue(new CodeApiError('forbidden', 403)) }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    expect(await screen.findByTestId('browser-status-error')).toHaveTextContent("You can't view this browser")
+    expect(screen.queryByText('Browser not running')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Launch browser/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('browser-state')).toHaveTextContent('unavailable')
+  })
+
+  it('keeps the last state on a transient status error', async () => {
+    const api = { start: vi.fn(), status: vi.fn().mockRejectedValue(new TypeError('Failed to fetch')) }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    await waitFor(() => expect(api.status).toHaveBeenCalled())
+    expect(screen.queryByTestId('browser-status-error')).not.toBeInTheDocument()
+    expect(screen.getByText('Browser not running')).toBeInTheDocument()
   })
 })

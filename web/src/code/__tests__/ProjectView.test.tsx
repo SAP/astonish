@@ -268,7 +268,7 @@ describe('ProjectView', () => {
 
   it('has no Start script card', async () => {
     vi.mocked(getCodeProject).mockResolvedValue(project({
-      status: 'ready', recipeRevision: 2,
+      status: 'ready',
       resources: { memoryMiB: 0, cpus: 0, defaultMemoryMiB: 2048, defaultCpus: 2, maxMemoryMiB: 15872, maxCpus: 8, liveResize: true },
     }))
     render(<ProjectView projectId="p1" onNavigate={vi.fn()} />)

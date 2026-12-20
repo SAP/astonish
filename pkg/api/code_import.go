@@ -187,6 +187,11 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadGateway, "check repository: "+codeScrub(err.Error(), token))
 		return
 	}
+	if err := codeValidCloneURL(host, repo.CloneURL); err != nil {
+		slog.Warn("code import: unexpected clone URL", "host", host, "repo", req.Owner+"/"+req.Name)
+		respondError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	branch := req.Branch
 	if branch == "" && codeValidBranch(repo.DefaultBranch) {
 		branch = repo.DefaultBranch

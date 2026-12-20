@@ -100,11 +100,6 @@ func CurrentEnv(v int) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldCurrentEnv, v))
 }
 
-// RecipeRevision applies equality check predicate on the "recipe_revision" field. It's identical to RecipeRevisionEQ.
-func RecipeRevision(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldEQ(FieldRecipeRevision, v))
-}
-
 // RemoteSha applies equality check predicate on the "remote_sha" field. It's identical to RemoteShaEQ.
 func RemoteSha(v string) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldRemoteSha, v))
@@ -668,46 +663,6 @@ func ResourcesIsNil() predicate.CodeProject {
 // ResourcesNotNil applies the NotNil predicate on the "resources" field.
 func ResourcesNotNil() predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldNotNull(FieldResources))
-}
-
-// RecipeRevisionEQ applies the EQ predicate on the "recipe_revision" field.
-func RecipeRevisionEQ(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldEQ(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionNEQ applies the NEQ predicate on the "recipe_revision" field.
-func RecipeRevisionNEQ(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldNEQ(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionIn applies the In predicate on the "recipe_revision" field.
-func RecipeRevisionIn(vs ...int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldIn(FieldRecipeRevision, vs...))
-}
-
-// RecipeRevisionNotIn applies the NotIn predicate on the "recipe_revision" field.
-func RecipeRevisionNotIn(vs ...int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldNotIn(FieldRecipeRevision, vs...))
-}
-
-// RecipeRevisionGT applies the GT predicate on the "recipe_revision" field.
-func RecipeRevisionGT(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldGT(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionGTE applies the GTE predicate on the "recipe_revision" field.
-func RecipeRevisionGTE(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldGTE(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionLT applies the LT predicate on the "recipe_revision" field.
-func RecipeRevisionLT(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldLT(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionLTE applies the LTE predicate on the "recipe_revision" field.
-func RecipeRevisionLTE(v int) predicate.CodeProject {
-	return predicate.CodeProject(sql.FieldLTE(FieldRecipeRevision, v))
 }
 
 // SecretRequirementsIsNil applies the IsNil predicate on the "secret_requirements" field.

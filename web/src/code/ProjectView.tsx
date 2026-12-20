@@ -15,6 +15,7 @@ import ProjectResources from './ProjectResources'
 import ProjectSecrets, { PROJECT_SECRETS_ANCHOR } from './ProjectSecrets'
 import PublishPipeline from './PublishPipeline'
 import SetupSteps from './SetupSteps'
+import { safeHttpUrl } from './safeUrl'
 import { setPendingTurn } from './pendingTurn'
 
 export interface ProjectViewProps {
@@ -245,13 +246,18 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
               Removes the project and its environment versions from Astonish. The GitHub repository is not deleted, and the origin session becomes a standalone session.
             </p>
           )}
-          {project.repoUrl && (
-            <a href={project.repoUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline">
+          {project.repoUrl && (safeHttpUrl(project.repoUrl) ? (
+            <a href={safeHttpUrl(project.repoUrl)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline">
               <GitBranch className="size-3.5" aria-hidden />
               {project.repoOwner}/{project.repoName}
               <ExternalLink className="size-3" aria-hidden />
             </a>
-          )}
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+              <GitBranch className="size-3.5" aria-hidden />
+              {project.repoOwner}/{project.repoName}
+            </span>
+          ))}
         </header>
 
         <SetupSteps

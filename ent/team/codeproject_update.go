@@ -198,27 +198,6 @@ func (_u *CodeProjectUpdate) ClearResources() *CodeProjectUpdate {
 	return _u
 }
 
-// SetRecipeRevision sets the "recipe_revision" field.
-func (_u *CodeProjectUpdate) SetRecipeRevision(v int) *CodeProjectUpdate {
-	_u.mutation.ResetRecipeRevision()
-	_u.mutation.SetRecipeRevision(v)
-	return _u
-}
-
-// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
-func (_u *CodeProjectUpdate) SetNillableRecipeRevision(v *int) *CodeProjectUpdate {
-	if v != nil {
-		_u.SetRecipeRevision(*v)
-	}
-	return _u
-}
-
-// AddRecipeRevision adds value to the "recipe_revision" field.
-func (_u *CodeProjectUpdate) AddRecipeRevision(v int) *CodeProjectUpdate {
-	_u.mutation.AddRecipeRevision(v)
-	return _u
-}
-
 // SetSecretRequirements sets the "secret_requirements" field.
 func (_u *CodeProjectUpdate) SetSecretRequirements(v []map[string]interface{}) *CodeProjectUpdate {
 	_u.mutation.SetSecretRequirements(v)
@@ -460,12 +439,6 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.ResourcesCleared() {
 		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
 	}
-	if value, ok := _u.mutation.RecipeRevision(); ok {
-		_spec.SetField(codeproject.FieldRecipeRevision, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
-		_spec.AddField(codeproject.FieldRecipeRevision, field.TypeInt, value)
-	}
 	if value, ok := _u.mutation.SecretRequirements(); ok {
 		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
 	}
@@ -690,27 +663,6 @@ func (_u *CodeProjectUpdateOne) SetResources(v map[string]interface{}) *CodeProj
 // ClearResources clears the value of the "resources" field.
 func (_u *CodeProjectUpdateOne) ClearResources() *CodeProjectUpdateOne {
 	_u.mutation.ClearResources()
-	return _u
-}
-
-// SetRecipeRevision sets the "recipe_revision" field.
-func (_u *CodeProjectUpdateOne) SetRecipeRevision(v int) *CodeProjectUpdateOne {
-	_u.mutation.ResetRecipeRevision()
-	_u.mutation.SetRecipeRevision(v)
-	return _u
-}
-
-// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
-func (_u *CodeProjectUpdateOne) SetNillableRecipeRevision(v *int) *CodeProjectUpdateOne {
-	if v != nil {
-		_u.SetRecipeRevision(*v)
-	}
-	return _u
-}
-
-// AddRecipeRevision adds value to the "recipe_revision" field.
-func (_u *CodeProjectUpdateOne) AddRecipeRevision(v int) *CodeProjectUpdateOne {
-	_u.mutation.AddRecipeRevision(v)
 	return _u
 }
 
@@ -984,12 +936,6 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if _u.mutation.ResourcesCleared() {
 		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
-	}
-	if value, ok := _u.mutation.RecipeRevision(); ok {
-		_spec.SetField(codeproject.FieldRecipeRevision, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedRecipeRevision(); ok {
-		_spec.AddField(codeproject.FieldRecipeRevision, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.SecretRequirements(); ok {
 		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)

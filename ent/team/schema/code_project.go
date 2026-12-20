@@ -46,16 +46,12 @@ func (CodeProject) Fields() []ent.Field {
 			Optional(),
 		field.JSON("resources", map[string]any{}).
 			Optional(),
-		// recipe_revision is the current environment recipe revision
-		// (code_recipe_revisions); 0 = none yet.
-		field.Int("recipe_revision").
-			Default(0),
 		// secret_requirements declares the credentials sessions of this
 		// project need (no values).
 		field.JSON("secret_requirements", []map[string]any{}).
 			Optional(),
 		field.Enum("status").
-			Values("publishing", "ready", "failed", "awaiting_merge").
+			Values("publishing", "ready", "failed").
 			Default("publishing"),
 		field.Enum("source").
 			Values("publish", "import").

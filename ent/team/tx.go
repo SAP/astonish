@@ -56,8 +56,6 @@ type Tx struct {
 	CodeEnvVersion *CodeEnvVersionClient
 	// CodeProject is the client for interacting with the CodeProject builders.
 	CodeProject *CodeProjectClient
-	// CodeRecipeRevision is the client for interacting with the CodeRecipeRevision builders.
-	CodeRecipeRevision *CodeRecipeRevisionClient
 	// CodeSessionBinding is the client for interacting with the CodeSessionBinding builders.
 	CodeSessionBinding *CodeSessionBindingClient
 	// Credential is the client for interacting with the Credential builders.
@@ -263,7 +261,6 @@ func (tx *Tx) init() {
 	tx.ChatSessionEvent = NewChatSessionEventClient(tx.config)
 	tx.CodeEnvVersion = NewCodeEnvVersionClient(tx.config)
 	tx.CodeProject = NewCodeProjectClient(tx.config)
-	tx.CodeRecipeRevision = NewCodeRecipeRevisionClient(tx.config)
 	tx.CodeSessionBinding = NewCodeSessionBindingClient(tx.config)
 	tx.Credential = NewCredentialClient(tx.config)
 	tx.Deck = NewDeckClient(tx.config)

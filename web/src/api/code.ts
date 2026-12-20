@@ -297,25 +297,19 @@ const PROJECTS_API = '/api/code/projects'
 
 export type CodeStepId =
   | 'create_repo' | 'push'
-  | 'connect' | 'clone' | 'onboard' | 'branch'
   | 'fetch' | 'sync'
   | 'snapshot'
   | 'codify' | 'build' | 'capture' | 'prove'
-  | 'pr' | 'merge'
   | 'publish'
 export type CodeStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed'
-export type CodeProjectStatus = 'publishing' | 'awaiting_merge' | 'ready' | 'failed'
-export type CodePipelineKind = 'publish' | 'rebuild' | 'import' | 'environment'
+export type CodeProjectStatus = 'publishing' | 'ready' | 'failed'
+export type CodePipelineKind = 'publish' | 'rebuild' | 'environment'
 export type CodeProjectSource = 'publish' | 'import'
 
 /** UI label for every pipeline step id. */
 export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
   create_repo: 'Create repository',
   push: 'Commit and push',
-  connect: 'Connect repository',
-  clone: 'Clone into the onboarding session',
-  onboard: 'Onboard environment',
-  branch: 'Push onboarding branch',
   fetch: 'Fetch latest commit (legacy)',
   sync: 'Push session branch (legacy)',
   snapshot: 'Snapshot the session',
@@ -323,8 +317,6 @@ export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
   build: 'Build template (legacy)',
   capture: 'Capture (legacy)',
   prove: 'Prove in a fresh container',
-  pr: 'Open onboarding PR',
-  merge: 'Merge the onboarding PR',
   publish: 'Publish',
 }
 
@@ -333,7 +325,6 @@ export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]
   publish: ['create_repo', 'push', 'snapshot', 'prove', 'publish'],
   /** Legacy: rebuilds were removed; kept to render older runs. */
   rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
-  import: ['connect'],
   environment: ['snapshot', 'prove', 'publish'],
 }
 
@@ -373,17 +364,8 @@ export interface CodeEnvVersion {
   reason?: string
   provenAt?: string
   createdAt: string
-  /** Legacy: test output of recipe-built versions. */
-  testBaseline?: string
-  /** Start-script revision the version runs (0/absent: none). */
-  recipeRevision?: number
   /** Log of the fresh-container proof (start script, ports, warnings). */
   proofLog?: string
-}
-
-export interface CodeProjectPR {
-  number: number
-  url: string
 }
 
 export type CodeSetupStepId = 'understand' | 'environment' | 'preview' | 'checks' | 'refresh'
@@ -459,8 +441,6 @@ export interface CodeProject {
   pipeline?: CodePipelineKind
   /** Environment versions, newest first. */
   envs?: CodeEnvVersion[]
-  /** Onboarding pull request (import projects). */
-  pr?: CodeProjectPR
   remoteSha?: string
   /** The default branch moved since the current environment's commit. */
   behind?: boolean
@@ -477,8 +457,6 @@ export interface CodeProject {
   pinnedTargets?: string[]
   /** GitHub host of the repository (normalized web URL). */
   gitHost?: string
-  /** Current start-script revision (0 = none). */
-  recipeRevision?: number
   createdAt: string
   updatedAt: string
 }

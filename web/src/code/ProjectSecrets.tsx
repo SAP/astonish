@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { KeyRound, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useState, type CSSProperties } from 'react'
+import { Eye, EyeOff, KeyRound, Loader2, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 
 import {
   getProjectSecrets, provideProjectSecret, saveProjectSecretRequirements,
@@ -48,12 +48,19 @@ function toRequirement(v: CodeSecretView): CodeSecretRequirement {
 
 type Load = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; secrets: CodeProjectSecrets }
 
+/** Non-secret fields of a credential: shown in clear text. */
+const PLAIN_FIELDS = new Set(['token_url', 'auth_url', 'scope', 'username', 'client_id'])
+
+/** Masks multi-line secret content (textareas have no password type). */
+const MASKED_TEXT_STYLE = { WebkitTextSecurity: 'disc' } as CSSProperties
+
 /** Provide form: only the fields the requirement needs, never pre-filled. */
 function ProvideForm({ secret, onSubmit, onCancel }: { secret: CodeSecretView; onSubmit: (fields: Record<string, string>) => Promise<void>; onCancel: () => void }) {
   const needed = Array.from(new Set([...(secret.env ?? []).map(e => e.field), ...(secret.files ?? []).map(f => f.field)]))
   const [values, setValues] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [revealContent, setRevealContent] = useState(false)
   const submit = async () => {
     setSaving(true)
     setError(null)
@@ -67,14 +74,35 @@ function ProvideForm({ secret, onSubmit, onCancel }: { secret: CodeSecretView; o
   }
   return (
     <div className="mt-2 space-y-2" data-testid={`project-secret-provide-${secret.name}`}>
-      {needed.map(f => (
-        <label key={f} className="block space-y-1">
-          <span className="text-[11px] font-medium text-muted-foreground">{f}</span>
-          {f === 'content'
-            ? <Textarea aria-label={f} className="min-h-24 font-mono text-xs" value={values[f] ?? ''} onChange={e => setValues(v => ({ ...v, [f]: e.target.value }))} spellCheck={false} autoComplete="off" />
-            : <Input aria-label={f} type={f === 'token_url' || f === 'auth_url' || f === 'scope' || f === 'username' || f === 'client_id' ? 'text' : 'password'} value={values[f] ?? ''} onChange={e => setValues(v => ({ ...v, [f]: e.target.value }))} autoComplete="off" />}
-        </label>
-      ))}
+      {needed.map(f => {
+        const set = (value: string) => setValues(v => ({ ...v, [f]: value }))
+        if (f === 'content') {
+          return (
+            <div key={f} className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-muted-foreground">{f}</span>
+                <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-[11px]" aria-pressed={revealContent}
+                  onClick={() => setRevealContent(r => !r)} data-testid="project-secret-content-toggle">
+                  {revealContent ? <EyeOff className="size-3" aria-hidden /> : <Eye className="size-3" aria-hidden />}
+                  {revealContent ? 'Hide' : 'Show'}
+                </Button>
+              </div>
+              {/* Masked by default: secret file content should not sit on screen in clear text. */}
+              <Textarea aria-label={f} className="min-h-24 font-mono text-xs" value={values[f] ?? ''} onChange={e => set(e.target.value)}
+                spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off" data-masked={revealContent ? 'false' : 'true'}
+                style={revealContent ? undefined : MASKED_TEXT_STYLE} />
+            </div>
+          )
+        }
+        const plain = PLAIN_FIELDS.has(f)
+        return (
+          <label key={f} className="block space-y-1">
+            <span className="text-[11px] font-medium text-muted-foreground">{f}</span>
+            <Input aria-label={f} type={plain ? 'text' : 'password'} value={values[f] ?? ''} onChange={e => set(e.target.value)}
+              autoComplete={plain ? 'off' : 'new-password'} spellCheck={false} />
+          </label>
+        )
+      })}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => { void submit() }} disabled={saving || needed.some(f => !(values[f] ?? '').trim())}>

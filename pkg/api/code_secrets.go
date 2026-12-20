@@ -48,7 +48,17 @@ var (
 	codeSecretNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	codeSecretVarRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	// codeSecretDeniedVars must never be overridden by a project secret.
-	codeSecretDeniedVars = map[string]bool{"PATH": true, "HOME": true, "SHELL": true, "USER": true, "LD_PRELOAD": true, "LD_LIBRARY_PATH": true}
+	// Variables that change how shells and interpreters start are denied
+	// too, as is every LD_* and GIT_* variable (codeSecretVarDenied).
+	codeSecretDeniedVars = map[string]bool{
+		"PATH": true, "HOME": true, "SHELL": true, "USER": true,
+		"LD_PRELOAD": true, "LD_LIBRARY_PATH": true,
+		"BASH_ENV": true, "ENV": true, "PROMPT_COMMAND": true,
+		"NODE_OPTIONS": true, "PYTHONSTARTUP": true, "PYTHONPATH": true,
+		"PERL5OPT": true, "RUBYOPT": true,
+	}
+	// codeSecretDeniedVarPrefixes deny whole families of variables.
+	codeSecretDeniedVarPrefixes = []string{"LD_", "GIT_"}
 	// codeSecretTypeFields lists the credential fields each type carries.
 	codeSecretTypeFields = map[store.CredentialType][]string{
 		store.CredAPIKey:           {"value"},
@@ -61,6 +71,19 @@ var (
 	// codeSecretDeniedDirs are system paths a declared file may not land in.
 	codeSecretDeniedDirs = []string{envbuilder.SecretDir, "/proc", "/sys", "/dev"}
 )
+
+// codeSecretVarDenied reports whether v may not be set by a project secret.
+func codeSecretVarDenied(v string) bool {
+	if codeSecretDeniedVars[v] {
+		return true
+	}
+	for _, p := range codeSecretDeniedVarPrefixes {
+		if strings.HasPrefix(v, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // codeSecretFieldAllowed reports whether field belongs to type t.
 func codeSecretFieldAllowed(t store.CredentialType, field string) bool {
@@ -114,7 +137,7 @@ func codeValidateSecretRequirements(reqs []store.CodeSecretRequirement, workspac
 			return fmt.Errorf("secret %q: add an environment variable or a file", q.Name)
 		}
 		for _, e := range q.Env {
-			if !codeSecretVarRE.MatchString(e.Var) || codeSecretDeniedVars[e.Var] {
+			if !codeSecretVarRE.MatchString(e.Var) || codeSecretVarDenied(e.Var) {
 				return fmt.Errorf("secret %q: %q is not an allowed environment variable", q.Name, e.Var)
 			}
 			if vars[e.Var] {
@@ -214,9 +237,12 @@ func codeSecretComplete(q store.CodeSecretRequirement, c *store.Credential) bool
 	return true
 }
 
-// codeResolveSecrets resolves reqs: the personal credential of the same
-// name first, then the team's. A credential missing an injected field
-// counts as missing. Nothing is cached.
+// codeResolveSecrets resolves reqs: the caller's personal credential of
+// the same name wins over the team's, and a team credential is used only
+// when no complete personal one exists. A credential missing an injected
+// field counts as missing. Nothing is cached. Resolution only reads the
+// team store; Code Cloud never writes to it (values are provided into the
+// personal store only, see codeProvideStore).
 func codeResolveSecrets(ctx context.Context, personal, team store.CredentialStore, reqs []store.CodeSecretRequirement) []codeResolvedSecret {
 	out := make([]codeResolvedSecret, 0, len(reqs))
 	for _, q := range reqs {
@@ -537,14 +563,18 @@ func CodeProjectSecretsSaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		slog.Warn("code secrets: save requirements", "project", p.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "Could not save the secret requirements")
 		return
 	}
 	respondJSON(w, http.StatusOK, codeSecretsResponse(r, updated))
 }
 
 // codeProvideStore is where a provided value is saved: the caller's
-// personal store (outside platform mode the single store).
+// personal store. Code Cloud never writes to the team credential store:
+// in platform mode (or with a test override) a missing personal store
+// returns nil. Only outside platform mode, where the single local store
+// serves as both personal and team, is that store returned.
 func codeProvideStore(r *http.Request) store.CredentialStore {
 	personal, team := codeSecretStores(r)
 	if personal != nil {
@@ -648,9 +678,14 @@ func codeRepushUserSessions(r *http.Request, ps store.CodeProjectStore, p *store
 	if err != nil {
 		return
 	}
+	// Only the caller's own sessions receive the caller's secrets; a
+	// binding with an unknown owner is never pushed to.
 	uid := effectiveUserID(r)
+	if uid == "" {
+		return
+	}
 	for _, b := range bindings {
-		if b.UserID != "" && uid != "" && b.UserID != uid {
+		if b.UserID != uid {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)

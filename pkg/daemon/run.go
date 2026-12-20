@@ -1138,9 +1138,10 @@ func Run(cfg RunConfig) error {
 	// fleet session metadata is written to the file-based store instead.
 	var fleetSessionStore store.SessionStore
 
-	// Code Cloud refresh loop: rebuild project environments whose recipe or
-	// lockfiles changed upstream and resume merged onboarding PRs. Only with
-	// the code_cloud feature flag (off by default).
+	// Code Cloud refresh loop: records each project's default-branch tip
+	// (remote SHA and check time) so the UI can show when an environment is
+	// behind; it never rebuilds. Only with the code_cloud feature flag (off
+	// by default).
 	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
 		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")
 		if interval := codeCloudRefreshInterval(); interval > 0 {

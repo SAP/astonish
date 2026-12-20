@@ -423,8 +423,9 @@ func supervisorPTY(rows, cols uint16) (*os.File, *os.File, error) {
 
 // Launch starts a trusted namespace worker atomically attached by clone3 to
 // the run cgroup. No fallback to post-start migration or process groups exists.
-// It returns the direct command result; the namespace reaper remains until
-// termination, retaining detached descendants inside the same run cgroup.
+// It returns the direct command result; the namespace worker stays (reaping)
+// while detached descendants run inside the same run cgroup, and exits once
+// its PID namespace is empty. Nothing joins that namespace afterwards.
 func (s *RunSupervisor) Launch(ctx context.Context, req RunSupervisorRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	return s.launch(ctx, req, stdin, stdout, stderr, nil)
 }

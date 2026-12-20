@@ -273,18 +273,6 @@ func (f CodeProjectFunc) Mutate(ctx context.Context, m team.Mutation) (team.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.CodeProjectMutation", m)
 }
 
-// The CodeRecipeRevisionFunc type is an adapter to allow the use of ordinary
-// function as CodeRecipeRevision mutator.
-type CodeRecipeRevisionFunc func(context.Context, *team.CodeRecipeRevisionMutation) (team.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f CodeRecipeRevisionFunc) Mutate(ctx context.Context, m team.Mutation) (team.Value, error) {
-	if mv, ok := m.(*team.CodeRecipeRevisionMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.CodeRecipeRevisionMutation", m)
-}
-
 // The CodeSessionBindingFunc type is an adapter to allow the use of ordinary
 // function as CodeSessionBinding mutator.
 type CodeSessionBindingFunc func(context.Context, *team.CodeSessionBindingMutation) (team.Value, error)

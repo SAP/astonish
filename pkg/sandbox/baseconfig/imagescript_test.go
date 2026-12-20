@@ -3,6 +3,7 @@ package baseconfig
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -75,9 +76,17 @@ func TestImageInstallScriptCheckedIn(t *testing.T) {
 	if got != string(want) {
 		t.Fatalf("%s is stale; run `make sandbox-base-tools`", path)
 	}
-	for _, needle := range []string{"amd64)", "arm64)", "hwcap_mask.so", "kasmvncserver_bookworm_", "nodesource", "/etc/astonish-base-image.json"} {
+	for _, needle := range []string{"amd64)", "arm64)", "hwcap_mask.so", "kasmvncserver_bookworm_", "nodesource", "/etc/astonish-base-image.json", "/tmp/kasmvnc.deb'\\'' | sha256sum -c -", "nodesource-repo.gpg.key'\\'' | sha256sum -c -", "astral-sh/uv/releases/download/"} {
 		if !strings.Contains(got, needle) {
 			t.Fatalf("script missing %q", needle)
+		}
+	}
+	if m := regexp.MustCompile(`\|\s*(ba)?sh\b`).FindString(got); m != "" {
+		t.Fatalf("script must not pipe a download into a shell (%q)", m)
+	}
+	for _, bad := range []string{"astral.sh/uv/install.sh", "setup_22.x"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("script must not use unpinned installer %q", bad)
 		}
 	}
 	if strings.Count(got, "hwcap_mask.so") == 0 || strings.Index(got, "hwcap_mask") < strings.Index(got, "arm64)") {

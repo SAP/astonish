@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/githubclient"
@@ -49,7 +51,71 @@ type CodeGitHubConnection struct {
 	Default   bool   `json:"default"`
 }
 
+// codeGitAllowHTTP lets GitHub hosts, clone URLs and host-side git use plain
+// http. Test setups only (ASTONISH_CODE_GITHUB_ALLOW_HTTP): a token sent over
+// http is readable by anyone on the path.
+var codeGitAllowHTTP = codeEnvBool("ASTONISH_CODE_GITHUB_ALLOW_HTTP")
+
+// codeGitAllowFile lets clone URLs and host-side git use file:// remotes.
+// Test setups only (ASTONISH_CODE_GIT_ALLOW_FILE; the smoke harness's fake
+// GitHub serves local bare repositories): a file:// clone URL from a hostile
+// host would make the daemon read or write its own disk.
+var codeGitAllowFile = codeEnvBool("ASTONISH_CODE_GIT_ALLOW_FILE")
+
+func codeEnvBool(name string) bool {
+	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
+	return err == nil && v
+}
+
+// errCodeUnexpectedRepoURL is returned when GitHub reports a clone URL that
+// is not on the connection's host.
+var errCodeUnexpectedRepoURL = errors.New("GitHub returned an unexpected repository URL")
+
+// codeHostPort is u's lowercase host with the scheme's default port stripped.
+func codeHostPort(scheme string, u *url.URL) string {
+	host := strings.ToLower(u.Host)
+	switch scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return host
+}
+
+// codeValidCloneURL checks that a clone URL reported by GitHub points at the
+// connection's host (https, or http when codeGitAllowHTTP) and carries no
+// credentials. file:// is accepted only when codeGitAllowFile (tests).
+func codeValidCloneURL(host, cloneURL string) error {
+	cloneURL = strings.TrimSpace(cloneURL)
+	u, err := url.Parse(cloneURL)
+	if err != nil || cloneURL == "" || u.User != nil {
+		return errCodeUnexpectedRepoURL
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case scheme == "file":
+		if codeGitAllowFile {
+			return nil
+		}
+		return errCodeUnexpectedRepoURL
+	case scheme == "https", scheme == "http" && codeGitAllowHTTP:
+	default:
+		return errCodeUnexpectedRepoURL
+	}
+	h, err := url.Parse(host)
+	if err != nil || h.Host == "" || u.Host == "" {
+		return errCodeUnexpectedRepoURL
+	}
+	if codeHostPort(scheme, u) != codeHostPort(strings.ToLower(h.Scheme), h) {
+		return errCodeUnexpectedRepoURL
+	}
+	return nil
+}
+
 // codeDefaultGitHost is the normalized web URL of the server's default host.
+// An operator-configured default that does not normalize (e.g. plain http
+// without ASTONISH_CODE_GITHUB_ALLOW_HTTP) is trusted as is.
 func codeDefaultGitHost() string {
 	h, err := codeNormalizeGitHost(codeGitHubConfig().WebURL)
 	if err != nil {
@@ -59,8 +125,9 @@ func codeDefaultGitHost() string {
 }
 
 // codeNormalizeGitHost validates a GitHub web URL and returns scheme://host
-// (lowercase, no path). Only http(s) URLs without credentials, path, query
-// or fragment are accepted.
+// (lowercase, no path). Only https URLs (http too when the test-only
+// codeGitAllowHTTP is set) without credentials, path, query or fragment are
+// accepted.
 func codeNormalizeGitHost(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -74,19 +141,13 @@ func codeNormalizeGitHost(raw string) (string, error) {
 		return "", errors.New("Enter a valid GitHub server URL, e.g. https://github.example.com")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
+	if scheme != "https" && (scheme != "http" || !codeGitAllowHTTP) {
 		return "", errors.New("The GitHub server URL must start with https://")
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
 		return "", errors.New("Enter only the GitHub server address, e.g. https://github.example.com")
 	}
-	host := strings.ToLower(u.Host)
-	if strings.HasSuffix(host, ":443") && scheme == "https" {
-		host = strings.TrimSuffix(host, ":443")
-	}
-	if strings.HasSuffix(host, ":80") && scheme == "http" {
-		host = strings.TrimSuffix(host, ":80")
-	}
+	host := codeHostPort(scheme, u)
 	// The REST API host of github.com is not a web host.
 	if host == "api.github.com" {
 		host = "github.com"
@@ -199,7 +260,12 @@ func codeRequestGitHost(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return codeDefaultGitHost(), nil
 	}
-	return codeNormalizeGitHost(raw)
+	h, err := codeNormalizeGitHost(raw)
+	if err != nil && strings.TrimRight(strings.TrimSpace(raw), "/") == codeDefaultGitHost() {
+		// The operator-configured default host is trusted as is.
+		return codeDefaultGitHost(), nil
+	}
+	return h, err
 }
 
 // codeGitHubConnections lists the caller's stored connections, the default
@@ -251,7 +317,9 @@ func CodeGitHubConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 // CodeGitHubTokenConnectHandler handles POST /api/code/github/connections
 // {url?, token}: connects a GitHub host with a personal access token. The
 // token is checked against the host's GET /user before it is stored, and
-// replaces any existing connection for that host.
+// replaces any existing connection for that host. Connecting a host other
+// than the default one is reserved for team/org admins (personal mode: the
+// owner): the daemon will call that server and run git against it.
 func CodeGitHubTokenConnectHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL   string `json:"url"`
@@ -264,6 +332,9 @@ func CodeGitHubTokenConnectHandler(w http.ResponseWriter, r *http.Request) {
 	host, err := codeRequestGitHost(req.URL)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !codeIsDefaultGitHost(host) && !RequireTeamAdmin(w, r) {
 		return
 	}
 	tok := strings.TrimSpace(req.Token)

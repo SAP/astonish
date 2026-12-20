@@ -33,7 +33,6 @@ import (
 	"github.com/SAP/astonish/ent/team/chatsessionevent"
 	"github.com/SAP/astonish/ent/team/codeenvversion"
 	"github.com/SAP/astonish/ent/team/codeproject"
-	"github.com/SAP/astonish/ent/team/codereciperevision"
 	"github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
@@ -95,7 +94,6 @@ const (
 	TypeChatSessionEvent       = "ChatSessionEvent"
 	TypeCodeEnvVersion         = "CodeEnvVersion"
 	TypeCodeProject            = "CodeProject"
-	TypeCodeRecipeRevision     = "CodeRecipeRevision"
 	TypeCodeSessionBinding     = "CodeSessionBinding"
 	TypeCredential             = "Credential"
 	TypeDeck                   = "Deck"
@@ -18981,33 +18979,29 @@ func (m *ChatSessionEventMutation) ResetEdge(name string) error {
 // CodeEnvVersionMutation represents an operation that mutates the CodeEnvVersion nodes in the graph.
 type CodeEnvVersionMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *uuid.UUID
-	project_id         *uuid.UUID
-	version            *int
-	addversion         *int
-	template_slug      *string
-	layer_id           *string
-	layer_chain        *[]string
-	appendlayer_chain  []string
-	commit_sha         *string
-	env_yaml_hash      *string
-	recipe_revision    *int
-	addrecipe_revision *int
-	size_bytes         *int64
-	addsize_bytes      *int64
-	status             *codeenvversion.Status
-	reason             *string
-	lock_hash          *string
-	test_baseline      *string
-	proof_log          *string
-	proven_at          *time.Time
-	created_at         *time.Time
-	clearedFields      map[string]struct{}
-	done               bool
-	oldValue           func(context.Context) (*CodeEnvVersion, error)
-	predicates         []predicate.CodeEnvVersion
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	project_id        *uuid.UUID
+	version           *int
+	addversion        *int
+	template_slug     *string
+	layer_id          *string
+	layer_chain       *[]string
+	appendlayer_chain []string
+	commit_sha        *string
+	env_yaml_hash     *string
+	size_bytes        *int64
+	addsize_bytes     *int64
+	status            *codeenvversion.Status
+	reason            *string
+	proof_log         *string
+	proven_at         *time.Time
+	created_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*CodeEnvVersion, error)
+	predicates        []predicate.CodeEnvVersion
 }
 
 var _ ent.Mutation = (*CodeEnvVersionMutation)(nil)
@@ -19415,62 +19409,6 @@ func (m *CodeEnvVersionMutation) ResetEnvYamlHash() {
 	m.env_yaml_hash = nil
 }
 
-// SetRecipeRevision sets the "recipe_revision" field.
-func (m *CodeEnvVersionMutation) SetRecipeRevision(i int) {
-	m.recipe_revision = &i
-	m.addrecipe_revision = nil
-}
-
-// RecipeRevision returns the value of the "recipe_revision" field in the mutation.
-func (m *CodeEnvVersionMutation) RecipeRevision() (r int, exists bool) {
-	v := m.recipe_revision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRecipeRevision returns the old "recipe_revision" field's value of the CodeEnvVersion entity.
-// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeEnvVersionMutation) OldRecipeRevision(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRecipeRevision is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRecipeRevision requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRecipeRevision: %w", err)
-	}
-	return oldValue.RecipeRevision, nil
-}
-
-// AddRecipeRevision adds i to the "recipe_revision" field.
-func (m *CodeEnvVersionMutation) AddRecipeRevision(i int) {
-	if m.addrecipe_revision != nil {
-		*m.addrecipe_revision += i
-	} else {
-		m.addrecipe_revision = &i
-	}
-}
-
-// AddedRecipeRevision returns the value that was added to the "recipe_revision" field in this mutation.
-func (m *CodeEnvVersionMutation) AddedRecipeRevision() (r int, exists bool) {
-	v := m.addrecipe_revision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ResetRecipeRevision resets all changes to the "recipe_revision" field.
-func (m *CodeEnvVersionMutation) ResetRecipeRevision() {
-	m.recipe_revision = nil
-	m.addrecipe_revision = nil
-}
-
 // SetSizeBytes sets the "size_bytes" field.
 func (m *CodeEnvVersionMutation) SetSizeBytes(i int64) {
 	m.size_bytes = &i
@@ -19597,91 +19535,6 @@ func (m *CodeEnvVersionMutation) OldReason(ctx context.Context) (v string, err e
 // ResetReason resets all changes to the "reason" field.
 func (m *CodeEnvVersionMutation) ResetReason() {
 	m.reason = nil
-}
-
-// SetLockHash sets the "lock_hash" field.
-func (m *CodeEnvVersionMutation) SetLockHash(s string) {
-	m.lock_hash = &s
-}
-
-// LockHash returns the value of the "lock_hash" field in the mutation.
-func (m *CodeEnvVersionMutation) LockHash() (r string, exists bool) {
-	v := m.lock_hash
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldLockHash returns the old "lock_hash" field's value of the CodeEnvVersion entity.
-// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeEnvVersionMutation) OldLockHash(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldLockHash is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldLockHash requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldLockHash: %w", err)
-	}
-	return oldValue.LockHash, nil
-}
-
-// ResetLockHash resets all changes to the "lock_hash" field.
-func (m *CodeEnvVersionMutation) ResetLockHash() {
-	m.lock_hash = nil
-}
-
-// SetTestBaseline sets the "test_baseline" field.
-func (m *CodeEnvVersionMutation) SetTestBaseline(s string) {
-	m.test_baseline = &s
-}
-
-// TestBaseline returns the value of the "test_baseline" field in the mutation.
-func (m *CodeEnvVersionMutation) TestBaseline() (r string, exists bool) {
-	v := m.test_baseline
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldTestBaseline returns the old "test_baseline" field's value of the CodeEnvVersion entity.
-// If the CodeEnvVersion object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeEnvVersionMutation) OldTestBaseline(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldTestBaseline is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldTestBaseline requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldTestBaseline: %w", err)
-	}
-	return oldValue.TestBaseline, nil
-}
-
-// ClearTestBaseline clears the value of the "test_baseline" field.
-func (m *CodeEnvVersionMutation) ClearTestBaseline() {
-	m.test_baseline = nil
-	m.clearedFields[codeenvversion.FieldTestBaseline] = struct{}{}
-}
-
-// TestBaselineCleared returns if the "test_baseline" field was cleared in this mutation.
-func (m *CodeEnvVersionMutation) TestBaselineCleared() bool {
-	_, ok := m.clearedFields[codeenvversion.FieldTestBaseline]
-	return ok
-}
-
-// ResetTestBaseline resets all changes to the "test_baseline" field.
-func (m *CodeEnvVersionMutation) ResetTestBaseline() {
-	m.test_baseline = nil
-	delete(m.clearedFields, codeenvversion.FieldTestBaseline)
 }
 
 // SetProofLog sets the "proof_log" field.
@@ -19852,7 +19705,7 @@ func (m *CodeEnvVersionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeEnvVersionMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 13)
 	if m.project_id != nil {
 		fields = append(fields, codeenvversion.FieldProjectID)
 	}
@@ -19874,9 +19727,6 @@ func (m *CodeEnvVersionMutation) Fields() []string {
 	if m.env_yaml_hash != nil {
 		fields = append(fields, codeenvversion.FieldEnvYamlHash)
 	}
-	if m.recipe_revision != nil {
-		fields = append(fields, codeenvversion.FieldRecipeRevision)
-	}
 	if m.size_bytes != nil {
 		fields = append(fields, codeenvversion.FieldSizeBytes)
 	}
@@ -19885,12 +19735,6 @@ func (m *CodeEnvVersionMutation) Fields() []string {
 	}
 	if m.reason != nil {
 		fields = append(fields, codeenvversion.FieldReason)
-	}
-	if m.lock_hash != nil {
-		fields = append(fields, codeenvversion.FieldLockHash)
-	}
-	if m.test_baseline != nil {
-		fields = append(fields, codeenvversion.FieldTestBaseline)
 	}
 	if m.proof_log != nil {
 		fields = append(fields, codeenvversion.FieldProofLog)
@@ -19923,18 +19767,12 @@ func (m *CodeEnvVersionMutation) Field(name string) (ent.Value, bool) {
 		return m.CommitSha()
 	case codeenvversion.FieldEnvYamlHash:
 		return m.EnvYamlHash()
-	case codeenvversion.FieldRecipeRevision:
-		return m.RecipeRevision()
 	case codeenvversion.FieldSizeBytes:
 		return m.SizeBytes()
 	case codeenvversion.FieldStatus:
 		return m.Status()
 	case codeenvversion.FieldReason:
 		return m.Reason()
-	case codeenvversion.FieldLockHash:
-		return m.LockHash()
-	case codeenvversion.FieldTestBaseline:
-		return m.TestBaseline()
 	case codeenvversion.FieldProofLog:
 		return m.ProofLog()
 	case codeenvversion.FieldProvenAt:
@@ -19964,18 +19802,12 @@ func (m *CodeEnvVersionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldCommitSha(ctx)
 	case codeenvversion.FieldEnvYamlHash:
 		return m.OldEnvYamlHash(ctx)
-	case codeenvversion.FieldRecipeRevision:
-		return m.OldRecipeRevision(ctx)
 	case codeenvversion.FieldSizeBytes:
 		return m.OldSizeBytes(ctx)
 	case codeenvversion.FieldStatus:
 		return m.OldStatus(ctx)
 	case codeenvversion.FieldReason:
 		return m.OldReason(ctx)
-	case codeenvversion.FieldLockHash:
-		return m.OldLockHash(ctx)
-	case codeenvversion.FieldTestBaseline:
-		return m.OldTestBaseline(ctx)
 	case codeenvversion.FieldProofLog:
 		return m.OldProofLog(ctx)
 	case codeenvversion.FieldProvenAt:
@@ -20040,13 +19872,6 @@ func (m *CodeEnvVersionMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetEnvYamlHash(v)
 		return nil
-	case codeenvversion.FieldRecipeRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRecipeRevision(v)
-		return nil
 	case codeenvversion.FieldSizeBytes:
 		v, ok := value.(int64)
 		if !ok {
@@ -20067,20 +19892,6 @@ func (m *CodeEnvVersionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetReason(v)
-		return nil
-	case codeenvversion.FieldLockHash:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetLockHash(v)
-		return nil
-	case codeenvversion.FieldTestBaseline:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetTestBaseline(v)
 		return nil
 	case codeenvversion.FieldProofLog:
 		v, ok := value.(string)
@@ -20114,9 +19925,6 @@ func (m *CodeEnvVersionMutation) AddedFields() []string {
 	if m.addversion != nil {
 		fields = append(fields, codeenvversion.FieldVersion)
 	}
-	if m.addrecipe_revision != nil {
-		fields = append(fields, codeenvversion.FieldRecipeRevision)
-	}
 	if m.addsize_bytes != nil {
 		fields = append(fields, codeenvversion.FieldSizeBytes)
 	}
@@ -20130,8 +19938,6 @@ func (m *CodeEnvVersionMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case codeenvversion.FieldVersion:
 		return m.AddedVersion()
-	case codeenvversion.FieldRecipeRevision:
-		return m.AddedRecipeRevision()
 	case codeenvversion.FieldSizeBytes:
 		return m.AddedSizeBytes()
 	}
@@ -20150,13 +19956,6 @@ func (m *CodeEnvVersionMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddVersion(v)
 		return nil
-	case codeenvversion.FieldRecipeRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddRecipeRevision(v)
-		return nil
 	case codeenvversion.FieldSizeBytes:
 		v, ok := value.(int64)
 		if !ok {
@@ -20174,9 +19973,6 @@ func (m *CodeEnvVersionMutation) ClearedFields() []string {
 	var fields []string
 	if m.FieldCleared(codeenvversion.FieldLayerChain) {
 		fields = append(fields, codeenvversion.FieldLayerChain)
-	}
-	if m.FieldCleared(codeenvversion.FieldTestBaseline) {
-		fields = append(fields, codeenvversion.FieldTestBaseline)
 	}
 	if m.FieldCleared(codeenvversion.FieldProofLog) {
 		fields = append(fields, codeenvversion.FieldProofLog)
@@ -20200,9 +19996,6 @@ func (m *CodeEnvVersionMutation) ClearField(name string) error {
 	switch name {
 	case codeenvversion.FieldLayerChain:
 		m.ClearLayerChain()
-		return nil
-	case codeenvversion.FieldTestBaseline:
-		m.ClearTestBaseline()
 		return nil
 	case codeenvversion.FieldProofLog:
 		m.ClearProofLog()
@@ -20239,9 +20032,6 @@ func (m *CodeEnvVersionMutation) ResetField(name string) error {
 	case codeenvversion.FieldEnvYamlHash:
 		m.ResetEnvYamlHash()
 		return nil
-	case codeenvversion.FieldRecipeRevision:
-		m.ResetRecipeRevision()
-		return nil
 	case codeenvversion.FieldSizeBytes:
 		m.ResetSizeBytes()
 		return nil
@@ -20250,12 +20040,6 @@ func (m *CodeEnvVersionMutation) ResetField(name string) error {
 		return nil
 	case codeenvversion.FieldReason:
 		m.ResetReason()
-		return nil
-	case codeenvversion.FieldLockHash:
-		m.ResetLockHash()
-		return nil
-	case codeenvversion.FieldTestBaseline:
-		m.ResetTestBaseline()
 		return nil
 	case codeenvversion.FieldProofLog:
 		m.ResetProofLog()
@@ -20337,8 +20121,6 @@ type CodeProjectMutation struct {
 	publish_state             *map[string]interface{}
 	setup_state               *map[string]interface{}
 	resources                 *map[string]interface{}
-	recipe_revision           *int
-	addrecipe_revision        *int
 	secret_requirements       *[]map[string]interface{}
 	appendsecret_requirements []map[string]interface{}
 	status                    *codeproject.Status
@@ -20950,62 +20732,6 @@ func (m *CodeProjectMutation) ResetResources() {
 	delete(m.clearedFields, codeproject.FieldResources)
 }
 
-// SetRecipeRevision sets the "recipe_revision" field.
-func (m *CodeProjectMutation) SetRecipeRevision(i int) {
-	m.recipe_revision = &i
-	m.addrecipe_revision = nil
-}
-
-// RecipeRevision returns the value of the "recipe_revision" field in the mutation.
-func (m *CodeProjectMutation) RecipeRevision() (r int, exists bool) {
-	v := m.recipe_revision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRecipeRevision returns the old "recipe_revision" field's value of the CodeProject entity.
-// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeProjectMutation) OldRecipeRevision(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRecipeRevision is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRecipeRevision requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRecipeRevision: %w", err)
-	}
-	return oldValue.RecipeRevision, nil
-}
-
-// AddRecipeRevision adds i to the "recipe_revision" field.
-func (m *CodeProjectMutation) AddRecipeRevision(i int) {
-	if m.addrecipe_revision != nil {
-		*m.addrecipe_revision += i
-	} else {
-		m.addrecipe_revision = &i
-	}
-}
-
-// AddedRecipeRevision returns the value that was added to the "recipe_revision" field in this mutation.
-func (m *CodeProjectMutation) AddedRecipeRevision() (r int, exists bool) {
-	v := m.addrecipe_revision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ResetRecipeRevision resets all changes to the "recipe_revision" field.
-func (m *CodeProjectMutation) ResetRecipeRevision() {
-	m.recipe_revision = nil
-	m.addrecipe_revision = nil
-}
-
 // SetSecretRequirements sets the "secret_requirements" field.
 func (m *CodeProjectMutation) SetSecretRequirements(value []map[string]interface{}) {
 	m.secret_requirements = &value
@@ -21419,7 +21145,7 @@ func (m *CodeProjectMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeProjectMutation) Fields() []string {
-	fields := make([]string, 0, 22)
+	fields := make([]string, 0, 21)
 	if m.slug != nil {
 		fields = append(fields, codeproject.FieldSlug)
 	}
@@ -21455,9 +21181,6 @@ func (m *CodeProjectMutation) Fields() []string {
 	}
 	if m.resources != nil {
 		fields = append(fields, codeproject.FieldResources)
-	}
-	if m.recipe_revision != nil {
-		fields = append(fields, codeproject.FieldRecipeRevision)
 	}
 	if m.secret_requirements != nil {
 		fields = append(fields, codeproject.FieldSecretRequirements)
@@ -21518,8 +21241,6 @@ func (m *CodeProjectMutation) Field(name string) (ent.Value, bool) {
 		return m.SetupState()
 	case codeproject.FieldResources:
 		return m.Resources()
-	case codeproject.FieldRecipeRevision:
-		return m.RecipeRevision()
 	case codeproject.FieldSecretRequirements:
 		return m.SecretRequirements()
 	case codeproject.FieldStatus:
@@ -21571,8 +21292,6 @@ func (m *CodeProjectMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldSetupState(ctx)
 	case codeproject.FieldResources:
 		return m.OldResources(ctx)
-	case codeproject.FieldRecipeRevision:
-		return m.OldRecipeRevision(ctx)
 	case codeproject.FieldSecretRequirements:
 		return m.OldSecretRequirements(ctx)
 	case codeproject.FieldStatus:
@@ -21684,13 +21403,6 @@ func (m *CodeProjectMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetResources(v)
 		return nil
-	case codeproject.FieldRecipeRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRecipeRevision(v)
-		return nil
 	case codeproject.FieldSecretRequirements:
 		v, ok := value.([]map[string]interface{})
 		if !ok {
@@ -21765,9 +21477,6 @@ func (m *CodeProjectMutation) AddedFields() []string {
 	if m.addcurrent_env != nil {
 		fields = append(fields, codeproject.FieldCurrentEnv)
 	}
-	if m.addrecipe_revision != nil {
-		fields = append(fields, codeproject.FieldRecipeRevision)
-	}
 	return fields
 }
 
@@ -21778,8 +21487,6 @@ func (m *CodeProjectMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case codeproject.FieldCurrentEnv:
 		return m.AddedCurrentEnv()
-	case codeproject.FieldRecipeRevision:
-		return m.AddedRecipeRevision()
 	}
 	return nil, false
 }
@@ -21795,13 +21502,6 @@ func (m *CodeProjectMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddCurrentEnv(v)
-		return nil
-	case codeproject.FieldRecipeRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddRecipeRevision(v)
 		return nil
 	}
 	return fmt.Errorf("unknown CodeProject numeric field %s", name)
@@ -21905,9 +21605,6 @@ func (m *CodeProjectMutation) ResetField(name string) error {
 	case codeproject.FieldResources:
 		m.ResetResources()
 		return nil
-	case codeproject.FieldRecipeRevision:
-		m.ResetRecipeRevision()
-		return nil
 	case codeproject.FieldSecretRequirements:
 		m.ResetSecretRequirements()
 		return nil
@@ -21985,828 +21682,6 @@ func (m *CodeProjectMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *CodeProjectMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown CodeProject edge %s", name)
-}
-
-// CodeRecipeRevisionMutation represents an operation that mutates the CodeRecipeRevision nodes in the graph.
-type CodeRecipeRevisionMutation struct {
-	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	project_id    *uuid.UUID
-	revision      *int
-	addrevision   *int
-	recipe_yaml   *string
-	start_script  *string
-	source        *codereciperevision.Source
-	session_id    *string
-	author        *string
-	note          *string
-	created_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*CodeRecipeRevision, error)
-	predicates    []predicate.CodeRecipeRevision
-}
-
-var _ ent.Mutation = (*CodeRecipeRevisionMutation)(nil)
-
-// codereciperevisionOption allows management of the mutation configuration using functional options.
-type codereciperevisionOption func(*CodeRecipeRevisionMutation)
-
-// newCodeRecipeRevisionMutation creates new mutation for the CodeRecipeRevision entity.
-func newCodeRecipeRevisionMutation(c config, op Op, opts ...codereciperevisionOption) *CodeRecipeRevisionMutation {
-	m := &CodeRecipeRevisionMutation{
-		config:        c,
-		op:            op,
-		typ:           TypeCodeRecipeRevision,
-		clearedFields: make(map[string]struct{}),
-	}
-	for _, opt := range opts {
-		opt(m)
-	}
-	return m
-}
-
-// withCodeRecipeRevisionID sets the ID field of the mutation.
-func withCodeRecipeRevisionID(id uuid.UUID) codereciperevisionOption {
-	return func(m *CodeRecipeRevisionMutation) {
-		var (
-			err   error
-			once  sync.Once
-			value *CodeRecipeRevision
-		)
-		m.oldValue = func(ctx context.Context) (*CodeRecipeRevision, error) {
-			once.Do(func() {
-				if m.done {
-					err = errors.New("querying old values post mutation is not allowed")
-				} else {
-					value, err = m.Client().CodeRecipeRevision.Get(ctx, id)
-				}
-			})
-			return value, err
-		}
-		m.id = &id
-	}
-}
-
-// withCodeRecipeRevision sets the old CodeRecipeRevision of the mutation.
-func withCodeRecipeRevision(node *CodeRecipeRevision) codereciperevisionOption {
-	return func(m *CodeRecipeRevisionMutation) {
-		m.oldValue = func(context.Context) (*CodeRecipeRevision, error) {
-			return node, nil
-		}
-		m.id = &node.ID
-	}
-}
-
-// Client returns a new `ent.Client` from the mutation. If the mutation was
-// executed in a transaction (ent.Tx), a transactional client is returned.
-func (m CodeRecipeRevisionMutation) Client() *Client {
-	client := &Client{config: m.config}
-	client.init()
-	return client
-}
-
-// Tx returns an `ent.Tx` for mutations that were executed in transactions;
-// it returns an error otherwise.
-func (m CodeRecipeRevisionMutation) Tx() (*Tx, error) {
-	if _, ok := m.driver.(*txDriver); !ok {
-		return nil, errors.New("team: mutation is not running in a transaction")
-	}
-	tx := &Tx{config: m.config}
-	tx.init()
-	return tx, nil
-}
-
-// SetID sets the value of the id field. Note that this
-// operation is only accepted on creation of CodeRecipeRevision entities.
-func (m *CodeRecipeRevisionMutation) SetID(id uuid.UUID) {
-	m.id = &id
-}
-
-// ID returns the ID value in the mutation. Note that the ID is only available
-// if it was provided to the builder or after it was returned from the database.
-func (m *CodeRecipeRevisionMutation) ID() (id uuid.UUID, exists bool) {
-	if m.id == nil {
-		return
-	}
-	return *m.id, true
-}
-
-// IDs queries the database and returns the entity ids that match the mutation's predicate.
-// That means, if the mutation is applied within a transaction with an isolation level such
-// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
-// or updated by the mutation.
-func (m *CodeRecipeRevisionMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
-	switch {
-	case m.op.Is(OpUpdateOne | OpDeleteOne):
-		id, exists := m.ID()
-		if exists {
-			return []uuid.UUID{id}, nil
-		}
-		fallthrough
-	case m.op.Is(OpUpdate | OpDelete):
-		return m.Client().CodeRecipeRevision.Query().Where(m.predicates...).IDs(ctx)
-	default:
-		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
-	}
-}
-
-// SetProjectID sets the "project_id" field.
-func (m *CodeRecipeRevisionMutation) SetProjectID(u uuid.UUID) {
-	m.project_id = &u
-}
-
-// ProjectID returns the value of the "project_id" field in the mutation.
-func (m *CodeRecipeRevisionMutation) ProjectID() (r uuid.UUID, exists bool) {
-	v := m.project_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldProjectID returns the old "project_id" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldProjectID(ctx context.Context) (v uuid.UUID, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldProjectID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
-	}
-	return oldValue.ProjectID, nil
-}
-
-// ResetProjectID resets all changes to the "project_id" field.
-func (m *CodeRecipeRevisionMutation) ResetProjectID() {
-	m.project_id = nil
-}
-
-// SetRevision sets the "revision" field.
-func (m *CodeRecipeRevisionMutation) SetRevision(i int) {
-	m.revision = &i
-	m.addrevision = nil
-}
-
-// Revision returns the value of the "revision" field in the mutation.
-func (m *CodeRecipeRevisionMutation) Revision() (r int, exists bool) {
-	v := m.revision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRevision returns the old "revision" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldRevision(ctx context.Context) (v int, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRevision requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
-	}
-	return oldValue.Revision, nil
-}
-
-// AddRevision adds i to the "revision" field.
-func (m *CodeRecipeRevisionMutation) AddRevision(i int) {
-	if m.addrevision != nil {
-		*m.addrevision += i
-	} else {
-		m.addrevision = &i
-	}
-}
-
-// AddedRevision returns the value that was added to the "revision" field in this mutation.
-func (m *CodeRecipeRevisionMutation) AddedRevision() (r int, exists bool) {
-	v := m.addrevision
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ResetRevision resets all changes to the "revision" field.
-func (m *CodeRecipeRevisionMutation) ResetRevision() {
-	m.revision = nil
-	m.addrevision = nil
-}
-
-// SetRecipeYaml sets the "recipe_yaml" field.
-func (m *CodeRecipeRevisionMutation) SetRecipeYaml(s string) {
-	m.recipe_yaml = &s
-}
-
-// RecipeYaml returns the value of the "recipe_yaml" field in the mutation.
-func (m *CodeRecipeRevisionMutation) RecipeYaml() (r string, exists bool) {
-	v := m.recipe_yaml
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldRecipeYaml returns the old "recipe_yaml" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldRecipeYaml(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldRecipeYaml is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldRecipeYaml requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldRecipeYaml: %w", err)
-	}
-	return oldValue.RecipeYaml, nil
-}
-
-// ResetRecipeYaml resets all changes to the "recipe_yaml" field.
-func (m *CodeRecipeRevisionMutation) ResetRecipeYaml() {
-	m.recipe_yaml = nil
-}
-
-// SetStartScript sets the "start_script" field.
-func (m *CodeRecipeRevisionMutation) SetStartScript(s string) {
-	m.start_script = &s
-}
-
-// StartScript returns the value of the "start_script" field in the mutation.
-func (m *CodeRecipeRevisionMutation) StartScript() (r string, exists bool) {
-	v := m.start_script
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldStartScript returns the old "start_script" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldStartScript(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldStartScript is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldStartScript requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldStartScript: %w", err)
-	}
-	return oldValue.StartScript, nil
-}
-
-// ClearStartScript clears the value of the "start_script" field.
-func (m *CodeRecipeRevisionMutation) ClearStartScript() {
-	m.start_script = nil
-	m.clearedFields[codereciperevision.FieldStartScript] = struct{}{}
-}
-
-// StartScriptCleared returns if the "start_script" field was cleared in this mutation.
-func (m *CodeRecipeRevisionMutation) StartScriptCleared() bool {
-	_, ok := m.clearedFields[codereciperevision.FieldStartScript]
-	return ok
-}
-
-// ResetStartScript resets all changes to the "start_script" field.
-func (m *CodeRecipeRevisionMutation) ResetStartScript() {
-	m.start_script = nil
-	delete(m.clearedFields, codereciperevision.FieldStartScript)
-}
-
-// SetSource sets the "source" field.
-func (m *CodeRecipeRevisionMutation) SetSource(c codereciperevision.Source) {
-	m.source = &c
-}
-
-// Source returns the value of the "source" field in the mutation.
-func (m *CodeRecipeRevisionMutation) Source() (r codereciperevision.Source, exists bool) {
-	v := m.source
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldSource returns the old "source" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldSource(ctx context.Context) (v codereciperevision.Source, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldSource is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldSource requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldSource: %w", err)
-	}
-	return oldValue.Source, nil
-}
-
-// ResetSource resets all changes to the "source" field.
-func (m *CodeRecipeRevisionMutation) ResetSource() {
-	m.source = nil
-}
-
-// SetSessionID sets the "session_id" field.
-func (m *CodeRecipeRevisionMutation) SetSessionID(s string) {
-	m.session_id = &s
-}
-
-// SessionID returns the value of the "session_id" field in the mutation.
-func (m *CodeRecipeRevisionMutation) SessionID() (r string, exists bool) {
-	v := m.session_id
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldSessionID returns the old "session_id" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldSessionID(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldSessionID is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldSessionID requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldSessionID: %w", err)
-	}
-	return oldValue.SessionID, nil
-}
-
-// ResetSessionID resets all changes to the "session_id" field.
-func (m *CodeRecipeRevisionMutation) ResetSessionID() {
-	m.session_id = nil
-}
-
-// SetAuthor sets the "author" field.
-func (m *CodeRecipeRevisionMutation) SetAuthor(s string) {
-	m.author = &s
-}
-
-// Author returns the value of the "author" field in the mutation.
-func (m *CodeRecipeRevisionMutation) Author() (r string, exists bool) {
-	v := m.author
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldAuthor returns the old "author" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldAuthor(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldAuthor is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldAuthor requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldAuthor: %w", err)
-	}
-	return oldValue.Author, nil
-}
-
-// ResetAuthor resets all changes to the "author" field.
-func (m *CodeRecipeRevisionMutation) ResetAuthor() {
-	m.author = nil
-}
-
-// SetNote sets the "note" field.
-func (m *CodeRecipeRevisionMutation) SetNote(s string) {
-	m.note = &s
-}
-
-// Note returns the value of the "note" field in the mutation.
-func (m *CodeRecipeRevisionMutation) Note() (r string, exists bool) {
-	v := m.note
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldNote returns the old "note" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldNote(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldNote is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldNote requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldNote: %w", err)
-	}
-	return oldValue.Note, nil
-}
-
-// ResetNote resets all changes to the "note" field.
-func (m *CodeRecipeRevisionMutation) ResetNote() {
-	m.note = nil
-}
-
-// SetCreatedAt sets the "created_at" field.
-func (m *CodeRecipeRevisionMutation) SetCreatedAt(t time.Time) {
-	m.created_at = &t
-}
-
-// CreatedAt returns the value of the "created_at" field in the mutation.
-func (m *CodeRecipeRevisionMutation) CreatedAt() (r time.Time, exists bool) {
-	v := m.created_at
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldCreatedAt returns the old "created_at" field's value of the CodeRecipeRevision entity.
-// If the CodeRecipeRevision object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *CodeRecipeRevisionMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
-	}
-	return oldValue.CreatedAt, nil
-}
-
-// ResetCreatedAt resets all changes to the "created_at" field.
-func (m *CodeRecipeRevisionMutation) ResetCreatedAt() {
-	m.created_at = nil
-}
-
-// Where appends a list predicates to the CodeRecipeRevisionMutation builder.
-func (m *CodeRecipeRevisionMutation) Where(ps ...predicate.CodeRecipeRevision) {
-	m.predicates = append(m.predicates, ps...)
-}
-
-// WhereP appends storage-level predicates to the CodeRecipeRevisionMutation builder. Using this method,
-// users can use type-assertion to append predicates that do not depend on any generated package.
-func (m *CodeRecipeRevisionMutation) WhereP(ps ...func(*sql.Selector)) {
-	p := make([]predicate.CodeRecipeRevision, len(ps))
-	for i := range ps {
-		p[i] = ps[i]
-	}
-	m.Where(p...)
-}
-
-// Op returns the operation name.
-func (m *CodeRecipeRevisionMutation) Op() Op {
-	return m.op
-}
-
-// SetOp allows setting the mutation operation.
-func (m *CodeRecipeRevisionMutation) SetOp(op Op) {
-	m.op = op
-}
-
-// Type returns the node type of this mutation (CodeRecipeRevision).
-func (m *CodeRecipeRevisionMutation) Type() string {
-	return m.typ
-}
-
-// Fields returns all fields that were changed during this mutation. Note that in
-// order to get all numeric fields that were incremented/decremented, call
-// AddedFields().
-func (m *CodeRecipeRevisionMutation) Fields() []string {
-	fields := make([]string, 0, 9)
-	if m.project_id != nil {
-		fields = append(fields, codereciperevision.FieldProjectID)
-	}
-	if m.revision != nil {
-		fields = append(fields, codereciperevision.FieldRevision)
-	}
-	if m.recipe_yaml != nil {
-		fields = append(fields, codereciperevision.FieldRecipeYaml)
-	}
-	if m.start_script != nil {
-		fields = append(fields, codereciperevision.FieldStartScript)
-	}
-	if m.source != nil {
-		fields = append(fields, codereciperevision.FieldSource)
-	}
-	if m.session_id != nil {
-		fields = append(fields, codereciperevision.FieldSessionID)
-	}
-	if m.author != nil {
-		fields = append(fields, codereciperevision.FieldAuthor)
-	}
-	if m.note != nil {
-		fields = append(fields, codereciperevision.FieldNote)
-	}
-	if m.created_at != nil {
-		fields = append(fields, codereciperevision.FieldCreatedAt)
-	}
-	return fields
-}
-
-// Field returns the value of a field with the given name. The second boolean
-// return value indicates that this field was not set, or was not defined in the
-// schema.
-func (m *CodeRecipeRevisionMutation) Field(name string) (ent.Value, bool) {
-	switch name {
-	case codereciperevision.FieldProjectID:
-		return m.ProjectID()
-	case codereciperevision.FieldRevision:
-		return m.Revision()
-	case codereciperevision.FieldRecipeYaml:
-		return m.RecipeYaml()
-	case codereciperevision.FieldStartScript:
-		return m.StartScript()
-	case codereciperevision.FieldSource:
-		return m.Source()
-	case codereciperevision.FieldSessionID:
-		return m.SessionID()
-	case codereciperevision.FieldAuthor:
-		return m.Author()
-	case codereciperevision.FieldNote:
-		return m.Note()
-	case codereciperevision.FieldCreatedAt:
-		return m.CreatedAt()
-	}
-	return nil, false
-}
-
-// OldField returns the old value of the field from the database. An error is
-// returned if the mutation operation is not UpdateOne, or the query to the
-// database failed.
-func (m *CodeRecipeRevisionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
-	switch name {
-	case codereciperevision.FieldProjectID:
-		return m.OldProjectID(ctx)
-	case codereciperevision.FieldRevision:
-		return m.OldRevision(ctx)
-	case codereciperevision.FieldRecipeYaml:
-		return m.OldRecipeYaml(ctx)
-	case codereciperevision.FieldStartScript:
-		return m.OldStartScript(ctx)
-	case codereciperevision.FieldSource:
-		return m.OldSource(ctx)
-	case codereciperevision.FieldSessionID:
-		return m.OldSessionID(ctx)
-	case codereciperevision.FieldAuthor:
-		return m.OldAuthor(ctx)
-	case codereciperevision.FieldNote:
-		return m.OldNote(ctx)
-	case codereciperevision.FieldCreatedAt:
-		return m.OldCreatedAt(ctx)
-	}
-	return nil, fmt.Errorf("unknown CodeRecipeRevision field %s", name)
-}
-
-// SetField sets the value of a field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *CodeRecipeRevisionMutation) SetField(name string, value ent.Value) error {
-	switch name {
-	case codereciperevision.FieldProjectID:
-		v, ok := value.(uuid.UUID)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetProjectID(v)
-		return nil
-	case codereciperevision.FieldRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRevision(v)
-		return nil
-	case codereciperevision.FieldRecipeYaml:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetRecipeYaml(v)
-		return nil
-	case codereciperevision.FieldStartScript:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetStartScript(v)
-		return nil
-	case codereciperevision.FieldSource:
-		v, ok := value.(codereciperevision.Source)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetSource(v)
-		return nil
-	case codereciperevision.FieldSessionID:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetSessionID(v)
-		return nil
-	case codereciperevision.FieldAuthor:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetAuthor(v)
-		return nil
-	case codereciperevision.FieldNote:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetNote(v)
-		return nil
-	case codereciperevision.FieldCreatedAt:
-		v, ok := value.(time.Time)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetCreatedAt(v)
-		return nil
-	}
-	return fmt.Errorf("unknown CodeRecipeRevision field %s", name)
-}
-
-// AddedFields returns all numeric fields that were incremented/decremented during
-// this mutation.
-func (m *CodeRecipeRevisionMutation) AddedFields() []string {
-	var fields []string
-	if m.addrevision != nil {
-		fields = append(fields, codereciperevision.FieldRevision)
-	}
-	return fields
-}
-
-// AddedField returns the numeric value that was incremented/decremented on a field
-// with the given name. The second boolean return value indicates that this field
-// was not set, or was not defined in the schema.
-func (m *CodeRecipeRevisionMutation) AddedField(name string) (ent.Value, bool) {
-	switch name {
-	case codereciperevision.FieldRevision:
-		return m.AddedRevision()
-	}
-	return nil, false
-}
-
-// AddField adds the value to the field with the given name. It returns an error if
-// the field is not defined in the schema, or if the type mismatched the field
-// type.
-func (m *CodeRecipeRevisionMutation) AddField(name string, value ent.Value) error {
-	switch name {
-	case codereciperevision.FieldRevision:
-		v, ok := value.(int)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddRevision(v)
-		return nil
-	}
-	return fmt.Errorf("unknown CodeRecipeRevision numeric field %s", name)
-}
-
-// ClearedFields returns all nullable fields that were cleared during this
-// mutation.
-func (m *CodeRecipeRevisionMutation) ClearedFields() []string {
-	var fields []string
-	if m.FieldCleared(codereciperevision.FieldStartScript) {
-		fields = append(fields, codereciperevision.FieldStartScript)
-	}
-	return fields
-}
-
-// FieldCleared returns a boolean indicating if a field with the given name was
-// cleared in this mutation.
-func (m *CodeRecipeRevisionMutation) FieldCleared(name string) bool {
-	_, ok := m.clearedFields[name]
-	return ok
-}
-
-// ClearField clears the value of the field with the given name. It returns an
-// error if the field is not defined in the schema.
-func (m *CodeRecipeRevisionMutation) ClearField(name string) error {
-	switch name {
-	case codereciperevision.FieldStartScript:
-		m.ClearStartScript()
-		return nil
-	}
-	return fmt.Errorf("unknown CodeRecipeRevision nullable field %s", name)
-}
-
-// ResetField resets all changes in the mutation for the field with the given name.
-// It returns an error if the field is not defined in the schema.
-func (m *CodeRecipeRevisionMutation) ResetField(name string) error {
-	switch name {
-	case codereciperevision.FieldProjectID:
-		m.ResetProjectID()
-		return nil
-	case codereciperevision.FieldRevision:
-		m.ResetRevision()
-		return nil
-	case codereciperevision.FieldRecipeYaml:
-		m.ResetRecipeYaml()
-		return nil
-	case codereciperevision.FieldStartScript:
-		m.ResetStartScript()
-		return nil
-	case codereciperevision.FieldSource:
-		m.ResetSource()
-		return nil
-	case codereciperevision.FieldSessionID:
-		m.ResetSessionID()
-		return nil
-	case codereciperevision.FieldAuthor:
-		m.ResetAuthor()
-		return nil
-	case codereciperevision.FieldNote:
-		m.ResetNote()
-		return nil
-	case codereciperevision.FieldCreatedAt:
-		m.ResetCreatedAt()
-		return nil
-	}
-	return fmt.Errorf("unknown CodeRecipeRevision field %s", name)
-}
-
-// AddedEdges returns all edge names that were set/added in this mutation.
-func (m *CodeRecipeRevisionMutation) AddedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// AddedIDs returns all IDs (to other nodes) that were added for the given edge
-// name in this mutation.
-func (m *CodeRecipeRevisionMutation) AddedIDs(name string) []ent.Value {
-	return nil
-}
-
-// RemovedEdges returns all edge names that were removed in this mutation.
-func (m *CodeRecipeRevisionMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
-// the given name in this mutation.
-func (m *CodeRecipeRevisionMutation) RemovedIDs(name string) []ent.Value {
-	return nil
-}
-
-// ClearedEdges returns all edge names that were cleared in this mutation.
-func (m *CodeRecipeRevisionMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 0)
-	return edges
-}
-
-// EdgeCleared returns a boolean which indicates if the edge with the given name
-// was cleared in this mutation.
-func (m *CodeRecipeRevisionMutation) EdgeCleared(name string) bool {
-	return false
-}
-
-// ClearEdge clears the value of the edge with the given name. It returns an error
-// if that edge is not defined in the schema.
-func (m *CodeRecipeRevisionMutation) ClearEdge(name string) error {
-	return fmt.Errorf("unknown CodeRecipeRevision unique edge %s", name)
-}
-
-// ResetEdge resets all changes to the edge with the given name in this mutation.
-// It returns an error if the edge is not defined in the schema.
-func (m *CodeRecipeRevisionMutation) ResetEdge(name string) error {
-	return fmt.Errorf("unknown CodeRecipeRevision edge %s", name)
 }
 
 // CodeSessionBindingMutation represents an operation that mutates the CodeSessionBinding nodes in the graph.

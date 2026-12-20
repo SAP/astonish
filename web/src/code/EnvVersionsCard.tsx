@@ -45,7 +45,7 @@ export default function EnvVersionsCard({ project }: EnvVersionsCardProps) {
             {envs.map(env => {
               const current = env.version === project.currentEnv
               const open = expanded === env.version
-              const detail = env.proofLog || env.testBaseline || ''
+              const detail = env.proofLog || ''
               const hasBaseline = !!detail
               return (
                 <Fragment key={env.version}>

@@ -885,12 +885,6 @@ func codeEnvironmentStatus(p *store.CodeProject, sessionID string) map[string]an
 			steps = append(steps, e)
 		}
 		run["steps"] = steps
-		if p.Publish.PushError != "" {
-			run["pushError"] = p.Publish.PushError
-		}
-		if p.Publish.PRURL != "" {
-			run["pullRequest"] = p.Publish.PRURL
-		}
 		out["lastRun"] = run
 	}
 	for _, id := range store.CodeSetupSteps() {
@@ -920,11 +914,13 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 		defer cancel()
 		cur, err := ps.GetProject(cctx, projectID)
 		if err != nil {
-			return map[string]any{"done": false, "message": err.Error()}, nil
+			slog.Warn("code setup: setup_step_complete load project", "project", projectID, "error", err)
+			return map[string]any{"done": false, "message": "Could not load the project; try again."}, nil
 		}
 		done, msg, err := c.complete(cctx, cur, step)
 		if err != nil {
-			msg = err.Error()
+			slog.Warn("code setup: setup_step_complete", "project", projectID, "step", step, "error", err)
+			msg = "Could not record the step; try again."
 		}
 		return map[string]any{"done": done, "message": msg}, nil
 	})
@@ -938,7 +934,8 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	}, func(ctx tool.Context, _ CodeSetupCompleteArgs) (map[string]any, error) {
 		cur, err := ps.GetProject(ctx, projectID)
 		if err != nil {
-			return map[string]any{"error": err.Error()}, nil
+			slog.Warn("code setup: environment_status load project", "project", projectID, "error", err)
+			return map[string]any{"error": "Could not load the project; try again."}, nil
 		}
 		return codeEnvironmentStatus(cur, sessionID), nil
 	})

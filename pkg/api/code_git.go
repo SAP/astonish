@@ -200,10 +200,14 @@ func codeScrub(s, token string) string {
 // codeHostGitEnv prepares an isolated git environment in a fresh 0700 temp
 // dir. The returned cleanup removes the dir (and the askpass script).
 type codeHostGitEnv struct {
-	git   string
-	dir   string
-	env   []string
-	token string
+	git string
+	dir string
+	// env is used for every git command; it only allows https remotes
+	// (codeHostGitProtocolEnv). localEnv additionally allows the file
+	// transport and is used only to clone the daemon's own bundle files.
+	env      []string
+	localEnv []string
+	token    string
 }
 
 const codeAskpassScript = "#!/bin/sh\ncase \"$1\" in *sername*) echo x-access-token;; *) printf '%s' \"$ASTONISH_GIT_PASSWORD\";; esac\n"
@@ -247,14 +251,51 @@ func newCodeHostGitEnv(token string) (*codeHostGitEnv, func(), error) {
 		"GIT_ASKPASS="+askpass,
 		"ASTONISH_GIT_PASSWORD="+token,
 	)
-	return &codeHostGitEnv{git: git, dir: dir, env: env, token: token}, cleanup, nil
+	base := env
+	env = append(append([]string(nil), base...), codeHostGitProtocolEnv(codeGitAllowFile)...)
+	localEnv := append(append([]string(nil), base...), codeHostGitProtocolEnv(true)...)
+	return &codeHostGitEnv{git: git, dir: dir, env: env, localEnv: localEnv, token: token}, cleanup, nil
+}
+
+// codeHostGitProtocolEnv restricts host-side git to https remotes (plus http
+// when the test-only codeGitAllowHTTP is set, and file when allowFile), so a
+// hostile clone URL cannot make the daemon use ext::, ssh, file or other
+// transports. protocol.file.allow also covers plain local paths.
+func codeHostGitProtocolEnv(allowFile bool) []string {
+	protos := "https"
+	if codeGitAllowHTTP {
+		protos += ":http"
+	}
+	fileAllow := "never"
+	if allowFile {
+		protos += ":file"
+		fileAllow = "always"
+	}
+	return []string{
+		"GIT_ALLOW_PROTOCOL=" + protos,
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=protocol.file.allow",
+		"GIT_CONFIG_VALUE_0=" + fileAllow,
+	}
+}
+
+// cloneLocalBundle bare-clones a bundle file the daemon itself wrote into
+// repo. Cloning a bundle uses git's file transport, so this one command runs
+// with file allowed; every command that talks to a remote uses g.env.
+func (g *codeHostGitEnv) cloneLocalBundle(ctx context.Context, bundlePath, repo string) error {
+	_, err := g.runEnv(ctx, g.localEnv, "clone", "-q", "--bare", bundlePath, repo)
+	return err
 }
 
 // run executes git with the isolated env and returns trimmed stdout. Errors
 // carry a token-scrubbed stderr tail.
 func (g *codeHostGitEnv) run(ctx context.Context, args ...string) (string, error) {
+	return g.runEnv(ctx, g.env, args...)
+}
+
+func (g *codeHostGitEnv) runEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, g.git, args...)
-	cmd.Env = g.env
+	cmd.Env = env
 	cmd.Dir = g.dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -292,7 +333,7 @@ func codeHostPush(ctx context.Context, bundlePath, cloneURL, branch, token strin
 	}()
 
 	repo := filepath.Join(g.dir, "repo.git")
-	if _, err := g.run(ctx, "clone", "-q", "--bare", bundlePath, repo); err != nil {
+	if err := g.cloneLocalBundle(ctx, bundlePath, repo); err != nil {
 		return err
 	}
 	sha, rerr := g.run(ctx, "-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}")
@@ -411,7 +452,7 @@ func codeBundleFiles(ctx context.Context, bundlePath string) (map[string]bool, f
 		return nil, nil, noop, err
 	}
 	repo := filepath.Join(g.dir, "repo.git")
-	if _, err := g.run(ctx, "clone", "-q", "--bare", bundlePath, repo); err != nil {
+	if err := g.cloneLocalBundle(ctx, bundlePath, repo); err != nil {
 		cleanup()
 		return nil, nil, noop, err
 	}

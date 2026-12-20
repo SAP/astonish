@@ -449,6 +449,9 @@ func (j *codeJob) stepCreateRepo(ctx context.Context, p *store.CodeProject, log 
 		return fmt.Errorf("create repository: %w", err)
 	}
 	log("Created " + repo.FullName)
+	if err := codeValidCloneURL(codeProjectGitHost(p), repo.CloneURL); err != nil {
+		return err
+	}
 	_, err = j.update(ctx, func(cur *store.CodeProject) {
 		cur.RepoURL, cur.CloneURL = repo.HTMLURL, repo.CloneURL
 		if repo.DefaultBranch != "" {

@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	teament "github.com/SAP/astonish/ent/team"
 	teamcodeenvversion "github.com/SAP/astonish/ent/team/codeenvversion"
 	teamcodeproject "github.com/SAP/astonish/ent/team/codeproject"
-	teamcoderecipe "github.com/SAP/astonish/ent/team/codereciperevision"
 	teamcodesessionbinding "github.com/SAP/astonish/ent/team/codesessionbinding"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
@@ -132,6 +132,10 @@ func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	return st
 }
 
+// codeLegacyAwaitingMerge is a status value the removed onboarding PR gate
+// wrote; it is no longer in the enum but may linger in dev databases.
+const codeLegacyAwaitingMerge teamcodeproject.Status = "awaiting_merge"
+
 func codeProjectStatus(s store.CodeProjectStatus) teamcodeproject.Status {
 	if s == "" {
 		return teamcodeproject.StatusPublishing
@@ -158,10 +162,13 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.Private = row.Private
 	p.CurrentEnv = row.CurrentEnv
 	p.Status = store.CodeProjectStatus(row.Status)
+	if row.Status == codeLegacyAwaitingMerge {
+		// Dev rows left by the removed onboarding PR gate load as ready.
+		p.Status = store.CodeProjectReady
+	}
 	p.Publish = codePublishStateFromMap(row.PublishState)
 	p.Setup = codeSetupStateFromMap(row.SetupState)
 	p.Resources = codeResourcesFromMap(row.Resources)
-	p.RecipeRevision = row.RecipeRevision
 	p.SecretRequirements = codeSecretRequirementsFromMaps(row.SecretRequirements)
 	p.Source = store.CodeProjectSource(row.Source)
 	if p.Source == "" {
@@ -223,7 +230,6 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetPublishState(state).
 		SetSetupState(setup).
 		SetResources(codeResourcesToMap(p.Resources)).
-		SetRecipeRevision(p.RecipeRevision).
 		SetSecretRequirements(secrets).
 		SetStatus(codeProjectStatus(p.Status)).
 		SetSource(codeProjectSource(p.Source)).
@@ -299,7 +305,6 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 		return err
 	}
 	upd := s.client.CodeProject.UpdateOneID(uid).
-		SetRecipeRevision(p.RecipeRevision).
 		SetSecretRequirements(secrets).
 		SetName(p.Name).
 		SetStatus(codeProjectStatus(p.Status)).
@@ -337,6 +342,22 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	return nil
 }
 
+// SetProjectRemote writes only remote_sha and checked_at.
+func (s *teamCodeProjectStore) SetProjectRemote(ctx context.Context, id, sha string, checkedAt time.Time) error {
+	uid, err := codeProjectUUID(id)
+	if err != nil {
+		return err
+	}
+	err = s.client.CodeProject.UpdateOneID(uid).
+		SetRemoteSha(sha).
+		SetCheckedAt(checkedAt).
+		Exec(ctx)
+	if teament.IsNotFound(err) {
+		return store.ErrCodeProjectNotFound
+	}
+	return err
+}
+
 // DeleteProject removes the project together with its env versions and
 // session bindings.
 func (s *teamCodeProjectStore) DeleteProject(ctx context.Context, id string) error {
@@ -364,9 +385,6 @@ func (s *teamCodeProjectStore) DeleteProject(ctx context.Context, id string) err
 	if _, err := tx.CodeSessionBinding.Delete().Where(teamcodesessionbinding.ProjectIDEQ(uid)).Exec(ctx); err != nil {
 		return rollback(err)
 	}
-	if _, err := tx.CodeRecipeRevision.Delete().Where(teamcoderecipe.ProjectIDEQ(uid)).Exec(ctx); err != nil {
-		return rollback(err)
-	}
 	return tx.Commit()
 }
 
@@ -389,9 +407,6 @@ func fillCodeEnvVersion(v *store.CodeEnvVersion, row *teament.CodeEnvVersion) {
 	v.SizeBytes = row.SizeBytes
 	v.Status = store.CodeEnvStatus(row.Status)
 	v.Reason = row.Reason
-	v.LockHash = row.LockHash
-	v.RecipeRevision = row.RecipeRevision
-	v.TestBaseline = row.TestBaseline
 	v.ProofLog = row.ProofLog
 	v.ProvenAt = row.ProvenAt
 	v.CreatedAt = row.CreatedAt
@@ -434,9 +449,6 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
 			SetReason(v.Reason).
-			SetLockHash(v.LockHash).
-			SetRecipeRevision(v.RecipeRevision).
-			SetTestBaseline(v.TestBaseline).
 			SetProofLog(v.ProofLog)
 		if v.ProvenAt != nil {
 			upd = upd.SetProvenAt(*v.ProvenAt)
@@ -456,9 +468,6 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
 			SetReason(v.Reason).
-			SetLockHash(v.LockHash).
-			SetRecipeRevision(v.RecipeRevision).
-			SetTestBaseline(v.TestBaseline).
 			SetProofLog(v.ProofLog).
 			SetNillableProvenAt(v.ProvenAt)
 		if strings.TrimSpace(v.ID) != "" {
@@ -635,96 +644,4 @@ func (s *teamCodeProjectStore) UnbindSession(ctx context.Context, sessionID stri
 		Where(teamcodesessionbinding.IDEQ(sessionID)).
 		Exec(ctx)
 	return err
-}
-
-func fillCodeRecipeRevision(r *store.CodeRecipeRevision, row *teament.CodeRecipeRevision) {
-	r.ID = row.ID.String()
-	r.ProjectID = row.ProjectID.String()
-	r.Revision = row.Revision
-	r.RecipeYAML = row.RecipeYaml
-	r.StartScript = row.StartScript
-	r.Source = store.CodeRecipeSource(row.Source)
-	r.SessionID = row.SessionID
-	r.Author = row.Author
-	r.Note = row.Note
-	r.CreatedAt = row.CreatedAt
-}
-
-// PutRecipeRevision inserts a recipe revision.
-func (s *teamCodeProjectStore) PutRecipeRevision(ctx context.Context, r *store.CodeRecipeRevision) error {
-	if r == nil {
-		return fmt.Errorf("code recipe revision is nil")
-	}
-	pid, err := codeProjectUUID(r.ProjectID)
-	if err != nil {
-		return err
-	}
-	if r.Revision <= 0 {
-		return fmt.Errorf("code recipe revision must be positive, got %d", r.Revision)
-	}
-	src := teamcoderecipe.Source(r.Source)
-	if r.Source == "" {
-		src = teamcoderecipe.SourceSettings
-	}
-	if err := teamcoderecipe.SourceValidator(src); err != nil {
-		return err
-	}
-	row, err := s.client.CodeRecipeRevision.Create().
-		SetProjectID(pid).
-		SetRevision(r.Revision).
-		SetRecipeYaml(r.RecipeYAML).
-		SetStartScript(r.StartScript).
-		SetSource(src).
-		SetSessionID(r.SessionID).
-		SetAuthor(r.Author).
-		SetNote(r.Note).
-		Save(ctx)
-	if teament.IsConstraintError(err) {
-		return fmt.Errorf("%w: %v", store.ErrCodeProjectExists, err)
-	}
-	if err != nil {
-		return err
-	}
-	fillCodeRecipeRevision(r, row)
-	return nil
-}
-
-func (s *teamCodeProjectStore) GetRecipeRevision(ctx context.Context, projectID string, revision int) (*store.CodeRecipeRevision, error) {
-	pid, err := codeProjectUUID(projectID)
-	if err != nil {
-		return nil, err
-	}
-	row, err := s.client.CodeRecipeRevision.Query().
-		Where(teamcoderecipe.ProjectIDEQ(pid), teamcoderecipe.RevisionEQ(revision)).
-		Only(ctx)
-	if teament.IsNotFound(err) {
-		return nil, store.ErrCodeRecipeRevisionNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	r := &store.CodeRecipeRevision{}
-	fillCodeRecipeRevision(r, row)
-	return r, nil
-}
-
-func (s *teamCodeProjectStore) ListRecipeRevisions(ctx context.Context, projectID string) ([]*store.CodeRecipeRevision, error) {
-	pid, err := codeProjectUUID(projectID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.client.CodeRecipeRevision.Query().
-		Where(teamcoderecipe.ProjectIDEQ(pid)).
-		Order(teament.Desc(teamcoderecipe.FieldRevision)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*store.CodeRecipeRevision, 0, len(rows))
-	for _, row := range rows {
-		r := &store.CodeRecipeRevision{}
-		fillCodeRecipeRevision(r, row)
-		out = append(out, r)
-	}
-	return out, nil
 }

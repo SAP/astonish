@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	teament "github.com/SAP/astonish/ent/team"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
@@ -241,16 +242,13 @@ func TestCodeProjectImportFieldsRoundTrip(t *testing.T) {
 	checked := time.Now().UTC().Truncate(time.Second)
 	p := newTestCodeProject("imported")
 	p.Source = store.CodeSourceImport
-	p.Status = store.CodeProjectAwaitingMerge
+	p.Status = store.CodeProjectPublishing
 	p.RemoteSHA = "sha-create"
 	p.CheckedAt = &checked
 	p.Publish = store.CodePublishState{
-		Kind:     store.CodeJobImport,
-		Reason:   "import",
-		PRNumber: 7,
-		PRURL:    "https://github.com/octo/imported/pull/7",
-		PRBranch: "astonish/onboarding",
-		Steps:    []store.CodePublishStep{{ID: store.CodeStepMerge, Status: store.CodeStepWaiting}},
+		Kind:   store.CodeJobImport,
+		Reason: "import",
+		Steps:  []store.CodePublishStep{{ID: store.CodeStepMerge, Status: store.CodeStepWaiting}},
 	}
 	if err := cp.CreateProject(ctx, p); err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -259,12 +257,11 @@ func TestCodeProjectImportFieldsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetProject: %v", err)
 	}
-	if got.Source != store.CodeSourceImport || got.Status != store.CodeProjectAwaitingMerge || got.RemoteSHA != "sha-create" ||
+	if got.Source != store.CodeSourceImport || got.Status != store.CodeProjectPublishing || got.RemoteSHA != "sha-create" ||
 		got.CheckedAt == nil || !got.CheckedAt.Equal(checked) {
 		t.Fatalf("create round-trip mismatch: %+v", got)
 	}
-	if got.Publish.EffectiveKind() != store.CodeJobImport || got.Publish.PRNumber != 7 || got.Publish.PRURL != p.Publish.PRURL ||
-		got.Publish.PRBranch != "astonish/onboarding" || got.Publish.Reason != "import" ||
+	if got.Publish.EffectiveKind() != store.CodeJobImport || got.Publish.Reason != "import" ||
 		len(got.Publish.Steps) != 1 || got.Publish.Steps[0].Status != store.CodeStepWaiting {
 		t.Fatalf("publish state mismatch: %+v", got.Publish)
 	}
@@ -275,9 +272,6 @@ func TestCodeProjectImportFieldsRoundTrip(t *testing.T) {
 	got.CheckedAt = &later
 	got.Publish.Kind = store.CodeJobRebuild
 	got.Publish.Reason = "lockfile changed"
-	got.Publish.SourceSHA = "sha-update"
-	got.Publish.RepairAttempts = 2
-	got.Publish.OnboardNote = "done"
 	if err := cp.UpdateProject(ctx, got); err != nil {
 		t.Fatalf("UpdateProject: %v", err)
 	}
@@ -289,9 +283,7 @@ func TestCodeProjectImportFieldsRoundTrip(t *testing.T) {
 		again.CheckedAt == nil || !again.CheckedAt.Equal(later) {
 		t.Fatalf("update round-trip mismatch: %+v", again)
 	}
-	if again.Publish.EffectiveKind() != store.CodeJobRebuild || again.Publish.Reason != "lockfile changed" ||
-		again.Publish.SourceSHA != "sha-update" || again.Publish.RepairAttempts != 2 || again.Publish.OnboardNote != "done" ||
-		again.Publish.PRNumber != 7 {
+	if again.Publish.EffectiveKind() != store.CodeJobRebuild || again.Publish.Reason != "lockfile changed" {
 		t.Fatalf("publish state after update mismatch: %+v", again.Publish)
 	}
 
@@ -312,12 +304,10 @@ func TestCodeEnvVersionSupersededAndDelete(t *testing.T) {
 		t.Fatalf("CreateProject: %v", err)
 	}
 	v := &store.CodeEnvVersion{
-		ProjectID:    p.ID,
-		Version:      1,
-		Status:       store.CodeEnvProven,
-		Reason:       "initial publish",
-		LockHash:     "lock-1",
-		TestBaseline: "exit 0\nok",
+		ProjectID: p.ID,
+		Version:   1,
+		Status:    store.CodeEnvProven,
+		Reason:    "initial publish",
 	}
 	if err := cp.PutEnvVersion(ctx, v); err != nil {
 		t.Fatalf("PutEnvVersion create: %v", err)
@@ -326,14 +316,12 @@ func TestCodeEnvVersionSupersededAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEnvVersion: %v", err)
 	}
-	if got.Reason != "initial publish" || got.LockHash != "lock-1" || got.TestBaseline != "exit 0\nok" {
+	if got.Reason != "initial publish" {
 		t.Fatalf("create round-trip mismatch: %+v", got)
 	}
 
 	got.Status = store.CodeEnvSuperseded
 	got.Reason = "lockfile changed"
-	got.LockHash = "lock-2"
-	got.TestBaseline = "exit 1\nfail"
 	if err := cp.PutEnvVersion(ctx, got); err != nil {
 		t.Fatalf("PutEnvVersion upsert: %v", err)
 	}
@@ -341,7 +329,7 @@ func TestCodeEnvVersionSupersededAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetEnvVersion after upsert: %v", err)
 	}
-	if again.Status != store.CodeEnvSuperseded || again.Reason != "lockfile changed" || again.LockHash != "lock-2" || again.TestBaseline != "exit 1\nfail" {
+	if again.Status != store.CodeEnvSuperseded || again.Reason != "lockfile changed" {
 		t.Fatalf("upsert round-trip mismatch: %+v", again)
 	}
 	if err := cp.PutEnvVersion(ctx, &store.CodeEnvVersion{ProjectID: p.ID, Version: 2}); err != nil {
@@ -546,70 +534,63 @@ func TestCodeProjectResourcesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCodeRecipeRevisionRoundTrip(t *testing.T) {
-	ctx, cp, _ := newCodeProjectTestTeams(t)
-	p := newTestCodeProject("recipe")
-	if err := cp.CreateProject(ctx, p); err != nil {
-		t.Fatal(err)
-	}
-	for i, src := range []store.CodeRecipeSource{store.CodeRecipeImported, store.CodeRecipeFromSession} {
-		r := &store.CodeRecipeRevision{ProjectID: p.ID, Revision: i + 1, RecipeYAML: "version: 1\n", StartScript: "echo hi", Source: src, Author: "u1", Note: "n"}
-		if err := cp.PutRecipeRevision(ctx, r); err != nil {
-			t.Fatalf("put %d: %v", i+1, err)
-		}
-		if r.ID == "" || r.CreatedAt.IsZero() {
-			t.Fatalf("fill: %+v", r)
-		}
-	}
-	if err := cp.PutRecipeRevision(ctx, &store.CodeRecipeRevision{ProjectID: p.ID, Revision: 2, RecipeYAML: "x"}); !errors.Is(err, store.ErrCodeProjectExists) {
-		t.Fatalf("duplicate = %v", err)
-	}
-	list, err := cp.ListRecipeRevisions(ctx, p.ID)
-	if err != nil || len(list) != 2 || list[0].Revision != 2 || list[1].Source != store.CodeRecipeImported {
-		t.Fatalf("list %+v %v", list, err)
-	}
-	got, err := cp.GetRecipeRevision(ctx, p.ID, 2)
-	if err != nil || got.StartScript != "echo hi" || got.Source != store.CodeRecipeFromSession || got.Author != "u1" {
-		t.Fatalf("get %+v %v", got, err)
-	}
-	if _, err := cp.GetRecipeRevision(ctx, p.ID, 9); !errors.Is(err, store.ErrCodeProjectNotFound) {
-		t.Fatalf("missing = %v", err)
-	}
-	if err := cp.DeleteProject(ctx, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	if list, _ := cp.ListRecipeRevisions(ctx, p.ID); len(list) != 0 {
-		t.Fatalf("revisions survived delete: %d", len(list))
-	}
-}
-
-func TestCodeProjectRecipeAndSecretFields(t *testing.T) {
+func TestCodeProjectSecretFields(t *testing.T) {
 	ctx, cp, _ := newCodeProjectTestTeams(t)
 	p := newTestCodeProject("secfields")
-	p.RecipeRevision = 3
 	p.SecretRequirements = []store.CodeSecretRequirement{{Name: "sap-aicore", Type: store.CredOAuthClientCreds, Required: true,
 		Env: []store.CodeSecretEnv{{Var: "AICORE_CLIENT_ID", Field: "client_id"}}, Files: []store.CodeSecretFile{{Path: "~/.x/k.json", Field: "client_secret", Mode: "0600"}}}}
 	if err := cp.CreateProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	got, err := cp.GetProject(ctx, p.ID)
-	if err != nil || got.RecipeRevision != 3 || len(got.SecretRequirements) != 1 || got.SecretRequirements[0].Files[0].Mode != "0600" || !got.SecretRequirements[0].Required {
+	if err != nil || len(got.SecretRequirements) != 1 || got.SecretRequirements[0].Files[0].Mode != "0600" || !got.SecretRequirements[0].Required {
 		t.Fatalf("got %+v %v", got, err)
 	}
-	got.RecipeRevision, got.SecretRequirements = 4, nil
+	got.SecretRequirements = nil
 	if err := cp.UpdateProject(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	again, _ := cp.GetProject(ctx, p.ID)
-	if again.RecipeRevision != 4 || len(again.SecretRequirements) != 0 {
+	if len(again.SecretRequirements) != 0 {
 		t.Fatalf("update %+v", again)
 	}
-	v := &store.CodeEnvVersion{ProjectID: p.ID, Version: 1, RecipeRevision: 4, Status: store.CodeEnvBuilding}
-	if err := cp.PutEnvVersion(ctx, v); err != nil {
+}
+
+func TestCodeProjectSetRemoteLeavesOtherFields(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("remote")
+	p.Status = store.CodeProjectReady
+	p.CurrentEnv = 2
+	p.Setup.SetStep(store.CodeSetupUnderstand, store.CodeSetupStepState{Status: store.CodeSetupDone, Note: "mapped"})
+	p.Publish = store.CodePublishState{Kind: store.CodeJobEnvironment, Reason: "keep"}
+	if err := cp.CreateProject(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	ev, err := cp.GetEnvVersion(ctx, p.ID, 1)
-	if err != nil || ev.RecipeRevision != 4 {
-		t.Fatalf("env %+v %v", ev, err)
+	before, _ := cp.GetProject(ctx, p.ID)
+	checked := time.Now().UTC().Truncate(time.Second)
+	if err := cp.SetProjectRemote(ctx, p.ID, "sha-tip", checked); err != nil {
+		t.Fatalf("SetProjectRemote: %v", err)
+	}
+	got, err := cp.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RemoteSHA != "sha-tip" || got.CheckedAt == nil || !got.CheckedAt.Equal(checked) {
+		t.Fatalf("remote not recorded: %+v", got)
+	}
+	if got.Status != store.CodeProjectReady || got.CurrentEnv != 2 || got.Name != before.Name || got.Publish.Reason != "keep" ||
+		got.Setup.Step(store.CodeSetupUnderstand).Note != "mapped" || got.DefaultBranch != before.DefaultBranch {
+		t.Fatalf("other fields changed: %+v", got)
+	}
+	if err := cp.SetProjectRemote(ctx, uuid.NewString(), "x", checked); !errors.Is(err, store.ErrCodeProjectNotFound) {
+		t.Fatalf("missing project = %v", err)
+	}
+}
+
+func TestCodeProjectLegacyAwaitingMergeLoadsReady(t *testing.T) {
+	p := &store.CodeProject{}
+	fillCodeProject(p, &teament.CodeProject{ID: uuid.New(), Status: codeLegacyAwaitingMerge})
+	if p.Status != store.CodeProjectReady {
+		t.Fatalf("status = %q", p.Status)
 	}
 }

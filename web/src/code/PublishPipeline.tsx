@@ -52,7 +52,7 @@ function pipelineRows(project: CodeProject): CodeProjectStep[] {
   return expected.map(id => byId.get(id) ?? { id, status: 'pending' as const })
 }
 
-/** Environment pipeline (publish: snapshot of the origin session; environment: snapshot of a saved session) with per-step status, duration and log tail. Legacy rebuild/import rows still render. */
+/** Environment pipeline (publish: snapshot of the origin session; environment: snapshot of a saved session) with per-step status, duration and log tail. Legacy rebuild rows still render; unknown step ids render by id. */
 export default function PublishPipeline({ project, onRetry, retrying }: PublishPipelineProps) {
   return (
     <ol className="divide-y divide-[color:var(--border-soft)] rounded-xl border border-border" aria-label="Pipeline">

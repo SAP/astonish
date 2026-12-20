@@ -1,6 +1,7 @@
 package baseconfig
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -22,13 +23,24 @@ func TestRender_CoreToolsProducesExpectedCommands(t *testing.T) {
 		"ffmpeg",
 		"ripgrep",
 		"nodejs",
-		"curl -LsSf https://astral.sh/uv/install.sh | sh",
+		"https://github.com/astral-sh/uv/releases/download/",
+		"/etc/apt/keyrings/nodesource.gpg",
+		"sha256sum -c -",
 		"apt-get clean",
 	}
 	joined := strings.Join(steps, "\n")
 	for _, needle := range expected {
 		if !strings.Contains(joined, needle) {
 			t.Errorf("rendered steps missing %q:\n%s", needle, joined)
+		}
+	}
+	pipeToShell := regexp.MustCompile(`\|\s*(ba)?sh\b`)
+	if m := pipeToShell.FindString(joined); m != "" {
+		t.Errorf("rendered steps must not pipe a download into a shell (%q)", m)
+	}
+	for _, bad := range []string{"astral.sh/uv/install.sh", "setup_22.x"} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("rendered steps must not contain unpinned installer %q", bad)
 		}
 	}
 }

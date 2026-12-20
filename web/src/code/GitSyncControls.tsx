@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from '@/lib/utils'
 import CreatePRDialog from './CreatePRDialog'
 import GitHubConnect from './GitHubConnect'
+import { safeHttpUrl } from './safeUrl'
 
 export interface GitSyncControlsProps {
   sessionId: string
@@ -113,13 +114,18 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
         title={status.dirty > 0 ? 'Commit pending changes and push to GitHub' : 'Push to GitHub'}>
         {busy === 'push' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowUp className="size-3.5" aria-hidden />} Push
       </Button>
-      {onFeatureBranch && (pr ? (
-        <a href={pr.url} target="_blank" rel="noreferrer" data-testid="session-pr-link"
+      {onFeatureBranch && (pr ? (safeHttpUrl(pr.url) ? (
+        <a href={safeHttpUrl(pr.url)} target="_blank" rel="noopener noreferrer" data-testid="session-pr-link"
           className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-foreground hover:bg-accent"
           title={pr.title ? `${pr.title} (${pr.head} → ${pr.base})` : `${pr.head} → ${pr.base}`}>
           <GitPullRequest className="size-3.5" aria-hidden /> #{pr.number}{pr.draft ? ' (draft)' : ''}
         </a>
       ) : (
+        <span data-testid="session-pr-link" className="inline-flex h-8 items-center gap-1 px-2 text-xs font-medium text-foreground"
+          title={pr.title ? `${pr.title} (${pr.head} → ${pr.base})` : `${pr.head} → ${pr.base}`}>
+          <GitPullRequest className="size-3.5" aria-hidden /> #{pr.number}{pr.draft ? ' (draft)' : ''}
+        </span>
+      )) : (
         <Button size="sm" variant="outline" onClick={() => setPROpen(true)} disabled={disabled || busy !== null}
           title="Push this branch and open a pull request on GitHub">
           <GitPullRequest className="size-3.5" aria-hidden /> Create PR

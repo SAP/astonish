@@ -169,6 +169,34 @@ func TestCodeGCKeepsBuildingVersion(t *testing.T) {
 	}
 }
 
+// Non-current proven versions (never published) share the keep budget with
+// superseded ones instead of being kept forever.
+func TestCodeGCEnvsCapsProvenNonCurrent(t *testing.T) {
+	e := newCodeGCEnv(t, map[int]store.CodeEnvStatus{
+		1: store.CodeEnvSuperseded, 2: store.CodeEnvProven, 3: store.CodeEnvSuperseded,
+		4: store.CodeEnvProven, 5: store.CodeEnvProven, 6: store.CodeEnvProven, 7: store.CodeEnvBuilding,
+	}, 3)
+	codeGCEnvs(context.Background(), e.job(), e.project)
+	got := e.versions(t)
+	// Kept: building v7, current v3, newest two of the rest (v6, v5).
+	for v, want := range map[int]bool{1: false, 2: false, 3: true, 4: false, 5: true, 6: true, 7: true} {
+		if got[v] != want {
+			t.Fatalf("Env v%d kept=%v, want %v (versions %v)", v, got[v], want, got)
+		}
+	}
+	// A proven version pinned by a live session survives over budget.
+	e2 := newCodeGCEnv(t, map[int]store.CodeEnvStatus{1: store.CodeEnvProven, 2: store.CodeEnvProven, 3: store.CodeEnvProven, 4: store.CodeEnvProven}, 4)
+	ctx := context.Background()
+	if _, err := e2.backend.CreateSession(ctx, sandbox.SessionSpec{SessionID: "live"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = e2.ps.BindSession(ctx, &store.CodeSessionBinding{SessionID: "live", ProjectID: e2.project.ID, EnvVersion: 1, Role: store.CodeSessionProject})
+	codeGCEnvs(ctx, e2.job(), e2.project)
+	if got := e2.versions(t); !got[1] || !got[2] || !got[3] || !got[4] {
+		t.Fatalf("pinned proven: %v", got)
+	}
+}
+
 func TestCodeGCSharedLayerSurvives(t *testing.T) {
 	e := newCodeGCEnv(t, map[int]store.CodeEnvStatus{1: store.CodeEnvFailed, 2: store.CodeEnvProven}, 2)
 	// Another template row references v1's layer.

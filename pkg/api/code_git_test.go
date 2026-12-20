@@ -319,3 +319,90 @@ func TestCodeBundleFilesListsAndReads(t *testing.T) {
 		t.Fatal("missing bundle must fail")
 	}
 }
+
+// codeGitStrict turns the test-only http / file allowances off for one test
+// (production defaults).
+func codeGitStrict(t *testing.T) {
+	t.Helper()
+	savedHTTP, savedFile := codeGitAllowHTTP, codeGitAllowFile
+	codeGitAllowHTTP, codeGitAllowFile = false, false
+	t.Cleanup(func() { codeGitAllowHTTP, codeGitAllowFile = savedHTTP, savedFile })
+}
+
+func codeEnvValue(env []string, key string) (string, bool) {
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func TestCodeHostGitEnvRestrictsProtocols(t *testing.T) {
+	requireHostGit(t)
+	codeGitStrict(t)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "ext:file:ssh")
+	g, cleanup, err := newCodeHostGitEnv("tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if v, _ := codeEnvValue(g.env, "GIT_ALLOW_PROTOCOL"); v != "https" {
+		t.Fatalf("GIT_ALLOW_PROTOCOL = %q, want https", v)
+	}
+	n := 0
+	for _, kv := range g.env {
+		if strings.HasPrefix(kv, "GIT_ALLOW_PROTOCOL=") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("outer GIT_ALLOW_PROTOCOL leaked: %d entries", n)
+	}
+	if k, _ := codeEnvValue(g.env, "GIT_CONFIG_KEY_0"); k != "protocol.file.allow" {
+		t.Fatalf("GIT_CONFIG_KEY_0 = %q", k)
+	}
+	if v, _ := codeEnvValue(g.env, "GIT_CONFIG_VALUE_0"); v != "never" {
+		t.Fatalf("protocol.file.allow = %q, want never", v)
+	}
+	if c, _ := codeEnvValue(g.env, "GIT_CONFIG_COUNT"); c != "1" {
+		t.Fatalf("GIT_CONFIG_COUNT = %q", c)
+	}
+
+	// Real git honours it: file remotes and ext:: are refused, while the
+	// daemon's own bundle still clones (local bundle env).
+	bundle, _ := makeBundle(t)
+	_, url := makeBareRemote(t)
+	if err := codeHostPush(context.Background(), bundle, url, "main", "", false); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("push to file remote = %v, want transport not allowed", err)
+	}
+	marker := filepath.Join(t.TempDir(), "pwned")
+	if _, err := codeHostRemoteHead(context.Background(), "ext::sh -c touch% "+marker, "main", ""); err == nil {
+		t.Fatal("ext:: remote accepted")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("ext:: transport ran a command")
+	}
+	if _, _, err := codeHostFetchBundle(context.Background(), url, "main", ""); err == nil {
+		t.Fatal("fetch from file remote accepted")
+	}
+	files, _, done, err := codeBundleFiles(context.Background(), bundle)
+	if err != nil || !files["index.html"] {
+		t.Fatalf("local bundle read = %v %v", files, err)
+	}
+	done()
+
+	// With the test-only allowances on, http and file are added.
+	codeGitAllowHTTP, codeGitAllowFile = true, true
+	g2, cleanup2, err := newCodeHostGitEnv("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup2()
+	if v, _ := codeEnvValue(g2.env, "GIT_ALLOW_PROTOCOL"); v != "https:http:file" {
+		t.Fatalf("allowed GIT_ALLOW_PROTOCOL = %q", v)
+	}
+	if v, _ := codeEnvValue(g2.env, "GIT_CONFIG_VALUE_0"); v != "always" {
+		t.Fatalf("allowed protocol.file.allow = %q", v)
+	}
+}

@@ -47,6 +47,10 @@ esac
 
 # Code Cloud is behind the code_cloud feature flag (off by default).
 export ASTONISH_CODE_CLOUD="${ASTONISH_CODE_CLOUD:-1}"
+# Test-only: the fake GitHub runs on plain http and serves file:// remotes.
+# Production daemons accept only https GitHub hosts and https git remotes.
+export ASTONISH_CODE_GITHUB_ALLOW_HTTP=1
+export ASTONISH_CODE_GIT_ALLOW_FILE=1
 
 # Test-only daemon routes (/_tool, /_checklist) for the smoke stages.
 export ASTONISH_CODE_TEST_ROUTES=1

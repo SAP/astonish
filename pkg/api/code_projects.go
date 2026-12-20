@@ -138,24 +138,15 @@ type CodeProjectEnvView struct {
 
 // CodeProjectEnvVersionView is the API view of one env version.
 type CodeProjectEnvVersionView struct {
-	Version      int                 `json:"version"`
-	Status       store.CodeEnvStatus `json:"status"`
-	CommitSHA    string              `json:"commitSha,omitempty"`
-	SizeBytes    int64               `json:"sizeBytes"`
-	Reason       string              `json:"reason,omitempty"`
-	ProvenAt     *time.Time          `json:"provenAt,omitempty"`
-	CreatedAt    string              `json:"createdAt"`
-	TestBaseline string              `json:"testBaseline,omitempty"`
-	// RecipeRevision is the start-script revision the version runs.
-	RecipeRevision int `json:"recipeRevision,omitempty"`
+	Version   int                 `json:"version"`
+	Status    store.CodeEnvStatus `json:"status"`
+	CommitSHA string              `json:"commitSha,omitempty"`
+	SizeBytes int64               `json:"sizeBytes"`
+	Reason    string              `json:"reason,omitempty"`
+	ProvenAt  *time.Time          `json:"provenAt,omitempty"`
+	CreatedAt string              `json:"createdAt"`
 	// ProofLog is the scrubbed log of the fresh-container proof.
 	ProofLog string `json:"proofLog,omitempty"`
-}
-
-// CodeProjectPRView is the onboarding pull request of an imported project.
-type CodeProjectPRView struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
 }
 
 // CodeProjectSetupView is the setup section of a project: the repo map and
@@ -203,18 +194,13 @@ type CodeProjectResponse struct {
 	Source          store.CodeProjectSource     `json:"source"`
 	Pipeline        store.CodeJobKind           `json:"pipeline"`
 	Envs            []CodeProjectEnvVersionView `json:"envs"`
-	PR              *CodeProjectPRView          `json:"pr,omitempty"`
 	RemoteSHA       string                      `json:"remoteSha,omitempty"`
 	// Behind reports that the default branch moved since the current
 	// environment's commit (information only; nothing rebuilds).
-	Behind    bool       `json:"behind"`
-	CheckedAt *time.Time `json:"checkedAt,omitempty"`
-	Reason    string     `json:"reason,omitempty"`
-	// PushError explains why the last environment save could not push.
-	PushError string               `json:"pushError,omitempty"`
+	Behind    bool                 `json:"behind"`
+	CheckedAt *time.Time           `json:"checkedAt,omitempty"`
+	Reason    string               `json:"reason,omitempty"`
 	Setup     CodeProjectSetupView `json:"setup"`
-	// RecipeRevision is the current environment recipe revision (0 = none).
-	RecipeRevision int `json:"recipeRevision"`
 	// PinnedTargets are the Makefile targets pinned to the session header.
 	PinnedTargets []string `json:"pinnedTargets"`
 	// GitHost is the GitHub server of the repository (normalized web URL).
@@ -232,7 +218,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 		CurrentEnv: p.CurrentEnv, Status: p.Status, OriginSessionID: p.OriginSessionID,
 		Steps: []CodeProjectStepView{}, Sessions: []string{}, Envs: []CodeProjectEnvVersionView{},
 		Source: p.Source, Pipeline: p.Publish.EffectiveKind(), RemoteSHA: p.RemoteSHA, CheckedAt: p.CheckedAt,
-		Reason: p.Publish.Reason, PushError: p.Publish.PushError, RecipeRevision: p.RecipeRevision,
+		Reason:    p.Publish.Reason,
 		CreatedAt: p.CreatedAt.Format(time.RFC3339), UpdatedAt: p.UpdatedAt.Format(time.RFC3339),
 	}
 	if out.Source == "" {
@@ -242,9 +228,6 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 	out.PinnedTargets = append([]string{}, codePinnedTargets(p)...)
 	out.GitHost = codeProjectGitHost(p)
 	out.Resources = codeResourcesView(ctx, p, codeCurrentPool())
-	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
-		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
-	}
 	// Projects that never ran a job (imports) have no pipeline to show.
 	var steps []store.CodePublishStep
 	if len(p.Publish.Steps) > 0 {
@@ -273,7 +256,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 			out.Envs = append(out.Envs, CodeProjectEnvVersionView{
 				Version: e.Version, Status: e.Status, CommitSHA: e.CommitSHA, SizeBytes: e.SizeBytes,
 				Reason: e.Reason, ProvenAt: e.ProvenAt, CreatedAt: e.CreatedAt.Format(time.RFC3339),
-				TestBaseline: e.TestBaseline, RecipeRevision: e.RecipeRevision, ProofLog: e.ProofLog,
+				ProofLog: e.ProofLog,
 			})
 		}
 	}
@@ -672,14 +655,13 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 var codeSeedCheckoutFn = codeSeedCheckout
 
 // codeNormalizeLegacyProject turns imports left by the removed onboarding
-// pipeline (awaiting merge, failed or orphaned while publishing, with no
-// environment) into ready projects without an environment.
+// pipeline (failed or orphaned while publishing, with no environment) into
+// ready projects without an environment.
 func codeNormalizeLegacyProject(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject) *store.CodeProject {
 	if p == nil || p.Source != store.CodeSourceImport || p.CurrentEnv > 0 || codeJobRunning(p.ID) {
 		return p
 	}
-	legacy := p.Status == store.CodeProjectAwaitingMerge ||
-		(p.Publish.Kind == store.CodeJobImport && (p.Status == store.CodeProjectFailed || p.Status == store.CodeProjectPublishing))
+	legacy := p.Publish.Kind == store.CodeJobImport && (p.Status == store.CodeProjectFailed || p.Status == store.CodeProjectPublishing)
 	if !legacy {
 		return p
 	}

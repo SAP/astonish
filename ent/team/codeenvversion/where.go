@@ -85,11 +85,6 @@ func EnvYamlHash(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldEnvYamlHash, v))
 }
 
-// RecipeRevision applies equality check predicate on the "recipe_revision" field. It's identical to RecipeRevisionEQ.
-func RecipeRevision(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldRecipeRevision, v))
-}
-
 // SizeBytes applies equality check predicate on the "size_bytes" field. It's identical to SizeBytesEQ.
 func SizeBytes(v int64) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldSizeBytes, v))
@@ -98,16 +93,6 @@ func SizeBytes(v int64) predicate.CodeEnvVersion {
 // Reason applies equality check predicate on the "reason" field. It's identical to ReasonEQ.
 func Reason(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldReason, v))
-}
-
-// LockHash applies equality check predicate on the "lock_hash" field. It's identical to LockHashEQ.
-func LockHash(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldLockHash, v))
-}
-
-// TestBaseline applies equality check predicate on the "test_baseline" field. It's identical to TestBaselineEQ.
-func TestBaseline(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldTestBaseline, v))
 }
 
 // ProofLog applies equality check predicate on the "proof_log" field. It's identical to ProofLogEQ.
@@ -475,46 +460,6 @@ func EnvYamlHashContainsFold(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldEnvYamlHash, v))
 }
 
-// RecipeRevisionEQ applies the EQ predicate on the "recipe_revision" field.
-func RecipeRevisionEQ(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionNEQ applies the NEQ predicate on the "recipe_revision" field.
-func RecipeRevisionNEQ(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNEQ(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionIn applies the In predicate on the "recipe_revision" field.
-func RecipeRevisionIn(vs ...int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldIn(FieldRecipeRevision, vs...))
-}
-
-// RecipeRevisionNotIn applies the NotIn predicate on the "recipe_revision" field.
-func RecipeRevisionNotIn(vs ...int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldRecipeRevision, vs...))
-}
-
-// RecipeRevisionGT applies the GT predicate on the "recipe_revision" field.
-func RecipeRevisionGT(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGT(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionGTE applies the GTE predicate on the "recipe_revision" field.
-func RecipeRevisionGTE(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGTE(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionLT applies the LT predicate on the "recipe_revision" field.
-func RecipeRevisionLT(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLT(FieldRecipeRevision, v))
-}
-
-// RecipeRevisionLTE applies the LTE predicate on the "recipe_revision" field.
-func RecipeRevisionLTE(v int) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLTE(FieldRecipeRevision, v))
-}
-
 // SizeBytesEQ applies the EQ predicate on the "size_bytes" field.
 func SizeBytesEQ(v int64) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldSizeBytes, v))
@@ -638,146 +583,6 @@ func ReasonEqualFold(v string) predicate.CodeEnvVersion {
 // ReasonContainsFold applies the ContainsFold predicate on the "reason" field.
 func ReasonContainsFold(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldReason, v))
-}
-
-// LockHashEQ applies the EQ predicate on the "lock_hash" field.
-func LockHashEQ(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldLockHash, v))
-}
-
-// LockHashNEQ applies the NEQ predicate on the "lock_hash" field.
-func LockHashNEQ(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNEQ(FieldLockHash, v))
-}
-
-// LockHashIn applies the In predicate on the "lock_hash" field.
-func LockHashIn(vs ...string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldIn(FieldLockHash, vs...))
-}
-
-// LockHashNotIn applies the NotIn predicate on the "lock_hash" field.
-func LockHashNotIn(vs ...string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldLockHash, vs...))
-}
-
-// LockHashGT applies the GT predicate on the "lock_hash" field.
-func LockHashGT(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGT(FieldLockHash, v))
-}
-
-// LockHashGTE applies the GTE predicate on the "lock_hash" field.
-func LockHashGTE(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGTE(FieldLockHash, v))
-}
-
-// LockHashLT applies the LT predicate on the "lock_hash" field.
-func LockHashLT(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLT(FieldLockHash, v))
-}
-
-// LockHashLTE applies the LTE predicate on the "lock_hash" field.
-func LockHashLTE(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLTE(FieldLockHash, v))
-}
-
-// LockHashContains applies the Contains predicate on the "lock_hash" field.
-func LockHashContains(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldContains(FieldLockHash, v))
-}
-
-// LockHashHasPrefix applies the HasPrefix predicate on the "lock_hash" field.
-func LockHashHasPrefix(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldHasPrefix(FieldLockHash, v))
-}
-
-// LockHashHasSuffix applies the HasSuffix predicate on the "lock_hash" field.
-func LockHashHasSuffix(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldHasSuffix(FieldLockHash, v))
-}
-
-// LockHashEqualFold applies the EqualFold predicate on the "lock_hash" field.
-func LockHashEqualFold(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEqualFold(FieldLockHash, v))
-}
-
-// LockHashContainsFold applies the ContainsFold predicate on the "lock_hash" field.
-func LockHashContainsFold(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldLockHash, v))
-}
-
-// TestBaselineEQ applies the EQ predicate on the "test_baseline" field.
-func TestBaselineEQ(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEQ(FieldTestBaseline, v))
-}
-
-// TestBaselineNEQ applies the NEQ predicate on the "test_baseline" field.
-func TestBaselineNEQ(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNEQ(FieldTestBaseline, v))
-}
-
-// TestBaselineIn applies the In predicate on the "test_baseline" field.
-func TestBaselineIn(vs ...string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldIn(FieldTestBaseline, vs...))
-}
-
-// TestBaselineNotIn applies the NotIn predicate on the "test_baseline" field.
-func TestBaselineNotIn(vs ...string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldTestBaseline, vs...))
-}
-
-// TestBaselineGT applies the GT predicate on the "test_baseline" field.
-func TestBaselineGT(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGT(FieldTestBaseline, v))
-}
-
-// TestBaselineGTE applies the GTE predicate on the "test_baseline" field.
-func TestBaselineGTE(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldGTE(FieldTestBaseline, v))
-}
-
-// TestBaselineLT applies the LT predicate on the "test_baseline" field.
-func TestBaselineLT(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLT(FieldTestBaseline, v))
-}
-
-// TestBaselineLTE applies the LTE predicate on the "test_baseline" field.
-func TestBaselineLTE(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldLTE(FieldTestBaseline, v))
-}
-
-// TestBaselineContains applies the Contains predicate on the "test_baseline" field.
-func TestBaselineContains(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldContains(FieldTestBaseline, v))
-}
-
-// TestBaselineHasPrefix applies the HasPrefix predicate on the "test_baseline" field.
-func TestBaselineHasPrefix(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldHasPrefix(FieldTestBaseline, v))
-}
-
-// TestBaselineHasSuffix applies the HasSuffix predicate on the "test_baseline" field.
-func TestBaselineHasSuffix(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldHasSuffix(FieldTestBaseline, v))
-}
-
-// TestBaselineIsNil applies the IsNil predicate on the "test_baseline" field.
-func TestBaselineIsNil() predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldIsNull(FieldTestBaseline))
-}
-
-// TestBaselineNotNil applies the NotNil predicate on the "test_baseline" field.
-func TestBaselineNotNil() predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldNotNull(FieldTestBaseline))
-}
-
-// TestBaselineEqualFold applies the EqualFold predicate on the "test_baseline" field.
-func TestBaselineEqualFold(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldEqualFold(FieldTestBaseline, v))
-}
-
-// TestBaselineContainsFold applies the ContainsFold predicate on the "test_baseline" field.
-func TestBaselineContainsFold(v string) predicate.CodeEnvVersion {
-	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldTestBaseline, v))
 }
 
 // ProofLogEQ applies the EQ predicate on the "proof_log" field.

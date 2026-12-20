@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -72,6 +73,21 @@ func TestCodeSecretValidation(t *testing.T) {
 	for name, reqs := range cases {
 		if err := codeValidateSecretRequirements(reqs, "/root/workspace"); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Variables that change how shells/interpreters start, and every LD_*
+	// and GIT_* variable, are denied.
+	for _, v := range []string{"PATH", "HOME", "LD_PRELOAD", "BASH_ENV", "ENV", "PROMPT_COMMAND", "NODE_OPTIONS",
+		"PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "LD_AUDIT", "LD_ANYTHING", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_DIR"} {
+		reqs := bad(func(q *store.CodeSecretRequirement) { q.Env[0].Var = v })
+		if err := codeValidateSecretRequirements(reqs, "/root/workspace"); err == nil {
+			t.Errorf("denied var %s: accepted", v)
+		}
+	}
+	for _, v := range []string{"SMOKE_API_KEY", "GITHUB_TOKEN", "OLD_PATH", "NODE_ENV", "MY_GIT_TOKEN", "ENVIRONMENT"} {
+		reqs := bad(func(q *store.CodeSecretRequirement) { q.Env[0].Var = v })
+		if err := codeValidateSecretRequirements(reqs, "/root/workspace"); err != nil {
+			t.Errorf("allowed var %s rejected: %v", v, err)
 		}
 	}
 	dup := append(codeSecretTestReqs(), store.CodeSecretRequirement{Name: "other", Type: store.CredAPIKey, Env: []store.CodeSecretEnv{{Var: "SMOKE_API_KEY", Field: "value"}}})
@@ -283,6 +299,65 @@ func TestCodeSecretDeclareToolOnlyInEnvironmentSteps(t *testing.T) {
 	cur, _ := e.projects.GetProject(context.Background(), p.ID)
 	if len(cur.SecretRequirements) != 2 {
 		t.Fatalf("requirements %+v", cur.SecretRequirements)
+	}
+}
+
+func TestCodeRepushSkipsOtherAndUnknownUsers(t *testing.T) {
+	personal, _ := codeSecretStoresFixture(t)
+	e, p := newCodeSetupEnv(t)
+	ctx := context.Background()
+	if _, err := codeSaveRequirements(ctx, e.projects, p.ID, "/root/workspace", codeSecretTestReqs()[:1]); err != nil {
+		t.Fatal(err)
+	}
+	personal.creds["smoke-key"] = &store.Credential{Type: store.CredAPIKey, Value: codeSecretTestKey}
+	owners := map[string]string{"repush-mine": studioChatUserID, "repush-other": "someone-else", "repush-unknown": ""}
+	for sid, uid := range owners {
+		if _, err := e.backend.CreateSession(ctx, sandbox.SessionSpec{SessionID: sid}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.projects.BindSession(ctx, &store.CodeSessionBinding{SessionID: sid, ProjectID: p.ID, Role: store.CodeSessionProject, UserID: uid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur, err := e.projects.GetProject(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/code/projects/"+p.ID+"/secrets/smoke-key/value", nil)
+	if uid := effectiveUserID(req); uid != studioChatUserID {
+		t.Fatalf("caller = %q", uid)
+	}
+	codeRepushUserSessions(req, e.projects, cur)
+	pushed := map[string]bool{}
+	for _, c := range e.backend.PushFileCalls() {
+		if c.Path == envbuilder.SecretEnvPath && strings.Contains(string(c.Content), codeSecretTestKey) {
+			pushed[c.SessionID] = true
+		}
+	}
+	if !pushed["repush-mine"] || pushed["repush-other"] || pushed["repush-unknown"] {
+		t.Fatalf("pushed to %v, want only repush-mine", pushed)
+	}
+	for _, sid := range []string{"repush-other", "repush-unknown"} {
+		if codeSecretValues(sid) != nil {
+			t.Fatalf("%s got a redaction map", sid)
+		}
+	}
+}
+
+// Platform mode: a provided value lands in the personal store, never in
+// the team store, even when no personal store is available.
+func TestCodeSecretProvideNeverWritesTeamStoreInPlatformMode(t *testing.T) {
+	personal := &memCodeCredStore{creds: map[string]*store.Credential{}}
+	team := &memCodeCredStore{creds: map[string]*store.Credential{}}
+	req := func(svc *store.Services) *http.Request {
+		r := httptest.NewRequest(http.MethodPut, "/api/code/projects/x/secrets/smoke-key/value", nil)
+		return r.WithContext(store.WithServices(r.Context(), svc))
+	}
+	if cs := codeProvideStore(req(&store.Services{Mode: store.ModePlatform, PersonalCredentials: personal, Credentials: team})); cs != store.CredentialStore(personal) {
+		t.Fatalf("platform with personal store = %T %v, want the personal store", cs, cs)
+	}
+	if cs := codeProvideStore(req(&store.Services{Mode: store.ModePlatform, Credentials: team})); cs != nil {
+		t.Fatalf("platform without personal store = %v, want nil (never the team store)", cs)
 	}
 }
 

@@ -158,20 +158,6 @@ func (_c *CodeProjectCreate) SetResources(v map[string]interface{}) *CodeProject
 	return _c
 }
 
-// SetRecipeRevision sets the "recipe_revision" field.
-func (_c *CodeProjectCreate) SetRecipeRevision(v int) *CodeProjectCreate {
-	_c.mutation.SetRecipeRevision(v)
-	return _c
-}
-
-// SetNillableRecipeRevision sets the "recipe_revision" field if the given value is not nil.
-func (_c *CodeProjectCreate) SetNillableRecipeRevision(v *int) *CodeProjectCreate {
-	if v != nil {
-		_c.SetRecipeRevision(*v)
-	}
-	return _c
-}
-
 // SetSecretRequirements sets the "secret_requirements" field.
 func (_c *CodeProjectCreate) SetSecretRequirements(v []map[string]interface{}) *CodeProjectCreate {
 	_c.mutation.SetSecretRequirements(v)
@@ -371,10 +357,6 @@ func (_c *CodeProjectCreate) defaults() {
 		v := codeproject.DefaultCurrentEnv
 		_c.mutation.SetCurrentEnv(v)
 	}
-	if _, ok := _c.mutation.RecipeRevision(); !ok {
-		v := codeproject.DefaultRecipeRevision
-		_c.mutation.SetRecipeRevision(v)
-	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := codeproject.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -438,9 +420,6 @@ func (_c *CodeProjectCreate) check() error {
 	}
 	if _, ok := _c.mutation.CurrentEnv(); !ok {
 		return &ValidationError{Name: "current_env", err: errors.New(`team: missing required field "CodeProject.current_env"`)}
-	}
-	if _, ok := _c.mutation.RecipeRevision(); !ok {
-		return &ValidationError{Name: "recipe_revision", err: errors.New(`team: missing required field "CodeProject.recipe_revision"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`team: missing required field "CodeProject.status"`)}
@@ -558,10 +537,6 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Resources(); ok {
 		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
 		_node.Resources = value
-	}
-	if value, ok := _c.mutation.RecipeRevision(); ok {
-		_spec.SetField(codeproject.FieldRecipeRevision, field.TypeInt, value)
-		_node.RecipeRevision = value
 	}
 	if value, ok := _c.mutation.SecretRequirements(); ok {
 		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)

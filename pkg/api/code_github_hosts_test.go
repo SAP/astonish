@@ -106,7 +106,9 @@ func (e *codeHostsTestEnv) do(t *testing.T, method, path string, body any) *http
 	}
 	req := httptest.NewRequest(method, path, rd)
 	svc := &store.Services{Mode: store.ModePlatform, PersonalCredentials: e.creds}
-	req = req.WithContext(store.WithServices(req.Context(), svc))
+	// An org admin: connecting a non-default host is admin-only.
+	ctx := WithPlatformUser(store.WithServices(req.Context(), svc), &PlatformUser{ID: "admin", OrgSlug: "acme", TeamSlug: "dev", Role: "admin"})
+	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
 	e.router.ServeHTTP(rec, req)
 	e.bodies = append(e.bodies, rec.Body.String())
@@ -295,5 +297,115 @@ func TestCodeImportFromEnterpriseHost(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if rec.Code != codeGitHubNotConnectedStatus || !strings.Contains(rec.Body.String(), "Connect GitHub") {
 		t.Fatalf("import without connection = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeNormalizeGitHostRejectsHTTP(t *testing.T) {
+	codeGitStrict(t)
+	for _, in := range []string{"http://127.0.0.1:9000", "http://github.example.com", "HTTP://github.example.com"} {
+		if got, err := codeNormalizeGitHost(in); err == nil || !strings.Contains(err.Error(), "must start with https://") {
+			t.Errorf("%q = %q, %v; want https error", in, got, err)
+		}
+	}
+	if got, err := codeNormalizeGitHost("https://github.example.com"); err != nil || got != "https://github.example.com" {
+		t.Fatalf("https = %q %v", got, err)
+	}
+	codeGitAllowHTTP = true
+	if got, err := codeNormalizeGitHost("http://127.0.0.1:80"); err != nil || got != "http://127.0.0.1" {
+		t.Fatalf("allowed http = %q %v", got, err)
+	}
+}
+
+func TestCodeDefaultHTTPHostStillResolvesWhenHTTPDisallowed(t *testing.T) {
+	codeGitStrict(t)
+	old := codeGitHubConfig
+	codeGitHubConfig = func() githubclient.Config { return githubclient.Config{WebURL: "http://ghe.internal/"} }
+	t.Cleanup(func() { codeGitHubConfig = old })
+	if got, err := codeRequestGitHost(""); err != nil || got != "http://ghe.internal" {
+		t.Fatalf("default = %q %v", got, err)
+	}
+	if got, err := codeRequestGitHost("http://ghe.internal"); err != nil || got != "http://ghe.internal" || !codeIsDefaultGitHost(got) {
+		t.Fatalf("explicit default = %q %v", got, err)
+	}
+	if _, err := codeRequestGitHost("http://other.internal"); err == nil {
+		t.Fatal("non-default http host accepted")
+	}
+}
+
+func TestCodeValidCloneURL(t *testing.T) {
+	cases := []struct {
+		name, host, clone    string
+		allowHTTP, allowFile bool
+		ok                   bool
+	}{
+		{"github https", "https://github.com", "https://github.com/o/r.git", false, false, true},
+		{"ghe https", "https://ghe.example.com", "https://GHE.example.com:443/o/r.git", false, false, true},
+		{"ghe port", "https://ghe.example.com:8443", "https://ghe.example.com:8443/o/r.git", false, false, true},
+		{"other host", "https://ghe.example.com", "https://attacker.example/o/r.git", false, false, false},
+		{"other port", "https://ghe.example.com", "https://ghe.example.com:8443/o/r.git", false, false, false},
+		{"subdomain", "https://github.com", "https://github.com.attacker.example/o/r.git", false, false, false},
+		{"file rejected", "https://github.com", "file:///srv/repos/r.git", false, false, false},
+		{"file allowed", "https://github.com", "file:///srv/repos/r.git", false, true, true},
+		{"http rejected", "http://127.0.0.1:9000", "http://127.0.0.1:9000/o/r.git", false, false, false},
+		{"http allowed", "http://127.0.0.1:9000", "http://127.0.0.1:9000/o/r.git", true, false, true},
+		{"userinfo", "https://github.com", "https://x-access-token:t@github.com/o/r.git", false, false, false},
+		{"user only", "https://github.com", "https://evil@github.com/o/r.git", false, false, false},
+		{"ext", "https://github.com", "ext::sh -c id", false, true, false},
+		{"ssh", "https://github.com", "ssh://git@github.com/o/r.git", false, false, false},
+		{"scp style", "https://github.com", "git@github.com:o/r.git", false, false, false},
+		{"empty", "https://github.com", "", false, false, false},
+		{"relative", "https://github.com", "/srv/repos/r.git", false, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			codeGitStrict(t)
+			codeGitAllowHTTP, codeGitAllowFile = c.allowHTTP, c.allowFile
+			err := codeValidCloneURL(c.host, c.clone)
+			if (err == nil) != c.ok {
+				t.Fatalf("codeValidCloneURL(%q, %q) = %v, want ok=%v", c.host, c.clone, err, c.ok)
+			}
+			if err != nil && err.Error() != "GitHub returned an unexpected repository URL" {
+				t.Fatalf("error = %q", err)
+			}
+		})
+	}
+}
+
+func TestCodeGitHubConnectNonDefaultHostRequiresAdmin(t *testing.T) {
+	env := newCodeHostsTestEnv(t)
+	host := env.ghe.URL
+	post := func(user *PlatformUser, body map[string]string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/code/github/connections", bytes.NewReader(raw))
+		ctx := store.WithServices(req.Context(), &store.Services{Mode: store.ModePlatform, PersonalCredentials: env.creds})
+		if user != nil {
+			ctx = WithPlatformUser(ctx, user)
+		}
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+	member := &PlatformUser{ID: "u1", OrgSlug: "acme", TeamSlug: "dev", Role: "member"}
+	rec := post(member, map[string]string{"url": host, "token": codeGHEToken})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("member connect = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post(nil, map[string]string{"url": host, "token": codeGHEToken}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous connect = %d %s", rec.Code, rec.Body.String())
+	}
+	env.mu.Lock()
+	hits := len(env.gheHits)
+	env.mu.Unlock()
+	if hits != 0 || len(env.creds.creds) != 0 {
+		t.Fatalf("non-admin reached the host (%d hits) or stored %d creds", hits, len(env.creds.creds))
+	}
+	// The default host stays open to every member.
+	if rec := post(member, map[string]string{"token": codeGitHubTestToken}); rec.Code != http.StatusOK {
+		t.Fatalf("member default connect = %d %s", rec.Code, rec.Body.String())
+	}
+	// Org admins may add a new host.
+	admin := &PlatformUser{ID: "u2", OrgSlug: "acme", TeamSlug: "dev", Role: "admin"}
+	if rec := post(admin, map[string]string{"url": host, "token": codeGHEToken}); rec.Code != http.StatusOK {
+		t.Fatalf("admin connect = %d %s", rec.Code, rec.Body.String())
 	}
 }

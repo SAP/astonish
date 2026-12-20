@@ -29,18 +29,12 @@ const (
 	FieldCommitSha = "commit_sha"
 	// FieldEnvYamlHash holds the string denoting the env_yaml_hash field in the database.
 	FieldEnvYamlHash = "env_yaml_hash"
-	// FieldRecipeRevision holds the string denoting the recipe_revision field in the database.
-	FieldRecipeRevision = "recipe_revision"
 	// FieldSizeBytes holds the string denoting the size_bytes field in the database.
 	FieldSizeBytes = "size_bytes"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldReason holds the string denoting the reason field in the database.
 	FieldReason = "reason"
-	// FieldLockHash holds the string denoting the lock_hash field in the database.
-	FieldLockHash = "lock_hash"
-	// FieldTestBaseline holds the string denoting the test_baseline field in the database.
-	FieldTestBaseline = "test_baseline"
 	// FieldProofLog holds the string denoting the proof_log field in the database.
 	FieldProofLog = "proof_log"
 	// FieldProvenAt holds the string denoting the proven_at field in the database.
@@ -61,12 +55,9 @@ var Columns = []string{
 	FieldLayerChain,
 	FieldCommitSha,
 	FieldEnvYamlHash,
-	FieldRecipeRevision,
 	FieldSizeBytes,
 	FieldStatus,
 	FieldReason,
-	FieldLockHash,
-	FieldTestBaseline,
 	FieldProofLog,
 	FieldProvenAt,
 	FieldCreatedAt,
@@ -91,14 +82,10 @@ var (
 	DefaultCommitSha string
 	// DefaultEnvYamlHash holds the default value on creation for the "env_yaml_hash" field.
 	DefaultEnvYamlHash string
-	// DefaultRecipeRevision holds the default value on creation for the "recipe_revision" field.
-	DefaultRecipeRevision int
 	// DefaultSizeBytes holds the default value on creation for the "size_bytes" field.
 	DefaultSizeBytes int64
 	// DefaultReason holds the default value on creation for the "reason" field.
 	DefaultReason string
-	// DefaultLockHash holds the default value on creation for the "lock_hash" field.
-	DefaultLockHash string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -171,11 +158,6 @@ func ByEnvYamlHash(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldEnvYamlHash, opts...).ToFunc()
 }
 
-// ByRecipeRevision orders the results by the recipe_revision field.
-func ByRecipeRevision(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRecipeRevision, opts...).ToFunc()
-}
-
 // BySizeBytes orders the results by the size_bytes field.
 func BySizeBytes(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSizeBytes, opts...).ToFunc()
@@ -189,16 +171,6 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByReason orders the results by the reason field.
 func ByReason(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldReason, opts...).ToFunc()
-}
-
-// ByLockHash orders the results by the lock_hash field.
-func ByLockHash(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldLockHash, opts...).ToFunc()
-}
-
-// ByTestBaseline orders the results by the test_baseline field.
-func ByTestBaseline(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldTestBaseline, opts...).ToFunc()
 }
 
 // ByProofLog orders the results by the proof_log field.

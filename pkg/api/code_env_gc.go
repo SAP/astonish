@@ -13,10 +13,10 @@ import (
 
 // Code Cloud environment GC: env versions are sandbox templates with their
 // own layers, so a project that rebuilds often would fill the disk. After
-// every publish the project keeps its current version, the newest
-// codeEnvKeepSuperseded superseded versions, building versions and any
-// version a live project session is pinned to; deleting a project removes
-// all of its env templates.
+// every publish the project keeps its current version, building versions,
+// the newest codeEnvKeepSuperseded non-current proven or superseded
+// versions (counted together) and any version a live project session is
+// pinned to; deleting a project removes all of its env templates.
 
 const codeEnvKeepSuperseded = 2
 
@@ -94,13 +94,15 @@ func codeGCEnvs(ctx context.Context, j *codeJob, p *store.CodeProject) {
 		return
 	}
 	sort.Slice(envs, func(a, b int) bool { return envs[a].Version > envs[b].Version })
-	keptSuperseded := 0
+	kept := 0
 	for _, env := range envs {
 		switch {
-		case env.Version == p.CurrentEnv, env.Status == store.CodeEnvBuilding, env.Status == store.CodeEnvProven:
+		case env.Version == p.CurrentEnv, env.Status == store.CodeEnvBuilding:
 			continue
-		case env.Status == store.CodeEnvSuperseded && keptSuperseded < codeEnvKeepSuperseded:
-			keptSuperseded++
+		case (env.Status == store.CodeEnvProven || env.Status == store.CodeEnvSuperseded) && kept < codeEnvKeepSuperseded:
+			// An unpublished proven version shares the budget with
+			// superseded ones so it is not kept forever.
+			kept++
 			continue
 		}
 		if codeEnvInUse(ctx, j.store, j.pool, j.org, j.team, p.ID, env.Version) {

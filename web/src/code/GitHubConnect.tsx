@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { safeHttpUrl } from './safeUrl'
 
 export interface GitHubConnectProps {
   /** Called once the host is connected (also on mount when it already is). */
@@ -184,6 +185,7 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
 
   if (phase.kind === 'awaiting') {
     const { device } = phase
+    const verificationHref = safeHttpUrl(device.verificationUri)
     return (
       <div className="space-y-3 rounded-lg border border-border px-4 py-4">
         <p className="text-sm text-muted-foreground">Enter this code on GitHub to connect Astonish:</p>
@@ -196,12 +198,16 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
             {copied ? 'Copied' : 'Copy'}
           </Button>
         </div>
-        <Button asChild className="w-full">
-          <a href={device.verificationUri} target="_blank" rel="noopener noreferrer">
-            <ExternalLink aria-hidden />
-            Open {device.verificationUri.replace(/^https?:\/\//, '')}
-          </a>
-        </Button>
+        {verificationHref ? (
+          <Button asChild className="w-full">
+            <a href={verificationHref} target="_blank" rel="noopener noreferrer">
+              <ExternalLink aria-hidden />
+              Open {verificationHref.replace(/^https?:\/\//, '')}
+            </a>
+          </Button>
+        ) : (
+          <p className="text-center text-sm text-muted-foreground" data-testid="github-verification-uri">{device.verificationUri}</p>
+        )}
         <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
           <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
           Waiting for approval…

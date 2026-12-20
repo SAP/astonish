@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 type codeRefreshEnv struct {
@@ -116,5 +117,44 @@ func TestCodeRefreshSessionStartTriggersCheck(t *testing.T) {
 	}
 	if e.heads.Load() == calls {
 		t.Fatal("session start did not check the project")
+	}
+}
+
+// A setup change written while the remote head is being read survives the
+// refresh: the refresh writes only remote_sha and checked_at.
+func TestCodeRefreshDoesNotOverwriteConcurrentUpdate(t *testing.T) {
+	e, p := newCodeRefreshEnv(t)
+	head := strings.Repeat("c", 40)
+	stale, err := e.projects.GetProject(context.Background(), p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := codeHostRemoteHeadFn
+	codeHostRemoteHeadFn = func(ctx context.Context, url, branch, token string) (string, error) {
+		cur, err := e.projects.GetProject(ctx, p.ID)
+		if err != nil {
+			return "", err
+		}
+		cur.Setup.SetStep(store.CodeSetupUnderstand, store.CodeSetupStepState{Status: store.CodeSetupDone, Note: "concurrent"})
+		if err := e.projects.UpdateProject(ctx, cur); err != nil {
+			return "", err
+		}
+		if _, err := inner(ctx, url, branch, token); err != nil {
+			return "", err
+		}
+		return head, nil
+	}
+	if err := codeRefreshProject(context.Background(), e.projects, e.pool, stale, codeProjectTestToken); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	got, err := e.projects.GetProject(context.Background(), p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := got.Setup.Step(store.CodeSetupUnderstand); st.Status != store.CodeSetupDone || st.Note != "concurrent" {
+		t.Fatalf("concurrent setup change lost: %+v", st)
+	}
+	if got.RemoteSHA != head || got.CheckedAt == nil {
+		t.Fatalf("remote not recorded: sha=%q checked=%v", got.RemoteSHA, got.CheckedAt)
 	}
 }

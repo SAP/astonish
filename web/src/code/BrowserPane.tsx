@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Monitor, MonitorOff, Play, RotateCcw } from 'lucide-react'
 
-import { fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
+import { CodeApiError, fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -43,6 +43,17 @@ export function viewerUrlFor(proxyUrl: string, origin = window.location.origin):
 const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' && s.view_available
 
 /**
+ * Message for a status failure that retrying will not fix (the caller may not
+ * view this session's browser, or the endpoint rejects the request), or null
+ * for a transient failure (network, 5xx) that the poll keeps retrying.
+ */
+export function persistentStatusError(err: unknown): string | null {
+  if (!(err instanceof CodeApiError) || err.status < 400 || err.status >= 500) return null
+  if (err.status === 401 || err.status === 403) return "You can't view this browser."
+  return err.message || `The browser status is unavailable (HTTP ${err.status}).`
+}
+
+/**
  * Compute pane: the session container's desktop. The browser in it is the
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
@@ -53,33 +64,72 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
   const [error, setError] = useState<string | null>(null)
   const [shown, setShown] = useState(false)
   const [reload, setReload] = useState(0)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const [forSession, setForSession] = useState(sessionId)
+  /**
+   * Request generation: bumped when the session changes and when a launch
+   * starts and finishes. A response is applied only while the generation it
+   * was issued under is current, so a status poll that overlapped a launch (or
+   * a reply for a previous session) cannot overwrite newer state.
+   */
+  const generation = useRef(0)
+
+  // A different session: drop the previous session's state (render-time reset).
+  if (forSession !== sessionId) {
+    setForSession(sessionId)
+    setStatus(null)
+    setError(null)
+    setStatusError(null)
+    setShown(false)
+    setStarting(false)
+  }
+  useLayoutEffect(() => { generation.current += 1 }, [sessionId])
 
   const launch = async () => {
+    const gen = ++generation.current
     setStarting(true)
     setError(null)
     try {
       const next = await api.start(sessionId)
+      if (gen !== generation.current) return
       setStatus(next)
+      setStatusError(null)
       setShown(true)
     } catch (err) {
+      if (gen !== generation.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setStarting(false)
+      if (gen === generation.current) {
+        generation.current += 1
+        setStarting(false)
+      }
     }
   }
+
+  /** Reads the status; applies it only if no launch or session change happened meanwhile. */
+  const readStatus = (onStatus?: (next: CodeBrowserStatus) => void) => {
+    const gen = generation.current
+    api.status(sessionId)
+      .then(next => {
+        if (gen !== generation.current) return
+        setStatus(next)
+        setStatusError(null)
+        onStatus?.(next)
+      })
+      .catch((err: unknown) => {
+        if (gen !== generation.current) return
+        // Transient failures keep the last state; the poll retries.
+        const message = persistentStatusError(err)
+        if (message) setStatusError(message)
+      })
+  }
+  const readStatusRef = useRef(readStatus)
+  useLayoutEffect(() => { readStatusRef.current = readStatus })
 
   // Read the current state when the pane opens (never starts the browser).
   useEffect(() => {
     if (!visible || !running) return
-    let cancelled = false
-    api.status(sessionId)
-      .then(next => {
-        if (cancelled) return
-        setStatus(next)
-        if (isRunning(next)) setShown(true)
-      })
-      .catch(() => { /* status is best effort */ })
-    return () => { cancelled = true }
+    readStatusRef.current(next => { if (isRunning(next)) setShown(true) })
   }, [api, sessionId, visible, running])
 
   // The agent used a browser tool: show its browser.
@@ -90,16 +140,13 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
   // Follow the browser while the pane is visible (idle release, agent restarts).
   useEffect(() => {
     if (!visible || !running) return
-    let cancelled = false
-    const timer = window.setInterval(() => {
-      api.status(sessionId).then(next => { if (!cancelled) setStatus(next) }).catch(() => { /* keep the last state */ })
-    }, POLL_MS)
-    return () => { cancelled = true; window.clearInterval(timer) }
+    const timer = window.setInterval(() => { readStatusRef.current() }, POLL_MS)
+    return () => { window.clearInterval(timer) }
   }, [api, sessionId, visible, running])
 
   const live = isRunning(status)
   const viewer = useMemo(() => (live && status?.proxy_url ? viewerUrlFor(status.proxy_url) : ''), [live, status?.proxy_url])
-  const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : (status?.state && status.state !== 'running' ? status.state : 'not started')
+  const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : statusError ? 'unavailable' : (status?.state && status.state !== 'running' ? status.state : 'not started')
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -110,7 +157,7 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
           <span className="font-normal text-muted-foreground" data-testid="browser-state">· {stateLabel}</span>
         </span>
         <div className="ml-auto flex items-center gap-1">
-          {running && !live && (
+          {running && !live && !statusError && (
             <Button size="sm" onClick={() => { void launch() }} disabled={starting}>
               {starting ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />} Launch browser
             </Button>
@@ -150,6 +197,11 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
             </>
           ) : starting ? (
             <p className="text-sm font-medium text-foreground">Starting the container browser…</p>
+          ) : statusError && !live ? (
+            <>
+              <p className="text-sm font-medium text-foreground">Browser unavailable</p>
+              <p className="max-w-sm break-words text-xs text-destructive" role="alert" data-testid="browser-status-error">{statusError}</p>
+            </>
           ) : live ? (
             <>
               <p className="text-sm font-medium text-foreground">The browser is running</p>

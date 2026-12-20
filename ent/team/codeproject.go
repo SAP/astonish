@@ -43,8 +43,6 @@ type CodeProject struct {
 	SetupState map[string]interface{} `json:"setup_state,omitempty"`
 	// Resources holds the value of the "resources" field.
 	Resources map[string]interface{} `json:"resources,omitempty"`
-	// RecipeRevision holds the value of the "recipe_revision" field.
-	RecipeRevision int `json:"recipe_revision,omitempty"`
 	// SecretRequirements holds the value of the "secret_requirements" field.
 	SecretRequirements []map[string]interface{} `json:"secret_requirements,omitempty"`
 	// Status holds the value of the "status" field.
@@ -75,7 +73,7 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case codeproject.FieldPrivate:
 			values[i] = new(sql.NullBool)
-		case codeproject.FieldCurrentEnv, codeproject.FieldRecipeRevision:
+		case codeproject.FieldCurrentEnv:
 			values[i] = new(sql.NullInt64)
 		case codeproject.FieldSlug, codeproject.FieldName, codeproject.FieldRepoOwner, codeproject.FieldRepoName, codeproject.FieldRepoURL, codeproject.FieldCloneURL, codeproject.FieldDefaultBranch, codeproject.FieldStatus, codeproject.FieldSource, codeproject.FieldRemoteSha, codeproject.FieldOriginSessionID, codeproject.FieldCreatedBy:
 			values[i] = new(sql.NullString)
@@ -181,12 +179,6 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &_m.Resources); err != nil {
 					return fmt.Errorf("unmarshal field resources: %w", err)
 				}
-			}
-		case codeproject.FieldRecipeRevision:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field recipe_revision", values[i])
-			} else if value.Valid {
-				_m.RecipeRevision = int(value.Int64)
 			}
 		case codeproject.FieldSecretRequirements:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -316,9 +308,6 @@ func (_m *CodeProject) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("resources=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Resources))
-	builder.WriteString(", ")
-	builder.WriteString("recipe_revision=")
-	builder.WriteString(fmt.Sprintf("%v", _m.RecipeRevision))
 	builder.WriteString(", ")
 	builder.WriteString("secret_requirements=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SecretRequirements))

@@ -212,9 +212,6 @@ func TestCodeSetupStartStepCreatesSession(t *testing.T) {
 	if _, ok := e.sessionFile(out.Session.ID, "/root/.astonish/project/env.yaml"); ok {
 		t.Fatal("env.yaml pushed to the session")
 	}
-	if cur, _ := e.projects.GetProject(context.Background(), p.ID); cur.RecipeRevision != 0 {
-		t.Fatalf("recipe revision %d", cur.RecipeRevision)
-	}
 	// The understand step still gets its own branch.
 	und := e.start(t, p.ID, store.CodeSetupUnderstand)
 	if want := "astonish/understand-" + und.Session.ID[:8]; codeSetupStepView(e.getProject(t, p.ID), store.CodeSetupUnderstand).Branch != want {
@@ -354,7 +351,7 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	e.withServices("web")
 	e.saveEnv(t, p.ID, sid)
 	got := e.waitProject(t, p.ID, store.CodeProjectReady)
-	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven || got.Envs[0].RecipeRevision != 0 {
+	if got.CurrentEnv != 1 || got.Pipeline != store.CodeJobEnvironment || len(got.Envs) != 1 || got.Envs[0].Status != store.CodeEnvProven {
 		t.Fatalf("project %+v", got)
 	}
 	if len(got.Steps) != 3 || got.Steps[0].ID != store.CodeStepSnapshot || !strings.Contains(got.Reason, "Saved from session "+sid[:8]) {
@@ -368,11 +365,8 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	if len(ev.LayerChain) != 2 || ev.LayerChain[0] != "@base" || ev.LayerChain[1] != "layer-1" || ev.CommitSHA != strings.Repeat("d", 40) {
 		t.Fatalf("env v1 %+v", ev)
 	}
-	// A leftover start script in the session is ignored: no revision is
-	// stored and the prover runs nothing.
-	if revs, _ := e.projects.ListRecipeRevisions(context.Background(), p.ID); len(revs) != 0 {
-		t.Fatalf("start-script revisions %d", len(revs))
-	}
+	// A leftover start script in the session is ignored: the prover runs
+	// nothing.
 	e.mu2.Lock()
 	if len(e.proveOpts) != 1 {
 		e.mu2.Unlock()
@@ -406,8 +400,8 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	e.gh.mu.Lock()
 	pulls := len(e.gh.pulls)
 	e.gh.mu.Unlock()
-	if pulls != 0 || got.PR != nil {
-		t.Fatalf("pull requests %d / %+v", pulls, got.PR)
+	if pulls != 0 {
+		t.Fatalf("pull requests %d", pulls)
 	}
 	if st := codeSetupStepView(got, store.CodeSetupEnvironment); st.Status != store.CodeSetupDone || st.CompletedAt == nil || st.Branch != "" {
 		t.Fatalf("environment step %+v", st)
@@ -423,7 +417,7 @@ func TestCodeEnvironmentSaveSnapshotsSessionWithoutGit(t *testing.T) {
 	e.saveEnv(t, p.ID, plain.ID)
 	got = e.waitProject(t, p.ID, store.CodeProjectReady)
 	v2, _ := e.projects.GetEnvVersion(context.Background(), p.ID, 2)
-	if got.CurrentEnv != 2 || len(v2.LayerChain) != 3 || v2.LayerChain[1] != "layer-1" || v2.LayerChain[2] != "layer-2" || v2.RecipeRevision != 0 {
+	if got.CurrentEnv != 2 || len(v2.LayerChain) != 3 || v2.LayerChain[1] != "layer-1" || v2.LayerChain[2] != "layer-2" {
 		t.Fatalf("env v2 %+v (project %+v)", v2, got)
 	}
 }

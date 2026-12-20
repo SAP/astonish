@@ -73,7 +73,6 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 // codeRefreshProject records the default branch tip of p. It never starts
 // a job.
 func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, p *store.CodeProject, token string) error {
-	_ = pool
 	if p.CloneURL == "" || !codeRebuildable(p) || codeJobRunning(p.ID) {
 		return nil
 	}
@@ -85,13 +84,9 @@ func codeRefreshProject(ctx context.Context, ps store.CodeProjectStore, pool san
 	if err != nil {
 		return fmt.Errorf("read %s: %w", branch, err)
 	}
-	cur, err := ps.GetProject(ctx, p.ID)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	cur.RemoteSHA, cur.CheckedAt = head, &now
-	return ps.UpdateProject(ctx, cur)
+	// Write only remote_sha/checked_at: a full UpdateProject here would
+	// overwrite setup or publish changes made while the head was read.
+	return ps.SetProjectRemote(ctx, p.ID, head, time.Now().UTC())
 }
 
 // codeSessionStartRefresh records p's branch tip in the background when a

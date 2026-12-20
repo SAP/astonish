@@ -39,8 +39,6 @@ const (
 	FieldSetupState = "setup_state"
 	// FieldResources holds the string denoting the resources field in the database.
 	FieldResources = "resources"
-	// FieldRecipeRevision holds the string denoting the recipe_revision field in the database.
-	FieldRecipeRevision = "recipe_revision"
 	// FieldSecretRequirements holds the string denoting the secret_requirements field in the database.
 	FieldSecretRequirements = "secret_requirements"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -78,7 +76,6 @@ var Columns = []string{
 	FieldPublishState,
 	FieldSetupState,
 	FieldResources,
-	FieldRecipeRevision,
 	FieldSecretRequirements,
 	FieldStatus,
 	FieldSource,
@@ -119,8 +116,6 @@ var (
 	DefaultPrivate bool
 	// DefaultCurrentEnv holds the default value on creation for the "current_env" field.
 	DefaultCurrentEnv int
-	// DefaultRecipeRevision holds the default value on creation for the "recipe_revision" field.
-	DefaultRecipeRevision int
 	// DefaultRemoteSha holds the default value on creation for the "remote_sha" field.
 	DefaultRemoteSha string
 	// DefaultCreatedBy holds the default value on creation for the "created_by" field.
@@ -143,10 +138,9 @@ const DefaultStatus = StatusPublishing
 
 // Status values.
 const (
-	StatusPublishing    Status = "publishing"
-	StatusReady         Status = "ready"
-	StatusFailed        Status = "failed"
-	StatusAwaitingMerge Status = "awaiting_merge"
+	StatusPublishing Status = "publishing"
+	StatusReady      Status = "ready"
+	StatusFailed     Status = "failed"
 )
 
 func (s Status) String() string {
@@ -156,7 +150,7 @@ func (s Status) String() string {
 // StatusValidator is a validator for the "status" field enum values. It is called by the builders before save.
 func StatusValidator(s Status) error {
 	switch s {
-	case StatusPublishing, StatusReady, StatusFailed, StatusAwaitingMerge:
+	case StatusPublishing, StatusReady, StatusFailed:
 		return nil
 	default:
 		return fmt.Errorf("codeproject: invalid enum value for status field: %q", s)
@@ -240,11 +234,6 @@ func ByPrivate(opts ...sql.OrderTermOption) OrderOption {
 // ByCurrentEnv orders the results by the current_env field.
 func ByCurrentEnv(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldCurrentEnv, opts...).ToFunc()
-}
-
-// ByRecipeRevision orders the results by the recipe_revision field.
-func ByRecipeRevision(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRecipeRevision, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.

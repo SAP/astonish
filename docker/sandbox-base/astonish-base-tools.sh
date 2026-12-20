@@ -15,9 +15,32 @@ amd64)
   run 'apt-get update'
   run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io'
   run 'apt-get remove -y apparmor'
-  run 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash -'
+  run 'set -e
+mkdir -p /etc/apt/keyrings
+curl -fsSL -o /tmp/nodesource-repo.gpg.key https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+echo '\''b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d  /tmp/nodesource-repo.gpg.key'\'' | sha256sum -c -
+gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg /tmp/nodesource-repo.gpg.key
+rm -f /tmp/nodesource-repo.gpg.key
+echo '\''deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main'\'' > /etc/apt/sources.list.d/nodesource.list
+printf '\''Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n'\'' > /etc/apt/preferences.d/nodejs
+apt-get update'
   run 'apt-get install -y nodejs'
-  run 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+  run 'set -e
+case "$(uname -m)" in
+  aarch64) t=aarch64-unknown-linux-gnu; s=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;;
+  x86_64) t=x86_64-unknown-linux-gnu; s=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;;
+  *) echo "uv: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+f=uv-$t.tar.gz
+curl -fsSL -o /tmp/$f https://github.com/astral-sh/uv/releases/download/0.14.0/$f
+echo "$s  /tmp/$f" | sha256sum -c -
+tar -xzf /tmp/$f -C /tmp
+install -m 0755 /tmp/uv-$t/uv /tmp/uv-$t/uvx /usr/local/bin/
+mkdir -p /root/.local/bin
+ln -sf /usr/local/bin/uv /root/.local/bin/uv
+ln -sf /usr/local/bin/uvx /root/.local/bin/uvx
+rm -rf /tmp/$f /tmp/uv-$t
+uv --version'
   run 'echo '\''astonish-template-ready'\'' > /etc/astonish-overlay-ok'
   run 'apt-get clean'
   run 'rm -rf /var/lib/apt/lists/*'
@@ -25,6 +48,7 @@ amd64)
   run 'apt-get install -y chromium fonts-liberation fonts-noto-color-emoji xdg-utils libglib2.0-0 libnss3 libatk-bridge2.0-0 libx11-xcb1 libxcomposite1 libxrandr2 libgbm1 libasound2 libjpeg62-turbo libwebp-dev libssl3 xfonts-base xfonts-75dpi xfonts-100dpi x11-xserver-utils x11-utils openssl socat ffmpeg wget ca-certificates'
   run 'id browser >/dev/null 2>&1 || useradd -m -s /bin/bash browser'
   run 'wget -q -O /tmp/kasmvnc.deb https://github.com/kasmtech/KasmVNC/releases/download/v1.4.0/kasmvncserver_bookworm_1.4.0_amd64.deb'
+  run 'echo '\''a059b9db8d93a7d8bb753e9cf2b119b132c8cf0d832b549a1287b81be68e956a  /tmp/kasmvnc.deb'\'' | sha256sum -c -'
   run 'apt-get install -y /tmp/kasmvnc.deb'
   run 'rm -f /tmp/kasmvnc.deb'
   run 'install -d -o browser -g browser -m 755 /home/browser/.vnc'
@@ -74,9 +98,32 @@ arm64)
   run 'apt-get update'
   run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io'
   run 'apt-get remove -y apparmor'
-  run 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash -'
+  run 'set -e
+mkdir -p /etc/apt/keyrings
+curl -fsSL -o /tmp/nodesource-repo.gpg.key https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+echo '\''b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d  /tmp/nodesource-repo.gpg.key'\'' | sha256sum -c -
+gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg /tmp/nodesource-repo.gpg.key
+rm -f /tmp/nodesource-repo.gpg.key
+echo '\''deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main'\'' > /etc/apt/sources.list.d/nodesource.list
+printf '\''Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n'\'' > /etc/apt/preferences.d/nodejs
+apt-get update'
   run 'apt-get install -y nodejs'
-  run 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+  run 'set -e
+case "$(uname -m)" in
+  aarch64) t=aarch64-unknown-linux-gnu; s=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;;
+  x86_64) t=x86_64-unknown-linux-gnu; s=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;;
+  *) echo "uv: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+f=uv-$t.tar.gz
+curl -fsSL -o /tmp/$f https://github.com/astral-sh/uv/releases/download/0.14.0/$f
+echo "$s  /tmp/$f" | sha256sum -c -
+tar -xzf /tmp/$f -C /tmp
+install -m 0755 /tmp/uv-$t/uv /tmp/uv-$t/uvx /usr/local/bin/
+mkdir -p /root/.local/bin
+ln -sf /usr/local/bin/uv /root/.local/bin/uv
+ln -sf /usr/local/bin/uvx /root/.local/bin/uvx
+rm -rf /tmp/$f /tmp/uv-$t
+uv --version'
   run 'echo '\''astonish-template-ready'\'' > /etc/astonish-overlay-ok'
   run 'apt-get clean'
   run 'rm -rf /var/lib/apt/lists/*'
@@ -84,6 +131,7 @@ arm64)
   run 'apt-get install -y chromium fonts-liberation fonts-noto-color-emoji xdg-utils libglib2.0-0 libnss3 libatk-bridge2.0-0 libx11-xcb1 libxcomposite1 libxrandr2 libgbm1 libasound2 libjpeg62-turbo libwebp-dev libssl3 xfonts-base xfonts-75dpi xfonts-100dpi x11-xserver-utils x11-utils openssl socat ffmpeg wget ca-certificates'
   run 'id browser >/dev/null 2>&1 || useradd -m -s /bin/bash browser'
   run 'wget -q -O /tmp/kasmvnc.deb https://github.com/kasmtech/KasmVNC/releases/download/v1.4.0/kasmvncserver_bookworm_1.4.0_arm64.deb'
+  run 'echo '\''8e2e7abdde000587fc1d07437db2c71339134b351a166bbeaf12aab59f910dae  /tmp/kasmvnc.deb'\'' | sha256sum -c -'
   run 'apt-get install -y /tmp/kasmvnc.deb'
   run 'rm -f /tmp/kasmvnc.deb'
   run 'install -d -o browser -g browser -m 755 /home/browser/.vnc'

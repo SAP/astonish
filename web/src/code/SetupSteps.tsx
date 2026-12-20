@@ -4,6 +4,7 @@ import type { CodeProject, CodeSetupAdvice, CodeSetupStep, CodeSetupStepId } fro
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { safeHttpUrl } from './safeUrl'
 
 export interface SetupStepsProps {
   project: CodeProject
@@ -93,11 +94,13 @@ export default function SetupSteps({ project, onStart, onOpenSession, starting =
                   {(step.branch || step.prUrl) && (
                     <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       {step.branch && <span className="inline-flex items-center gap-1 font-mono"><GitBranch className="size-3" aria-hidden />{step.branch}</span>}
-                      {step.prUrl && (
-                        <a href={step.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline" data-testid={`setup-step-pr-${step.id}`}>
+                      {step.prUrl && (safeHttpUrl(step.prUrl) ? (
+                        <a href={safeHttpUrl(step.prUrl)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-primary hover:underline" data-testid={`setup-step-pr-${step.id}`}>
                           Pull request{step.prNumber ? ` #${step.prNumber}` : ''} <ExternalLink className="size-3" aria-hidden />
                         </a>
-                      )}
+                      ) : (
+                        <span className="font-medium" data-testid={`setup-step-pr-${step.id}`}>Pull request{step.prNumber ? ` #${step.prNumber}` : ''}</span>
+                      ))}
                     </p>
                   )}
                 </div>

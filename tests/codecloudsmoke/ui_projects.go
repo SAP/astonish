@@ -9,7 +9,7 @@ import (
 // The ui-projects stage proves the served Studio bundle ships the Code
 // Projects UI: the Publish to GitHub entry point, the publish pipeline, the
 // #/code/p/:projectId route, the Environment versions card, the
-// Get started setup steps, the setup banner and the Import repository page.
+// Get started setup steps, the header Save as environment and the Import repository page.
 // Like the ui stage it follows index.html's
 // entry scripts and every JS chunk they import until all markers are found.
 func init() { register("ui-projects", uiProjectsStage) }
@@ -22,7 +22,7 @@ var uiProjectsMarkers = []string{
 	"Get started",
 	"Set up the environment",
 	"Save as environment",
-	"setup-banner",
+	"header-save-env",
 	"Not needed for this repo",
 }
 

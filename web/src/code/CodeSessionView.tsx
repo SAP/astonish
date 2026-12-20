@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeProject, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
@@ -16,9 +16,9 @@ import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
 import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
-import SetupBanner from './SetupBanner'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
+import useSetupStep from './useSetupStep'
 
 export interface CodeSessionViewProps {
   session: CodeSession
@@ -86,16 +86,12 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }, [session.id])
 
   const [refreshSignal, setRefreshSignal] = useState(0)
-  // Pinned Makefile targets of the bound project (header Run buttons).
-  const [pinned, setPinned] = useState<string[]>([])
   const projectId = session.projectId
-  const reloadPins = useCallback(() => {
-    if (!projectId) return
-    getCodeProject(projectId)
-      .then(p => setPinned(p.pinnedTargets ?? []))
-      .catch(() => { /* keep the last pins */ })
-  }, [projectId])
-  useEffect(() => { reloadPins() }, [reloadPins])
+  // Setup step and environment-save state of the bound project (header).
+  const setup = useSetupStep(projectId, session.id, refreshSignal)
+  // Pinned Makefile targets of the bound project (header Run control).
+  const [pinned, setPinned] = useState<string[]>([])
+  useEffect(() => { if (setup.project) setPinned(setup.project.pinnedTargets ?? []) }, [setup.project])
   // Git state changed in the Git tab or by header push/pull: refresh the other.
   const [gitSignal, setGitSignal] = useState(0)
   const bumpGit = useCallback(() => setGitSignal(n => n + 1), [])
@@ -236,15 +232,28 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
           </span>
         )}
         {bound && !paused && (
-          <PinnedTargets sessionId={session.id} pinned={pinned} disabled={!running} onRan={() => setRefreshSignal(n => n + 1)} />
+          <PinnedTargets sessionId={session.id} projectId={projectId} pinned={pinned} disabled={!running} onRan={() => setRefreshSignal(n => n + 1)} />
         )}
-        {bound && !paused && (
+        {bound && !paused && setup.step && setup.step.id !== 'environment' && (
+          setup.step.status === 'done' ? (
+            <span className="inline-flex items-center gap-1 text-xs text-[color:var(--success)]" data-testid="header-step-done"><Check className="size-3.5" aria-hidden /> Step done</span>
+          ) : (
+            <Button size="sm" variant="outline" onClick={() => { void setup.markDone() }} disabled={setup.busy || chat.isStreaming} title={chat.isStreaming ? 'Wait for the agent to finish' : `Mark "${setup.step.title}" done`}>
+              {setup.busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Check className="size-3.5" aria-hidden />} Mark step done
+            </Button>
+          )
+        )}
+        {bound && !paused && (setup.saving ? (
+          <span className="inline-flex max-w-xs items-center gap-1 truncate text-xs text-muted-foreground" data-testid="header-env-saving" title={setup.savingLabel}>
+            <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden /> <span className="truncate">{setup.savingLabel}</span>
+          </span>
+        ) : (
           <span title={chat.isStreaming ? 'Wait for the agent to finish' : !running ? 'Wait for the session to start' : 'Save a snapshot of this session as the project environment'}>
-            <Button size="sm" variant="ghost" onClick={() => setSaveEnvOpen(true)} disabled={chat.isStreaming || !running || busy !== null} data-testid="header-save-env">
-              <Camera className="size-3.5" aria-hidden /> Save as environment
+            <Button size="sm" variant={setup.step?.id === 'environment' && setup.step.status !== 'done' ? 'outline' : 'ghost'} onClick={() => setSaveEnvOpen(true)} disabled={chat.isStreaming || !running || busy !== null} data-testid="header-save-env">
+              <Camera className="size-3.5" aria-hidden /> {setup.step?.id === 'environment' && setup.step.status === 'done' ? 'Save again' : 'Save as environment'}
             </Button>
           </span>
-        )}
+        ))}
         {bound && !paused && (
           <GitSyncControls sessionId={session.id} refreshSignal={refreshSignal + gitSignal} disabled={chat.isStreaming} onSynced={bumpGit} />
         )}
@@ -290,11 +299,23 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
           sessionId={session.id}
           open={saveEnvOpen}
           onOpenChange={setSaveEnvOpen}
-          onSaved={() => { onChanged(); setRefreshSignal(n => n + 1) }}
+          onSaved={next => { setup.onSaved(next); onChanged(); setRefreshSignal(n => n + 1) }}
         />
       )}
-      {bound && session.projectId && (
-        <SetupBanner sessionId={session.id} projectId={session.projectId} refreshSignal={refreshSignal} streaming={chat.isStreaming} />
+      {bound && (setup.failure || setup.note || setup.error) && (
+        <div className="flex items-start gap-1.5 border-b border-border px-4 py-1.5 text-xs" data-testid="session-notice" role={setup.failure || setup.error ? 'alert' : 'status'}>
+          {setup.failure ? (
+            <span className="text-destructive" data-testid="env-save-failed">
+              <AlertCircle className="mr-1 inline size-3.5 align-[-2px]" aria-hidden />
+              Save as environment — {setup.failure.label} failed: {setup.failure.error}.{' '}
+              <a href={`#${buildPath('code', { projectId: session.projectId })}`} className="font-medium underline">Details</a>
+            </span>
+          ) : setup.error ? (
+            <span className="text-destructive">{setup.error}</span>
+          ) : (
+            <span className="text-muted-foreground" data-testid="setup-step-note">{setup.note}</span>
+          )}
+        </div>
       )}
       {paused && (
         <div className="flex items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground" role="status">

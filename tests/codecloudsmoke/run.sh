@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Start a fresh Astonish daemon from this checkout and run the Code Cloud smoke
-# harness against it. Never touches a daemon the user already runs.
+# harness against it. Never touches a daemon the user already runs, nor its
+# data: the throwaway daemon gets its own config and data directories (its
+# own database, sessions and credential store), so test sign-ins never
+# replace the user's GitHub connection.
 #
 # Usage: bash tests/codecloudsmoke/run.sh <stages|all>
 #   ASTONISH_CC_PORT  port for the throwaway daemon (default 9494)
+#   ASTONISH_CC_KEEP  1 keeps the throwaway config/data directory
 set -euo pipefail
 
 STAGES="${1:-all}"
@@ -98,7 +102,31 @@ esac
 # commits within seconds.
 export ASTONISH_CODE_REFRESH_INTERVAL="${ASTONISH_CODE_REFRESH_INTERVAL:-5s}"
 
-"$BIN" daemon run --port "$PORT" >"$LOG" 2>&1 &
+# Isolated state for the throwaway daemon. The config is the user's
+# config.yaml (providers, sandbox and file-service settings) without the
+# single-user identity, which only exists in the user's own database. Sandbox
+# layers and the Docker file service stay shared (read-mostly, reused).
+STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/astonish-cc-state.XXXXXX")"
+USER_CONFIG_DIR="${ASTONISH_CC_USER_CONFIG_DIR:-}"
+if [ -z "$USER_CONFIG_DIR" ]; then
+  if [ "$(uname)" = "Darwin" ]; then
+    USER_CONFIG_DIR="$HOME/Library/Application Support/astonish"
+  else
+    USER_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/astonish"
+  fi
+fi
+mkdir -p "$STATE_DIR/config/astonish" "$STATE_DIR/data"
+if [ -f "$USER_CONFIG_DIR/config.yaml" ]; then
+  grep -v -E '^[[:space:]]*single_user_email:' "$USER_CONFIG_DIR/config.yaml" >"$STATE_DIR/config/astonish/config.yaml"
+fi
+# Reuse the downloaded embedding model instead of fetching it every run.
+if [ -d "$USER_CONFIG_DIR/models" ]; then
+  ln -s "$USER_CONFIG_DIR/models" "$STATE_DIR/config/astonish/models"
+fi
+LOG="$STATE_DIR/config/astonish/logs/daemon.log"
+
+XDG_CONFIG_HOME="$STATE_DIR/config" ASTONISH_DATA_DIR="$STATE_DIR/data" \
+  "$BIN" daemon run --port "$PORT" >"${TMPDIR:-/tmp}/astonish-codecloud.out" 2>&1 &
 DAEMON_PID=$!
 cleanup() {
   status=$?
@@ -116,6 +144,11 @@ cleanup() {
     echo "--- daemon log (tail) ---" >&2
     tail -n 60 "$LOG" >&2 || true
   fi
+  if [ "${ASTONISH_CC_KEEP:-}" = "1" ]; then
+    echo "kept throwaway state in $STATE_DIR" >&2
+  else
+    rm -rf "$STATE_DIR"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -130,5 +163,20 @@ for _ in $(seq 1 90); do
   fi
   sleep 1
 done
+
+# Sessions boot from the base sandbox the user configured (git, toolchains):
+# copy its @base top layer record (the layer files stay shared) into the
+# throwaway database. Without one, sessions use the plain @base image.
+USER_DATA_DIR="${ASTONISH_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/astonish}"
+if command -v sqlite3 >/dev/null 2>&1 && [ -f "$USER_DATA_DIR/platform.db" ]; then
+  sqlite3 "$STATE_DIR/data/platform.db" "
+    ATTACH '$USER_DATA_DIR/platform.db' AS u;
+    INSERT OR IGNORE INTO sandbox_layers SELECT * FROM u.sandbox_layers
+      WHERE layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global');
+    UPDATE sandbox_templates SET top_layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global')
+      WHERE slug='base' AND scope='global'
+        AND EXISTS (SELECT 1 FROM sandbox_layers WHERE layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global'));
+  " || echo "warning: could not copy the configured base sandbox; sessions use plain @base" >&2
+fi
 
 go run ./tests/codecloudsmoke -base "http://localhost:${PORT}" -stages "$STAGES"

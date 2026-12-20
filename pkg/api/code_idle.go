@@ -1,0 +1,247 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// Code Cloud idle pause.
+//
+// The sandbox container is discardable; the data is not. A session nobody
+// uses gives its compute back: the daemon's idle sweep (CodeCloudIdleSweep,
+// driven by pkg/daemon) pauses sessions whose sandbox record has not seen
+// activity for the configured limit, through the same path as the Pause
+// button (codePauseSession). Activity is real use only — agent turns,
+// terminal traffic, preview traffic, git and explicit target/service
+// actions — recorded durably in the sandbox session's LastActiveAt
+// (throttled). Studio's background polling never counts.
+
+// codeActivityWriteMax caps how often activity is written durably.
+const codeActivityWriteMax = 30 * time.Second
+
+// codeActivityWriteEvery is the write throttle: codeActivityWriteMax, or a
+// sixth of a shorter idle limit (SetCodeCloudIdleLimit) so a session in use
+// is always touched well within the limit.
+var codeActivityWriteEvery = codeActivityWriteMax
+
+// SetCodeCloudIdleLimit tells the activity tracker the daemon's idle limit.
+func SetCodeCloudIdleLimit(limit time.Duration) {
+	if limit > 0 && limit/6 < codeActivityWriteMax {
+		codeActivityWriteEvery = max(limit/6, time.Second)
+		return
+	}
+	codeActivityWriteEvery = codeActivityWriteMax
+}
+
+var (
+	codeActivity    sync.Map // sessionID -> time.Time of the last durable write
+	codeActivityNow = time.Now
+	// codeIdlePaused records sessions the sweep paused (process-local).
+	codeIdlePaused sync.Map // sessionID -> codeIdlePause
+	// codeResuming marks sessions with a resume in progress.
+	codeResuming sync.Map // sessionID -> bool
+)
+
+type codeIdlePause struct {
+	At    time.Time
+	Limit time.Duration
+}
+
+func codeActivityDue(id string, force bool) bool {
+	if id == "" {
+		return false
+	}
+	now := codeActivityNow()
+	if !force {
+		if v, ok := codeActivity.Load(id); ok && now.Sub(v.(time.Time)) < codeActivityWriteEvery {
+			return false
+		}
+	}
+	codeActivity.Store(id, now)
+	return true
+}
+
+// codeTouchActivityFn records activity in a registry (replaced in tests).
+var codeTouchActivityFn = func(reg *sandbox.SessionRegistry, id string) {
+	if reg != nil {
+		reg.TouchActivity(id)
+	}
+}
+
+// codeTouchActivity records real use of a session (at most one durable
+// write per codeActivityWriteEvery).
+func codeTouchActivity(r *http.Request, id string) {
+	if !codeActivityDue(id, false) {
+		return
+	}
+	reg, err := sandboxSessionRegistryForRequest(r)
+	if err != nil {
+		slog.Debug("code activity: registry", "session", id, "error", err)
+		return
+	}
+	codeTouchActivityFn(reg, id)
+}
+
+// codeTouchActivityReg is codeTouchActivity for a captured registry; force
+// bypasses the throttle.
+func codeTouchActivityReg(reg *sandbox.SessionRegistry, id string, force bool) {
+	if !codeActivityDue(id, force) {
+		return
+	}
+	codeTouchActivityFn(reg, id)
+}
+
+func codeForgetActivity(id string) {
+	codeActivity.Delete(id)
+	codeIdlePaused.Delete(id)
+}
+
+// codeTurnActivity keeps a running agent turn's session active: a touch
+// at start, every minute while the runner works, and at the end.
+func codeTurnActivity(r *http.Request, id string, done func() bool) {
+	reg, err := sandboxSessionRegistryForRequest(r)
+	if err != nil || reg == nil {
+		return
+	}
+	codeTouchActivityReg(reg, id, true)
+	go func() {
+		t := time.NewTicker(codeTurnHeartbeat)
+		defer t.Stop()
+		for range t.C {
+			if done() {
+				codeTouchActivityReg(reg, id, true)
+				return
+			}
+			codeTouchActivityReg(reg, id, true)
+		}
+	}()
+}
+
+var codeTurnHeartbeat = time.Minute
+
+// codePauseSession stops a session's container and keeps its data: the
+// running Makefile targets are marked (resume restarts them), previews are
+// released and the session browser is reset. Used by the Pause button and
+// the idle sweep.
+func codePauseSession(ctx context.Context, pool sandbox.ToolNodePool, id, container, token string) error {
+	backend := pool.GetBackend()
+	if st, err := backend.SessionState(ctx, id); err == nil && st == sandbox.SessionStateRunning {
+		codeMarkResumeTargets(ctx, backend, id, token)
+	}
+	if err := backend.StopSession(ctx, id); err != nil {
+		return err
+	}
+	releaseCodePreviews(id, container, false)
+	if shared := sandbox.SessionDialBackend(backend.Kind()); shared != nil {
+		sandbox.ResetSessionBrowser(shared, id)
+	}
+	sandbox.ResetSessionBrowser(backend, id)
+	return nil
+}
+
+// codeApplyIdlePause adds the idle-pause reason to a paused session view.
+func codeApplyIdlePause(resp *CodeSessionResponse) {
+	if resp.Status != CodeSessionPaused {
+		return
+	}
+	v, ok := codeIdlePaused.Load(resp.ID)
+	if !ok {
+		return
+	}
+	p := v.(codeIdlePause)
+	resp.PausedReason = "idle"
+	resp.PausedAt = p.At.UTC().Format(time.RFC3339)
+	resp.IdleLimitMinutes = int((p.Limit + time.Minute - 1) / time.Minute)
+}
+
+// CodeCloudIdleTarget is one team the idle sweep checks. The context passed
+// with it must carry the team's Services and TenantContext.
+type CodeCloudIdleTarget struct {
+	OrgSlug, TeamSlug string
+	// Sandbox is the team's sandbox session store.
+	Sandbox  store.SandboxSessionStore
+	Projects store.CodeProjectStore
+	// CodeSessionIDs returns the team's Code Cloud chat sessions (id -> owner).
+	CodeSessionIDs func(context.Context) (map[string]string, error)
+	Limit          time.Duration
+}
+
+// CodeCloudIdleSweep pauses the team's Code Cloud sessions that have been
+// idle longer than the limit. Sessions with a running agent turn, a
+// startup in progress or a running project job are never paused.
+func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error) {
+	if t.Sandbox == nil || t.CodeSessionIDs == nil || t.Limit <= 0 {
+		return 0, nil
+	}
+	ids, err := t.CodeSessionIDs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list code sessions: %w", err)
+	}
+	now := codeActivityNow()
+	var (
+		pool   sandbox.ToolNodePool
+		paused int
+		errs   error
+	)
+	for id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		rec, err := t.Sandbox.Get(ctx, id)
+		if err != nil || rec == nil || rec.State != store.SandboxSessionStateRunning {
+			continue
+		}
+		last := rec.LastActiveAt
+		if last.IsZero() {
+			last = rec.UpdatedAt
+		}
+		if last.IsZero() {
+			last = rec.CreatedAt
+		}
+		if now.Sub(last) < t.Limit {
+			continue
+		}
+		if codeRunnerActive(id) {
+			continue
+		}
+		if _, ok := codeResuming.Load(id); ok {
+			continue
+		}
+		if _, running, ok := codeStartup.get(id); ok && running {
+			continue
+		}
+		if t.Projects != nil {
+			if b, _ := t.Projects.GetBinding(ctx, id); b != nil && b.ProjectID != "" && codeJobRunning(b.ProjectID) {
+				continue
+			}
+		}
+		if pool == nil {
+			if pool, err = codeRefreshPoolFn(ctx); err != nil {
+				return paused, errors.Join(errs, err)
+			}
+		}
+		if t.OrgSlug != "" || t.TeamSlug != "" {
+			pool.SetSessionScope(id, t.OrgSlug, t.TeamSlug)
+		}
+		pctx, cancel := context.WithTimeout(ctx, codeProvisionTimeout)
+		err = codePauseSession(pctx, pool, id, rec.ContainerName, "")
+		cancel()
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("pause %s: %w", id, err))
+			continue
+		}
+		codeIdlePaused.Store(id, codeIdlePause{At: now, Limit: t.Limit})
+		codeActivity.Delete(id)
+		paused++
+		slog.Info("code idle: paused session", "session", id, "idle_for", now.Sub(last).Round(time.Second).String(), "limit", t.Limit.String())
+	}
+	return paused, errs
+}

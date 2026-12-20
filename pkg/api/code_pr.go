@@ -253,6 +253,7 @@ func CodeGitPRCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if !codeRequireRunning(w, r, t) {
 		return
 	}
+	codeTouchActivity(r, t.sessionID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeSyncTimeout)
 	defer cancel()
 	unlock := codeSyncLock(t.sessionID)

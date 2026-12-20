@@ -387,6 +387,7 @@ func CodeServicesCreateHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, id)
 	var body struct {
 		Name    string `json:"name"`
 		Command string `json:"command"`
@@ -420,6 +421,7 @@ func CodeServiceActionHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, id)
 	vars := mux.Vars(r)
 	name := vars["name"]
 	if !codeServiceNameRE.MatchString(name) {

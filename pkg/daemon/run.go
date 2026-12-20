@@ -1144,6 +1144,13 @@ func Run(cfg RunConfig) error {
 		if interval := codeCloudRefreshInterval(); interval > 0 {
 			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
 		}
+		// Code Cloud idle pause: stop containers of sessions nobody used for
+		// the idle limit (data is kept; Resume restarts them).
+		if limit := codeCloudIdleLimit(appCfg); limit > 0 && entStore != nil {
+			logger.Printf("[code-cloud] idle pause after %s (sweep every %s)", limit, codeCloudIdleSweepInterval(limit))
+			api.SetCodeCloudIdleLimit(limit)
+			go runCodeCloudIdle(ctx, codeCloudIdleDeps{teams: entStore.ListTeamSandboxStores, backend: backend, sweep: api.CodeCloudIdleSweep}, limit, log.Default())
+		}
 	}
 
 	if appCfg.Scheduler.IsSchedulerEnabled() && daemonMode != config.DaemonModeAPI {

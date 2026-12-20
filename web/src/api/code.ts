@@ -31,6 +31,12 @@ export interface CodeSession {
   role?: CodeSessionRole
   /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
   startup?: CodeStartup
+  /** Set when the daemon paused the session after inactivity. */
+  pausedReason?: 'idle'
+  /** When the idle pause happened (RFC 3339). */
+  pausedAt?: string
+  /** The inactivity limit that applied, in minutes. */
+  idleLimitMinutes?: number
 }
 
 export type CodeStartupStepId = 'container' | 'code' | 'secrets' | 'docker' | 'ready'

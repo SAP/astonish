@@ -352,6 +352,7 @@ func CodeMakeTargetRunHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, id)
 	target := mux.Vars(r)["target"]
 	if !codeMakeTargetNameRE.MatchString(target) {
 		respondError(w, http.StatusNotFound, "unknown Makefile target")

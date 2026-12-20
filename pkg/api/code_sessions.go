@@ -50,6 +50,11 @@ type CodeSessionResponse struct {
 	// Startup is the background startup progress (absent once forgotten,
 	// e.g. after a daemon restart).
 	Startup *CodeStartupView `json:"startup,omitempty"`
+	// PausedReason is "idle" when the daemon paused the session after
+	// inactivity (process-local; absent after a daemon restart).
+	PausedReason     string `json:"pausedReason,omitempty"`
+	PausedAt         string `json:"pausedAt,omitempty"`
+	IdleLimitMinutes int    `json:"idleLimitMinutes,omitempty"`
 }
 
 type codeSessionMeta struct {
@@ -204,6 +209,7 @@ func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNode
 		resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
 	}
 	codeApplyStartup(&resp)
+	codeApplyIdlePause(&resp)
 	return resp
 }
 
@@ -492,21 +498,11 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	container := codeContainerName(r, m.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 	defer cancel()
-	// Remember the running Makefile targets: resume restarts exactly those.
-	if st, err := pool.GetBackend().SessionState(ctx, m.ID); err == nil && st == sandbox.SessionStateRunning {
-		token := codeSessionToken(r, m.ID)
-		codeMarkResumeTargets(ctx, pool.GetBackend(), m.ID, token)
-	}
-	if err := pool.GetBackend().StopSession(ctx, m.ID); err != nil {
+	if err := codePauseSession(ctx, pool, m.ID, container, codeSessionToken(r, m.ID)); err != nil {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
 	}
-	releaseCodePreviews(m.ID, container, false)
-	// The container browser stopped with the container.
-	if shared := sandbox.SessionDialBackend(pool.GetBackend().Kind()); shared != nil {
-		sandbox.ResetSessionBrowser(shared, m.ID)
-	}
-	sandbox.ResetSessionBrowser(pool.GetBackend(), m.ID)
+	codeIdlePaused.Delete(m.ID)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -524,6 +520,12 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	if p := codeBoundProject(r, m.ID); p != nil && !codeRequireProjectSecrets(w, r, p) {
 		return
 	}
+	// Resuming is activity; the idle sweep skips the session meanwhile.
+	codeResuming.Store(m.ID, true)
+	defer codeResuming.Delete(m.ID)
+	codeIdlePaused.Delete(m.ID)
+	codeActivity.Delete(m.ID)
+	codeTouchActivity(r, m.ID)
 	if err := codeProvision(r.Context(), r, pool, m.ID); err != nil {
 		resp := codeSessionView(r.Context(), r, pool, *m)
 		resp.Status, resp.Error = CodeSessionError, err.Error()
@@ -531,6 +533,8 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeStartup.forget(m.ID)
+	codeActivity.Delete(m.ID)
+	codeTouchActivity(r, m.ID)
 	bootstrap := "none"
 	if codeDockerUp(r.Context(), pool, m.ID) {
 		bootstrap = "docker"
@@ -568,6 +572,7 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	codeSessionSecrets.Delete(m.ID)
 	codeStartup.forget(m.ID)
+	codeForgetActivity(m.ID)
 	deleteStudioSession(w, r, m.ID, CodeCloudAppName)
 }
 
@@ -606,7 +611,8 @@ func CodeSessionTerminalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer stream.Close()
-	bridgeTerminal(conn, stream)
+	codeTouchActivity(r, m.ID)
+	bridgeTerminalActivity(conn, stream, func() { codeTouchActivity(r, m.ID) })
 }
 
 // CodeSessionPortsHandler handles GET /api/code/sessions/{id}/ports. It

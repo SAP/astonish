@@ -444,6 +444,7 @@ func CodeGitPushHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, m.ID)
 	codeSyncRespond(w, r, t, func(ctx context.Context) error {
 		_, err := t.push(ctx, strings.TrimSpace(req.Message))
 		return err
@@ -460,6 +461,7 @@ func CodeGitPullHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, m.ID)
 	codeSyncRespond(w, r, t, func(ctx context.Context) error {
 		st, err := t.status(ctx)
 		if err != nil {

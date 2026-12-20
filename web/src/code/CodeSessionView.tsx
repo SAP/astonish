@@ -320,7 +320,13 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
       {paused && (
         <div className="flex items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground" role="status">
           <Pause className="size-3.5" aria-hidden />
-          <span className="flex-1">Session paused. The container is stopped; files and history are kept.</span>
+          {session.pausedReason === 'idle' ? (
+            <span className="flex-1" data-testid="idle-paused">
+              Paused after {session.idleLimitMinutes ?? 60} min of inactivity. The container was stopped to free resources; files, history and git state are kept.
+            </span>
+          ) : (
+            <span className="flex-1">Session paused. The container is stopped; files and history are kept.</span>
+          )}
           <Button size="sm" variant="outline" onClick={() => { void lifecycle('resume') }} disabled={busy !== null}>Resume</Button>
         </div>
       )}

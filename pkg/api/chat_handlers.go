@@ -1604,6 +1604,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if codeCloud {
+		// A turn is activity: the idle sweep never pauses a working session.
+		codeTurnActivity(r, sessionID, runner.IsDone)
 		runner.InjectGraphPlanMode(req.GraphPlanMode)
 		kind := sandbox.BackendKind("")
 		if requestConfig != nil {

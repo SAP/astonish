@@ -52,7 +52,7 @@ export ASTONISH_CODE_TEST_ROUTES=1
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,ui-pr,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -101,6 +101,12 @@ esac
 # Short Code Cloud refresh interval so the refresh stage sees upstream
 # commits within seconds.
 export ASTONISH_CODE_REFRESH_INTERVAL="${ASTONISH_CODE_REFRESH_INTERVAL:-5s}"
+
+# Short idle pause only for the idle stage (ASTONISH_CC_IDLE_PAUSE=30s);
+# other runs keep the default limit so no session is paused mid-stage.
+if [ -n "${ASTONISH_CC_IDLE_PAUSE:-}" ]; then
+  export ASTONISH_CODE_IDLE_PAUSE="${ASTONISH_CC_IDLE_PAUSE}"
+fi
 
 # Isolated state for the throwaway daemon. The config is the user's
 # config.yaml (providers, sandbox and file-service settings) without the

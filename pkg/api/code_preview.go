@@ -311,6 +311,7 @@ func serveCodePreviewProxy(w http.ResponseWriter, r *http.Request, t SubdomainTa
 		ServeCodePreviewUnavailable(w, r)
 		return
 	}
+	codeTouchActivity(r, t.SessionID)
 	dial := func() (net.Conn, error) {
 		return dialCodePreviewPort(context.Background(), backend, t.SessionID, t.ContainerPort)
 	}

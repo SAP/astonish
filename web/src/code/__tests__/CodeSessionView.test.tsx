@@ -69,6 +69,16 @@ describe('CodeSessionView', () => {
     expect(screen.getByTestId('sandbox').textContent).toBe('stopped')
   })
 
+  it('shows the inactivity notice for idle-paused sessions', () => {
+    const { unmount } = render(<CodeSessionView session={{ ...session('paused'), pausedReason: 'idle', idleLimitMinutes: 30 }} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByTestId('idle-paused')).toHaveTextContent('Paused after 30 min of inactivity')
+    expect(screen.getAllByRole('button', { name: /Resume/ }).length).toBeGreaterThan(0)
+    unmount()
+    render(<CodeSessionView session={session('paused')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.queryByTestId('idle-paused')).toBeNull()
+    expect(screen.getByText(/Session paused\. The container is stopped/)).toBeInTheDocument()
+  })
+
   it('opens the Compute tab when the agent calls a browser tool, not for history', () => {
     chat.messages = [{ type: 'tool_call', toolName: 'browser_navigate', toolArgs: {} }] as ChatMsg[]
     const { rerender } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)

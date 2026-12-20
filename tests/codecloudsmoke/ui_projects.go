@@ -24,6 +24,7 @@ var uiProjectsMarkers = []string{
 	"Save as environment",
 	"header-save-env",
 	"Not needed for this repo",
+	"Paused after ",
 }
 
 func uiProjectsStage(h *harness) error {

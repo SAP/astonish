@@ -404,6 +404,7 @@ func codeSCMWrite(w http.ResponseWriter, r *http.Request, op func(context.Contex
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, t.sessionID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
 	unlock := codeSyncLock(t.sessionID)

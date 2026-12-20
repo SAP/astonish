@@ -1139,8 +1139,10 @@ func Run(cfg RunConfig) error {
 	var fleetSessionStore store.SessionStore
 
 	// Code Cloud refresh loop: rebuild project environments whose recipe or
-	// lockfiles changed upstream and resume merged onboarding PRs.
-	if daemonMode != config.DaemonModeAPI {
+	// lockfiles changed upstream and resume merged onboarding PRs. Only with
+	// the code_cloud feature flag (off by default).
+	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
+		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")
 		if interval := codeCloudRefreshInterval(); interval > 0 {
 			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
 		}

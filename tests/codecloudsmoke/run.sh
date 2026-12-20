@@ -45,6 +45,9 @@ case ",${STAGES}," in
     ;;
 esac
 
+# Code Cloud is behind the code_cloud feature flag (off by default).
+export ASTONISH_CODE_CLOUD="${ASTONISH_CODE_CLOUD:-1}"
+
 # Test-only daemon routes (/_tool, /_checklist) for the smoke stages.
 export ASTONISH_CODE_TEST_ROUTES=1
 

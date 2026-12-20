@@ -115,13 +115,14 @@ case "$*" in
  'volume rm %[6]s')
    if [ -f '%[1]s/overlay-failure' ]; then echo 'volume busy' >&2; exit 1; fi
    touch '%[1]s/overlay-gone';;
+ 'volume rm %[7]s') ;;
  'volume inspect %[6]s')
    if [ -f '%[1]s/overlay-replacement' ]; then echo '[]'; exit 0; fi
    if [ -f '%[1]s/overlay-gone' ]; then echo 'No such volume' >&2; exit 1; fi
    echo '[]';;
  *) echo "unexpected argv: $*" >&2; exit 97;;
 esac
-`, f.root, f.binding.Scope.Key(), f.physical, f.siblingPhysical, containerName(f.id), overlayVolumeName(f.id))
+`, f.root, f.binding.Scope.Key(), f.physical, f.siblingPhysical, containerName(f.id), overlayVolumeName(f.id), dockerVolumeName(f.id))
 	f.db.cfg.ContainerRuntimePath = writeDockerTestScript(t, f.trace, script)
 	return f
 }

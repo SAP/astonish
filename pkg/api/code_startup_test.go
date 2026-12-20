@@ -53,10 +53,20 @@ func TestCodeProjectSessionCreateReturnsStarting(t *testing.T) {
 	if strings.Join(stepStrings(ids), ",") != "container,code,secrets,ready" {
 		t.Fatalf("steps %v", ids)
 	}
-	// While blocked, GET still says starting with the container step running.
-	got := decodeCodeSessionRaw(t, env.do(t, http.MethodGet, "/api/code/sessions/"+s.ID, nil))
-	if got.Status != CodeSessionStarting || got.Startup.Current != CodeStartupContainer {
-		t.Fatalf("while starting %+v", got.Startup)
+	// While blocked, GET still says starting with the container step running
+	// (the background start marks it running shortly after create returns).
+	var got CodeSessionResponse
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got = decodeCodeSessionRaw(t, env.do(t, http.MethodGet, "/api/code/sessions/"+s.ID, nil))
+		if got.Status != CodeSessionStarting || got.Startup == nil || got.Startup.Done {
+			t.Fatalf("while starting %+v %+v", got.Status, got.Startup)
+		}
+		if got.Startup.Current == CodeStartupContainer {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("container step never ran %+v", got.Startup)
+		}
 	}
 	release()
 	waitCodeSessionReady(t, env, s.ID)

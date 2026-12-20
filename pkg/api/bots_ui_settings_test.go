@@ -71,7 +71,7 @@ func TestBotsUISettingsHTTP(t *testing.T) {
 					if enabled != want {
 						t.Fatalf("got %v, want %v", enabled, want)
 					}
-					if len(fields) != 3 || fields["general"] == nil || fields["providers"] == nil {
+					if len(fields) != 4 || fields["general"] == nil || fields["providers"] == nil || fields["code_cloud_enabled"] == nil {
 						t.Fatalf("unexpected safe DTO fields: %s", body)
 					}
 					if strings.Contains(string(body), "bots-ui-test-secret") || fields["feature_flags"] != nil {

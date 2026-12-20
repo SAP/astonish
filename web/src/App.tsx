@@ -253,6 +253,8 @@ function App() {
   const [aiSelectedNodeIds, setAISelectedNodeIds] = useState<string[]>([])  // Multi-selected nodes for AI
   const [defaultProvider, setDefaultProvider] = useState(() => localStorage.getItem('astonish_provider') || '')
   const [botsUiEnabled, setBotsUiEnabled] = useState(false)
+  const [codeCloudEnabled, setCodeCloudEnabled] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem('astonish_model') || '')
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -480,11 +482,13 @@ function App() {
   const loadSettings = async () => {
     // Visibility is opt-in, never restored from browser storage or a failed load.
     setBotsUiEnabled(false)
+    setCodeCloudEnabled(false)
     try {
       const res = await teamFetch('/api/settings/config')
       if (res.ok) {
         const data = await res.json()
         setBotsUiEnabled(data.bots_ui_enabled === true)
+        setCodeCloudEnabled(data.code_cloud_enabled === true)
         // Use display name from API for proper formatting
         const provider = data.general?.default_provider_display_name || data.general?.default_provider || ''
         const model = data.general?.default_model || ''
@@ -498,6 +502,8 @@ function App() {
       }
     } catch (err: any) {
       console.error('Failed to load settings:', err)
+    } finally {
+      setSettingsLoaded(true)
     }
   }
 
@@ -1627,6 +1633,7 @@ layout:
           teams={platformTeams}
           onTeamChange={handleTeamChange}
           onLogout={async () => { await auth.logout(); navigate(buildPath('chat')) }}
+          codeCloudEnabled={codeCloudEnabled}
         />
 
         {/* Main Content Area */}
@@ -1671,6 +1678,10 @@ layout:
               }}
             />
             </Suspense>
+          ) : view === 'code' && !codeCloudEnabled ? (
+            <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground" data-testid="code-cloud-disabled">
+              {settingsLoaded ? 'Astonish Code Cloud is not enabled on this installation. An administrator can enable it with feature_flags.code_cloud in config.yaml (or ASTONISH_CODE_CLOUD=1) and restart Astonish.' : null}
+            </div>
           ) : view === 'code' ? (
             <Suspense fallback={null}>
             <CodeApp

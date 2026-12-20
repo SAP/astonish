@@ -2,6 +2,22 @@
 
 Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is a snapshot of that session, proven in a fresh container and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (connect-only: ready in seconds with no environment), optional and redoable setup steps that run as chat sessions (understand the project, set up the environment, live preview), **Save as environment** from any project session, an environment version history, and garbage collection of old environment templates. There is no environment recipe: an environment is a snapshot of a working session (see [Environments (snapshots)](#environments-snapshots)). The process engine is a later phase (see [Forward compatibility](#forward-compatibility)).
 
+## Feature flag
+
+Code Cloud is off by default (`config.DefaultCodeCloudEnabled = false`). Enable it per installation with:
+
+```yaml
+feature_flags:
+  code_cloud: true
+```
+
+or `ASTONISH_CODE_CLOUD=1`, then restart the daemon. While the flag is off:
+- `/api/code/*` returns 404;
+- the refresh and idle-pause loops do not run;
+- the Code tab is hidden.
+
+See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) enables it for the throwaway daemon.
+
 ## Scope (P1–P3)
 
 | In | Out (later phases) |

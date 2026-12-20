@@ -756,6 +756,18 @@ func codeDockerCapable(pool sandbox.ToolNodePool) bool {
 	return ok
 }
 
+// codeSessionDataHint is the per-turn note about the session data folder;
+// "" when the pool's backend has none.
+func codeSessionDataHint(pool sandbox.ToolNodePool) string {
+	if pool == nil {
+		return ""
+	}
+	if _, ok := sandbox.SupportsSessionData(pool.GetBackend()); !ok {
+		return ""
+	}
+	return "Persistent scratch: " + sandbox.SessionDataPath + " (env " + sandbox.SessionDataEnv + ") is regular storage, not the overlay root. Put anything that stores overlay/image layers or whiteout files (.wh.*) there — e.g. an inner Astonish (ASTONISH_SANDBOX_DIR=" + sandbox.SessionDataPath + "/astonish, set automatically by its Makefile), buildkit, containers/storage — and large caches. It is kept across pause/resume but NOT saved into environments; recreate its contents from the repo/Makefile."
+}
+
 // Timeouts of enable_docker's steps.
 const (
 	codeDockerInstallTimeout = 15 * time.Minute

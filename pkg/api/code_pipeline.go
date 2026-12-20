@@ -188,6 +188,16 @@ func (b *codeScopedBackend) PrepareNestedDocker(ctx context.Context, sessionID s
 	return nd.PrepareNestedDocker(ctx, sessionID)
 }
 
+// PrepareSessionData forwards to the underlying backend's
+// SessionDataBackend (ErrSessionDataUnsupported when it has none).
+func (b *codeScopedBackend) PrepareSessionData(ctx context.Context, sessionID string) error {
+	sd, ok := sandbox.SupportsSessionData(b.Backend)
+	if !ok {
+		return sandbox.ErrSessionDataUnsupported
+	}
+	return sd.PrepareSessionData(ctx, sessionID)
+}
+
 // SnapshotSize forwards to the underlying backend's SessionSnapshotter.
 func (b *codeScopedBackend) SnapshotSize(ctx context.Context, sessionID string, o sandbox.SnapshotOptions) (int64, error) {
 	s, ok := sandbox.SupportsSnapshot(b.Backend)

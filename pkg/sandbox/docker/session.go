@@ -814,6 +814,18 @@ func (db *DockerBackend) PrepareNestedDocker(ctx context.Context, sessionID stri
 	return nil
 }
 
+var _ sandbox.SessionDataBackend = (*DockerBackend)(nil)
+
+// PrepareSessionData implements sandbox.SessionDataBackend: binds the
+// session-data folder of the -overlay volume onto
+// <rootfs>/astonish/session-data. Idempotent.
+func (db *DockerBackend) PrepareSessionData(ctx context.Context, sessionID string) error {
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "exec", containerName(sessionID), "sh", "-c", sandbox.SessionDataBindScript(mountSessionData, mountRootfs)); err != nil {
+		return fmt.Errorf("sandbox/docker: prepare session data: %w", err)
+	}
+	return nil
+}
+
 func (db *DockerBackend) recordSession(spec sandbox.SessionSpec, cname, templateID string) error {
 	if db.cfg.Sessions == nil {
 		return nil

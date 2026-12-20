@@ -1613,6 +1613,9 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		ws := CodeCloudWorkspaceFor(kind)
 		sessionCtx := CodeCloudSystemContext(ws)
+		if hint := codeSessionDataHint(comp.SandboxPool); hint != "" {
+			sessionCtx += "\n" + hint
+		}
 		if setup := codeCloudSetupSessionContext(r, sessionID, ws, codeDockerCapable(comp.SandboxPool)); setup != "" {
 			sessionCtx += "\n\n" + setup
 		}

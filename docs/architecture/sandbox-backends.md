@@ -924,6 +924,14 @@ Some sessions must run their own Docker engine (Code Cloud environments whose re
 - **Docker backend:** reports `true`. Session containers are already privileged; each also mounts a named volume `astonish-session-<id>-docker` at `/var/astonish/docker`. `PrepareNestedDocker` `docker exec`s into the outer container and bind-mounts that volume onto `<rootfs>/var/lib/docker` (`/sandbox/rootfs/var/lib/docker`), guarded by `/proc/mounts` so it is idempotent. The chroot shares the outer mount namespace, so the workload sees the bind. Docker's data therefore lives on the VM's ext4 volume (overlay2 works) and never in the overlay upper, so it is never captured into a template layer. A container restart drops the bind; every caller that is about to use Docker calls `PrepareNestedDocker` again. `DestroySession` removes the volume with the overlay volume. The entrypoint and sandbox image are unchanged, and no host Docker socket is ever mounted.
 - **Kubernetes / OpenShell:** report `false` (pods are unprivileged by default). Privileged Kubernetes pods with an emptyDir data volume are a follow-up.
 
+### 3.7.1a Session data (`SessionDataBackend`)
+
+The optional `sandbox.SessionDataBackend` interface (`PrepareSessionData(ctx, sessionID) error`; callers use `sandbox.SupportsSessionData(b)`) binds a per-session folder that lives on the session's existing durable storage onto `<rootfs>/astonish/session-data`. Because the folder is outside the `fuse-overlayfs` root, it accepts overlay whiteout names (`.wh.*`) and never enters the persisted upper, templates or snapshots. Both implementations run the shared idempotent `sandbox.SessionDataBindScript(source, rootfs)`: `mkdir`, then `mount --bind` guarded by `/proc/mounts`, then a `profile.d` export of `ASTONISH_SESSION_DATA`. It must be re-run after every container or pod start.
+
+- **Docker:** source `/var/astonish/overlay/session-data`, inside the session's `-overlay` volume. It is kept by `StopSession` and removed by `DestroySession` with the volume.
+- **Kubernetes:** source `/mnt/astonish-uppers/session-data`, inside the pod's SubPath folder on the uppers PVC, next to `upper.tar.zst`. `buildPersistUpperScript` only tars the node-local upper, so the folder is never archived. It survives pod deletion on pause and is removed with the session folder.
+- **OpenShell:** not implemented.
+
 ### 3.7.2 Live resize (`SupportsLiveResize`)
 
 Code Cloud projects size their sessions individually (memory / CPUs) and can change that while sessions run.
@@ -1824,6 +1832,7 @@ The chart renders these into `config.yaml` (mounted as ConfigMap `astonish-confi
 
 - `ASTONISH_SANDBOX_BACKEND` — overrides `sandbox.backend`.
 - `ASTONISH_K8S_NAMESPACE` — overrides the sandbox namespace.
+- `ASTONISH_SANDBOX_DIR` — absolute root for the Docker backend's layers and uppers (`<dir>/layers`, `<dir>/uppers`) when the config does not set them explicitly. When unset, the default `<UserConfigDir>/astonish/sandbox` is used; a relative value is ignored with a warning. Seeding `@base`, `BuildTemplate` and `SnapshotSession` first check, once per backend, that the layers directory can hold overlay whiteout files (`.wh.*`). On an overlay filesystem (for example inside a Code Cloud session) they fail before any step with an error naming `ASTONISH_SANDBOX_DIR` and the Code Cloud path `/astonish/session-data/astonish`. The repository `Makefile` sets that path automatically when `/astonish/session-data` exists.
 
 ### 6.3 Selection logic
 

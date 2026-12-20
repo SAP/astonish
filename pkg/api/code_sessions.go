@@ -325,6 +325,13 @@ func codeProvisionContainer(ctx context.Context, r *http.Request, pool sandbox.T
 	if err := codeEnsureServiceHelper(ctx, pool.GetBackend(), id); err != nil {
 		slog.Warn("code service helper", "session", id, "error", err)
 	}
+	// Session data folder: regular storage outside the overlay root (accepts
+	// .wh.* names, not saved into environments). Required where supported.
+	if sd, ok := sandbox.SupportsSessionData(pool.GetBackend()); ok {
+		if err := sd.PrepareSessionData(ctx, id); err != nil {
+			return fmt.Errorf("prepare session data folder: %w", err)
+		}
+	}
 	// Nested Docker: keep /var/lib/docker on its own volume, outside the
 	// overlay. Idempotent; re-applied after container restarts.
 	if nd, ok := sandbox.SupportsNestedDocker(pool.GetBackend()); ok {

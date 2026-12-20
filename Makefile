@@ -5,6 +5,16 @@
 -include .env.local
 export
 
+# Inside a Code Cloud session the root filesystem is fuse-overlayfs, which
+# cannot hold overlay whiteout files (.wh.*) that Astonish's layers need.
+# Keep the inner Astonish's layers/uppers on the session data folder unless
+# ASTONISH_SANDBOX_DIR is already set (shell or .env).
+ifeq ($(origin ASTONISH_SANDBOX_DIR),undefined)
+ifneq ($(wildcard /astonish/session-data),)
+export ASTONISH_SANDBOX_DIR := /astonish/session-data/astonish
+endif
+endif
+
 # Use bash for recipe execution — we rely on `set -o pipefail`, `[[`, etc.
 SHELL := /bin/bash
 

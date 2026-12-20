@@ -116,6 +116,9 @@ func (db *DockerBackend) SnapshotSession(ctx context.Context, sessionID string, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := db.checkLayersWhiteouts(); err != nil {
+		return nil, err
+	}
 	if err := sandbox.ValidateSnapshotExcludes(o.Exclude); err != nil {
 		return nil, err
 	}

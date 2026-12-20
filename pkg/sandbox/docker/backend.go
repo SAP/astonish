@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,6 +103,22 @@ func (c *Config) applyDefaults() {
 	// Default storage directories under the Astonish config directory.
 	// This mirrors the convention used by the daemon's layer migration
 	// (pkg/daemon/run.go) which looks for layers at <configDir>/sandbox/layers.
+	// ASTONISH_SANDBOX_DIR overrides the root (e.g. inside a Code Cloud
+	// session, whose root filesystem cannot hold overlay whiteout files).
+	if c.LayersDir == "" || c.UppersDir == "" {
+		if dir := strings.TrimSpace(os.Getenv(EnvSandboxDir)); dir != "" {
+			if filepath.IsAbs(dir) {
+				if c.LayersDir == "" {
+					c.LayersDir = filepath.Join(dir, "layers")
+				}
+				if c.UppersDir == "" {
+					c.UppersDir = filepath.Join(dir, "uppers")
+				}
+			} else {
+				slog.Warn("sandbox/docker: ignoring relative "+EnvSandboxDir, "value", dir)
+			}
+		}
+	}
 	if c.LayersDir == "" || c.UppersDir == "" {
 		configDir, err := os.UserConfigDir()
 		if err == nil {
@@ -132,6 +149,11 @@ type DockerBackend struct {
 
 	// startedAt records construction time for Health reporting.
 	startedAt time.Time
+
+	// whiteoutOnce caches the probe that LayersDir can store overlay
+	// whiteout files (.wh.*); see checkLayersWhiteouts.
+	whiteoutOnce sync.Once
+	whiteoutErr  error
 }
 
 // New constructs a DockerBackend from a Config. Returns an error if required

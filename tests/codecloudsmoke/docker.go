@@ -124,6 +124,13 @@ func dockerSessionStage(h *harness) error {
 	}
 	h.pass("docker-run-busybox")
 
+	// buildx and compose come with Docker (no session-side install).
+	out, err = h.termExec(sid, "cd /tmp && rm -rf bxt && mkdir bxt && printf 'FROM busybox\\nRUN echo built-$((40+2)) > /b\\n' > bxt/Dockerfile && docker buildx version && docker compose version && docker buildx build --load -t cc-bx bxt >/tmp/bx-build.log 2>&1 && docker run --rm cc-bx cat /b && echo BUILDX-DONE", "BUILDX-DONE", 5*time.Minute)
+	if err != nil || !strings.Contains(out, "github.com/docker/buildx") || !strings.Contains(out, "Docker Compose version") || !strings.Contains(out, "built-42") {
+		return h.fail("buildx-and-compose", fmt.Errorf("%v: %s", err, out))
+	}
+	h.pass("buildx-and-compose")
+
 	if _, err := h.termExec(sid, "grep -qs ' /var/lib/docker ' /proc/mounts && echo DOCKER-VOL-OK", "DOCKER-VOL-OK", 30*time.Second); err != nil {
 		return h.fail("docker-data-volume", err)
 	}
@@ -137,7 +144,8 @@ func dockerSessionStage(h *harness) error {
 		return h.fail("docker-data-volume", fmt.Errorf("docker data leaked into the overlay upper: %s", upper))
 	}
 	data, _ := exec.Command("docker", "exec", cid, "sh", "-c", "ls -A /var/astonish/docker | head").Output()
-	if !strings.Contains(string(data), "overlay2") && !strings.Contains(string(data), "vfs") {
+	// Docker 29+ keeps images in the containerd image store (containerd/).
+	if !strings.Contains(string(data), "overlay2") && !strings.Contains(string(data), "vfs") && !strings.Contains(string(data), "containerd") {
 		return h.fail("docker-data-volume", fmt.Errorf("docker volume has no storage driver data: %q", data))
 	}
 	h.pass("docker-data-outside-overlay")

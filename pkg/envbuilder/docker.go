@@ -83,31 +83,30 @@ rm -rf /run/docker /run/containerd /var/run/docker /var/run/containerd
 exit 0
 `
 
-// DockerInstallScript installs the Docker engine (official apt repository,
-// falling back to Debian's docker.io) and writes the up/down helpers. It is
-// idempotent: an existing dockerd skips the package install.
+// DockerInstallScript installs the Docker engine from Docker's official apt
+// repository (docker-ce, containerd.io and the buildx and compose plugins)
+// and writes the up/down helpers. There is no fallback: when the repository
+// is unreachable or the install fails, it exits non-zero with a clear
+// message instead of installing a different Docker. It is idempotent: an
+// existing install that already has buildx and compose is kept; one without
+// them (for example Debian's docker.io) is replaced.
 func DockerInstallScript() string {
 	return `set -e
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v dockerd >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y --no-install-recommends ca-certificates curl gnupg iptables
-  if ( set -e
-       install -m 0755 -d /etc/apt/keyrings
-       . /etc/os-release
-       curl -fsSL "https://download.docker.com/linux/${ID:-debian}/gpg" -o /etc/apt/keyrings/docker.asc
-       chmod a+r /etc/apt/keyrings/docker.asc
-       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID:-debian} ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
-       apt-get update
-       apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-     ); then
-    echo "installed Docker from download.docker.com"
-  else
-    echo "Docker apt repository unavailable; falling back to docker.io"
-    rm -f /etc/apt/sources.list.d/docker.list
-    apt-get update
-    apt-get install -y --no-install-recommends docker.io
-  fi
+fail() { echo "astonish: $*" >&2; exit 1; }
+if ! command -v dockerd >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  apt-get update || fail "apt-get update failed; cannot install Docker."
+  apt-get install -y --no-install-recommends ca-certificates curl gnupg iptables || fail "installing curl/gnupg/iptables failed; cannot install Docker."
+  install -m 0755 -d /etc/apt/keyrings
+  . /etc/os-release
+  curl -fsSL "https://download.docker.com/linux/${ID:-debian}/gpg" -o /etc/apt/keyrings/docker.asc \
+    || fail "Docker's package repository (download.docker.com) is unreachable from this session. Docker was not installed. Allow access to download.docker.com and try again."
+  chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID:-debian} ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+  apt-get update || fail "reading Docker's package repository (download.docker.com) failed. Docker was not installed."
+  apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+    || fail "installing docker-ce, docker-buildx-plugin and docker-compose-plugin from download.docker.com failed. Docker was not installed."
+  echo "installed Docker from download.docker.com"
 fi
 cat > ` + DockerUpPath + ` <<'ASTONISH_DOCKERD_UP'
 ` + dockerUpScript + `ASTONISH_DOCKERD_UP
@@ -116,5 +115,7 @@ cat > ` + DockerDownPath + ` <<'ASTONISH_DOCKERD_DOWN'
 chmod 0755 ` + DockerUpPath + ` ` + DockerDownPath + `
 rm -rf /var/lib/apt/lists/*
 dockerd --version
+docker buildx version || fail "docker buildx is missing after the install."
+docker compose version || fail "docker compose is missing after the install."
 `
 }

@@ -804,7 +804,7 @@ func codeEnableDocker(ctx context.Context, backend sandbox.Backend, sessionID st
 	if i := strings.LastIndex(ver, "\n"); i >= 0 {
 		ver = ver[i+1:]
 	}
-	return true, "Docker " + strings.TrimSpace(ver) + " is running. Environments saved from this session include it; new sessions start Docker automatically. Pull or build images in a Makefile target the user runs: images are not saved with the environment."
+	return true, "Docker " + strings.TrimSpace(ver) + " is running, with docker buildx and docker compose. Do not install other Docker packages (docker.io, docker-buildx) from apt. Environments saved from this session include it; new sessions start Docker automatically. Pull or build images in a Makefile target the user runs: images are not saved with the environment."
 }
 
 // codeDockerTools returns enable_docker for project-bound Code Cloud sessions.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -281,5 +282,58 @@ func TestCodePreviewRevalidatesUncachedResponses(t *testing.T) {
 	resp, _ = codePreviewRevalidate{codeStaticRoundTripper{"Cache-Control": "public, max-age=31536000, immutable"}}.RoundTrip(req)
 	if got := resp.Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Fatalf("explicit policy overwritten: %q", got)
+	}
+}
+
+// An app that trusts loopback and forbids framing (an Astonish daemon run
+// inside the session sends X-Frame-Options: SAMEORIGIN and rejects
+// X-Forwarded-*) must still render in the Studio Preview iframe.
+func TestCodePreviewProxyEmbedsAppThatForbidsFraming(t *testing.T) {
+	var gotHeaders http.Header
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("Forwarded") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'")
+		_, _ = w.Write([]byte("app page"))
+	}))
+	defer app.Close()
+	addr := strings.TrimPrefix(app.URL, "http://")
+	dial := func() (net.Conn, error) { return net.Dial("tcp", addr) }
+
+	studio := httptest.NewRequest(http.MethodGet, "http://localhost:9393/api/code/sessions/s/ports", nil)
+	host := "astonish-session-frame-9393.localhost"
+	codePreviewStudioOrigins.Store(host, codePreviewStudioOriginsFor(studio))
+	defer codePreviewStudioOrigins.Delete(host)
+
+	req := httptest.NewRequest(http.MethodGet, "http://"+host+":9393/", nil)
+	req.Header.Set("X-Forwarded-For", "10.0.0.1")
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
+		req.Header.Del(h)
+	}
+	rr := httptest.NewRecorder()
+	serveSubdomainProxyOpts(rr, req, 9393, dial, nil, subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming(host)})
+	if rr.Code != http.StatusOK || rr.Body.String() != "app page" {
+		t.Fatalf("got %d %q; upstream saw %v", rr.Code, rr.Body.String(), gotHeaders)
+	}
+	if rr.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("X-Frame-Options kept: %q", rr.Header().Get("X-Frame-Options"))
+	}
+	csp := strings.Join(rr.Header().Values("Content-Security-Policy"), " | ")
+	if strings.Contains(csp, "'none'; object") || strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("app frame-ancestors kept: %q", csp)
+	}
+	if !strings.Contains(csp, "default-src 'self'; object-src 'none'") || !strings.Contains(csp, "frame-ancestors http://localhost:9393 http://127.0.0.1:9393 http://[::1]:9393") {
+		t.Fatalf("CSP = %q", csp)
+	}
+
+	// A host Studio never listed keeps the app's own framing rules.
+	rr = httptest.NewRecorder()
+	serveSubdomainProxyOpts(rr, httptest.NewRequest(http.MethodGet, "http://other-1.localhost/", nil), 1, dial, nil, subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming("other-1.localhost")})
+	if rr.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("unlisted host lost X-Frame-Options: %v", rr.Header())
 	}
 }

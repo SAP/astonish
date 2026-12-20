@@ -727,10 +727,22 @@ func serveSubdomainProxyVia(w http.ResponseWriter, r *http.Request, containerPor
 	serveSubdomainProxyWith(w, r, containerPort, dial, nil)
 }
 
+// subdomainProxyOptions adjusts serveSubdomainProxyOpts for Code previews.
+type subdomainProxyOptions struct {
+	// noForwarded omits X-Forwarded-* request headers.
+	noForwarded bool
+	// modifyResponse edits upstream responses (HTTP only).
+	modifyResponse func(*http.Response) error
+}
+
 // serveSubdomainProxyWith is serveSubdomainProxyVia with an optional shared
 // Transport (nil = a per-request Transport, the legacy behavior). Code Cloud
 // previews pass a pooled per-(session, port) Transport with an idle timeout.
 func serveSubdomainProxyWith(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error), transport http.RoundTripper) {
+	serveSubdomainProxyOpts(w, r, containerPort, dial, transport, subdomainProxyOptions{})
+}
+
+func serveSubdomainProxyOpts(w http.ResponseWriter, r *http.Request, containerPort int, dial func() (net.Conn, error), transport http.RoundTripper, opts subdomainProxyOptions) {
 	if isWebSocketUpgrade(r) {
 		proxyWebSocket(w, r, dial, r.URL.Path)
 		return
@@ -748,6 +760,11 @@ func serveSubdomainProxyWith(w http.ResponseWriter, r *http.Request, containerPo
 			req.URL.Path = r.URL.Path
 			req.URL.RawQuery = r.URL.RawQuery
 			req.Host = currentTarget.Host
+			if opts.noForwarded {
+				// A nil value stops ReverseProxy from adding X-Forwarded-For itself.
+				req.Header["X-Forwarded-For"] = nil
+				return
+			}
 
 			if clientIP, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 				if existing := req.Header.Get("X-Forwarded-For"); existing != "" {
@@ -759,7 +776,8 @@ func serveSubdomainProxyWith(w http.ResponseWriter, r *http.Request, containerPo
 			req.Header.Set("X-Forwarded-Host", r.Host)
 			req.Header.Set("X-Forwarded-Proto", "http")
 		},
-		Transport: transport,
+		Transport:      transport,
+		ModifyResponse: opts.modifyResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			respondError(w, http.StatusBadGateway, fmt.Sprintf("proxy error: %s", err))
 		},

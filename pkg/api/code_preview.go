@@ -314,7 +314,84 @@ func serveCodePreviewProxy(w http.ResponseWriter, r *http.Request, t SubdomainTa
 	dial := func() (net.Conn, error) {
 		return dialCodePreviewPort(context.Background(), backend, t.SessionID, t.ContainerPort)
 	}
-	serveSubdomainProxyWith(w, r, t.ContainerPort, dial, codePreviewRevalidate{codePreviewTransport(t.SessionID, t.ContainerPort, dial)})
+	// The upstream is the session owner's own app, reached over a loopback
+	// exec tunnel; forwarding metadata only makes apps that trust loopback
+	// (an Astonish daemon in the session, for one) reject the request.
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
+		r.Header.Del(h)
+	}
+	opts := subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming(stripHostPort(r.Host))}
+	serveSubdomainProxyOpts(w, r, t.ContainerPort, dial, codePreviewRevalidate{codePreviewTransport(t.SessionID, t.ContainerPort, dial)}, opts)
+}
+
+// codePreviewStudioOrigins records, per preview hostname, the Studio
+// origins that embed it in the Preview tab (set when Studio lists ports).
+var codePreviewStudioOrigins sync.Map // hostname -> string (space-separated origins)
+
+// codePreviewStudioOriginsFor is the frame-ancestors source list for a
+// Studio request: its own origin, plus the other loopback spellings of it.
+func codePreviewStudioOriginsFor(r *http.Request) string {
+	scheme := previewScheme(r)
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host, port = r.Host, ""
+	}
+	withPort := func(h string) string {
+		if port == "" {
+			return scheme + "://" + h
+		}
+		return scheme + "://" + net.JoinHostPort(h, port)
+	}
+	switch strings.ToLower(strings.Trim(host, "[]")) {
+	case "localhost", "127.0.0.1", "::1":
+		return withPort("localhost") + " " + withPort("127.0.0.1") + " " + withPort("::1")
+	}
+	return withPort(host)
+}
+
+// codePreviewFraming lets the Studio Preview tab embed the app: apps often
+// send X-Frame-Options or CSP frame-ancestors (an Astonish daemon sends
+// SAMEORIGIN), which makes the browser refuse the cross-origin iframe.
+// Their framing rules are replaced by frame-ancestors for the Studio
+// origins only, so no other site can frame the preview. Until Studio has
+// listed the host (e.g. right after a daemon restart) responses are left
+// unchanged.
+func codePreviewFraming(hostname string) func(*http.Response) error {
+	return func(resp *http.Response) error {
+		v, ok := codePreviewStudioOrigins.Load(hostname)
+		if !ok {
+			return nil
+		}
+		resp.Header.Del("X-Frame-Options")
+		var kept []string
+		for _, policy := range resp.Header.Values("Content-Security-Policy") {
+			if p := codeCSPWithoutFrameAncestors(policy); p != "" {
+				kept = append(kept, p)
+			}
+		}
+		resp.Header.Del("Content-Security-Policy")
+		for _, p := range kept {
+			resp.Header.Add("Content-Security-Policy", p)
+		}
+		resp.Header.Add("Content-Security-Policy", "frame-ancestors "+v.(string))
+		return nil
+	}
+}
+
+// codeCSPWithoutFrameAncestors drops frame-ancestors directives from a CSP.
+func codeCSPWithoutFrameAncestors(policy string) string {
+	var out []string
+	for _, d := range strings.Split(policy, ";") {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if name, _, _ := strings.Cut(d, " "); strings.EqualFold(name, "frame-ancestors") {
+			continue
+		}
+		out = append(out, d)
+	}
+	return strings.Join(out, "; ")
 }
 
 // codePreviewRevalidate makes the browser revalidate preview responses that
@@ -544,6 +621,7 @@ func registerCodePreview(r *http.Request, container, sessionID string, port int)
 		}
 		router.RegisterTokenHost(hostname, container, sessionID, port)
 	}
+	codePreviewStudioOrigins.Store(hostname, codePreviewStudioOriginsFor(r))
 	base := previewBaseURL(r, hostname)
 	tok := issuePreviewToken(sessionID, hostname, effectiveUserID(r), previewURLTokenTTL)
 	return CodePreviewPort{Port: port, URL: base, PreviewURL: base + strings.TrimPrefix(previewExchangePath, "/") + "?t=" + tok}
@@ -565,6 +643,7 @@ func pruneCodePreviews(r *http.Request, container, sessionID string, listening [
 			continue // legacy (non-Code) routes are not managed here
 		}
 		router.UnregisterHost(host)
+		codePreviewStudioOrigins.Delete(host)
 		closeCodePreviewTransports(sessionID, port)
 		if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
 			if _, err := reg.UnexposePort(container, port); err != nil {

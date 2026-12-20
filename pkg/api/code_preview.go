@@ -321,8 +321,30 @@ func serveCodePreviewProxy(w http.ResponseWriter, r *http.Request, t SubdomainTa
 	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
 		r.Header.Del(h)
 	}
+	codePreviewRewriteOrigin(r, t.ContainerPort)
 	opts := subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming(stripHostPort(r.Host))}
 	serveSubdomainProxyOpts(w, r, t.ContainerPort, dial, codePreviewRevalidate{codePreviewTransport(t.SessionID, t.ContainerPort, dial)}, opts)
+}
+
+// codePreviewRewriteOrigin makes the app's own requests same-origin
+// upstream. The proxy sends Host 127.0.0.1:<port>, so an app that checks
+// Origin (CSRF guards; an Astonish daemon in the session requires a local
+// origin) would reject its own pages' requests whose Origin is the preview
+// host. Only an Origin/Referer on this exact preview host is rewritten to
+// http://127.0.0.1:<port>; other origins pass unchanged, so the app's
+// cross-site checks still apply.
+func codePreviewRewriteOrigin(r *http.Request, port int) {
+	scheme := previewScheme(r)
+	self := scheme + "://" + r.Host
+	upstream := "http://127.0.0.1:" + strconv.Itoa(port)
+	if o := r.Header.Get("Origin"); o != "" && strings.EqualFold(o, self) {
+		r.Header.Set("Origin", upstream)
+	}
+	if ref := r.Header.Get("Referer"); ref != "" {
+		if len(ref) >= len(self) && strings.EqualFold(ref[:len(self)], self) && (len(ref) == len(self) || ref[len(self)] == '/' || ref[len(self)] == '?') {
+			r.Header.Set("Referer", upstream+ref[len(self):])
+		}
+	}
 }
 
 // codePreviewStudioOrigins records, per preview hostname, the Studio

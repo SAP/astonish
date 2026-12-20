@@ -337,3 +337,32 @@ func TestCodePreviewProxyEmbedsAppThatForbidsFraming(t *testing.T) {
 		t.Fatalf("unlisted host lost X-Frame-Options: %v", rr.Header())
 	}
 }
+
+// The app's own pages send Origin = the preview host; the proxy sends Host
+// 127.0.0.1:<port>, so that Origin is rewritten to match (an Astonish daemon
+// in the session rejects non-local origins). Foreign origins are untouched.
+func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
+	host := "astonish-session-abc-9393.localhost:9393"
+	cases := []struct{ origin, referer, wantOrigin, wantReferer string }{
+		{"http://" + host, "http://" + host + "/#/settings?x=1", "http://127.0.0.1:9393", "http://127.0.0.1:9393/#/settings?x=1"},
+		{"http://evil.example", "http://evil.example/page", "http://evil.example", "http://evil.example/page"},
+		{"http://" + host + ".evil.example", "http://" + host + ".evil.example/", "http://" + host + ".evil.example", "http://" + host + ".evil.example/"},
+		{"", "", "", ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/x", nil)
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		if tc.referer != "" {
+			r.Header.Set("Referer", tc.referer)
+		}
+		codePreviewRewriteOrigin(r, 9393)
+		if got := r.Header.Get("Origin"); got != tc.wantOrigin {
+			t.Errorf("origin %q -> %q, want %q", tc.origin, got, tc.wantOrigin)
+		}
+		if got := r.Header.Get("Referer"); got != tc.wantReferer {
+			t.Errorf("referer %q -> %q, want %q", tc.referer, got, tc.wantReferer)
+		}
+	}
+}

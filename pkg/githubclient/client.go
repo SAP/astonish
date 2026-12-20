@@ -274,11 +274,22 @@ type PullRef struct {
 // Pull is a GitHub pull request.
 type Pull struct {
 	Number  int     `json:"number"`
+	Title   string  `json:"title"`
 	HTMLURL string  `json:"html_url"`
 	State   string  `json:"state"` // "open" | "closed"
 	Merged  bool    `json:"merged"`
+	Draft   bool    `json:"draft"`
 	Head    PullRef `json:"head"`
 	Base    PullRef `json:"base"`
+}
+
+// NewPull describes a pull request to open.
+type NewPull struct {
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Draft bool   `json:"draft,omitempty"`
 }
 
 func repoPath(owner, name string) string {
@@ -287,9 +298,13 @@ func repoPath(owner, name string) string {
 
 // CreatePull opens a pull request from head into base.
 func (c *Client) CreatePull(ctx context.Context, owner, name, head, base, title, body string) (*Pull, error) {
-	req := map[string]any{"head": head, "base": base, "title": title, "body": body}
+	return c.OpenPull(ctx, owner, name, NewPull{Head: head, Base: base, Title: title, Body: body})
+}
+
+// OpenPull opens the pull request described by np (optionally as a draft).
+func (c *Client) OpenPull(ctx context.Context, owner, name string, np NewPull) (*Pull, error) {
 	var p Pull
-	if err := c.do(ctx, http.MethodPost, repoPath(owner, name)+"/pulls", req, &p); err != nil {
+	if err := c.do(ctx, http.MethodPost, repoPath(owner, name)+"/pulls", np, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil

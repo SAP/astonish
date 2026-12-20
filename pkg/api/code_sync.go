@@ -85,6 +85,8 @@ type CodeGitStatus struct {
 	// GitHost is the GitHub server of the project (normalized web URL), so
 	// the header connects the right host.
 	GitHost string `json:"gitHost,omitempty"`
+	// DefaultBranch is the project's default branch (the usual PR base).
+	DefaultBranch string `json:"defaultBranch,omitempty"`
 }
 
 // codeSyncTarget is what a sync needs; captured from a request so the agent
@@ -422,6 +424,7 @@ func CodeGitStatusHandler(w http.ResponseWriter, r *http.Request) {
 		st.GitHubConnected = true
 	}
 	st.GitHost = codeProjectGitHost(t.project)
+	st.DefaultBranch = t.defaultBranch()
 	respondJSON(w, http.StatusOK, st)
 }
 
@@ -596,6 +599,8 @@ func registerCodeGitRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/git", CodeGitStatusHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/git/push", CodeGitPushHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/git/pull", CodeGitPullHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/git/pr", CodeGitPRGetHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/git/pr", CodeGitPRCreateHandler).Methods("POST")
 	registerCodeSCMRoutes(router)
 }
 
@@ -645,5 +650,25 @@ func CodeGitTools(s *CodeGitAgentSync) ([]tool.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []tool.Tool{push, pull}, nil
+	pr, err := functiontool.New(functiontool.Config{
+		Name:        "git_create_pr",
+		Description: "Open a GitHub pull request for this session's current branch into the project's default branch (or base). Pushes the branch first (committing pending changes with the title) and returns the existing open pull request instead of a duplicate. Only use this when the user asks for a pull request; work on a feature branch (git switch -c <name>), never the default branch. `gh pr create` does not work in the shell: the container has no GitHub credentials.",
+	}, func(ctx tool.Context, args CodeGitPRRequest) (map[string]any, error) {
+		c, cancel := context.WithTimeout(ctx, codeSyncTimeout)
+		defer cancel()
+		p, err := s.CreatePR(c, args)
+		if err != nil {
+			return map[string]any{"status": "error", "error": err.Error()}, nil
+		}
+		verb := "Opened"
+		if !p.Created {
+			verb = "Already open:"
+		}
+		return map[string]any{"status": "ok", "message": fmt.Sprintf("%s pull request #%d %s (%s → %s)", verb, p.Number, p.URL, p.Head, p.Base),
+			"number": p.Number, "url": p.URL, "head": p.Head, "base": p.Base, "created": p.Created}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []tool.Tool{push, pull, pr}, nil
 }

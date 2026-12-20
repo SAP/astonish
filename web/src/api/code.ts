@@ -769,6 +769,8 @@ export interface CodeGitStatus {
   githubConnected?: boolean
   /** GitHub host of the project (normalized web URL). */
   gitHost?: string
+  /** The project's default branch (the usual pull request base). */
+  defaultBranch?: string
 }
 
 async function gitJSON(response: Response): Promise<CodeGitStatus> {
@@ -796,6 +798,42 @@ export async function pushCodeSession(id: string, message?: string): Promise<Cod
 
 export async function pullCodeSession(id: string): Promise<CodeGitStatus> {
   return gitJSON(await teamFetch(sessionPath(id, '/git/pull'), { method: 'POST' }))
+}
+
+/** A GitHub pull request of a session's branch. */
+export interface CodeGitPR {
+  number: number
+  url: string
+  title?: string
+  state: string
+  draft?: boolean
+  head: string
+  base: string
+  /** True when this request opened it (false: it was already open). */
+  created: boolean
+}
+
+export interface CodeGitPRRequest {
+  title?: string
+  body?: string
+  base?: string
+  draft?: boolean
+}
+
+/** Open pull request of the session's current branch (null when none). */
+export async function fetchCodeSessionPR(id: string): Promise<CodeGitPR | null> {
+  const data = await json<{ pr: CodeGitPR | null }>(await teamFetch(sessionPath(id, '/git/pr')))
+  return data?.pr ?? null
+}
+
+/** Pushes the current branch and opens (or returns the open) pull request. */
+export async function createCodeSessionPR(id: string, req: CodeGitPRRequest): Promise<CodeGitPR> {
+  const data = await json<{ pr: CodeGitPR }>(await teamFetch(sessionPath(id, '/git/pr'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  }))
+  return data.pr
 }
 
 // ── Source control (Git tab) ────────────────────────────────────────────────

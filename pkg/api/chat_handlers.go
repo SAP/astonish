@@ -2567,7 +2567,7 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		// pushes the session's branch and opens the pull request.
 		kept := ts[:0]
 		for _, t := range ts {
-			if t.Name() != "git_push" {
+			if t.Name() != "git_push" && t.Name() != "git_create_pr" {
 				kept = append(kept, t)
 			}
 		}

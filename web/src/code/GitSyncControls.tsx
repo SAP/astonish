@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, FolderGit2, GitBranch, Loader2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, FolderGit2, GitBranch, GitPullRequest, Loader2 } from 'lucide-react'
 
-import { fetchCodeGitStatus, pullCodeSession, pushCodeSession, type CodeGitStatus } from '@/api/code'
+import { fetchCodeGitStatus, fetchCodeSessionPR, pullCodeSession, pushCodeSession, type CodeGitPR, type CodeGitStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import CreatePRDialog from './CreatePRDialog'
 import GitHubConnect from './GitHubConnect'
 
 export interface GitSyncControlsProps {
@@ -28,8 +29,10 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
   const [error, setError] = useState<string | null>(null)
   // Set when GitHub rejected the request for lack of a (valid) sign-in; the
   // connect card opens and the action is retried once connected.
-  const [connectFor, setConnectFor] = useState<null | 'push' | 'pull'>(null)
-  const retry = useRef<null | 'push' | 'pull'>(null)
+  const [connectFor, setConnectFor] = useState<null | 'push' | 'pull' | 'pr'>(null)
+  const retry = useRef<null | 'push' | 'pull' | 'pr'>(null)
+  const [pr, setPR] = useState<CodeGitPR | null>(null)
+  const [prOpen, setPROpen] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -40,6 +43,17 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
   }, [sessionId])
 
   useEffect(() => { void load() }, [load, refreshSignal])
+
+  // The open PR of the current branch (GitHub is asked only off the default branch).
+  const branch = status?.branch
+  const onFeatureBranch = !!status?.linked && !!branch && branch !== 'HEAD' && branch !== (status.defaultBranch || 'main')
+  const canLookUp = onFeatureBranch && status?.githubConnected !== false
+  useEffect(() => {
+    if (!canLookUp) { setPR(null); return }
+    let cancelled = false
+    fetchCodeSessionPR(sessionId).then(p => { if (!cancelled) setPR(p) }).catch(() => { /* advisory */ })
+    return () => { cancelled = true }
+  }, [sessionId, branch, canLookUp, refreshSignal])
 
   // Terminal commits don't emit events; re-read periodically while visible.
   useEffect(() => {
@@ -70,7 +84,8 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
     if (connectFor !== null || !retry.current) return
     const kind = retry.current
     retry.current = null
-    void run(kind)
+    if (kind === 'pr') setPROpen(true)
+    else void run(kind)
   }, [connectFor]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!status?.linked) return null
@@ -98,13 +113,31 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
         title={status.dirty > 0 ? 'Commit pending changes and push to GitHub' : 'Push to GitHub'}>
         {busy === 'push' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowUp className="size-3.5" aria-hidden />} Push
       </Button>
+      {onFeatureBranch && (pr ? (
+        <a href={pr.url} target="_blank" rel="noreferrer" data-testid="session-pr-link"
+          className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-foreground hover:bg-accent"
+          title={pr.title ? `${pr.title} (${pr.head} → ${pr.base})` : `${pr.head} → ${pr.base}`}>
+          <GitPullRequest className="size-3.5" aria-hidden /> #{pr.number}{pr.draft ? ' (draft)' : ''}
+        </a>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setPROpen(true)} disabled={disabled || busy !== null}
+          title="Push this branch and open a pull request on GitHub">
+          <GitPullRequest className="size-3.5" aria-hidden /> Create PR
+        </Button>
+      ))}
       </>)}
+      {onFeatureBranch && branch && (
+        <CreatePRDialog sessionId={sessionId} branch={branch} defaultBase={status.defaultBranch || 'main'} dirty={status.dirty}
+          open={prOpen} onOpenChange={setPROpen}
+          onCreated={created => { setPR(created); setPROpen(false); void load(); onSynced?.() }}
+          onNeedsConnect={() => { setPROpen(false); setConnectFor('pr') }} />
+      )}
       <Dialog open={connectFor !== null} onOpenChange={open => { if (!open) setConnectFor(null) }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Connect GitHub</DialogTitle>
             <DialogDescription>
-              Sign in to GitHub so this session can {connectFor ?? 'sync'}.
+              Sign in to GitHub so this session can {connectFor === 'pr' ? 'open a pull request' : connectFor ?? 'sync'}.
               {connectFor === 'push' && ' Pending commits are pushed as soon as you approve.'}
             </DialogDescription>
           </DialogHeader>

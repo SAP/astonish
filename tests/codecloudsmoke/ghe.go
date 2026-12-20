@@ -144,6 +144,18 @@ func gheStage(h *harness) error {
 	}
 	h.pass("session-checkout-and-push-to-enterprise-host")
 
+	// A pull request on the enterprise host, with the enterprise token.
+	prBranch := "ghe-pr-" + randToken()
+	if _, err := h.termExec(s.ID, "cd /root/workspace && git switch -q -c "+prBranch+" && echo pr > GHE-PR.md && echo BRANCH-OK", "BRANCH-OK", 30*time.Second); err != nil {
+		return h.fail("pr", err)
+	}
+	code, data, _ = h.request(http.MethodPost, "/api/code/sessions/"+s.ID+"/git/pr", map[string]string{"title": "GHE PR"})
+	bodies = append(bodies, string(data))
+	if code != http.StatusCreated || !strings.Contains(string(data), `"head":"`+prBranch+`"`) || !strings.Contains(string(data), `"created":true`) {
+		return h.fail("pr", fmt.Errorf("HTTP %d %s", code, data))
+	}
+	h.pass("pull-request-on-enterprise-host")
+
 	// Publish a standalone session to the enterprise host.
 	sp, err := h.createSession("smoke ghe publish")
 	if err != nil {

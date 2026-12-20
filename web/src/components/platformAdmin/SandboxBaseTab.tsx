@@ -98,7 +98,7 @@ export default function SandboxBaseTab() {
           onProgress: (msg) => setBuildLog(prev => [...prev, msg]),
           onDone: (result) => {
             setBuilding(false)
-            setSuccess(`Build complete. Layer: ${result.layer_id} (${formatBytes(result.size_bytes)})`)
+            setSuccess(api.buildResultMessage(result, formatBytes))
             void load()
           },
           onError: (err) => {
@@ -142,7 +142,7 @@ export default function SandboxBaseTab() {
       },
       onDone: (result: ConfigureBuildResult) => {
         setBuilding(false)
-        setSuccess(`Build complete. Layer: ${result.layer_id} (${formatBytes(result.size_bytes)})`)
+        setSuccess(api.buildResultMessage(result, formatBytes))
         load() // Refresh summary
       },
       onError: (err: string) => {
@@ -472,7 +472,12 @@ export default function SandboxBaseTab() {
               </p>
             </div>
           )}
-          {api.baseSandboxIsLive(summary) && (
+          {summary.image_provided && (
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }} data-testid="base-image-provided">
+              {summary.message || 'The sandbox image already provides this configuration; no build is needed.'}
+            </p>
+          )}
+          {api.baseSandboxIsLive(summary) && !summary.image_provided && (
             <div className="grid grid-cols-3 gap-4 text-xs" style={{ color: 'var(--text-muted)' }}>
               <div>
                 <span className="block font-medium" style={{ color: 'var(--text-secondary)' }}>Layer</span>
@@ -669,3 +674,4 @@ function formatBytes(bytes: number): string {
   const i = Math.floor(Math.log(bytes) / Math.log(1024))
   return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`
 }
+

@@ -35,6 +35,8 @@ export interface BaseConfigSummary {
   backend?: string
   overlay_ready?: boolean
   legacy_config?: boolean
+  /** The seeded @base already contains `config` (installed in the sandbox image). */
+  image_provided?: boolean
   message?: string
 }
 
@@ -43,9 +45,18 @@ export function baseSandboxIsLive(summary: BaseConfigSummary | null | undefined)
   if (!summary) return false
   if (summary.legacy_config) return false
   if (summary.overlay_ready === false) return false
+  if (summary.image_provided) return true
   const layer = (summary.layer_id || '').trim()
   if (!layer || layer === '@base' || layer === 'none') return false
   return true
+}
+
+/** Success text for a finished base configuration (built or image-provided). */
+export function buildResultMessage(result: ConfigureBuildResult, formatBytes: (n: number) => string): string {
+  if (result.image_provided) {
+    return 'The sandbox image already provides this configuration; saved without a build.'
+  }
+  return `Build complete. Layer: ${result.layer_id} (${formatBytes(result.size_bytes)})`
 }
 
 export interface BaseConfigStatus {
@@ -66,6 +77,8 @@ export interface OptionalTool {
 export interface ConfigureBuildResult {
   layer_id: string
   size_bytes: number
+  /** No build ran: the sandbox image already provides the configuration. */
+  image_provided?: boolean
 }
 
 export interface UnsupportedBackendInfo {
@@ -167,7 +180,7 @@ export async function waitForBaseBuild(opts: {
       return
     }
     if (status.layer_id) {
-      onDone({ layer_id: status.layer_id, size_bytes: status.size_bytes || 0 })
+      onDone({ layer_id: status.layer_id, size_bytes: status.size_bytes || 0, image_provided: status.layer_id === '@base' })
       return
     }
     const summary = await getBaseConfig()
@@ -177,7 +190,7 @@ export async function waitForBaseBuild(opts: {
     }
     const live = summary as BaseConfigSummary
     if (baseSandboxIsLive(live)) {
-      onDone({ layer_id: live.layer_id, size_bytes: live.size_bytes })
+      onDone({ layer_id: live.layer_id, size_bytes: live.size_bytes, image_provided: live.image_provided === true })
       return
     }
     onError('Build stream ended and no new base layer was saved.')
@@ -231,7 +244,7 @@ export function configureBase({ config, onProgress, onDone, onError }: Configure
                 onProgress(data.message || '')
               } else if (currentEvent === 'done') {
                 terminal = true
-                onDone({ layer_id: data.layer_id, size_bytes: data.size_bytes })
+                onDone({ layer_id: data.layer_id, size_bytes: data.size_bytes, image_provided: data.image_provided === true })
               } else if (currentEvent === 'error') {
                 terminal = true
                 onError(data.error || 'Unknown error')

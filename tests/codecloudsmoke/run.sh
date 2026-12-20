@@ -108,6 +108,13 @@ if [ -n "${ASTONISH_CC_IDLE_PAUSE:-}" ]; then
   export ASTONISH_CODE_IDLE_PAUSE="${ASTONISH_CC_IDLE_PAUSE}"
 fi
 
+# Fresh sandbox layers/uppers for the throwaway daemon (base-image stage):
+# @base is then seeded from the sandbox image instead of reusing the
+# user's layers.
+if [ -n "${ASTONISH_CC_SANDBOX_DIR:-}" ]; then
+  export ASTONISH_SANDBOX_DIR="${ASTONISH_CC_SANDBOX_DIR}"
+fi
+
 # Isolated state for the throwaway daemon. The config is the user's
 # config.yaml (providers, sandbox and file-service settings) without the
 # single-user identity, which only exists in the user's own database. Sandbox
@@ -174,7 +181,7 @@ done
 # copy its @base top layer record (the layer files stay shared) into the
 # throwaway database. Without one, sessions use the plain @base image.
 USER_DATA_DIR="${ASTONISH_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/astonish}"
-if command -v sqlite3 >/dev/null 2>&1 && [ -f "$USER_DATA_DIR/platform.db" ]; then
+if [ -z "${ASTONISH_CC_SANDBOX_DIR:-}" ] && command -v sqlite3 >/dev/null 2>&1 && [ -f "$USER_DATA_DIR/platform.db" ]; then
   sqlite3 "$STATE_DIR/data/platform.db" "
     ATTACH '$USER_DATA_DIR/platform.db' AS u;
     INSERT OR IGNORE INTO sandbox_layers SELECT * FROM u.sandbox_layers

@@ -984,6 +984,17 @@ Template creation, refresh, and deletion are interface operations on `SandboxBac
 
 First-run bootstrap (see §5.6) seeds `@base.top_layer_id` from a layer extracted from the prebuilt `astonish-sandbox-base:<version>` image.
 
+**Default tools in the image (Status: shipped).** The sandbox image already contains the default base configuration, `baseconfig.ImageConfig()`: core tools plus Chromium and KasmVNC.
+- **How it gets there:** `docker/sandbox-base/Dockerfile` runs `astonish-base-tools.sh`, which `make sandbox-base-tools` generates from `baseconfig.ImageInstallScript`. It holds the same `Render()` steps for amd64 and arm64; the arm64 branch adds the HWCAP shim. `TestImageInstallScriptCheckedIn` fails when the checked-in script is stale.
+- **Marker:** the image writes `/etc/astonish-base-image.json` (`sandbox.BaseImageMarkerPath`) to record what it installs.
+- **Effect on seeding:** seeding `@base` (Docker `docker export`, Kubernetes seed Job) copies these tools. The default configuration therefore costs an image pull of about 3 GB uncompressed (the local `docker images` size) instead of a 20–40 minute build.
+- **Configure Base Sandbox** (`PlatformBaseConfigBuildHandler`) reads the marker from the seeded `@base` (`DockerBackend.BaseImageMarker`) and calls `cfg.RenderOnTop(marker)`:
+  - nothing left to install: it saves the configuration with `top_layer_id = "@base"` and sends `done` with `image_provided: true`, without building;
+  - extra steps or optional tools: only those are built on top;
+  - a seeded `@base` with no marker (from a minimal image): the full build runs as before.
+- **Studio:** `GET /api/platform/admin/sandbox/base` reports `image_provided`, and Studio shows the default as configured.
+- **Kubernetes:** reading the marker there is a follow-up. Until then the configure handler on Kubernetes still builds the full step list.
+
 **`@base` UUID normalization (Status: shipped).** The Go runtime refers to `@base` by the literal string `"@base"` (`sandbox.BaseTemplateID`), but the `sandbox_templates.id` column is `UUID NOT NULL`. The pgstore boundary normalizes both directions:
 
 - The well-known UUID `a0000000-0000-4000-8000-000000000001` is reserved for the `@base` row and seeded by migration `platform/005_seed_base_template.sql`.

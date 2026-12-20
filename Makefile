@@ -92,6 +92,7 @@ help:
 	@echo "  make build-linux       - Cross-compile Linux amd64 binary"
 	@echo "  make build-linux-arm64 - Cross-compile Linux arm64 binary"
 	@echo "  make sandbox-entrypoint - Generate astonish-sandbox-entrypoint script (host)"
+	@echo "  make sandbox-base-tools - Regenerate docker/sandbox-base/astonish-base-tools.sh"
 	@echo "  make docker-sandbox-base - Build+LOAD local sandbox-base image (native arch)"
 	@echo ""
 	@echo "OpenShell Sandbox:"
@@ -675,7 +676,7 @@ update-mcp-stars:
 	GITHUB_TOKEN=$$(gh auth token) python3 scripts/update-mcp-stars.py
 	@echo "Star counts updated!"
 
-.PHONY: all help build build-ui build-extension build-all run daemon daemon-dev test test-unit test-integration test-e2e test-e2e-sqlite test-e2e-inspect test-e2e-inspect-stop e2e-k8s-up e2e-k8s-down install clean update-mcp-stars setup-hooks platform-init create-secrets e2e-env-up e2e-env-down e2e-env-rebuild docker-up docker-down docker-rebuild build-linux build-linux-arm64 sandbox-entrypoint docker-sandbox-base docker-sandbox-openshell ensure-builder push-dev push-sandbox-base-dev push-sandbox-openshell-dev push-all-dev push-dev-fast push-sandbox-base-dev-fast push-sandbox-openshell-dev-fast push-all-dev-fast ent-generate proto-gen
+.PHONY: all help build build-ui build-extension build-all run daemon daemon-dev test test-unit test-integration test-e2e test-e2e-sqlite test-e2e-inspect test-e2e-inspect-stop e2e-k8s-up e2e-k8s-down install clean update-mcp-stars setup-hooks platform-init create-secrets e2e-env-up e2e-env-down e2e-env-rebuild docker-up docker-down docker-rebuild build-linux build-linux-arm64 sandbox-entrypoint sandbox-base-tools docker-sandbox-base docker-sandbox-openshell ensure-builder push-dev push-sandbox-base-dev push-sandbox-openshell-dev push-all-dev push-dev-fast push-sandbox-base-dev-fast push-sandbox-openshell-dev-fast push-all-dev-fast ent-generate proto-gen
 
 # Docker Test Environment - isolated environment for running integration/E2E tests
 e2e-env-up:
@@ -757,6 +758,11 @@ build-linux-arm64:
 
 # Emit the K8s sandbox PID-1 entrypoint script to the repo root for COPY into
 # docker/sandbox-base. Host-side so the image build does not run a Go toolchain.
+sandbox-base-tools:
+	@echo "Generating docker/sandbox-base/astonish-base-tools.sh..."
+	go run ./cmd/astonish-sandbox-base-tools-script > docker/sandbox-base/astonish-base-tools.sh
+	@chmod +x docker/sandbox-base/astonish-base-tools.sh
+
 sandbox-entrypoint:
 	@echo "Generating astonish-sandbox-entrypoint..."
 	go run ./cmd/astonish-sandbox-entrypoint-script > astonish-sandbox-entrypoint

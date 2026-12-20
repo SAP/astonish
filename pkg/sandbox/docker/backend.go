@@ -344,6 +344,14 @@ func (db *DockerBackend) LayerReady(layerID string) bool {
 	return err == nil && len(entries) > 0
 }
 
+// BaseImageMarker returns the base-configuration marker that the
+// astonish-sandbox-base image writes (sandbox.BaseImageMarkerPath), as
+// present in the seeded @base layer. os.ErrNotExist means @base was seeded
+// from a minimal image (or is not seeded): its tools must be built.
+func (db *DockerBackend) BaseImageMarker() ([]byte, error) {
+	return os.ReadFile(filepath.Join(db.layerRootfs(sandbox.BaseTemplateID), filepath.FromSlash(sandbox.BaseImageMarkerPath))) // #nosec G304 -- fixed path inside the layers dir
+}
+
 // SandboxImage is the OCI image used for session containers.
 func (db *DockerBackend) SandboxImage() string { return db.cfg.SandboxImage }
 

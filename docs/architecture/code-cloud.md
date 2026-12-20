@@ -191,8 +191,8 @@ Every Code Cloud session on a backend that implements `sandbox.SessionDataBacken
 - **Astonish inside a session.**
   - `make daemon` (or any target) in a checkout of this repository exports `ASTONISH_SANDBOX_DIR=/astonish/session-data/astonish` when `/astonish/session-data` exists, so the inner Astonish keeps its layers and uppers there.
   - Without the variable, an inner base-layer build, template build or snapshot fails before any step with a message naming the variable.
-  - The inner `@base` is still built per session, because environments do not carry the folder.
-- **Follow-up.** Prebuilding Astonish's default packages into `ghcr.io/sap/astonish-sandbox-base`, so an inner `@base` costs only an image pull, is a separate change.
+  - Environments do not carry the folder, so the inner `@base` is seeded again in each new session. That is a pull and a copy, not a build.
+- **Default tools:** `ghcr.io/sap/astonish-sandbox-base` ships the default `@base` tools (see sandbox-backends.md §3.9). An inner Astonish's `@base` is therefore an image pull plus seed, and its default "Build Base Layer" saves without a build.
 
 ## Live previews
 

@@ -8,6 +8,11 @@ const DefaultBaseImage = "ubuntu/24.04"
 // is properly mounted. If missing, the overlay is stale or broken.
 const OverlaySentinelPath = "/etc/astonish-overlay-ok"
 
+// BaseImageMarkerPath records, inside the astonish-sandbox-base image (and so
+// in a @base seeded from it), the base configuration the image already
+// installs. Its absence means a minimal image: @base must be built.
+const BaseImageMarkerPath = "/etc/astonish-base-image.json"
+
 // CoreTools are the tools installed in the @base template during setup.
 var CoreTools = []string{
 	"git",

@@ -185,6 +185,9 @@ type CodeSetupState struct {
 	RecipeOnDefault bool `json:"recipeOnDefault,omitempty"`
 	// PinnedTargets are Makefile targets shown as buttons in the session header.
 	PinnedTargets []string `json:"pinnedTargets,omitempty"`
+	// GitHost is the GitHub server of the repository (normalized web URL,
+	// e.g. "https://github.com"). Empty on older rows: derived from RepoURL.
+	GitHost string `json:"gitHost,omitempty"`
 }
 
 // Step returns the state of id, pending when absent.

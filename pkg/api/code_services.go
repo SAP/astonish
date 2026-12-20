@@ -363,7 +363,7 @@ func codeServiceRequest(w http.ResponseWriter, r *http.Request) (string, sandbox
 		respondError(w, http.StatusServiceUnavailable, "sandbox unavailable")
 		return "", nil, "", false
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token := codeSessionToken(r, m.ID)
 	return m.ID, pool.GetBackend(), token, true
 }
 
@@ -492,7 +492,7 @@ func codeServiceTools(r *http.Request, pool sandbox.ToolNodePool, sessionID stri
 		return nil
 	}
 	backend := pool.GetBackend()
-	token, _ := codeGitHubTokenFn(r)
+	token := codeSessionToken(r, sessionID)
 	ws := codeWorkspace(pool)
 	errMap := func(err error) map[string]any { return map[string]any{"ok": false, "error": err.Error()} }
 	var out []tool.Tool

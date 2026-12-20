@@ -82,6 +82,9 @@ type CodeGitStatus struct {
 	// GitHubConnected reports whether the caller has a stored GitHub
 	// sign-in, so the header can offer Connect before a push fails.
 	GitHubConnected bool `json:"githubConnected"`
+	// GitHost is the GitHub server of the project (normalized web URL), so
+	// the header connects the right host.
+	GitHost string `json:"gitHost,omitempty"`
 }
 
 // codeSyncTarget is what a sync needs; captured from a request so the agent
@@ -354,9 +357,9 @@ func codeSyncTargetFor(w http.ResponseWriter, r *http.Request, sessionID string,
 	}
 	t.project = p
 	if needToken {
-		tok, err := codeGitHubTokenFn(r)
+		tok, err := codeProjectToken(r, p)
 		if err != nil || tok == "" {
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
 			return codeSyncTarget{}, false
 		}
 		t.token = tok
@@ -402,7 +405,7 @@ func CodeGitStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !st.Tracking && st.Branch == t.defaultBranch() {
 		// First link (e.g. sessions published before git sync): learn the
 		// remote state once so ahead/behind is correct everywhere.
-		if tok, terr := codeGitHubTokenFn(r); terr == nil && tok != "" {
+		if tok, terr := codeProjectToken(r, t.project); terr == nil && tok != "" {
 			t.token = tok
 			if ferr := t.fetch(ctx, st.Branch, false); ferr != nil {
 				slog.Info("code git: initial fetch", "session", m.ID, "error", ferr)
@@ -415,9 +418,10 @@ func CodeGitStatusHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if tok, terr := codeGitHubTokenFn(r); terr == nil && tok != "" {
+	if tok, terr := codeProjectToken(r, t.project); terr == nil && tok != "" {
 		st.GitHubConnected = true
 	}
+	st.GitHost = codeProjectGitHost(t.project)
 	respondJSON(w, http.StatusOK, st)
 }
 
@@ -486,8 +490,9 @@ func codeSyncRespond(w http.ResponseWriter, r *http.Request, t codeSyncTarget, o
 		if codeGitAuthFailed(err) {
 			// The stored token was revoked or expired: drop it so the UI
 			// offers the device flow again instead of failing repeatedly.
-			codeGitHubClearToken(r.Context(), codeGitHubCredStore(r))
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			host := codeProjectGitHost(t.project)
+			codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 			return
 		}
 		st, _ := t.status(ctx)
@@ -527,7 +532,7 @@ func NewCodeGitAgentSync(r *http.Request, pool sandbox.ToolNodePool, sessionID s
 			}
 		}
 	}
-	t.token, _ = codeGitHubTokenFn(r)
+	t.token, _ = codeProjectToken(r, t.project)
 	return &CodeGitAgentSync{target: t}
 }
 

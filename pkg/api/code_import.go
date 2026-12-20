@@ -80,12 +80,17 @@ type CodeGitHubRepoView struct {
 
 // CodeGitHubReposHandler handles GET /api/code/github/repos?owner=.
 func CodeGitHubReposHandler(w http.ResponseWriter, r *http.Request) {
-	tok, err := codeGitHubTokenFn(r)
-	if err != nil || tok == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+	host, err := codeRequestGitHost(r.URL.Query().Get("host"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	gh := codeGitHubConfig().WithToken(tok)
+	tok, err := codeGitHubTokenFn(r, host)
+	if err != nil || tok == "" {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
+		return
+	}
+	gh := codeGitHostConfig(host).WithToken(tok)
 	owner := strings.TrimSpace(r.URL.Query().Get("owner"))
 	if owner != "" && !codeGitHubLoginRe.MatchString(owner) {
 		respondError(w, http.StatusBadRequest, "Invalid GitHub owner")
@@ -95,7 +100,7 @@ func CodeGitHubReposHandler(w http.ResponseWriter, r *http.Request) {
 	if owner != "" {
 		owners, err := gh.Owners(r.Context())
 		if errors.Is(err, githubclient.ErrUnauthorized) {
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 			return
 		}
 		if err != nil {
@@ -107,7 +112,7 @@ func CodeGitHubReposHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	repos, err := gh.ListRepos(r.Context(), owner, isUser)
 	if errors.Is(err, githubclient.ErrUnauthorized) {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 		return
 	}
 	if err != nil {
@@ -132,6 +137,9 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		Owner  string `json:"owner"`
 		Name   string `json:"name"`
 		Branch string `json:"branch"`
+		// Host is the GitHub server of the repository (default: the
+		// server's default host).
+		Host string `json:"host"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid request body")
@@ -150,9 +158,14 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Invalid branch name")
 		return
 	}
-	token, err := codeGitHubTokenFn(r)
+	host, err := codeRequestGitHost(req.Host)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	token, err := codeGitHubTokenFn(r, host)
 	if err != nil || token == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 		return
 	}
 	if codeProjectExistsFor(r.Context(), ps, req.Owner, req.Name) {
@@ -161,9 +174,9 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
-	repo, err := codeGitHubConfig().WithToken(token).GetRepo(ctx, req.Owner, req.Name)
+	repo, err := codeGitHostConfig(host).WithToken(token).GetRepo(ctx, req.Owner, req.Name)
 	if errors.Is(err, githubclient.ErrUnauthorized) {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 		return
 	}
 	if errors.Is(err, githubclient.ErrNotFound) {
@@ -186,6 +199,7 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 		RepoURL: repo.HTMLURL, CloneURL: repo.CloneURL, Private: repo.Private,
 		DefaultBranch: branch, Status: store.CodeProjectReady, CurrentEnv: 0,
 		Source: store.CodeSourceImport, CreatedBy: effectiveUserID(r),
+		Setup: store.CodeSetupState{GitHost: host},
 	}
 	if repo.Owner.Login != "" {
 		p.RepoOwner = repo.Owner.Login
@@ -288,9 +302,9 @@ func CodeProjectCheckHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if codeRebuildable(p) {
-		token, err := codeGitHubTokenFn(r)
+		token, err := codeProjectToken(r, p)
 		if err != nil || token == "" {
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
 			return
 		}
 		pool, err := codeSandboxPool(r)

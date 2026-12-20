@@ -79,7 +79,7 @@ func TestCodeRefreshOnlyMarksBehind(t *testing.T) {
 func TestCodeRefreshNoTokenSkips(t *testing.T) {
 	e, p := newCodeRefreshEnv(t)
 	calls := e.heads.Load()
-	team := CodeCloudTeam{TeamSlug: "general", Projects: e.projects, TokenFor: func(context.Context, string) (string, error) {
+	team := CodeCloudTeam{TeamSlug: "general", Projects: e.projects, TokenFor: func(context.Context, string, string) (string, error) {
 		return "", errCodeGitHubNotConnected
 	}}
 	if err := CodeCloudRefreshTeam(context.Background(), team); err != nil {
@@ -90,7 +90,7 @@ func TestCodeRefreshNoTokenSkips(t *testing.T) {
 	}
 	// With the creator's token the project is checked.
 	var asked []string
-	team.TokenFor = func(_ context.Context, uid string) (string, error) {
+	team.TokenFor = func(_ context.Context, uid, _ string) (string, error) {
 		asked = append(asked, uid)
 		return codeProjectTestToken, nil
 	}

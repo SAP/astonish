@@ -108,7 +108,7 @@ export default function GitSyncControls({ sessionId, refreshSignal, disabled, on
               {connectFor === 'push' && ' Pending commits are pushed as soon as you approve.'}
             </DialogDescription>
           </DialogHeader>
-          <GitHubConnect onConnected={() => {
+          <GitHubConnect host={status.gitHost} onConnected={() => {
             retry.current = connectFor
             setConnectFor(null)
           }} />

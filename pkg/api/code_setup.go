@@ -182,8 +182,8 @@ func CodeSetupStartHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Available once the repository is created")
 		return
 	}
-	if tok, err := codeGitHubTokenFn(r); err != nil || tok == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+	if tok, err := codeProjectToken(r, p); err != nil || tok == "" {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
 		return
 	}
 	if !codeRequireProjectSecrets(w, r, p) {
@@ -239,7 +239,7 @@ func codePrepareSetupSession(r *http.Request, ps store.CodeProjectStore, pool sa
 // when a setup step starts, so the step sees the current repository (and
 // maps written by older versions gain new fields). Best effort.
 func codeRefreshRepoMap(r *http.Request, ps store.CodeProjectStore, p *store.CodeProject) {
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	branch := p.DefaultBranch
 	if branch == "" {
 		branch = "main"
@@ -422,7 +422,7 @@ func CodeSetupCompleteHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	c := codeSetupChecker{ps: ps, backend: pool.GetBackend(), pool: pool, ws: codeWorkspace(pool), sessionID: req.SessionID, token: token}
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
@@ -542,7 +542,7 @@ func CodeProjectEnvironmentHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, errCodeJobRunning.Error())
 		return
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	note := strings.TrimSpace(req.Note)
 	if note == "" {
 		note = strings.TrimSpace(req.Message)
@@ -630,7 +630,7 @@ func CodeProjectEnvironmentPreviewHandler(w http.ResponseWriter, r *http.Request
 	if !codeEnvironmentSession(w, r, ps, p, pool, sid) {
 		return
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	branch := p.DefaultBranch
 	if branch == "" {
 		branch = "main"
@@ -817,7 +817,7 @@ func codeDockerTools(r *http.Request, pool sandbox.ToolNodePool, sessionID strin
 		return nil
 	}
 	backend := pool.GetBackend()
-	token, _ := codeGitHubTokenFn(r)
+	token := codeSessionToken(r, sessionID)
 	t, err := functiontool.New(functiontool.Config{
 		Name:        "enable_docker",
 		Description: "Install and start a Docker engine in this session — only when the user agreed the project needs to run Docker itself. Docker data lives outside the environment snapshot; images are not saved with the environment. Returns enabled and a message.",
@@ -844,7 +844,7 @@ func CodeSessionDockerHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token := codeSessionToken(r, m.ID)
 	enabled, msg := codeEnableDocker(r.Context(), pool.GetBackend(), m.ID, []string{token})
 	respondJSON(w, http.StatusOK, map[string]any{"enabled": enabled, "message": msg})
 }
@@ -897,7 +897,7 @@ func codeSetupTools(r *http.Request, pool sandbox.ToolNodePool, sessionID string
 	if !ok || pool == nil || pool.GetBackend() == nil {
 		return nil
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	projectID := p.ID
 	c := codeSetupChecker{ps: ps, backend: pool.GetBackend(), pool: pool, ws: codeWorkspace(pool), sessionID: sessionID, token: token}
 	complete, err := functiontool.New(functiontool.Config{

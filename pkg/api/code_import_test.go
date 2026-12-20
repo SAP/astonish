@@ -190,11 +190,11 @@ func TestCodeImportValidationAndDuplicates(t *testing.T) {
 			t.Fatalf("import %v = %d %s", body, rec.Code, rec.Body.String())
 		}
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
 	if rec := env.do(t, http.MethodPost, "/api/code/projects/import", map[string]string{"owner": "acme", "name": "shop"}); rec.Code != codeGitHubNotConnectedStatus {
 		t.Fatalf("import without token = %d", rec.Code)
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return codeProjectTestToken, nil }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return codeProjectTestToken, nil }
 	if err := env.projects.CreateProject(context.Background(), &store.CodeProject{Slug: "x", Name: "Shop", RepoOwner: "ACME", RepoName: "Shop", Status: store.CodeProjectReady}); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestCodeImportSessionWithoutTokenFailsProvisioning(t *testing.T) {
 		}
 		return &sandbox.ExecResult{}, nil
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
 	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
@@ -359,7 +359,7 @@ func TestCodeGitHubReposHandler(t *testing.T) {
 			t.Fatal("token leaked")
 		}
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
 	if rec := env.do(t, http.MethodGet, "/api/code/github/repos", nil); rec.Code != codeGitHubNotConnectedStatus {
 		t.Fatalf("repos without token = %d", rec.Code)
 	}

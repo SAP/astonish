@@ -494,7 +494,7 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// Remember the running Makefile targets: resume restarts exactly those.
 	if st, err := pool.GetBackend().SessionState(ctx, m.ID); err == nil && st == sandbox.SessionStateRunning {
-		token, _ := codeGitHubTokenFn(r)
+		token := codeSessionToken(r, m.ID)
 		codeMarkResumeTargets(ctx, pool.GetBackend(), m.ID, token)
 	}
 	if err := pool.GetBackend().StopSession(ctx, m.ID); err != nil {
@@ -535,7 +535,7 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	if codeDockerUp(r.Context(), pool, m.ID) {
 		bootstrap = "docker"
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token := codeSessionToken(r, m.ID)
 	if err := codeResumeTargets(r.Context(), pool.GetBackend(), m.ID, token); err != nil {
 		slog.Info("code session resume targets", "session", m.ID, "error", err)
 	}

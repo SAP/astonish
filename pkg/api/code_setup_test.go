@@ -229,7 +229,7 @@ func TestCodeSetupStartStepCreatesSession(t *testing.T) {
 	if again.Session.ID == out.Session.ID || st.Status != store.CodeSetupInProgress || st.SessionID != again.Session.ID {
 		t.Fatalf("redo %+v / %+v", again.Session, st)
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
 	if rec := e.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/setup/understand", nil); rec.Code != codeGitHubNotConnectedStatus {
 		t.Fatalf("start without GitHub = %d", rec.Code)
 	}

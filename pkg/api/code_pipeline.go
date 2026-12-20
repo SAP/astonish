@@ -119,9 +119,14 @@ type codeJob struct {
 // request context or a background tenant context).
 func codeNewJobCtx(ctx context.Context, ps store.CodeProjectStore, pool sandbox.ToolNodePool, projectID, token, author string) *codeJob {
 	org, team := codeTenantSlugs(ctx)
+	// The job talks to the GitHub server of the project's repository.
+	gh := codeGitHubConfig()
+	if p, err := ps.GetProject(ctx, projectID); err == nil && p != nil {
+		gh = codeGitHostConfig(codeProjectGitHost(p))
+	}
 	return &codeJob{
 		projectID: projectID, store: ps, backend: &codeScopedBackend{Backend: pool.GetBackend(), pool: pool, org: org, team: team}, ws: codeWorkspace(pool),
-		token: token, gh: codeGitHubConfig(), org: org, team: team,
+		token: token, gh: gh, org: org, team: team,
 		baseChain: resolveBaseLayerChain(ctx), image: resolveBaseImage(ctx),
 		ownerType: "user", author: author, pool: pool,
 	}

@@ -25,8 +25,9 @@ const codeSessionRefreshTimeout = 2 * time.Minute
 type CodeCloudTeam struct {
 	OrgSlug, TeamSlug string
 	Projects          store.CodeProjectStore
-	// TokenFor returns a user's Code Cloud GitHub token.
-	TokenFor func(ctx context.Context, userID string) (string, error)
+	// TokenFor returns a user's Code Cloud token for a GitHub host
+	// (normalized web URL; empty = the server's default host).
+	TokenFor func(ctx context.Context, userID, host string) (string, error)
 }
 
 // codeRefreshPoolFn resolves the sandbox pool for background checks.
@@ -50,7 +51,7 @@ func CodeCloudRefreshTeam(ctx context.Context, t CodeCloudTeam) error {
 		if !codeRebuildable(p) {
 			continue
 		}
-		token, err := t.TokenFor(ctx, p.CreatedBy)
+		token, err := t.TokenFor(ctx, p.CreatedBy, codeProjectGitHost(p))
 		if err != nil || token == "" {
 			continue
 		}

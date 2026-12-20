@@ -128,12 +128,12 @@ func tickCodeCloud(ctx context.Context, backend codeCloudTenants, refresh codeCl
 			orgDS := orgStore
 			t := api.CodeCloudTeam{
 				OrgSlug: org.Slug, TeamSlug: team.Slug, Projects: ts.CodeProjects(),
-				TokenFor: func(ctx context.Context, userID string) (string, error) {
+				TokenFor: func(ctx context.Context, userID, host string) (string, error) {
 					personal := orgDS.ForUser(userID)
 					if personal == nil {
 						return "", nil
 					}
-					return api.CodeGitHubTokenFrom(ctx, personal.Credentials())
+					return api.CodeGitHubTokenFromHost(ctx, personal.Credentials(), host)
 				},
 			}
 			if err := refresh(tctx, t); err != nil {

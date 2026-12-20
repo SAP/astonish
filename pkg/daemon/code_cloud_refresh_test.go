@@ -99,7 +99,7 @@ func TestCodeCloudRefreshWalksActiveOrgsAndTeams(t *testing.T) {
 		if tc.OrgSlug != team.OrgSlug || tc.TeamSlug != team.TeamSlug {
 			t.Errorf("tenant context %+v for team %s/%s", tc, team.OrgSlug, team.TeamSlug)
 		}
-		if tok, err := team.TokenFor(ctx, "u1"); tok != "" || err != nil {
+		if tok, err := team.TokenFor(ctx, "u1", ""); tok != "" || err != nil {
 			t.Errorf("token for unknown user = %q %v", tok, err)
 		}
 		mu.Lock()

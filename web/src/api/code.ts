@@ -187,11 +187,45 @@ export async function readCodeFile(id: string, path: string): Promise<string> {
 const GITHUB_API = '/api/code/github'
 
 export interface CodeGitHubStatus {
+  /** The OAuth device flow is available (server's default host only). */
   configured: boolean
   connected: boolean
   login?: string
   avatarUrl?: string
   error?: string
+  /** Normalized web URL of the host, e.g. "https://github.com". */
+  host?: string
+  /** Host name shown to users. */
+  label?: string
+  /** Whether host is the server's default GitHub host. */
+  default?: boolean
+  /** How the connection was made. */
+  kind?: CodeGitHubKind
+}
+
+export type CodeGitHubKind = 'oauth' | 'pat'
+
+/** One stored GitHub connection (never the token). */
+export interface CodeGitHubConnection {
+  host: string
+  label: string
+  apiUrl: string
+  kind: CodeGitHubKind
+  login?: string
+  avatarUrl?: string
+  default: boolean
+}
+
+export interface CodeGitHubConnections {
+  defaultHost: string
+  defaultLabel: string
+  /** The OAuth device flow is available for the default host. */
+  oauth: boolean
+  connections: CodeGitHubConnection[]
+}
+
+function hostQuery(host?: string): string {
+  return host ? `?${new URLSearchParams({ host }).toString()}` : ''
 }
 
 export interface CodeDeviceStart {
@@ -216,8 +250,21 @@ export interface CodeOwner {
   avatarUrl?: string
 }
 
-export async function fetchGitHubStatus(): Promise<CodeGitHubStatus> {
-  return json<CodeGitHubStatus>(await teamFetch(`${GITHUB_API}/status`))
+export async function fetchGitHubStatus(host?: string): Promise<CodeGitHubStatus> {
+  return json<CodeGitHubStatus>(await teamFetch(`${GITHUB_API}/status${hostQuery(host)}`))
+}
+
+export async function fetchGitHubConnections(): Promise<CodeGitHubConnections> {
+  const data = await json<CodeGitHubConnections>(await teamFetch(`${GITHUB_API}/connections`))
+  return { ...data, connections: data.connections ?? [] }
+}
+
+/** Connects a GitHub host with a personal access token (checked by the server). Empty url = the default host. */
+export async function connectGitHubToken(token: string, url?: string): Promise<CodeGitHubConnection> {
+  return json<CodeGitHubConnection>(await teamFetch(`${GITHUB_API}/connections`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...(url ? { url } : {}) }),
+  }))
 }
 
 export async function startGitHubDevice(): Promise<CodeDeviceStart> {
@@ -228,13 +275,13 @@ export async function pollGitHubDevice(): Promise<CodeDevicePoll> {
   return json<CodeDevicePoll>(await teamFetch(`${GITHUB_API}/device/poll`, { method: 'POST' }))
 }
 
-export async function disconnectGitHub(): Promise<void> {
-  const response = await teamFetch(GITHUB_API, { method: 'DELETE' })
+export async function disconnectGitHub(host?: string): Promise<void> {
+  const response = await teamFetch(`${GITHUB_API}${hostQuery(host)}`, { method: 'DELETE' })
   if (!response.ok) throw await errorFrom(response)
 }
 
-export async function fetchGitHubOwners(): Promise<CodeOwner[]> {
-  const owners = await json<CodeOwner[] | null>(await teamFetch(`${GITHUB_API}/owners`))
+export async function fetchGitHubOwners(host?: string): Promise<CodeOwner[]> {
+  const owners = await json<CodeOwner[] | null>(await teamFetch(`${GITHUB_API}/owners${hostQuery(host)}`))
   return Array.isArray(owners) ? owners : []
 }
 
@@ -422,6 +469,8 @@ export interface CodeProject {
   resources?: CodeProjectResources
   /** Makefile targets pinned as header buttons. */
   pinnedTargets?: string[]
+  /** GitHub host of the repository (normalized web URL). */
+  gitHost?: string
   /** Current start-script revision (0 = none). */
   recipeRevision?: number
   createdAt: string
@@ -460,6 +509,8 @@ export interface CodeImportRequest {
   owner: string
   name: string
   branch?: string
+  /** GitHub host (normalized web URL); default: the server's default host. */
+  host?: string
 }
 
 export interface CodePublishRequest {
@@ -467,6 +518,8 @@ export interface CodePublishRequest {
   ownerType: 'user' | 'org'
   name: string
   private: boolean
+  /** GitHub host to publish to; default: the server's default host. */
+  host?: string
 }
 
 function projectPath(id: string, suffix = ''): string {
@@ -582,8 +635,11 @@ export async function getEnvironmentPreview(projectId: string, sessionId: string
 }
 
 /** Repositories the caller's GitHub sign-in can access; 428 when not connected. */
-export async function listGitHubRepos(owner?: string): Promise<CodeGitHubRepo[]> {
-  const query = owner ? `?${new URLSearchParams({ owner }).toString()}` : ''
+export async function listGitHubRepos(owner?: string, host?: string): Promise<CodeGitHubRepo[]> {
+  const params = new URLSearchParams()
+  if (owner) params.set('owner', owner)
+  if (host) params.set('host', host)
+  const query = params.toString() ? `?${params.toString()}` : ''
   const repos = await json<CodeGitHubRepo[] | null>(await teamFetch(`${GITHUB_API}/repos${query}`))
   return Array.isArray(repos) ? repos : []
 }
@@ -711,6 +767,8 @@ export interface CodeGitStatus {
   message?: string
   /** Whether the caller has a stored GitHub sign-in. */
   githubConnected?: boolean
+  /** GitHub host of the project (normalized web URL). */
+  gitHost?: string
 }
 
 async function gitJSON(response: Response): Promise<CodeGitStatus> {

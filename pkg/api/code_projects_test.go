@@ -297,7 +297,7 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 	codeGitHubConfig = func() githubclient.Config {
 		return githubclient.Config{WebURL: gh.URL, APIURL: gh.URL, ClientID: "x", HTTP: gh.Client()}
 	}
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return codeProjectTestToken, nil }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return codeProjectTestToken, nil }
 	codeCommitAndBundleFn = func(_ context.Context, _ sandbox.Backend, _, _, _, _, _ string) (string, string, error) {
 		f := filepath.Join(t.TempDir(), "b.bundle")
 		_ = os.WriteFile(f, []byte("bundle"), 0o600)
@@ -399,7 +399,7 @@ func TestCodeProjectsRequireTeamStore(t *testing.T) {
 
 func TestCodePublishRequiresGitHub(t *testing.T) {
 	env := newCodeProjectTestEnv(t)
-	codeGitHubTokenFn = func(*http.Request) (string, error) { return "", errCodeGitHubNotConnected }
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
 	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
 	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/publish", map[string]any{"owner": "tester", "name": "todo"})
 	if rec.Code != codeGitHubNotConnectedStatus {

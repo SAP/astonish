@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
+import GitHostPicker, { ADD_GIT_HOST } from './GitHostPicker'
 import GitHubConnect from './GitHubConnect'
 
 export interface ImportProjectViewProps {
@@ -35,6 +36,9 @@ function messageOf(err: unknown): string {
 
 /** Import an existing GitHub repository as a Code project (#/code/import). */
 export default function ImportProjectView({ onNavigate, onChanged }: ImportProjectViewProps) {
+  // GitHub server ('' until the picker loads = the server's default host).
+  const [host, setHost] = useState('')
+  const [hostsSignal, setHostsSignal] = useState(0)
   const [login, setLogin] = useState<string | null>(null)
   const [owners, setOwners] = useState<CodeOwner[]>([])
   const [owner, setOwner] = useState('')
@@ -49,7 +53,7 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
   useEffect(() => {
     if (!login) return
     let cancelled = false
-    fetchGitHubOwners()
+    fetchGitHubOwners(...(host ? [host] : []))
       .then(list => {
         if (cancelled) return
         const sorted = [...list.filter(o => o.type === 'user'), ...list.filter(o => o.type === 'org')]
@@ -58,13 +62,13 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
       })
       .catch(() => { if (!cancelled) setOwner(prev => prev || login) })
     return () => { cancelled = true }
-  }, [login])
+  }, [login, host])
 
   useEffect(() => {
     if (!login || !owner) return
     let cancelled = false
     setRepos({ kind: 'loading' })
-    listGitHubRepos(owner)
+    listGitHubRepos(...(host ? [owner, host] : [owner]))
       .then(list => { if (!cancelled) setRepos({ kind: 'ready', repos: list }) })
       .catch(err => { if (!cancelled) setRepos({ kind: 'error', message: messageOf(err) }) })
     return () => { cancelled = true }
@@ -99,6 +103,7 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
         owner: match[1],
         name: match[2],
         ...(effectiveBranch ? { branch: effectiveBranch } : {}),
+        ...(host ? { host } : {}),
       })
       onChanged?.()
       onNavigate(buildPath('code', { projectId: project.id }))
@@ -121,12 +126,32 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
           </p>
         </header>
 
-        <GitHubConnect
-          onConnected={l => setLogin(l)}
-          onDisconnected={() => { setLogin(null); setOwners([]); setOwner(''); setRepos({ kind: 'loading' }) }}
+        <GitHostPicker
+          id="import-host"
+          value={host}
+          refreshSignal={hostsSignal}
+          onChange={h => {
+            if (h === host) return
+            setHost(h); setLogin(null); setOwners([]); setOwner(''); setRepos({ kind: 'loading' }); setFullName(''); setServerError(null)
+          }}
         />
 
-        {login && (
+        {host === ADD_GIT_HOST ? (
+          <GitHubConnect
+            key="new-host"
+            newHost
+            onConnected={(_l, h) => { setHostsSignal(n => n + 1); setHost(h) }}
+          />
+        ) : (
+          <GitHubConnect
+            key={host || 'default'}
+            host={host || undefined}
+            onConnected={l => setLogin(l)}
+            onDisconnected={() => { setLogin(null); setOwners([]); setOwner(''); setRepos({ kind: 'loading' }); setHostsSignal(n => n + 1) }}
+          />
+        )}
+
+        {login && host !== ADD_GIT_HOST && (
           <form
             className="grid gap-5"
             aria-label="Import settings"

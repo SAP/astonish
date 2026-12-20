@@ -48,7 +48,7 @@ export ASTONISH_CODE_TEST_ROUTES=1
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,import,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -73,6 +73,24 @@ case ",${STAGES}," in
     export ASTONISH_GITHUB_API_URL="http://${FAKEGH_ADDR}"
     export ASTONISH_GITHUB_CLIENT_ID="fake-client"
     export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
+    # A second fake GitHub serving its REST API under /api/v3, used as a
+    # GitHub Enterprise server connected with a personal access token.
+    FAKEGHE_REPOS="${TMPDIR:-/tmp}/astonish-cc-fakeghe"
+    FAKEGHE_ADDR_FILE="${TMPDIR:-/tmp}/astonish-cc-fakeghe.addr"
+    FAKEGHE_LOG="${TMPDIR:-/tmp}/astonish-cc-fakeghe.log"
+    rm -rf "$FAKEGHE_REPOS" "$FAKEGHE_ADDR_FILE"
+    "$FAKEGH_BIN" -repos "$FAKEGHE_REPOS" -addr-file "$FAKEGHE_ADDR_FILE" -api-prefix /api/v3 >"$FAKEGHE_LOG" 2>&1 &
+    FAKEGHE_PID=$!
+    for _ in $(seq 1 50); do
+      [ -s "$FAKEGHE_ADDR_FILE" ] && break
+      sleep 0.2
+    done
+    if [ ! -s "$FAKEGHE_ADDR_FILE" ]; then
+      echo "fake GitHub Enterprise did not start" >&2
+      cat "$FAKEGHE_LOG" >&2 || true
+      exit 1
+    fi
+    export ASTONISH_CC_FAKE_GHE="http://$(cat "$FAKEGHE_ADDR_FILE")"
     ;;
 esac
 
@@ -89,6 +107,10 @@ cleanup() {
   if [ -n "$FAKEGH_PID" ]; then
     kill "$FAKEGH_PID" 2>/dev/null || true
     wait "$FAKEGH_PID" 2>/dev/null || true
+  fi
+  if [ -n "${FAKEGHE_PID:-}" ]; then
+    kill "$FAKEGHE_PID" 2>/dev/null || true
+    wait "$FAKEGHE_PID" 2>/dev/null || true
   fi
   if [ "$status" -ne 0 ]; then
     echo "--- daemon log (tail) ---" >&2

@@ -385,6 +385,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address")
 	repos := flag.String("repos", filepath.Join(os.TempDir(), "astonish-cc-fakegh"), "bare repo directory")
 	addrFile := flag.String("addr-file", "", "write the bound address here")
+	apiPrefix := flag.String("api-prefix", "", "serve the REST API under this path (GitHub Enterprise: /api/v3)")
 	flag.Parse()
 
 	abs, err := filepath.Abs(*repos)
@@ -412,7 +413,11 @@ func main() {
 	mux.HandleFunc("GET /login/device", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("fake GitHub device page"))
 	})
-	mux.HandleFunc("/", s.authed(s.rest))
+	if p := strings.TrimRight(*apiPrefix, "/"); p != "" {
+		mux.Handle(p+"/", http.StripPrefix(p, s.authed(s.rest)))
+	} else {
+		mux.HandleFunc("/", s.authed(s.rest))
+	}
 
 	if *addrFile != "" {
 		tmp := *addrFile + ".tmp"

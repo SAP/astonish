@@ -8,9 +8,11 @@ vi.mock('@/api/code', async (orig) => ({
   fetchGitHubOwners: vi.fn(),
   listGitHubRepos: vi.fn(),
   importCodeProject: vi.fn(),
+  fetchGitHubConnections: vi.fn(),
+  connectGitHubToken: vi.fn(),
 }))
 
-import { CodeApiError, fetchGitHubOwners, fetchGitHubStatus, importCodeProject, listGitHubRepos, type CodeProject } from '@/api/code'
+import { CodeApiError, connectGitHubToken, fetchGitHubConnections, fetchGitHubOwners, fetchGitHubStatus, importCodeProject, listGitHubRepos, type CodeProject } from '@/api/code'
 import ImportProjectView from '../ImportProjectView'
 
 const now = new Date().toISOString()
@@ -33,6 +35,8 @@ describe('ImportProjectView', () => {
     vi.mocked(fetchGitHubOwners).mockReset().mockResolvedValue([{ login: 'octo', type: 'user' }])
     vi.mocked(listGitHubRepos).mockReset().mockResolvedValue(repos)
     vi.mocked(importCodeProject).mockReset()
+    vi.mocked(connectGitHubToken).mockReset()
+    vi.mocked(fetchGitHubConnections).mockReset().mockResolvedValue({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [] })
   })
 
   it('shows the connect card when GitHub is not connected', async () => {
@@ -101,5 +105,31 @@ describe('ImportProjectView', () => {
     render(<ImportProjectView onNavigate={vi.fn()} />)
     expect(await screen.findByText(/No repositories found — type owner\/name below\./)).toBeInTheDocument()
     expect(screen.getByText('Connect GitHub to import a repository.')).toBeInTheDocument()
+  })
+
+  it('imports from a connected enterprise server using its host', async () => {
+    const ghe = { host: 'https://git.corp.test', label: 'git.corp.test', apiUrl: 'https://git.corp.test/api/v3', kind: 'pat' as const, login: 'me', default: false }
+    vi.mocked(fetchGitHubConnections).mockResolvedValue({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [ghe] })
+    vi.mocked(fetchGitHubStatus).mockImplementation(async (host?: string) => host
+      ? { configured: false, connected: true, login: 'me', host, label: 'git.corp.test', default: false }
+      : { configured: true, connected: false, host: 'https://github.com', label: 'github.com', default: true })
+    vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'me', type: 'user' }])
+    vi.mocked(importCodeProject).mockResolvedValue(project())
+    render(<ImportProjectView onNavigate={vi.fn()} />)
+    await userEvent.selectOptions(await screen.findByLabelText('GitHub server'), 'git.corp.test')
+    expect(await screen.findByText('Connected as @me')).toBeInTheDocument()
+    await waitFor(() => expect(listGitHubRepos).toHaveBeenCalledWith('me', 'https://git.corp.test'))
+    await userEvent.click(await screen.findByRole('button', { name: /octo\/api/ }))
+    await userEvent.click(screen.getByRole('button', { name: /^Import$/ }))
+    await waitFor(() => expect(importCodeProject).toHaveBeenCalledWith(expect.objectContaining({ owner: 'octo', name: 'api', host: 'https://git.corp.test' })))
+  })
+
+  it('an enterprise server without a connection asks only for a token', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, host: 'https://github.com', label: 'github.com', default: true })
+    render(<ImportProjectView onNavigate={vi.fn()} />)
+    await userEvent.selectOptions(await screen.findByLabelText('GitHub server'), 'Add GitHub server…')
+    expect(screen.getByLabelText('GitHub server URL')).toHaveAttribute('placeholder', 'https://github.example.com')
+    expect(screen.getByLabelText('Personal access token')).toHaveAttribute('type', 'password')
+    expect(screen.queryByRole('button', { name: /^Connect GitHub$/ })).toBeNull()
   })
 })

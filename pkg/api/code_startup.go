@@ -209,7 +209,7 @@ func codeStartSessionAsync(r *http.Request, pool sandbox.ToolNodePool, sessionID
 func codeRunStartup(r *http.Request, pool sandbox.ToolNodePool, id string, plan codeStartupPlan, docker bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout+2*codeShortStepTimeout)
 	defer cancel()
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, plan.project)
 	run := func(step CodeStartupStepID, fn func() error) bool {
 		codeStartup.step(id, step, CodeStartupRunning)
 		if err := fn(); err != nil {

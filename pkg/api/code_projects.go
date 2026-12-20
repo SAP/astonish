@@ -40,7 +40,7 @@ var (
 
 // Test seams. Production values are the real implementations.
 var (
-	codeGitHubTokenFn     = codeGitHubToken
+	codeGitHubTokenFn     = codeGitHubTokenForHost
 	codeCommitAndBundleFn = codeCommitAndBundle
 	codeHostPushFn        = codeHostPush
 	codeHostFetchBundleFn = codeHostFetchBundle
@@ -217,6 +217,8 @@ type CodeProjectResponse struct {
 	RecipeRevision int `json:"recipeRevision"`
 	// PinnedTargets are the Makefile targets pinned to the session header.
 	PinnedTargets []string `json:"pinnedTargets"`
+	// GitHost is the GitHub server of the repository (normalized web URL).
+	GitHost string `json:"gitHost"`
 	// Resources is the project's session sizing.
 	Resources CodeProjectResourcesView `json:"resources"`
 	CreatedAt string                   `json:"createdAt"`
@@ -238,6 +240,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 	}
 	out.Setup = codeSetupView(ctx, ps, p)
 	out.PinnedTargets = append([]string{}, codePinnedTargets(p)...)
+	out.GitHost = codeProjectGitHost(p)
 	out.Resources = codeResourcesView(ctx, p, codeCurrentPool())
 	if p.Publish.PRNumber > 0 || p.Publish.PRURL != "" {
 		out.PR = &CodeProjectPRView{Number: p.Publish.PRNumber, URL: p.Publish.PRURL}
@@ -355,6 +358,9 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		OwnerType string `json:"ownerType"`
 		Name      string `json:"name"`
 		Private   *bool  `json:"private"`
+		// Host is the GitHub server to publish to (default: the server's
+		// default host).
+		Host string `json:"host"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid request body")
@@ -380,9 +386,14 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 	if req.Private != nil {
 		private = *req.Private
 	}
-	token, err := codeGitHubTokenFn(r)
+	host, err := codeRequestGitHost(req.Host)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	token, err := codeGitHubTokenFn(r, host)
 	if err != nil || token == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 		return
 	}
 	if codeRunnerActive(m.ID) {
@@ -418,6 +429,7 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		Publish:         store.CodePublishState{Kind: store.CodeJobPublish, Steps: steps, TargetVersion: 1},
 		Source:          store.CodeSourcePublish,
 		OriginSessionID: m.ID, CreatedBy: userID,
+		Setup: store.CodeSetupState{GitHost: host},
 	}
 	// Different repos can normalize to the same slug (my.app / my_app, long
 	// names): disambiguate with a suffix instead of reporting a false dup.
@@ -500,9 +512,9 @@ func CodeProjectRetryHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "nothing to retry")
 		return
 	}
-	token, err := codeGitHubTokenFn(r)
+	token, err := codeProjectToken(r, p)
 	if err != nil || token == "" {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
 		return
 	}
 	pool, err := codeSandboxPool(r)
@@ -687,7 +699,7 @@ func codeAlignCheckout(r *http.Request, pool sandbox.ToolNodePool, p *store.Code
 	if p.CloneURL == "" {
 		return
 	}
-	token, _ := codeGitHubTokenFn(r)
+	token, _ := codeProjectToken(r, p)
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
 	bundle, _, err := codeHostFetchBundleFn(ctx, p.CloneURL, p.DefaultBranch, token)

@@ -283,6 +283,12 @@ func ServeCodePreviewUnavailable(w http.ResponseWriter, _ *http.Request) {
 		"This preview is not running. Resume the session in Astonish Code and open it again.")
 }
 
+// ServeCodePreviewAccessRequired answers a preview host request that carries
+// no valid preview token or cookie for that host.
+func ServeCodePreviewAccessRequired(w http.ResponseWriter, _ *http.Request) {
+	writePreviewPage(w, http.StatusForbidden, "Preview access required", "Open this preview from Astonish Code.")
+}
+
 // ServeCodePreview serves a token-gated Code Cloud preview host.
 func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget) {
 	host := stripHostPort(r.Host)

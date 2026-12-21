@@ -1335,7 +1335,7 @@ The `@base` template is seeded by a Helm `post-install,post-upgrade` Job (`{rele
 - Runs the same `astonish-sandbox-base` image used by sandbox pods, with `imagePullPolicy: IfNotPresent` hard-pinned (the chart's runtime auto-detection does not apply here — operators bump the chart, expecting determinism).
 - Mounts the `astonish-layers` PVC RW at `/mnt/astonish-layers`.
 - Tars its own rootfs (excluding `/proc /sys /dev /mnt /sandbox /var/astonish`) into `/mnt/astonish-layers/@base/rootfs/`.
-- **Idempotency guard:** if `@base/rootfs` exists and is non-empty, the Job exits 0 without re-tarring. To force a reseed, an operator clears `@base/rootfs/` (e.g., from a debug pod) and runs `helm upgrade`.
+- **Idempotency per image:** the Job records the image it seeded from in `@base/.seeded-from`. With the same image it exits 0 without re-tarring; a changed `sandbox.image` reseeds. The new tree is staged in `@base.staging` and swapped in with renames; the previous tree stays as `@base.prev` (running sessions keep their open lower) until the next reseed. An `@base` seeded before the stamp existed is reseeded once. To force a reseed with the same image, delete `@base/.seeded-from` and run `helm upgrade`.
 - `helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded` — pods are auto-cleaned on success.
 - Hook weight `5` so it runs after PVCs/RBAC are ready.
 

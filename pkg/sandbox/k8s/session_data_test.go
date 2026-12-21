@@ -87,3 +87,20 @@ func TestWaitForSessionReadyMarksRunning(t *testing.T) {
 		t.Fatalf("state %+v", rec)
 	}
 }
+
+// Preview hosts are "<container>-<port>.<domain>": the first label must fit
+// the 63-character DNS limit even for port 65535 (the pod name does not).
+func TestContainerHandleFitsPreviewLabel(t *testing.T) {
+	for _, id := range []string{"b0b0d730-edb1-4636-9810-26f208c28b12", "email:thread@example.com", strings.Repeat("x", 200), "---"} {
+		h := containerHandleForSession(id)
+		if label := h + "-65535"; len(label) > 63 || toDNSLabel(h) != h {
+			t.Fatalf("%q: handle %q (label %d chars)", id, h, len(label))
+		}
+		if h != containerHandleForSession(id) {
+			t.Fatal("not deterministic")
+		}
+	}
+	if containerHandleForSession("a") == containerHandleForSession("b") {
+		t.Fatal("collision")
+	}
+}

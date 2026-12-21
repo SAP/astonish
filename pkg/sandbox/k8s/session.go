@@ -192,6 +192,25 @@ func toDNSLabel(s string) string {
 	return string(out)
 }
 
+// containerHandleForSession is the session's short container handle. It is
+// the first DNS label of preview hosts (<handle>-<port>.<domain>), so it
+// must leave room for "-65535" within the 63-character label limit; pod
+// names (up to 63) do not.
+func containerHandleForSession(sessionID string) string {
+	const prefix = "astn-"
+	const maxLabel = 20
+	clean := toDNSLabel(sessionID)
+	if len(clean) > maxLabel {
+		clean = clean[:maxLabel]
+	}
+	clean = strings.Trim(clean, "-")
+	if clean == "" {
+		clean = "s"
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return fmt.Sprintf("%s%s-%x", prefix, clean, sum[:6])
+}
+
 func hashDNSLabel(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("h%x", sum[:8])
@@ -663,9 +682,9 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 	rec.State = store.SandboxSessionStateCreating
 	rec.PodName = created.Name
 	// The container name is the session's stable handle for previews and
-	// exposed ports (registry lookups by container), as on Docker. Pod
-	// names are deterministic per session, so it survives pause/resume.
-	rec.ContainerName = created.Name
+	// exposed ports (registry lookups by container), as on Docker. It is
+	// deterministic per session, so it survives pause/resume.
+	rec.ContainerName = containerHandleForSession(spec.SessionID)
 	rec.NodeName = created.Spec.NodeName
 	rec.UpdatedAt = now
 	if rec.LastActiveAt.IsZero() {

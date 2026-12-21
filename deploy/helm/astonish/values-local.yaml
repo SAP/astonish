@@ -36,7 +36,9 @@ secrets:
   existingSecret: astonish-secrets
 
 api:
-  replicaCount: 1
+  # Two API pods, as in the cloud: requests land on different pods, so
+  # state kept in one pod's memory shows up as a bug locally.
+  replicaCount: 2
   resources:
     requests:
       cpu: 100m

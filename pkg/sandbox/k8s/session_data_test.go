@@ -6,8 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/remotecommand"
 	k8sexec "k8s.io/client-go/util/exec"
+
+	"github.com/SAP/astonish/pkg/store"
 )
 
 func TestPrepareSessionDataBindsPVCFolder(t *testing.T) {
@@ -61,5 +65,25 @@ func TestPersistUpperExcludesSessionData(t *testing.T) {
 	}
 	if !strings.HasPrefix(sessionDataSource, mountUppers+"/") {
 		t.Fatalf("session data must live in the PVC folder: %s", sessionDataSource)
+	}
+}
+
+// A ready pod marks the session running in the registry, so running-session
+// listings (the Code Cloud idle sweep) see it.
+func TestWaitForSessionReadyMarksRunning(t *testing.T) {
+	b, cs := newBackendWithFakeClient(t)
+	if err := b.sessions.PutSession(&store.SandboxSession{SessionID: "s1", Backend: "k8s", PodName: "astn-sess-s1", State: store.SandboxSessionStateCreating}); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "astn-sess-s1", Namespace: b.cfg.Namespace}, Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	if _, err := cs.CoreV1().Pods(b.cfg.Namespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.WaitForSessionReady(context.Background(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := b.sessions.GetSession("s1")
+	if rec == nil || rec.State != store.SandboxSessionStateRunning {
+		t.Fatalf("state %+v", rec)
 	}
 }

@@ -818,6 +818,22 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	return nil
 }
 
+// markSessionRunning records a ready pod as running in the registry
+// (create and resume leave it creating/resuming). Callers that list running
+// sessions, such as the Code Cloud idle sweep, rely on it. Best effort.
+func (b *K8sBackend) markSessionRunning(sessionID, podName string) {
+	rec, err := b.sessions.GetSession(sessionID)
+	if err != nil || rec == nil || rec.PodName != podName || rec.State == store.SandboxSessionStateRunning {
+		return
+	}
+	if rec.State != store.SandboxSessionStateCreating && rec.State != store.SandboxSessionStateResuming {
+		return
+	}
+	rec.State = store.SandboxSessionStateRunning
+	rec.UpdatedAt = time.Now().UTC()
+	_ = b.sessions.PutSession(rec)
+}
+
 // podGoneTimeout bounds the wait for a deleted session pod to disappear.
 const podGoneTimeout = 2 * time.Minute
 
@@ -1204,6 +1220,7 @@ func (b *K8sBackend) WaitForSessionReady(ctx context.Context, sessionID string) 
 			switch pod.Status.Phase {
 			case corev1.PodRunning:
 				if isPodReady(pod) {
+					b.markSessionRunning(sessionID, podName)
 					return nil
 				}
 			case corev1.PodFailed, corev1.PodSucceeded:

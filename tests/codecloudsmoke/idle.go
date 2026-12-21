@@ -113,7 +113,12 @@ func idleStage(h *harness) error {
 	if container == "" {
 		container = s.Container
 	}
-	if container != "" {
+	if k8sContext() != "" {
+		// Kubernetes pause persists the upper and deletes the pod.
+		if pod, err := outerTarget(s.ID); err == nil {
+			return h.fail("container-stopped-data-kept", fmt.Errorf("session pod %s still running", pod))
+		}
+	} else if container != "" {
 		if _, err := exec.LookPath("docker"); err == nil {
 			out, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", container).CombinedOutput()
 			if err != nil || strings.TrimSpace(string(out)) != "false" {

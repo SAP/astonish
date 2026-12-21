@@ -62,6 +62,19 @@ var codeGitAllowHTTP = codeEnvBool("ASTONISH_CODE_GITHUB_ALLOW_HTTP")
 // host would make the daemon read or write its own disk.
 var codeGitAllowFile = codeEnvBool("ASTONISH_CODE_GIT_ALLOW_FILE")
 
+// CodeCloudInsecureTestFlags lists the test-only environment variables that
+// are set (the daemon warns about them at startup).
+func CodeCloudInsecureTestFlags() []string {
+	var out []string
+	if codeGitAllowHTTP {
+		out = append(out, "ASTONISH_CODE_GITHUB_ALLOW_HTTP")
+	}
+	if codeGitAllowFile {
+		out = append(out, "ASTONISH_CODE_GIT_ALLOW_FILE")
+	}
+	return out
+}
+
 func codeEnvBool(name string) bool {
 	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
 	return err == nil && v

@@ -19,7 +19,10 @@ const (
 	nodeSourceMajor = "22"
 	// nodeSourceKeyURL is the NodeSource apt repository signing key.
 	nodeSourceKeyURL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
-	// nodeSourceKeySHA256 pins nodeSourceKeyURL's content.
+	// nodeSourceKeySHA256 pins nodeSourceKeyURL's content. If NodeSource
+	// rotates its key the image build fails at this check (by design): fetch
+	// the new key, verify it against NodeSource's announcement, update this
+	// value and run `make sandbox-base-tools`.
 	nodeSourceKeySHA256 = "b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d"
 )
 

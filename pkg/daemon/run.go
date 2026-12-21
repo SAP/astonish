@@ -1144,6 +1144,9 @@ func Run(cfg RunConfig) error {
 	// by default).
 	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
 		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")
+		for _, w := range api.CodeCloudInsecureTestFlags() {
+			logger.Printf("[code-cloud] WARNING: %s is set — test-only, weakens GitHub/git protections; never set it in production", w)
+		}
 		if interval := codeCloudRefreshInterval(); interval > 0 {
 			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
 		}

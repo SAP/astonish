@@ -618,6 +618,16 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 		if err != nil {
 			return nil, fmt.Errorf("CreateSession: fetch existing pod: %w", err)
 		}
+		// Never adopt a pod that is being deleted (a pause that just
+		// ended): wait for it to go and create a fresh one.
+		if created.DeletionTimestamp != nil {
+			if err := b.waitPodGone(ctx, pod.Name, podGoneTimeout); err != nil {
+				return nil, fmt.Errorf("CreateSession: %w", err)
+			}
+			if created, err = b.client.CoreV1().Pods(b.cfg.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				return nil, fmt.Errorf("CreateSession: create pod: %w", err)
+			}
+		}
 	}
 	if _, managed := ctx.Value(computeRunLaunchKey{}).(sandbox.ComputeRunToken); managed {
 		if err := validateManagedOuterNamespaces(created); err != nil {
@@ -808,6 +818,31 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	return nil
 }
 
+// podGoneTimeout bounds the wait for a deleted session pod to disappear.
+const podGoneTimeout = 2 * time.Minute
+
+// waitPodGone polls until the pod no longer exists.
+func (b *K8sBackend) waitPodGone(ctx context.Context, name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("wait for pod %s to go: %w", name, err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("pod %s still exists after %s", name, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func layerChainFromSessionRecord(rec *store.SandboxSession) []string {
 	return splitLayerChain(persistedLayerChain(rec))
 }
@@ -893,9 +928,15 @@ func (b *K8sBackend) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("StopSession: persist upper: %w", err)
 	}
 
-	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{})
+	// The upper is persisted: delete without the grace period (whose PreStop
+	// would tar it again) and wait until the pod is gone, so a resume right
+	// after creates a fresh pod instead of adopting the terminating one.
+	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(0)})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("StopSession: delete pod: %w", err)
+	}
+	if err := b.waitPodGone(ctx, rec.PodName, podGoneTimeout); err != nil {
+		return fmt.Errorf("StopSession: %w", err)
 	}
 	rec.State = store.SandboxSessionStateEvicted
 	rec.PodName = ""

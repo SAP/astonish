@@ -29,7 +29,9 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    # update: Bot compute runs re-stamp the run-token annotation when a warm
+    # session pod is reused for the next run (compute_run_scope.go).
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]

@@ -2,7 +2,6 @@ import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, Rotate
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { formatTimeAgo } from '@/components/fleet/fleetUtils'
@@ -145,13 +144,6 @@ export default function CodeSidebar({
         <Badge variant="outline" className="border-[color:var(--border-soft)] text-[10px] font-medium text-muted-foreground">Cloud</Badge>
       </div>
 
-      <div className="px-3">
-        <Button className="w-full justify-center" size="sm" onClick={() => onNavigate(buildPath('code'))}>
-          <Plus aria-hidden />
-          New session
-        </Button>
-      </div>
-
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         <SectionHeader
           label="Projects"
@@ -221,7 +213,21 @@ export default function CodeSidebar({
           </div>
         )}
 
-        <SectionHeader label="Sessions" count={standalone.length} />
+        <SectionHeader
+          label="Sessions"
+          count={standalone.length}
+          action={(
+            <button
+              type="button"
+              aria-label="New session"
+              title="New session"
+              onClick={() => onNavigate(buildPath('code'))}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <Plus className="size-3.5" aria-hidden />
+            </button>
+          )}
+        />
         {showSkeleton && <SkeletonRows testId="code-sessions-loading" />}
 
         {!showSkeleton && error && (

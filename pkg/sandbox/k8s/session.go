@@ -652,6 +652,10 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 	rec.UpperLayerID = encodeSessionWorkspaceRecipe(created.Annotations[annotationLayerChain], spec.Workspace)
 	rec.State = store.SandboxSessionStateCreating
 	rec.PodName = created.Name
+	// The container name is the session's stable handle for previews and
+	// exposed ports (registry lookups by container), as on Docker. Pod
+	// names are deterministic per session, so it survives pause/resume.
+	rec.ContainerName = created.Name
 	rec.NodeName = created.Spec.NodeName
 	rec.UpdatedAt = now
 	if rec.LastActiveAt.IsZero() {

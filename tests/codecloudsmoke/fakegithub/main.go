@@ -147,10 +147,11 @@ func (s *server) cloneURL(owner, name, path string) string {
 }
 
 // gitHTTP serves /git/<owner>/<name>.git/... with git http-backend (smart
-// HTTP, push enabled). Requests must carry the fake token as the basic-auth
-// password, like GitHub.
+// HTTP, push enabled). Credentials, when sent (the daemon always sends the
+// token), must be the fake token; the harness's own host-side git runs
+// anonymously.
 func (s *server) gitHTTP(w http.ResponseWriter, r *http.Request) {
-	if _, pw, ok := r.BasicAuth(); !ok || pw != s.token {
+	if _, pw, ok := r.BasicAuth(); ok && pw != s.token {
 		w.Header().Set("WWW-Authenticate", `Basic realm="fakegithub"`)
 		http.Error(w, "auth required", http.StatusUnauthorized)
 		return

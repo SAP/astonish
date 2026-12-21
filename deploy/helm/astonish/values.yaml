@@ -553,6 +553,9 @@ fileService:
     storageClassName: ""
     size: 50Gi
     accessMode: ReadWriteMany
+    # singleNode allows a ReadWriteOnce claim. Only for one-node clusters
+    # (local colima): every pod shares the node, so RWO still mounts in all.
+    singleNode: false
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}

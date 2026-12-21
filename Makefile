@@ -939,7 +939,7 @@ K8S_LOCAL_HELM = helm --kube-context $(K8S_LOCAL_CONTEXT)
 K8S_LOCAL_DEV_EMAIL ?= dev@astonish.local
 K8S_LOCAL_DEV_PASSWORD ?= AstonishDev123!
 
-.PHONY: k8s-local-up k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-deploy k8s-local-expose k8s-local-seed k8s-local-token k8s-local-status k8s-local-logs k8s-local-psql k8s-local-down k8s-local-destroy
+.PHONY: k8s-local-up k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-files-secrets k8s-local-deploy k8s-local-expose k8s-local-seed k8s-local-token k8s-local-status k8s-local-logs k8s-local-psql k8s-local-down k8s-local-destroy
 
 k8s-local-check:
 	@command -v kubectl >/dev/null || { echo "ERROR: kubectl not found"; exit 1; }
@@ -1005,6 +1005,39 @@ k8s-local-secrets: k8s-local-check
 			--from-literal=platform-dsn="postgres://postgres:$$pw@astonish-postgres.$(K8S_LOCAL_NS).svc.cluster.local:5432/astonish_local_platform?sslmode=disable" \
 			>/dev/null; \
 		echo "Created secret astonish-secrets."; \
+	fi
+	@$(MAKE) --no-print-directory k8s-local-files-secrets
+
+# Shared file service (/workspace) secrets: the signing key and local CA in
+# both namespaces (API/worker mount them in the control plane; the service
+# in the sandbox namespace) and a server certificate for the service name.
+# Created once and kept, so existing workspaces stay readable.
+K8S_LOCAL_FILES_HOST := $(K8S_LOCAL_RELEASE)-files.$(K8S_LOCAL_SANDBOX_NS).svc
+k8s-local-files-secrets: k8s-local-check
+	@$(K8S_LOCAL_KUBECTL) get ns $(K8S_LOCAL_SANDBOX_NS) >/dev/null 2>&1 || $(K8S_LOCAL_KUBECTL) create ns $(K8S_LOCAL_SANDBOX_NS)
+	@if $(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_SANDBOX_NS) get secret astonish-files-signing astonish-files-tls astonish-files-ca >/dev/null 2>&1 && \
+		$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_NS) get secret astonish-files-signing astonish-files-ca >/dev/null 2>&1; then \
+		echo "File service secrets already exist (kept)."; \
+	else \
+		set -e; d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+		openssl rand -hex 32 | tr -d '\n' > "$$d/signing-key"; \
+		openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=astonish-local-files-ca" \
+			-keyout "$$d/ca.key" -out "$$d/ca.crt" >/dev/null 2>&1; \
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=$(K8S_LOCAL_FILES_HOST)" \
+			-keyout "$$d/tls.key" -out "$$d/tls.csr" >/dev/null 2>&1; \
+		printf 'subjectAltName=DNS:$(K8S_LOCAL_FILES_HOST),DNS:$(K8S_LOCAL_FILES_HOST).cluster.local\nextendedKeyUsage=serverAuth\n' > "$$d/ext"; \
+		openssl x509 -req -in "$$d/tls.csr" -CA "$$d/ca.crt" -CAkey "$$d/ca.key" -CAcreateserial -days 3650 \
+			-extfile "$$d/ext" -out "$$d/tls.crt" >/dev/null 2>&1; \
+		for ns in $(K8S_LOCAL_NS) $(K8S_LOCAL_SANDBOX_NS); do \
+			$(K8S_LOCAL_KUBECTL) get ns $$ns >/dev/null 2>&1 || $(K8S_LOCAL_KUBECTL) create ns $$ns >/dev/null; \
+			for s in astonish-files-signing astonish-files-tls astonish-files-ca; do \
+				$(K8S_LOCAL_KUBECTL) -n $$ns delete secret $$s --ignore-not-found >/dev/null; \
+			done; \
+			$(K8S_LOCAL_KUBECTL) -n $$ns create secret generic astonish-files-signing --from-file=signing-key="$$d/signing-key" >/dev/null; \
+			$(K8S_LOCAL_KUBECTL) -n $$ns create secret generic astonish-files-ca --from-file=ca.crt="$$d/ca.crt" >/dev/null; \
+		done; \
+		$(K8S_LOCAL_KUBECTL) -n $(K8S_LOCAL_SANDBOX_NS) create secret tls astonish-files-tls --cert="$$d/tls.crt" --key="$$d/tls.key" >/dev/null; \
+		echo "Created file service secrets (signing key, CA, TLS for $(K8S_LOCAL_FILES_HOST))."; \
 	fi
 
 # Helm install/upgrade using the last pushed images (run k8s-local-images first).

@@ -38,6 +38,8 @@ const (
 	FieldBaseDomain = "base_domain"
 	// FieldPinned holds the string denoting the pinned field in the database.
 	FieldPinned = "pinned"
+	// FieldIdlePausedAt holds the string denoting the idle_paused_at field in the database.
+	FieldIdlePausedAt = "idle_paused_at"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
 	FieldCreatedBy = "created_by"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -65,6 +67,7 @@ var Columns = []string{
 	FieldExposedPorts,
 	FieldBaseDomain,
 	FieldPinned,
+	FieldIdlePausedAt,
 	FieldCreatedBy,
 	FieldCreatedAt,
 	FieldUpdatedAt,
@@ -188,6 +191,11 @@ func ByBaseDomain(opts ...sql.OrderTermOption) OrderOption {
 // ByPinned orders the results by the pinned field.
 func ByPinned(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPinned, opts...).ToFunc()
+}
+
+// ByIdlePausedAt orders the results by the idle_paused_at field.
+func ByIdlePausedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIdlePausedAt, opts...).ToFunc()
 }
 
 // ByCreatedBy orders the results by the created_by field.

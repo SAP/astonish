@@ -389,6 +389,9 @@ type SandboxSession struct {
 	ExposedPorts []int               `json:"exposed_ports,omitempty"`
 	BaseDomain   string              `json:"base_domain,omitempty"`
 	Pinned       bool                `json:"pinned,omitempty"`
+	// IdlePausedAt is set when the Code Cloud idle sweep paused the session;
+	// resume clears it.
+	IdlePausedAt *time.Time          `json:"idle_paused_at,omitempty"`
 	CreatedBy    string              `json:"created_by,omitempty"`
 	CreatedAt    time.Time           `json:"created_at"`
 	UpdatedAt    time.Time           `json:"updated_at"`

@@ -110,6 +110,11 @@ func Pinned(v bool) predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldEQ(FieldPinned, v))
 }
 
+// IdlePausedAt applies equality check predicate on the "idle_paused_at" field. It's identical to IdlePausedAtEQ.
+func IdlePausedAt(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldEQ(FieldIdlePausedAt, v))
+}
+
 // CreatedBy applies equality check predicate on the "created_by" field. It's identical to CreatedByEQ.
 func CreatedBy(v uuid.UUID) predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldEQ(FieldCreatedBy, v))
@@ -713,6 +718,56 @@ func PinnedEQ(v bool) predicate.SandboxSession {
 // PinnedNEQ applies the NEQ predicate on the "pinned" field.
 func PinnedNEQ(v bool) predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldNEQ(FieldPinned, v))
+}
+
+// IdlePausedAtEQ applies the EQ predicate on the "idle_paused_at" field.
+func IdlePausedAtEQ(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldEQ(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtNEQ applies the NEQ predicate on the "idle_paused_at" field.
+func IdlePausedAtNEQ(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldNEQ(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtIn applies the In predicate on the "idle_paused_at" field.
+func IdlePausedAtIn(vs ...time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldIn(FieldIdlePausedAt, vs...))
+}
+
+// IdlePausedAtNotIn applies the NotIn predicate on the "idle_paused_at" field.
+func IdlePausedAtNotIn(vs ...time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldNotIn(FieldIdlePausedAt, vs...))
+}
+
+// IdlePausedAtGT applies the GT predicate on the "idle_paused_at" field.
+func IdlePausedAtGT(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldGT(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtGTE applies the GTE predicate on the "idle_paused_at" field.
+func IdlePausedAtGTE(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldGTE(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtLT applies the LT predicate on the "idle_paused_at" field.
+func IdlePausedAtLT(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldLT(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtLTE applies the LTE predicate on the "idle_paused_at" field.
+func IdlePausedAtLTE(v time.Time) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldLTE(FieldIdlePausedAt, v))
+}
+
+// IdlePausedAtIsNil applies the IsNil predicate on the "idle_paused_at" field.
+func IdlePausedAtIsNil() predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldIsNull(FieldIdlePausedAt))
+}
+
+// IdlePausedAtNotNil applies the NotNil predicate on the "idle_paused_at" field.
+func IdlePausedAtNotNil() predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldNotNull(FieldIdlePausedAt))
 }
 
 // CreatedByEQ applies the EQ predicate on the "created_by" field.

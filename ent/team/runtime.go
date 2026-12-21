@@ -1182,17 +1182,17 @@ func init() {
 	// sandboxsession.DefaultPinned holds the default value on creation for the pinned field.
 	sandboxsession.DefaultPinned = sandboxsessionDescPinned.Default.(bool)
 	// sandboxsessionDescCreatedAt is the schema descriptor for created_at field.
-	sandboxsessionDescCreatedAt := sandboxsessionFields[14].Descriptor()
+	sandboxsessionDescCreatedAt := sandboxsessionFields[15].Descriptor()
 	// sandboxsession.DefaultCreatedAt holds the default value on creation for the created_at field.
 	sandboxsession.DefaultCreatedAt = sandboxsessionDescCreatedAt.Default.(func() time.Time)
 	// sandboxsessionDescUpdatedAt is the schema descriptor for updated_at field.
-	sandboxsessionDescUpdatedAt := sandboxsessionFields[15].Descriptor()
+	sandboxsessionDescUpdatedAt := sandboxsessionFields[16].Descriptor()
 	// sandboxsession.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	sandboxsession.DefaultUpdatedAt = sandboxsessionDescUpdatedAt.Default.(func() time.Time)
 	// sandboxsession.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	sandboxsession.UpdateDefaultUpdatedAt = sandboxsessionDescUpdatedAt.UpdateDefault.(func() time.Time)
 	// sandboxsessionDescLastActiveAt is the schema descriptor for last_active_at field.
-	sandboxsessionDescLastActiveAt := sandboxsessionFields[16].Descriptor()
+	sandboxsessionDescLastActiveAt := sandboxsessionFields[17].Descriptor()
 	// sandboxsession.DefaultLastActiveAt holds the default value on creation for the last_active_at field.
 	sandboxsession.DefaultLastActiveAt = sandboxsessionDescLastActiveAt.Default.(func() time.Time)
 	// sandboxsessionDescID is the schema descriptor for id field.

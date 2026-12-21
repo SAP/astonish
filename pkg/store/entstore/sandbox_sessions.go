@@ -78,6 +78,9 @@ func (s *teamSandboxSessionStore) Put(ctx context.Context, sess *store.SandboxSe
 	if sess.PodName != "" {
 		create.SetPodName(sess.PodName)
 	}
+	if sess.IdlePausedAt != nil {
+		create.SetIdlePausedAt(*sess.IdlePausedAt)
+	}
 	if sess.NodeName != "" {
 		create.SetNodeName(sess.NodeName)
 	}
@@ -286,6 +289,10 @@ func entSandboxToStore(row *teament.SandboxSession) *store.SandboxSession {
 	if row.CreatedBy != nil {
 		sess.CreatedBy = row.CreatedBy.String()
 	}
+	if row.IdlePausedAt != nil {
+		t := *row.IdlePausedAt
+		sess.IdlePausedAt = &t
+	}
 	sess.ExposedPorts = anyToPorts(row.ExposedPorts)
 	if row.BotHomeBinding != nil {
 		sess.BotHomeBinding = new(store.BotHomeBinding)
@@ -363,6 +370,11 @@ func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxS
 		mut.SetExposedPorts(portsToAny(sess.ExposedPorts))
 	} else {
 		mut.SetExposedPorts([]any{})
+	}
+	if sess.IdlePausedAt != nil {
+		mut.SetIdlePausedAt(*sess.IdlePausedAt)
+	} else {
+		mut.ClearIdlePausedAt()
 	}
 }
 

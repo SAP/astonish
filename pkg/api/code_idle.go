@@ -32,8 +32,12 @@ const codeActivityWriteMax = 30 * time.Second
 // is always touched well within the limit.
 var codeActivityWriteEvery = codeActivityWriteMax
 
+// codeIdleLimit is the daemon's idle limit (0 when idle pause is off).
+var codeIdleLimit time.Duration
+
 // SetCodeCloudIdleLimit tells the activity tracker the daemon's idle limit.
 func SetCodeCloudIdleLimit(limit time.Duration) {
+	codeIdleLimit = max(limit, 0)
 	if limit > 0 && limit/6 < codeActivityWriteMax {
 		codeActivityWriteEvery = max(limit/6, time.Second)
 		return
@@ -148,15 +152,21 @@ func codePauseSession(ctx context.Context, pool sandbox.ToolNodePool, id, contai
 }
 
 // codeApplyIdlePause adds the idle-pause reason to a paused session view.
-func codeApplyIdlePause(resp *CodeSessionResponse) {
+// The sweep may run in another replica (Kubernetes: the worker), so the
+// sandbox session row's IdlePausedAt is the durable source; the in-memory
+// record covers stores without it.
+func codeApplyIdlePause(resp *CodeSessionResponse, rec *store.SandboxSession) {
 	if resp.Status != CodeSessionPaused {
 		return
 	}
-	v, ok := codeIdlePaused.Load(resp.ID)
-	if !ok {
+	var p codeIdlePause
+	if v, ok := codeIdlePaused.Load(resp.ID); ok {
+		p = v.(codeIdlePause)
+	} else if rec != nil && rec.IdlePausedAt != nil {
+		p = codeIdlePause{At: *rec.IdlePausedAt, Limit: codeIdleLimit}
+	} else {
 		return
 	}
-	p := v.(codeIdlePause)
 	resp.PausedReason = "idle"
 	resp.PausedAt = p.At.UTC().Format(time.RFC3339)
 	resp.IdleLimitMinutes = int((p.Limit + time.Minute - 1) / time.Minute)
@@ -239,9 +249,39 @@ func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error)
 			continue
 		}
 		codeIdlePaused.Store(id, codeIdlePause{At: now, Limit: t.Limit})
+		codeSetIdlePausedAt(ctx, t.Sandbox, id, &now)
 		codeActivity.Delete(id)
 		paused++
 		slog.Info("code idle: paused session", "session", id, "idle_for", now.Sub(last).Round(time.Second).String(), "limit", t.Limit.String())
 	}
 	return paused, errs
+}
+
+// codeSetIdlePausedAt records (at != nil) or clears the idle-pause time on
+// the session's sandbox row. Best effort.
+func codeSetIdlePausedAt(ctx context.Context, st store.SandboxSessionStore, id string, at *time.Time) {
+	if st == nil {
+		return
+	}
+	rec, err := st.Get(ctx, id)
+	if err != nil || rec == nil || (rec.IdlePausedAt == nil && at == nil) {
+		return
+	}
+	rec.IdlePausedAt = at
+	if err := st.Put(ctx, rec); err != nil {
+		slog.Debug("code idle: record pause", "session", id, "error", err)
+	}
+}
+
+// codeClearIdlePause forgets an idle pause (manual pause or resume).
+func codeClearIdlePause(r *http.Request, id string) {
+	codeIdlePaused.Delete(id)
+	if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+		if rec, err := reg.GetSession(id); err == nil && rec != nil && rec.IdlePausedAt != nil {
+			rec.IdlePausedAt = nil
+			if err := reg.PutSession(rec); err != nil {
+				slog.Debug("code idle: clear pause", "session", id, "error", err)
+			}
+		}
+	}
 }

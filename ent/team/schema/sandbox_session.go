@@ -49,6 +49,12 @@ func (SandboxSession) Fields() []ent.Field {
 			Nillable(),
 		field.Bool("pinned").
 			Default(false),
+		// idle_paused_at is set when the Code Cloud idle sweep paused the
+		// session (cleared on resume), so every daemon replica can report
+		// the reason.
+		field.Time("idle_paused_at").
+			Optional().
+			Nillable(),
 		field.UUID("created_by", uuid.UUID{}).
 			Optional().
 			Nillable(),

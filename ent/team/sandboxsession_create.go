@@ -158,6 +158,20 @@ func (_c *SandboxSessionCreate) SetNillablePinned(v *bool) *SandboxSessionCreate
 	return _c
 }
 
+// SetIdlePausedAt sets the "idle_paused_at" field.
+func (_c *SandboxSessionCreate) SetIdlePausedAt(v time.Time) *SandboxSessionCreate {
+	_c.mutation.SetIdlePausedAt(v)
+	return _c
+}
+
+// SetNillableIdlePausedAt sets the "idle_paused_at" field if the given value is not nil.
+func (_c *SandboxSessionCreate) SetNillableIdlePausedAt(v *time.Time) *SandboxSessionCreate {
+	if v != nil {
+		_c.SetIdlePausedAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_c *SandboxSessionCreate) SetCreatedBy(v uuid.UUID) *SandboxSessionCreate {
 	_c.mutation.SetCreatedBy(v)
@@ -420,6 +434,10 @@ func (_c *SandboxSessionCreate) createSpec() (*SandboxSession, *sqlgraph.CreateS
 	if value, ok := _c.mutation.Pinned(); ok {
 		_spec.SetField(sandboxsession.FieldPinned, field.TypeBool, value)
 		_node.Pinned = value
+	}
+	if value, ok := _c.mutation.IdlePausedAt(); ok {
+		_spec.SetField(sandboxsession.FieldIdlePausedAt, field.TypeTime, value)
+		_node.IdlePausedAt = &value
 	}
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(sandboxsession.FieldCreatedBy, field.TypeUUID, value)

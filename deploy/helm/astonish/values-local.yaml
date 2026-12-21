@@ -56,6 +56,9 @@ worker:
       memory: 1Gi
 
 config:
+  # The local stack exercises Code Cloud (off by default in releases).
+  featureFlags:
+    codeCloud: true
   storage:
     backend: postgres
     postgres:

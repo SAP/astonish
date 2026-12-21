@@ -631,7 +631,37 @@ func (b *K8sBackend) homeExecCommand(ctx context.Context, id string, command []s
 	if home != nil {
 		return sandbox.RetainedBotHomeCommand(command, workDir), "", nil
 	}
-	return command, workDir, nil
+	return overlayExecCommand(command, workDir)
+}
+
+// overlayRootfs is where the entrypoint composes the session's overlay.
+const overlayRootfs = "/sandbox/rootfs"
+
+// overlayExecScript runs "$@" inside the composed overlay with cwd "$1",
+// like Docker's exec wrapper: kubectl exec lands in the pod's base image,
+// not in the session's filesystem. Before the overlay is composed it runs
+// the command in the base image (unlike astonish-shell, it never drops the
+// arguments).
+const overlayExecScript = `R=` + overlayRootfs + `
+d="$1"; shift
+if [ -d "$R/bin" ]; then
+  exec chroot "$R" /bin/sh -c 'if [ -n "$1" ]; then cd "$1" || exit 1; fi; shift; exec "$@"' overlay-exec "$d" "$@"
+fi
+if [ -n "$d" ]; then cd "$d" || exit 1; fi
+exec "$@"`
+
+// overlayExecCommand wraps an ordinary (unmanaged) command so it runs in
+// the session overlay. Commands that already enter it through the
+// astonish-shell or astonish wrappers are returned unchanged.
+func overlayExecCommand(command []string, workDir string) ([]string, string, error) {
+	if len(command) == 0 {
+		return command, workDir, nil
+	}
+	switch command[0] {
+	case "astonish", "/usr/local/bin/astonish-shell", "/usr/local/bin/astonish", trustedHostBinary:
+		return command, workDir, nil
+	}
+	return append([]string{"/bin/sh", "-c", overlayExecScript, "overlay-exec", workDir}, command...), "", nil
 }
 
 // wrapCommand emits a /bin/sh -c wrapper that applies WorkDir and Env

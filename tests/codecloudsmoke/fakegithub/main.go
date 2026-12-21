@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/cgi" // #nosec G504 -- test-only fake; Go >= 1.6.3 is not affected by httpoxy
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,11 @@ type server struct {
 	addr  string
 	repos string
 	token string
+	// public is the address clients (and the daemon) use; httpGit serves
+	// repositories over git smart HTTP instead of file:// clone URLs, for
+	// daemons that cannot read the host's disk (Kubernetes).
+	public  string
+	httpGit bool
 
 	mu      sync.Mutex
 	devices map[string]*device // device_code -> state
@@ -76,7 +82,7 @@ func (s *server) deviceCode(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_code": dc, "user_code": uc,
-		"verification_uri": "http://" + s.addr + "/login/device",
+		"verification_uri": "http://" + s.public + "/login/device",
 		"expires_in":       900, "interval": 1,
 	})
 }
@@ -127,10 +133,40 @@ func (s *server) repoJSON(owner, name string, private bool) map[string]any {
 	path := filepath.Join(s.repos, owner, name+".git")
 	return map[string]any{
 		"id": len(owner) + len(name), "name": name, "full_name": owner + "/" + name,
-		"html_url":  "http://" + s.addr + "/" + owner + "/" + name,
-		"clone_url": "file://" + path, "default_branch": "main", "private": private,
+		"html_url":  "http://" + s.public + "/" + owner + "/" + name,
+		"clone_url": s.cloneURL(owner, name, path), "default_branch": "main", "private": private,
 		"owner": map[string]string{"login": owner},
 	}
+}
+
+func (s *server) cloneURL(owner, name, path string) string {
+	if s.httpGit {
+		return "http://" + s.public + "/git/" + owner + "/" + name + ".git"
+	}
+	return "file://" + path
+}
+
+// gitHTTP serves /git/<owner>/<name>.git/... with git http-backend (smart
+// HTTP, push enabled). Requests must carry the fake token as the basic-auth
+// password, like GitHub.
+func (s *server) gitHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, pw, ok := r.BasicAuth(); !ok || pw != s.token {
+		w.Header().Set("WWW-Authenticate", `Basic realm="fakegithub"`)
+		http.Error(w, "auth required", http.StatusUnauthorized)
+		return
+	}
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h := &cgi.Handler{
+		Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + s.repos, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=" + login},
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/git")
+	h.ServeHTTP(w, r2)
 }
 
 func (s *server) createRepo(owner string, w http.ResponseWriter, r *http.Request) {
@@ -175,7 +211,7 @@ func (s *server) listRepos(owner string) []map[string]any {
 
 func (s *server) pullJSON(owner, name string, p *pull) map[string]any {
 	return map[string]any{
-		"number": p.Number, "html_url": fmt.Sprintf("http://%s/%s/%s/pull/%d", s.addr, owner, name, p.Number),
+		"number": p.Number, "html_url": fmt.Sprintf("http://%s/%s/%s/pull/%d", s.public, owner, name, p.Number),
 		"state": p.State, "merged": p.Merged,
 		"head": map[string]string{"ref": p.Head}, "base": map[string]string{"ref": p.Base},
 	}
@@ -363,7 +399,7 @@ func (s *server) rest(w http.ResponseWriter, r *http.Request) {
 	case len(parts) >= 4 && parts[0] == "repos" && parts[3] == "pulls":
 		s.pullsAPI(parts[1], parts[2], strings.Join(parts[4:], "/"), w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
-		writeJSON(w, http.StatusOK, map[string]string{"login": login, "name": "Code Cloud Tester", "avatar_url": "http://" + s.addr + "/avatar.png"})
+		writeJSON(w, http.StatusOK, map[string]string{"login": login, "name": "Code Cloud Tester", "avatar_url": "http://" + s.public + "/avatar.png"})
 	case r.Method == http.MethodGet && r.URL.Path == "/user/orgs":
 		writeJSON(w, http.StatusOK, []map[string]string{{"login": "cc-org", "avatar_url": ""}})
 	case r.Method == http.MethodPost && r.URL.Path == "/user/repos":
@@ -386,6 +422,8 @@ func main() {
 	repos := flag.String("repos", filepath.Join(os.TempDir(), "astonish-cc-fakegh"), "bare repo directory")
 	addrFile := flag.String("addr-file", "", "write the bound address here")
 	apiPrefix := flag.String("api-prefix", "", "serve the REST API under this path (GitHub Enterprise: /api/v3)")
+	public := flag.String("public-host", "", "host[:port] clients use (default: the listen address; with -addr 0.0.0.0:P, e.g. host.lima.internal:P)")
+	httpGit := flag.Bool("http-git", false, "serve repositories over git smart HTTP (/git/...) instead of file:// clone URLs")
 	flag.Parse()
 
 	abs, err := filepath.Abs(*repos)
@@ -399,7 +437,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), devices: map[string]*device{}, pulls: map[string][]*pull{}}
+	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), devices: map[string]*device{}, pulls: map[string][]*pull{}, httpGit: *httpGit}
+	s.public = s.addr
+	if *public != "" {
+		s.public = *public
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login/device/code", s.deviceCode)
@@ -410,6 +452,7 @@ func main() {
 	mux.HandleFunc("GET /__fake/token", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"token": s.token})
 	})
+	mux.HandleFunc("/git/", s.gitHTTP)
 	mux.HandleFunc("GET /login/device", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("fake GitHub device page"))
 	})
@@ -421,7 +464,7 @@ func main() {
 
 	if *addrFile != "" {
 		tmp := *addrFile + ".tmp"
-		if err := os.WriteFile(tmp, []byte(s.addr), 0o644); err != nil {
+		if err := os.WriteFile(tmp, []byte(s.public), 0o644); err != nil {
 			log.Fatal(err)
 		}
 		if err := os.Rename(tmp, *addrFile); err != nil {

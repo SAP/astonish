@@ -161,27 +161,49 @@ func PlatformBaseConfigGetHandler(w http.ResponseWriter, r *http.Request) {
 		if overlayReady && !live {
 			if mb, ok := dockerBaseMarkerReader(r); ok {
 				if img := readBaseImageConfig(mb); img != nil {
-					cfg := resp.Config
-					if cfg == nil {
-						cfg = img
-					}
-					if cfg.CoveredBy(img) && len(cfg.OptionalTools) == 0 && len(cfg.ExtraSteps) == 0 {
-						resp.ImageProvided = true
+					applyImageProvided(&resp.Config, &resp.ImageProvided, &resp.LayerID, &resp.Message, img)
+					if resp.ImageProvided {
 						resp.LegacyConfig = false
-						resp.Config = cfg
-						resp.LayerID = sandbox.BaseTemplateID
 						resp.ConfiguredAt = info.ConfiguredAt
-						resp.Message = "The sandbox image already provides this configuration (core tools, Chromium and KasmVNC); no build is needed."
 					}
 				}
 			}
 		}
 	} else {
 		resp.OverlayReady = true
+		// Kubernetes: @base is seeded from the sandbox image by the Helm
+		// seed job; no built delta means sessions use the image as is.
+		if kind == string(sandbox.BackendKindK8s) && (info.LayerID == "" || info.LayerID == sandbox.BaseTemplateID) {
+			if mb, ok := dockerBaseMarkerReader(r); ok {
+				if img := readBaseImageConfig(mb); img != nil {
+					applyImageProvided(&resp.Config, &resp.ImageProvided, &resp.LayerID, &resp.Message, img)
+					if resp.ImageProvided {
+						resp.ConfiguredAt = info.ConfiguredAt
+					}
+				}
+			}
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// applyImageProvided marks the summary image-provided when the configured
+// (or, without one, the image's own) configuration is fully installed by
+// the sandbox image.
+func applyImageProvided(config **baseconfig.BaseConfig, provided *bool, layerID, message *string, img *baseconfig.BaseConfig) {
+	cfg := *config
+	if cfg == nil {
+		cfg = img
+	}
+	if !cfg.CoveredBy(img) || len(cfg.OptionalTools) > 0 || len(cfg.ExtraSteps) > 0 {
+		return
+	}
+	*provided = true
+	*config = cfg
+	*layerID = sandbox.BaseTemplateID
+	*message = "The sandbox image already provides this configuration (core tools, Chromium and KasmVNC); no build is needed."
 }
 
 // dockerBaseState decides whether Studio should treat @base as a live Docker
@@ -568,7 +590,7 @@ func PlatformBaseImageHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // baseImageMarkerReader is implemented by backends that can read the base
-// configuration marker of the seeded @base layer (Docker).
+// configuration marker of the seeded @base layer (Docker, Kubernetes).
 type baseImageMarkerReader interface {
 	BaseImageMarker() ([]byte, error)
 }
@@ -626,8 +648,8 @@ func recordImageProvidedBase(w http.ResponseWriter, flusher http.Flusher, ctx co
 	})
 }
 
-// dockerBaseMarkerReader returns the request's Docker backend as a marker
-// reader.
+// dockerBaseMarkerReader returns the request's backend as a marker reader
+// (Docker reads its layers dir; Kubernetes runs a read-only reader pod).
 func dockerBaseMarkerReader(r *http.Request) (baseImageMarkerReader, bool) {
 	b, cleanup, err := sandboxBackendForRequest(r)
 	if cleanup != nil {

@@ -30,7 +30,7 @@ See api-studio.md for the full resolution order. The smoke harness (`tests/codec
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (restarts the Makefile targets that were running) / delete | |
 | P2: GitHub device-flow connection, Publish pipeline, Projects, Env vN templates, project sessions | Cross-session service networking (microservices talking to each other) |
-| P3: one pipeline engine (publish / environment), env version history, connect-only repo import with a repo map, setup steps as chat sessions, Save as environment (snapshots), refresh loop (records the tip only), env GC. The earlier unattended onboarding turn, onboarding-PR merge gate, environment recipe and Rebuild are removed | Snapshots on Kubernetes/OpenShell |
+| P3: one pipeline engine (publish / environment), env version history, connect-only repo import with a repo map, setup steps as chat sessions, Save as environment (snapshots; Docker and Kubernetes), refresh loop (records the tip only), env GC. The earlier unattended onboarding turn, onboarding-PR merge gate, environment recipe and Rebuild are removed | Snapshots on OpenShell |
 
 ## Runtime composition
 
@@ -357,7 +357,8 @@ An environment is a snapshot of a working session, not a recipe replayed in a cl
 - **Proof** (`envbuilder.ProveSnapshot`): fresh session `envp-*` from the chain → nested Docker when supported (`PrepareNestedDocker` + `astonish-dockerd-up`; failures are warnings) → project secrets pushed → `makefile: N targets` (via `make -pRrq`) or `no Makefile` logged → destroy. Nothing is run and no ports are scanned. Only infrastructure errors (cannot boot or exec) fail the proof.
 - **No start script.** The start script was removed: Makefile targets are the runnable tasks (see [Makefile targets](#makefile-targets)). Old environment versions that carry a start script in the recipe dir still boot; the file is ignored.
 - **Sessions.** New project sessions align their checkout to the default-branch tip (`git checkout -q -f -B <branch> origin/<branch>` from a host-fetched bundle): tracked files are replaced, untracked and ignored files (node_modules, build output) from the snapshot stay. Uncommitted tracked changes in the saved session are therefore not kept. Resume never aligns.
-- **Backends.** Docker only. Kubernetes and OpenShell return `sandbox.ErrSnapshotUnsupported` ("saving a session as an environment is not supported on this sandbox backend"); the preview reports `supported: false`.
+- **Backends.** Docker and Kubernetes. OpenShell returns `sandbox.ErrSnapshotUnsupported` ("saving a session as an environment is not supported on this sandbox backend"); the preview reports `supported: false`.
+- **Kubernetes capture** (`pkg/sandbox/k8s/snapshot.go`). Session pods mount the layers PVC read-only, so a session can never write shared layers. The size and secret-scan scripts are the Docker ones (`pkg/sandbox/snapshot_scripts.go`), run in the session pod's outer container. The capture streams `tar` of `/var/astonish/overlay/upper` (minus the excludes) out of the session pod, through the API (which hashes it), into a short-lived `astn-layer-writer-*` pod (`astonish.io/type=layer-writer`, sandbox image, layers PVC read-write, `activeDeadlineSeconds` 2 h, deleted afterwards). The writer extracts into `__staging-<writer pod>-1` and renames it to `/mnt/astonish-layers/<sha256>` (an existing layer with that hash is reused). The GC reconciler skips staging directories of running writer pods. The session keeps running.
 - **Legacy.** Environment versions built from recipes keep booting from their chains; their rows keep `env_yaml_hash`. `envbuilder.Build`, the recipe schema, detection, lockfile rebuilds and Rebuild are removed.
 
 ## Project sessions (P2)
@@ -464,6 +465,18 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4 process engine | PlanRuntime snapshots are the base for `pkg/process`; mode selector gains Factory |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
+
+## Kubernetes
+
+Code Cloud runs on the Kubernetes backend with the same features as on Docker, except nested Docker (`SupportsNestedDocker` is false: the Docker steps and `enable_docker` are not offered). Kubernetes-specific behavior:
+
+- **Commands run in the session's filesystem.** `kubectl exec` lands in the pod's base image, not in the composed overlay. Ordinary `Backend.Exec`/`ExecStreaming`/`ExecInteractive` commands are therefore wrapped (`overlayExecCommand` in `pkg/sandbox/k8s/exec.go`) to `chroot /sandbox/rootfs` with the requested working directory, like Docker's exec wrapper. Commands that already enter the overlay (`astonish-shell`, the `astonish` wrapper) and trusted outer helpers (`astonish-host`) are unchanged; managed runs and retained Bot homes keep their own paths. Before the overlay is composed the command runs in the base image (it is never dropped).
+- **Pause and resume.** Pause tars the upper to the uppers PVC and deletes the pod; the registry row then has no pod name (`Put` clears released pod, node and container names), so the session reads as paused and Resume recreates the pod from `upper.tar.zst`. Idle pause uses the same path.
+- **Save as environment:** see [Environments](#environments-snapshots).
+- **Session data folder:** `<uppers PVC>/<session dir>/session-data` (see [Session data folder](#session-data-folder)).
+- **Base image.** The Helm seed job copies the sandbox image into `@base`. The API pods do not mount the layers PVC, so the base-configuration marker is read by a short-lived read-only pod (`K8sBackend.BaseImageMarker`, cached per namespace and PVC; a missing marker is re-checked after a minute). With no built delta, the platform base summary reports `image_provided` and Build Base Layer saves without a build, as on Docker.
+- **Feature flag.** Helm `config.featureFlags.codeCloud` renders `feature_flags.code_cloud`; `deploy/helm/astonish/values-local.yaml` enables it for the local stack.
+- **Verification.** `bash tests/codecloudsmoke/run-k8s.sh <stages>` runs the smoke stages against `make k8s-local-up` (http://localhost:9494). It starts the fake GitHub on this host with git smart HTTP (`-http-git`, reachable from the cluster at `host.lima.internal`), sets the test-only fake-GitHub variables on the API and worker deployments for the run (removed afterwards), and inspects session pods with `kubectl exec` (`ASTONISH_CC_K8S_CONTEXT`).
 
 ## Verification harness
 

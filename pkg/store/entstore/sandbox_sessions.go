@@ -325,8 +325,15 @@ func anyToPorts(a []any) []int {
 }
 
 func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxSession) {
+	// Put replaces the row. An empty container/pod/node name means the
+	// backend released it (a stopped or evicted session), so it is cleared:
+	// keeping the old pod name made a paused Kubernetes session look like
+	// its terminating (then deleted) pod, so SessionState reported it as
+	// running and resume never recreated it.
 	if sess.ContainerName != "" {
 		mut.SetContainerName(sess.ContainerName)
+	} else {
+		mut.ClearContainerName()
 	}
 	if sess.TemplateID != "" {
 		mut.SetTemplateID(parseUUIDOrZero(sess.TemplateID))
@@ -338,9 +345,13 @@ func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxS
 	}
 	if sess.PodName != "" {
 		mut.SetPodName(sess.PodName)
+	} else {
+		mut.ClearPodName()
 	}
 	if sess.NodeName != "" {
 		mut.SetNodeName(sess.NodeName)
+	} else {
+		mut.ClearNodeName()
 	}
 	if sess.BaseDomain != "" {
 		mut.SetBaseDomain(sess.BaseDomain)

@@ -63,8 +63,7 @@ func TestHomeExecCommand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := cmd
-				wantOuter := dir
+				want, wantOuter, _ := overlayExecCommand(cmd, dir)
 				if id == "retained" {
 					want = sandbox.RetainedBotHomeCommand(cmd, dir)
 					wantOuter = ""

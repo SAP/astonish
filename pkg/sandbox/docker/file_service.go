@@ -26,8 +26,10 @@ const fileServiceOwnerLabel = "io.astonish.file-service"
 
 var fileServiceManagerMu sync.Mutex
 
-// EnsureFileService starts or adopts the exact singleton. It never pulls images,
-// replaces incompatible containers, removes storage, or mounts the Docker socket.
+// EnsureFileService starts or adopts the exact singleton. It pulls only the
+// sandbox image pinned to this release when missing (never another tag), and
+// never replaces incompatible containers, removes storage, or mounts the
+// Docker socket.
 func EnsureFileService(ctx context.Context, c config.FileServiceDeploymentConfig, key []byte) (string, error) {
 	fileServiceManagerMu.Lock()
 	defer fileServiceManagerMu.Unlock()
@@ -48,6 +50,14 @@ func EnsureFileService(ctx context.Context, c config.FileServiceDeploymentConfig
 		return "", errors.New("invalid file service image, volume, name or port")
 	}
 	image, err := runDocker(ctx, d.Binary, "image", "inspect", "--format={{.Id}}", d.Image)
+	if err != nil && isImageNotFound(err) && sandboxImagePullable(d.Image) {
+		// Only the image published with this exact release is fetched.
+		db := &DockerBackend{cfg: Config{ContainerRuntimePath: d.Binary}}
+		if perr := db.pullReleaseImage(ctx, d.Image); perr != nil {
+			return "", fmt.Errorf("file service image %s is missing and could not be pulled: %w", d.Image, perr)
+		}
+		image, err = runDocker(ctx, d.Binary, "image", "inspect", "--format={{.Id}}", d.Image)
+	}
 	if err != nil {
 		return "", fmt.Errorf("file service requires an existing image: %w", err)
 	}

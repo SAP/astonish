@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/sandbox"
 )
 
 func TestFileServiceSingletonInspection(t *testing.T) {
@@ -79,5 +81,39 @@ func TestFileServiceCreateArgsNeverCarryKey(t *testing.T) {
 	}
 	if _, _, err = writeFileServiceEnvFile([]byte("line\ninjected=1")); err == nil {
 		t.Fatal("multi-line key accepted")
+	}
+}
+
+// A missing release-pinned image is pulled before the file service starts;
+// any other tag is never pulled.
+func TestEnsureFileServicePullsOnlyReleaseImage(t *testing.T) {
+	withReleaseVersion(t, "v9.9.9")
+	for _, tc := range []struct {
+		image    string
+		wantPull bool
+	}{
+		{sandbox.SandboxImageRepository + ":v9.9.9", true},
+		{sandbox.SandboxImageRepository + ":latest", false},
+	} {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		// image inspect fails (missing) until a pull marks it present; the
+		// run stops at the volume step, which is enough to observe the pull.
+		bin := writeDockerTestScript(t, log, `printf '%s\n' "$*" >> '`+log+`'
+case "$1" in
+image) [ -f '`+dir+`/pulled' ] && { echo sha256:abc; exit 0; }; echo 'Error: No such image: x' >&2; exit 1;;
+pull) touch '`+dir+`/pulled'; exit 0;;
+volume) echo 'volume failed' >&2; exit 1;;
+esac; exit 0`)
+		c := config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "local-files", Audience: "astonish-files", Docker: config.FileServiceDockerConfig{Managed: true, Binary: bin, Image: tc.image, Volume: "files-vol"}}
+		_, err := EnsureFileService(t.Context(), c, make([]byte, 32))
+		b, _ := os.ReadFile(log)
+		pulled := strings.Contains(string(b), "pull "+tc.image)
+		if pulled != tc.wantPull {
+			t.Fatalf("%s: pulled=%v want %v\n%s", tc.image, pulled, tc.wantPull, b)
+		}
+		if !tc.wantPull && (err == nil || !strings.Contains(err.Error(), "requires an existing image")) {
+			t.Fatalf("%s: err = %v", tc.image, err)
+		}
 	}
 }

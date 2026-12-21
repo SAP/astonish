@@ -1804,23 +1804,20 @@ func Run(cfg RunConfig) error {
 
 	// Borrow the real Studio bootstrap in every mode, independently of channels.
 	shared := sharedExecution
-	if daemonMode != config.DaemonModeAPI {
+	{
 		var botCleanup func()
 		botWorker, botCleanup, err = newProductionBotWorker(backend, appCfg, shared, svc.BotTurnRegistry)
 		if err != nil {
 			logger.Printf("Bots: execution unavailable: %v", err)
 		} else {
 			defer botCleanup()
-			svc.BotRunStateNotify = botWorker.NotifyRunState
-			svc.BotHomeSetup = botWorker.provisionHome
-			svc.BotFilesFactory = botWorker.filesForRequest
-			setBotInteractiveReady(svc, botWorker)
-			if mtSched != nil {
-				mtSched.SetBotSchedulerCallbacks(botWorker.SchedulerCallbacks())
+			if composeBotWorker(svc, botWorker, daemonMode, mtSched, appCfg.Scheduler.IsSchedulerEnabled()) {
+				botWorker.Start(ctx)
+				defer botWorker.Stop()
+				logger.Printf("Bots: durable worker started on shared Chat runtime")
+			} else {
+				logger.Printf("Bots: API admission ready; runs execute on worker pods")
 			}
-			botWorker.Start(ctx)
-			defer botWorker.Stop()
-			logger.Printf("Bots: durable worker started on shared Chat runtime")
 		}
 	}
 	// Offline readers borrow Studio's backend too; no second pool/catalog/engine.

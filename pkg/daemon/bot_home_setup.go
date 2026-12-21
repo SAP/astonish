@@ -50,12 +50,12 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 	}
 	scope := sandbox.BotHomeScope{OrgID: p.OrgSlug, TeamID: p.TeamSlug, UserID: b.OwnerID.String(), BotID: id.String()}
 	if err := entstore.BeginBotHomeProvisioning(ctx, repo, id, revision); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("begin home provisioning: %w", err)
 	}
 	homes := launcher.BotHomeManager{Backend: backend, Pool: w.config.Pool, Bots: repo}
 	actual, err := homes.Provision(ownerCtx, *b)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("provision home storage: %w", err)
 	}
 	if actual == nil || actual.Validate() != nil || actual.Scope != scope {
 		return nil, store.ErrBotConflict
@@ -70,7 +70,7 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 			return nil, store.ErrBotNotFound
 		}
 		if err := prepareBotHomeSession(ownerCtx, w.config.Sandbox, w.config.Pool, *b, actual, version.SandboxTemplate); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("prepare home session: %w", err)
 		}
 	}
 	// Identity and membership are live state, not authority carried by the
@@ -140,11 +140,11 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 	// Never delete on CAS failure: another request may already be using this exact
 	// deterministic resource. Retain it for safe retry/administrative reconciliation.
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("register home binding: %w", err)
 	}
 	if installed, ok := w.config.Backend.(interface{ BotContentHomeInstalled() bool }); ok && installed.BotContentHomeInstalled() {
 		if err := entstore.SelectBotHomeConfiguration(ownerCtx, repo, *actual, w.config.Sandbox.(sandbox.BotHomeFilesBackend)); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("select home configuration: %w", err)
 		}
 	}
 	current, err := repo.Get(ctx, id)
@@ -174,7 +174,7 @@ func (w *BotWorker) provisionHome(ctx context.Context, repo store.BotStore, id s
 		}
 		return commit()
 	}); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("initialize home documents: %w", err)
 	}
 	return current, nil
 }

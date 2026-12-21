@@ -110,7 +110,7 @@ func decodeCleanupActivity(id store.BotID, sequence int64, kind store.BotActivit
 	var record botCleanupRecord
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&record) != nil || !json.Valid([]byte(raw)) || id == uuid.Nil || sequence < 1 || created.IsZero() || record.BotID != id || record.Sequence != sequence || record.Kind != kind || !record.CreatedAt.Equal(created) {
+	if decoder.Decode(&record) != nil || !json.Valid([]byte(raw)) || id == uuid.Nil || sequence < 1 || created.IsZero() || record.BotID != id || record.Sequence != sequence || record.Kind != kind || !sameStoredInstant(record.CreatedAt, created) {
 		return nil, store.ErrBotInvalid
 	}
 	if record.Intent != "" && record.Intent != store.BotOutboxCleanup {
@@ -452,7 +452,7 @@ func readCleanupRunActivity(ctx context.Context, db botDB, id uuid.UUID, key str
 			return nil, store.ErrBotInvalid
 		}
 		var record botActivityRecord
-		if decodeBotRecord(data, &record) != nil || validateRuntimePayload(record.botRuntimeInline) != nil || record.SchemaVersion != store.BotSchemaVersion || record.BotID != id || record.Sequence != sequence || record.Kind != kind || !record.CreatedAt.Equal(created) || record.RunID == nil {
+		if decodeBotRecord(data, &record) != nil || validateRuntimePayload(record.botRuntimeInline) != nil || record.SchemaVersion != store.BotSchemaVersion || record.BotID != id || record.Sequence != sequence || record.Kind != kind || !sameStoredInstant(record.CreatedAt, created) || record.RunID == nil {
 			return nil, store.ErrBotInvalid
 		}
 		state.RunID, state.Status = *record.RunID, record.RunStatus

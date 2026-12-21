@@ -71,6 +71,44 @@ import (
 // backend, not a per-tool policy.
 const backendExecTimeout = 5 * time.Minute
 
+// nodeCallMaxTimeout caps a single node call that asked for a long timeout.
+const nodeCallMaxTimeout = 3660 * time.Second
+
+// nodeCallTimeout is the exec budget for one node call. Foreground
+// shell_command calls that request more than four minutes get their own
+// timeout plus a minute of slack (capped), so long builds are not cut at the
+// default. Everything else keeps backendExecTimeout. A managed run's own
+// deadline still applies on top (contexts take the earlier deadline).
+func nodeCallTimeout(toolName string, args map[string]interface{}) time.Duration {
+	if toolName != "shell_command" || args == nil {
+		return backendExecTimeout
+	}
+	if bg, _ := args["background"].(bool); bg {
+		return backendExecTimeout
+	}
+	var secs float64
+	switch v := args["timeout"].(type) {
+	case float64:
+		secs = v
+	case int:
+		secs = float64(v)
+	case int64:
+		secs = float64(v)
+	case json.Number:
+		secs, _ = v.Float64()
+	default:
+		return backendExecTimeout
+	}
+	if secs <= 240 {
+		return backendExecTimeout
+	}
+	d := time.Duration(secs+60) * time.Second
+	if d > nodeCallMaxTimeout {
+		d = nodeCallMaxTimeout
+	}
+	return d
+}
+
 // backendNodeClient implements ToolNodeClient over a sandbox.Backend.
 //
 // One instance per sessionID. Construction is cheap (no I/O); BindSession
@@ -390,7 +428,7 @@ func (c *backendNodeClient) callRun(sessionID, toolName string, args map[string]
 }
 
 func (c *backendNodeClient) callRunOnce(sessionID, toolName string, args map[string]interface{}, managed bool, lease ComputeLease) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), backendExecTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), nodeCallTimeout(toolName, args))
 	defer cancel()
 	if managed {
 		var finish func()
@@ -736,6 +774,9 @@ type backendPool struct {
 	clients    map[string]*backendNodeClient // keyed by sessionID
 	workspaces map[string]*SessionWorkspace
 	homes      map[string]*BotHomeBinding // staged without pinning template selection
+	// sessionLimits overrides limits for individual sessions (Code Cloud
+	// per-project sizing). Zero fields fall back to limits.
+	sessionLimits map[string]ResourceLimits
 	executors  map[string]*botPoolExecutor
 	// retained sessions outlive the pool: Shutdown/Cleanup discards their
 	// clients instead of destroying the backend session (Code Cloud
@@ -1007,6 +1048,76 @@ func (p *backendPool) SetSessionScope(sessionID, orgSlug, teamSlug string) {
 	}
 }
 
+// mergeLimits overlays the non-zero CPU and memory fields of override on base.
+func mergeLimits(base, override ResourceLimits) ResourceLimits {
+	out := base
+	if override.CPUs > 0 {
+		out.CPUs = override.CPUs
+	}
+	if override.MemoryMiB > 0 {
+		out.MemoryMiB = override.MemoryMiB
+	}
+	return out
+}
+
+// limitsForLocked returns the effective limits for sessionID. p.mu must be held.
+func (p *backendPool) limitsForLocked(sessionID string) ResourceLimits {
+	if o, ok := p.sessionLimits[sessionID]; ok {
+		return mergeLimits(p.limits, o)
+	}
+	return p.limits
+}
+
+// SetSessionLimits overrides the CPU and memory limits used when this pool
+// creates (or recreates) sessionID. Zero fields fall back to the pool
+// default. An existing client picks the new value up for later recreates.
+func (p *backendPool) SetSessionLimits(sessionID string, l ResourceLimits) {
+	if sessionID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.sessionLimits == nil {
+		p.sessionLimits = make(map[string]ResourceLimits)
+	}
+	p.sessionLimits[sessionID] = l
+	merged := mergeLimits(p.limits, l)
+	c := p.clients[sessionID]
+	p.mu.Unlock()
+	// Lock the client after releasing the pool lock so the pool → client
+	// lock order is never held at once here.
+	if c != nil {
+		c.mu.Lock()
+		c.limits = merged
+		c.mu.Unlock()
+	}
+}
+
+// DefaultLimits returns the pool-wide session limits.
+func (p *backendPool) DefaultLimits() ResourceLimits { return p.limits }
+
+// sessionLimitsSetter is implemented by pools with per-session limits.
+type sessionLimitsSetter interface {
+	SetSessionLimits(sessionID string, l ResourceLimits)
+	DefaultLimits() ResourceLimits
+}
+
+// SetPoolSessionLimits sets a per-session limits override on pools that
+// support it and is a no-op otherwise.
+func SetPoolSessionLimits(pool ToolNodePool, sessionID string, l ResourceLimits) {
+	if s, ok := pool.(sessionLimitsSetter); ok {
+		s.SetSessionLimits(sessionID, l)
+	}
+}
+
+// PoolDefaultLimits returns the pool-wide session limits, or zero limits
+// when the pool does not expose them.
+func PoolDefaultLimits(pool ToolNodePool) ResourceLimits {
+	if s, ok := pool.(sessionLimitsSetter); ok {
+		return s.DefaultLimits()
+	}
+	return ResourceLimits{}
+}
+
 func (p *backendPool) getOrCreate(sessionID, template string, chain []string, image string) ToolNodeClient {
 	if sessionID == "" {
 		return nil
@@ -1028,7 +1139,7 @@ func (p *backendPool) getOrCreate(sessionID, template string, chain []string, im
 		}
 		return c.view()
 	}
-	c := newBackendNodeClient(p.backend, template, chain, image, p.limits, nil)
+	c := newBackendNodeClient(p.backend, template, chain, image, p.limitsForLocked(sessionID), nil)
 	c.sessionID = sessionID // pin before any aliased child can bind
 	c.botHome = p.homes[sessionID].Clone()
 	c.workspace = cloneSessionWorkspace(p.workspaces[sessionID])

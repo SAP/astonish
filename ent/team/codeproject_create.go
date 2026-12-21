@@ -146,6 +146,24 @@ func (_c *CodeProjectCreate) SetPublishState(v map[string]interface{}) *CodeProj
 	return _c
 }
 
+// SetSetupState sets the "setup_state" field.
+func (_c *CodeProjectCreate) SetSetupState(v map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetSetupState(v)
+	return _c
+}
+
+// SetResources sets the "resources" field.
+func (_c *CodeProjectCreate) SetResources(v map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetResources(v)
+	return _c
+}
+
+// SetSecretRequirements sets the "secret_requirements" field.
+func (_c *CodeProjectCreate) SetSecretRequirements(v []map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetSecretRequirements(v)
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *CodeProjectCreate) SetStatus(v codeproject.Status) *CodeProjectCreate {
 	_c.mutation.SetStatus(v)
@@ -156,6 +174,48 @@ func (_c *CodeProjectCreate) SetStatus(v codeproject.Status) *CodeProjectCreate 
 func (_c *CodeProjectCreate) SetNillableStatus(v *codeproject.Status) *CodeProjectCreate {
 	if v != nil {
 		_c.SetStatus(*v)
+	}
+	return _c
+}
+
+// SetSource sets the "source" field.
+func (_c *CodeProjectCreate) SetSource(v codeproject.Source) *CodeProjectCreate {
+	_c.mutation.SetSource(v)
+	return _c
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableSource(v *codeproject.Source) *CodeProjectCreate {
+	if v != nil {
+		_c.SetSource(*v)
+	}
+	return _c
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_c *CodeProjectCreate) SetRemoteSha(v string) *CodeProjectCreate {
+	_c.mutation.SetRemoteSha(v)
+	return _c
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableRemoteSha(v *string) *CodeProjectCreate {
+	if v != nil {
+		_c.SetRemoteSha(*v)
+	}
+	return _c
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_c *CodeProjectCreate) SetCheckedAt(v time.Time) *CodeProjectCreate {
+	_c.mutation.SetCheckedAt(v)
+	return _c
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_c *CodeProjectCreate) SetNillableCheckedAt(v *time.Time) *CodeProjectCreate {
+	if v != nil {
+		_c.SetCheckedAt(*v)
 	}
 	return _c
 }
@@ -301,6 +361,14 @@ func (_c *CodeProjectCreate) defaults() {
 		v := codeproject.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.Source(); !ok {
+		v := codeproject.DefaultSource
+		_c.mutation.SetSource(v)
+	}
+	if _, ok := _c.mutation.RemoteSha(); !ok {
+		v := codeproject.DefaultRemoteSha
+		_c.mutation.SetRemoteSha(v)
+	}
 	if _, ok := _c.mutation.CreatedBy(); !ok {
 		v := codeproject.DefaultCreatedBy
 		_c.mutation.SetCreatedBy(v)
@@ -360,6 +428,17 @@ func (_c *CodeProjectCreate) check() error {
 		if err := codeproject.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.Source(); !ok {
+		return &ValidationError{Name: "source", err: errors.New(`team: missing required field "CodeProject.source"`)}
+	}
+	if v, ok := _c.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.RemoteSha(); !ok {
+		return &ValidationError{Name: "remote_sha", err: errors.New(`team: missing required field "CodeProject.remote_sha"`)}
 	}
 	if _, ok := _c.mutation.CreatedBy(); !ok {
 		return &ValidationError{Name: "created_by", err: errors.New(`team: missing required field "CodeProject.created_by"`)}
@@ -451,9 +530,33 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 		_spec.SetField(codeproject.FieldPublishState, field.TypeJSON, value)
 		_node.PublishState = value
 	}
+	if value, ok := _c.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+		_node.SetupState = value
+	}
+	if value, ok := _c.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+		_node.Resources = value
+	}
+	if value, ok := _c.mutation.SecretRequirements(); ok {
+		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
+		_node.SecretRequirements = value
+	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+		_node.Source = value
+	}
+	if value, ok := _c.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+		_node.RemoteSha = value
+	}
+	if value, ok := _c.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+		_node.CheckedAt = &value
 	}
 	if value, ok := _c.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)

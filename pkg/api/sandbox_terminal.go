@@ -140,6 +140,16 @@ func SandboxTerminalHandler(w http.ResponseWriter, r *http.Request) {
 // Binary frames carry raw bytes both ways; client text frames carry JSON
 // control messages ({"type":"resize",...}). Closes the stream on return.
 func bridgeTerminal(ws *websocket.Conn, stream sandbox.ExecStream) {
+	bridgeTerminalActivity(ws, stream, nil)
+}
+
+// bridgeTerminalActivity is bridgeTerminal with an optional callback run
+// after each output chunk sent and each input frame written (Code Cloud
+// records them as session activity).
+func bridgeTerminalActivity(ws *websocket.Conn, stream sandbox.ExecStream, onActivity func()) {
+	if onActivity == nil {
+		onActivity = func() {}
+	}
 	var wg sync.WaitGroup
 
 	// Goroutine: session stdout → WebSocket (binary frames)
@@ -154,6 +164,7 @@ func bridgeTerminal(ws *websocket.Conn, stream sandbox.ExecStream) {
 					slog.Debug("terminal ws write error", "component", "sandbox-terminal", "error", writeErr)
 					return
 				}
+				onActivity()
 			}
 			if err != nil {
 				if err != io.EOF {
@@ -184,6 +195,7 @@ func bridgeTerminal(ws *websocket.Conn, stream sandbox.ExecStream) {
 				slog.Debug("terminal stdin write error", "component", "sandbox-terminal", "error", err)
 				goto done
 			}
+			onActivity()
 
 		case websocket.TextMessage:
 			// Control message (resize)

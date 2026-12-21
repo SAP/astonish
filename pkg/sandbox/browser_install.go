@@ -68,6 +68,20 @@ const (
 	kasmVNCVersion = "1.4.0"
 )
 
+// kasmVNCSHA256 pins the sha256 of every KasmVNC release .deb that
+// BrowserContainerInstallCommands can render, keyed by filename.
+var kasmVNCSHA256 = map[string]string{
+	"kasmvncserver_bookworm_1.4.0_amd64.deb": "a059b9db8d93a7d8bb753e9cf2b119b132c8cf0d832b549a1287b81be68e956a",
+	"kasmvncserver_bookworm_1.4.0_arm64.deb": "8e2e7abdde000587fc1d07437db2c71339134b351a166bbeaf12aab59f910dae",
+	"kasmvncserver_noble_1.4.0_amd64.deb":    "12bac6014149c5fdee75f0d403785aaa3e5dd4ea222de73253a5d4181bc9567e",
+	"kasmvncserver_noble_1.4.0_arm64.deb":    "120d9462cb5e917cad91a23f6cb0b780c06f701def40e900b29f996979200638",
+}
+
+// kasmVNCDebName is the release asset name for a distro suffix and deb arch.
+func kasmVNCDebName(suffix, debArch string) string {
+	return fmt.Sprintf("kasmvncserver_%s_%s_%s.deb", suffix, kasmVNCVersion, debArch)
+}
+
 // LinuxDistro identifies the Linux distribution of the container's base image,
 // which determines package names, repository setup, and KasmVNC .deb variant
 // for the browser stack installation.
@@ -363,13 +377,23 @@ func BrowserContainerInstallCommands(engine, arch string, distro LinuxDistro) []
 	// Use apt-get install with the .deb path (not dpkg) — this resolves and
 	// installs transitive dependencies in a single step. The dpkg + apt-get -f
 	// pattern silently removes the package on Docker+Incus when deps fail.
+	kasmDeb := kasmVNCDebName(deps.kasmVNCSuffix, debArch)
 	kasmURL := fmt.Sprintf(
-		"https://github.com/kasmtech/KasmVNC/releases/download/v%s/kasmvncserver_%s_%s_%s.deb",
-		kasmVNCVersion, deps.kasmVNCSuffix, kasmVNCVersion, debArch,
+		"https://github.com/kasmtech/KasmVNC/releases/download/v%s/%s",
+		kasmVNCVersion, kasmDeb,
 	)
+	kasmSHA, ok := kasmVNCSHA256[kasmDeb]
+	kasmVerify := []string{"sh", "-c", fmt.Sprintf("echo '%s  /tmp/kasmvnc.deb' | sha256sum -c -", kasmSHA)}
+	if !ok {
+		// No pinned checksum for this distro/arch: fail the build loudly
+		// rather than installing an unverified package.
+		kasmVerify = []string{"sh", "-c", fmt.Sprintf("echo 'no pinned sha256 for %s; refusing to install unverified KasmVNC' >&2; exit 1", kasmDeb)}
+	}
 	cmds = append(cmds,
 		// Download the KasmVNC .deb (architecture-aware)
 		[]string{"wget", "-q", "-O", "/tmp/kasmvnc.deb", kasmURL},
+		// Verify the pinned sha256 before installing (fails on mismatch)
+		kasmVerify,
 		// Install with apt-get which resolves deps properly (requires apt 1.1+, Ubuntu 24.04 has 2.7+)
 		[]string{"apt-get", "install", "-y", "/tmp/kasmvnc.deb"},
 		// Clean up the .deb

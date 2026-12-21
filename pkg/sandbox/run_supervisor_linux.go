@@ -423,8 +423,9 @@ func supervisorPTY(rows, cols uint16) (*os.File, *os.File, error) {
 
 // Launch starts a trusted namespace worker atomically attached by clone3 to
 // the run cgroup. No fallback to post-start migration or process groups exists.
-// It returns the direct command result; the namespace reaper remains until
-// termination, retaining detached descendants inside the same run cgroup.
+// It returns the direct command result; the namespace worker stays (reaping)
+// while detached descendants run inside the same run cgroup, and exits once
+// its PID namespace is empty. Nothing joins that namespace afterwards.
 func (s *RunSupervisor) Launch(ctx context.Context, req RunSupervisorRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	return s.launch(ctx, req, stdin, stdout, stderr, nil)
 }
@@ -833,14 +834,28 @@ func RunSupervisorWorker() error {
 		return err
 	}
 	status.Close()
-	// Keep the PID namespace alive and reap all orphaned descendants. cgroup.kill
-	// kills PID1 as well; supervisor joins it before accepting the next epoch.
-	for {
+	// Keep the PID namespace alive while detached descendants (background
+	// processes) run in it, reaping them; exit once none is left. A worker
+	// that stayed after its namespace emptied held ~8 tasks against the
+	// container's pids limit per tool call, exhausting it in long turns.
+	// cgroup.kill still kills PID1 and everything left on termination.
+	return reapNamespace(func() error {
 		var ws unix.WaitStatus
 		_, err := unix.Wait4(-1, &ws, 0, nil)
-		if err == unix.ECHILD {
-			time.Sleep(100 * time.Millisecond)
-		} else if err != nil && err != unix.EINTR {
+		return err
+	})
+}
+
+// reapNamespace reaps children until there are none (ECHILD), then returns.
+// In a PID namespace whose PID1 is the caller, ECHILD means the namespace
+// holds no other process, so nothing can be orphaned into it later.
+func reapNamespace(wait4 func() error) error {
+	for {
+		switch err := wait4(); err {
+		case nil, unix.EINTR:
+		case unix.ECHILD:
+			return nil
+		default:
 			return err
 		}
 	}

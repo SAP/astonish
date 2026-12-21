@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Start a fresh Astonish daemon from this checkout and run the Code Cloud smoke
-# harness against it. Never touches a daemon the user already runs.
+# harness against it. Never touches a daemon the user already runs, nor its
+# data: the throwaway daemon gets its own config and data directories (its
+# own database, sessions and credential store), so test sign-ins never
+# replace the user's GitHub connection.
 #
 # Usage: bash tests/codecloudsmoke/run.sh <stages|all>
 #   ASTONISH_CC_PORT  port for the throwaway daemon (default 9494)
+#   ASTONISH_CC_KEEP  1 keeps the throwaway config/data directory
 set -euo pipefail
 
 STAGES="${1:-all}"
+# "docker" runs both nested-Docker stages.
+STAGES="$(printf '%s' "$STAGES" | sed -E 's/(^|,)docker(,|$)/\1docker-session,docker-env\2/')"
 PORT="${ASTONISH_CC_PORT:-9494}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${TMPDIR:-/tmp}/astonish-codecloud"
@@ -24,11 +30,36 @@ if [ ! -f web/dist/index.html ] || [ -n "$(find web/src web/index.html -newer we
 fi
 go build -o "$BIN" .
 
+# Stages that run new node tools inside sessions need the sandbox image's
+# astonish binary to match this checkout.
+case ",${STAGES}," in
+  *,all,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+    if [ "${ASTONISH_CC_SKIP_IMAGE:-}" != "1" ]; then
+      echo "rebuilding sandbox image (make docker-sandbox-base)..."
+      if ! make docker-sandbox-base >/tmp/astonish-cc-sbx.log 2>&1; then
+        echo "sandbox image build failed" >&2
+        tail -n 40 /tmp/astonish-cc-sbx.log >&2
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
+# Code Cloud is behind the code_cloud feature flag (off by default).
+export ASTONISH_CODE_CLOUD="${ASTONISH_CODE_CLOUD:-1}"
+# Test-only: the fake GitHub runs on plain http and serves file:// remotes.
+# Production daemons accept only https GitHub hosts and https git remotes.
+export ASTONISH_CODE_GITHUB_ALLOW_HTTP=1
+export ASTONISH_CODE_GIT_ALLOW_FILE=1
+
+# Test-only daemon routes (/_tool, /_checklist) for the smoke stages.
+export ASTONISH_CODE_TEST_ROUTES=1
+
 # Fake GitHub (device flow + REST + file:// bare remotes) for the github and
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -53,10 +84,69 @@ case ",${STAGES}," in
     export ASTONISH_GITHUB_API_URL="http://${FAKEGH_ADDR}"
     export ASTONISH_GITHUB_CLIENT_ID="fake-client"
     export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
+    # A second fake GitHub serving its REST API under /api/v3, used as a
+    # GitHub Enterprise server connected with a personal access token.
+    FAKEGHE_REPOS="${TMPDIR:-/tmp}/astonish-cc-fakeghe"
+    FAKEGHE_ADDR_FILE="${TMPDIR:-/tmp}/astonish-cc-fakeghe.addr"
+    FAKEGHE_LOG="${TMPDIR:-/tmp}/astonish-cc-fakeghe.log"
+    rm -rf "$FAKEGHE_REPOS" "$FAKEGHE_ADDR_FILE"
+    "$FAKEGH_BIN" -repos "$FAKEGHE_REPOS" -addr-file "$FAKEGHE_ADDR_FILE" -api-prefix /api/v3 >"$FAKEGHE_LOG" 2>&1 &
+    FAKEGHE_PID=$!
+    for _ in $(seq 1 50); do
+      [ -s "$FAKEGHE_ADDR_FILE" ] && break
+      sleep 0.2
+    done
+    if [ ! -s "$FAKEGHE_ADDR_FILE" ]; then
+      echo "fake GitHub Enterprise did not start" >&2
+      cat "$FAKEGHE_LOG" >&2 || true
+      exit 1
+    fi
+    export ASTONISH_CC_FAKE_GHE="http://$(cat "$FAKEGHE_ADDR_FILE")"
     ;;
 esac
 
-"$BIN" daemon run --port "$PORT" >"$LOG" 2>&1 &
+# Short Code Cloud refresh interval so the refresh stage sees upstream
+# commits within seconds.
+export ASTONISH_CODE_REFRESH_INTERVAL="${ASTONISH_CODE_REFRESH_INTERVAL:-5s}"
+
+# Short idle pause only for the idle stage (ASTONISH_CC_IDLE_PAUSE=30s);
+# other runs keep the default limit so no session is paused mid-stage.
+if [ -n "${ASTONISH_CC_IDLE_PAUSE:-}" ]; then
+  export ASTONISH_CODE_IDLE_PAUSE="${ASTONISH_CC_IDLE_PAUSE}"
+fi
+
+# Fresh sandbox layers/uppers for the throwaway daemon (base-image stage):
+# @base is then seeded from the sandbox image instead of reusing the
+# user's layers.
+if [ -n "${ASTONISH_CC_SANDBOX_DIR:-}" ]; then
+  export ASTONISH_SANDBOX_DIR="${ASTONISH_CC_SANDBOX_DIR}"
+fi
+
+# Isolated state for the throwaway daemon. The config is the user's
+# config.yaml (providers, sandbox and file-service settings) without the
+# single-user identity, which only exists in the user's own database. Sandbox
+# layers and the Docker file service stay shared (read-mostly, reused).
+STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/astonish-cc-state.XXXXXX")"
+USER_CONFIG_DIR="${ASTONISH_CC_USER_CONFIG_DIR:-}"
+if [ -z "$USER_CONFIG_DIR" ]; then
+  if [ "$(uname)" = "Darwin" ]; then
+    USER_CONFIG_DIR="$HOME/Library/Application Support/astonish"
+  else
+    USER_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/astonish"
+  fi
+fi
+mkdir -p "$STATE_DIR/config/astonish" "$STATE_DIR/data"
+if [ -f "$USER_CONFIG_DIR/config.yaml" ]; then
+  grep -v -E '^[[:space:]]*single_user_email:' "$USER_CONFIG_DIR/config.yaml" >"$STATE_DIR/config/astonish/config.yaml"
+fi
+# Reuse the downloaded embedding model instead of fetching it every run.
+if [ -d "$USER_CONFIG_DIR/models" ]; then
+  ln -s "$USER_CONFIG_DIR/models" "$STATE_DIR/config/astonish/models"
+fi
+LOG="$STATE_DIR/config/astonish/logs/daemon.log"
+
+XDG_CONFIG_HOME="$STATE_DIR/config" ASTONISH_DATA_DIR="$STATE_DIR/data" \
+  "$BIN" daemon run --port "$PORT" >"${TMPDIR:-/tmp}/astonish-codecloud.out" 2>&1 &
 DAEMON_PID=$!
 cleanup() {
   status=$?
@@ -66,9 +156,18 @@ cleanup() {
     kill "$FAKEGH_PID" 2>/dev/null || true
     wait "$FAKEGH_PID" 2>/dev/null || true
   fi
+  if [ -n "${FAKEGHE_PID:-}" ]; then
+    kill "$FAKEGHE_PID" 2>/dev/null || true
+    wait "$FAKEGHE_PID" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ]; then
     echo "--- daemon log (tail) ---" >&2
     tail -n 60 "$LOG" >&2 || true
+  fi
+  if [ "${ASTONISH_CC_KEEP:-}" = "1" ]; then
+    echo "kept throwaway state in $STATE_DIR" >&2
+  else
+    rm -rf "$STATE_DIR"
   fi
   exit "$status"
 }
@@ -84,5 +183,20 @@ for _ in $(seq 1 90); do
   fi
   sleep 1
 done
+
+# Sessions boot from the base sandbox the user configured (git, toolchains):
+# copy its @base top layer record (the layer files stay shared) into the
+# throwaway database. Without one, sessions use the plain @base image.
+USER_DATA_DIR="${ASTONISH_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/astonish}"
+if [ -z "${ASTONISH_CC_SANDBOX_DIR:-}" ] && command -v sqlite3 >/dev/null 2>&1 && [ -f "$USER_DATA_DIR/platform.db" ]; then
+  sqlite3 "$STATE_DIR/data/platform.db" "
+    ATTACH '$USER_DATA_DIR/platform.db' AS u;
+    INSERT OR IGNORE INTO sandbox_layers SELECT * FROM u.sandbox_layers
+      WHERE layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global');
+    UPDATE sandbox_templates SET top_layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global')
+      WHERE slug='base' AND scope='global'
+        AND EXISTS (SELECT 1 FROM sandbox_layers WHERE layer_id = (SELECT top_layer_id FROM u.sandbox_templates WHERE slug='base' AND scope='global'));
+  " || echo "warning: could not copy the configured base sandbox; sessions use plain @base" >&2
+fi
 
 go run ./tests/codecloudsmoke -base "http://localhost:${PORT}" -stages "$STAGES"

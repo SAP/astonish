@@ -63,7 +63,7 @@ func lifecycleStage(h *harness) error {
 		Bootstrap string `json:"bootstrap"`
 	}
 	_ = json.Unmarshal(data, &resumed)
-	if code != http.StatusOK || resumed.Status != "running" || resumed.Bootstrap != "absent" {
+	if code != http.StatusOK || resumed.Status != "running" || (resumed.Bootstrap != "none" && resumed.Bootstrap != "docker") {
 		return h.fail("resume", fmt.Errorf("HTTP %d %s", code, data))
 	}
 	kept := "kept-" + randToken()

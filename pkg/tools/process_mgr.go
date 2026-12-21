@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"sync"
 	"time"
 
@@ -193,7 +194,7 @@ func (pm *ProcessManager) Start(command, workDir string, rows, cols uint16) (*Pr
 	// send — a frequent hang (e.g. `git diff`, `git log`). GIT_PAGER/PAGER=cat
 	// make those print instead of paginating, and GIT_TERMINAL_PROMPT=0 makes git
 	// fail fast rather than block on an unanswerable credential prompt.
-	cmd.Env = append(secretenv.Environ(),
+	cmd.Env = append(append(secretenv.Environ(), ProjectEnv()...),
 		"EDITOR=true",
 		"VISUAL=true",
 		"TERM=xterm-256color",
@@ -441,4 +442,34 @@ func CleanupProcessManager() {
 	if globalProcessManager != nil {
 		globalProcessManager.Cleanup()
 	}
+}
+
+var projectEnv struct {
+	sync.RWMutex
+	vars []string
+}
+
+// SetProjectEnv sets environment variables added to every command this
+// process starts (Code Cloud project secrets loaded by `astonish node`).
+// They come after the inherited environment, so they win.
+func SetProjectEnv(env map[string]string) {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	vars := make([]string, 0, len(keys))
+	for _, k := range keys {
+		vars = append(vars, k+"="+env[k])
+	}
+	projectEnv.Lock()
+	projectEnv.vars = vars
+	projectEnv.Unlock()
+}
+
+// ProjectEnv returns the KEY=VALUE pairs set by SetProjectEnv.
+func ProjectEnv() []string {
+	projectEnv.RLock()
+	defer projectEnv.RUnlock()
+	return append([]string(nil), projectEnv.vars...)
 }

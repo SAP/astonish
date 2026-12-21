@@ -644,3 +644,55 @@ func TestComputeLifecyclePoolRejectsForgedHostScope(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNodeCallTimeout(t *testing.T) {
+	cases := []struct {
+		name string
+		tool string
+		args map[string]interface{}
+		want time.Duration
+	}{
+		{"other tool", "read_file", map[string]interface{}{"timeout": float64(900)}, backendExecTimeout},
+		{"no timeout", "shell_command", map[string]interface{}{"command": "ls"}, backendExecTimeout},
+		{"short", "shell_command", map[string]interface{}{"timeout": float64(120)}, backendExecTimeout},
+		{"long", "shell_command", map[string]interface{}{"timeout": float64(720)}, 780 * time.Second},
+		{"int", "shell_command", map[string]interface{}{"timeout": 400}, 460 * time.Second},
+		{"cap", "shell_command", map[string]interface{}{"timeout": float64(99999)}, nodeCallMaxTimeout},
+		{"background", "shell_command", map[string]interface{}{"timeout": float64(900), "background": true}, backendExecTimeout},
+		{"nil args", "shell_command", nil, backendExecTimeout},
+	}
+	for _, c := range cases {
+		if got := nodeCallTimeout(c.tool, c.args); got != c.want {
+			t.Errorf("%s: got %s want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestBackendPoolSessionLimitsOverride(t *testing.T) {
+	pool := NewBackendPool(&executorPoolBackend{}, ResourceLimits{CPUs: 2, MemoryMiB: 2048, PIDs: 512}).(*backendPool)
+	if got := PoolDefaultLimits(pool); got.CPUs != 2 || got.MemoryMiB != 2048 {
+		t.Fatalf("PoolDefaultLimits = %+v", got)
+	}
+	SetPoolSessionLimits(pool, "s1", ResourceLimits{MemoryMiB: 4096})
+	c := pool.GetOrCreate("s1").(*backendNodeClient)
+	if c.limits.MemoryMiB != 4096 || c.limits.CPUs != 2 || c.limits.PIDs != 512 {
+		t.Fatalf("override limits = %+v", c.limits)
+	}
+	other := pool.GetOrCreate("s2").(*backendNodeClient)
+	if other.limits.MemoryMiB != 2048 {
+		t.Fatalf("default limits = %+v", other.limits)
+	}
+	// Changing the override updates the existing client for later recreates.
+	SetPoolSessionLimits(pool, "s1", ResourceLimits{CPUs: 3})
+	c.mu.Lock()
+	got := c.limits
+	c.mu.Unlock()
+	if got.CPUs != 3 || got.MemoryMiB != 2048 {
+		t.Fatalf("updated limits = %+v", got)
+	}
+	// Non-pool values are a no-op.
+	SetPoolSessionLimits(nil, "s1", ResourceLimits{CPUs: 1})
+	if PoolDefaultLimits(nil) != (ResourceLimits{}) {
+		t.Fatal("nil pool should report zero limits")
+	}
+}

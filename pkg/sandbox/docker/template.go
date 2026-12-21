@@ -47,6 +47,9 @@ func (db *DockerBackend) seedBaseLayerFromImage(ctx context.Context, pull bool) 
 	if entries, err := os.ReadDir(rootfs); err == nil && len(entries) > 0 {
 		return nil
 	}
+	if err := db.checkLayersWhiteouts(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(rootfs, 0o755); err != nil {
 		return fmt.Errorf("sandbox/docker: mkdir %s: %w", rootfs, err)
 	}
@@ -157,6 +160,9 @@ func (db *DockerBackend) ensureParentLayers(ctx context.Context, parents []strin
 // container, running the build steps, and capturing the upper directory.
 func (db *DockerBackend) BuildTemplate(ctx context.Context, spec sandbox.TemplateBuildSpec) (*sandbox.TemplateArtifact, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := db.checkLayersWhiteouts(); err != nil {
 		return nil, err
 	}
 
@@ -458,6 +464,10 @@ func (db *DockerBackend) ReplaceBaseFromSession(ctx context.Context, sessionID s
 // container (image namespace, not chroot) so the layer lands at
 // LayersDir/<sha>/rootfs via the bind-mounted layers volume.
 func (db *DockerBackend) captureUpperAsLayer(ctx context.Context, sessionID, templateID string, report func(string)) (*sandbox.TemplateArtifact, error) {
+	return db.captureUpperAsLayerExcluding(ctx, sessionID, templateID, report, nil)
+}
+
+func (db *DockerBackend) captureUpperAsLayerExcluding(ctx context.Context, sessionID, templateID string, report func(string), exclude []string) (*sandbox.TemplateArtifact, error) {
 	_ = templateID
 	if report == nil {
 		report = func(string) {}
@@ -470,7 +480,7 @@ func (db *DockerBackend) captureUpperAsLayer(ctx context.Context, sessionID, tem
 	}
 	ch := make(chan capRes, 1)
 	go func() {
-		art, err := db.captureUpperToHost(ctx, cname, &copied)
+		art, err := db.captureUpperToHostExcluding(ctx, cname, &copied, exclude)
 		ch <- capRes{art, err}
 	}()
 

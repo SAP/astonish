@@ -12,7 +12,7 @@ import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, PlanSnaps
 import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress } from '@/components/chat/planState'
 import { interruptActiveDelegations, normalizeDelegationHistory, reduceDelegationProgress } from '@/components/chat/toolActivity'
 import { CodeMode, modeRequestFlags, type CodeModeId } from './codeModes'
-import { takePendingTurn } from './pendingTurn'
+import { hasPendingTurn, takePendingTurn } from './pendingTurn'
 
 /** Same text the `astonish code` TUI sends when a plan is approved. */
 export const PLAN_APPROVAL_MESSAGE = 'I approve this plan. Please start implementing it now, phase by phase.'
@@ -127,7 +127,13 @@ export interface CodeChat {
   answerQuestion: (questionId: string, answer: string, mode: CodeModeId, autoApprove: boolean) => void
 }
 
-export default function useCodeChat(sessionId: string, onTurnDone?: () => void): CodeChat {
+export interface UseCodeChatOptions {
+  /** False while the session is still starting: the pending first turn waits. */
+  ready?: boolean
+}
+
+export default function useCodeChat(sessionId: string, onTurnDone?: () => void, opts?: UseCodeChatOptions): CodeChat {
+  const ready = opts?.ready !== false
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [isStreaming, setIsStreaming] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -184,11 +190,10 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void):
     setMessages([])
     setLoading(true)
     setError(null)
-    const pending = takePendingTurn(sessionId)
     const run = async () => {
-      if (pending) {
+      if (hasPendingTurn(sessionId)) {
+        // The first turn is sent by the effect below once the session is ready.
         setLoading(false)
-        send(pending.text, { mode: pending.mode, autoApprove: pending.autoApprove })
         return
       }
       try {
@@ -218,6 +223,13 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void):
     // send is stable for a session; re-run only when the session changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
+
+  // Send the pending first turn exactly once, when the session is ready.
+  useEffect(() => {
+    if (!ready) return
+    const pending = takePendingTurn(sessionId)
+    if (pending) send(pending.text, { mode: pending.mode, autoApprove: pending.autoApprove })
+  }, [sessionId, ready, send])
 
   const stop = useCallback(() => {
     void stopChat(sessionId)

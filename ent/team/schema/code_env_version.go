@@ -37,8 +37,10 @@ func (CodeEnvVersion) Fields() []ent.Field {
 		field.Int64("size_bytes").
 			Default(0),
 		field.Enum("status").
-			Values("building", "proven", "failed").
+			Values("building", "proven", "failed", "superseded").
 			Default("building"),
+		field.String("reason").
+			Default(""),
 		field.Text("proof_log").
 			Optional(),
 		field.Time("proven_at").

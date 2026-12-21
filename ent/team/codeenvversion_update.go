@@ -174,6 +174,20 @@ func (_u *CodeEnvVersionUpdate) SetNillableStatus(v *codeenvversion.Status) *Cod
 	return _u
 }
 
+// SetReason sets the "reason" field.
+func (_u *CodeEnvVersionUpdate) SetReason(v string) *CodeEnvVersionUpdate {
+	_u.mutation.SetReason(v)
+	return _u
+}
+
+// SetNillableReason sets the "reason" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdate) SetNillableReason(v *string) *CodeEnvVersionUpdate {
+	if v != nil {
+		_u.SetReason(*v)
+	}
+	return _u
+}
+
 // SetProofLog sets the "proof_log" field.
 func (_u *CodeEnvVersionUpdate) SetProofLog(v string) *CodeEnvVersionUpdate {
 	_u.mutation.SetProofLog(v)
@@ -308,6 +322,9 @@ func (_u *CodeEnvVersionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeenvversion.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Reason(); ok {
+		_spec.SetField(codeenvversion.FieldReason, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ProofLog(); ok {
 		_spec.SetField(codeenvversion.FieldProofLog, field.TypeString, value)
@@ -485,6 +502,20 @@ func (_u *CodeEnvVersionUpdateOne) SetNillableStatus(v *codeenvversion.Status) *
 	return _u
 }
 
+// SetReason sets the "reason" field.
+func (_u *CodeEnvVersionUpdateOne) SetReason(v string) *CodeEnvVersionUpdateOne {
+	_u.mutation.SetReason(v)
+	return _u
+}
+
+// SetNillableReason sets the "reason" field if the given value is not nil.
+func (_u *CodeEnvVersionUpdateOne) SetNillableReason(v *string) *CodeEnvVersionUpdateOne {
+	if v != nil {
+		_u.SetReason(*v)
+	}
+	return _u
+}
+
 // SetProofLog sets the "proof_log" field.
 func (_u *CodeEnvVersionUpdateOne) SetProofLog(v string) *CodeEnvVersionUpdateOne {
 	_u.mutation.SetProofLog(v)
@@ -649,6 +680,9 @@ func (_u *CodeEnvVersionUpdateOne) sqlSave(ctx context.Context) (_node *CodeEnvV
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeenvversion.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Reason(); ok {
+		_spec.SetField(codeenvversion.FieldReason, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ProofLog(); ok {
 		_spec.SetField(codeenvversion.FieldProofLog, field.TypeString, value)

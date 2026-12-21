@@ -33,6 +33,8 @@ const (
 	FieldSizeBytes = "size_bytes"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
+	// FieldReason holds the string denoting the reason field in the database.
+	FieldReason = "reason"
 	// FieldProofLog holds the string denoting the proof_log field in the database.
 	FieldProofLog = "proof_log"
 	// FieldProvenAt holds the string denoting the proven_at field in the database.
@@ -55,6 +57,7 @@ var Columns = []string{
 	FieldEnvYamlHash,
 	FieldSizeBytes,
 	FieldStatus,
+	FieldReason,
 	FieldProofLog,
 	FieldProvenAt,
 	FieldCreatedAt,
@@ -81,6 +84,8 @@ var (
 	DefaultEnvYamlHash string
 	// DefaultSizeBytes holds the default value on creation for the "size_bytes" field.
 	DefaultSizeBytes int64
+	// DefaultReason holds the default value on creation for the "reason" field.
+	DefaultReason string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -95,9 +100,10 @@ const DefaultStatus = StatusBuilding
 
 // Status values.
 const (
-	StatusBuilding Status = "building"
-	StatusProven   Status = "proven"
-	StatusFailed   Status = "failed"
+	StatusBuilding   Status = "building"
+	StatusProven     Status = "proven"
+	StatusFailed     Status = "failed"
+	StatusSuperseded Status = "superseded"
 )
 
 func (s Status) String() string {
@@ -107,7 +113,7 @@ func (s Status) String() string {
 // StatusValidator is a validator for the "status" field enum values. It is called by the builders before save.
 func StatusValidator(s Status) error {
 	switch s {
-	case StatusBuilding, StatusProven, StatusFailed:
+	case StatusBuilding, StatusProven, StatusFailed, StatusSuperseded:
 		return nil
 	default:
 		return fmt.Errorf("codeenvversion: invalid enum value for status field: %q", s)
@@ -160,6 +166,11 @@ func BySizeBytes(opts ...sql.OrderTermOption) OrderOption {
 // ByStatus orders the results by the status field.
 func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatus, opts...).ToFunc()
+}
+
+// ByReason orders the results by the reason field.
+func ByReason(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldReason, opts...).ToFunc()
 }
 
 // ByProofLog orders the results by the proof_log field.

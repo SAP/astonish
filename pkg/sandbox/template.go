@@ -1,12 +1,90 @@
 package sandbox
 
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
 // DefaultBaseImage is the default image used for the @base template.
 const DefaultBaseImage = "ubuntu/24.04"
+
+// Pinned third-party installers for the core tools. Every download is
+// verified against a sha256 recorded here; a mismatch fails the install
+// step (sha256sum -c exits non-zero) instead of running unverified code.
+const (
+	// uvVersion is the astral-sh/uv release installed into /usr/local/bin.
+	uvVersion = "0.14.0"
+	// nodeSourceMajor is the Node.js major line served by the NodeSource repo.
+	nodeSourceMajor = "22"
+	// nodeSourceKeyURL is the NodeSource apt repository signing key.
+	nodeSourceKeyURL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+	// nodeSourceKeySHA256 pins nodeSourceKeyURL's content. If NodeSource
+	// rotates its key the image build fails at this check (by design): fetch
+	// the new key, verify it against NodeSource's announcement, update this
+	// value and run `make sandbox-base-tools`.
+	nodeSourceKeySHA256 = "b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d"
+)
+
+// uvSHA256 maps `uname -m` to the sha256 of
+// uv-<arch>-unknown-linux-gnu.tar.gz for uvVersion.
+var uvSHA256 = map[string]string{
+	"x86_64":  "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
+	"aarch64": "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef",
+}
+
+// uvInstallCommand returns a POSIX sh script that installs the pinned uv
+// release for the runtime architecture into /usr/local/bin (uv, uvx), with
+// /root/.local/bin symlinks for callers that still use the old installer path.
+func uvInstallCommand() string {
+	arches := make([]string, 0, len(uvSHA256))
+	for a := range uvSHA256 {
+		arches = append(arches, a)
+	}
+	sort.Strings(arches)
+	var cases strings.Builder
+	for _, a := range arches {
+		fmt.Fprintf(&cases, "  %s) t=%s-unknown-linux-gnu; s=%s ;;\n", a, a, uvSHA256[a])
+	}
+	return fmt.Sprintf(`set -e
+case "$(uname -m)" in
+%s  *) echo "uv: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+f=uv-$t.tar.gz
+curl -fsSL -o /tmp/$f https://github.com/astral-sh/uv/releases/download/%s/$f
+echo "$s  /tmp/$f" | sha256sum -c -
+tar -xzf /tmp/$f -C /tmp
+install -m 0755 /tmp/uv-$t/uv /tmp/uv-$t/uvx /usr/local/bin/
+mkdir -p /root/.local/bin
+ln -sf /usr/local/bin/uv /root/.local/bin/uv
+ln -sf /usr/local/bin/uvx /root/.local/bin/uvx
+rm -rf /tmp/$f /tmp/uv-$t
+uv --version`, cases.String(), uvVersion)
+}
+
+// nodeSourceRepoCommand returns a POSIX sh script that configures the
+// NodeSource apt repository with the pinned, sha256-verified signing key.
+func nodeSourceRepoCommand() string {
+	return fmt.Sprintf(`set -e
+mkdir -p /etc/apt/keyrings
+curl -fsSL -o /tmp/nodesource-repo.gpg.key %s
+echo '%s  /tmp/nodesource-repo.gpg.key' | sha256sum -c -
+gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg /tmp/nodesource-repo.gpg.key
+rm -f /tmp/nodesource-repo.gpg.key
+echo 'deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_%s.x nodistro main' > /etc/apt/sources.list.d/nodesource.list
+printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/nodejs
+apt-get update`, nodeSourceKeyURL, nodeSourceKeySHA256, nodeSourceMajor)
+}
 
 // OverlaySentinelPath is a file written into the template during setup.
 // Its presence inside a running container verifies the overlay template layer
 // is properly mounted. If missing, the overlay is stale or broken.
 const OverlaySentinelPath = "/etc/astonish-overlay-ok"
+
+// BaseImageMarkerPath records, inside the astonish-sandbox-base image (and so
+// in a @base seeded from it), the base configuration the image already
+// installs. Its absence means a minimal image: @base must be built.
+const BaseImageMarkerPath = "/etc/astonish-base-image.json"
 
 // CoreTools are the tools installed in the @base template during setup.
 var CoreTools = []string{
@@ -51,11 +129,13 @@ func CoreToolInstallCommands() [][]string {
 		// Remove apparmor — cannot work inside nested LXC containers
 		// and blocks Docker from starting containers
 		{"apt-get", "remove", "-y", "apparmor"},
-		// Install Node.js via NodeSource
-		{"sh", "-c", "curl -fsSL https://deb.nodesource.com/setup_22.x | bash -"},
+		// Install Node.js from the NodeSource apt repository, trusting only
+		// the pinned (sha256-verified) repository signing key.
+		{"sh", "-c", nodeSourceRepoCommand()},
 		{"apt-get", "install", "-y", "nodejs"},
-		// Install uv (Python package manager) — provides uvx
-		{"sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"},
+		// Install uv (Python package manager) — provides uvx. Pinned
+		// release tarball, sha256-verified, into /usr/local/bin.
+		{"sh", "-c", uvInstallCommand()},
 		// Write sentinel file used by container health checks to verify the
 		// template layer is visible through the overlay. If this file is
 		// missing at runtime, the overlay mount is stale or broken.

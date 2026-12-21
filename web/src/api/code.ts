@@ -29,6 +29,31 @@ export interface CodeSession {
   /** Env version the session booted from; absent/0 for the origin session. */
   envVersion?: number
   role?: CodeSessionRole
+  /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
+  startup?: CodeStartup
+  /** Set when the daemon paused the session after inactivity. */
+  pausedReason?: 'idle'
+  /** When the idle pause happened (RFC 3339). */
+  pausedAt?: string
+  /** The inactivity limit that applied, in minutes. */
+  idleLimitMinutes?: number
+}
+
+export type CodeStartupStepId = 'container' | 'code' | 'secrets' | 'docker' | 'ready'
+export type CodeStartupStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+
+export interface CodeStartupStep {
+  id: CodeStartupStepId
+  label: string
+  status: CodeStartupStepStatus
+}
+
+export interface CodeStartup {
+  steps: CodeStartupStep[]
+  current?: CodeStartupStepId
+  error?: string
+  failedStep?: CodeStartupStepId
+  done: boolean
 }
 
 export type CodeSessionRole = 'origin' | 'project'
@@ -36,7 +61,8 @@ export type CodeSessionRole = 'origin' | 'project'
 export interface CodeResumeResponse {
   session: CodeSession
   status: string
-  bootstrap: 'ran' | 'absent' | 'failed'
+  /** What resume started besides the container: Docker, or nothing. */
+  bootstrap: 'docker' | 'none' | 'failed'
 }
 
 export interface CodePort {
@@ -57,21 +83,26 @@ function sessionPath(id: string, suffix = ''): string {
 /** Error from a Code API call, carrying the HTTP status. */
 export class CodeApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  /** Required project secrets the caller is missing (412). */
+  missingSecrets?: string[]
+  constructor(message: string, status: number, missingSecrets?: string[]) {
     super(message)
     this.name = 'CodeApiError'
     this.status = status
+    if (missingSecrets?.length) this.missingSecrets = missingSecrets
   }
 }
 
 async function errorFrom(response: Response): Promise<Error> {
   let message = ''
+  let missing: string[] | undefined
   try {
     const text = await response.text()
     if (text) {
       try {
-        const parsed = JSON.parse(text) as { error?: unknown }
+        const parsed = JSON.parse(text) as { error?: unknown; missingSecrets?: unknown }
         message = typeof parsed.error === 'string' ? parsed.error : text
+        if (Array.isArray(parsed.missingSecrets)) missing = parsed.missingSecrets.filter((x): x is string => typeof x === 'string')
       } catch {
         message = text
       }
@@ -79,7 +110,7 @@ async function errorFrom(response: Response): Promise<Error> {
   } catch {
     // Body unreadable — fall back to the status text.
   }
-  return new CodeApiError(message || response.statusText || `HTTP ${response.status}`, response.status)
+  return new CodeApiError(message || response.statusText || `HTTP ${response.status}`, response.status, missing)
 }
 
 async function json<T>(response: Response): Promise<T> {
@@ -162,11 +193,45 @@ export async function readCodeFile(id: string, path: string): Promise<string> {
 const GITHUB_API = '/api/code/github'
 
 export interface CodeGitHubStatus {
+  /** The OAuth device flow is available (server's default host only). */
   configured: boolean
   connected: boolean
   login?: string
   avatarUrl?: string
   error?: string
+  /** Normalized web URL of the host, e.g. "https://github.com". */
+  host?: string
+  /** Host name shown to users. */
+  label?: string
+  /** Whether host is the server's default GitHub host. */
+  default?: boolean
+  /** How the connection was made. */
+  kind?: CodeGitHubKind
+}
+
+export type CodeGitHubKind = 'oauth' | 'pat'
+
+/** One stored GitHub connection (never the token). */
+export interface CodeGitHubConnection {
+  host: string
+  label: string
+  apiUrl: string
+  kind: CodeGitHubKind
+  login?: string
+  avatarUrl?: string
+  default: boolean
+}
+
+export interface CodeGitHubConnections {
+  defaultHost: string
+  defaultLabel: string
+  /** The OAuth device flow is available for the default host. */
+  oauth: boolean
+  connections: CodeGitHubConnection[]
+}
+
+function hostQuery(host?: string): string {
+  return host ? `?${new URLSearchParams({ host }).toString()}` : ''
 }
 
 export interface CodeDeviceStart {
@@ -191,8 +256,21 @@ export interface CodeOwner {
   avatarUrl?: string
 }
 
-export async function fetchGitHubStatus(): Promise<CodeGitHubStatus> {
-  return json<CodeGitHubStatus>(await teamFetch(`${GITHUB_API}/status`))
+export async function fetchGitHubStatus(host?: string): Promise<CodeGitHubStatus> {
+  return json<CodeGitHubStatus>(await teamFetch(`${GITHUB_API}/status${hostQuery(host)}`))
+}
+
+export async function fetchGitHubConnections(): Promise<CodeGitHubConnections> {
+  const data = await json<CodeGitHubConnections>(await teamFetch(`${GITHUB_API}/connections`))
+  return { ...data, connections: data.connections ?? [] }
+}
+
+/** Connects a GitHub host with a personal access token (checked by the server). Empty url = the default host. */
+export async function connectGitHubToken(token: string, url?: string): Promise<CodeGitHubConnection> {
+  return json<CodeGitHubConnection>(await teamFetch(`${GITHUB_API}/connections`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...(url ? { url } : {}) }),
+  }))
 }
 
 export async function startGitHubDevice(): Promise<CodeDeviceStart> {
@@ -203,13 +281,13 @@ export async function pollGitHubDevice(): Promise<CodeDevicePoll> {
   return json<CodeDevicePoll>(await teamFetch(`${GITHUB_API}/device/poll`, { method: 'POST' }))
 }
 
-export async function disconnectGitHub(): Promise<void> {
-  const response = await teamFetch(GITHUB_API, { method: 'DELETE' })
+export async function disconnectGitHub(host?: string): Promise<void> {
+  const response = await teamFetch(`${GITHUB_API}${hostQuery(host)}`, { method: 'DELETE' })
   if (!response.ok) throw await errorFrom(response)
 }
 
-export async function fetchGitHubOwners(): Promise<CodeOwner[]> {
-  const owners = await json<CodeOwner[] | null>(await teamFetch(`${GITHUB_API}/owners`))
+export async function fetchGitHubOwners(host?: string): Promise<CodeOwner[]> {
+  const owners = await json<CodeOwner[] | null>(await teamFetch(`${GITHUB_API}/owners${hostQuery(host)}`))
   return Array.isArray(owners) ? owners : []
 }
 
@@ -217,20 +295,47 @@ export async function fetchGitHubOwners(): Promise<CodeOwner[]> {
 
 const PROJECTS_API = '/api/code/projects'
 
-export type CodeStepId = 'create_repo' | 'push' | 'codify' | 'build' | 'capture' | 'prove' | 'publish'
-export type CodeStepStatus = 'pending' | 'running' | 'done' | 'failed'
+export type CodeStepId =
+  | 'create_repo' | 'push'
+  | 'fetch' | 'sync'
+  | 'snapshot'
+  | 'codify' | 'build' | 'capture' | 'prove'
+  | 'publish'
+export type CodeStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed'
 export type CodeProjectStatus = 'publishing' | 'ready' | 'failed'
+export type CodePipelineKind = 'publish' | 'rebuild' | 'environment'
+export type CodeProjectSource = 'publish' | 'import'
+
+/** UI label for every pipeline step id. */
+export const CODE_STEP_LABELS: Record<CodeStepId, string> = {
+  create_repo: 'Create repository',
+  push: 'Commit and push',
+  fetch: 'Fetch latest commit (legacy)',
+  sync: 'Push session branch (legacy)',
+  snapshot: 'Snapshot the session',
+  codify: 'Codify environment (legacy)',
+  build: 'Build template (legacy)',
+  capture: 'Capture (legacy)',
+  prove: 'Prove in a fresh container',
+  publish: 'Publish',
+}
+
+/** Step order of each pipeline kind (the server's order is authoritative). */
+export const CODE_PIPELINE_STEPS: Record<CodePipelineKind, readonly CodeStepId[]> = {
+  publish: ['create_repo', 'push', 'snapshot', 'prove', 'publish'],
+  /** Legacy: rebuilds were removed; kept to render older runs. */
+  rebuild: ['fetch', 'codify', 'build', 'capture', 'prove', 'publish'],
+  environment: ['snapshot', 'prove', 'publish'],
+}
 
 /** Publish pipeline steps in execution order with their UI labels. */
-export const CODE_PUBLISH_STEPS: ReadonlyArray<{ id: CodeStepId; label: string }> = [
-  { id: 'create_repo', label: 'Create repository' },
-  { id: 'push', label: 'Commit and push' },
-  { id: 'codify', label: 'Codify environment' },
-  { id: 'build', label: 'Build template' },
-  { id: 'capture', label: 'Capture' },
-  { id: 'prove', label: 'Prove in a fresh container' },
-  { id: 'publish', label: 'Publish' },
-]
+export const CODE_PUBLISH_STEPS: ReadonlyArray<{ id: CodeStepId; label: string }> =
+  CODE_PIPELINE_STEPS.publish.map(id => ({ id, label: CODE_STEP_LABELS[id] }))
+
+/** Label for a step id, tolerating ids this build does not know yet. */
+export function codeStepLabel(id: string): string {
+  return (CODE_STEP_LABELS as Record<string, string>)[id] ?? id.replace(/_/g, ' ')
+}
 
 export interface CodeProjectStep {
   id: CodeStepId
@@ -246,6 +351,72 @@ export interface CodeProjectEnv {
   sizeBytes: number
   provenAt?: string
   commitSha?: string
+}
+
+export type CodeEnvVersionStatus = 'building' | 'proven' | 'failed' | 'superseded'
+
+/** One environment version (Env vN) of a project; `envs` lists them newest first. */
+export interface CodeEnvVersion {
+  version: number
+  status: CodeEnvVersionStatus
+  commitSha?: string
+  sizeBytes: number
+  reason?: string
+  provenAt?: string
+  createdAt: string
+  /** Log of the fresh-container proof (start script, ports, warnings). */
+  proofLog?: string
+}
+
+export type CodeSetupStepId = 'understand' | 'environment' | 'preview' | 'checks' | 'refresh'
+export type CodeSetupStatus = 'pending' | 'in_progress' | 'done'
+export type CodeSetupAdvice = 'recommended' | 'optional' | 'not_needed' | 'after_environment'
+
+export interface CodeRepoManifest {
+  path: string
+  kind: string
+}
+
+/** Static summary of a repository, computed at import without running it. */
+export interface CodeRepoMap {
+  fileCount: number
+  shape: 'docs' | 'single' | 'multi' | ''
+  manifests?: CodeRepoManifest[]
+  workspaces?: string[]
+  composeServices?: string[]
+  ciFiles?: string[]
+  hasAgentsMd: boolean
+  hasRecipe: boolean
+  hasStartScript: boolean
+  languages?: string[]
+  webHints?: string[]
+  dockerHints?: string[]
+  error?: string
+  computedAt?: string
+  commitSha?: string
+}
+
+/** One optional, redoable setup step of a project. */
+export interface CodeSetupStep {
+  id: CodeSetupStepId
+  title: string
+  status: CodeSetupStatus
+  advice: CodeSetupAdvice
+  reason: string
+  sessionId?: string
+  startedAt?: string
+  completedAt?: string
+  note?: string
+  /** The step session's own branch. */
+  branch?: string
+  /** Pull request opened by Save for that branch. */
+  prNumber?: number
+  prUrl?: string
+}
+
+export interface CodeProjectSetup {
+  repoMap?: CodeRepoMap
+  steps: CodeSetupStep[]
 }
 
 export interface CodeProject {
@@ -264,8 +435,66 @@ export interface CodeProject {
   originSessionId?: string
   sessions: string[]
   env?: CodeProjectEnv
+  /** How the project was created; absent on older servers (publish). */
+  source?: CodeProjectSource
+  /** Kind of the current/last pipeline run. */
+  pipeline?: CodePipelineKind
+  /** Environment versions, newest first. */
+  envs?: CodeEnvVersion[]
+  remoteSha?: string
+  /** The default branch moved since the current environment's commit. */
+  behind?: boolean
+  checkedAt?: string
+  /** Why the current pipeline run started (e.g. "lockfile changed"). */
+  reason?: string
+  /** Why the last environment save could not push its branch. */
+  pushError?: string
+  /** Repo map and optional setup steps; absent on older servers. */
+  setup?: CodeProjectSetup
+  /** Session memory/CPU sizing; absent on older servers. */
+  resources?: CodeProjectResources
+  /** Makefile targets pinned as header buttons. */
+  pinnedTargets?: string[]
+  /** GitHub host of the repository (normalized web URL). */
+  gitHost?: string
   createdAt: string
   updatedAt: string
+}
+
+/** Project session sizing. memoryMiB/cpus 0 = use the default. Max 0 = unknown host. */
+export interface CodeProjectResources {
+  memoryMiB: number
+  cpus: number
+  defaultMemoryMiB: number
+  defaultCpus: number
+  maxMemoryMiB: number
+  maxCpus: number
+  liveResize: boolean
+}
+
+export interface CodeProjectResourcesResult {
+  project: CodeProject
+  /** Running sessions resized in place. */
+  applied: number
+  failed: number
+  liveResize: boolean
+}
+
+export interface CodeGitHubRepo {
+  fullName: string
+  name: string
+  owner: string
+  private: boolean
+  defaultBranch: string
+  htmlUrl: string
+}
+
+export interface CodeImportRequest {
+  owner: string
+  name: string
+  branch?: string
+  /** GitHub host (normalized web URL); default: the server's default host. */
+  host?: string
 }
 
 export interface CodePublishRequest {
@@ -273,6 +502,8 @@ export interface CodePublishRequest {
   ownerType: 'user' | 'org'
   name: string
   private: boolean
+  /** GitHub host to publish to; default: the server's default host. */
+  host?: string
 }
 
 function projectPath(id: string, suffix = ''): string {
@@ -307,12 +538,183 @@ export async function cancelCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/cancel'), { method: 'POST' }))
 }
 
+export async function updateProjectResources(id: string, resources: { memoryMiB: number; cpus: number }): Promise<CodeProjectResourcesResult> {
+  return json<CodeProjectResourcesResult>(await teamFetch(projectPath(id, '/resources'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(resources),
+  }))
+}
+
+/** Checks the default branch now (projects with an environment). */
+export async function checkCodeProject(id: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/check'), { method: 'POST' }))
+}
+
+/** Imports an existing GitHub repository as a project; ready at once (201). */
+export async function importCodeProject(request: CodeImportRequest): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(`${PROJECTS_API}/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  }))
+}
+
+export interface CodeSetupStartResult {
+  session: CodeSession
+  /** First message to send in the step session. */
+  kickoff: string
+}
+
+/** Starts (or redoes) a setup step in a new personal session (201). */
+export async function startSetupStep(projectId: string, step: CodeSetupStepId): Promise<CodeSetupStartResult> {
+  return json<CodeSetupStartResult>(await teamFetch(projectPath(projectId, `/setup/${encodeURIComponent(step)}`), { method: 'POST' }))
+}
+
+export interface CodeSetupCompleteResult {
+  done: boolean
+  message: string
+  project: CodeProject
+}
+
+/** Runs the completion check of a setup step for one of its sessions. */
+export async function completeSetupStep(projectId: string, step: CodeSetupStepId, sessionId: string): Promise<CodeSetupCompleteResult> {
+  return json<CodeSetupCompleteResult>(await teamFetch(projectPath(projectId, `/setup/${encodeURIComponent(step)}/complete`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  }))
+}
+
+/** Snapshots one of the caller's project sessions as the next env version, proves it in a fresh container and publishes it (202). */
+export async function saveEnvironment(projectId: string, sessionId: string, note?: string): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(projectId, '/environment'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(note ? { sessionId, note } : { sessionId }),
+  }))
+}
+
+/** What Save as environment would capture from a session. */
+export interface CodeEnvironmentPreview {
+  supported: boolean
+  message?: string
+  sizeBytes: number
+  excludes: string[]
+  trackedChanges: string[]
+  totalTrackedChanges: number
+  services: string[]
+  branch?: string
+}
+
+export async function getEnvironmentPreview(projectId: string, sessionId: string): Promise<CodeEnvironmentPreview> {
+  const q = new URLSearchParams({ sessionId }).toString()
+  const d = await json<CodeEnvironmentPreview>(await teamFetch(projectPath(projectId, `/environment/preview?${q}`)))
+  return {
+    ...d,
+    excludes: Array.isArray(d?.excludes) ? d.excludes : [],
+    trackedChanges: Array.isArray(d?.trackedChanges) ? d.trackedChanges : [],
+    services: Array.isArray(d?.services) ? d.services : [],
+  }
+}
+
+/** Repositories the caller's GitHub sign-in can access; 428 when not connected. */
+export async function listGitHubRepos(owner?: string, host?: string): Promise<CodeGitHubRepo[]> {
+  const params = new URLSearchParams()
+  if (owner) params.set('owner', owner)
+  if (host) params.set('host', host)
+  const query = params.toString() ? `?${params.toString()}` : ''
+  const repos = await json<CodeGitHubRepo[] | null>(await teamFetch(`${GITHUB_API}/repos${query}`))
+  return Array.isArray(repos) ? repos : []
+}
+
+/** Re-runs a failed session startup (202 with the session view). */
+export async function retryCodeSessionStartup(id: string): Promise<CodeSession> {
+  return json<CodeSession>(await teamFetch(sessionPath(id, '/startup/retry'), { method: 'POST' }))
+}
+
 export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {
   return json<CodeSession>(await teamFetch(projectPath(projectId, '/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(title ? { title } : {}),
   }))
+}
+
+// ── Required secrets (values never come back from the server) ─────────────
+
+export type CodeSecretType = 'api_key' | 'bearer' | 'basic' | 'password' | 'oauth_client_credentials' | 'raw_content'
+export type CodeSecretStatus = 'personal' | 'team' | 'missing'
+
+export interface CodeSecretEnv { var: string; field: string }
+export interface CodeSecretFile { path: string; field: string; mode?: string }
+
+/** A secret the project's code needs and where sessions receive it. */
+export interface CodeSecretRequirement {
+  name: string
+  type: CodeSecretType
+  description?: string
+  required: boolean
+  env?: CodeSecretEnv[]
+  files?: CodeSecretFile[]
+}
+
+export interface CodeSecretView extends CodeSecretRequirement {
+  /** How it resolves for the caller: personal credential, team credential or missing. */
+  status: CodeSecretStatus
+  /** Credential fields the type stores. */
+  fields: string[]
+}
+
+export interface CodeProjectSecrets {
+  requirements: CodeSecretView[]
+  /** Required secrets the caller cannot resolve. */
+  missing: string[]
+}
+
+/** Fields each credential type stores (mirrors the server). */
+export const CODE_SECRET_FIELDS: Record<CodeSecretType, string[]> = {
+  api_key: ['value'],
+  bearer: ['token'],
+  basic: ['username', 'password'],
+  password: ['username', 'password'],
+  oauth_client_credentials: ['client_id', 'client_secret', 'token_url', 'scope', 'auth_url'],
+  raw_content: ['content'],
+}
+
+function normalizeSecrets(data: CodeProjectSecrets | null): CodeProjectSecrets {
+  return {
+    requirements: Array.isArray(data?.requirements) ? data.requirements : [],
+    missing: Array.isArray(data?.missing) ? data.missing : [],
+  }
+}
+
+export async function getProjectSecrets(id: string): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, '/secrets'))))
+}
+
+/** Replaces the project's secret declarations; a 400 carries the validation message. */
+export async function saveProjectSecretRequirements(id: string, requirements: CodeSecretRequirement[]): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, '/secrets'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requirements }),
+  })))
+}
+
+/** Stores the caller's value for a declared secret as their personal credential. */
+export async function provideProjectSecret(id: string, name: string, fields: Record<string, string>): Promise<CodeProjectSecrets> {
+  return normalizeSecrets(await json<CodeProjectSecrets>(await teamFetch(projectPath(id, `/secrets/${encodeURIComponent(name)}/value`), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  })))
+}
+
+/** "Provide 2 required secrets: a, b" */
+export function missingSecretsReason(missing: string[]): string {
+  const n = missing.length
+  return `Provide ${n} required secret${n === 1 ? '' : 's'}: ${missing.join(', ')}`
 }
 
 export async function deleteCodeProject(id: string): Promise<void> {
@@ -324,6 +726,11 @@ export interface CodeBrowserStatus {
   state: string
   view_available: boolean
   proxy_url: string
+}
+
+/** Starts (or reuses) the session's container browser for the Browser tab. */
+export async function startCodeBrowser(id: string): Promise<CodeBrowserStatus> {
+  return json<CodeBrowserStatus>(await teamFetch(`/api/code/sessions/${encodeURIComponent(id)}/browser`, { method: 'POST' }))
 }
 
 /** Container browser (KasmVNC) status — the existing per-session endpoint. */
@@ -344,6 +751,10 @@ export interface CodeGitStatus {
   message?: string
   /** Whether the caller has a stored GitHub sign-in. */
   githubConnected?: boolean
+  /** GitHub host of the project (normalized web URL). */
+  gitHost?: string
+  /** The project's default branch (the usual pull request base). */
+  defaultBranch?: string
 }
 
 async function gitJSON(response: Response): Promise<CodeGitStatus> {
@@ -371,6 +782,42 @@ export async function pushCodeSession(id: string, message?: string): Promise<Cod
 
 export async function pullCodeSession(id: string): Promise<CodeGitStatus> {
   return gitJSON(await teamFetch(sessionPath(id, '/git/pull'), { method: 'POST' }))
+}
+
+/** A GitHub pull request of a session's branch. */
+export interface CodeGitPR {
+  number: number
+  url: string
+  title?: string
+  state: string
+  draft?: boolean
+  head: string
+  base: string
+  /** True when this request opened it (false: it was already open). */
+  created: boolean
+}
+
+export interface CodeGitPRRequest {
+  title?: string
+  body?: string
+  base?: string
+  draft?: boolean
+}
+
+/** Open pull request of the session's current branch (null when none). */
+export async function fetchCodeSessionPR(id: string): Promise<CodeGitPR | null> {
+  const data = await json<{ pr: CodeGitPR | null }>(await teamFetch(sessionPath(id, '/git/pr')))
+  return data?.pr ?? null
+}
+
+/** Pushes the current branch and opens (or returns the open) pull request. */
+export async function createCodeSessionPR(id: string, req: CodeGitPRRequest): Promise<CodeGitPR> {
+  const data = await json<{ pr: CodeGitPR }>(await teamFetch(sessionPath(id, '/git/pr'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  }))
+  return data.pr
 }
 
 // ── Source control (Git tab) ────────────────────────────────────────────────
@@ -456,3 +903,80 @@ export const commitCodeGit = (id: string, message: string, opts: { all?: boolean
   gitWrite(id, 'commit', { message, ...opts })
 export const checkoutCodeGit = (id: string, branch: string, create = false) => gitWrite(id, 'checkout', { branch, create })
 export const initCodeGit = (id: string) => gitWrite(id, 'init')
+
+// ── Services (named long-running processes in a session) ──────────────────
+
+export type CodeServiceStatus = 'running' | 'exited' | 'stopped'
+export type CodeServiceAction = 'start' | 'stop' | 'restart'
+
+export interface CodeService {
+  name: string
+  status: CodeServiceStatus
+  command: string
+  pid?: number
+  port?: number
+  /** Unix seconds as a string. */
+  startedAt?: string
+  exitCode?: number
+  /** Unix seconds as a string, when an exited service ended. */
+  finishedAt?: string
+  /** The Makefile target a make service runs. */
+  target?: string
+  kind?: 'make'
+}
+
+// ── Makefile targets (the session's runnable tasks and services) ──────────
+
+export interface CodeMakeTarget {
+  name: string
+  description?: string
+  pinned: boolean
+  /** The last run of this target, if any. */
+  service?: CodeService
+}
+
+export interface CodeMakeTargets {
+  hasMakefile: boolean
+  /** False when the environment has no make binary. */
+  makeAvailable?: boolean
+  file?: string
+  targets: CodeMakeTarget[]
+}
+
+export async function fetchMakeTargets(sessionId: string): Promise<CodeMakeTargets> {
+  const data = await json<CodeMakeTargets>(await teamFetch(sessionPath(sessionId, '/make/targets')))
+  return { ...data, targets: data.targets ?? [] }
+}
+
+export async function runMakeTarget(sessionId: string, target: string): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(sessionId, `/make/targets/${encodeURIComponent(target)}/run`), { method: 'POST' }))
+  return data.service
+}
+
+export async function setPinnedTargets(projectId: string, targets: string[]): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(`/api/code/projects/${encodeURIComponent(projectId)}/pinned-targets`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targets }),
+  }))
+}
+
+export async function listCodeServices(id: string): Promise<CodeService[]> {
+  const data = await json<{ services: CodeService[] | null }>(await teamFetch(sessionPath(id, '/services')))
+  return data.services ?? []
+}
+
+export async function startCodeService(id: string, req: { name: string; command: string; cwd?: string; port?: number }): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(id, '/services'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req),
+  }))
+  return data.service
+}
+
+export async function controlCodeService(id: string, name: string, action: CodeServiceAction): Promise<CodeService> {
+  const data = await json<{ service: CodeService }>(await teamFetch(sessionPath(id, `/services/${encodeURIComponent(name)}/${action}`), { method: 'POST' }))
+  return data.service
+}
+
+export async function fetchCodeServiceLogs(id: string, name: string, tail = 200): Promise<string> {
+  const data = await json<{ log: string }>(await teamFetch(sessionPath(id, `/services/${encodeURIComponent(name)}/logs?tail=${tail}`)))
+  return data.log ?? ''
+}

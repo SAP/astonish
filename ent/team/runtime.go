@@ -625,8 +625,12 @@ func init() {
 	codeenvversionDescSizeBytes := codeenvversionFields[8].Descriptor()
 	// codeenvversion.DefaultSizeBytes holds the default value on creation for the size_bytes field.
 	codeenvversion.DefaultSizeBytes = codeenvversionDescSizeBytes.Default.(int64)
+	// codeenvversionDescReason is the schema descriptor for reason field.
+	codeenvversionDescReason := codeenvversionFields[10].Descriptor()
+	// codeenvversion.DefaultReason holds the default value on creation for the reason field.
+	codeenvversion.DefaultReason = codeenvversionDescReason.Default.(string)
 	// codeenvversionDescCreatedAt is the schema descriptor for created_at field.
-	codeenvversionDescCreatedAt := codeenvversionFields[12].Descriptor()
+	codeenvversionDescCreatedAt := codeenvversionFields[13].Descriptor()
 	// codeenvversion.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeenvversion.DefaultCreatedAt = codeenvversionDescCreatedAt.Default.(func() time.Time)
 	// codeenvversionDescID is the schema descriptor for id field.
@@ -671,16 +675,20 @@ func init() {
 	codeprojectDescCurrentEnv := codeprojectFields[9].Descriptor()
 	// codeproject.DefaultCurrentEnv holds the default value on creation for the current_env field.
 	codeproject.DefaultCurrentEnv = codeprojectDescCurrentEnv.Default.(int)
+	// codeprojectDescRemoteSha is the schema descriptor for remote_sha field.
+	codeprojectDescRemoteSha := codeprojectFields[16].Descriptor()
+	// codeproject.DefaultRemoteSha holds the default value on creation for the remote_sha field.
+	codeproject.DefaultRemoteSha = codeprojectDescRemoteSha.Default.(string)
 	// codeprojectDescCreatedBy is the schema descriptor for created_by field.
-	codeprojectDescCreatedBy := codeprojectFields[13].Descriptor()
+	codeprojectDescCreatedBy := codeprojectFields[19].Descriptor()
 	// codeproject.DefaultCreatedBy holds the default value on creation for the created_by field.
 	codeproject.DefaultCreatedBy = codeprojectDescCreatedBy.Default.(string)
 	// codeprojectDescCreatedAt is the schema descriptor for created_at field.
-	codeprojectDescCreatedAt := codeprojectFields[14].Descriptor()
+	codeprojectDescCreatedAt := codeprojectFields[20].Descriptor()
 	// codeproject.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeproject.DefaultCreatedAt = codeprojectDescCreatedAt.Default.(func() time.Time)
 	// codeprojectDescUpdatedAt is the schema descriptor for updated_at field.
-	codeprojectDescUpdatedAt := codeprojectFields[15].Descriptor()
+	codeprojectDescUpdatedAt := codeprojectFields[21].Descriptor()
 	// codeproject.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	codeproject.DefaultUpdatedAt = codeprojectDescUpdatedAt.Default.(func() time.Time)
 	// codeproject.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

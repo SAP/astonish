@@ -35,8 +35,20 @@ const (
 	FieldCurrentEnv = "current_env"
 	// FieldPublishState holds the string denoting the publish_state field in the database.
 	FieldPublishState = "publish_state"
+	// FieldSetupState holds the string denoting the setup_state field in the database.
+	FieldSetupState = "setup_state"
+	// FieldResources holds the string denoting the resources field in the database.
+	FieldResources = "resources"
+	// FieldSecretRequirements holds the string denoting the secret_requirements field in the database.
+	FieldSecretRequirements = "secret_requirements"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
+	// FieldSource holds the string denoting the source field in the database.
+	FieldSource = "source"
+	// FieldRemoteSha holds the string denoting the remote_sha field in the database.
+	FieldRemoteSha = "remote_sha"
+	// FieldCheckedAt holds the string denoting the checked_at field in the database.
+	FieldCheckedAt = "checked_at"
 	// FieldOriginSessionID holds the string denoting the origin_session_id field in the database.
 	FieldOriginSessionID = "origin_session_id"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
@@ -62,7 +74,13 @@ var Columns = []string{
 	FieldPrivate,
 	FieldCurrentEnv,
 	FieldPublishState,
+	FieldSetupState,
+	FieldResources,
+	FieldSecretRequirements,
 	FieldStatus,
+	FieldSource,
+	FieldRemoteSha,
+	FieldCheckedAt,
 	FieldOriginSessionID,
 	FieldCreatedBy,
 	FieldCreatedAt,
@@ -98,6 +116,8 @@ var (
 	DefaultPrivate bool
 	// DefaultCurrentEnv holds the default value on creation for the "current_env" field.
 	DefaultCurrentEnv int
+	// DefaultRemoteSha holds the default value on creation for the "remote_sha" field.
+	DefaultRemoteSha string
 	// DefaultCreatedBy holds the default value on creation for the "created_by" field.
 	DefaultCreatedBy string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
@@ -134,6 +154,32 @@ func StatusValidator(s Status) error {
 		return nil
 	default:
 		return fmt.Errorf("codeproject: invalid enum value for status field: %q", s)
+	}
+}
+
+// Source defines the type for the "source" enum field.
+type Source string
+
+// SourcePublish is the default value of the Source enum.
+const DefaultSource = SourcePublish
+
+// Source values.
+const (
+	SourcePublish Source = "publish"
+	SourceImport  Source = "import"
+)
+
+func (s Source) String() string {
+	return string(s)
+}
+
+// SourceValidator is a validator for the "source" field enum values. It is called by the builders before save.
+func SourceValidator(s Source) error {
+	switch s {
+	case SourcePublish, SourceImport:
+		return nil
+	default:
+		return fmt.Errorf("codeproject: invalid enum value for source field: %q", s)
 	}
 }
 
@@ -193,6 +239,21 @@ func ByCurrentEnv(opts ...sql.OrderTermOption) OrderOption {
 // ByStatus orders the results by the status field.
 func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatus, opts...).ToFunc()
+}
+
+// BySource orders the results by the source field.
+func BySource(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSource, opts...).ToFunc()
+}
+
+// ByRemoteSha orders the results by the remote_sha field.
+func ByRemoteSha(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRemoteSha, opts...).ToFunc()
+}
+
+// ByCheckedAt orders the results by the checked_at field.
+func ByCheckedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCheckedAt, opts...).ToFunc()
 }
 
 // ByOriginSessionID orders the results by the origin_session_id field.

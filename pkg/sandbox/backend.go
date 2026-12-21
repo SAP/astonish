@@ -19,10 +19,78 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 )
+
+// SnapshotOptions controls SessionSnapshotter captures. Exclude entries are
+// root-relative paths (no leading slash); a path also excludes everything
+// under it. Forbidden values must not appear in any captured file.
+type SnapshotOptions struct {
+	Exclude   []string
+	Forbidden []string
+}
+
+// ErrSnapshotUnsupported is returned by backends that cannot capture a live
+// session as an environment layer.
+var ErrSnapshotUnsupported = errors.New("saving a session as an environment is not supported on this sandbox backend")
+
+// SnapshotSecretError reports files that contain a forbidden value. It
+// carries paths only — never the value.
+type SnapshotSecretError struct {
+	Paths []string
+}
+
+func (e *SnapshotSecretError) Error() string {
+	return fmt.Sprintf("secret value found in: %s — remove it (secrets are injected at session start)", strings.Join(e.Paths, ", "))
+}
+
+// SessionSnapshotter is an optional Backend capability: capture a running
+// session's writable layer (minus excludes) as a new immutable layer.
+type SessionSnapshotter interface {
+	SnapshotSize(ctx context.Context, sessionID string, o SnapshotOptions) (int64, error)
+	SnapshotSession(ctx context.Context, sessionID string, o SnapshotOptions) (*TemplateArtifact, error)
+}
+
+// SupportsSnapshot reports whether b can snapshot sessions.
+func SupportsSnapshot(b Backend) (SessionSnapshotter, bool) {
+	s, ok := b.(SessionSnapshotter)
+	return s, ok
+}
+
+// DefaultSnapshotExcludes keeps caches, history and run state out of
+// environment layers.
+var DefaultSnapshotExcludes = []string{
+	"tmp", "var/tmp", "run",
+	"root/.cache", "var/cache/apt", "var/lib/apt/lists", "var/log",
+	"root/.bash_history", "root/.zsh_history", "root/.python_history",
+	"root/.node_repl_history", "root/.lesshst", "root/.wget-hsts",
+	"sandbox/.bash_history",
+	"etc/profile.d/zz-astonish-secrets.sh",
+}
+
+var snapshotExcludeRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// ValidateSnapshotExcludes rejects entries that could break out of the
+// tar/grep argv or the capture root.
+func ValidateSnapshotExcludes(ex []string) error {
+	for _, e := range ex {
+		if e == "" || strings.HasPrefix(e, "/") || strings.HasPrefix(e, "-") || !snapshotExcludeRe.MatchString(e) {
+			return fmt.Errorf("invalid snapshot exclude %q", e)
+		}
+		for _, part := range strings.Split(e, "/") {
+			if part == ".." {
+				return fmt.Errorf("invalid snapshot exclude %q", e)
+			}
+		}
+	}
+	return nil
+}
 
 // Backend is the runtime abstraction over the sandbox tier. Implementations:
 //   - DockerBackend (pkg/sandbox/docker): local OverlayFS sessions
@@ -447,6 +515,67 @@ type BackendCapabilities struct {
 	SupportsPortExpose    bool        `json:"supports_port_expose"`
 	SupportsOrgIsolation  bool        `json:"supports_org_isolation"`
 	MaxConcurrentSessions int         `json:"max_concurrent_sessions,omitempty"` // 0 = no advertised cap
+	// SupportsNestedDocker reports that sessions can run their own Docker
+	// engine (privileged container plus a Docker data volume kept outside the
+	// overlay). Backends that set it implement NestedDockerBackend.
+	SupportsNestedDocker bool `json:"supports_nested_docker"`
+	// SupportsLiveResize reports that a running session's CPU and memory
+	// limits can be changed in place. Backends that set it implement
+	// SessionResizer.
+	SupportsLiveResize bool `json:"supports_live_resize"`
+}
+
+// HostCapacity is the compute available to sessions on a backend host.
+// Zero fields mean "unknown".
+type HostCapacity struct {
+	CPUs      int `json:"cpus"`
+	MemoryMiB int `json:"memory_mib"`
+}
+
+// SessionResizer is implemented by backends that can change the resource
+// limits of an existing session without recreating it.
+type SessionResizer interface {
+	// UpdateSessionLimits applies the non-zero CPU and memory fields of l to
+	// the session's container and records them so a later recreate keeps
+	// them. A session without a running container only has its stored
+	// limits updated. It is idempotent.
+	UpdateSessionLimits(ctx context.Context, sessionID string, l ResourceLimits) error
+	// HostCapacity reports the CPUs and memory of the host sessions run on.
+	HostCapacity(ctx context.Context) (HostCapacity, error)
+}
+
+// SupportsLiveResize returns the backend's SessionResizer when it both
+// advertises the capability and implements the interface.
+func SupportsLiveResize(b Backend) (SessionResizer, bool) {
+	if b == nil || !b.Capabilities().SupportsLiveResize {
+		return nil, false
+	}
+	r, ok := b.(SessionResizer)
+	return r, ok
+}
+
+// ErrNestedDockerUnsupported is returned when a caller needs Docker inside a
+// session on a backend that cannot provide it.
+var ErrNestedDockerUnsupported = errors.New("this sandbox backend cannot run Docker")
+
+// NestedDockerBackend is implemented by backends that can run a Docker engine
+// inside a session.
+type NestedDockerBackend interface {
+	// PrepareNestedDocker makes /var/lib/docker inside the session a dedicated
+	// volume outside the session overlay, so Docker's storage works and its
+	// data is never captured into a template layer. It is idempotent and must
+	// be called again after the session container restarts.
+	PrepareNestedDocker(ctx context.Context, sessionID string) error
+}
+
+// SupportsNestedDocker returns the backend's NestedDockerBackend when it both
+// advertises the capability and implements the interface.
+func SupportsNestedDocker(b Backend) (NestedDockerBackend, bool) {
+	if b == nil || !b.Capabilities().SupportsNestedDocker {
+		return nil, false
+	}
+	nd, ok := b.(NestedDockerBackend)
+	return nd, ok
 }
 
 // BackendHealth is a structured health probe result.

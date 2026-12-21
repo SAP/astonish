@@ -48,6 +48,24 @@ func TestMockBackend_KindAndCapabilities(t *testing.T) {
 	}
 }
 
+func TestMockNestedDocker(t *testing.T) {
+	m := mock.New()
+	if _, ok := sandbox.SupportsNestedDocker(m); ok {
+		t.Fatal("mock must not report nested Docker by default")
+	}
+	m.Caps.SupportsNestedDocker = true
+	nd, ok := sandbox.SupportsNestedDocker(m)
+	if !ok {
+		t.Fatal("mock with capability must report nested Docker")
+	}
+	if err := nd.PrepareNestedDocker(context.Background(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.NestedDockerCallsSnapshot(); len(got) != 1 || got[0] != "s1" {
+		t.Fatalf("calls = %v", got)
+	}
+}
+
 func TestMockBackend_HealthDefaultHealthy(t *testing.T) {
 	m := mock.New()
 	h, err := m.Health(context.Background())
@@ -491,5 +509,27 @@ func TestMockBackend_HealthDetailsShape(t *testing.T) {
 	h, _ := m.Health(context.Background())
 	if !strings.EqualFold(h.Details["backend"], "mock") {
 		t.Errorf("Health Details backend = %q, want mock", h.Details["backend"])
+	}
+}
+
+func TestMockSessionResizer(t *testing.T) {
+	m := mock.New()
+	if _, ok := sandbox.SupportsLiveResize(m); ok {
+		t.Fatal("live resize must be gated off by default")
+	}
+	m.Caps.SupportsLiveResize = true
+	m.Capacity = sandbox.HostCapacity{CPUs: 4, MemoryMiB: 8192}
+	r, ok := sandbox.SupportsLiveResize(m)
+	if !ok {
+		t.Fatal("expected SessionResizer")
+	}
+	if err := r.UpdateSessionLimits(context.Background(), "s", sandbox.ResourceLimits{CPUs: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := m.ResizeCallsSnapshot(); len(calls) != 1 || calls[0].Limits.CPUs != 2 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if c, _ := r.HostCapacity(context.Background()); c.CPUs != 4 {
+		t.Fatalf("capacity = %+v", c)
 	}
 }

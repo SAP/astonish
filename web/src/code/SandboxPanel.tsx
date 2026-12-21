@@ -1,29 +1,36 @@
-import { useState, type ReactNode } from 'react'
-import { FolderTree, GitBranch, Globe, Monitor, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import { codeTerminalWsUrl } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
+import type { PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import CodePlanPane from './CodePlanPane'
+import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
+import ServicesPane from './ServicesPane'
 
-const SandboxTab = { Preview: 'preview', Terminal: 'terminal', Files: 'files', Git: 'git', Browser: 'browser' } as const
-type SandboxTabId = typeof SandboxTab[keyof typeof SandboxTab]
+import { SandboxTab, type SandboxTabId } from './sandboxTabs'
 
 const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
+  { id: SandboxTab.Plan, label: 'Plan', Icon: ListChecks },
   { id: SandboxTab.Preview, label: 'Preview', Icon: Globe },
+  { id: SandboxTab.Services, label: 'Services', Icon: Activity },
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
   { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
-  { id: SandboxTab.Browser, label: 'Browser', Icon: Monitor },
+  { id: SandboxTab.Compute, label: 'Compute', Icon: Cpu },
 ]
 
 export interface SandboxPanelProps {
   sessionId: string
   container?: string
+  /** What the container was built from, e.g. "Env v1" or "@base". */
+  source?: string
   theme: 'dark' | 'light'
   running: boolean
   refreshSignal: number
@@ -33,23 +40,48 @@ export interface SandboxPanelProps {
   gitSignal?: number
   /** Called after the Git tab changes the repository. */
   onGitChanged?: () => void
+  /** The session's latest plan or setup checklist (Plan tab). */
+  plan?: PlanMessage | null
+  onApprovePlan?: () => void
+  /** The agent is working (disables plan approval). */
+  streaming?: boolean
+  /** Selects a tab from outside; `seq` changes on every request. */
+  focus?: { tab: SandboxTabId; seq: number }
+  /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
+  browserSignal?: number
+  /** The container is still starting (tabs wait for it). */
+  starting?: boolean
+  /** Bound project (Services tab pin toggles). */
+  projectId?: string
+  /** Called after the Services tab changed the pinned targets. */
+  onPinsChanged?: (pinned: string[]) => void
 }
 
-export default function SandboxPanel({ sessionId, container, theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged }: SandboxPanelProps) {
-  const [tab, setTab] = useState<SandboxTabId>(SandboxTab.Preview)
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged }: SandboxPanelProps) {
+  const initial = focus?.tab ?? SandboxTab.Preview
+  const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
-  const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([SandboxTab.Preview]))
+  const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([initial]))
 
   const select = (id: SandboxTabId) => {
     setTab(id)
     setMounted(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
   }
+  useEffect(() => {
+    if (focus) select(focus.tab)
+  }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const progress = plan ? planProgress(plan) : null
 
   const pane = (id: SandboxTabId): ReactNode => {
     const visible = tab === id
     switch (id) {
+      case SandboxTab.Plan:
+        return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
+      case SandboxTab.Services:
+        return <ServicesPane sessionId={sessionId} visible={visible} projectId={projectId} onPinsChanged={onPinsChanged} />
       case SandboxTab.Terminal:
         return (
           <div className="h-full p-2">
@@ -60,8 +92,8 @@ export default function SandboxPanel({ sessionId, container, theme, running, ref
         return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
-      case SandboxTab.Browser:
-        return <BrowserPane sessionId={sessionId} visible={visible} />
+      case SandboxTab.Compute:
+        return <BrowserPane sessionId={sessionId} visible={visible} running={running} activitySignal={browserSignal} />
     }
   }
 
@@ -71,10 +103,10 @@ export default function SandboxPanel({ sessionId, container, theme, running, ref
         <span className="flex size-6 items-center justify-center rounded-md bg-muted text-muted-foreground"><Server className="size-3.5" aria-hidden /></span>
         <div className="min-w-0">
           <p className="truncate font-mono text-[11px] text-foreground" title={container}>{container || 'session container'}</p>
-          <p className="text-[10px] text-muted-foreground">from @base · isolated</p>
+          <p className="text-[10px] text-muted-foreground">from {source} · isolated</p>
         </div>
       </div>
-      <div role="tablist" aria-label="Sandbox views" className="flex gap-1 border-b border-border px-2">
+      <div role="tablist" aria-label="Sandbox views" className="flex gap-1 overflow-x-auto border-b border-border px-2">
         {TABS.map(({ id, label, Icon }) => (
           <button
             key={id}
@@ -89,16 +121,27 @@ export default function SandboxPanel({ sessionId, container, theme, running, ref
           >
             <Icon className="size-3.5" aria-hidden />
             {label}
+            {id === SandboxTab.Plan && progress && progress.total > 0 && (
+              <span className={cn('rounded-full px-1.5 text-[10px] tabular-nums', progress.running ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground')} data-testid="plan-tab-count">
+                {progress.done}/{progress.total}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="relative min-h-0 flex-1">
-        {running ? (
-          TABS.map(({ id }) => mounted.has(id) && (
+        {tab === SandboxTab.Plan || running ? (
+          TABS.filter(({ id }) => running || id === SandboxTab.Plan).map(({ id }) => mounted.has(id) && (
             <div key={id} role="tabpanel" className={cn('absolute inset-0', tab === id ? 'block' : 'hidden')}>
               {pane(id)}
             </div>
           ))
+        ) : starting ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="sandbox-starting">
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"><Loader2 className="size-5 animate-spin" aria-hidden /></span>
+            <p className="text-sm font-medium text-foreground">Container starting</p>
+            <p className="max-w-xs text-xs text-muted-foreground">The tabs open once the session is ready.</p>
+          </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"><Server className="size-5" aria-hidden /></span>

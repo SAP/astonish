@@ -37,6 +37,8 @@ type CodeEnvVersion struct {
 	SizeBytes int64 `json:"size_bytes,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeenvversion.Status `json:"status,omitempty"`
+	// Reason holds the value of the "reason" field.
+	Reason string `json:"reason,omitempty"`
 	// ProofLog holds the value of the "proof_log" field.
 	ProofLog string `json:"proof_log,omitempty"`
 	// ProvenAt holds the value of the "proven_at" field.
@@ -55,7 +57,7 @@ func (*CodeEnvVersion) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case codeenvversion.FieldVersion, codeenvversion.FieldSizeBytes:
 			values[i] = new(sql.NullInt64)
-		case codeenvversion.FieldTemplateSlug, codeenvversion.FieldLayerID, codeenvversion.FieldCommitSha, codeenvversion.FieldEnvYamlHash, codeenvversion.FieldStatus, codeenvversion.FieldProofLog:
+		case codeenvversion.FieldTemplateSlug, codeenvversion.FieldLayerID, codeenvversion.FieldCommitSha, codeenvversion.FieldEnvYamlHash, codeenvversion.FieldStatus, codeenvversion.FieldReason, codeenvversion.FieldProofLog:
 			values[i] = new(sql.NullString)
 		case codeenvversion.FieldProvenAt, codeenvversion.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -138,6 +140,12 @@ func (_m *CodeEnvVersion) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Status = codeenvversion.Status(value.String)
 			}
+		case codeenvversion.FieldReason:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field reason", values[i])
+			} else if value.Valid {
+				_m.Reason = value.String
+			}
 		case codeenvversion.FieldProofLog:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field proof_log", values[i])
@@ -219,6 +227,9 @@ func (_m *CodeEnvVersion) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))
+	builder.WriteString(", ")
+	builder.WriteString("reason=")
+	builder.WriteString(_m.Reason)
 	builder.WriteString(", ")
 	builder.WriteString("proof_log=")
 	builder.WriteString(_m.ProofLog)

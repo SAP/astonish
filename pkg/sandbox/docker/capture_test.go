@@ -164,3 +164,43 @@ func mustTarSymlink(t *testing.T, tw *tar.Writer, name, target string) {
 		t.Fatal(err)
 	}
 }
+
+// The Go module cache stores read-only dirs (0555) and files (0444); the host
+// extract must still write their children and leave a removable layer.
+func TestExtractOverlayTar_ReadOnlyDirs(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, d := range []string{"root/go/pkg/mod/m@v1", "root/go/pkg/mod/m@v1/sub"} {
+		if err := tw.WriteHeader(&tar.Header{Name: d + "/", Typeflag: tar.TypeDir, Mode: 0o555}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"root/go/pkg/mod/m@v1/README.md", "root/go/pkg/mod/m@v1/sub/x.go"} {
+		if err := tw.WriteHeader(&tar.Header{Name: f, Typeflag: tar.TypeReg, Mode: 0o444, Size: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if err := extractOverlayTar(bytes.NewReader(buf.Bytes()), dest); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "root/go/pkg/mod/m@v1/sub/x.go")); err != nil || string(got) != "ok" {
+		t.Fatalf("x.go = %q, %v", got, err)
+	}
+	st, err := os.Stat(filepath.Join(dest, "root/go/pkg/mod/m@v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("dir mode = %v, want 0755 (0555 + owner rwx)", st.Mode().Perm())
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatalf("layer not removable: %v", err)
+	}
+}

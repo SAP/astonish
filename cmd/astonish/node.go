@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/SAP/astonish/pkg/envbuilder"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/sessioncreds"
 	"github.com/SAP/astonish/pkg/store"
@@ -163,6 +164,10 @@ func handleNodeCommand(args []string) error {
 	// the Go-level SSRF check is redundant and blocks legitimate internal API access.
 	tools.SetAllowPrivateNetworks(true)
 
+	// Each tool call is a separate node process: keep background commands
+	// in a file-backed table so later calls can read, feed and kill them.
+	tools.EnableDetachedProcesses(tools.DefaultDetachedRoot)
+
 	// Increase scanner buffer for large tool args (e.g., write_file with big content)
 	const maxScanSize = 10 * 1024 * 1024 // 10MB
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScanSize)
@@ -192,6 +197,10 @@ func handleNodeCommand(args []string) error {
 			encoder.Encode(resp)
 			continue
 		}
+
+		// Code Cloud project secrets are pushed by the daemon into a file;
+		// reload it per call so a newly provided value applies at once.
+		loadProjectSecretEnv()
 
 		// Extract caller identity (injected by host-side NodeTool for cache scoping)
 		caller := ""
@@ -227,4 +236,15 @@ func handleNodeCommand(args []string) error {
 
 	// stdin closed — clean exit
 	return nil
+}
+
+// loadProjectSecretEnv loads the daemon-pushed project secret env file (if
+// any) into the environment of commands this node starts.
+func loadProjectSecretEnv() {
+	data, err := os.ReadFile(envbuilder.SecretEnvPath)
+	if err != nil {
+		tools.SetProjectEnv(nil)
+		return
+	}
+	tools.SetProjectEnv(envbuilder.ParseSecretEnvFile(string(data)))
 }

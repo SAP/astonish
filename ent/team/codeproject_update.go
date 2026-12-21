@@ -10,6 +10,7 @@ import (
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
+	"entgo.io/ent/dialect/sql/sqljson"
 	"entgo.io/ent/schema/field"
 	"github.com/SAP/astonish/ent/team/codeproject"
 	"github.com/SAP/astonish/ent/team/predicate"
@@ -173,6 +174,48 @@ func (_u *CodeProjectUpdate) ClearPublishState() *CodeProjectUpdate {
 	return _u
 }
 
+// SetSetupState sets the "setup_state" field.
+func (_u *CodeProjectUpdate) SetSetupState(v map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetSetupState(v)
+	return _u
+}
+
+// ClearSetupState clears the value of the "setup_state" field.
+func (_u *CodeProjectUpdate) ClearSetupState() *CodeProjectUpdate {
+	_u.mutation.ClearSetupState()
+	return _u
+}
+
+// SetResources sets the "resources" field.
+func (_u *CodeProjectUpdate) SetResources(v map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetResources(v)
+	return _u
+}
+
+// ClearResources clears the value of the "resources" field.
+func (_u *CodeProjectUpdate) ClearResources() *CodeProjectUpdate {
+	_u.mutation.ClearResources()
+	return _u
+}
+
+// SetSecretRequirements sets the "secret_requirements" field.
+func (_u *CodeProjectUpdate) SetSecretRequirements(v []map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetSecretRequirements(v)
+	return _u
+}
+
+// AppendSecretRequirements appends value to the "secret_requirements" field.
+func (_u *CodeProjectUpdate) AppendSecretRequirements(v []map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.AppendSecretRequirements(v)
+	return _u
+}
+
+// ClearSecretRequirements clears the value of the "secret_requirements" field.
+func (_u *CodeProjectUpdate) ClearSecretRequirements() *CodeProjectUpdate {
+	_u.mutation.ClearSecretRequirements()
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *CodeProjectUpdate) SetStatus(v codeproject.Status) *CodeProjectUpdate {
 	_u.mutation.SetStatus(v)
@@ -184,6 +227,54 @@ func (_u *CodeProjectUpdate) SetNillableStatus(v *codeproject.Status) *CodeProje
 	if v != nil {
 		_u.SetStatus(*v)
 	}
+	return _u
+}
+
+// SetSource sets the "source" field.
+func (_u *CodeProjectUpdate) SetSource(v codeproject.Source) *CodeProjectUpdate {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableSource(v *codeproject.Source) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetSource(*v)
+	}
+	return _u
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_u *CodeProjectUpdate) SetRemoteSha(v string) *CodeProjectUpdate {
+	_u.mutation.SetRemoteSha(v)
+	return _u
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableRemoteSha(v *string) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetRemoteSha(*v)
+	}
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *CodeProjectUpdate) SetCheckedAt(v time.Time) *CodeProjectUpdate {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *CodeProjectUpdate) SetNillableCheckedAt(v *time.Time) *CodeProjectUpdate {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *CodeProjectUpdate) ClearCheckedAt() *CodeProjectUpdate {
+	_u.mutation.ClearCheckedAt()
 	return _u
 }
 
@@ -280,6 +371,11 @@ func (_u *CodeProjectUpdate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -331,8 +427,43 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.PublishStateCleared() {
 		_spec.ClearField(codeproject.FieldPublishState, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+	}
+	if _u.mutation.SetupStateCleared() {
+		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+	}
+	if _u.mutation.ResourcesCleared() {
+		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.SecretRequirements(); ok {
+		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedSecretRequirements(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, codeproject.FieldSecretRequirements, value)
+		})
+	}
+	if _u.mutation.SecretRequirementsCleared() {
+		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(codeproject.FieldCheckedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)
@@ -511,6 +642,48 @@ func (_u *CodeProjectUpdateOne) ClearPublishState() *CodeProjectUpdateOne {
 	return _u
 }
 
+// SetSetupState sets the "setup_state" field.
+func (_u *CodeProjectUpdateOne) SetSetupState(v map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetSetupState(v)
+	return _u
+}
+
+// ClearSetupState clears the value of the "setup_state" field.
+func (_u *CodeProjectUpdateOne) ClearSetupState() *CodeProjectUpdateOne {
+	_u.mutation.ClearSetupState()
+	return _u
+}
+
+// SetResources sets the "resources" field.
+func (_u *CodeProjectUpdateOne) SetResources(v map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetResources(v)
+	return _u
+}
+
+// ClearResources clears the value of the "resources" field.
+func (_u *CodeProjectUpdateOne) ClearResources() *CodeProjectUpdateOne {
+	_u.mutation.ClearResources()
+	return _u
+}
+
+// SetSecretRequirements sets the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) SetSecretRequirements(v []map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetSecretRequirements(v)
+	return _u
+}
+
+// AppendSecretRequirements appends value to the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) AppendSecretRequirements(v []map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.AppendSecretRequirements(v)
+	return _u
+}
+
+// ClearSecretRequirements clears the value of the "secret_requirements" field.
+func (_u *CodeProjectUpdateOne) ClearSecretRequirements() *CodeProjectUpdateOne {
+	_u.mutation.ClearSecretRequirements()
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *CodeProjectUpdateOne) SetStatus(v codeproject.Status) *CodeProjectUpdateOne {
 	_u.mutation.SetStatus(v)
@@ -522,6 +695,54 @@ func (_u *CodeProjectUpdateOne) SetNillableStatus(v *codeproject.Status) *CodePr
 	if v != nil {
 		_u.SetStatus(*v)
 	}
+	return _u
+}
+
+// SetSource sets the "source" field.
+func (_u *CodeProjectUpdateOne) SetSource(v codeproject.Source) *CodeProjectUpdateOne {
+	_u.mutation.SetSource(v)
+	return _u
+}
+
+// SetNillableSource sets the "source" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableSource(v *codeproject.Source) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetSource(*v)
+	}
+	return _u
+}
+
+// SetRemoteSha sets the "remote_sha" field.
+func (_u *CodeProjectUpdateOne) SetRemoteSha(v string) *CodeProjectUpdateOne {
+	_u.mutation.SetRemoteSha(v)
+	return _u
+}
+
+// SetNillableRemoteSha sets the "remote_sha" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableRemoteSha(v *string) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetRemoteSha(*v)
+	}
+	return _u
+}
+
+// SetCheckedAt sets the "checked_at" field.
+func (_u *CodeProjectUpdateOne) SetCheckedAt(v time.Time) *CodeProjectUpdateOne {
+	_u.mutation.SetCheckedAt(v)
+	return _u
+}
+
+// SetNillableCheckedAt sets the "checked_at" field if the given value is not nil.
+func (_u *CodeProjectUpdateOne) SetNillableCheckedAt(v *time.Time) *CodeProjectUpdateOne {
+	if v != nil {
+		_u.SetCheckedAt(*v)
+	}
+	return _u
+}
+
+// ClearCheckedAt clears the value of the "checked_at" field.
+func (_u *CodeProjectUpdateOne) ClearCheckedAt() *CodeProjectUpdateOne {
+	_u.mutation.ClearCheckedAt()
 	return _u
 }
 
@@ -631,6 +852,11 @@ func (_u *CodeProjectUpdateOne) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`team: validator failed for field "CodeProject.status": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.Source(); ok {
+		if err := codeproject.SourceValidator(v); err != nil {
+			return &ValidationError{Name: "source", err: fmt.Errorf(`team: validator failed for field "CodeProject.source": %w`, err)}
+		}
+	}
 	return nil
 }
 
@@ -699,8 +925,43 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	if _u.mutation.PublishStateCleared() {
 		_spec.ClearField(codeproject.FieldPublishState, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.SetupState(); ok {
+		_spec.SetField(codeproject.FieldSetupState, field.TypeJSON, value)
+	}
+	if _u.mutation.SetupStateCleared() {
+		_spec.ClearField(codeproject.FieldSetupState, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.Resources(); ok {
+		_spec.SetField(codeproject.FieldResources, field.TypeJSON, value)
+	}
+	if _u.mutation.ResourcesCleared() {
+		_spec.ClearField(codeproject.FieldResources, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.SecretRequirements(); ok {
+		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedSecretRequirements(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, codeproject.FieldSecretRequirements, value)
+		})
+	}
+	if _u.mutation.SecretRequirementsCleared() {
+		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.Source(); ok {
+		_spec.SetField(codeproject.FieldSource, field.TypeEnum, value)
+	}
+	if value, ok := _u.mutation.RemoteSha(); ok {
+		_spec.SetField(codeproject.FieldRemoteSha, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.CheckedAt(); ok {
+		_spec.SetField(codeproject.FieldCheckedAt, field.TypeTime, value)
+	}
+	if _u.mutation.CheckedAtCleared() {
+		_spec.ClearField(codeproject.FieldCheckedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.OriginSessionID(); ok {
 		_spec.SetField(codeproject.FieldOriginSessionID, field.TypeString, value)

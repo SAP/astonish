@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	teament "github.com/SAP/astonish/ent/team"
 	teamcodeenvversion "github.com/SAP/astonish/ent/team/codeenvversion"
@@ -41,6 +42,83 @@ func codePublishStateToMap(st store.CodePublishState) (map[string]any, error) {
 	return out, nil
 }
 
+func codeSetupStateToMap(st store.CodeSetupState) (map[string]any, error) {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return nil, fmt.Errorf("marshal setup state: %w", err)
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("unmarshal setup state: %w", err)
+	}
+	return out, nil
+}
+
+func codeSetupStateFromMap(m map[string]any) store.CodeSetupState {
+	var st store.CodeSetupState
+	if len(m) == 0 {
+		return st
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(raw, &st)
+	return st
+}
+
+func codeResourcesToMap(r store.CodeResources) map[string]any {
+	out := map[string]any{}
+	if r.MemoryMiB > 0 {
+		out["memoryMiB"] = r.MemoryMiB
+	}
+	if r.CPUs > 0 {
+		out["cpus"] = r.CPUs
+	}
+	return out
+}
+
+func codeResourcesFromMap(m map[string]any) store.CodeResources {
+	var r store.CodeResources
+	if len(m) == 0 {
+		return r
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return r
+	}
+	_ = json.Unmarshal(raw, &r)
+	return r
+}
+
+func codeSecretRequirementsToMaps(reqs []store.CodeSecretRequirement) ([]map[string]any, error) {
+	out := []map[string]any{}
+	if len(reqs) == 0 {
+		return out, nil
+	}
+	raw, err := json.Marshal(reqs)
+	if err != nil {
+		return nil, fmt.Errorf("marshal secret requirements: %w", err)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("unmarshal secret requirements: %w", err)
+	}
+	return out, nil
+}
+
+func codeSecretRequirementsFromMaps(m []map[string]any) []store.CodeSecretRequirement {
+	if len(m) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var out []store.CodeSecretRequirement
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
 func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	var st store.CodePublishState
 	if len(m) == 0 {
@@ -54,11 +132,22 @@ func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	return st
 }
 
+// codeLegacyAwaitingMerge is a status value the removed onboarding PR gate
+// wrote; it is no longer in the enum but may linger in dev databases.
+const codeLegacyAwaitingMerge teamcodeproject.Status = "awaiting_merge"
+
 func codeProjectStatus(s store.CodeProjectStatus) teamcodeproject.Status {
 	if s == "" {
 		return teamcodeproject.StatusPublishing
 	}
 	return teamcodeproject.Status(s)
+}
+
+func codeProjectSource(s store.CodeProjectSource) teamcodeproject.Source {
+	if s == "" {
+		return teamcodeproject.SourcePublish
+	}
+	return teamcodeproject.Source(s)
 }
 
 func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
@@ -73,7 +162,20 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	p.Private = row.Private
 	p.CurrentEnv = row.CurrentEnv
 	p.Status = store.CodeProjectStatus(row.Status)
+	if row.Status == codeLegacyAwaitingMerge {
+		// Dev rows left by the removed onboarding PR gate load as ready.
+		p.Status = store.CodeProjectReady
+	}
 	p.Publish = codePublishStateFromMap(row.PublishState)
+	p.Setup = codeSetupStateFromMap(row.SetupState)
+	p.Resources = codeResourcesFromMap(row.Resources)
+	p.SecretRequirements = codeSecretRequirementsFromMaps(row.SecretRequirements)
+	p.Source = store.CodeProjectSource(row.Source)
+	if p.Source == "" {
+		p.Source = store.CodeSourcePublish
+	}
+	p.RemoteSHA = row.RemoteSha
+	p.CheckedAt = row.CheckedAt
 	p.OriginSessionID = row.OriginSessionID
 	p.CreatedBy = row.CreatedBy
 	p.CreatedAt = row.CreatedAt
@@ -96,11 +198,22 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 	if err != nil {
 		return err
 	}
+	setup, err := codeSetupStateToMap(p.Setup)
+	if err != nil {
+		return err
+	}
+	secrets, err := codeSecretRequirementsToMaps(p.SecretRequirements)
+	if err != nil {
+		return err
+	}
 	branch := p.DefaultBranch
 	if branch == "" {
 		branch = "main"
 	}
 	if err := teamcodeproject.StatusValidator(codeProjectStatus(p.Status)); err != nil {
+		return err
+	}
+	if err := teamcodeproject.SourceValidator(codeProjectSource(p.Source)); err != nil {
 		return err
 	}
 	row, err := s.client.CodeProject.Create().
@@ -115,7 +228,13 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetPrivate(p.Private).
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
+		SetSetupState(setup).
+		SetResources(codeResourcesToMap(p.Resources)).
+		SetSecretRequirements(secrets).
 		SetStatus(codeProjectStatus(p.Status)).
+		SetSource(codeProjectSource(p.Source)).
+		SetRemoteSha(p.RemoteSHA).
+		SetNillableCheckedAt(p.CheckedAt).
 		SetOriginSessionID(p.OriginSessionID).
 		SetCreatedBy(p.CreatedBy).
 		Save(ctx)
@@ -174,14 +293,27 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	if err != nil {
 		return err
 	}
+	setup, err := codeSetupStateToMap(p.Setup)
+	if err != nil {
+		return err
+	}
 	if err := teamcodeproject.StatusValidator(codeProjectStatus(p.Status)); err != nil {
 		return err
 	}
+	secrets, err := codeSecretRequirementsToMaps(p.SecretRequirements)
+	if err != nil {
+		return err
+	}
 	upd := s.client.CodeProject.UpdateOneID(uid).
+		SetSecretRequirements(secrets).
 		SetName(p.Name).
 		SetStatus(codeProjectStatus(p.Status)).
+		SetSource(codeProjectSource(p.Source)).
+		SetRemoteSha(p.RemoteSHA).
 		SetCurrentEnv(p.CurrentEnv).
 		SetPublishState(state).
+		SetSetupState(setup).
+		SetResources(codeResourcesToMap(p.Resources)).
 		SetOriginSessionID(p.OriginSessionID).
 		SetRepoOwner(p.RepoOwner).
 		SetRepoName(p.RepoName).
@@ -190,6 +322,11 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 		SetPrivate(p.Private)
 	if p.DefaultBranch != "" {
 		upd = upd.SetDefaultBranch(p.DefaultBranch)
+	}
+	if p.CheckedAt != nil {
+		upd = upd.SetCheckedAt(*p.CheckedAt)
+	} else {
+		upd = upd.ClearCheckedAt()
 	}
 	row, err := upd.Save(ctx)
 	if teament.IsNotFound(err) {
@@ -203,6 +340,22 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	}
 	fillCodeProject(p, row)
 	return nil
+}
+
+// SetProjectRemote writes only remote_sha and checked_at.
+func (s *teamCodeProjectStore) SetProjectRemote(ctx context.Context, id, sha string, checkedAt time.Time) error {
+	uid, err := codeProjectUUID(id)
+	if err != nil {
+		return err
+	}
+	err = s.client.CodeProject.UpdateOneID(uid).
+		SetRemoteSha(sha).
+		SetCheckedAt(checkedAt).
+		Exec(ctx)
+	if teament.IsNotFound(err) {
+		return store.ErrCodeProjectNotFound
+	}
+	return err
 }
 
 // DeleteProject removes the project together with its env versions and
@@ -253,6 +406,7 @@ func fillCodeEnvVersion(v *store.CodeEnvVersion, row *teament.CodeEnvVersion) {
 	v.EnvYAMLHash = row.EnvYamlHash
 	v.SizeBytes = row.SizeBytes
 	v.Status = store.CodeEnvStatus(row.Status)
+	v.Reason = row.Reason
 	v.ProofLog = row.ProofLog
 	v.ProvenAt = row.ProvenAt
 	v.CreatedAt = row.CreatedAt
@@ -294,6 +448,7 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetEnvYamlHash(v.EnvYAMLHash).
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
+			SetReason(v.Reason).
 			SetProofLog(v.ProofLog)
 		if v.ProvenAt != nil {
 			upd = upd.SetProvenAt(*v.ProvenAt)
@@ -312,6 +467,7 @@ func (s *teamCodeProjectStore) PutEnvVersion(ctx context.Context, v *store.CodeE
 			SetEnvYamlHash(v.EnvYAMLHash).
 			SetSizeBytes(v.SizeBytes).
 			SetStatus(status).
+			SetReason(v.Reason).
 			SetProofLog(v.ProofLog).
 			SetNillableProvenAt(v.ProvenAt)
 		if strings.TrimSpace(v.ID) != "" {
@@ -368,6 +524,24 @@ func (s *teamCodeProjectStore) ListEnvVersions(ctx context.Context, projectID st
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// DeleteEnvVersion removes the (project, version) row.
+func (s *teamCodeProjectStore) DeleteEnvVersion(ctx context.Context, projectID string, version int) error {
+	pid, err := codeProjectUUID(projectID)
+	if err != nil {
+		return err
+	}
+	n, err := s.client.CodeEnvVersion.Delete().
+		Where(teamcodeenvversion.ProjectIDEQ(pid), teamcodeenvversion.VersionEQ(version)).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return store.ErrCodeEnvVersionNotFound
+	}
+	return nil
 }
 
 func fillCodeSessionBinding(b *store.CodeSessionBinding, row *teament.CodeSessionBinding) {

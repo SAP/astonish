@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,6 +103,22 @@ func (c *Config) applyDefaults() {
 	// Default storage directories under the Astonish config directory.
 	// This mirrors the convention used by the daemon's layer migration
 	// (pkg/daemon/run.go) which looks for layers at <configDir>/sandbox/layers.
+	// ASTONISH_SANDBOX_DIR overrides the root (e.g. inside a Code Cloud
+	// session, whose root filesystem cannot hold overlay whiteout files).
+	if c.LayersDir == "" || c.UppersDir == "" {
+		if dir := strings.TrimSpace(os.Getenv(EnvSandboxDir)); dir != "" {
+			if filepath.IsAbs(dir) {
+				if c.LayersDir == "" {
+					c.LayersDir = filepath.Join(dir, "layers")
+				}
+				if c.UppersDir == "" {
+					c.UppersDir = filepath.Join(dir, "uppers")
+				}
+			} else {
+				slog.Warn("sandbox/docker: ignoring relative "+EnvSandboxDir, "value", dir)
+			}
+		}
+	}
 	if c.LayersDir == "" || c.UppersDir == "" {
 		configDir, err := os.UserConfigDir()
 		if err == nil {
@@ -132,6 +149,11 @@ type DockerBackend struct {
 
 	// startedAt records construction time for Health reporting.
 	startedAt time.Time
+
+	// whiteoutOnce caches the probe that LayersDir can store overlay
+	// whiteout files (.wh.*); see checkLayersWhiteouts.
+	whiteoutOnce sync.Once
+	whiteoutErr  error
 }
 
 // New constructs a DockerBackend from a Config. Returns an error if required
@@ -213,6 +235,8 @@ func (db *DockerBackend) Capabilities() sandbox.BackendCapabilities {
 		SupportsPortExpose:   true,  // docker port mapping
 		SupportsOrgIsolation: true,  // per-org Docker networks
 		SupportsLiveEvict:    false, // not implemented yet
+		SupportsNestedDocker: true,  // privileged container + per-session Docker volume
+		SupportsLiveResize:   true,  // docker update + recovery metadata
 	}
 }
 
@@ -292,6 +316,13 @@ func overlayVolumeName(sessionID string) string {
 	return containerName(sessionID) + "-overlay"
 }
 
+// dockerVolumeName is the named Docker volume holding a session's nested
+// Docker data (/var/lib/docker), kept out of the overlay upper so it is never
+// captured into a layer. Removed by DestroySession.
+func dockerVolumeName(sessionID string) string {
+	return containerName(sessionID) + "-docker"
+}
+
 // layerDir is the host directory for a content-addressed layer (contains rootfs/).
 func (db *DockerBackend) layerDir(layerID string) string {
 	return filepath.Join(db.cfg.LayersDir, layerID)
@@ -311,6 +342,14 @@ func (db *DockerBackend) LayerReady(layerID string) bool {
 	}
 	entries, err := os.ReadDir(db.layerRootfs(layerID))
 	return err == nil && len(entries) > 0
+}
+
+// BaseImageMarker returns the base-configuration marker that the
+// astonish-sandbox-base image writes (sandbox.BaseImageMarkerPath), as
+// present in the seeded @base layer. os.ErrNotExist means @base was seeded
+// from a minimal image (or is not seeded): its tools must be built.
+func (db *DockerBackend) BaseImageMarker() ([]byte, error) {
+	return os.ReadFile(filepath.Join(db.layerRootfs(sandbox.BaseTemplateID), filepath.FromSlash(sandbox.BaseImageMarkerPath))) // #nosec G304 -- fixed path inside the layers dir
 }
 
 // SandboxImage is the OCI image used for session containers.

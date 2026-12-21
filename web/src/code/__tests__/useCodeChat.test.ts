@@ -63,6 +63,27 @@ describe('applyCodeEvent', () => {
     expect(restored).toEqual(live)
   })
 
+  it('setup checklist snapshots upsert one executing plan and restore identically', () => {
+    const checklist = (sequence: number, statuses: string[], lifecycle = 'executing'): PlanSnapshot => ({
+      plan_id: 'setup-checklist-s1', revision: 1, sequence, goal: 'Set up the environment — astonish',
+      document: { plan_id: 'setup-checklist-s1', revision: 1, sequence, lifecycle },
+      steps: [
+        { name: 'install-go', description: 'Install Go 1.26.1', status: statuses[0] },
+        { name: 'build', description: 'Run make build-all', status: statuses[1] },
+      ],
+    }) as unknown as PlanSnapshot
+    const live = run([
+      ['subtask_progress', { event_type: 'plan_snapshot', snapshot: checklist(1, ['pending', 'pending']) }],
+      ['subtask_progress', { event_type: 'plan_snapshot', snapshot: checklist(2, ['running', 'pending']) }],
+      ['subtask_progress', { event_type: 'plan_snapshot', snapshot: checklist(3, ['complete', 'running']) }],
+    ])
+    const plans = live.filter(m => m.type === 'plan')
+    expect(plans).toHaveLength(1)
+    expect((plans[0] as { steps: { status: string }[] }).steps.map(s => s.status)).toEqual(['complete', 'running'])
+    const restored = historyToCodeMessages([{ type: 'plan', snapshot: checklist(3, ['complete', 'running']) }])
+    expect(restored).toEqual(live)
+  })
+
   it('keeps ask_user questions live and on restore, identically', () => {
     const question = { questionId: 'q-1', kind: 'select', prompt: 'Which remote?', options: [{ id: 'a', label: 'Publish' }] }
     const live = run([
@@ -128,6 +149,18 @@ describe('useCodeChat', () => {
     act(() => result.current.approvePlan(false))
     expect(connectChat.mock.calls[0][0]).toMatchObject({ message: PLAN_APPROVAL_MESSAGE, approvedPlanExecution: true, autoApprove: false })
     expect(connectChat.mock.calls[0][0].planMode).toBeUndefined()
+  })
+
+  it('holds the pending first turn until the session is ready', async () => {
+    setPendingTurn({ sessionId: 's4', text: 'later', mode: CodeMode.Normal, autoApprove: true })
+    const { result, rerender } = renderHook(({ ready }) => useCodeChat('s4', undefined, { ready }), { initialProps: { ready: false } })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(connectChat).not.toHaveBeenCalled()
+    rerender({ ready: true })
+    await waitFor(() => expect(connectChat).toHaveBeenCalledTimes(1))
+    expect(connectChat.mock.calls[0][0]).toMatchObject({ message: 'later' })
+    rerender({ ready: true })
+    expect(connectChat).toHaveBeenCalledTimes(1)
   })
 
   it('sends the pending first turn exactly once', async () => {

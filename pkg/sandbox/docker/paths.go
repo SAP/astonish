@@ -10,6 +10,13 @@ const (
 	mountUpper   = mountOverlay + "/upper"
 	mountWork    = mountOverlay + "/work"
 	mountRootfs  = "/sandbox/rootfs"
+	// mountDocker holds the per-session Docker data volume in the outer
+	// container. PrepareNestedDocker binds it onto <rootfs>/var/lib/docker.
+	mountDocker = "/var/astonish/docker"
+	// mountSessionData lives in the session's -overlay volume next to the
+	// upper (outside it); PrepareSessionData binds it onto
+	// <rootfs>/astonish/session-data.
+	mountSessionData = mountOverlay + "/session-data"
 
 	astonishShell = "/usr/local/bin/astonish-shell"
 

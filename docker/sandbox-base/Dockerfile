@@ -29,16 +29,26 @@
 #        plus chroot wrappers at /usr/local/bin/astonish and
 #        /usr/local/bin/astonish-shell (see below).
 #
+#   5. The default @base tools (core tools, Chromium, KasmVNC — the steps
+#        of baseconfig.ImageConfig, generated into astonish-base-tools.sh by
+#        `make sandbox-base-tools`). @base is seeded from this image's
+#        filesystem (Docker: `docker export`; Kubernetes: the Helm seed Job),
+#        so the default configuration costs an image pull instead of a
+#        build. /etc/astonish-base-image.json records what is installed.
+#        The tools are used after chroot into the composed overlay; the
+#        outer container does not depend on them.
+#
 # What this image INTENTIONALLY does NOT contain:
 #
-#   - Language runtimes / agent tool userland (those live in overlay
-#     layers on top of this base).
+#   - Optional tools, extra steps and team/project layers (those live in
+#     overlay layers on top of @base).
 #   - A Docker-side Go toolchain. Binaries and the entrypoint script are
 #     produced on the host (same pattern as docker/astonish) so BuildKit
 #     can cache the heavy apt + treesitter layers across code changes.
 #
 # Layer order (stable → volatile) for cache hits on routine rebuilds:
 #   1. apt packages          — changes only when this package list changes
+#   1b. default @base tools  — changes only when astonish-base-tools.sh changes
 #   2. treesitter .so        — changes only when pkg/codeintel/native changes
 #   3. static setup/wrappers — changes only when this Dockerfile changes
 #   4. entrypoint script     — changes when overlay entrypoint source changes
@@ -89,13 +99,13 @@ RUN make -C pkg/codeintel/native OUT=/tmp/libastonish-treesitter.so
 #
 # Debian slim is chosen over Alpine because fuse-overlayfs binds more
 # predictably against glibc in the wild, and the resume path uses zstd
-# which is packaged trivially on Debian. The image stays under ~60 MiB
-# after apt-get clean.
+# which is packaged trivially on Debian. The entrypoint userland alone is
+# ~60 MiB; the default @base tools bring the image to about 3 GB uncompressed.
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim
 
 LABEL org.opencontainers.image.title="astonish-sandbox-base" \
-      org.opencontainers.image.description="Minimal base image for Astonish K8s sandbox pods" \
+      org.opencontainers.image.description="Astonish sandbox base image (entrypoint + default @base tools)" \
       org.opencontainers.image.source="https://github.com/SAP/astonish" \
       org.opencontainers.image.licenses="Apache-2.0" \
       io.astonish.sandbox.supervisor="1"
@@ -103,9 +113,9 @@ LABEL org.opencontainers.image.title="astonish-sandbox-base" \
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Userland required by the entrypoint script across all OverlayModes.
-# Do NOT install ripgrep (or other agent tool userland) here — tools run
-# after chroot into the composed overlay (see CoreToolInstallCommands /
-# baseconfig.Render).
+# Agent tool userland (ripgrep, node, Chromium, ...) is NOT listed here: it
+# comes from astonish-base-tools.sh below (CoreToolInstallCommands /
+# baseconfig.Render), so the image and a built @base never drift.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -119,6 +129,14 @@ RUN apt-get update && \
         fuse3 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Default @base tools (generated; `make sandbox-base-tools`). Heavy but
+# stable: rebuilt only when the script changes.
+COPY docker/sandbox-base/astonish-base-tools.sh /tmp/astonish-base-tools.sh
+RUN sh /tmp/astonish-base-tools.sh \
+    && rm -f /tmp/astonish-base-tools.sh \
+    && test -s /etc/astonish-base-image.json \
+    && command -v git node rg chromium Xkasmvnc >/dev/null
 
 # Managed runs opt in with ASTONISH_RUN_SUPERVISOR_INCARNATION (physical UUID).
 # UID/GID default to 1000; the runtime must delegate writable cgroup v2 with

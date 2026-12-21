@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -113,7 +115,10 @@ func PlatformBaseConfigGetHandler(w http.ResponseWriter, r *http.Request) {
 		Backend      string                 `json:"backend,omitempty"`
 		OverlayReady bool                   `json:"overlay_ready"`
 		LegacyConfig bool                   `json:"legacy_config,omitempty"`
-		Message      string                 `json:"message,omitempty"`
+		// ImageProvided: the seeded @base already contains Config (the
+		// sandbox image installs it), so no delta layer is needed.
+		ImageProvided bool   `json:"image_provided,omitempty"`
+		Message       string `json:"message,omitempty"`
 	}
 
 	kind := "docker"
@@ -152,6 +157,24 @@ func PlatformBaseConfigGetHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if legacy {
 			resp.Message = "A previous Incus base configuration was found, but Docker OverlayFS has no matching @base layer. Rebuild the base layer to recreate it on Docker."
+		}
+		if overlayReady && !live {
+			if mb, ok := dockerBaseMarkerReader(r); ok {
+				if img := readBaseImageConfig(mb); img != nil {
+					cfg := resp.Config
+					if cfg == nil {
+						cfg = img
+					}
+					if cfg.CoveredBy(img) && len(cfg.OptionalTools) == 0 && len(cfg.ExtraSteps) == 0 {
+						resp.ImageProvided = true
+						resp.LegacyConfig = false
+						resp.Config = cfg
+						resp.LayerID = sandbox.BaseTemplateID
+						resp.ConfiguredAt = info.ConfiguredAt
+						resp.Message = "The sandbox image already provides this configuration (core tools, Chromium and KasmVNC); no build is needed."
+					}
+				}
+			}
 		}
 	} else {
 		resp.OverlayReady = true
@@ -356,6 +379,29 @@ func PlatformBaseConfigBuildHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The sandbox image may already install this configuration (seeded
+	// @base carries its marker): build only what it lacks, or nothing.
+	if mb, ok := sbBackend.(baseImageMarkerReader); ok {
+		if img := readBaseImageConfig(mb); img != nil {
+			rest, rerr := cfg.RenderOnTop(img)
+			if rerr != nil {
+				setLastBaseBuildResult(rerr.Error(), "", 0)
+				SendSSE(w, flusher, "error", map[string]string{"error": fmt.Sprintf("failed to render config: %v", rerr)})
+				return
+			}
+			if len(rest) == 0 {
+				recordImageProvidedBase(w, flusher, buildCtx, db, &cfg)
+				return
+			}
+			if len(rest) < len(steps) {
+				SendSSE(w, flusher, "progress", map[string]string{
+					"message": fmt.Sprintf("The sandbox image already provides the core tools and browser; building the remaining %d step(s) on top.", len(rest)),
+				})
+			}
+			steps = rest
+		}
+	}
+
 	artifact, err := sbBackend.BuildTemplate(buildCtx, sandbox.TemplateBuildSpec{
 		TemplateID:   templateID,
 		ParentLayers: []string{sandbox.BaseTemplateID},
@@ -519,4 +565,77 @@ func PlatformBaseImageHandler(w http.ResponseWriter, r *http.Request) {
 		"status": "ok",
 		"image":  req.Image,
 	})
+}
+
+// baseImageMarkerReader is implemented by backends that can read the base
+// configuration marker of the seeded @base layer (Docker).
+type baseImageMarkerReader interface {
+	BaseImageMarker() ([]byte, error)
+}
+
+// readBaseImageConfig returns the configuration the sandbox image already
+// installs into @base, or nil (minimal image, not seeded, unreadable).
+func readBaseImageConfig(b baseImageMarkerReader) *baseconfig.BaseConfig {
+	data, err := b.BaseImageMarker()
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("read @base image marker", "error", err)
+		}
+		return nil
+	}
+	img, err := baseconfig.ParseImageMarker(data)
+	if err != nil {
+		slog.Warn("parse @base image marker", "error", err)
+		return nil
+	}
+	return img
+}
+
+// recordImageProvidedBase saves cfg as the @base configuration without a
+// build: the seeded @base already contains it, so sessions use plain @base
+// (no delta layer). Any previous delta is released.
+func recordImageProvidedBase(w http.ResponseWriter, flusher http.Flusher, ctx context.Context, db store.PlatformBackend, cfg *baseconfig.BaseConfig) {
+	tplStore := db.SandboxTemplates()
+	oldLayerID, err := tplStore.GetBaseTopLayerID(ctx)
+	if err != nil {
+		slog.Error("failed to get old @base layer", "error", err)
+	}
+	configJSON, err := cfg.ToJSON()
+	if err != nil {
+		setLastBaseBuildResult(err.Error(), "", 0)
+		SendSSE(w, flusher, "error", map[string]string{"error": fmt.Sprintf("failed to serialize config: %v", err)})
+		return
+	}
+	if err := tplStore.SetBaseConfig(ctx, sandbox.BaseTemplateID, configJSON, ""); err != nil {
+		setLastBaseBuildResult(err.Error(), "", 0)
+		SendSSE(w, flusher, "error", map[string]string{"error": fmt.Sprintf("failed to update @base: %v", err)})
+		return
+	}
+	if oldLayerID != "" && oldLayerID != sandbox.BaseTemplateID {
+		if err := db.SandboxLayers().DecrementRefCount(ctx, oldLayerID); err != nil {
+			slog.Error("failed to decrement old layer ref_count", "layer", oldLayerID, "error", err)
+		}
+	}
+	setLastBaseBuildResult("", sandbox.BaseTemplateID, 0)
+	SendSSE(w, flusher, "progress", map[string]string{"message": "The sandbox image already provides this configuration; no build needed."})
+	SendSSE(w, flusher, "done", map[string]any{
+		"layer_id":       sandbox.BaseTemplateID,
+		"size_bytes":     0,
+		"status":         "success",
+		"image_provided": true,
+	})
+}
+
+// dockerBaseMarkerReader returns the request's Docker backend as a marker
+// reader.
+func dockerBaseMarkerReader(r *http.Request) (baseImageMarkerReader, bool) {
+	b, cleanup, err := sandboxBackendForRequest(r)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		return nil, false
+	}
+	mb, ok := b.(baseImageMarkerReader)
+	return mb, ok
 }

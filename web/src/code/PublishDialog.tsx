@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import GitHostPicker, { ADD_GIT_HOST } from './GitHostPicker'
 import GitHubConnect from './GitHubConnect'
 import { repoNameError, slugifyRepoName } from './projectFormat'
 
@@ -21,6 +22,8 @@ type Visibility = 'private' | 'public'
 
 /** Publish a standalone session as a GitHub repository + Astonish Project. */
 export default function PublishDialog({ session, open, onOpenChange, onPublished }: PublishDialogProps) {
+  const [host, setHost] = useState('')
+  const [hostsSignal, setHostsSignal] = useState(0)
   const [login, setLogin] = useState<string | null>(null)
   const [owners, setOwners] = useState<CodeOwner[]>([])
   const [ownersError, setOwnersError] = useState<string | null>(null)
@@ -41,7 +44,7 @@ export default function PublishDialog({ session, open, onOpenChange, onPublished
   useEffect(() => {
     if (!login) return
     let cancelled = false
-    fetchGitHubOwners()
+    fetchGitHubOwners(...(host ? [host] : []))
       .then(list => {
         if (cancelled) return
         const sorted = [...list.filter(o => o.type === 'user'), ...list.filter(o => o.type === 'org')]
@@ -51,7 +54,7 @@ export default function PublishDialog({ session, open, onOpenChange, onPublished
       })
       .catch(err => { if (!cancelled) setOwnersError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
-  }, [login])
+  }, [login, host])
 
   const nameError = repoNameError(name)
   const selectedOwner = owners.find(o => o.login === owner)
@@ -68,6 +71,7 @@ export default function PublishDialog({ session, open, onOpenChange, onPublished
         ownerType: selectedOwner?.type ?? 'user',
         name,
         private: visibility === 'private',
+        ...(host ? { host } : {}),
       })
       onPublished(project)
       onOpenChange(false)
@@ -86,9 +90,25 @@ export default function PublishDialog({ session, open, onOpenChange, onPublished
           <DialogDescription>Create a repository and an Astonish project from this session.</DialogDescription>
         </DialogHeader>
 
-        <GitHubConnect onConnected={l => setLogin(l)} onDisconnected={() => { setLogin(null); setOwners([]); setOwner('') }} />
+        <GitHostPicker
+          id="publish-host"
+          value={host}
+          refreshSignal={hostsSignal}
+          onChange={h => { if (h !== host) { setHost(h); setLogin(null); setOwners([]); setOwner(''); setServerError(null) } }}
+        />
 
-        {login && (
+        {host === ADD_GIT_HOST ? (
+          <GitHubConnect key="new-host" newHost onConnected={(_l, h) => { setHostsSignal(n => n + 1); setHost(h) }} />
+        ) : (
+          <GitHubConnect
+            key={host || 'default'}
+            host={host || undefined}
+            onConnected={l => setLogin(l)}
+            onDisconnected={() => { setLogin(null); setOwners([]); setOwner(''); setHostsSignal(n => n + 1) }}
+          />
+        )}
+
+        {login && host !== ADD_GIT_HOST && (
           <form
             className="grid gap-4"
             onSubmit={e => { e.preventDefault(); void submit() }}

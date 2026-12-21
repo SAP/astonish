@@ -666,6 +666,7 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 		eqFlag("--volume", db.cfg.LayersDir+":"+mountLayers+layersMountOpt(spec)),
 		eqFlag("--mount", "type=bind,source="+upperDir+",target="+mountUppers),
 		eqFlag("--volume", overlayVolumeName(spec.SessionID)+":"+mountOverlay),
+		eqFlag("--volume", dockerVolumeName(spec.SessionID)+":"+mountDocker),
 		eqFlag("--env", envSessionID+"="+spec.SessionID),
 		eqFlag("--env", envLayerChain+"="+layerChain),
 		eqFlag("--env", envUpperDir+"="+mountUpper),
@@ -788,6 +789,39 @@ func (db *DockerBackend) removeOverlayVolume(ctx context.Context, sessionID stri
 	_, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "volume", "rm", overlayVolumeName(sessionID))
 	if err != nil && !isDockerNotFoundError(err) && !(ctx.Err() == nil && strings.Contains(strings.ToLower(err.Error()), "no such volume")) {
 		return fmt.Errorf("sandbox/docker: remove overlay volume: %w", err)
+	}
+	_, err = runDocker(ctx, db.cfg.ContainerRuntimePath, "volume", "rm", dockerVolumeName(sessionID))
+	if err != nil && !isDockerNotFoundError(err) && !(ctx.Err() == nil && strings.Contains(strings.ToLower(err.Error()), "no such volume")) {
+		return fmt.Errorf("sandbox/docker: remove docker data volume: %w", err)
+	}
+	return nil
+}
+
+// nestedDockerScript binds the session's Docker data volume onto
+// <rootfs>/var/lib/docker in the outer mount namespace (which the chroot
+// shares). Guarded by /proc/mounts so repeated calls are no-ops.
+func nestedDockerScript() string {
+	d := mountRootfs + "/var/lib/docker"
+	return "set -e; d=" + quoteShell(d) + `; mkdir -p "$d" ` + quoteShell(mountDocker) +
+		`; grep -qs " $d " /proc/mounts || mount --bind ` + quoteShell(mountDocker) + ` "$d"`
+}
+
+// PrepareNestedDocker implements sandbox.NestedDockerBackend.
+func (db *DockerBackend) PrepareNestedDocker(ctx context.Context, sessionID string) error {
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "exec", containerName(sessionID), "sh", "-c", nestedDockerScript()); err != nil {
+		return fmt.Errorf("sandbox/docker: prepare nested docker: %w", err)
+	}
+	return nil
+}
+
+var _ sandbox.SessionDataBackend = (*DockerBackend)(nil)
+
+// PrepareSessionData implements sandbox.SessionDataBackend: binds the
+// session-data folder of the -overlay volume onto
+// <rootfs>/astonish/session-data. Idempotent.
+func (db *DockerBackend) PrepareSessionData(ctx context.Context, sessionID string) error {
+	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "exec", containerName(sessionID), "sh", "-c", sandbox.SessionDataBindScript(mountSessionData, mountRootfs)); err != nil {
+		return fmt.Errorf("sandbox/docker: prepare session data: %w", err)
 	}
 	return nil
 }

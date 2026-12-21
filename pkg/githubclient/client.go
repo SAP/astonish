@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -247,4 +248,94 @@ func (c *Client) GetRepo(ctx context.Context, owner, name string) (*Repo, error)
 		return nil, err
 	}
 	return &r, nil
+}
+
+// ListRepos returns the first page (up to 100, most recently updated) of
+// repositories the token can access: for a user owner, those it owns,
+// collaborates on or reaches through an organization; for an org, the
+// org's repositories.
+func (c *Client) ListRepos(ctx context.Context, owner string, isUser bool) ([]Repo, error) {
+	path := "/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page=100"
+	if !isUser {
+		path = "/orgs/" + url.PathEscape(owner) + "/repos?per_page=100&sort=updated"
+	}
+	var out []Repo
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// PullRef is one side (head or base) of a pull request.
+type PullRef struct {
+	Ref string `json:"ref"`
+}
+
+// Pull is a GitHub pull request.
+type Pull struct {
+	Number  int     `json:"number"`
+	Title   string  `json:"title"`
+	HTMLURL string  `json:"html_url"`
+	State   string  `json:"state"` // "open" | "closed"
+	Merged  bool    `json:"merged"`
+	Draft   bool    `json:"draft"`
+	Head    PullRef `json:"head"`
+	Base    PullRef `json:"base"`
+}
+
+// NewPull describes a pull request to open.
+type NewPull struct {
+	Head  string `json:"head"`
+	Base  string `json:"base"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Draft bool   `json:"draft,omitempty"`
+}
+
+func repoPath(owner, name string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+}
+
+// CreatePull opens a pull request from head into base.
+func (c *Client) CreatePull(ctx context.Context, owner, name, head, base, title, body string) (*Pull, error) {
+	return c.OpenPull(ctx, owner, name, NewPull{Head: head, Base: base, Title: title, Body: body})
+}
+
+// OpenPull opens the pull request described by np (optionally as a draft).
+func (c *Client) OpenPull(ctx context.Context, owner, name string, np NewPull) (*Pull, error) {
+	var p Pull
+	if err := c.do(ctx, http.MethodPost, repoPath(owner, name)+"/pulls", np, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// GetPull returns pull request number, or ErrNotFound.
+func (c *Client) GetPull(ctx context.Context, owner, name string, number int) (*Pull, error) {
+	var p Pull
+	if err := c.do(ctx, http.MethodGet, repoPath(owner, name)+"/pulls/"+strconv.Itoa(number), nil, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ListPulls lists pull requests filtered by head ("owner:branch") and state
+// ("open", "closed" or "all"); empty filters are omitted.
+func (c *Client) ListPulls(ctx context.Context, owner, name, head, state string) ([]Pull, error) {
+	q := url.Values{}
+	if head != "" {
+		q.Set("head", head)
+	}
+	if state != "" {
+		q.Set("state", state)
+	}
+	path := repoPath(owner, name) + "/pulls"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var out []Pull
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

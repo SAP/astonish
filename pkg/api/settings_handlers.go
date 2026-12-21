@@ -158,9 +158,11 @@ type ProviderSettings struct {
 // AppSettingsResponse is the response for GET /api/settings/config
 type AppSettingsResponse struct {
 	// BotsUIEnabled is installation-wide UI presentation only, not a tenant policy.
-	BotsUIEnabled bool               `json:"bots_ui_enabled"`
-	General       GeneralSettings    `json:"general"`
-	Providers     []ProviderSettings `json:"providers"`
+	BotsUIEnabled bool `json:"bots_ui_enabled"`
+	// CodeCloudEnabled is the installation-wide Code Cloud feature flag.
+	CodeCloudEnabled bool               `json:"code_cloud_enabled"`
+	General          GeneralSettings    `json:"general"`
+	Providers        []ProviderSettings `json:"providers"`
 }
 
 // UpdateAppSettingsRequest is the request for PUT /api/settings/config
@@ -213,7 +215,8 @@ func GetSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := AppSettingsResponse{
-		BotsUIEnabled: cfg.Features.IsBotsUIEnabled(),
+		BotsUIEnabled:    cfg.Features.IsBotsUIEnabled(),
+		CodeCloudEnabled: cfg.Features.IsCodeCloudEnabled(),
 		General: GeneralSettings{
 			DefaultProvider:            cfg.General.DefaultProvider,
 			DefaultProviderDisplayName: provider.GetProviderDisplayName(cfg.General.DefaultProvider),

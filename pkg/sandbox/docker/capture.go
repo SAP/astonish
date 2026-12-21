@@ -17,14 +17,28 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
-// captureUpperToHost streams `tar -cf -` of the overlay upper out of the
+// captureUpperToHostExcluding streams `tar -cf -` of the overlay upper out of the
 // container and extracts it on the host LayersDir (APFS/ext4), hashing the
 // tar stream in one pass.
 //
 // Doing this on the host avoids writing hundreds of thousands of files
 // through Colima virtiofs from inside the VM, which is what stalled and
 // then killed in-container capture.
-func (db *DockerBackend) captureUpperToHost(ctx context.Context, cname string, copied *atomic.Int64) (*sandbox.TemplateArtifact, error) {
+func (db *DockerBackend) captureUpperToHostExcluding(ctx context.Context, cname string, copied *atomic.Int64, exclude []string) (*sandbox.TemplateArtifact, error) {
+	return db.captureUpper(ctx, cname, copied, exclude)
+}
+
+// captureTarArgs builds the in-container tar argv for capturing the
+// overlay upper, skipping the given root-relative paths.
+func captureTarArgs(cname string, exclude []string) []string {
+	args := []string{"exec", cname, "tar", "--numeric-owner", "-C", mountUpper}
+	for _, e := range exclude {
+		args = append(args, "--exclude=./"+e)
+	}
+	return append(args, "-cf", "-", ".")
+}
+
+func (db *DockerBackend) captureUpper(ctx context.Context, cname string, copied *atomic.Int64, exclude []string) (*sandbox.TemplateArtifact, error) {
 	builderID := fmt.Sprintf("%d", time.Now().UnixNano())
 	staging := filepath.Join(db.cfg.LayersDir, "__staging-"+builderID)
 	rootfs := filepath.Join(staging, "rootfs")
@@ -38,9 +52,7 @@ func (db *DockerBackend) captureUpperToHost(ctx context.Context, cname string, c
 		}
 	}()
 
-	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath,
-		"exec", cname,
-		"tar", "--numeric-owner", "-C", mountUpper, "-cf", "-", ".")
+	cmd := exec.CommandContext(ctx, db.cfg.ContainerRuntimePath, captureTarArgs(cname, exclude)...) // #nosec G204 -- fixed runtime binary, validated excludes
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -120,7 +132,13 @@ func extractOverlayTar(r io.Reader, dest string) error {
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, tarFileMode(hdr)); err != nil {
+			mode := tarDirMode(hdr)
+			if err := os.MkdirAll(target, mode); err != nil {
+				return err
+			}
+			// MkdirAll keeps an existing dir's mode; apply the entry's mode
+			// (still owner-writable) so the later entry for it is honored.
+			if err := os.Chmod(target, mode); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
@@ -215,6 +233,18 @@ func tarFileMode(hdr *tar.Header) os.FileMode {
 		return 0o644
 	}
 	return mode
+}
+
+// tarDirMode is a directory entry's mode, always owner rwx. Read-only
+// directories (the Go module cache is 0555) would otherwise make the host
+// extract fail writing their children, and the host user could not remove
+// the staging dir or the layer later. Container root ignores the owner bits.
+func tarDirMode(hdr *tar.Header) os.FileMode {
+	mode := os.FileMode(hdr.Mode) & 0o777
+	if mode == 0 {
+		mode = 0o755
+	}
+	return mode | 0o700
 }
 
 func tarSafePath(root, name string) (string, error) {

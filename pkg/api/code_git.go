@@ -145,26 +145,35 @@ func codeCommitAndBundle(ctx context.Context, backend sandbox.Backend, sessionID
 			Command: []string{"rm", "-f", codePublishBundlePath},
 		})
 	}()
-
-	rc, err := backend.PullFile(ctx, sessionID, codePublishBundlePath)
+	bundlePath, err = codePullBundle(ctx, backend, sessionID, codePublishBundlePath)
 	if err != nil {
-		return "", "", fmt.Errorf("pull bundle: %w", err)
+		return "", "", err
+	}
+	return bundlePath, commitSHA, nil
+}
+
+// codePullBundle copies a bundle file out of the container into a host temp
+// file (caller removes it with os.Remove).
+func codePullBundle(ctx context.Context, backend sandbox.Backend, sessionID, remotePath string) (string, error) {
+	rc, err := backend.PullFile(ctx, sessionID, remotePath)
+	if err != nil {
+		return "", fmt.Errorf("pull bundle: %w", err)
 	}
 	defer rc.Close()
 	f, err := codeBundleTempFile()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if _, err := io.Copy(f, rc); err != nil {
 		f.Close()
 		os.Remove(f.Name())
-		return "", "", fmt.Errorf("write bundle: %w", err)
+		return "", fmt.Errorf("write bundle: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(f.Name())
-		return "", "", fmt.Errorf("write bundle: %w", err)
+		return "", fmt.Errorf("write bundle: %w", err)
 	}
-	return f.Name(), commitSHA, nil
+	return f.Name(), nil
 }
 
 // codeTail returns the trailing codeGitErrTailBytes of the first non-empty
@@ -191,10 +200,14 @@ func codeScrub(s, token string) string {
 // codeHostGitEnv prepares an isolated git environment in a fresh 0700 temp
 // dir. The returned cleanup removes the dir (and the askpass script).
 type codeHostGitEnv struct {
-	git   string
-	dir   string
-	env   []string
-	token string
+	git string
+	dir string
+	// env is used for every git command; it only allows https remotes
+	// (codeHostGitProtocolEnv). localEnv additionally allows the file
+	// transport and is used only to clone the daemon's own bundle files.
+	env      []string
+	localEnv []string
+	token    string
 }
 
 const codeAskpassScript = "#!/bin/sh\ncase \"$1\" in *sername*) echo x-access-token;; *) printf '%s' \"$ASTONISH_GIT_PASSWORD\";; esac\n"
@@ -238,14 +251,51 @@ func newCodeHostGitEnv(token string) (*codeHostGitEnv, func(), error) {
 		"GIT_ASKPASS="+askpass,
 		"ASTONISH_GIT_PASSWORD="+token,
 	)
-	return &codeHostGitEnv{git: git, dir: dir, env: env, token: token}, cleanup, nil
+	base := env
+	env = append(append([]string(nil), base...), codeHostGitProtocolEnv(codeGitAllowFile)...)
+	localEnv := append(append([]string(nil), base...), codeHostGitProtocolEnv(true)...)
+	return &codeHostGitEnv{git: git, dir: dir, env: env, localEnv: localEnv, token: token}, cleanup, nil
+}
+
+// codeHostGitProtocolEnv restricts host-side git to https remotes (plus http
+// when the test-only codeGitAllowHTTP is set, and file when allowFile), so a
+// hostile clone URL cannot make the daemon use ext::, ssh, file or other
+// transports. protocol.file.allow also covers plain local paths.
+func codeHostGitProtocolEnv(allowFile bool) []string {
+	protos := "https"
+	if codeGitAllowHTTP {
+		protos += ":http"
+	}
+	fileAllow := "never"
+	if allowFile {
+		protos += ":file"
+		fileAllow = "always"
+	}
+	return []string{
+		"GIT_ALLOW_PROTOCOL=" + protos,
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=protocol.file.allow",
+		"GIT_CONFIG_VALUE_0=" + fileAllow,
+	}
+}
+
+// cloneLocalBundle bare-clones a bundle file the daemon itself wrote into
+// repo. Cloning a bundle uses git's file transport, so this one command runs
+// with file allowed; every command that talks to a remote uses g.env.
+func (g *codeHostGitEnv) cloneLocalBundle(ctx context.Context, bundlePath, repo string) error {
+	_, err := g.runEnv(ctx, g.localEnv, "clone", "-q", "--bare", bundlePath, repo)
+	return err
 }
 
 // run executes git with the isolated env and returns trimmed stdout. Errors
 // carry a token-scrubbed stderr tail.
 func (g *codeHostGitEnv) run(ctx context.Context, args ...string) (string, error) {
+	return g.runEnv(ctx, g.env, args...)
+}
+
+func (g *codeHostGitEnv) runEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, g.git, args...)
-	cmd.Env = g.env
+	cmd.Env = env
 	cmd.Dir = g.dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -283,7 +333,7 @@ func codeHostPush(ctx context.Context, bundlePath, cloneURL, branch, token strin
 	}()
 
 	repo := filepath.Join(g.dir, "repo.git")
-	if _, err := g.run(ctx, "clone", "-q", "--bare", bundlePath, repo); err != nil {
+	if err := g.cloneLocalBundle(ctx, bundlePath, repo); err != nil {
 		return err
 	}
 	sha, rerr := g.run(ctx, "-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}")
@@ -340,12 +390,116 @@ func codeHostFetchBundle(ctx context.Context, cloneURL, branch, token string) (b
 	}
 	out := f.Name()
 	_ = f.Close()
-	if _, err := g.run(ctx, "-C", repo, "bundle", "create", "-q", out, "refs/heads/"+branch); err != nil {
+	// Point HEAD at the branch and include it, so cloning the bundle (the
+	// env builder does) checks the branch out instead of an empty tree.
+	if _, err := g.run(ctx, "-C", repo, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+		os.Remove(out)
+		return "", "", err
+	}
+	if _, err := g.run(ctx, "-C", repo, "bundle", "create", "-q", out, "HEAD", "refs/heads/"+branch); err != nil {
 		// Older git lacks `bundle create -q`; retry without it.
-		if _, err2 := g.run(ctx, "-C", repo, "bundle", "create", out, "refs/heads/"+branch); err2 != nil {
+		if _, err2 := g.run(ctx, "-C", repo, "bundle", "create", out, "HEAD", "refs/heads/"+branch); err2 != nil {
 			os.Remove(out)
 			return "", "", err2
 		}
 	}
 	return out, sha, nil
+}
+
+// codeHostRemoteHeadFn is the test seam for codeHostRemoteHead.
+var codeHostRemoteHeadFn = codeHostRemoteHead
+
+// codeHostRemoteHead returns the tip sha of branch at cloneURL via
+// `git ls-remote` on the host (askpass auth, token scrubbed from errors).
+func codeHostRemoteHead(ctx context.Context, cloneURL, branch, token string) (string, error) {
+	if cloneURL == "" || branch == "" {
+		return "", errors.New("clone URL and branch are required")
+	}
+	g, cleanup, err := newCodeHostGitEnv(token)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	out, err := g.run(ctx, "-c", "credential.helper=", "ls-remote", cloneURL, "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == "refs/heads/"+branch && codeHexSHARe.MatchString(f[0]) {
+			return f[0], nil
+		}
+	}
+	return "", fmt.Errorf("branch %s not found", branch)
+}
+
+// codeBundleFileLimit bounds a single file read from a bundle (1 MiB).
+const codeBundleFileLimit = 1 << 20
+
+// codeBundleFilesFn is the test seam for codeBundleFiles.
+var codeBundleFilesFn = codeBundleFiles
+
+// codeBundleFiles bare-clones bundlePath into a 0700 temp dir on the host and
+// returns the set of tracked paths at HEAD, a reader for HEAD:<path>
+// (limited to 1 MiB) and a cleanup func that removes the clone. No
+// credentials are involved: the bundle is local.
+func codeBundleFiles(ctx context.Context, bundlePath string) (map[string]bool, func(string) ([]byte, error), func(), error) {
+	noop := func() {}
+	if bundlePath == "" {
+		return nil, nil, noop, errors.New("bundle path is required")
+	}
+	g, cleanup, err := newCodeHostGitEnv("")
+	if err != nil {
+		return nil, nil, noop, err
+	}
+	repo := filepath.Join(g.dir, "repo.git")
+	if err := g.cloneLocalBundle(ctx, bundlePath, repo); err != nil {
+		cleanup()
+		return nil, nil, noop, err
+	}
+	head := "HEAD"
+	if _, err := g.run(ctx, "-C", repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err != nil {
+		heads, herr := g.run(ctx, "-C", repo, "for-each-ref", "--format=%(refname)", "refs/heads")
+		if herr != nil || strings.TrimSpace(heads) == "" {
+			cleanup()
+			return nil, nil, noop, errors.New("bundle contains no commits")
+		}
+		head = strings.Fields(heads)[0]
+	}
+	listing, err := g.run(ctx, "-C", repo, "ls-tree", "-r", "--name-only", head)
+	if err != nil {
+		cleanup()
+		return nil, nil, noop, err
+	}
+	files := map[string]bool{}
+	for _, line := range strings.Split(listing, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			files[line] = true
+		}
+	}
+	read := func(path string) ([]byte, error) {
+		if !files[path] {
+			return nil, os.ErrNotExist
+		}
+		cmd := exec.CommandContext(ctx, g.git, "-C", repo, "show", head+":"+path)
+		cmd.Env = g.env
+		cmd.Dir = g.dir
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		b, rerr := io.ReadAll(io.LimitReader(stdout, codeBundleFileLimit))
+		_, _ = io.Copy(io.Discard, stdout)
+		werr := cmd.Wait()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if werr != nil {
+			return nil, fmt.Errorf("git show %s: %w", path, werr)
+		}
+		return b, nil
+	}
+	return files, read, cleanup, nil
 }

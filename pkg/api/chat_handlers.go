@@ -357,6 +357,9 @@ type StudioChatRuntimeRequest struct {
 	// NativeTools are daemon-side tools composed into the runtime (Code
 	// Cloud git_push/git_pull). They run in-process, not in the sandbox.
 	NativeTools []tool.Tool
+	// Secrets are Code Cloud project secret values pushed into the session
+	// (label -> value), registered on the chat redactor.
+	Secrets map[string]string
 }
 
 type StudioChatRuntime struct {
@@ -1567,7 +1570,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			SessionService: sessionService, SessionID: sessionID, UserID: userID, AppName: effectiveApp,
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
-			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID),
+			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID, &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
+			Secrets:     codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, sessionID),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup
@@ -1600,12 +1604,22 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if codeCloud {
+		// A turn is activity: the idle sweep never pauses a working session.
+		codeTurnActivity(r, sessionID, runner.IsDone)
 		runner.InjectGraphPlanMode(req.GraphPlanMode)
 		kind := sandbox.BackendKind("")
 		if requestConfig != nil {
 			kind = sandbox.BackendKind(requestConfig.Sandbox.BackendKind())
 		}
-		runner.InjectSessionContext(CodeCloudSystemContext(CodeCloudWorkspaceFor(kind)))
+		ws := CodeCloudWorkspaceFor(kind)
+		sessionCtx := CodeCloudSystemContext(ws)
+		if hint := codeSessionDataHint(comp.SandboxPool); hint != "" {
+			sessionCtx += "\n" + hint
+		}
+		if setup := codeCloudSetupSessionContext(r, sessionID, ws, codeDockerCapable(comp.SandboxPool)); setup != "" {
+			sessionCtx += "\n\n" + setup
+		}
+		runner.InjectSessionContext(sessionCtx)
 	}
 
 	// Construction must supply verification before the runtime becomes authority.
@@ -2543,7 +2557,7 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 
 // codeCloudNativeTools builds the daemon-side git tools for a Code Cloud
 // turn. Failures only drop the tools (the agent then has no push path).
-func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNodePool, sessionID string) []tool.Tool {
+func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNodePool, sessionID string, checklist *codeChecklistSink) []tool.Tool {
 	if !codeCloud || pool == nil {
 		return nil
 	}
@@ -2552,5 +2566,20 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 		slog.Warn("code git tools", "session", sessionID, "error", err)
 		return nil
 	}
-	return ts
+	setup := codeSetupTools(r, pool, sessionID)
+	if len(setup) > 0 {
+		// Setup sessions never push themselves: Save as environment commits,
+		// pushes the session's branch and opens the pull request.
+		kept := ts[:0]
+		for _, t := range ts {
+			if t.Name() != "git_push" && t.Name() != "git_create_pr" {
+				kept = append(kept, t)
+			}
+		}
+		ts = kept
+	}
+	ts = append(ts, setup...)
+	ts = append(ts, codeChecklistTools(r, sessionID, checklist)...)
+	ts = append(ts, codeDockerTools(r, pool, sessionID)...)
+	return append(ts, codeServiceTools(r, pool, sessionID)...)
 }

@@ -60,7 +60,9 @@ func TestCodeProjectSessionEnvUnavailableNoDefaultLaunch(t *testing.T) {
 		t.Fatalf("project session = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
-	if s.Status != CodeSessionError || !strings.Contains(s.Error, "Env v1") {
+	waitCodeStartup(t, s.ID)
+	s = decodeCodeSession(t, env.do(t, http.MethodGet, "/api/code/sessions/"+s.ID, nil))
+	if s.Status != CodeSessionError || !strings.Contains(s.Error, "Env v1") || s.Startup == nil || s.Startup.FailedStep != CodeStartupContainer {
 		t.Fatalf("session with unavailable env = %+v", s)
 	}
 	for _, c := range env.backend.CreateSessionCalls()[before:] {

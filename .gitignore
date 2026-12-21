@@ -105,3 +105,9 @@ webhook
 
 .opencode/
 graphify-out/
+
+# Generated review/report artifacts (never commit)
+.archify/
+
+# Leftover t.TempDir-style directories from tests run with a relative TMPDIR
+pkg/**/Test*[0-9]/

@@ -41,6 +41,8 @@ interface TopBarProps {
   teams?: { slug: string, name: string }[] | null
   onTeamChange?: (teamSlug: string) => void
   onLogout?: () => void
+  /** Code Cloud feature flag: the Code tab is hidden while it is off. */
+  codeCloudEnabled?: boolean
 }
 
 interface NavItem {
@@ -54,7 +56,7 @@ const primaryNavItems: NavItem[] = [
   { view: 'canvas', label: 'Flows', Icon: Grid },
 ]
 
-const secondaryNavItems: NavItem[] = [
+const secondaryNavItemsAll: NavItem[] = [
   { view: 'fleet', label: 'Fleet', Icon: Rocket },
   { view: 'drill', label: 'Drill', Icon: Crosshair },
   { view: 'apps', label: 'Apps', Icon: AppWindow },
@@ -62,11 +64,16 @@ const secondaryNavItems: NavItem[] = [
   { view: 'code', label: 'Code', Icon: Code2 },
 ]
 
-const allCoreNavItems: NavItem[] = [
+const allCoreNavItemsAll: NavItem[] = [
   ...primaryNavItems,
-  ...secondaryNavItems,
+  ...secondaryNavItemsAll,
   { view: 'settings', label: 'Settings', Icon: Settings },
 ]
+
+/** Drops the Code tab unless the Code Cloud feature flag is on. */
+export function visibleNavItems(items: NavItem[], codeCloudEnabled: boolean): NavItem[] {
+  return codeCloudEnabled ? items : items.filter(item => item.view !== 'code')
+}
 
 const BP_MD = 768
 const BP_LG = 1024
@@ -94,9 +101,11 @@ function useBreakpointTier(): 'sm' | 'md' | 'lg' {
   return tier
 }
 
-export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultProvider, defaultModel, currentView, onNavigate, sandboxStatus, isPlatformMode, user, org, orgs, onOrgSwitch, activeTeam, teams, onTeamChange, onLogout }: TopBarProps) {
+export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultProvider, defaultModel, currentView, onNavigate, sandboxStatus, isPlatformMode, user, org, orgs, onOrgSwitch, activeTeam, teams, onTeamChange, onLogout, codeCloudEnabled = false }: TopBarProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const tier = useBreakpointTier()
+  const secondaryNavItems = visibleNavItems(secondaryNavItemsAll, codeCloudEnabled)
+  const allCoreNavItems = visibleNavItems(allCoreNavItemsAll, codeCloudEnabled)
   const moreItems: NavItem[] = tier === 'md' ? secondaryNavItems : []
   const showMore = moreItems.length > 0
   const isMoreActive = moreItems.some(item => item.view === currentView)

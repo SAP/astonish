@@ -2,16 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, FolderGit2, GitBranch, Loader2, Lock, Plus, RotateCcw, Square, Trash2, X } from 'lucide-react'
 
 import {
-  CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject, retryCodeProject,
-  type CodeProject, type CodeSession,
+  CodeApiError, cancelCodeProject, createProjectSession, deleteCodeProject, getCodeProject,
+  missingSecretsReason, retryCodeProject, startSetupStep,
+  type CodeProject, type CodeProjectSecrets, type CodeSession, type CodeSetupStepId,
 } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
 import { buildPath } from '@/hooks/useHashRouter'
+import EnvVersionsCard from './EnvVersionsCard'
+import ProjectResources from './ProjectResources'
+import ProjectSecrets, { PROJECT_SECRETS_ANCHOR } from './ProjectSecrets'
 import PublishPipeline from './PublishPipeline'
-import { formatBytes } from './projectFormat'
+import SetupSteps from './SetupSteps'
+import { safeHttpUrl } from './safeUrl'
+import { setPendingTurn } from './pendingTurn'
 
 export interface ProjectViewProps {
   projectId: string
@@ -35,15 +40,26 @@ function isNotFound(err: unknown): boolean {
   return err instanceof Error && /not found/i.test(err.message)
 }
 
-/** Project page: repo header, publish pipeline, env summary and sessions. */
+/** Project page: repo header, setup steps, environment pipeline, env versions and sessions. */
 export default function ProjectView({ projectId, onNavigate, sessions = [], onChanged }: ProjectViewProps) {
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [retrying, setRetrying] = useState(false)
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState<null | 'cancel' | 'delete'>(null)
+  const [startingStep, setStartingStep] = useState<CodeSetupStepId | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Required secrets the caller is missing (from the Secrets card or a 412).
+  const [missingSecrets, setMissingSecrets] = useState<string[]>([])
   const alive = useRef(true)
+  const onSecrets = useCallback((s: CodeProjectSecrets) => { if (alive.current) setMissingSecrets(s.missing) }, [])
+  const errorText = (err: unknown): string => {
+    if (err instanceof CodeApiError && err.missingSecrets?.length) {
+      setMissingSecrets(err.missingSecrets)
+      return missingSecretsReason(err.missingSecrets)
+    }
+    return err instanceof Error ? err.message : String(err)
+  }
 
   useEffect(() => {
     alive.current = true
@@ -66,12 +82,12 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
     void fetchProject()
   }, [fetchProject])
 
-  const publishing = load.kind === 'ready' && load.project.status === 'publishing'
+  const polling = load.kind === 'ready' && load.project.status === 'publishing'
   useEffect(() => {
-    if (!publishing) return
+    if (!polling) return
     const timer = window.setInterval(() => { void fetchProject() }, POLL_MS)
     return () => window.clearInterval(timer)
-  }, [publishing, fetchProject])
+  }, [polling, fetchProject])
 
   const retry = async () => {
     setRetrying(true)
@@ -101,6 +117,21 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
     }
   }
 
+  const startStep = async (step: CodeSetupStepId) => {
+    setStartingStep(step)
+    setActionError(null)
+    try {
+      const { session, kickoff } = await startSetupStep(projectId, step)
+      setPendingTurn({ sessionId: session.id, text: kickoff, mode: 'normal', autoApprove: false })
+      onChanged?.()
+      onNavigate(buildPath('code', { sessionId: session.id }))
+    } catch (err) {
+      if (alive.current) setActionError(errorText(err))
+    } finally {
+      if (alive.current) setStartingStep(null)
+    }
+  }
+
   const remove = async () => {
     setBusy('delete')
     setActionError(null)
@@ -125,7 +156,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
       onChanged?.()
       onNavigate(buildPath('code', { sessionId: created.id }))
     } catch (err) {
-      if (alive.current) setActionError(err instanceof Error ? err.message : String(err))
+      if (alive.current) setActionError(errorText(err))
     } finally {
       if (alive.current) setCreating(false)
     }
@@ -163,7 +194,10 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
   const { project } = load
   const titles = new Map(sessions.map(s => [s.id, s.title]))
   const hasEnv = project.currentEnv > 0
-  const ready = project.status === 'ready' && hasEnv
+  const canCreate = hasEnv || !!project.cloneUrl
+  const secretsBlocked = missingSecrets.length > 0 ? missingSecretsReason(missingSecrets) : undefined
+  const createBlocked = !canCreate ? 'Available once the repository is created' : secretsBlocked
+  const hasPipeline = (project.steps ?? []).length > 0
 
   return (
     <div className="h-full min-h-0 overflow-y-auto">
@@ -177,13 +211,16 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
               {project.private ? 'Private' : 'Public'}
             </Badge>
             <Badge variant={hasEnv ? 'secondary' : 'outline'} data-testid="project-env-badge">
-              {hasEnv ? `Env v${project.currentEnv}` : project.status === 'failed' ? 'no env' : 'building…'}
+              {hasEnv ? `Env v${project.currentEnv}` : project.status === 'publishing' ? 'building…' : 'no environment yet'}
             </Badge>
+            <span className="text-xs text-muted-foreground" data-testid="project-source">
+              {project.source === 'import' ? 'imported' : 'published from a session'}
+            </span>
             <span className="ml-auto inline-flex items-center gap-1">
               {project.status === 'publishing' && (
                 <Button size="sm" variant="outline" onClick={() => { void cancel() }} disabled={busy !== null}>
                   {busy === 'cancel' ? <Loader2 className="animate-spin" aria-hidden /> : <Square aria-hidden />}
-                  Cancel publishing
+                  Cancel pipeline
                 </Button>
               )}
               {confirmDelete ? (
@@ -205,40 +242,79 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
           </div>
           {confirmDelete && (
             <p className="text-xs text-muted-foreground" data-testid="project-delete-note">
-              {project.status === 'publishing' ? 'Publishing is stopped first. ' : ''}
+              {project.status === 'publishing' ? 'The running pipeline is stopped first. ' : ''}
               Removes the project and its environment versions from Astonish. The GitHub repository is not deleted, and the origin session becomes a standalone session.
             </p>
           )}
-          {project.repoUrl && (
-            <a href={project.repoUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline">
+          {project.repoUrl && (safeHttpUrl(project.repoUrl) ? (
+            <a href={safeHttpUrl(project.repoUrl)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline">
               <GitBranch className="size-3.5" aria-hidden />
               {project.repoOwner}/{project.repoName}
               <ExternalLink className="size-3" aria-hidden />
             </a>
-          )}
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+              <GitBranch className="size-3.5" aria-hidden />
+              {project.repoOwner}/{project.repoName}
+            </span>
+          ))}
         </header>
 
-        <section className="space-y-3">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Environment pipeline</h2>
-          <PublishPipeline project={project} onRetry={() => { void retry() }} retrying={retrying} />
-          {ready && project.env && (
-            <p className="text-sm text-foreground" data-testid="project-env-summary">
-              Env v{project.env.version} ready · {formatBytes(project.env.sizeBytes)}
-              {project.env.provenAt ? ` · proven ${formatTimeAgo(project.env.provenAt)}` : ''}
-            </p>
-          )}
-          {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
-        </section>
+        <SetupSteps
+          project={project}
+          onStart={step => { void startStep(step) }}
+          onOpenSession={id => onNavigate(buildPath('code', { sessionId: id }))}
+          starting={startingStep}
+          blockedReason={secretsBlocked}
+          blockedTarget={PROJECT_SECRETS_ANCHOR}
+        />
+        {!hasPipeline && actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+
+        {hasPipeline && (
+          <section className="space-y-3">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Environment pipeline</h2>
+            {project.reason && project.status === 'publishing' && (
+              <p className="text-xs text-muted-foreground" data-testid="project-run-reason">Reason: {project.reason}</p>
+            )}
+            {project.pushError && project.status !== 'publishing' && project.pipeline !== 'environment' && (
+              <p className="text-xs text-muted-foreground" data-testid="project-push-error">
+                Not pushed to GitHub: {project.pushError}. The environment was built from the session's own commit.
+              </p>
+            )}
+            <PublishPipeline project={project} onRetry={() => { void retry() }} retrying={retrying} />
+            {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
+          </section>
+        )}
+
+        {project.behind && hasEnv && (
+          <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" data-testid="project-behind" role="status">
+            Default branch has moved since Env v{project.currentEnv}. New sessions use the latest code; save a new environment if dependencies changed.
+          </p>
+        )}
+
+        <EnvVersionsCard project={project} />
+
+        <ProjectResources
+          project={project}
+          onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
+        />
+
+        <ProjectSecrets projectId={project.id} onChange={onSecrets} />
 
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sessions</h2>
-            <Button size="sm" onClick={() => { void newSession() }} disabled={!hasEnv || creating} title={hasEnv ? undefined : 'Available after the first environment is proven'}>
+            <Button size="sm" onClick={() => { void newSession() }} disabled={!!createBlocked || creating} title={createBlocked}>
               {creating ? <Loader2 className="animate-spin" aria-hidden /> : <Plus aria-hidden />}
               New session
             </Button>
           </div>
-          {!hasEnv && <p className="text-xs text-muted-foreground">Available after the first environment is proven</p>}
+          {createBlocked && (
+            <p className="text-xs text-muted-foreground" data-testid="project-create-blocked">
+              {createBlocked}
+              {secretsBlocked && canCreate && <> — <button type="button" className="font-medium text-primary hover:underline" onClick={() => document.getElementById(PROJECT_SECRETS_ANCHOR)?.scrollIntoView({ behavior: 'smooth' })}>Required secrets</button></>}
+            </p>
+          )}
           {(project.sessions ?? []).length === 0 ? (
             <p className="text-xs text-muted-foreground">No sessions yet.</p>
           ) : (

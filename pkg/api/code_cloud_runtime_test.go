@@ -51,7 +51,7 @@ func TestCodeCloudRunnerSetsGraphPlanOverrides(t *testing.T) {
 	if !strings.Contains(po.SessionContext, agent.GraphPlanModeSystemContext) {
 		t.Fatal("graph plan system context missing")
 	}
-	if !strings.Contains(po.SessionContext, "/root/workspace/.astonish/start-services.sh") {
+	if !strings.Contains(po.SessionContext, "make_targets") || strings.Contains(po.SessionContext, "start-services") {
 		t.Fatal("code cloud context missing")
 	}
 	if strings.Index(po.SessionContext, "caller") > strings.Index(po.SessionContext, "GRAPH-OPTIMIZED") {

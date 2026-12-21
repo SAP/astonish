@@ -1138,6 +1138,27 @@ func Run(cfg RunConfig) error {
 	// fleet session metadata is written to the file-based store instead.
 	var fleetSessionStore store.SessionStore
 
+	// Code Cloud refresh loop: records each project's default-branch tip
+	// (remote SHA and check time) so the UI can show when an environment is
+	// behind; it never rebuilds. Only with the code_cloud feature flag (off
+	// by default).
+	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
+		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")
+		for _, w := range api.CodeCloudInsecureTestFlags() {
+			logger.Printf("[code-cloud] WARNING: %s is set — test-only, weakens GitHub/git protections; never set it in production", w)
+		}
+		if interval := codeCloudRefreshInterval(); interval > 0 {
+			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
+		}
+		// Code Cloud idle pause: stop containers of sessions nobody used for
+		// the idle limit (data is kept; Resume restarts them).
+		if limit := codeCloudIdleLimit(appCfg); limit > 0 && entStore != nil {
+			logger.Printf("[code-cloud] idle pause after %s (sweep every %s)", limit, codeCloudIdleSweepInterval(limit))
+			api.SetCodeCloudIdleLimit(limit)
+			go runCodeCloudIdle(ctx, codeCloudIdleDeps{teams: entStore.ListTeamSandboxStores, backend: backend, sweep: api.CodeCloudIdleSweep}, limit, log.Default())
+		}
+	}
+
 	if appCfg.Scheduler.IsSchedulerEnabled() && daemonMode != config.DaemonModeAPI {
 		schedulerStarted := time.Now()
 		// Platform mode: use the multi-tenant scheduler that iterates

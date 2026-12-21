@@ -399,11 +399,23 @@ func deleteTeamTemplateState(ctx context.Context, teamSlug string) string {
 // the package-level platformPGStoreInstance global.
 // Returns the layer ID that was decremented (empty if nothing to do).
 func deleteTeamTemplateStateWith(ctx context.Context, teamSlug string, templates store.SandboxTemplateStore, layers store.LayerStore) string {
-	templateSlug := "team-" + teamSlug
-	tpl, err := templates.GetBySlug(ctx, store.SandboxTemplateScopeTeam, teamSlug, templateSlug)
-	if err != nil || tpl == nil {
+	layerID, _ := deleteTemplateRowWith(ctx, store.SandboxTemplateScopeTeam, teamSlug, "team-"+teamSlug, templates, layers)
+	return layerID
+}
+
+// deleteTemplateRowWith removes the template row scope/ownerID/slug and,
+// only once the row is gone, decrements the ref_count of its top layer
+// (never @base). Returns the decremented layer ID (empty if nothing to do)
+// and an error when the row could not be read or deleted. A missing row is
+// not an error.
+func deleteTemplateRowWith(ctx context.Context, scope store.SandboxTemplateScope, ownerID, templateSlug string, templates store.SandboxTemplateStore, layers store.LayerStore) (string, error) {
+	tpl, err := templates.GetBySlug(ctx, scope, ownerID, templateSlug)
+	if err != nil {
+		return "", fmt.Errorf("get template %s: %w", templateSlug, err)
+	}
+	if tpl == nil {
 		// Nothing to clean up — template never saved or already deleted.
-		return ""
+		return "", nil
 	}
 
 	// Capture layer ID before deleting the row (FK is ON DELETE RESTRICT on
@@ -413,7 +425,7 @@ func deleteTeamTemplateStateWith(ctx context.Context, teamSlug string, templates
 	if err := templates.Delete(ctx, tpl.ID); err != nil {
 		slog.Warn("deleteTeamTemplateState: failed to delete template row",
 			"component", "team-template", "templateID", tpl.ID, "error", err)
-		return "" // Don't decrement ref if the row still exists.
+		return "", fmt.Errorf("delete template %s: %w", templateSlug, err) // Don't decrement ref if the row still exists.
 	}
 
 	// Decrement the layer's ref_count.
@@ -422,9 +434,9 @@ func deleteTeamTemplateStateWith(ctx context.Context, teamSlug string, templates
 			slog.Warn("deleteTeamTemplateState: failed to decrement layer ref_count",
 				"component", "team-template", "layer", *oldLayerID, "error", err)
 		}
-		return *oldLayerID
+		return *oldLayerID, nil
 	}
-	return ""
+	return "", nil
 }
 
 // reclaimLayerBytes checks whether a layer's ref_count has reached 0 and,
@@ -443,6 +455,14 @@ func reclaimLayerBytes(ctx context.Context, backend sandbox.Backend, layerID str
 	}
 	layers := platformBackend.SandboxLayers()
 	if layers == nil {
+		return
+	}
+	reclaimLayerBytesWith(ctx, backend, layers, layerID)
+}
+
+// reclaimLayerBytesWith is the testable core of reclaimLayerBytes.
+func reclaimLayerBytesWith(ctx context.Context, backend sandbox.Backend, layers store.LayerStore, layerID string) {
+	if layerID == "" || layerID == sandbox.BaseTemplateID || backend == nil || layers == nil {
 		return
 	}
 

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AlertCircle, Cloud, Loader2, RotateCcw, Sparkles } from 'lucide-react'
+import { AlertCircle, Cloud, Download, Loader2, RotateCcw, Sparkles } from 'lucide-react'
 
 import type { CodeProject } from '@/api/code'
 import { Button } from '@/components/ui/button'
@@ -24,9 +24,11 @@ export interface CodeHomeProps {
   onDismissError?: () => void
   /** Projects for the target picker (only those with a published env are offered). */
   projects?: CodeProject[]
+  /** Opens the Import repository page; the link is hidden when absent. */
+  onImport?: () => void
 }
 
-export default function CodeHome({ onStart, starting, error, onRetry, onDismissError, projects = [] }: CodeHomeProps) {
+export default function CodeHome({ onStart, starting, error, onRetry, onDismissError, projects = [], onImport }: CodeHomeProps) {
   const [text, setText] = useState('')
   const [projectId, setProjectId] = useState('')
   // Ignore a selection whose project disappeared or lost its env.
@@ -122,6 +124,17 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
             </button>
           ))}
         </div>
+
+        {onImport && (
+          <button
+            type="button"
+            onClick={onImport}
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground hover:underline"
+          >
+            <Download className="size-3.5" aria-hidden />
+            Have an existing repo? Import it as a project
+          </button>
+        )}
       </div>
     </div>
   )

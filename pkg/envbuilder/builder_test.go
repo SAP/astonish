@@ -3,10 +3,7 @@ package envbuilder
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -14,20 +11,6 @@ import (
 )
 
 const testToken = "gho_SuperSecretToken1234567890"
-
-// aliasMock adds the optional Docker AliasLayer capability to the mock.
-type aliasMock struct {
-	*mock.MockBackend
-	mu      sync.Mutex
-	aliases map[string]string
-}
-
-func (a *aliasMock) AliasLayer(name, layerID string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.aliases[name] = layerID
-	return nil
-}
 
 type scripted struct {
 	match  string
@@ -48,36 +31,12 @@ func script(m *mock.MockBackend, rules ...scripted) {
 	}
 }
 
-func writeBundle(t *testing.T) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "src.bundle")
-	if err := os.WriteFile(p, []byte("bundle-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-func testOptions(t *testing.T, b sandbox.Backend) Options {
-	r, err := ParseRecipe([]byte(`version: 1
-packages: [curl]
-install: ["npm ci"]
-build: ["npm run build"]
-ready: [{port: 5173, timeout_sec: 5}]
-env: {NODE_ENV: production}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
+func testOptions(b sandbox.Backend) Options {
 	return Options{
-		Backend:      b,
-		BaseChain:    []string{"@base"},
-		Workspace:    "/root/workspace",
-		BundlePath:   writeBundle(t),
-		RepoHTTPSURL: "https://github.com/acme/app.git",
-		Recipe:       r,
-		Forbidden:    []string{testToken},
-		Labels:       map[string]string{TemplateSlugLabel: "code-app-env-v1"},
-		TeamSlug:     "general",
+		Backend:   b,
+		Workspace: "/root/workspace",
+		Forbidden: []string{testToken},
+		TeamSlug:  "general",
 	}
 }
 
@@ -98,222 +57,105 @@ func indexOf(cmds []string, sub string) int {
 	return -1
 }
 
-func assertNoForbidden(t *testing.T, m *mock.MockBackend) {
-	t.Helper()
-	for _, c := range execScripts(m) {
-		if strings.Contains(c, testToken) {
-			t.Fatalf("forbidden substring in exec argv: %q", c)
-		}
-	}
-}
-
-func TestBuildRunsStepsAndCapturesAndDestroys(t *testing.T) {
+func TestProveSnapshotListsMakeTargets(t *testing.T) {
 	m := mock.New()
-	am := &aliasMock{MockBackend: m, aliases: map[string]string{}}
-	o := testOptions(t, am)
-	var logged []string
-	o.Log = func(step, line string) { logged = append(logged, step+": "+line) }
-
-	res, err := Build(context.Background(), o)
+	script(m, scripted{match: "make -pRrq", result: sandbox.ExecResult{Stdout: []byte("4\n")}})
+	res, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base", "l1"})
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("ProveSnapshot: %v\n%s", err, res.Log)
 	}
-	creates := m.CreateSessionCalls()
-	if len(creates) != 1 {
-		t.Fatalf("creates = %d", len(creates))
-	}
-	spec := creates[0].Spec
-	id := spec.SessionID
-	if !strings.HasPrefix(id, "envb-") || spec.Type != sandbox.SessionTypeChat || strings.Join(spec.LayerChain, ",") != "@base" {
-		t.Errorf("bad builder spec: %+v", spec)
-	}
-	if spec.Labels[PurposeLabel] != "code-env-builder" || spec.TeamSlug != "general" {
-		t.Errorf("labels/team: %+v", spec)
-	}
-
-	cmds := execScripts(m)
-	order := []string{"git clone /tmp/astonish-src.bundle", "apt-get install -y --no-install-recommends 'curl'", "npm ci", "npm run build", "-name '.env*'", "grep -rIlF", "rm -rf /tmp/astonish-*"}
-	last := -1
-	for _, s := range order {
-		i := indexOf(cmds, s)
-		if i < 0 || i <= last {
-			t.Fatalf("step %q missing or out of order (idx %d after %d)\n%v", s, i, last, cmds)
-		}
-		last = i
-	}
-	if !strings.Contains(cmds[indexOf(cmds, "git clone")], "remote set-url origin 'https://github.com/acme/app.git'") {
-		t.Errorf("origin not set: %s", cmds[0])
-	}
-	if !strings.Contains(cmds[indexOf(cmds, "npm ci")], "export NODE_ENV='production'; cd '/root/workspace' && npm ci") {
-		t.Errorf("install not env-exported/cd'd: %s", cmds[indexOf(cmds, "npm ci")])
-	}
-	assertNoForbidden(t, m)
-
-	pushes := m.PushFileCalls()
-	if len(pushes) != 2 || pushes[0].Path != "/tmp/astonish-src.bundle" || string(pushes[0].Content) != "bundle-bytes" {
-		t.Fatalf("pushes = %+v", pushes)
-	}
-	if pushes[1].Path != "/tmp/astonish-scan.pat" || !strings.Contains(string(pushes[1].Content), testToken) {
-		t.Errorf("pattern file not pushed: %+v", pushes[1])
-	}
-	if strings.Contains(cmds[indexOf(cmds, "grep -rIlF")], "rm -f /tmp/astonish-scan.pat") == false {
-		t.Error("pattern file not removed after scan")
-	}
-
-	if got := m.SaveSessionAsTemplateCalls(); len(got) != 1 || got[0] != id {
-		t.Errorf("save calls = %v", got)
-	}
-	layer := "mock-upper-" + id
-	if res.Artifact.LayerID != layer || strings.Join(res.Chain, ",") != "@base,"+layer {
-		t.Errorf("result chain = %v", res.Chain)
-	}
-	if am.aliases["code-app-env-v1"] != layer {
-		t.Errorf("alias not applied: %v", am.aliases)
-	}
-	if d := m.DestroySessionCalls(); len(d) != 1 || d[0] != id {
-		t.Errorf("builder not destroyed: %v", d)
-	}
-	if !strings.Contains(res.Log, "secret scan clean") || len(logged) == 0 {
-		t.Errorf("log missing: %q", res.Log)
-	}
-}
-
-func TestBuildFailsOnEnvFile(t *testing.T) {
-	m := mock.New()
-	script(m, scripted{match: "-name '.env*'", result: sandbox.ExecResult{Stdout: []byte("./.env\n")}})
-	o := testOptions(t, m)
-	res, err := Build(context.Background(), o)
-	if err == nil || !strings.Contains(err.Error(), "secret scan: .env files present") {
-		t.Fatalf("expected env-file failure, got %v", err)
-	}
-	var se *StepError
-	if !errors.As(err, &se) || se.Step != StepScan {
-		t.Errorf("not a scan StepError: %#v", err)
-	}
-	if len(m.SaveSessionAsTemplateCalls()) != 0 {
-		t.Error("captured despite failed scan")
+	if !strings.Contains(res.Log, "makefile: 4 targets") || len(res.Warnings) != 0 || len(res.Ports) != 0 {
+		t.Fatalf("res = %+v", res)
 	}
 	if len(m.DestroySessionCalls()) != 1 {
-		t.Error("builder not destroyed on failure")
-	}
-	if res == nil || res.Artifact != nil {
-		t.Errorf("unexpected result: %+v", res)
+		t.Fatal("prover not destroyed")
 	}
 }
 
-func TestBuildFailsOnForbiddenSubstring(t *testing.T) {
+func TestProveSnapshotNoMakefile(t *testing.T) {
 	m := mock.New()
-	// The install step echoes the token (as a misbehaving tool might) and
-	// the grep scan reports a hit.
-	script(m,
-		scripted{match: "npm ci", result: sandbox.ExecResult{Stdout: []byte("using " + testToken + "\n")}},
-		scripted{match: "grep -rIlF", result: sandbox.ExecResult{Stdout: []byte("/root/workspace/config.js\n")}},
-	)
-	o := testOptions(t, m)
-	res, err := Build(context.Background(), o)
-	if err == nil || !strings.Contains(err.Error(), "secret scan: credential material found") {
-		t.Fatalf("expected credential failure, got %v", err)
-	}
-	if strings.Contains(err.Error(), testToken) {
-		t.Fatal("token leaked into error")
-	}
-	if res == nil || strings.Contains(res.Log, testToken) {
-		t.Fatal("token leaked into log")
-	}
-	if !strings.Contains(res.Log, redactedMarker) {
-		t.Errorf("expected redaction marker in log: %q", res.Log)
-	}
-	assertNoForbidden(t, m)
-	if len(m.SaveSessionAsTemplateCalls()) != 0 || len(m.DestroySessionCalls()) != 1 {
-		t.Error("must not capture and must destroy builder")
-	}
-}
-
-func TestBuildStepErrorOnNonZeroExit(t *testing.T) {
-	m := mock.New()
-	script(m, scripted{match: "npm run build", result: sandbox.ExecResult{ExitCode: 2, Stderr: []byte("boom\n")}})
-	_, err := Build(context.Background(), testOptions(t, m))
-	var se *StepError
-	if !errors.As(err, &se) || se.Step != StepBuild || se.ExitCode != 2 || !strings.Contains(se.Tail, "boom") {
-		t.Fatalf("err = %#v", err)
-	}
-}
-
-func TestProveRunsStartAndReadyChecks(t *testing.T) {
-	m := mock.New()
-	script(m, scripted{match: "curl", result: sandbox.ExecResult{Stdout: []byte("ready 200\n")}})
-	o := testOptions(t, m)
-	chain := []string{"@base", "layer-1"}
-	log, err := Prove(context.Background(), o, chain)
-	if err != nil {
-		t.Fatalf("Prove: %v\n%s", err, log)
-	}
-	spec := m.CreateSessionCalls()[0].Spec
-	if !strings.HasPrefix(spec.SessionID, "envp-") || strings.Join(spec.LayerChain, ",") != "@base,layer-1" {
-		t.Errorf("prove spec: %+v", spec)
-	}
-	cmds := execScripts(m)
-	si := indexOf(cmds, "nohup sh '.astonish/start-services.sh'")
-	ri := indexOf(cmds, "http://127.0.0.1:5173/")
-	if si < 0 || ri < 0 || si > ri {
-		t.Fatalf("start/ready order wrong: %v", cmds)
-	}
-	if !strings.Contains(cmds[si], "test -f '.astonish/start-services.sh'") {
-		t.Errorf("start not guarded: %s", cmds[si])
-	}
-	if d := m.DestroySessionCalls(); len(d) != 1 || d[0] != spec.SessionID {
-		t.Errorf("prover not destroyed: %v", d)
-	}
-	if !strings.Contains(log, "port 5173/ ready") {
-		t.Errorf("log = %q", log)
-	}
-	if len(m.SaveSessionAsTemplateCalls()) != 0 {
-		t.Error("prove must not capture")
-	}
-}
-
-func TestProveFailsWhenPortNeverReady(t *testing.T) {
-	m := mock.New()
-	script(m,
-		scripted{match: "curl", result: sandbox.ExecResult{ExitCode: 1, Stdout: []byte("not ready (last status 000)\n")}},
-		scripted{match: "tail -n 40 /tmp/astonish-start-services.log", result: sandbox.ExecResult{Stdout: []byte("Error: listen EADDRINUSE\n")}},
-	)
-	o := testOptions(t, m)
-	_, err := Prove(context.Background(), o, []string{"@base", "layer-1"})
-	var se *StepError
-	if !errors.As(err, &se) || se.Step != StepReady {
-		t.Fatalf("err = %#v", err)
-	}
-	if !strings.Contains(se.Tail, "5173") || !strings.Contains(se.Tail, "EADDRINUSE") {
-		t.Errorf("tail missing port or service log: %q", se.Tail)
-	}
-	if len(m.DestroySessionCalls()) != 1 {
-		t.Error("prover not destroyed on failure")
-	}
-}
-
-func TestProveMissingStartScriptFails(t *testing.T) {
-	m := mock.New()
-	script(m, scripted{match: "nohup sh", result: sandbox.ExecResult{ExitCode: 1}})
-	_, err := Prove(context.Background(), testOptions(t, m), []string{"@base", "l"})
-	var se *StepError
-	if !errors.As(err, &se) || se.Step != StepStart || !strings.Contains(se.Tail, "missing") {
-		t.Fatalf("err = %#v", err)
-	}
-}
-
-func TestProveNoReadyChecksVerifiesCheckout(t *testing.T) {
-	m := mock.New()
-	o := testOptions(t, m)
-	o.Recipe.Ready = nil
-	log, err := Prove(context.Background(), o, []string{"@base", "l"})
+	script(m, scripted{match: "make -pRrq", result: sandbox.ExecResult{Stdout: []byte("none\n")}})
+	res, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(log, "no ready checks declared") || indexOf(execScripts(m), "rev-parse HEAD") < 0 {
-		t.Errorf("log = %q", log)
+	if !strings.Contains(res.Log, "no Makefile") {
+		t.Fatalf("res = %+v", res)
 	}
-	if indexOf(execScripts(m), "nohup") >= 0 {
-		t.Error("start should not run without ready checks")
+}
+
+func TestProveSnapshotRunsNoTargets(t *testing.T) {
+	m := mock.New()
+	if _, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range execScripts(m) {
+		if strings.Contains(c, "start-services.sh") {
+			t.Fatalf("ran a start script: %s", c)
+		}
+		rest := strings.NewReplacer("make -pRrq", "", "command -v make", "").Replace(c)
+		if strings.Contains(rest, "make ") {
+			t.Fatalf("ran a make target: %s", c)
+		}
+	}
+	for _, c := range m.PushFileCalls() {
+		if strings.Contains(c.Path, "start-services.sh") {
+			t.Fatalf("pushed a start script: %s", c.Path)
+		}
+	}
+}
+
+func TestProveSnapshotPushesSecretsNotInArgv(t *testing.T) {
+	m := mock.New()
+	o := testOptions(m)
+	o.Secrets = &Secrets{Env: map[string]string{"STRIPE_API_KEY": "sk_test_provesecret"}, Files: []SecretFile{{Path: "~/.config/x/creds.json", Content: "{\"k\":\"filesecretvalue\"}", Mode: 0o600}}}
+	res, err := ProveSnapshot(context.Background(), o, []string{"@base", "l1"})
+	if err != nil {
+		t.Fatalf("ProveSnapshot: %v\n%s", err, res.Log)
+	}
+	paths := map[string]bool{}
+	for _, c := range m.PushFileCalls() {
+		paths[c.Path] = true
+	}
+	if !paths[SecretEnvPath] || !paths[SecretProfilePath] || !paths["/run/astonish/files/0-creds.json"] {
+		t.Fatalf("secrets not pushed: %v", paths)
+	}
+	cmds := execScripts(m)
+	for _, c := range cmds {
+		if strings.Contains(c, "sk_test_provesecret") || strings.Contains(c, "filesecretvalue") {
+			t.Fatalf("secret value in exec argv: %s", c)
+		}
+	}
+	if i, j := indexOf(cmds, "ln -sfn"), indexOf(cmds, "make -pRrq"); i < 0 || j < 0 || i > j {
+		t.Fatalf("secrets must be applied before the Makefile is read: %v", cmds)
+	}
+}
+
+func TestProveSnapshotFailsOnBootError(t *testing.T) {
+	m := mock.New()
+	m.ErrForMethod = func(method string) error {
+		if method == "CreateSession" {
+			return errors.New("no space left")
+		}
+		return nil
+	}
+	if _, err := ProveSnapshot(context.Background(), testOptions(m), []string{"@base"}); err == nil {
+		t.Fatal("boot failure must fail the proof")
+	}
+	if _, err := ProveSnapshot(context.Background(), testOptions(m), nil); err == nil {
+		t.Fatal("empty chain accepted")
+	}
+}
+
+func TestSecretEnvFileRoundTrip(t *testing.T) {
+	env := map[string]string{"A": "plain", "B": "it's \"quoted\" $HOME", "C": "multi\nline\nvalue", "D": ""}
+	got := ParseSecretEnvFile(SecretEnvFile(env) + "garbage line\n")
+	if len(got) != len(env) {
+		t.Fatalf("parsed %v", got)
+	}
+	for k, v := range env {
+		if got[k] != v {
+			t.Fatalf("%s = %q, want %q", k, got[k], v)
+		}
 	}
 }

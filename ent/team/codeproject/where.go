@@ -100,6 +100,16 @@ func CurrentEnv(v int) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldCurrentEnv, v))
 }
 
+// RemoteSha applies equality check predicate on the "remote_sha" field. It's identical to RemoteShaEQ.
+func RemoteSha(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEQ(FieldRemoteSha, v))
+}
+
+// CheckedAt applies equality check predicate on the "checked_at" field. It's identical to CheckedAtEQ.
+func CheckedAt(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEQ(FieldCheckedAt, v))
+}
+
 // OriginSessionID applies equality check predicate on the "origin_session_id" field. It's identical to OriginSessionIDEQ.
 func OriginSessionID(v string) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldOriginSessionID, v))
@@ -635,6 +645,36 @@ func PublishStateNotNil() predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldNotNull(FieldPublishState))
 }
 
+// SetupStateIsNil applies the IsNil predicate on the "setup_state" field.
+func SetupStateIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldSetupState))
+}
+
+// SetupStateNotNil applies the NotNil predicate on the "setup_state" field.
+func SetupStateNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldSetupState))
+}
+
+// ResourcesIsNil applies the IsNil predicate on the "resources" field.
+func ResourcesIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldResources))
+}
+
+// ResourcesNotNil applies the NotNil predicate on the "resources" field.
+func ResourcesNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldResources))
+}
+
+// SecretRequirementsIsNil applies the IsNil predicate on the "secret_requirements" field.
+func SecretRequirementsIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldSecretRequirements))
+}
+
+// SecretRequirementsNotNil applies the NotNil predicate on the "secret_requirements" field.
+func SecretRequirementsNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldSecretRequirements))
+}
+
 // StatusEQ applies the EQ predicate on the "status" field.
 func StatusEQ(v Status) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldStatus, v))
@@ -653,6 +693,141 @@ func StatusIn(vs ...Status) predicate.CodeProject {
 // StatusNotIn applies the NotIn predicate on the "status" field.
 func StatusNotIn(vs ...Status) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldNotIn(FieldStatus, vs...))
+}
+
+// SourceEQ applies the EQ predicate on the "source" field.
+func SourceEQ(v Source) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEQ(FieldSource, v))
+}
+
+// SourceNEQ applies the NEQ predicate on the "source" field.
+func SourceNEQ(v Source) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNEQ(FieldSource, v))
+}
+
+// SourceIn applies the In predicate on the "source" field.
+func SourceIn(vs ...Source) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIn(FieldSource, vs...))
+}
+
+// SourceNotIn applies the NotIn predicate on the "source" field.
+func SourceNotIn(vs ...Source) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotIn(FieldSource, vs...))
+}
+
+// RemoteShaEQ applies the EQ predicate on the "remote_sha" field.
+func RemoteShaEQ(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEQ(FieldRemoteSha, v))
+}
+
+// RemoteShaNEQ applies the NEQ predicate on the "remote_sha" field.
+func RemoteShaNEQ(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNEQ(FieldRemoteSha, v))
+}
+
+// RemoteShaIn applies the In predicate on the "remote_sha" field.
+func RemoteShaIn(vs ...string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIn(FieldRemoteSha, vs...))
+}
+
+// RemoteShaNotIn applies the NotIn predicate on the "remote_sha" field.
+func RemoteShaNotIn(vs ...string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotIn(FieldRemoteSha, vs...))
+}
+
+// RemoteShaGT applies the GT predicate on the "remote_sha" field.
+func RemoteShaGT(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldGT(FieldRemoteSha, v))
+}
+
+// RemoteShaGTE applies the GTE predicate on the "remote_sha" field.
+func RemoteShaGTE(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldGTE(FieldRemoteSha, v))
+}
+
+// RemoteShaLT applies the LT predicate on the "remote_sha" field.
+func RemoteShaLT(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldLT(FieldRemoteSha, v))
+}
+
+// RemoteShaLTE applies the LTE predicate on the "remote_sha" field.
+func RemoteShaLTE(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldLTE(FieldRemoteSha, v))
+}
+
+// RemoteShaContains applies the Contains predicate on the "remote_sha" field.
+func RemoteShaContains(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldContains(FieldRemoteSha, v))
+}
+
+// RemoteShaHasPrefix applies the HasPrefix predicate on the "remote_sha" field.
+func RemoteShaHasPrefix(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldHasPrefix(FieldRemoteSha, v))
+}
+
+// RemoteShaHasSuffix applies the HasSuffix predicate on the "remote_sha" field.
+func RemoteShaHasSuffix(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldHasSuffix(FieldRemoteSha, v))
+}
+
+// RemoteShaEqualFold applies the EqualFold predicate on the "remote_sha" field.
+func RemoteShaEqualFold(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEqualFold(FieldRemoteSha, v))
+}
+
+// RemoteShaContainsFold applies the ContainsFold predicate on the "remote_sha" field.
+func RemoteShaContainsFold(v string) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldContainsFold(FieldRemoteSha, v))
+}
+
+// CheckedAtEQ applies the EQ predicate on the "checked_at" field.
+func CheckedAtEQ(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldEQ(FieldCheckedAt, v))
+}
+
+// CheckedAtNEQ applies the NEQ predicate on the "checked_at" field.
+func CheckedAtNEQ(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNEQ(FieldCheckedAt, v))
+}
+
+// CheckedAtIn applies the In predicate on the "checked_at" field.
+func CheckedAtIn(vs ...time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIn(FieldCheckedAt, vs...))
+}
+
+// CheckedAtNotIn applies the NotIn predicate on the "checked_at" field.
+func CheckedAtNotIn(vs ...time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotIn(FieldCheckedAt, vs...))
+}
+
+// CheckedAtGT applies the GT predicate on the "checked_at" field.
+func CheckedAtGT(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldGT(FieldCheckedAt, v))
+}
+
+// CheckedAtGTE applies the GTE predicate on the "checked_at" field.
+func CheckedAtGTE(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldGTE(FieldCheckedAt, v))
+}
+
+// CheckedAtLT applies the LT predicate on the "checked_at" field.
+func CheckedAtLT(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldLT(FieldCheckedAt, v))
+}
+
+// CheckedAtLTE applies the LTE predicate on the "checked_at" field.
+func CheckedAtLTE(v time.Time) predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldLTE(FieldCheckedAt, v))
+}
+
+// CheckedAtIsNil applies the IsNil predicate on the "checked_at" field.
+func CheckedAtIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldCheckedAt))
+}
+
+// CheckedAtNotNil applies the NotNil predicate on the "checked_at" field.
+func CheckedAtNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldCheckedAt))
 }
 
 // OriginSessionIDEQ applies the EQ predicate on the "origin_session_id" field.

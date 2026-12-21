@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -281,5 +282,87 @@ func TestCodePreviewRevalidatesUncachedResponses(t *testing.T) {
 	resp, _ = codePreviewRevalidate{codeStaticRoundTripper{"Cache-Control": "public, max-age=31536000, immutable"}}.RoundTrip(req)
 	if got := resp.Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Fatalf("explicit policy overwritten: %q", got)
+	}
+}
+
+// An app that trusts loopback and forbids framing (an Astonish daemon run
+// inside the session sends X-Frame-Options: SAMEORIGIN and rejects
+// X-Forwarded-*) must still render in the Studio Preview iframe.
+func TestCodePreviewProxyEmbedsAppThatForbidsFraming(t *testing.T) {
+	var gotHeaders http.Header
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("Forwarded") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'")
+		_, _ = w.Write([]byte("app page"))
+	}))
+	defer app.Close()
+	addr := strings.TrimPrefix(app.URL, "http://")
+	dial := func() (net.Conn, error) { return net.Dial("tcp", addr) }
+
+	studio := httptest.NewRequest(http.MethodGet, "http://localhost:9393/api/code/sessions/s/ports", nil)
+	host := "astonish-session-frame-9393.localhost"
+	codePreviewStudioOrigins.Store(host, codePreviewStudioOriginsFor(studio))
+	defer codePreviewStudioOrigins.Delete(host)
+
+	req := httptest.NewRequest(http.MethodGet, "http://"+host+":9393/", nil)
+	req.Header.Set("X-Forwarded-For", "10.0.0.1")
+	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip"} {
+		req.Header.Del(h)
+	}
+	rr := httptest.NewRecorder()
+	serveSubdomainProxyOpts(rr, req, 9393, dial, nil, subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming(host)})
+	if rr.Code != http.StatusOK || rr.Body.String() != "app page" {
+		t.Fatalf("got %d %q; upstream saw %v", rr.Code, rr.Body.String(), gotHeaders)
+	}
+	if rr.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("X-Frame-Options kept: %q", rr.Header().Get("X-Frame-Options"))
+	}
+	csp := strings.Join(rr.Header().Values("Content-Security-Policy"), " | ")
+	if strings.Contains(csp, "'none'; object") || strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("app frame-ancestors kept: %q", csp)
+	}
+	if !strings.Contains(csp, "default-src 'self'; object-src 'none'") || !strings.Contains(csp, "frame-ancestors http://localhost:9393 http://127.0.0.1:9393 http://[::1]:9393") {
+		t.Fatalf("CSP = %q", csp)
+	}
+
+	// A host Studio never listed keeps the app's own framing rules.
+	rr = httptest.NewRecorder()
+	serveSubdomainProxyOpts(rr, httptest.NewRequest(http.MethodGet, "http://other-1.localhost/", nil), 1, dial, nil, subdomainProxyOptions{noForwarded: true, modifyResponse: codePreviewFraming("other-1.localhost")})
+	if rr.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("unlisted host lost X-Frame-Options: %v", rr.Header())
+	}
+}
+
+// The app's own pages send Origin = the preview host; the proxy sends Host
+// 127.0.0.1:<port>, so that Origin is rewritten to match (an Astonish daemon
+// in the session rejects non-local origins). Foreign origins are untouched.
+func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
+	host := "astonish-session-abc-9393.localhost:9393"
+	cases := []struct{ origin, referer, wantOrigin, wantReferer string }{
+		{"http://" + host, "http://" + host + "/#/settings?x=1", "http://127.0.0.1:9393", "http://127.0.0.1:9393/#/settings?x=1"},
+		{"http://evil.example", "http://evil.example/page", "http://evil.example", "http://evil.example/page"},
+		{"http://" + host + ".evil.example", "http://" + host + ".evil.example/", "http://" + host + ".evil.example", "http://" + host + ".evil.example/"},
+		{"", "", "", ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/x", nil)
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		if tc.referer != "" {
+			r.Header.Set("Referer", tc.referer)
+		}
+		codePreviewRewriteOrigin(r, 9393)
+		if got := r.Header.Get("Origin"); got != tc.wantOrigin {
+			t.Errorf("origin %q -> %q, want %q", tc.origin, got, tc.wantOrigin)
+		}
+		if got := r.Header.Get("Referer"); got != tc.wantReferer {
+			t.Errorf("referer %q -> %q, want %q", tc.referer, got, tc.wantReferer)
+		}
 	}
 }

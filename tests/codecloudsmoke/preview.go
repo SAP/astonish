@@ -75,17 +75,16 @@ func getBody(c *http.Client, u string, hdr http.Header) (int, string, error) {
 	return resp.StatusCode, string(data), nil
 }
 
-// startPreviewServer writes a page plus the run contract and starts it.
+// startPreviewServer writes a page and starts a server for it.
 func (h *harness) startPreviewServer(id, content string) error {
 	marker := "srv-started-" + randToken()
-	cmd := "mkdir -p /root/workspace/.astonish && cd /root/workspace && echo " + content + " > index.html && " +
-		"printf '%s\\n' " + shellSingle(startServicesScript()) + " > .astonish/start-services.sh && sh .astonish/start-services.sh && echo " + marker
+	cmd := "cd /root/workspace && echo " + content + " > index.html && " + startServicesScript() + " && echo " + marker
 	_, err := h.termExec(id, cmd, marker, 60*time.Second)
 	return err
 }
 
-// previewStage proves port detection, token-gated preview access, pause/resume
-// replay of start-services.sh and cross-session cookie isolation.
+// previewStage proves port detection, token-gated preview access, the
+// preview after pause/resume and cross-session cookie isolation.
 func previewStage(h *harness) error {
 	s1, err := h.createSession("smoke preview 1")
 	if err != nil {
@@ -134,8 +133,13 @@ func previewStage(h *harness) error {
 		Bootstrap string `json:"bootstrap"`
 	}
 	_ = json.Unmarshal(data, &resumed)
-	if code != http.StatusOK || resumed.Bootstrap != "ran" {
+	if code != http.StatusOK || resumed.Status != "running" {
 		return h.fail("resume-replay", fmt.Errorf("HTTP %d %s", code, data))
+	}
+	// Resume runs no start script (only Makefile targets that were running
+	// come back); start the page again.
+	if err := h.startPreviewServer(s1.ID, content); err != nil {
+		return h.fail("resume-replay", err)
 	}
 	var lastCode int
 	if err := waitFor(30*time.Second, func() (bool, error) {
@@ -202,8 +206,8 @@ func previewStage(h *harness) error {
 	return nil
 }
 
-// startServicesScript is the run contract: python3's http.server when the
-// image has it, otherwise BusyBox httpd (which daemonizes itself).
+// startServicesScript starts the page server in the background: python3's
+// http.server when the image has it, otherwise BusyBox httpd.
 func startServicesScript() string {
 	port := fmt.Sprint(previewPort)
 	return "cd /root/workspace && if command -v python3 >/dev/null 2>&1; then " +

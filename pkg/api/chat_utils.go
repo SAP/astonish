@@ -591,6 +591,12 @@ func projectSessionMessages(events session.Events, redactor *credentials.Redacto
 		if snapshot, ok := decodePlanSnapshot(event.Actions.StateDelta[agent.PlanSnapshotStateKey]); ok {
 			messages = overlayPlanSnapshot(messages, snapshot)
 		}
+		// Code Cloud setup checklist: its own state key and plan_id, so it
+		// coexists with a real plan. Setup sessions never call announce_plan,
+		// so it never replaces a snapshot-less plan message there.
+		if snapshot, ok := decodeChecklistSnapshot(event.Actions.StateDelta[CodeSetupChecklistStateKey]); ok {
+			messages = overlayPlanSnapshot(messages, redactPlanSnapshot(snapshot, redactor))
+		}
 		if agent.IsTurnContextEvent(event) || event.LLMResponse.Content == nil {
 			continue
 		}

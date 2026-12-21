@@ -9,6 +9,7 @@ import { buildPath } from '@/hooks/useHashRouter'
 import CodeHome, { type StartRequest } from './CodeHome'
 import CodeSessionView from './CodeSessionView'
 import CodeSidebar from './CodeSidebar'
+import ImportProjectView from './ImportProjectView'
 import ProjectView from './ProjectView'
 import { setPendingTurn } from './pendingTurn'
 import { titleFrom } from './codeModes'
@@ -18,6 +19,8 @@ export interface CodeAppProps {
   sessionId: string
   /** Project page route (#/code/p/:projectId); empty when not on a project. */
   projectId?: string
+  /** Code sub-page ('import' for #/code/import); empty otherwise. */
+  subView?: string
   onNavigate: (path: string) => void
 }
 
@@ -49,7 +52,7 @@ export function CodeSessionPlaceholder({ session, missing }: { session?: CodeSes
   )
 }
 
-export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }: CodeAppProps) {
+export default function CodeApp({ theme, sessionId, projectId = '', subView = '', onNavigate }: CodeAppProps) {
   const [sessions, setSessions] = useState<CodeSession[]>([])
   const [projects, setProjects] = useState<CodeProject[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
@@ -130,7 +133,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
     const title = titleFrom(request.text)
     const now = new Date().toISOString()
     const optimisticId = `pending-${Date.now()}`
-    setSessions(prev => [{ id: optimisticId, title, status: 'starting', createdAt: now, updatedAt: now }, ...prev])
+    setSessions(prev => [{ id: optimisticId, title, status: 'starting', createdAt: now, updatedAt: now, ...(request.projectId ? { projectId: request.projectId } : {}) }, ...prev])
     try {
       const created = request.projectId
         ? await createProjectSession(request.projectId, title)
@@ -150,16 +153,24 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
   }, [onNavigate, refreshProjects])
 
   const newProjectSession = useCallback(async (id: string) => {
+    // Show the session in the sidebar right away; the server returns a
+    // "starting" session and the session view shows its startup steps.
+    const now = new Date().toISOString()
+    const optimisticId = `pending-${Date.now()}`
+    const name = projects.find(p => p.id === id)?.name ?? 'New session'
+    setSessions(prev => [{ id: optimisticId, title: name, status: 'starting', projectId: id, createdAt: now, updatedAt: now }, ...prev])
     try {
       const created = await createProjectSession(id)
       if (!mounted.current) return
-      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id)])
+      setSessions(prev => [created, ...prev.filter(s => s.id !== created.id && s.id !== optimisticId)])
       refreshAll()
       onNavigate(buildPath('code', { sessionId: created.id }))
     } catch (err) {
-      if (mounted.current) setListError(err instanceof Error ? err.message : String(err))
+      if (!mounted.current) return
+      setSessions(prev => prev.filter(s => s.id !== optimisticId))
+      setListError(err instanceof Error ? err.message : String(err))
     }
-  }, [onNavigate, refreshAll])
+  }, [onNavigate, refreshAll, projects])
 
   const listed = sessions.find(s => s.id === sessionId)
   const [direct, setDirect] = useState<{ id: string; session?: CodeSession; missing?: boolean } | null>(null)
@@ -209,6 +220,8 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
             onNavigate={onNavigate}
             onChanged={refreshAll}
           />
+        ) : subView === 'import' ? (
+          <ImportProjectView onNavigate={onNavigate} onChanged={() => { void refreshProjects() }} />
         ) : (
           <CodeHome
             onStart={req => { void start(req) }}
@@ -217,6 +230,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', onNavigate }
             onRetry={lastStart ? () => { void start(lastStart) } : undefined}
             onDismissError={() => setStartError(null)}
             projects={projects}
+            onImport={() => onNavigate(buildPath('code', { subView: 'import' }))}
           />
         )}
       </main>

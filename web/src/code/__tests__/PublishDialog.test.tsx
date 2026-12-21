@@ -12,9 +12,11 @@ vi.mock('@/api/code', async (orig) => ({
   disconnectGitHub: vi.fn(),
   fetchGitHubOwners: vi.fn(),
   publishCodeSession: vi.fn(),
+  connectGitHubToken: vi.fn(),
+  fetchGitHubConnections: vi.fn(),
 }))
 
-import { fetchGitHubOwners, fetchGitHubStatus, pollGitHubDevice, publishCodeSession, startGitHubDevice } from '@/api/code'
+import { connectGitHubToken, fetchGitHubConnections, fetchGitHubOwners, fetchGitHubStatus, pollGitHubDevice, publishCodeSession, startGitHubDevice } from '@/api/code'
 import PublishDialog from '../PublishDialog'
 import { slugifyRepoName } from '../projectFormat'
 
@@ -55,13 +57,64 @@ describe('PublishDialog', () => {
     vi.mocked(publishCodeSession).mockReset()
     vi.mocked(startGitHubDevice).mockReset()
     vi.mocked(pollGitHubDevice).mockReset()
+    vi.mocked(connectGitHubToken).mockReset()
+    vi.mocked(fetchGitHubConnections).mockReset().mockResolvedValue({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [] })
   })
 
-  it('shows the not-configured message and no form', async () => {
-    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: false, connected: false })
+  it('offers only a personal access token when the device flow is not available', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: false, connected: false, host: 'https://github.com', label: 'github.com' })
     renderDialog()
-    expect(await screen.findByText(/GitHub isn't configured on this Astonish server — set ASTONISH_GITHUB_CLIENT_ID/)).toBeInTheDocument()
+    expect(await screen.findByRole('form', { name: 'Connect with a personal access token' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Sign in with GitHub instead/ })).toBeNull()
     expect(screen.queryByLabelText('Repository name')).not.toBeInTheDocument()
+  })
+
+  it('connects with a personal access token instead of the device flow', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, host: 'https://github.com', label: 'github.com' })
+    vi.mocked(connectGitHubToken).mockResolvedValue({ host: 'https://github.com', label: 'github.com', apiUrl: 'https://api.github.com', kind: 'pat', login: 'octo', default: true })
+    vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'octo', type: 'user' }])
+    renderDialog()
+    await userEvent.click(await screen.findByRole('button', { name: /Use a personal access token instead/ }))
+    await userEvent.type(screen.getByLabelText('Personal access token'), 'ghp_abc')
+    await userEvent.click(screen.getByRole('button', { name: /Connect with token/ }))
+    expect(connectGitHubToken).toHaveBeenCalledWith('ghp_abc', 'https://github.com')
+    expect(await screen.findByText('Connected as @octo')).toBeInTheDocument()
+    expect(await screen.findByLabelText('Repository name')).toBeInTheDocument()
+    expect(startGitHubDevice).not.toHaveBeenCalled()
+  })
+
+  it('shows the server error when the token is rejected', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, host: 'https://github.com', label: 'github.com' })
+    vi.mocked(connectGitHubToken).mockRejectedValue(new Error('github.com rejected the token — check that it is valid and not expired'))
+    renderDialog()
+    await userEvent.click(await screen.findByRole('button', { name: /Use a personal access token instead/ }))
+    await userEvent.type(screen.getByLabelText('Personal access token'), 'bad')
+    await userEvent.click(screen.getByRole('button', { name: /Connect with token/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('rejected the token')
+  })
+
+  it('adds another GitHub server with its URL and a token, then publishes there', async () => {
+    vi.mocked(fetchGitHubStatus).mockImplementation(async (host?: string) => host
+      ? { configured: false, connected: true, login: 'me', host, label: 'git.corp.test', default: false }
+      : { configured: true, connected: false, host: 'https://github.com', label: 'github.com', default: true })
+    vi.mocked(connectGitHubToken).mockResolvedValue({ host: 'https://git.corp.test', label: 'git.corp.test', apiUrl: 'https://git.corp.test/api/v3', kind: 'pat', login: 'me', default: false })
+    vi.mocked(fetchGitHubConnections)
+      .mockResolvedValueOnce({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [] })
+      .mockResolvedValue({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [{ host: 'https://git.corp.test', label: 'git.corp.test', apiUrl: 'https://git.corp.test/api/v3', kind: 'pat', login: 'me', default: false }] })
+    vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'me', type: 'user' }])
+    vi.mocked(publishCodeSession).mockResolvedValue({ id: 'p1' } as CodeProject)
+    const onPublished = renderDialog()
+    await userEvent.selectOptions(await screen.findByLabelText('GitHub server'), 'Add GitHub server…')
+    await userEvent.type(screen.getByLabelText('GitHub server URL'), 'https://git.corp.test')
+    await userEvent.type(screen.getByLabelText('Personal access token'), 'tok')
+    await userEvent.click(screen.getByRole('button', { name: /Connect with token/ }))
+    expect(connectGitHubToken).toHaveBeenCalledWith('tok', 'https://git.corp.test')
+    await waitFor(() => expect(screen.getByLabelText('GitHub server')).toHaveValue('https://git.corp.test'))
+    expect(await screen.findByText('Connected as @me')).toBeInTheDocument()
+    expect(fetchGitHubOwners).toHaveBeenCalledWith('https://git.corp.test')
+    await userEvent.click(await screen.findByRole('button', { name: 'Publish' }))
+    await waitFor(() => expect(publishCodeSession).toHaveBeenCalledWith('s1', expect.objectContaining({ host: 'https://git.corp.test', owner: 'me' })))
+    expect(onPublished).toHaveBeenCalled()
   })
 
   it('runs the device flow: shows the code, then connects after polling', async () => {

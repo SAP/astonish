@@ -90,6 +90,11 @@ func SizeBytes(v int64) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldSizeBytes, v))
 }
 
+// Reason applies equality check predicate on the "reason" field. It's identical to ReasonEQ.
+func Reason(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldEQ(FieldReason, v))
+}
+
 // ProofLog applies equality check predicate on the "proof_log" field. It's identical to ProofLogEQ.
 func ProofLog(v string) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldEQ(FieldProofLog, v))
@@ -513,6 +518,71 @@ func StatusIn(vs ...Status) predicate.CodeEnvVersion {
 // StatusNotIn applies the NotIn predicate on the "status" field.
 func StatusNotIn(vs ...Status) predicate.CodeEnvVersion {
 	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldStatus, vs...))
+}
+
+// ReasonEQ applies the EQ predicate on the "reason" field.
+func ReasonEQ(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldEQ(FieldReason, v))
+}
+
+// ReasonNEQ applies the NEQ predicate on the "reason" field.
+func ReasonNEQ(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldNEQ(FieldReason, v))
+}
+
+// ReasonIn applies the In predicate on the "reason" field.
+func ReasonIn(vs ...string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldIn(FieldReason, vs...))
+}
+
+// ReasonNotIn applies the NotIn predicate on the "reason" field.
+func ReasonNotIn(vs ...string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldNotIn(FieldReason, vs...))
+}
+
+// ReasonGT applies the GT predicate on the "reason" field.
+func ReasonGT(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldGT(FieldReason, v))
+}
+
+// ReasonGTE applies the GTE predicate on the "reason" field.
+func ReasonGTE(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldGTE(FieldReason, v))
+}
+
+// ReasonLT applies the LT predicate on the "reason" field.
+func ReasonLT(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldLT(FieldReason, v))
+}
+
+// ReasonLTE applies the LTE predicate on the "reason" field.
+func ReasonLTE(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldLTE(FieldReason, v))
+}
+
+// ReasonContains applies the Contains predicate on the "reason" field.
+func ReasonContains(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldContains(FieldReason, v))
+}
+
+// ReasonHasPrefix applies the HasPrefix predicate on the "reason" field.
+func ReasonHasPrefix(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldHasPrefix(FieldReason, v))
+}
+
+// ReasonHasSuffix applies the HasSuffix predicate on the "reason" field.
+func ReasonHasSuffix(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldHasSuffix(FieldReason, v))
+}
+
+// ReasonEqualFold applies the EqualFold predicate on the "reason" field.
+func ReasonEqualFold(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldEqualFold(FieldReason, v))
+}
+
+// ReasonContainsFold applies the ContainsFold predicate on the "reason" field.
+func ReasonContainsFold(v string) predicate.CodeEnvVersion {
+	return predicate.CodeEnvVersion(sql.FieldContainsFold(FieldReason, v))
 }
 
 // ProofLogEQ applies the EQ predicate on the "proof_log" field.

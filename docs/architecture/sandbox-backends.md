@@ -916,6 +916,32 @@ type SandboxBackend interface {
 
 All `SessionSpec`, `TemplateSpec`, `FleetSpec`, `ExecOpts`, `PTYOpts`, `ExecResult`, `ExecStream`, `Session`, `TemplateMeta`, `SessionState`, `ExposedAddr`, `BackendCapabilities`, `BackendHealth`, `ContainerFilter` live in `pkg/sandbox/types.go`. They are deliberately backend-neutral. Backend-specific fields (Incus snapshot names, K8s pod names) go into an opaque `backend_ref` string and are not interpreted by callers.
 
+### 3.7.1 Nested Docker (`SupportsNestedDocker`)
+
+Some sessions must run their own Docker engine (Code Cloud environments whose recipe says `requires: [docker]`). This is a capability, not a default:
+
+- `BackendCapabilities.SupportsNestedDocker` advertises it; backends that set it implement the optional `sandbox.NestedDockerBackend` interface (`PrepareNestedDocker(ctx, sessionID) error`). Callers use `sandbox.SupportsNestedDocker(b)`, which requires both, and report `sandbox.ErrNestedDockerUnsupported` ("this sandbox backend cannot run Docker") otherwise.
+- **Docker backend:** reports `true`. Session containers are already privileged; each also mounts a named volume `astonish-session-<id>-docker` at `/var/astonish/docker`. `PrepareNestedDocker` `docker exec`s into the outer container and bind-mounts that volume onto `<rootfs>/var/lib/docker` (`/sandbox/rootfs/var/lib/docker`), guarded by `/proc/mounts` so it is idempotent. The chroot shares the outer mount namespace, so the workload sees the bind. Docker's data therefore lives on the VM's ext4 volume (overlay2 works) and never in the overlay upper, so it is never captured into a template layer. A container restart drops the bind; every caller that is about to use Docker calls `PrepareNestedDocker` again. `DestroySession` removes the volume with the overlay volume. The entrypoint and sandbox image are unchanged, and no host Docker socket is ever mounted.
+- **Kubernetes / OpenShell:** report `false` (pods are unprivileged by default). Privileged Kubernetes pods with an emptyDir data volume are a follow-up.
+
+### 3.7.1a Session data (`SessionDataBackend`)
+
+The optional `sandbox.SessionDataBackend` interface (`PrepareSessionData(ctx, sessionID) error`; callers use `sandbox.SupportsSessionData(b)`) binds a per-session folder that lives on the session's existing durable storage onto `<rootfs>/astonish/session-data`. Because the folder is outside the `fuse-overlayfs` root, it accepts overlay whiteout names (`.wh.*`) and never enters the persisted upper, templates or snapshots. Both implementations run the shared idempotent `sandbox.SessionDataBindScript(source, rootfs)`: `mkdir`, then `mount --bind` guarded by `/proc/mounts`, then a `profile.d` export of `ASTONISH_SESSION_DATA`. It must be re-run after every container or pod start.
+
+- **Docker:** source `/var/astonish/overlay/session-data`, inside the session's `-overlay` volume. It is kept by `StopSession` and removed by `DestroySession` with the volume.
+- **Kubernetes:** source `/mnt/astonish-uppers/session-data`, inside the pod's SubPath folder on the uppers PVC, next to `upper.tar.zst`. `buildPersistUpperScript` only tars the node-local upper, so the folder is never archived. It survives pod deletion on pause and is removed with the session folder.
+- **OpenShell:** not implemented.
+
+### 3.7.2 Live resize (`SupportsLiveResize`)
+
+Code Cloud projects size their sessions individually (memory / CPUs) and can change that while sessions run.
+
+- `BackendCapabilities.SupportsLiveResize` advertises it; backends that set it implement the optional `sandbox.SessionResizer` interface: `UpdateSessionLimits(ctx, sessionID, ResourceLimits) error` (applies the non-zero CPU and memory fields; idempotent) and `HostCapacity(ctx) (HostCapacity, error)` (host CPUs and MiB; zero = unknown). Callers use `sandbox.SupportsLiveResize(b)`, which requires both.
+- **Docker backend:** reports `true`. `UpdateSessionLimits` runs `docker update --cpus=N --memory=Mm --memory-swap=2Mm <container>` (a missing container is skipped), then, under the session lifecycle lock, rewrites `Limits` in the session's recovery metadata so `recoverySpec` re-applies the new limits after a recreate. `HostCapacity` reads `docker info --format '{{.NCPU}} {{.MemTotal}}'`.
+- **Kubernetes / OpenShell:** report `false`; a changed size applies to new sessions only.
+- **Pool override:** limits are otherwise pool-wide (`NewBackendPool(b, limits)`). `sandbox.SetPoolSessionLimits(pool, sessionID, l)` sets a per-session override (zero fields fall back to the pool default) used on create and recreate, and updates an existing client; `sandbox.PoolDefaultLimits(pool)` returns the pool default. Both are no-ops/zero for pools without per-session limits.
+- `envbuilder.Options.Limits` sizes builder and prover sessions the same way.
+
 ### 3.8 Template hierarchy, scope, and resolution
 
 Templates form a **DAG** through a `parent_template_id` pointer. Every template except the global `@base` points at a parent; cycles are rejected at write time by a check constraint + application-side validation.
@@ -957,6 +983,18 @@ Template creation, refresh, and deletion are interface operations on `SandboxBac
 `@base` is a **singleton per deployment**, materialized as a single row with `slug='base'`, `scope='global'`, `parent_template_id=NULL`, `is_default_for_scope=true`. It cannot be deleted. Only `superadmin` can edit it.
 
 First-run bootstrap (see §5.6) seeds `@base.top_layer_id` from a layer extracted from the prebuilt `astonish-sandbox-base:<version>` image.
+
+**Default tools in the image (Status: shipped).** The sandbox image already contains the default base configuration, `baseconfig.ImageConfig()`: core tools plus Chromium and KasmVNC.
+- **How it gets there:** `docker/sandbox-base/Dockerfile` runs `astonish-base-tools.sh`, which `make sandbox-base-tools` generates from `baseconfig.ImageInstallScript`. It holds the same `Render()` steps for amd64 and arm64; the arm64 branch adds the HWCAP shim. `TestImageInstallScriptCheckedIn` fails when the checked-in script is stale.
+- **Pinned, checksummed installers:** no installer is piped into a shell. uv is a pinned release (`uvVersion`, 0.14.0) whose `uv-<uname -m>-unknown-linux-gnu.tar.gz` is checked against `uvSHA256` and installed to `/usr/local/bin` (with `/root/.local/bin` symlinks). Node.js 22 comes from the NodeSource apt repository; its signing key is checked against `nodeSourceKeySHA256` before `gpg --dearmor` into `/etc/apt/keyrings/nodesource.gpg` (`signed-by`). The KasmVNC `kasmVNCVersion` (1.4.0) `.deb` is checked against `kasmVNCSHA256`, keyed by filename, before `apt-get install`. A distro/arch with no pinned checksum makes the step fail. Every check is `sha256sum -c`, so a mismatch fails the image build. To bump a version, update the constant and its checksums (`pkg/sandbox/template.go`, `pkg/sandbox/browser_install.go`), then run `make sandbox-base-tools`.
+- **Marker:** the image writes `/etc/astonish-base-image.json` (`sandbox.BaseImageMarkerPath`) to record what it installs.
+- **Effect on seeding:** seeding `@base` (Docker `docker export`, Kubernetes seed Job) copies these tools. The default configuration therefore costs an image pull of about 3 GB uncompressed (the local `docker images` size) instead of a 20–40 minute build.
+- **Configure Base Sandbox** (`PlatformBaseConfigBuildHandler`) reads the marker from the seeded `@base` (`DockerBackend.BaseImageMarker`) and calls `cfg.RenderOnTop(marker)`:
+  - nothing left to install: it saves the configuration with `top_layer_id = "@base"` and sends `done` with `image_provided: true`, without building;
+  - extra steps or optional tools: only those are built on top;
+  - a seeded `@base` with no marker (from a minimal image): the full build runs as before.
+- **Studio:** `GET /api/platform/admin/sandbox/base` reports `image_provided`, and Studio shows the default as configured.
+- **Kubernetes:** reading the marker there is a follow-up. Until then the configure handler on Kubernetes still builds the full step list.
 
 **`@base` UUID normalization (Status: shipped).** The Go runtime refers to `@base` by the literal string `"@base"` (`sandbox.BaseTemplateID`), but the `sandbox_templates.id` column is `UUID NOT NULL`. The pgstore boundary normalizes both directions:
 
@@ -1806,6 +1844,7 @@ The chart renders these into `config.yaml` (mounted as ConfigMap `astonish-confi
 
 - `ASTONISH_SANDBOX_BACKEND` — overrides `sandbox.backend`.
 - `ASTONISH_K8S_NAMESPACE` — overrides the sandbox namespace.
+- `ASTONISH_SANDBOX_DIR` — absolute root for the Docker backend's layers and uppers (`<dir>/layers`, `<dir>/uppers`) when the config does not set them explicitly. When unset, the default `<UserConfigDir>/astonish/sandbox` is used; a relative value is ignored with a warning. Seeding `@base`, `BuildTemplate` and `SnapshotSession` first check, once per backend, that the layers directory can hold overlay whiteout files (`.wh.*`). On an overlay filesystem (for example inside a Code Cloud session) they fail before any step with an error naming `ASTONISH_SANDBOX_DIR` and the Code Cloud path `/astonish/session-data/astonish`. The repository `Makefile` sets that path automatically when `/astonish/session-data` exists.
 
 ### 6.3 Selection logic
 

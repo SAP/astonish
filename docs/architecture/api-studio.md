@@ -26,6 +26,26 @@ remain hidden. The flag grants no execution authority and does not disable Bot
 routes, routines, tools, authorization or background work. Flipping the single
 `DefaultBotsUIEnabled` constant later changes only omitted overrides.
 
+**Code Cloud** (`feature_flags.code_cloud`) works differently: it is a real
+switch. It resolves from `ASTONISH_CODE_CLOUD` (`1`/`true` or `0`/`false`,
+when parsable) first, then the YAML override, then
+`config.DefaultCodeCloudEnabled` (currently `false`). It is read when the
+daemon starts, so changing it needs a restart. While it is off:
+- `/api/code/*` is not registered and returns 404;
+- the Code Cloud daemon loops (refresh, idle pause) do not start;
+- no preview hosts are registered;
+- Studio hides the Code tab and shows a short "not enabled" notice for
+  `#/code` links.
+
+`GET /api/settings/config` exposes the resolved `code_cloud_enabled` boolean.
+Existing Code Cloud data stays in the database untouched, and returns when the
+flag is turned back on.
+
+```yaml
+feature_flags:
+  code_cloud: true
+```
+
 ## Artifact access boundary
 
 Platform artifact content, downloads and PDF source reads require an existing authorized session, including for superadmins. They never read daemon-host paths or daemon-local transcripts. The source for a growing Markdown document is the authorized destination file in the sandbox backend; there is no secondary job store or reconstruction from persisted chunks. Trusted local-code mode retains host-file access. Downloads set `nosniff` and a sandboxed `default-src 'none'` CSP; HTML and JavaScript remain attachments. Reconnect/restore never grants cross-user lookup, and no existing artifact endpoint or authorization rule is weakened. A partial destination is visible and usable through this same boundary; the existing `astonish-report` fence publishes it as a report only after the continuation marker has been removed.

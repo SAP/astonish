@@ -8,6 +8,9 @@ vi.mock('@/api/code', async (orig) => ({
   fetchCodePorts: (...a: unknown[]) => fetchCodePorts(...a),
   listCodeFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
+  startCodeBrowser: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
+  listCodeServices: vi.fn().mockResolvedValue([]),
+  fetchMakeTargets: vi.fn().mockResolvedValue({ hasMakefile: false, targets: [] }),
 }))
 const terminalMounts = vi.fn()
 vi.mock('@/components/SandboxTerminal', () => ({
@@ -29,6 +32,12 @@ describe('SandboxPanel', () => {
     render(<SandboxPanel {...base} running />)
     expect(await screen.findByText('No app running yet')).toBeInTheDocument()
     expect(screen.getByText('from @base · isolated')).toBeInTheDocument()
+  })
+
+  it('shows the env version a project session was built from', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} source="Env v1" running />)
+    expect(await screen.findByText('from Env v1 · isolated')).toBeInTheDocument()
   })
 
   it('renders a detected port in an iframe using the token preview URL', async () => {
@@ -65,5 +74,52 @@ describe('SandboxPanel', () => {
     expect(terminalMounts.mock.calls.length).toBeGreaterThanOrEqual(1)
     // Same instance: the mock function component re-renders, but never unmounted → one data-testid.
     expect(screen.getAllByTestId('terminal')).toHaveLength(1)
+  })
+
+  it('has a Services tab that mounts the services pane', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    const tabs = screen.getAllByRole('tab').map(t => t.textContent)
+    expect(tabs.slice(0, 3)).toEqual(['Plan', 'Preview', 'Services'])
+    await userEvent.click(screen.getByRole('tab', { name: /Services/ }))
+    expect(await screen.findByText('No Makefile')).toBeInTheDocument()
+  })
+
+  it('Plan tab shows the empty state, then the live plan with progress and approval', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    const { rerender } = render(<SandboxPanel {...base} running />)
+    await userEvent.click(screen.getByRole('tab', { name: /Plan/ }))
+    expect(screen.getByTestId('code-plan-empty')).toHaveTextContent('No plan yet')
+    const onApprovePlan = vi.fn()
+    const plan = {
+      type: 'plan' as const, goal: 'Set up the environment', context: 'why',
+      steps: [
+        { name: 'go', description: 'Install Go 1.26.1', status: 'pending' as const, details: 'apt + tarball', verify: 'go version' },
+        { name: 'svc', description: 'Start daemon on :9393', status: 'pending' as const },
+      ],
+    }
+    rerender(<SandboxPanel {...base} running plan={plan} onApprovePlan={onApprovePlan} />)
+    expect(screen.getByTestId('plan-tab-count')).toHaveTextContent('0/2')
+    expect(screen.getByTestId('code-plan-status')).toHaveTextContent('Awaiting approval')
+    await userEvent.click(screen.getByRole('button', { name: 'Approve plan' }))
+    expect(onApprovePlan).toHaveBeenCalledOnce()
+    // Details expand on click.
+    expect(screen.queryByText('apt + tarball')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /Install Go 1.26.1/ }))
+    expect(screen.getByText('apt + tarball')).toBeInTheDocument()
+    const running = { ...plan, snapshot: { document: { lifecycle: 'executing' } } as never, steps: [{ ...plan.steps[0], status: 'complete' as const }, { ...plan.steps[1], status: 'running' as const }] }
+    rerender(<SandboxPanel {...base} running plan={running} onApprovePlan={onApprovePlan} />)
+    expect(screen.getByTestId('plan-tab-count')).toHaveTextContent('1/2')
+    expect(screen.getByTestId('code-plan-status')).toHaveTextContent('In progress')
+    expect(screen.getByTestId('code-plan-step-svc')).toHaveAttribute('data-status', 'running')
+    expect(screen.queryByRole('button', { name: 'Approve plan' })).toBeNull()
+  })
+
+  it('focus selects the Plan tab, which stays available while paused', () => {
+    const plan = { type: 'plan' as const, goal: 'G', steps: [{ name: 'a', description: 'Step A', status: 'running' as const }] }
+    render(<SandboxPanel {...base} running={false} plan={plan} focus={{ tab: 'plan', seq: 1 }} />)
+    expect(screen.getByRole('tab', { name: /Plan/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('Step A')).toBeInTheDocument()
+    expect(screen.queryByText('Container stopped')).toBeNull()
   })
 })

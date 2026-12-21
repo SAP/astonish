@@ -73,6 +73,7 @@ describe('redesigned app shell', () => {
         defaultModel={null}
         currentView="code"
         onNavigate={onNavigate}
+        codeCloudEnabled
       />
     )
 
@@ -84,6 +85,21 @@ describe('redesigned app shell', () => {
     await userEvent.click(code)
     expect(onNavigate).toHaveBeenCalledWith('code')
     expect(buildPath(onNavigate.mock.calls[0][0])).toBe('/code')
+  })
+
+  it('hides the Code nav item while the Code Cloud flag is off', () => {
+    render(
+      <TopBar
+        theme="dark"
+        onToggleTheme={vi.fn()}
+        onOpenSandbox={vi.fn()}
+        defaultProvider={null}
+        defaultModel={null}
+        currentView="chat"
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Slides' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Code' })).toBeNull()
   })
 
   it('filters, selects, and invokes Sidebar flow actions', async () => {

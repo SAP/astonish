@@ -82,6 +82,11 @@ type CodeGitStatus struct {
 	// GitHubConnected reports whether the caller has a stored GitHub
 	// sign-in, so the header can offer Connect before a push fails.
 	GitHubConnected bool `json:"githubConnected"`
+	// GitHost is the GitHub server of the project (normalized web URL), so
+	// the header connects the right host.
+	GitHost string `json:"gitHost,omitempty"`
+	// DefaultBranch is the project's default branch (the usual PR base).
+	DefaultBranch string `json:"defaultBranch,omitempty"`
 }
 
 // codeSyncTarget is what a sync needs; captured from a request so the agent
@@ -235,9 +240,10 @@ func (t codeSyncTarget) fetch(ctx context.Context, branch string, merge bool) er
 	return nil
 }
 
-// push commits pending changes (when message is set or the tree is dirty),
-// then pushes the current branch to GitHub through the daemon.
-func (t codeSyncTarget) push(ctx context.Context, message string) (string, error) {
+// prepare commits pending changes (when the tree is dirty) on the current
+// branch and copies a bundle of it to a host temp file (the caller removes
+// it). It never needs credentials.
+func (t codeSyncTarget) prepare(ctx context.Context, message string) (branch, head, bundle string, err error) {
 	if message == "" {
 		message = "Update from Astonish Code"
 	}
@@ -254,16 +260,15 @@ func (t codeSyncTarget) push(ctx context.Context, message string) (string, error
 		"echo \"branch=$b\"\necho \"head=$(git rev-parse HEAD)\"\n"
 	out, stderr, code, err := t.exec(ctx, script)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	switch code {
 	case 0:
 	case 3:
-		return "", errors.New("refusing to push: .env files would be committed")
+		return "", "", "", errors.New("refusing to push: .env files would be committed")
 	default:
-		return "", fmt.Errorf("prepare push: %s", strings.TrimSpace(stderr))
+		return "", "", "", fmt.Errorf("prepare push: %s", strings.TrimSpace(stderr))
 	}
-	var branch, head string
 	for _, line := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "branch="); ok {
 			branch = v
@@ -277,29 +282,46 @@ func (t codeSyncTarget) push(ctx context.Context, message string) (string, error
 	}()
 	rc, err := t.backend.PullFile(ctx, t.sessionID, codeSyncPushBundle)
 	if err != nil {
-		return "", fmt.Errorf("read commits from the container: %w", err)
+		return branch, head, "", fmt.Errorf("read commits from the container: %w", err)
 	}
 	f, err := codeBundleTempFile()
 	if err != nil {
 		rc.Close()
-		return "", err
+		return branch, head, "", err
 	}
 	_, copyErr := f.ReadFrom(rc)
 	rc.Close()
 	f.Close()
-	defer os.Remove(f.Name())
 	if copyErr != nil {
-		return "", copyErr
+		os.Remove(f.Name())
+		return branch, head, "", copyErr
 	}
-	if err := codeHostPushFn(ctx, f.Name(), t.project.CloneURL, branch, t.token, false); err != nil {
+	return branch, head, f.Name(), nil
+}
+
+// upload pushes a prepared bundle's branch to GitHub through the daemon
+// (never forced) and records the new remote-tracking ref in the checkout.
+func (t codeSyncTarget) upload(ctx context.Context, bundle, branch, head string) error {
+	if err := codeHostPushFn(ctx, bundle, t.project.CloneURL, branch, t.token, false); err != nil {
 		msg := codeScrub(err.Error(), t.token)
 		if strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") || strings.Contains(msg, "rejected") {
-			return branch, errors.New("GitHub has commits this session does not have; pull first, then push")
+			return errors.New("GitHub has commits this session does not have; pull first, then push")
 		}
-		return branch, fmt.Errorf("push to GitHub: %s", msg)
+		return fmt.Errorf("push to GitHub: %s", msg)
 	}
 	_, _, _, _ = t.exec(ctx, "cd "+shellQuote(t.ws)+" && git update-ref \"refs/remotes/origin/\""+shellQuote(branch)+" "+shellQuote(head))
-	return branch, nil
+	return nil
+}
+
+// push commits pending changes (when the tree is dirty), then pushes the
+// current branch to GitHub through the daemon.
+func (t codeSyncTarget) push(ctx context.Context, message string) (string, error) {
+	branch, head, bundle, err := t.prepare(ctx, message)
+	if err != nil {
+		return branch, err
+	}
+	defer os.Remove(bundle)
+	return branch, t.upload(ctx, bundle, branch, head)
 }
 
 // codeGitAuthFailed reports whether a host git error is GitHub rejecting
@@ -337,9 +359,9 @@ func codeSyncTargetFor(w http.ResponseWriter, r *http.Request, sessionID string,
 	}
 	t.project = p
 	if needToken {
-		tok, err := codeGitHubTokenFn(r)
+		tok, err := codeProjectToken(r, p)
 		if err != nil || tok == "" {
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
 			return codeSyncTarget{}, false
 		}
 		t.token = tok
@@ -385,7 +407,7 @@ func CodeGitStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !st.Tracking && st.Branch == t.defaultBranch() {
 		// First link (e.g. sessions published before git sync): learn the
 		// remote state once so ahead/behind is correct everywhere.
-		if tok, terr := codeGitHubTokenFn(r); terr == nil && tok != "" {
+		if tok, terr := codeProjectToken(r, t.project); terr == nil && tok != "" {
 			t.token = tok
 			if ferr := t.fetch(ctx, st.Branch, false); ferr != nil {
 				slog.Info("code git: initial fetch", "session", m.ID, "error", ferr)
@@ -398,9 +420,11 @@ func CodeGitStatusHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	if tok, terr := codeGitHubTokenFn(r); terr == nil && tok != "" {
+	if tok, terr := codeProjectToken(r, t.project); terr == nil && tok != "" {
 		st.GitHubConnected = true
 	}
+	st.GitHost = codeProjectGitHost(t.project)
+	st.DefaultBranch = t.defaultBranch()
 	respondJSON(w, http.StatusOK, st)
 }
 
@@ -420,6 +444,7 @@ func CodeGitPushHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, m.ID)
 	codeSyncRespond(w, r, t, func(ctx context.Context) error {
 		_, err := t.push(ctx, strings.TrimSpace(req.Message))
 		return err
@@ -436,6 +461,7 @@ func CodeGitPullHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	codeTouchActivity(r, m.ID)
 	codeSyncRespond(w, r, t, func(ctx context.Context) error {
 		st, err := t.status(ctx)
 		if err != nil {
@@ -469,8 +495,9 @@ func codeSyncRespond(w http.ResponseWriter, r *http.Request, t codeSyncTarget, o
 		if codeGitAuthFailed(err) {
 			// The stored token was revoked or expired: drop it so the UI
 			// offers the device flow again instead of failing repeatedly.
-			codeGitHubClearToken(r.Context(), codeGitHubCredStore(r))
-			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+			host := codeProjectGitHost(t.project)
+			codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
+			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 			return
 		}
 		st, _ := t.status(ctx)
@@ -510,7 +537,7 @@ func NewCodeGitAgentSync(r *http.Request, pool sandbox.ToolNodePool, sessionID s
 			}
 		}
 	}
-	t.token, _ = codeGitHubTokenFn(r)
+	t.token, _ = codeProjectToken(r, t.project)
 	return &CodeGitAgentSync{target: t}
 }
 
@@ -574,6 +601,8 @@ func registerCodeGitRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/git", CodeGitStatusHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/git/push", CodeGitPushHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/git/pull", CodeGitPullHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/git/pr", CodeGitPRGetHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/git/pr", CodeGitPRCreateHandler).Methods("POST")
 	registerCodeSCMRoutes(router)
 }
 
@@ -623,5 +652,25 @@ func CodeGitTools(s *CodeGitAgentSync) ([]tool.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []tool.Tool{push, pull}, nil
+	pr, err := functiontool.New(functiontool.Config{
+		Name:        "git_create_pr",
+		Description: "Open a GitHub pull request for this session's current branch into the project's default branch (or base). Pushes the branch first (committing pending changes with the title) and returns the existing open pull request instead of a duplicate. Only use this when the user asks for a pull request; work on a feature branch (git switch -c <name>), never the default branch. `gh pr create` does not work in the shell: the container has no GitHub credentials.",
+	}, func(ctx tool.Context, args CodeGitPRRequest) (map[string]any, error) {
+		c, cancel := context.WithTimeout(ctx, codeSyncTimeout)
+		defer cancel()
+		p, err := s.CreatePR(c, args)
+		if err != nil {
+			return map[string]any{"status": "error", "error": err.Error()}, nil
+		}
+		verb := "Opened"
+		if !p.Created {
+			verb = "Already open:"
+		}
+		return map[string]any{"status": "ok", "message": fmt.Sprintf("%s pull request #%d %s (%s → %s)", verb, p.Number, p.URL, p.Head, p.Base),
+			"number": p.Number, "url": p.URL, "head": p.Head, "base": p.Base, "created": p.Created}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []tool.Tool{push, pull, pr}, nil
 }

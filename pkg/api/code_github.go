@@ -76,7 +76,16 @@ func codeGitHubToken(r *http.Request) (string, error) {
 			slog.Warn("code github: removed legacy GitHub credential that was readable by users and agents; reconnect GitHub and revoke the old token")
 		}
 	}
-	cred := cs.Get(r.Context(), codeGitHubCredential)
+	return CodeGitHubTokenFrom(r.Context(), cs)
+}
+
+// CodeGitHubTokenFrom reads the Code Cloud GitHub token from a user's
+// personal credential store (background jobs such as the refresh loop).
+func CodeGitHubTokenFrom(ctx context.Context, cs store.CredentialStore) (string, error) {
+	if cs == nil {
+		return "", errCodeGitHubNotConnected
+	}
+	cred := cs.Get(ctx, codeGitHubCredential)
 	if cred == nil || cred.Token == "" {
 		return "", errCodeGitHubNotConnected
 	}
@@ -100,23 +109,40 @@ func codeGitHubClearToken(ctx context.Context, cs store.CredentialStore) {
 	}
 }
 
-// CodeGitHubStatusHandler reports whether GitHub is configured and connected.
+// CodeGitHubStatusHandler reports whether a GitHub host is connected
+// (?host=, default: the server's default host). configured reports whether
+// the OAuth device flow is available (default host only); a personal access
+// token can always be used.
 func CodeGitHubStatusHandler(w http.ResponseWriter, r *http.Request) {
-	cfg := codeGitHubConfig()
-	out := map[string]any{"configured": cfg.Configured(), "connected": false}
-	tok, err := codeGitHubToken(r)
+	host, err := codeRequestGitHost(r.URL.Query().Get("host"))
 	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	isDefault := codeIsDefaultGitHost(host)
+	cfg := codeGitHostConfig(host)
+	out := map[string]any{
+		"configured": isDefault && cfg.Configured(), "connected": false,
+		"host": host, "label": codeGitHostLabel(host), "default": isDefault,
+	}
+	tok, err := codeGitHubTokenFn(r, host)
+	if err != nil || tok == "" {
 		respondJSON(w, http.StatusOK, out)
 		return
+	}
+	if cred := codeGitHubCredStore(r).Get(r.Context(), codeGitHubCredName(host)); cred != nil && cred.Scope == codeGitHubKindPAT {
+		out["kind"] = codeGitHubKindPAT
+	} else {
+		out["kind"] = codeGitHubKindOAuth
 	}
 	u, err := cfg.WithToken(tok).User(r.Context())
 	switch {
 	case errors.Is(err, githubclient.ErrUnauthorized):
-		slog.Warn("code github: GitHub rejected the stored token (revoked or expired)")
-		codeGitHubClearToken(r.Context(), codeGitHubCredStore(r))
+		slog.Warn("code github: GitHub rejected the stored token (revoked or expired)", "host", host)
+		codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
 	case err != nil:
-		out["error"] = "GitHub is unreachable"
-		slog.Warn("code github: status", "error", err)
+		out["error"] = codeGitHostLabel(host) + " is unreachable"
+		slog.Warn("code github: status", "host", host, "error", err)
 	default:
 		out["connected"] = true
 		out["login"] = u.Login
@@ -227,7 +253,13 @@ func CodeGitHubDevicePollHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusServiceUnavailable, "credential store unavailable")
 			return
 		}
-		if err := cs.Set(r.Context(), codeGitHubCredential, &store.Credential{Type: store.CredBearer, Token: tok}); err != nil {
+		login := ""
+		if u, err := cfg.WithToken(tok).User(r.Context()); err == nil {
+			login = u.Login
+		}
+		host := codeDefaultGitHost()
+		cred := &store.Credential{Type: store.CredBearer, Token: tok, AuthURL: host, TokenURL: cfg.APIURL, Username: login, Scope: codeGitHubKindOAuth}
+		if err := cs.Set(r.Context(), codeGitHubCredential, cred); err != nil {
 			drop()
 			slog.Warn("code github: save credential", "error", err)
 			respondError(w, http.StatusInternalServerError, "could not save GitHub connection")
@@ -235,8 +267,8 @@ func CodeGitHubDevicePollHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		drop()
 		out := map[string]string{"status": "connected"}
-		if u, err := cfg.WithToken(tok).User(r.Context()); err == nil {
-			out["login"] = u.Login
+		if login != "" {
+			out["login"] = login
 		}
 		respondJSON(w, http.StatusOK, out)
 	case githubclient.PollSlowDown:
@@ -256,23 +288,50 @@ func CodeGitHubDevicePollHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CodeGitHubDisconnectHandler removes the stored GitHub token.
+// CodeGitHubDisconnectHandler removes the stored connection of ?host=
+// (default: the server's default host).
 func CodeGitHubDisconnectHandler(w http.ResponseWriter, r *http.Request) {
-	codeGitHubClearToken(r.Context(), codeGitHubCredStore(r))
+	host, err := codeRequestGitHost(r.URL.Query().Get("host"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// CodeGitHubOwnersHandler lists accounts the user can publish under.
-func CodeGitHubOwnersHandler(w http.ResponseWriter, r *http.Request) {
-	tok, err := codeGitHubToken(r)
-	if err != nil {
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+// codeGitHubClearHost removes the connection of host.
+func codeGitHubClearHost(ctx context.Context, cs store.CredentialStore, host string) {
+	if codeIsDefaultGitHost(host) {
+		codeGitHubClearToken(ctx, cs)
 		return
 	}
-	owners, err := codeGitHubConfig().WithToken(tok).Owners(r.Context())
+	if cs == nil || cs.Get(ctx, codeGitHubCredName(host)) == nil {
+		return
+	}
+	slog.Info("code github: clearing stored sign-in", "host", host)
+	if err := cs.Remove(ctx, codeGitHubCredName(host)); err != nil {
+		slog.Warn("code github: remove credential", "error", err)
+	}
+}
+
+// CodeGitHubOwnersHandler lists accounts the user can publish under on
+// ?host= (default: the server's default host).
+func CodeGitHubOwnersHandler(w http.ResponseWriter, r *http.Request) {
+	host, err := codeRequestGitHost(r.URL.Query().Get("host"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tok, err := codeGitHubTokenFn(r, host)
+	if err != nil || tok == "" {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
+		return
+	}
+	owners, err := codeGitHostConfig(host).WithToken(tok).Owners(r.Context())
 	if errors.Is(err, githubclient.ErrUnauthorized) {
-		codeGitHubClearToken(r.Context(), codeGitHubCredStore(r))
-		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubNotConnected.Error())
+		codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())
 		return
 	}
 	if err != nil {
@@ -289,5 +348,8 @@ func registerCodeGitHubRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/github/device/start", CodeGitHubDeviceStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/device/poll", CodeGitHubDevicePollHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/owners", CodeGitHubOwnersHandler).Methods("GET")
+	router.HandleFunc("/api/code/github/repos", CodeGitHubReposHandler).Methods("GET")
 	router.HandleFunc("/api/code/github", CodeGitHubDisconnectHandler).Methods("DELETE")
+	router.HandleFunc("/api/code/github/connections", CodeGitHubConnectionsHandler).Methods("GET")
+	router.HandleFunc("/api/code/github/connections", CodeGitHubTokenConnectHandler).Methods("POST")
 }

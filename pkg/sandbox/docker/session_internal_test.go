@@ -809,3 +809,121 @@ func TestDockerRequireRegistered_RejectsUnknownSession(t *testing.T) {
 		t.Fatalf("registered session must pass the registry gate, got %v", pullErr)
 	}
 }
+
+func TestDockerRunArgsMountsDockerDataVolume(t *testing.T) {
+	db := &DockerBackend{cfg: Config{LayersDir: "/tmp/layers", UppersDir: "/tmp/uppers"}}
+	spec := sandbox.SessionSpec{SessionID: "sess-d", Type: sandbox.SessionTypeChat}
+	joined := strings.Join(db.dockerRunArgs(spec, containerName(spec.SessionID), "seed", "/tmp/uppers/sess-d"), "\n")
+	want := dockerVolumeName("sess-d") + ":" + mountDocker
+	if !strings.Contains(joined, want) {
+		t.Fatalf("docker run args missing docker data volume %q\n%s", want, joined)
+	}
+	if strings.Contains(joined, "docker.sock") {
+		t.Fatalf("session must never mount a Docker socket\n%s", joined)
+	}
+}
+
+func TestDockerPrepareNestedDockerScript(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"`)
+	t.Setenv("DOCKER_TEST_LOG", logPath)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary}}
+	if err := db.PrepareNestedDocker(context.Background(), "sess-n"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(logPath)
+	got := string(data)
+	for _, want := range []string{"exec " + containerName("sess-n") + " sh -c", "/sandbox/rootfs/var/lib/docker", "mount --bind '/var/astonish/docker'", "/proc/mounts"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prepare exec missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestDockerDestroyRemovesDockerVolume(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"`)
+	t.Setenv("DOCKER_TEST_LOG", logPath)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary}}
+	if err := db.removeOverlayVolume(context.Background(), "sess-v"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(logPath)
+	for _, want := range []string{"volume rm " + overlayVolumeName("sess-v"), "volume rm " + dockerVolumeName("sess-v")} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("destroy volume cleanup missing %q:\n%s", want, data)
+		}
+	}
+}
+
+func TestDockerUpdateSessionLimitsArgs(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"`)
+	t.Setenv("DOCKER_TEST_LOG", logPath)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary, UppersDir: t.TempDir()}}
+	if err := db.UpdateSessionLimits(context.Background(), "sess-r", sandbox.ResourceLimits{CPUs: 3, MemoryMiB: 4096}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(logPath)
+	want := "update --cpus=3 --memory=4096m --memory-swap=8192m " + containerName("sess-r")
+	if !strings.Contains(string(data), want) {
+		t.Fatalf("docker update argv = %q, want %q", data, want)
+	}
+	// Zero limits are a no-op.
+	_ = os.WriteFile(logPath, nil, 0o644)
+	if err := db.UpdateSessionLimits(context.Background(), "sess-r", sandbox.ResourceLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(logPath); len(data) != 0 {
+		t.Fatalf("zero limits ran docker: %q", data)
+	}
+	if got := updateLimitArgs("c", sandbox.ResourceLimits{CPUs: 2}); strings.Join(got, " ") != "update --cpus=2 c" {
+		t.Fatalf("cpu-only argv = %v", got)
+	}
+}
+
+func TestDockerUpdateSessionLimitsPersistsMetadata(t *testing.T) {
+	db, _ := recoveryTestBackend(t)
+	spec := sandbox.SessionSpec{SessionID: "resized", Type: sandbox.SessionTypeChat, TemplateID: "template", LayerChain: []string{"old-chain"}, Image: "img", Limits: sandbox.ResourceLimits{CPUs: 2, MemoryMiB: 2048, PIDs: 256}}
+	if err := db.writeSessionMetadata(newDockerSessionMetadata(spec)); err != nil {
+		t.Fatal(err)
+	}
+	// The fake runtime answers "No such container" only for inspect, so the
+	// update itself succeeds; the metadata must carry the new limits.
+	if err := db.UpdateSessionLimits(t.Context(), "resized", sandbox.ResourceLimits{MemoryMiB: 8192}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := db.readSessionMetadata("resized")
+	if err != nil || m == nil {
+		t.Fatalf("read metadata: %v %v", m, err)
+	}
+	if m.Limits.MemoryMiB != 8192 || m.Limits.CPUs != 2 || m.Limits.PIDs != 256 {
+		t.Fatalf("metadata limits = %+v", m.Limits)
+	}
+	rec, err := db.recoverySpec(m, sandbox.SessionSpec{SessionID: "resized"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Limits.MemoryMiB != 8192 {
+		t.Fatalf("recovery spec limits = %+v", rec.Limits)
+	}
+}
+
+func TestDockerUpdateSessionLimitsMissingContainer(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	binary := writeDockerTestScript(t, logPath, `echo 'Error: No such container: x' >&2; exit 1`)
+	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary, UppersDir: t.TempDir()}}
+	if err := db.UpdateSessionLimits(context.Background(), "gone", sandbox.ResourceLimits{CPUs: 2}); err != nil {
+		t.Fatalf("missing container should update metadata only: %v", err)
+	}
+}
+
+func TestParseHostCapacity(t *testing.T) {
+	got, err := parseHostCapacity("8 16777216000\n")
+	if err != nil || got.CPUs != 8 || got.MemoryMiB != 16000 {
+		t.Fatalf("parseHostCapacity = %+v %v", got, err)
+	}
+	if _, err := parseHostCapacity("garbage"); err == nil {
+		t.Fatal("expected error")
+	}
+}

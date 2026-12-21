@@ -67,7 +67,7 @@ describe('CodeSidebar', () => {
 
   it('shows the empty Projects copy and no P1 footer', () => {
     render(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={vi.fn()} />)
-    expect(screen.getByText('No projects yet — publish a session to GitHub to create one.')).toBeInTheDocument()
+    expect(screen.getByText('No projects yet — publish a session or import a repository.')).toBeInTheDocument()
     expect(screen.queryByText(/coming next/)).not.toBeInTheDocument()
   })
 
@@ -105,10 +105,42 @@ describe('CodeSidebar', () => {
     expect(onNew).toHaveBeenCalledWith('p1')
   })
 
+  it('nests a pending session under its project, disabled, and disables the project +', () => {
+    const onNew = vi.fn()
+    render(
+      <CodeSidebar
+        sessions={[session({ id: 'pending-1', title: 'todo-app', status: 'starting', projectId: 'p1' })]}
+        loading={false}
+        activeId=""
+        onNavigate={vi.fn()}
+        projects={[project({ id: 'p1', name: 'todo-app' })]}
+        onNewProjectSession={onNew}
+      />,
+    )
+    const nested = within(screen.getByRole('list', { name: 'todo-app sessions' }))
+    const row = nested.getByRole('button', { name: 'session todo-app starting' })
+    expect(row).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New session in todo-app' })).toBeDisabled()
+  })
+
   it('New session navigates to /code', async () => {
     const onNavigate = vi.fn()
     render(<CodeSidebar sessions={[]} loading={false} activeId="x" onNavigate={onNavigate} />)
     await userEvent.click(screen.getByRole('button', { name: /New session/ }))
     expect(onNavigate).toHaveBeenCalledWith('/code')
+  })
+
+  it('Import repository button in the Projects header navigates to the import page', async () => {
+    const onNavigate = vi.fn()
+    render(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={onNavigate} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Import repository' }))
+    expect(onNavigate).toHaveBeenCalledWith('/code/import')
+  })
+
+  it('enables a project + for an imported project without an environment', () => {
+    const projects = [project({ id: 'p1', name: 'imported', currentEnv: 0, status: 'ready', cloneUrl: 'https://github.com/o/imported.git' }), project({ id: 'p2', name: 'creating', currentEnv: 0, status: 'publishing' })]
+    render(<CodeSidebar sessions={[]} projects={projects} loading={false} activeId="" onNavigate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'New session in imported' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'New session in creating' })).toBeDisabled()
   })
 })

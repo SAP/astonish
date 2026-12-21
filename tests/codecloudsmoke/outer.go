@@ -67,3 +67,12 @@ func outerExec(target, script string, stdin io.Reader) ([]byte, error) {
 	cmd.Stdin = stdin
 	return cmd.CombinedOutput()
 }
+
+// outerSpec is the session container's (Docker) or pod's (k8s) full spec as
+// JSON, for checks that secrets never reach it.
+func outerSpec(target string) ([]byte, error) {
+	if k8sContext() == "" {
+		return exec.Command("docker", "inspect", target).Output() // #nosec G204 -- test harness
+	}
+	return exec.Command("kubectl", "--context", k8sContext(), "-n", k8sSandboxNS(), "get", "pod", target, "-o", "json").Output() // #nosec G204 -- test harness
+}

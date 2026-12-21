@@ -2,13 +2,14 @@ package k8s
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 )
@@ -70,8 +71,37 @@ func TestK8sSessionServiceCommands(t *testing.T) {
 	if len(calls) != 3 || strings.Join(calls[0], "\x00") != strings.Join(want, "\x00") || calls[2][2] != "service-stop" {
 		t.Fatalf("service commands %q", calls)
 	}
-	if _, err := b.SessionServiceStatus(context.Background(), "unmanaged", sandbox.SessionServiceBrowser); !errors.Is(err, sandbox.ErrComputeContainmentUnsupported) {
-		t.Fatalf("unmanaged session: %v", err)
+	// Unmanaged (Code Cloud) sessions run the browser detached in the
+	// overlay instead of through the supervisor; a session without a pod
+	// reports it stopped.
+	if st, err := b.SessionServiceStatus(context.Background(), "unmanaged", sandbox.SessionServiceBrowser); err != nil || st != sandbox.SessionServiceStopped {
+		t.Fatalf("unmanaged session without a pod: %s %v", st, err)
+	}
+}
+
+func TestK8sUnmanagedBrowserRunsInOverlay(t *testing.T) {
+	b, cs := newBackendWithFakeClient(t)
+	seedSession(t, b, "s1", "astn-sess-s1")
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "astn-sess-s1", Namespace: b.cfg.Namespace}, Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	if _, err := cs.CoreV1().Pods(b.cfg.Namespace).Create(context.Background(), pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	stubFactoryURL(t, b, func(cmd []string, opts remotecommand.StreamOptions) error {
+		calls = append(calls, cmd)
+		_, _ = io.WriteString(opts.Stdout, sandbox.UnmanagedBrowserReadyMarker+"\n")
+		return nil
+	})
+	if err := b.StartSessionService(context.Background(), "s1", sandbox.SessionServiceBrowser, sandbox.Viewport{W: 800, H: 600}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0][0] != "/bin/sh" || calls[0][2] != overlayExecScript || !strings.Contains(strings.Join(calls[0], " "), "exit 0") {
+		t.Fatalf("browser start argv %q", calls)
+	}
+	for _, a := range calls[0] {
+		if strings.Contains(a, "run-supervisor") {
+			t.Fatalf("unmanaged browser must not use the supervisor: %q", calls[0])
+		}
 	}
 }
 

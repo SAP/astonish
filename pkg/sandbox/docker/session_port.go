@@ -133,22 +133,8 @@ func parseSessionServiceState(out string) (sandbox.SessionServiceState, error) {
 	}
 }
 
-// Unmanaged sessions (Code Cloud) have no run supervisor. Their browser
-// service is the same fixed launch script, run detached in the session's
-// overlay; the processes outlive the exec that started them and are found
-// again by name, so status, stop and restart work across turns and viewers.
-
-const unmanagedBrowserProcs = `browser_pids() {
-  for p in /proc/[0-9]*/cmdline; do
-    [ -f "$p" ] || continue
-    case "$(cat "${p%/cmdline}/comm" 2>/dev/null)" in
-      Xkasmvnc) echo "${p%/cmdline}" | cut -d/ -f3 ;;
-      chromium|chrome) tr '\0' ' ' < "$p" 2>/dev/null | grep -q remote-debugging-port && echo "${p%/cmdline}" | cut -d/ -f3 ;;
-      socat) tr '\0' ' ' < "$p" 2>/dev/null | grep -q 'TCP-LISTEN:9222' && echo "${p%/cmdline}" | cut -d/ -f3 ;;
-    esac
-  done
-}
-`
+// Unmanaged sessions (Code Cloud) have no run supervisor; the browser runs
+// detached in the overlay (sandbox.UnmanagedBrowser* scripts).
 
 func (db *DockerBackend) unmanagedBrowserExec(ctx context.Context, id, script string) (string, int, error) {
 	if db.computeRun(id) != nil {
@@ -172,14 +158,11 @@ func (db *DockerBackend) startUnmanagedBrowser(ctx context.Context, id string, s
 	if svc != sandbox.SessionServiceBrowser {
 		return fmt.Errorf("sandbox/docker: unknown session service %q", svc)
 	}
-	// The launch script ends by parking on "sleep infinity" for exec-owned
-	// launches; detached launches return once the services are up.
-	script := strings.Replace(sandbox.BackendBrowserLaunchScript(vp.W, vp.H), "exec sleep infinity\n", "exit 0\n", 1)
-	out, code, err := db.unmanagedBrowserExec(ctx, id, script)
+	out, code, err := db.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserStartScript(vp))
 	if err != nil {
 		return fmt.Errorf("sandbox/docker: start browser: %w", err)
 	}
-	if code != 0 || !strings.Contains(out, "DONE: browser ready") {
+	if code != 0 || !strings.Contains(out, sandbox.UnmanagedBrowserReadyMarker) {
 		return fmt.Errorf("sandbox/docker: start browser (exit %d): %s", code, lastLines(out, 20))
 	}
 	return nil
@@ -192,7 +175,7 @@ func (db *DockerBackend) stopUnmanagedBrowser(ctx context.Context, id string, sv
 	if state, err := db.SessionState(ctx, id); err == nil && state != sandbox.SessionStateRunning {
 		return nil
 	}
-	_, _, err := db.unmanagedBrowserExec(ctx, id, unmanagedBrowserProcs+`for p in $(browser_pids); do kill "$p" 2>/dev/null; done; sleep 1; for p in $(browser_pids); do kill -9 "$p" 2>/dev/null; done; true`)
+	_, _, err := db.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserStopScript)
 	return err
 }
 
@@ -203,7 +186,7 @@ func (db *DockerBackend) unmanagedBrowserStatus(ctx context.Context, id string, 
 	if state, err := db.SessionState(ctx, id); err == nil && state != sandbox.SessionStateRunning {
 		return sandbox.SessionServiceStopped, nil
 	}
-	out, _, err := db.unmanagedBrowserExec(ctx, id, unmanagedBrowserProcs+`browser_pids | wc -l`)
+	out, _, err := db.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserCountScript)
 	if err != nil {
 		return "", err
 	}

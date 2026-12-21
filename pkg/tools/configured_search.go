@@ -75,7 +75,7 @@ func RunConfiguredSearch(ctx context.Context, query string, b ConfiguredSearchBa
 				return nil, fmt.Errorf("private search address denied")
 			}
 		}
-		return (&net.Dialer{}).DialContext(c, network, net.JoinHostPort(ips[0].IP.String(), port))
+		return dialFirstReachable(c, network, port, ips)
 	}
 	defer tr.CloseIdleConnections()
 	body, _ := json.Marshal(map[string]any{"model": b.Model, "stream": false, "max_tokens": 4096, "messages": []map[string]string{{"role": "user", "content": buildPerplexitySearchPrompt(PerplexityWebSearchArgs{Query: query}, "medium", 5)}}})

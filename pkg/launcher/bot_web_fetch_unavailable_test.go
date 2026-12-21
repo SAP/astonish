@@ -14,6 +14,7 @@ import (
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
+	"google.golang.org/adk/tool"
 )
 
 func TestBotWebFetchUnavailableThenAlternateSource(t *testing.T) {
@@ -202,5 +203,38 @@ func TestBotWebFetchUnknownResponseRemainsUnverified(t *testing.T) {
 		if outcome, ok := bot.TakeToolOutcome(ctx, ctx.FunctionCallID()); ok {
 			t.Fatalf("unknown response minted observation: %+v => %+v", result, outcome)
 		}
+	}
+}
+
+// A web_fetch that failed at the transport ("network is unreachable") records
+// a failed source-access fact but no verified receipt. The read has no effect,
+// so its progress dispatch must settle and the run must be able to continue
+// with another source instead of stopping as "dispatch remains unsettled".
+func TestBotWebFetchTransportFailureSettlesProgress(t *testing.T) {
+	p := &recoveryDispatch{}
+	b := progressBindingForTest(&p.progressDispatchProbe)
+	b.owner = bot.WithProgressDispatch(b.owner, p)
+	identity := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: uuid.NewString(), OrgSlug: "org", TeamSlug: "team"}
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, ToolExecutionMode: execution.ToolExecutionTrusted, AllowedTools: []string{"web_fetch"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.owner = execution.WithRunPolicy(execution.WithBotRunIdentity(b.owner, identity), policy)
+	ctx := botBoundToolContext{Context: progressCallContext{base: b.owner}, owner: b.owner}
+	args := map[string]any{"url": "https://www.apple.com/newsroom/x/"}
+	fetch := &botSandboxTool{Tool: progressNamedTool{name: "web_fetch"}, sessionID: "s"}
+	result, err := b.progressTool(ctx, fetch, args, func(c tool.Context, _ any) (map[string]any, error) {
+		out := map[string]any{"error": "fetch failed: dial tcp [2600:1403::1]:443: connect: network is unreachable"}
+		recordBuiltinToolObservation(c, "s", "web_fetch", args, out)
+		return out, nil
+	})
+	if err != nil || result["error"] == nil {
+		t.Fatalf("failed fetch must reach the agent as a tool result: %v %v", result, err)
+	}
+	if err := b.progress.boundary(b.owner); err != nil {
+		t.Fatalf("failed read stopped the run: %v", err)
+	}
+	if p.outcome != store.BotProgressDispatchSettled {
+		t.Fatalf("failed read left the dispatch %q", p.outcome)
 	}
 }

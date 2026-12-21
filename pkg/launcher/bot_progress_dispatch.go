@@ -153,7 +153,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	callErr = errors.Join(callErr, call.Err())
 	outcome := store.BotProgressDispatchUncertain
-	if botProgressReadOnly(ctx, t, args) {
+	readOnly := botProgressReadOnly(ctx, t, args)
+	if readOnly {
 		outcome = store.BotProgressDispatchSettled
 	}
 	evidence := ""
@@ -187,7 +188,11 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	// not infer nonexecution from an error or a response's status/success fields.
 	if receipt, ok := bot.TakeToolOutcome(ctx, ctx.FunctionCallID()); ok {
 		bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), receipt)
-		if invocationCompleted && (receipt.ReceiptConflict || !receipt.Verified || len(receipt.Unverified) != 0) {
+		// A pinned read has no effect to verify: a receipt that only records a
+		// failed source access (for example a transport error from web_fetch)
+		// is not verified but leaves the read settled. A conflicting receipt or
+		// an explicitly unresolved effect is still uncertain.
+		if invocationCompleted && (receipt.ReceiptConflict || len(receipt.Unverified) != 0 || !receipt.Verified && !readOnly) {
 			outcome = store.BotProgressDispatchUncertain
 			evidence = ""
 		}

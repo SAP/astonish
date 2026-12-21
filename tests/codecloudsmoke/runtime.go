@@ -82,9 +82,8 @@ func (h *harness) chatSSE(body map[string]any, timeout time.Duration) ([]sseEven
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if h.token != "" {
-		req.Header.Set("Authorization", "Bearer "+h.token)
-	}
+	_ = h.ensureLogin()
+	h.authHeader(req.Header)
 	client := &http.Client{Timeout: timeout, Transport: h.client.Transport}
 	resp, err := client.Do(req)
 	if err != nil {

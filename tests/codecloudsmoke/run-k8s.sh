@@ -79,11 +79,14 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 
-TOKEN="$(make -s k8s-local-token)"
+# Cookie sign-in like Studio (renewed by the harness): bearer login tokens
+# are not accepted on /api/studio/* and expire after 15 minutes.
+export ASTONISH_CC_LOGIN_EMAIL="${K8S_LOCAL_DEV_EMAIL:-dev@astonish.local}"
+export ASTONISH_CC_LOGIN_PASSWORD="${K8S_LOCAL_DEV_PASSWORD:-AstonishDev123!}"
 # Clone URLs name the cluster's host alias; the harness's host-side git
 # (ls-remote, clones) reaches the same fake GitHub on the loopback.
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0="url.http://127.0.0.1:$PORT/.insteadOf"
 export GIT_CONFIG_VALUE_0="http://$HOSTNAME_IN_CLUSTER:$PORT/"
 ASTONISH_CC_FAKE_GITHUB="http://127.0.0.1:$PORT" ASTONISH_CC_IDLE_PAUSE="${ASTONISH_CC_IDLE_PAUSE:-}" ASTONISH_CC_K8S_CONTEXT="$CTX" ASTONISH_CC_K8S_SANDBOX_NS="$SNS" \
-  go run ./tests/codecloudsmoke -base "$URL" -token "$TOKEN" -stages "$STAGES"
+  go run ./tests/codecloudsmoke -base "$URL" -stages "$STAGES"

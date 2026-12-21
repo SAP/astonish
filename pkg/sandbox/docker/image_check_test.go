@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/version"
 )
 
 func imageCheckBackend(t *testing.T, script string) (*DockerBackend, string) {
@@ -84,5 +85,59 @@ func TestSeedBaseLayerUsesLocalImageWithoutPull(t *testing.T) {
 	_ = db.SeedBaseLayerFromImage(t.Context())
 	if b, _ := os.ReadFile(log); strings.Contains(string(b), "pull ") {
 		t.Fatalf("seed pulled although the image is local:\n%s", b)
+	}
+}
+
+func withReleaseVersion(t *testing.T, v string) {
+	t.Helper()
+	saved := version.Version
+	t.Cleanup(func() { version.Version = saved })
+	version.Version = v
+}
+
+// After an install or upgrade the release-pinned image is pulled on first
+// use; the launch itself still never pulls.
+func TestCheckLaunchImagePullsReleaseImage(t *testing.T) {
+	withReleaseVersion(t, "v9.9.9")
+	state := filepath.Join(t.TempDir(), "pulled")
+	db, log := imageCheckBackend(t, `case "$1" in
+image) [ -f '`+state+`' ] && { echo '{"`+sandbox.SandboxImageSupervisorLabel+`":"1"}'; exit 0; }; echo 'Error: No such image: x' >&2; exit 1;;
+pull) touch '`+state+`'; exit 0;;
+esac; exit 0`)
+	db.cfg.SandboxImage = sandbox.SandboxImageRepository + ":v9.9.9"
+	if err := db.checkLaunchImage(t.Context(), db.cfg.SandboxImage, true); err != nil {
+		t.Fatalf("release image not pulled: %v", err)
+	}
+	b, _ := os.ReadFile(log)
+	if strings.Count(string(b), "pull "+db.cfg.SandboxImage) != 1 {
+		t.Fatalf("want exactly one pull of the release image:\n%s", b)
+	}
+}
+
+func TestCheckLaunchImageReleasePullFailureNamesFix(t *testing.T) {
+	withReleaseVersion(t, "v9.9.9")
+	db, _ := imageCheckBackend(t, `case "$1" in
+image) echo 'Error: No such image: x' >&2; exit 1;;
+pull) echo 'network unreachable' >&2; exit 1;;
+esac; exit 0`)
+	db.cfg.SandboxImage = sandbox.SandboxImageRepository + ":v9.9.9"
+	err := db.checkLaunchImage(t.Context(), db.cfg.SandboxImage, true)
+	if !errors.Is(err, sandbox.ErrSandboxImageUnavailable) || !strings.Contains(err.Error(), "could not be pulled") || !strings.Contains(err.Error(), "docker pull") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A different tag than this release's (an older release, :latest, custom)
+// is never pulled at launch.
+func TestCheckLaunchImageNeverPullsOtherTags(t *testing.T) {
+	withReleaseVersion(t, "v9.9.9")
+	db, log := imageCheckBackend(t, `[ "$1" = image ] && { echo 'Error: No such image: x' >&2; exit 1; }; exit 0`)
+	for _, img := range []string{sandbox.SandboxImageRepository + ":v9.9.8", sandbox.SandboxImageRepository + ":latest", "example.com/custom:v9.9.9"} {
+		if err := db.checkLaunchImage(t.Context(), img, true); !errors.Is(err, sandbox.ErrSandboxImageUnavailable) {
+			t.Fatalf("%s: err = %v", img, err)
+		}
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "pull") {
+		t.Fatalf("pulled a non-release tag:\n%s", b)
 	}
 }

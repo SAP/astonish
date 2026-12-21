@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// browserTempGCCMarker marks a gcc installed only to build the arm64 shim.
+const browserTempGCCMarker = "/tmp/.astonish-shim-gcc"
+
 // kasmvncConfigYAML returns the KasmVNC config written into browsersandboxes.
 //
 // When desktop.allow_resize is false (and -AcceptSetDesktopSize 0), KasmVNC
@@ -482,8 +485,10 @@ chown browser:browser /home/browser/.vnc/xstartup`},
 	// or the shim itself (infinite recursion). Cache /proc/self/auxv instead.
 	if arch == "aarch64" {
 		cmds = append(cmds,
-			// Install gcc (needed to compile the shim)
-			[]string{"apt-get", "install", "-y", "gcc"},
+			// Install gcc to compile the shim, unless it is already there
+			// (core tools ship build-essential). The marker records that
+			// this step installed it, so only then is it removed again.
+			[]string{"sh", "-c", "command -v gcc >/dev/null 2>&1 || { apt-get install -y gcc && touch " + browserTempGCCMarker + "; }"},
 			// Write the C source, compile to shared library, clean up
 			[]string{"sh", "-c",
 				fmt.Sprintf(`cat > /tmp/hwcap_mask.c << 'SHIMEOF'
@@ -493,8 +498,10 @@ gcc -shared -fPIC -o /usr/lib/hwcap_mask.so /tmp/hwcap_mask.c
 rm -f /tmp/hwcap_mask.c
 printf '/usr/lib/hwcap_mask.so\n' > /etc/ld.so.preload`, hwcapMaskShimSource),
 			},
-			// Remove gcc to keep the template lean (only needed at build time)
-			[]string{"sh", "-c", "apt-get remove -y gcc && apt-get autoremove -y"},
+			// Remove gcc again only when it was installed just for the shim.
+			// Removing it unconditionally (with autoremove) also removed
+			// build-essential and make from the default @base image.
+			[]string{"sh", "-c", "if [ -f " + browserTempGCCMarker + " ]; then apt-get remove -y gcc && apt-get autoremove -y; rm -f " + browserTempGCCMarker + "; fi"},
 		)
 	}
 

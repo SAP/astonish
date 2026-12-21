@@ -911,11 +911,21 @@ push-all-dev-fast: push-dev-fast push-sandbox-base-dev-fast push-sandbox-openshe
 #   Docker sandbox + SQLite      → `make daemon` / `make dev-reinstall` (end-user local mode)
 #   Kubernetes sandbox + Postgres → `make k8s-local-up` (multi-tenant cloud mode)
 #
-# Images go to ttl.sh (anonymous, ephemeral registry; the tag is the TTL, max
-# 24h). Each build gets a unique repository path, so `helm upgrade` always
-# rolls pods to the new code without registry credentials:
-#   ttl.sh/astonish-<dev-id>-<git-sha>-<epoch>/{astonish,astonish-sandbox-base}:24h
-# ttl.sh is PUBLIC — never bake secrets into these images.
+# Image source (K8S_LOCAL_IMAGES):
+#   local (default) — build straight into colima's Docker engine, which is the
+#     k3s node's container runtime, so pods use the images without any push or
+#     pull: astonish-local/{astonish,astonish-sandbox-base}:dev-<git-sha>-<epoch>
+#     with pullPolicy IfNotPresent. Single-node colima with the docker runtime
+#     only. Each image is pinned by a stopped container (astonish-local-pin-*):
+#     sandbox session pods come and go, so without a container using it the
+#     kubelet image GC deletes the sandbox image under disk pressure and new
+#     sessions fail with ErrImagePull (nothing can pull it back). After a
+#     successful deploy, older astonish-local tags and the build cache are
+#     removed.
+#   ttl — push to ttl.sh (anonymous, ephemeral registry; the tag is the TTL,
+#     max 24h) under a unique path, for multi-node or remote clusters:
+#     ttl.sh/astonish-<dev-id>-<git-sha>-<epoch>/{astonish,astonish-sandbox-base}:24h
+#     ttl.sh is PUBLIC — never bake secrets into these images.
 #
 # Every kubectl/helm call is pinned to K8S_LOCAL_CONTEXT so a stray kubeconfig
 # context can never receive a local-dev install.
@@ -928,6 +938,9 @@ K8S_LOCAL_SANDBOX_NS := astonish-sandbox
 K8S_LOCAL_PORT := 9494
 K8S_LOCAL_URL := http://localhost:$(K8S_LOCAL_PORT)
 K8S_LOCAL_TTL ?= 24h
+K8S_LOCAL_IMAGES ?= local
+# Docker context / buildx builder of the colima VM (local image mode).
+K8S_LOCAL_DOCKER_CONTEXT ?= colima
 K8S_LOCAL_STATE := .k8s-local
 K8S_LOCAL_VALUES := deploy/helm/astonish/values-local.yaml
 K8S_LOCAL_PG_MANIFEST := deploy/local/postgres.yaml
@@ -939,7 +952,7 @@ K8S_LOCAL_HELM = helm --kube-context $(K8S_LOCAL_CONTEXT)
 K8S_LOCAL_DEV_EMAIL ?= dev@astonish.local
 K8S_LOCAL_DEV_PASSWORD ?= AstonishDev123!
 
-.PHONY: k8s-local-up k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-files-secrets k8s-local-deploy k8s-local-expose k8s-local-seed k8s-local-token k8s-local-status k8s-local-logs k8s-local-psql k8s-local-down k8s-local-destroy
+.PHONY: k8s-local-up k8s-local-check k8s-local-images k8s-local-images-local k8s-local-images-ttl k8s-local-prune-images k8s-local-postgres k8s-local-secrets k8s-local-files-secrets k8s-local-deploy k8s-local-expose k8s-local-seed k8s-local-token k8s-local-status k8s-local-logs k8s-local-psql k8s-local-down k8s-local-destroy
 
 k8s-local-check:
 	@command -v kubectl >/dev/null || { echo "ERROR: kubectl not found"; exit 1; }
@@ -949,9 +962,18 @@ k8s-local-check:
 		echo "ERROR: kube context '$(K8S_LOCAL_CONTEXT)' unreachable."; \
 		echo "  Start it with: colima start --kubernetes"; \
 		echo "  Or override:   make <target> K8S_LOCAL_CONTEXT=<context>"; exit 1; }
-	@case "$(K8S_LOCAL_TTL)" in *[0-9]m|*[0-9]h) ;; *) echo "ERROR: K8S_LOCAL_TTL must look like 30m or 24h (ttl.sh max 24h)"; exit 1;; esac
+	@case "$(K8S_LOCAL_IMAGES)" in local|ttl) ;; *) echo "ERROR: K8S_LOCAL_IMAGES must be 'local' or 'ttl'"; exit 1;; esac
+	@if [ "$(K8S_LOCAL_IMAGES)" = ttl ]; then case "$(K8S_LOCAL_TTL)" in *[0-9]m|*[0-9]h) ;; *) echo "ERROR: K8S_LOCAL_TTL must look like 30m or 24h (ttl.sh max 24h)"; exit 1;; esac; fi
+	@if [ "$(K8S_LOCAL_IMAGES)" = local ]; then \
+		runtime=$$($(K8S_LOCAL_KUBECTL) get nodes -o jsonpath='{.items[*].status.nodeInfo.containerRuntimeVersion}'); \
+		nodes=$$($(K8S_LOCAL_KUBECTL) get nodes -o name | wc -l | tr -d ' '); \
+		case "$$runtime" in docker://*) ;; *) echo "ERROR: K8S_LOCAL_IMAGES=local needs a node with the docker runtime (got '$$runtime')."; \
+			echo "  Use 'colima start --kubernetes --runtime docker', or K8S_LOCAL_IMAGES=ttl."; exit 1;; esac; \
+		[ "$$nodes" = 1 ] || { echo "ERROR: K8S_LOCAL_IMAGES=local needs a single-node cluster ($$nodes nodes); use K8S_LOCAL_IMAGES=ttl."; exit 1; }; \
+		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) info >/dev/null 2>&1 || { echo "ERROR: docker context '$(K8S_LOCAL_DOCKER_CONTEXT)' unreachable (override K8S_LOCAL_DOCKER_CONTEXT)."; exit 1; }; \
+	fi
 
-# Full flow: build+push images, then postgres, secrets, helm release (+ localhost
+# Full flow: build images (local engine or ttl.sh), then postgres, secrets, helm release (+ localhost
 # exposure), dev admin.
 k8s-local-up: k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secrets k8s-local-deploy k8s-local-seed
 	@echo ""
@@ -959,10 +981,33 @@ k8s-local-up: k8s-local-check k8s-local-images k8s-local-postgres k8s-local-secr
 	@echo "  → $(K8S_LOCAL_URL)"
 	@echo "  → login: $(K8S_LOCAL_DEV_EMAIL) / $(K8S_LOCAL_DEV_PASSWORD)  (org owner)"
 
-# Build the UI + both images for the colima node arch and push them to ttl.sh.
+# Build the UI + both images for the colima node arch: into colima's Docker
+# (K8S_LOCAL_IMAGES=local, default) or pushed to ttl.sh (K8S_LOCAL_IMAGES=ttl).
 # K8S_LOCAL_SKIP_UI=1 reuses the existing web/dist (faster backend-only loops).
 k8s-local-images: k8s-local-check
 	@if [ "$(K8S_LOCAL_SKIP_UI)" != "1" ] || [ ! -f $(WEB_DIR)/dist/index.html ]; then $(MAKE) build-ui; fi
+	@if [ "$(K8S_LOCAL_IMAGES)" = local ]; then $(MAKE) --no-print-directory k8s-local-images-local; else $(MAKE) --no-print-directory k8s-local-images-ttl; fi
+
+k8s-local-images-local: k8s-local-check sandbox-entrypoint
+	@set -e; mkdir -p $(K8S_LOCAL_STATE); \
+	node_arch=$$($(K8S_LOCAL_KUBECTL) get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}'); \
+	tag="dev-$$(git rev-parse --short HEAD)-$$(date +%s)"; \
+	if [ "$$node_arch" = arm64 ]; then $(MAKE) --no-print-directory build-linux-arm64; else $(MAKE) --no-print-directory build-linux; fi; \
+	echo "Building astonish-local/{astonish,astonish-sandbox-base}:$$tag (linux/$$node_arch) into docker context $(K8S_LOCAL_DOCKER_CONTEXT)..."; \
+	docker --context $(K8S_LOCAL_DOCKER_CONTEXT) buildx build --builder $(K8S_LOCAL_DOCKER_CONTEXT) --platform linux/$$node_arch \
+		-f docker/astonish/Dockerfile -t astonish-local/astonish:$$tag --load .; \
+	docker --context $(K8S_LOCAL_DOCKER_CONTEXT) buildx build --builder $(K8S_LOCAL_DOCKER_CONTEXT) --platform linux/$$node_arch \
+		-f docker/sandbox-base/Dockerfile -t astonish-local/astonish-sandbox-base:$$tag --load .; \
+	for img in astonish astonish-sandbox-base; do \
+		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) image inspect astonish-local/$$img:$$tag >/dev/null \
+			|| { echo "ERROR: astonish-local/$$img:$$tag missing from the colima engine after build."; exit 1; }; \
+		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) rm -f astonish-local-pin-$$img >/dev/null 2>&1 || true; \
+		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) create --name astonish-local-pin-$$img --label astonish.local/image-pin=1 astonish-local/$$img:$$tag true >/dev/null; \
+	done; \
+	{ echo "K8S_LOCAL_MODE=local"; echo "K8S_LOCAL_REPO=astonish-local"; echo "K8S_LOCAL_TAG=$$tag"; echo "K8S_LOCAL_PULL=IfNotPresent"; echo "K8S_LOCAL_PUSHED_AT=$$(date +%s)"; } > $(K8S_LOCAL_STATE)/images.env; \
+	echo "Local image refs recorded in $(K8S_LOCAL_STATE)/images.env"
+
+k8s-local-images-ttl: k8s-local-check
 	@set -e; mkdir -p $(K8S_LOCAL_STATE); \
 	[ -s $(K8S_LOCAL_STATE)/id ] || openssl rand -hex 4 > $(K8S_LOCAL_STATE)/id; \
 	node_arch=$$($(K8S_LOCAL_KUBECTL) get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}'); \
@@ -974,7 +1019,7 @@ k8s-local-images: k8s-local-check
 		docker buildx imagetools inspect $$repo/$$img:$(K8S_LOCAL_TTL) >/dev/null 2>&1 \
 			|| { echo "ERROR: $$repo/$$img:$(K8S_LOCAL_TTL) is not pullable from ttl.sh after push; rerun 'make k8s-local-images'."; exit 1; }; \
 	done; \
-	{ echo "K8S_LOCAL_REPO=$$repo"; echo "K8S_LOCAL_PUSHED_AT=$$(date +%s)"; } > $(K8S_LOCAL_STATE)/images.env; \
+	{ echo "K8S_LOCAL_MODE=ttl"; echo "K8S_LOCAL_REPO=$$repo"; echo "K8S_LOCAL_TAG=$(K8S_LOCAL_TTL)"; echo "K8S_LOCAL_PULL=IfNotPresent"; echo "K8S_LOCAL_PUSHED_AT=$$(date +%s)"; } > $(K8S_LOCAL_STATE)/images.env; \
 	echo "Image refs verified and recorded in $(K8S_LOCAL_STATE)/images.env"
 
 # Single-instance PostgreSQL 18 + pgvector (deploy/local/postgres.yaml).
@@ -1042,22 +1087,45 @@ k8s-local-files-secrets: k8s-local-check
 
 # Helm install/upgrade using the last pushed images (run k8s-local-images first).
 k8s-local-deploy: k8s-local-check
-	@test -f $(K8S_LOCAL_STATE)/images.env || { echo "ERROR: no pushed images; run 'make k8s-local-images' (or k8s-local-up)"; exit 1; }
+	@test -f $(K8S_LOCAL_STATE)/images.env || { echo "ERROR: no built images; run 'make k8s-local-images' (or k8s-local-up)"; exit 1; }
 	@ls deploy/helm/astonish/charts/*.tgz >/dev/null 2>&1 || helm dependency build deploy/helm/astonish
 	@set -e; . ./$(K8S_LOCAL_STATE)/images.env; \
-	age=$$(( $$(date +%s) - K8S_LOCAL_PUSHED_AT )); \
-	if [ $$age -gt 82800 ]; then echo "WARNING: images were pushed $$((age/3600))h ago and may have expired on ttl.sh; rerun 'make k8s-local-images'."; fi; \
-	echo "Deploying $$K8S_LOCAL_REPO to context $(K8S_LOCAL_CONTEXT)..."; \
+	mode=$${K8S_LOCAL_MODE:-ttl}; tag=$${K8S_LOCAL_TAG:-$(K8S_LOCAL_TTL)}; pull=$${K8S_LOCAL_PULL:-IfNotPresent}; \
+	if [ "$$mode" = ttl ]; then \
+		age=$$(( $$(date +%s) - K8S_LOCAL_PUSHED_AT )); \
+		if [ $$age -gt 82800 ]; then echo "WARNING: images were pushed $$((age/3600))h ago and may have expired on ttl.sh; rerun 'make k8s-local-images'."; fi; \
+	else \
+		for img in astonish astonish-sandbox-base; do \
+			docker --context $(K8S_LOCAL_DOCKER_CONTEXT) image inspect $$K8S_LOCAL_REPO/$$img:$$tag >/dev/null 2>&1 \
+				|| { echo "ERROR: $$K8S_LOCAL_REPO/$$img:$$tag is no longer in the colima engine (removed or garbage-collected); rerun 'make k8s-local-images'."; exit 1; }; \
+		done; \
+	fi; \
+	echo "Deploying $$K8S_LOCAL_REPO/*:$$tag ($$mode images) to context $(K8S_LOCAL_CONTEXT)..."; \
 	$(K8S_LOCAL_HELM) upgrade --install $(K8S_LOCAL_RELEASE) deploy/helm/astonish \
 		-n $(K8S_LOCAL_NS) --create-namespace \
 		-f $(K8S_LOCAL_VALUES) \
 		--set image.repository=$$K8S_LOCAL_REPO/astonish \
-		--set image.tag=$(K8S_LOCAL_TTL) \
+		--set image.tag=$$tag \
+		--set image.pullPolicy=$$pull \
 		--set sandbox.image.repository=$$K8S_LOCAL_REPO/astonish-sandbox-base \
-		--set sandbox.image.tag=$(K8S_LOCAL_TTL) \
+		--set sandbox.image.tag=$$tag \
+		--set sandbox.image.pullPolicy=$$pull \
 		--history-max=3 --wait --timeout=10m
 	@KUBE_CONTEXT=$(K8S_LOCAL_CONTEXT) E2E_K8S_SANDBOX_NS=$(K8S_LOCAL_SANDBOX_NS) scripts/verify-e2e-seed.sh
 	@$(MAKE) --no-print-directory k8s-local-expose
+	@$(MAKE) --no-print-directory k8s-local-prune-images
+
+# Local image mode only: remove astonish-local tags other than the deployed one
+# so repeated deploys do not fill the colima disk (each pair is ~4.7 GB; under
+# disk pressure the kubelet garbage-collects images and the seed job breaks).
+# `docker rmi` without -f keeps images a container still uses.
+k8s-local-prune-images:
+	@. ./$(K8S_LOCAL_STATE)/images.env 2>/dev/null || exit 0; \
+	[ "$${K8S_LOCAL_MODE:-ttl}" = local ] || exit 0; \
+	for ref in $$(docker --context $(K8S_LOCAL_DOCKER_CONTEXT) images --format '{{.Repository}}:{{.Tag}}' | grep -E '^astonish-local/(astonish|astonish-sandbox-base):' | grep -v ":$$K8S_LOCAL_TAG$$"); do \
+		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) rmi $$ref >/dev/null 2>&1 && echo "Removed old image $$ref" || true; \
+	done; \
+	docker --context $(K8S_LOCAL_DOCKER_CONTEXT) builder prune -af >/dev/null 2>&1 || true
 
 # Publish the API on macOS localhost via a k3s servicelb LoadBalancer Service
 # (deploy/local/api-localhost.yaml); colima forwards the VM port to localhost.

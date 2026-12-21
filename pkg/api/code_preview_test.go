@@ -366,3 +366,52 @@ func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
 		}
 	}
 }
+
+// Behind a load balancer the preview host may reach an API replica that did
+// not list the ports: the signed token (shared key) rebuilds the route.
+func TestResolveCodePreviewTargetFromToken(t *testing.T) {
+	host := "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b-8080.localhost"
+	tok := issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, User: "u", Org: "default", Team: "general"}, time.Minute)
+	t.Cleanup(func() { GetSubdomainRouter().UnregisterHost(host) })
+
+	req := httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+tok, nil)
+	target, ok := ResolveCodePreviewTarget(req)
+	if !ok || target.SessionID != "sess-x" || target.ContainerPort != 8080 || target.ContainerName != "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b" || !target.RequireToken {
+		t.Fatalf("target %+v %v", target, ok)
+	}
+	if got, ok := GetSubdomainRouter().LookupTarget(host); !ok || got.SessionID != "sess-x" {
+		t.Fatalf("route not registered: %+v %v", got, ok)
+	}
+
+	// Cookie on a later request works too; unsigned or foreign tokens do not.
+	req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494/", nil)
+	req.AddCookie(&http.Cookie{Name: previewCookieName, Value: issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host}, time.Minute)})
+	if _, ok := ResolveCodePreviewTarget(req); !ok {
+		t.Fatal("cookie not accepted")
+	}
+	for _, bad := range []string{"garbage", issuePreviewToken("sess-x", "other-8080.localhost", "", time.Minute)} {
+		req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+bad, nil)
+		if _, ok := ResolveCodePreviewTarget(req); ok {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if _, ok := ResolveCodePreviewTarget(httptest.NewRequest(http.MethodGet, "http://studio.example.com/", nil)); ok {
+		t.Fatal("non-preview host resolved")
+	}
+}
+
+// A higher generation from another replica is accepted and adopted, so
+// older tokens are refused afterwards.
+func TestPreviewGenerationCatchesUp(t *testing.T) {
+	sid := "sess-gen-" + time.Now().Format("150405.000")
+	old := issuePreviewToken(sid, testPreviewHost, "", time.Minute)
+	RevokeCodePreviews(sid)
+	newer := issuePreviewToken(sid, testPreviewHost, "", time.Minute)
+	previewGenerations.Delete(sid) // the other replica never saw the pause
+	if _, ok := verifyPreviewToken(newer, testPreviewHost); !ok {
+		t.Fatal("higher generation refused")
+	}
+	if _, ok := verifyPreviewToken(old, testPreviewHost); ok {
+		t.Fatal("older generation accepted after catching up")
+	}
+}

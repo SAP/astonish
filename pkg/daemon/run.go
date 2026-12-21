@@ -1142,6 +1142,14 @@ func Run(cfg RunConfig) error {
 	// (remote SHA and check time) so the UI can show when an environment is
 	// behind; it never rebuilds. Only with the code_cloud feature flag (off
 	// by default).
+	// Every mode records Code Cloud activity (the API pods serve the
+	// terminal, previews and turns), so every mode needs the idle limit to
+	// throttle activity writes well within it; only workers run the sweep.
+	if appCfg.Features.IsCodeCloudEnabled() {
+		if limit := codeCloudIdleLimit(appCfg); limit > 0 {
+			api.SetCodeCloudIdleLimit(limit)
+		}
+	}
 	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
 		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")
 		for _, w := range api.CodeCloudInsecureTestFlags() {
@@ -1154,7 +1162,6 @@ func Run(cfg RunConfig) error {
 		// the idle limit (data is kept; Resume restarts them).
 		if limit := codeCloudIdleLimit(appCfg); limit > 0 && entStore != nil {
 			logger.Printf("[code-cloud] idle pause after %s (sweep every %s)", limit, codeCloudIdleSweepInterval(limit))
-			api.SetCodeCloudIdleLimit(limit)
 			go runCodeCloudIdle(ctx, codeCloudIdleDeps{teams: entStore.ListTeamSandboxStores, backend: backend, sweep: api.CodeCloudIdleSweep}, limit, log.Default())
 		}
 	}

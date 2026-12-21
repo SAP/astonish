@@ -461,6 +461,7 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | Later phase | Builds on |
 |---|---|
 | Webhooks / GitHub App | Would only replace the polling trigger that records the tip |
+| GitHub App sign-in (deferred) | Each deployment (company/org) registers its own GitHub App: web flow (Authorize and redirect, no code), repository-level access through installations, user tokens with refresh. The admin configures app ID, client ID/secret and callback. Until then: the OAuth device flow on github.com and personal access tokens (any host) |
 | Cross-session services | Services stay inside each project container today; connecting sessions of different microservices is deferred |
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4 process engine | PlanRuntime snapshots are the base for `pkg/process`; mode selector gains Factory |

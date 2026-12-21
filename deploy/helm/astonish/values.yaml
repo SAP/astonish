@@ -547,6 +547,10 @@ fileService:
   # exports stamp service-created objects with the anonymous identity and
   # must set it explicitly (for example "65534:65534"); never guessed.
   protectedOwner: ""
+  # runAsRoot runs the service as root with protected owner 0:0 (no added
+  # capabilities). Only for local single-node stacks on root-owned local
+  # storage (values-local.yaml); clusters use the non-root 10001 identity.
+  runAsRoot: false
   storage:
     pvcName: astonish-files
     existingClaim: ""

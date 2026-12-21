@@ -57,6 +57,15 @@ compute backend (`docker.volume`, or `kubernetes.pvc_name`): startup fails with
 empty mount source. An endpoint-only section serves file reads but cannot mount
 Bot/Chat storage into compute.
 
+**Local Kubernetes stack.** `deploy/helm/astonish/values-local.yaml` enables the
+file service so chats get `/workspace` as in the cloud. `make k8s-local-secrets`
+(through `k8s-local-files-secrets`) creates the signing key, a local CA and a
+server certificate for `astonish-files.astonish-sandbox.svc` once and keeps them.
+colima's `local-path` storage is ReadWriteOnce and root-owned, so the local values
+set `fileService.storage.singleNode: true` (allows RWO; one node only) and
+`fileService.runAsRoot: true` (protected owner 0:0, no added capabilities). Both
+default to false; clusters keep RWX and the non-root 10001 identity.
+
 Helm `fileService.enabled` requires pre-existing signing, server TLS and CA Secrets,
 a retained shared claim in the compute namespace, suitable concurrent access
 (RWX for acceptance), and operator-managed certificate/DNS trust. API/workers get

@@ -141,6 +141,8 @@ fileService:
     size: 10Gi
     accessMode: ReadWriteOnce
     singleNode: true
+  # local-path volumes are root-owned; sandbox pods expect protected owner 0:0.
+  runAsRoot: true
 
 fuseDevicePlugin:
   enabled: false

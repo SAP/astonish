@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/adk/tool"
 
@@ -88,15 +89,14 @@ func TestBrowserPostToRoleSessionForbidden(t *testing.T) {
 	_ = ps.EnsureStandaloneBinding(context.Background(), mainID, env.UserID)
 	var roleID string
 	inRequest(t, env, "ensure403", func(r *http.Request) { roleID, _ = codeEnsureRoleSession(r, mainID, devRole(t), "") })
-	resp := env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: roleID, Message: "hi", AppName: studioChatAppName}, memoryIdentityAdmin)
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden {
-		t.Fatal("non-Code-Cloud app should not be gated")
-	}
-	resp = env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: roleID, Message: "hi", AppName: CodeCloudAppName}, memoryIdentityAdmin)
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("browser post into a role session = %d", resp.StatusCode)
+	// The binding decides, not the app name the client sends: every app
+	// namespace is refused.
+	for _, app := range []string{CodeCloudAppName, studioChatAppName, ""} {
+		resp := env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: roleID, Message: "hi", AppName: app}, memoryIdentityAdmin)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("browser post into a role session (app %q) = %d", app, resp.StatusCode)
+		}
 	}
 }
 
@@ -201,17 +201,53 @@ func TestDeleteMainDeletesRoleSessions(t *testing.T) {
 	_ = ps.EnsureStandaloneBinding(context.Background(), mainID, env.UserID)
 	var roleID string
 	inRequest(t, env, "ensuredel", func(r *http.Request) { roleID, _ = codeEnsureRoleSession(r, mainID, devRole(t), "") })
-	inRequest(t, env, "delete", func(r *http.Request) { codeDeleteRoleSessions(r, mainID) })
-	if b, _ := ps.GetBinding(context.Background(), roleID); b != nil {
-		t.Fatalf("role binding left: %+v", b)
+	seedRunFor(t, ps, mainID)
+	var derr error
+	inRequest(t, env, "delete", func(r *http.Request) { derr = codeDeleteRoleSessions(r, mainID) })
+	if derr != nil {
+		t.Fatal(derr)
 	}
 	resp := env.Request(t, http.MethodGet, "/api/studio/sessions/"+roleID+"?app="+CodeCloudAppName, nil, memoryIdentityAdmin)
 	resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
 		t.Fatal("role session still readable")
 	}
-	if b, _ := ps.GetBinding(context.Background(), mainID); b == nil {
-		t.Fatal("main binding removed")
+	// The run is cancelled first, so the driver cannot open new role sessions.
+	if run, _, _ := codeLoadRun(context.Background(), ps, mainID); run == nil || run.Status != process.RunCancelled {
+		t.Fatalf("run not cancelled: %+v", run)
+	}
+	// Bindings go together with the main binding.
+	if err := ps.UnbindSessionTree(context.Background(), mainID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{mainID, roleID} {
+		if b, _ := ps.GetBinding(context.Background(), id); b != nil {
+			t.Fatalf("binding %s left: %+v", id, b)
+		}
+	}
+}
+
+// A listing failure aborts the delete before anything is removed.
+func TestDeleteMainAbortsWhenRolesCannotBeListed(t *testing.T) {
+	env, ps := roleEnv(t, NewMockLLM(TextTurn("hello")))
+	events := env.Turn(t, "", "hello", false)
+	mainID := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+	_ = ps.EnsureStandaloneBinding(context.Background(), mainID, env.UserID)
+	ps.failListRoles = true
+	var derr error
+	inRequest(t, env, "deletefail", func(r *http.Request) { derr = codeDeleteRoleSessions(r, mainID) })
+	if derr == nil {
+		t.Fatal("delete continued without the agent session list")
+	}
+}
+
+func seedRunFor(t *testing.T, ps *memCodeProjects, sessionID string) {
+	t.Helper()
+	pack := softwarePack(t)
+	run := process.NewRun(pack, "r", "x", pack.Tracks[0].ID, nil, "x", time.Now())
+	rec, _ := ps.GetProcess(context.Background(), sessionID)
+	if err := codeSaveRun(context.Background(), ps, sessionID, rec, run); err != nil {
+		t.Fatal(err)
 	}
 }
 

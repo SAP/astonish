@@ -17,7 +17,7 @@ import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
 import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
-import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
+import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
 import useSetupStep from './useSetupStep'
 import { takePendingProcess, type PendingProcess } from './pendingTurn'
@@ -261,7 +261,9 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     const text = input.trim()
     if (!text) return
     if (viewingRole) return
-    chat.send(input, { mode, autoApprove })
+    // During a run the mode controls are hidden: the Orchestrator always
+    // gets a Normal turn, whatever mode was last picked.
+    chat.send(input, runActive ? { mode: CodeMode.Normal, autoApprove: true } : { mode, autoApprove })
     setInput('')
   }
 
@@ -454,8 +456,8 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               onAutoApproveChange={setAutoApprove}
               disabled={paused || starting || viewingRole}
               disabledReason={viewingRole ? 'Talk to the Orchestrator to give this agent instructions' : starting ? 'Starting session…' : 'Session paused — resume to continue'}
-              busy={chat.isStreaming}
-              onStop={chat.stop}
+              busy={!viewingRole && chat.isStreaming}
+              onStop={viewingRole ? undefined : chat.stop}
               autoFocus
               placeholder={runActive ? 'Message the Orchestrator…' : undefined}
               modeSlot={runActive ? (

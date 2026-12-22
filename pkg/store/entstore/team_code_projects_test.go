@@ -136,8 +136,10 @@ func TestCodeProjectCRUD(t *testing.T) {
 	if vs, err := cp.ListEnvVersions(ctx, p.ID); err != nil || len(vs) != 0 {
 		t.Fatalf("env versions after delete = %v, %v", vs, err)
 	}
-	if b, err := cp.GetBinding(ctx, "s1"); err != nil || b != nil {
-		t.Fatalf("binding after delete = %+v, %v", b, err)
+	// The origin session becomes standalone again (its binding stays with
+	// no project); see TestDeleteProjectKeepsMeaningfulBindings.
+	if b, err := cp.GetBinding(ctx, "s1"); err != nil || b == nil || b.ProjectID != "" {
+		t.Fatalf("origin binding after delete = %+v, %v", b, err)
 	}
 	if err := cp.DeleteProject(ctx, p.ID); !errors.Is(err, store.ErrCodeProjectNotFound) {
 		t.Fatalf("second DeleteProject err = %v", err)
@@ -788,5 +790,59 @@ func TestRoleBindingHiddenFromProjectLists(t *testing.T) {
 	}
 	if got, _ = cp.GetProject(ctx, p.ID); got.Process.PackID != "two-role" {
 		t.Fatalf("pack id %+v", got.Process)
+	}
+}
+
+func TestDeleteProjectKeepsMeaningfulBindings(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("keep")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(id string, role store.CodeSessionRole) {
+		t.Helper()
+		if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: id, ProjectID: p.ID, EnvVersion: 1, Role: role}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind("origin", store.CodeSessionOrigin)
+	bind("stale", store.CodeSessionProject)
+	bind("main", store.CodeSessionProject)
+	if err := cp.BindRoleSession(ctx, "main-dev", "main", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := cp.GetProcess(ctx, "main")
+	if _, err := cp.CASProcess(ctx, "main", rec.Rev, store.CodeProcessRecord{Run: []byte(`{"version":2}`), Feature: "f"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"origin", "main", "main-dev"} {
+		b, err := cp.GetBinding(ctx, id)
+		if err != nil || b == nil || b.ProjectID != "" || b.EnvVersion != 0 {
+			t.Fatalf("binding %s after project delete = %+v, %v", id, b, err)
+		}
+	}
+	if got, _ := cp.GetProcess(ctx, "main"); got == nil || got.Feature != "f" {
+		t.Fatalf("process record lost: %+v", got)
+	}
+	if roles, _ := cp.ListRoleSessions(ctx, "main"); len(roles) != 1 {
+		t.Fatalf("agent sessions orphaned: %+v", roles)
+	}
+	if b, _ := cp.GetBinding(ctx, "stale"); b != nil {
+		t.Fatalf("plain binding kept: %+v", b)
+	}
+	// The tree unbind removes a main session and its agents in one go.
+	if err := cp.UnbindSessionTree(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"main", "main-dev"} {
+		if b, _ := cp.GetBinding(ctx, id); b != nil {
+			t.Fatalf("binding %s left after tree unbind", id)
+		}
+	}
+	if b, _ := cp.GetBinding(ctx, "origin"); b == nil {
+		t.Fatal("tree unbind removed an unrelated binding")
 	}
 }

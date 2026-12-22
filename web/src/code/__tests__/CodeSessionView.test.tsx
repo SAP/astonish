@@ -360,8 +360,13 @@ describe('CodeSessionView', () => {
     await waitFor(() => expect(chatCalls.some(c => c.sessionId === 's1' && c.opts?.watch)).toBe(true))
     expect(screen.getByText('Orchestrator talking')).toBeInTheDocument()
 
+    // While the Orchestrator streams, its Stop button is offered...
+    chat.isStreaming = true
     await userEvent.click(within(tabs).getByRole('tab', { name: /Developer/ }))
     expect(await screen.findByText(/Implement it\./)).toBeInTheDocument()
+    // ...but not in a role's read-only view, where it would stop the Orchestrator.
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    chat.isStreaming = false
     expect(screen.queryByText('Orchestrator talking')).toBeNull()
     expect(chatCalls.some(c => c.sessionId === 's1-dev' && c.opts?.readOnly && c.opts?.watch)).toBe(true)
     expect(screen.getByLabelText('Message Astonish')).toBeDisabled()
@@ -370,7 +375,8 @@ describe('CodeSessionView', () => {
     await userEvent.click(within(tabs).getByRole('tab', { name: 'Orchestrator' }))
     expect(await screen.findByText('Orchestrator talking')).toBeInTheDocument()
     await userEvent.type(screen.getByLabelText('Message Astonish'), 'also fix the footer{Enter}')
-    expect(chat.send).toHaveBeenCalledWith('also fix the footer', expect.anything())
+    // During a run the Orchestrator always gets a Normal turn.
+    expect(chat.send).toHaveBeenCalledWith('also fix the footer', { mode: 'normal', autoApprove: true })
     expect(roleChat.send).not.toHaveBeenCalled()
     chat.messages = []
     roleChat.messages = []

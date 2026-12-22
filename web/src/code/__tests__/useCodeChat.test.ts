@@ -175,6 +175,20 @@ describe('useCodeChat', () => {
     expect(fetchSessionHistory).not.toHaveBeenCalled()
   })
 
+  it('a late onDone from an aborted stream does not end the next stream', async () => {
+    const { result } = renderHook(() => useCodeChat('s6'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.send('first', { mode: CodeMode.Normal, autoApprove: true }))
+    const first = connectChat.mock.calls[0][0] as { onDone: () => void }
+    act(() => result.current.send('second', { mode: CodeMode.Normal, autoApprove: true }))
+    expect(result.current.isStreaming).toBe(true)
+    act(() => first.onDone())
+    expect(result.current.isStreaming).toBe(true)
+    const second = connectChat.mock.calls[1][0] as { onDone: () => void }
+    act(() => second.onDone())
+    expect(result.current.isStreaming).toBe(false)
+  })
+
   it('watch attaches to a server-started turn and reloads history when it ends', async () => {
     vi.useFakeTimers()
     try {

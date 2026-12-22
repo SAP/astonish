@@ -169,7 +169,12 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     }
   }, [])
 
-  const finish = useCallback(() => {
+  // Each stream gets a generation; callbacks of a stream that was replaced
+  // (aborted, then a new send or watch attach) are ignored, so a late
+  // onDone never clears the live stream's controller or transcript.
+  const genRef = useRef(0)
+  const finishGen = useCallback((gen: number) => {
+    if (gen !== genRef.current) return
     setIsStreaming(false)
     setMessages(finalizeStreaming)
     controllerRef.current = null
@@ -178,12 +183,18 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
       setReloadSignal(n => n + 1)
     }
   }, [])
-
-  const fail = useCallback((err: Error) => {
+  const failGen = useCallback((gen: number, err: Error) => {
+    if (gen !== genRef.current) return
     setError(err.message)
     setMessages(prev => [...finalizeStreaming(prev), { type: 'error', content: err.message }])
-    finish()
-  }, [finish])
+    finishGen(gen)
+  }, [finishGen])
+  /** Starts a new stream generation and returns its callbacks. */
+  const nextStream = useCallback(() => {
+    const gen = ++genRef.current
+    return { onDone: () => finishGen(gen), onError: (err: Error) => failGen(gen, err) }
+  }, [finishGen, failGen])
+  const finish = useCallback(() => finishGen(genRef.current), [finishGen])
 
   const send = useCallback((text: string, opts: SendOptions) => {
     const message = text.trim()
@@ -193,6 +204,7 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     setLastUserText(message)
     setMessages(prev => [...finalizeStreaming(prev), { type: 'user', content: message }])
     setIsStreaming(true)
+    const cb = nextStream()
     controllerRef.current = connectChat({
       sessionId,
       message,
@@ -201,10 +213,10 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
       ...modeRequestFlags(opts.mode),
       ...(opts.approvedPlanExecution ? { approvedPlanExecution: true } : {}),
       onEvent,
-      onError: fail,
-      onDone: finish,
+      onError: cb.onError,
+      onDone: cb.onDone,
     })
-  }, [sessionId, readOnly, onEvent, fail, finish])
+  }, [sessionId, readOnly, onEvent, nextStream])
 
   // Load history, re-attach to an active runner, then send the pending first turn once.
   useEffect(() => {
@@ -233,7 +245,8 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
         const status = await fetchSessionStatus(sessionId)
         if (cancelled || !status.running) return
         setIsStreaming(true)
-        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: fail, onDone: finish })
+        const cb = nextStream()
+        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
       } catch {
         // Status is best-effort.
       } finally {
@@ -243,6 +256,7 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     void run()
     return () => {
       cancelled = true
+      genRef.current++
       controllerRef.current?.abort()
       controllerRef.current = null
     }
@@ -273,14 +287,15 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
         watchedRef.current = true
         streamingRef.current = true
         setIsStreaming(true)
-        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: fail, onDone: finish })
+        const cb = nextStream()
+        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
       } catch {
         // Best-effort: the next tick retries.
       }
     }
     const timer = window.setInterval(() => { void tick() }, CODE_WATCH_POLL_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [watch, sessionId, onEvent, fail, finish])
+  }, [watch, sessionId, onEvent, nextStream])
 
   // Send the pending first turn exactly once, when the session is ready.
   useEffect(() => {
@@ -294,6 +309,8 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     void stopChat(sessionId)
     controllerRef.current?.abort()
     finish()
+    // The aborted stream's own onDone (if it still fires) is now stale.
+    genRef.current++
   }, [sessionId, readOnly, finish])
 
   const approvePlan = useCallback((autoApprove: boolean) => {

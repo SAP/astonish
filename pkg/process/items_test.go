@@ -202,6 +202,12 @@ func TestTwoRolePackFlow(t *testing.T) {
 	if rerr := CheckDeliver(r); rerr == nil || !strings.Contains(rerr.Reason, "no review after the last change") {
 		t.Fatalf("deliver before check %v", rerr)
 	}
+	// A review without a work item to review is refused (loop limits
+	// count against that item).
+	if rerr := CheckAssign(r, "reviewer", []string{check}); rerr == nil || rerr.Rule != "board" || !strings.Contains(rerr.Reason, "no work item to review") {
+		t.Fatalf("orphan review %v", rerr)
+	}
+	check = mk(t, r, "CHECK", "", draft)
 	created := work(t, r, "reviewer", []string{check}, Report{Status: ReportFindings, Summary: "s", Verdict: VerdictChangesRequested, Findings: []Finding{{Title: "too long"}}})
 	if len(created) != 1 || created[0].Kind != "DRAFT" || created[0].Owner != "writer" {
 		t.Fatalf("finding %+v", created)

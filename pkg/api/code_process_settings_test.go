@@ -43,4 +43,8 @@ func TestCodeProjectProcessSettings(t *testing.T) {
 	if rec := env.do(t, http.MethodPut, "/api/code/projects/nope/process", map[string]string{"artifactsBase": "x"}); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown project = %d", rec.Code)
 	}
+	// Another (non-admin) team member may not redirect the project's runs.
+	if rec := env.asUser(t, "intruder", http.MethodPut, "/api/code/projects/"+p.ID+"/process"); rec.Code != http.StatusForbidden {
+		t.Fatalf("member update = %d %s", rec.Code, rec.Body.String())
+	}
 }

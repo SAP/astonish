@@ -764,21 +764,35 @@ func codeProcessTurnContext(r *http.Request, sessionID string) string {
 }
 
 // codeProcessBeforeUserTurn reopens a delivered run when the user writes to
-// the Orchestrator, so the turn has the process tools.
-func codeProcessBeforeUserTurn(r *http.Request, sessionID string) {
+// the Orchestrator, so the turn has the process tools. It returns a function
+// that undoes the reopen (for a turn rejected before it starts), or nil when
+// nothing was reopened.
+func codeProcessBeforeUserTurn(r *http.Request, sessionID string) func() {
 	if _, server := codeTurnRoleFrom(r.Context()); server || sessionID == "" {
-		return
+		return nil
 	}
 	ps := codeProjectStore(r)
 	if ps == nil {
-		return
+		return nil
 	}
 	if _, isRole := codeRoleMain(r, sessionID); isRole {
-		return
+		return nil
 	}
+	epoch, reopened := 0, false
 	_, _, _ = codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
-		return run.Reopen() == nil, nil
+		reopened = run.Reopen() == nil
+		epoch = run.Epoch
+		return reopened, nil
 	})
+	if !reopened {
+		return nil
+	}
+	ctx := context.WithoutCancel(r.Context())
+	return func() {
+		_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
+			return run.RevertReopen(epoch, time.Now()) == nil, nil
+		})
+	}
 }
 
 // codeProcessAfterUserTurn restarts the driver, with this user request's

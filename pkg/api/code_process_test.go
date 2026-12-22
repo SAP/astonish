@@ -674,3 +674,141 @@ func TestCodeSessionViewProcessSummary(t *testing.T) {
 		t.Fatal("nil store")
 	}
 }
+
+// assignOne seeds a run with one REQ item handed to the Product Owner.
+func assignOne(t *testing.T, ps *memCodeProjects) {
+	t.Helper()
+	seedRun(t, ps, softwarePack(t), "x", nil, false, nil)
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		run.OrchPending = false
+		it, _ := run.CreateItem("REQ", "r", "", "", "", time.Now())
+		_, err := run.Assign("po", []string{it.ID}, "go", time.Now())
+		return err == nil, err
+	})
+}
+
+func TestRoleTurnPanicFailsHandoff(t *testing.T) {
+	env, f, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	f.onTurn = func(spec codeTurnSpec) codeTurnResult {
+		if spec.Role != "" {
+			panic("boom")
+		}
+		return codeTurnResult{}
+	}
+	env.drive(context.Background())
+	run, _ := loadRun(t, ps)
+	h := run.Handoffs[0]
+	if h.Status != process.HandoffFailed || !strings.Contains(h.Error, "crashed") || run.Roles["po"].Status == process.RoleRunning {
+		t.Fatalf("handoff after panic %+v role %+v", h, run.Roles["po"])
+	}
+}
+
+func TestUnappliableReportFailsHandoff(t *testing.T) {
+	env, f, ps := newProcessTestEnv(t)
+	seedRun(t, ps, softwarePack(t), "x", nil, false, nil)
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		run.OrchPending = false
+		it, _ := run.CreateItem("REQ", "r", "", "", "", time.Now())
+		_, err := run.Assign("po", []string{it.ID}, "go", time.Now())
+		return err == nil, err
+	})
+	f.onTurn = func(spec codeTurnSpec) codeTurnResult {
+		if spec.Role == "" {
+			return codeTurnResult{}
+		}
+		// Valid when submitted; the item disappears before the turn ends,
+		// so applying it fails.
+		_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+			if err := run.SubmitReport(spec.Handoff, spec.Attempt, process.Report{Status: process.ReportBlocked, Summary: "?", Questions: []process.Question{{Topic: "ux", Text: "colour?"}}}); err != nil {
+				return false, err
+			}
+			run.Pack.BlockedKind = "NOPE"
+			return true, nil
+		})
+		return codeTurnResult{}
+	}
+	env.drive(context.Background())
+	run, _ := loadRun(t, ps)
+	if h := run.Handoffs[0]; h.Status != process.HandoffFailed || !strings.Contains(h.Error, "could not be applied") {
+		t.Fatalf("handoff %+v", h)
+	}
+	if len(run.Items) != 1 {
+		t.Fatalf("partial report left items: %+v", run.Items)
+	}
+}
+
+// leaseLossPS reports the lease as taken over once the driver is running.
+type leaseLossPS struct {
+	*memCodeProjects
+	lost atomicBool
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBool) set(v bool) { b.mu.Lock(); b.v = v; b.mu.Unlock() }
+func (b *atomicBool) get() bool  { b.mu.Lock(); defer b.mu.Unlock(); return b.v }
+
+func (p *leaseLossPS) AcquireProcessLease(ctx context.Context, id, owner string, until time.Time) error {
+	if p.lost.get() {
+		return store.ErrCodeProcessLeased
+	}
+	return p.memCodeProjects.AcquireProcessLease(ctx, id, owner, until)
+}
+
+func TestDriverStopsWhenLeaseIsTakenOver(t *testing.T) {
+	env, f, ps := newProcessTestEnv(t)
+	lp := &leaseLossPS{memCodeProjects: ps}
+	env.ps = lp
+	oldRenew := codeProcessLeaseRenew
+	codeProcessLeaseRenew = 20 * time.Millisecond
+	t.Cleanup(func() { codeProcessLeaseRenew = oldRenew })
+	assignOne(t, ps)
+	f.onTurn = func(spec codeTurnSpec) codeTurnResult {
+		if spec.Role == "" {
+			t.Error("an Orchestrator turn ran after the lease was lost")
+			return codeTurnResult{}
+		}
+		lp.lost.set(true)
+		time.Sleep(150 * time.Millisecond) // several renew ticks
+		return codeTurnResult{Err: errors.New("stopped")}
+	}
+	done := make(chan struct{})
+	go func() { env.drive(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("driver kept running after losing its lease")
+	}
+}
+
+func TestStuckHandoffsWaitForUser(t *testing.T) {
+	env, f, ps := newProcessTestEnv(t)
+	seedRun(t, ps, softwarePack(t), "x", nil, false, nil)
+	// Two writes_code handoffs, one of them can never start because the
+	// role it waits on is marked running by a turn that never ends.
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		run.OrchPending = false
+		req, _ := run.CreateItem("REQ", "r", "", "", "", time.Now())
+		run.Item(req.ID).Status = process.ItemDone
+		code, _ := run.CreateItem("CODE", "c", "", "", "", time.Now())
+		_, err := run.Assign("dev", []string{code.ID}, "go", time.Now())
+		run.Roles["qa"].Status = process.RoleRunning // exclusive writes_code held forever
+		return err == nil, err
+	})
+	orch := 0
+	f.onTurn = func(spec codeTurnSpec) codeTurnResult {
+		if spec.Role == "" {
+			orch++
+		}
+		return codeTurnResult{}
+	}
+	env.drive(context.Background())
+	run, _ := loadRun(t, ps)
+	if run.Status != process.RunWaitingUser || orch > codeProcessStuckNotices+1 {
+		t.Fatalf("stuck run: status %s after %d Orchestrator turns", run.Status, orch)
+	}
+}

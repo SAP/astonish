@@ -381,6 +381,9 @@ func ValidateArtifactsBase(raw string) (string, error) {
 			return "", fmt.Errorf("documents folder must stay inside the repository (no \"..\")")
 		case strings.EqualFold(part, ".git"):
 			return "", fmt.Errorf("documents folder cannot be inside .git")
+		case strings.EqualFold(part, ".github"):
+			// CI workflows and repository settings live there.
+			return "", fmt.Errorf("documents folder cannot be inside .github")
 		case !codeArtifactsPart.MatchString(part):
 			return "", fmt.Errorf("documents folder %q may only use letters, digits, '.', '_', '-' and '/'", raw)
 		}
@@ -502,6 +505,9 @@ type CodeProjectStore interface {
 	GetBinding(ctx context.Context, sessionID string) (*CodeSessionBinding, error)
 	ListBindings(ctx context.Context, projectID string) ([]*CodeSessionBinding, error)
 	UnbindSession(ctx context.Context, sessionID string) error
+	// UnbindSessionTree removes the binding of sessionID and of every
+	// agent session whose parent it is, atomically.
+	UnbindSessionTree(ctx context.Context, sessionID string) error
 
 	// BindRoleSession binds a hidden agent session to its parent, copying
 	// the parent's project and env version (the parent may be standalone).

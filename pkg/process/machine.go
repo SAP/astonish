@@ -176,6 +176,9 @@ func DecodeRun(data []byte) (*Run, error) {
 	if head.Version < RunVersion {
 		return nil, ErrLegacyRun
 	}
+	if head.Version > RunVersion {
+		return nil, fmt.Errorf("decode process run: version %d is newer than this server (%d)", head.Version, RunVersion)
+	}
 	var r Run
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("decode process run: %w", err)
@@ -323,6 +326,20 @@ func (r *Run) Reopen() error {
 	return nil
 }
 
+// RevertReopen undoes Reopen when the user's turn that reopened the run
+// never started (rejected before admission). It applies only while the run
+// is still in the state Reopen left it in (same epoch).
+func (r *Run) RevertReopen(epoch int, now time.Time) error {
+	if r.Status != RunWaitingUser || !r.Delivered || r.Epoch != epoch {
+		return ErrInvalidTransition
+	}
+	r.Status = RunDelivered
+	r.Epoch++
+	t := now
+	r.FinishedAt = &t
+	return nil
+}
+
 // Rest ends a driver pass with nothing left to do: a delivered run whose
 // board is closed goes back to delivered, anything else waits for the user.
 func (r *Run) Rest(now time.Time) {
@@ -360,6 +377,7 @@ func (r *Run) Fail(reason string, now time.Time) error {
 	r.revertRunning()
 	r.Status = RunFailed
 	r.Error = reason
+	r.Epoch++
 	t := now
 	r.FinishedAt = &t
 	r.UpdatedAt = now

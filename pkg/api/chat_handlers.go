@@ -887,16 +887,27 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	if req.SessionID != "" && !requireSessionIDOwner(w, r, req.SessionID) {
 		return
 	}
-	// Process role sessions accept only server-started turns.
-	if req.SessionID != "" && IsCodeCloudApp(effectiveApp) {
+	// Process role sessions accept only server-started turns, whatever app
+	// namespace the client names (the binding, not the request, decides).
+	if req.SessionID != "" {
 		if _, isRole := codeRoleMain(r, req.SessionID); isRole {
 			if tr, ok := codeTurnRoleFrom(r.Context()); !ok || tr.Role == "" {
 				respondError(w, http.StatusForbidden, errCodeRoleSessionForbidden)
 				return
 			}
 		}
-		// A follow-up to a delivered run reopens it for the Orchestrator.
-		codeProcessBeforeUserTurn(r, req.SessionID)
+	}
+	// A follow-up to a delivered run reopens it for the Orchestrator; if the
+	// turn is then rejected before it starts, the reopen is undone.
+	codeTurnAdmitted := false
+	if req.SessionID != "" && IsCodeCloudApp(effectiveApp) {
+		if revert := codeProcessBeforeUserTurn(r, req.SessionID); revert != nil {
+			defer func() {
+				if !codeTurnAdmitted {
+					revert()
+				}
+			}()
+		}
 	}
 
 	cm := GetChatManager()
@@ -1802,6 +1813,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	registry := getChatRunnerRegistry()
 	registry.Register(sessionID, runner)
+	codeTurnAdmitted = true
 	if observe, ok := r.Context().Value(codeTurnObserverKey{}).(func(*ChatRunner)); ok && observe != nil {
 		observe(runner) // server-started Code Cloud turn (code_process_turn.go)
 	}

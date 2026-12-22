@@ -336,6 +336,11 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 	default:
 		return fmt.Errorf("verdict must be approved or changes_requested (got %q)", rep.Verdict)
 	}
+	for i, d := range rep.Docs {
+		if !fileNameRe.MatchString(d) {
+			return fmt.Errorf("docs[%d]: %q is not a bare file name in the feature folder", i, d)
+		}
+	}
 	for i, q := range rep.Questions {
 		if r.Pack.Role(q.Topic) == nil {
 			return fmt.Errorf("questions[%d].topic: unknown role %q", i, q.Topic)
@@ -358,6 +363,12 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 	findings := rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested
 	if findings && !review {
 		return errors.New("only a review can report findings")
+	}
+	if rep.Status == ReportFindings && rep.Verdict == VerdictApproved {
+		return errors.New("a review with findings cannot be approved")
+	}
+	if review && rep.Status == ReportDone && rep.Verdict == "" {
+		return errors.New("a review needs a verdict: approved or changes_requested")
 	}
 	if findings && len(rep.Findings) == 0 {
 		return errors.New("changes were requested without findings")
@@ -479,8 +490,15 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 			r.finishItem(it, now)
 		}
 	}
-	if rep.Status == ReportBlocked && len(h.Items) > 0 {
+	if rep.Status == ReportBlocked && len(h.Items) > 0 && len(rep.Questions) > 0 {
 		parent := h.Items[0]
+		// The questions hang under the first item; the handoff's other
+		// items are not waiting on them and go back to open.
+		for _, id := range h.Items[1:] {
+			if it := r.Item(id); it != nil && it.Status == ItemBlocked {
+				it.Status, it.UpdatedAt = ItemOpen, now
+			}
+		}
 		for _, q := range rep.Questions {
 			title := q.Text
 			if rs := []rune(title); len(rs) > 80 {

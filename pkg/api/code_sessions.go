@@ -597,8 +597,13 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if runner := getChatRunnerRegistry().Get(m.ID); runner != nil && !runner.IsDone() {
 		runner.Stop()
 	}
-	// Role sessions go first; they only ever hold pool aliases.
-	codeDeleteRoleSessions(r, m.ID)
+	// The process run stops and role sessions go first; they only ever hold
+	// pool aliases. A failure keeps everything so the delete can be retried.
+	if err := codeDeleteRoleSessions(r, m.ID); err != nil {
+		slog.Warn("code session delete: agent sessions", "session", m.ID, "error", err)
+		respondError(w, http.StatusInternalServerError, "Could not delete the session's agent sessions; try again")
+		return
+	}
 	releaseCodePreviews(m.ID, codeContainerName(r, m.ID), true)
 	if pool, err := codeSandboxPool(r); err == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
@@ -609,7 +614,8 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		pool.Remove(m.ID)
 	}
 	if ps := codeProjectStore(r); ps != nil {
-		if err := ps.UnbindSession(r.Context(), m.ID); err != nil && !errors.Is(err, store.ErrCodeProjectNotFound) {
+		// The main binding and its agent bindings go together.
+		if err := ps.UnbindSessionTree(r.Context(), m.ID); err != nil && !errors.Is(err, store.ErrCodeProjectNotFound) {
 			slog.Warn("code session unbind", "session", m.ID, "error", err)
 		}
 	}

@@ -151,6 +151,13 @@ func CheckAssign(run *Run, role RoleID, ids []string) *RuleError {
 			}
 		}
 	}
+	// A review reviews work: it must hang under a work item, so its
+	// findings always count against that item's loop limit.
+	for _, it := range items {
+		if k := p.Kind(it.Kind); k != nil && k.Review && run.rootWork(it, "") == nil {
+			return board("%s has no work item to review; create it with the reviewed item as parent", it.ID)
+		}
+	}
 	return nil
 }
 

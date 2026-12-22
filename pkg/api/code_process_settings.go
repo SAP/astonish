@@ -45,6 +45,11 @@ func CodeProjectProcessHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Where every later run writes and commits documents is the project
+	// owner's (or a team admin's) decision, like delete and publish.
+	if !codeRequireProjectActor(w, r, p, true) {
+		return
+	}
 	var req CodeProjectProcessRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid request body")

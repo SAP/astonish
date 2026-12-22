@@ -409,6 +409,21 @@ func (s *teamCodeProjectStore) DeleteProject(ctx context.Context, id string) err
 	if _, err := tx.CodeEnvVersion.Delete().Where(teamcodeenvversion.ProjectIDEQ(uid)).Exec(ctx); err != nil {
 		return rollback(err)
 	}
+	// Bindings that still mean something outlive the project as standalone
+	// rows: the origin session, agent (role) sessions and any session with
+	// a process record. Only plain project bindings (whose sessions were
+	// deleted before the project) go.
+	keep := teamcodesessionbinding.Or(
+		teamcodesessionbinding.RoleIn(teamcodesessionbinding.RoleOrigin, teamcodesessionbinding.RoleAgent),
+		teamcodesessionbinding.ProcessNotNil(),
+	)
+	if _, err := tx.CodeSessionBinding.Update().
+		Where(teamcodesessionbinding.ProjectIDEQ(uid), keep).
+		SetProjectID(uuid.Nil).
+		SetEnvVersion(0).
+		Save(ctx); err != nil {
+		return rollback(err)
+	}
 	if _, err := tx.CodeSessionBinding.Delete().Where(teamcodesessionbinding.ProjectIDEQ(uid)).Exec(ctx); err != nil {
 		return rollback(err)
 	}
@@ -674,6 +689,21 @@ func (s *teamCodeProjectStore) UnbindSession(ctx context.Context, sessionID stri
 	}
 	_, err := s.client.CodeSessionBinding.Delete().
 		Where(teamcodesessionbinding.IDEQ(sessionID)).
+		Exec(ctx)
+	return err
+}
+
+// UnbindSessionTree removes a session's binding and the bindings of its
+// agent (role) sessions in one statement.
+func (s *teamCodeProjectStore) UnbindSessionTree(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	_, err := s.client.CodeSessionBinding.Delete().
+		Where(teamcodesessionbinding.Or(
+			teamcodesessionbinding.IDEQ(sessionID),
+			teamcodesessionbinding.ParentSessionIDEQ(sessionID),
+		)).
 		Exec(ctx)
 	return err
 }

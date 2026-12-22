@@ -27,6 +27,8 @@ import (
 type memCodeProjects struct {
 	// failProvenPut makes the next N writes of a Proven env version fail.
 	failProvenPut int
+	// failListRoles makes ListRoleSessions fail (delete-abort tests).
+	failListRoles bool
 	mu            sync.Mutex
 	projects      map[string]*store.CodeProject
 	envs          map[string]*store.CodeEnvVersion
@@ -92,6 +94,19 @@ func (m *memCodeProjects) DeleteProject(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.projects, id)
+	// Mirrors the Ent store: origin, agent and process-holding bindings
+	// become standalone; other project bindings go.
+	for sid, b := range m.bindings {
+		if b.ProjectID != id {
+			continue
+		}
+		_, hasProc := m.procs[sid]
+		if b.Role == store.CodeSessionOrigin || b.Role == store.CodeSessionAgent || hasProc {
+			b.ProjectID, b.EnvVersion = "", 0
+			continue
+		}
+		delete(m.bindings, sid)
+	}
 	return nil
 }
 func (m *memCodeProjects) SetProjectRemote(_ context.Context, id, sha string, checkedAt time.Time) error {
@@ -192,6 +207,9 @@ func (m *memCodeProjects) BindRoleSession(_ context.Context, roleID, parentID, u
 func (m *memCodeProjects) ListRoleSessions(_ context.Context, parentID string) ([]*store.CodeSessionBinding, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failListRoles {
+		return nil, errors.New("injected list failure")
+	}
 	var out []*store.CodeSessionBinding
 	for _, b := range m.bindings {
 		if b.Role == store.CodeSessionAgent && b.ParentSessionID == parentID {
@@ -205,6 +223,17 @@ func (m *memCodeProjects) UnbindSession(_ context.Context, id string) error {
 	defer m.mu.Unlock()
 	delete(m.bindings, id)
 	delete(m.procs, id)
+	return nil
+}
+func (m *memCodeProjects) UnbindSessionTree(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for sid, b := range m.bindings {
+		if sid == id || b.ParentSessionID == id {
+			delete(m.bindings, sid)
+			delete(m.procs, sid)
+		}
+	}
 	return nil
 }
 

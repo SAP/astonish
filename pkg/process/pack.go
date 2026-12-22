@@ -344,8 +344,14 @@ func (p *Pack) Validate() error {
 	if !hasWork {
 		return packErr(p.ID, "kinds", "at least one work kind is required")
 	}
-	if p.FindingsKind != "" && kinds[p.FindingsKind] == nil {
-		return packErr(p.ID, "findings_kind", "unknown kind %q", p.FindingsKind)
+	if p.FindingsKind != "" {
+		k := kinds[p.FindingsKind]
+		if k == nil {
+			return packErr(p.ID, "findings_kind", "unknown kind %q", p.FindingsKind)
+		}
+		if k.Clarification {
+			return packErr(p.ID, "findings_kind", "%q is a clarification kind; findings need a kind with an owner", p.FindingsKind)
+		}
 	}
 	if p.BlockedKind != "" {
 		k := kinds[p.BlockedKind]

@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -76,6 +77,11 @@ func (c ChainSource) Pack(ctx context.Context, id string) (*Pack, error) {
 		p, err := s.Pack(ctx, id)
 		if err == nil {
 			return p, nil
+		}
+		if !errors.Is(err, ErrUnknownPack) {
+			// A failing source must not silently fall back to another
+			// source's pack of the same id.
+			return nil, err
 		}
 		last = err
 	}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"google.golang.org/adk/session"
 
@@ -101,6 +102,9 @@ func codeEnsureRoleSession(r *http.Request, mainID string, role *process.RoleSpe
 	}
 	id := resp.Session.ID()
 	if err := ps.BindRoleSession(r.Context(), id, mainID, userID); err != nil {
+		// Unbound (e.g. the main session was deleted meanwhile): drop the
+		// chat session so it cannot be orphaned.
+		_ = svc.Delete(context.WithoutCancel(r.Context()), &session.DeleteRequest{AppName: codeTurnAppName, UserID: userID, SessionID: id})
 		return "", fmt.Errorf("bind %s session: %w", role.Name, err)
 	}
 	if titles != nil {
@@ -170,18 +174,28 @@ func codeLeaseRoleAlias(pool sandbox.ToolNodePool, client sandbox.ToolNodeClient
 	return release
 }
 
-// codeDeleteRoleSessions deletes a main session's role sessions: their
-// runners stop, their chat sessions and bindings are removed. Sandbox
+// codeDeleteRoleSessions prepares a main session for deletion: its process
+// run is cancelled and every turn of it stopped (so the driver cannot open
+// a new role session), then the role sessions' chat sessions are deleted.
+// Their bindings go with the main binding (UnbindSessionTree). An error
+// aborts the delete so it can be retried; nothing is unbound yet. Sandbox
 // clients are never removed here (role ids only ever hold aliases).
-func codeDeleteRoleSessions(r *http.Request, mainID string) {
+func codeDeleteRoleSessions(r *http.Request, mainID string) error {
 	ps := codeProjectStore(r)
 	if ps == nil {
-		return
+		return nil
 	}
+	run, _, err := codeUpdateRun(r.Context(), ps, mainID, func(run *process.Run) (bool, error) {
+		return run.Cancel(time.Now()) == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("cancel the process run: %w", err)
+	}
+	codeStopRunners(mainID, run)
+	codeWaitStopped(mainID, run, 15*time.Second)
 	roles, err := ps.ListRoleSessions(r.Context(), mainID)
 	if err != nil {
-		slog.Warn("code role sessions: list", "session", mainID, "error", err)
-		return
+		return fmt.Errorf("list agent sessions: %w", err)
 	}
 	svc, _ := codeSessionServices(r)
 	cm := GetChatManager()
@@ -195,11 +209,9 @@ func codeDeleteRoleSessions(r *http.Request, mainID string) {
 		if svc != nil {
 			if err := svc.Delete(r.Context(), &session.DeleteRequest{AppName: codeTurnAppName, UserID: effectiveUserID(r), SessionID: b.SessionID}); err != nil &&
 				!strings.Contains(strings.ToLower(err.Error()), "not found") {
-				slog.Warn("code role session delete", "session", b.SessionID, "error", err)
+				return fmt.Errorf("delete agent session %s: %w", b.SessionID, err)
 			}
 		}
-		if err := ps.UnbindSession(r.Context(), b.SessionID); err != nil {
-			slog.Warn("code role session unbind", "session", b.SessionID, "error", err)
-		}
 	}
+	return nil
 }

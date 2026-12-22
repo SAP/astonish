@@ -25,11 +25,12 @@ type makeTarget struct {
 	Description string `json:"description"`
 	Pinned      bool   `json:"pinned"`
 	Service     *struct {
-		Name     string `json:"name"`
-		Status   string `json:"status"`
-		PID      int    `json:"pid"`
-		ExitCode *int   `json:"exitCode"`
-		Target   string `json:"target"`
+		Name      string `json:"name"`
+		Status    string `json:"status"`
+		PID       int    `json:"pid"`
+		StartedAt string `json:"startedAt"`
+		ExitCode  *int   `json:"exitCode"`
+		Target    string `json:"target"`
 	} `json:"service"`
 }
 
@@ -204,7 +205,9 @@ func makefileStage(h *harness) error {
 		return h.fail("pause-resume", fmt.Errorf("resume HTTP %d %s", code, data))
 	}
 	if _, err := h.waitTarget(s.ID, "serve", 60*time.Second, func(t *makeTarget) bool {
-		return t.Service != nil && t.Service.Status == "running" && t.Service.PID != serve.Service.PID
+		// A resumed Kubernetes pod is a fresh PID namespace, so the restarted
+		// target may reuse the PID; a new start time also proves the restart.
+		return t.Service != nil && t.Service.Status == "running" && (t.Service.PID != serve.Service.PID || t.Service.StartedAt != serve.Service.StartedAt)
 	}); err != nil {
 		return h.fail("pause-resume", err)
 	}

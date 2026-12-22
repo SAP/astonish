@@ -93,3 +93,19 @@ func TestImageInstallScriptCheckedIn(t *testing.T) {
 		t.Fatal("the arm64 HWCAP shim must only be in the arm64 branch")
 	}
 }
+
+// The arm64 Chromium shim needs gcc only to compile. Removing gcc with
+// autoremove unconditionally also removed build-essential (and make) that
+// the core tools install, so the default @base image had no make.
+func TestImageScriptKeepsBuildEssentialAfterShim(t *testing.T) {
+	script, err := ImageInstallScript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(script, "'apt-get remove -y gcc && apt-get autoremove -y'") {
+		t.Fatal("gcc is removed unconditionally after the arm64 shim (drops build-essential/make)")
+	}
+	if !strings.Contains(script, "command -v gcc >/dev/null 2>&1 || { apt-get install -y gcc") {
+		t.Fatal("shim does not reuse an installed gcc")
+	}
+}

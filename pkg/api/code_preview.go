@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // Code Cloud live previews. Every listening user port inside a cloud
@@ -52,24 +53,65 @@ var (
 	previewKey     []byte
 )
 
-// previewSigningKey returns the process-random HMAC key. Tokens therefore
-// do not survive a daemon restart, which only forces a new exchange.
+// previewSigningKey returns the HMAC key for preview tokens. With a shared
+// JWT secret (every API replica of a cluster has the same one) the key is
+// derived from it, so a link minted by one replica is accepted by another;
+// otherwise it is process-random and tokens do not survive a restart, which
+// only forces a new exchange.
 func previewSigningKey() []byte {
 	previewKeyOnce.Do(func() {
+		if secret := codePreviewSharedSecret(); secret != "" {
+			mac := hmac.New(sha256.New, []byte(secret))
+			mac.Write([]byte("astonish code preview token v1"))
+			previewKey = mac.Sum(nil)
+			return
+		}
 		previewKey = make([]byte, 32)
 		if _, err := rand.Read(previewKey); err != nil {
 			panic(fmt.Sprintf("preview key: %v", err))
 		}
+		slog.Warn("Code Cloud previews use a process-random signing key (no JWT secret): preview links work only on the replica that issued them")
 	})
 	return previewKey
+}
+
+// codePreviewSecret is the platform JWT secret installed at startup
+// (SetCodePreviewSecret). It is resolved like the auth layer resolves it:
+// storage.auth.jwt_secret first, then ASTONISH_JWT_SECRET.
+var codePreviewSecret struct {
+	sync.RWMutex
+	value string
+}
+
+// SetCodePreviewSecret installs the cluster-wide secret preview tokens are
+// derived from. Call it before serving; the key is fixed on first use.
+func SetCodePreviewSecret(secret string) {
+	codePreviewSecret.Lock()
+	codePreviewSecret.value = strings.TrimSpace(secret)
+	codePreviewSecret.Unlock()
+}
+
+// codePreviewSharedSecret is the cluster-wide JWT secret (replaced in tests).
+var codePreviewSharedSecret = func() string {
+	codePreviewSecret.RLock()
+	v := codePreviewSecret.value
+	codePreviewSecret.RUnlock()
+	if v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("ASTONISH_JWT_SECRET"))
 }
 
 type previewClaims struct {
 	Session string `json:"s"`
 	Host    string `json:"h"`
 	User    string `json:"u"`
-	Gen     uint64 `json:"g"`
-	Exp     int64  `json:"exp"`
+	// Org/Team scope the session for replicas that did not register the
+	// preview host (see ResolveCodePreviewTarget).
+	Org  string `json:"o,omitempty"`
+	Team string `json:"t,omitempty"`
+	Gen  uint64 `json:"g"`
+	Exp  int64  `json:"exp"`
 }
 
 // previewGenerations holds a per-session revocation counter. Pause and
@@ -85,10 +127,94 @@ func previewGeneration(sessionID string) uint64 {
 	return 0
 }
 
-// RevokeCodePreviews invalidates all preview tokens/cookies of a session.
+// observePreviewGeneration raises the local generation to gen.
+func observePreviewGeneration(sessionID string, gen uint64) {
+	if gen == 0 {
+		return
+	}
+	v, _ := previewGenerations.LoadOrStore(sessionID, new(atomic.Uint64))
+	g := v.(*atomic.Uint64)
+	for cur := g.Load(); cur < gen && !g.CompareAndSwap(cur, gen); cur = g.Load() {
+	}
+}
+
+// RevokeCodePreviews invalidates all preview tokens/cookies of a session on
+// this replica. Pause also bumps the durable counter on the session row
+// (releaseCodePreviews), which the other replicas read.
 func RevokeCodePreviews(sessionID string) {
 	v, _ := previewGenerations.LoadOrStore(sessionID, new(atomic.Uint64))
 	v.(*atomic.Uint64).Add(1)
+	codePreviewDurableGens.Delete(sessionID)
+}
+
+// previewGenerationBumper is the durable revocation counter (the session's
+// sandbox row): *sandbox.SessionRegistry and the team session store.
+type previewGenerationBumper interface {
+	BumpPreviewGeneration(ctx context.Context, sessionID string) (int64, error)
+}
+
+// codePreviewGenerationStore resolves a team's sandbox session store for the
+// durable preview generation (replaced in tests). Nil without a platform
+// backend (personal mode: one process, the in-memory counter is enough).
+var codePreviewGenerationStore = func(ctx context.Context, org, team string) store.SandboxSessionStore {
+	if org == "" || team == "" {
+		return nil
+	}
+	provider, ok := getPlatformBackend().(store.SandboxSessionProvider)
+	if !ok || provider == nil {
+		return nil
+	}
+	return provider.SandboxSessionsForTeam(ctx, org, team)
+}
+
+// codePreviewDurableTTL bounds how long a replica trusts its cached copy of a
+// session's durable preview generation: a pause on another replica revokes
+// links here within this time.
+const codePreviewDurableTTL = 3 * time.Second
+
+type codePreviewDurableGen struct {
+	gen    uint64
+	exists bool
+	at     time.Time
+}
+
+var codePreviewDurableGens sync.Map // sessionID -> codePreviewDurableGen
+
+// durablePreviewGeneration returns the session row's preview generation and
+// whether the row exists. ok is false when no durable store is available.
+func durablePreviewGeneration(ctx context.Context, org, team, sessionID string) (gen uint64, exists, ok bool) {
+	if v, hit := codePreviewDurableGens.Load(sessionID); hit {
+		if c := v.(codePreviewDurableGen); time.Since(c.at) < codePreviewDurableTTL {
+			return c.gen, c.exists, true
+		}
+	}
+	st := codePreviewGenerationStore(ctx, org, team)
+	if st == nil {
+		return 0, false, false
+	}
+	rec, err := st.Get(ctx, sessionID)
+	if err != nil {
+		return 0, false, false
+	}
+	c := codePreviewDurableGen{exists: rec != nil, at: time.Now()}
+	if rec != nil && rec.PreviewGeneration > 0 {
+		c.gen = uint64(rec.PreviewGeneration)
+	}
+	codePreviewDurableGens.Store(sessionID, c)
+	return c.gen, c.exists, true
+}
+
+// currentPreviewGeneration is the highest of the local and durable counters.
+// A durable store that no longer has the session (deleted) revokes it.
+func currentPreviewGeneration(ctx context.Context, c previewClaims) (uint64, bool) {
+	gen := previewGeneration(c.Session)
+	if d, exists, ok := durablePreviewGeneration(ctx, c.Org, c.Team, c.Session); ok {
+		if !exists {
+			return 0, false
+		}
+		gen = max(gen, d)
+	}
+	return gen, true
 }
 
 func previewSign(payload []byte) []byte {
@@ -99,13 +225,15 @@ func previewSign(payload []byte) []byte {
 
 // issuePreviewToken signs a token granting access to hostname for sessionID.
 func issuePreviewToken(sessionID, hostname, userID string, ttl time.Duration) string {
-	payload, _ := json.Marshal(previewClaims{
-		Session: sessionID,
-		Host:    strings.ToLower(hostname),
-		User:    userID,
-		Gen:     previewGeneration(sessionID),
-		Exp:     time.Now().Add(ttl).Unix(),
-	})
+	return issueScopedPreviewToken(previewClaims{Session: sessionID, Host: hostname, User: userID}, ttl)
+}
+
+// issueScopedPreviewToken signs c (session, host, user and tenant scope).
+func issueScopedPreviewToken(c previewClaims, ttl time.Duration) string {
+	c.Host = strings.ToLower(c.Host)
+	c.Gen, _ = currentPreviewGeneration(context.Background(), c)
+	c.Exp = time.Now().Add(ttl).Unix()
+	payload, _ := json.Marshal(c)
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString(payload) + "." + enc.EncodeToString(previewSign(payload))
 }
@@ -136,9 +264,19 @@ func parsePreviewToken(tok, hostname string) (previewClaims, bool) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return none, false
 	}
-	if c.Session == "" || c.Host != strings.ToLower(hostname) || time.Now().Unix() >= c.Exp || c.Gen != previewGeneration(c.Session) {
+	if c.Session == "" || c.Host != strings.ToLower(hostname) || time.Now().Unix() >= c.Exp {
 		return none, false
 	}
+	// The revocation generation is durable on the session row (pause bumps
+	// it on whichever replica handled it), cached here for a few seconds,
+	// plus this replica's counter. A token minted by another replica may
+	// carry a higher one: accept it and catch up. A lower one is refused,
+	// and so is a session whose row is gone (deleted).
+	current, live := currentPreviewGeneration(context.Background(), c)
+	if !live || c.Gen < current {
+		return none, false
+	}
+	observePreviewGeneration(c.Session, c.Gen)
 	return c, true
 }
 
@@ -248,6 +386,12 @@ func ServeCodePreviewUnavailable(w http.ResponseWriter, _ *http.Request) {
 		"This preview is not running. Resume the session in Astonish Code and open it again.")
 }
 
+// ServeCodePreviewAccessRequired answers a preview host request that carries
+// no valid preview token or cookie for that host.
+func ServeCodePreviewAccessRequired(w http.ResponseWriter, _ *http.Request) {
+	writePreviewPage(w, http.StatusForbidden, "Preview access required", "Open this preview from Astonish Code.")
+}
+
 // ServeCodePreview serves a token-gated Code Cloud preview host.
 func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget) {
 	host := stripHostPort(r.Host)
@@ -260,8 +404,7 @@ func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget)
 				"Open this preview from Astonish Code.")
 			return
 		}
-		sid := claims.Session
-		value := issuePreviewToken(sid, host, claims.User, previewCookieTTL)
+		value := issueScopedPreviewToken(previewClaims{Session: claims.Session, Host: host, User: claims.User, Org: claims.Org, Team: claims.Team}, previewCookieTTL)
 		http.SetCookie(w, &http.Cookie{
 			Name:     previewCookieName,
 			Value:    value,
@@ -488,15 +631,30 @@ func closeCodePreviewTransports(sessionID string, port int) {
 // revocation counter is dropped too: the hosts are gone and session IDs are
 // never reused, so no token can become valid again.
 func releaseCodePreviews(sessionID, container string, deleted bool) {
+	releaseCodePreviewsDurable(context.Background(), nil, sessionID, container, deleted)
+}
+
+// releaseCodePreviewsDurable also bumps the durable counter on the session
+// row (gens), so every replica refuses the old tokens and cookies, not only
+// this one. Deleted sessions need no bump: their row is gone, which revokes.
+func releaseCodePreviewsDurable(ctx context.Context, gens previewGenerationBumper, sessionID, container string, deleted bool) {
 	if container != "" {
 		GetSubdomainRouter().UnregisterAllForContainer(container)
 	}
 	closeCodePreviewTransports(sessionID, 0)
+	codePreviewDurableGens.Delete(sessionID)
 	if deleted {
 		previewGenerations.Delete(sessionID)
 		return
 	}
 	RevokeCodePreviews(sessionID)
+	if gens != nil {
+		if gen, err := gens.BumpPreviewGeneration(ctx, sessionID); err != nil {
+			slog.Warn("code preview: durable revocation", "session", sessionID, "error", err)
+		} else {
+			observePreviewGeneration(sessionID, uint64(gen))
+		}
+	}
 }
 
 // dialCodePreviewPort opens a byte stream to 127.0.0.1:port inside the
@@ -646,7 +804,11 @@ func registerCodePreview(r *http.Request, container, sessionID string, port int)
 	}
 	codePreviewStudioOrigins.Store(hostname, codePreviewStudioOriginsFor(r))
 	base := previewBaseURL(r, hostname)
-	tok := issuePreviewToken(sessionID, hostname, effectiveUserID(r), previewURLTokenTTL)
+	claims := previewClaims{Session: sessionID, Host: hostname, User: effectiveUserID(r)}
+	if tc := store.TenantContextFrom(r.Context()); tc != nil {
+		claims.Org, claims.Team = tc.OrgSlug, tc.TeamSlug
+	}
+	tok := issueScopedPreviewToken(claims, previewURLTokenTTL)
 	return CodePreviewPort{Port: port, URL: base, PreviewURL: base + strings.TrimPrefix(previewExchangePath, "/") + "?t=" + tok}
 }
 
@@ -674,4 +836,49 @@ func pruneCodePreviews(r *http.Request, container, sessionID string, listening [
 			}
 		}
 	}
+}
+
+// ResolveCodePreviewTarget serves preview hosts this replica did not
+// register. Behind a load balancer the Preview link (minted by the replica
+// that listed the ports) may reach another API replica; the signed token or
+// cookie names the session and its tenant, and the host names the container
+// and port, so the route is rebuilt and registered here. Nothing unsigned is
+// trusted.
+func ResolveCodePreviewTarget(r *http.Request) (SubdomainTarget, bool) {
+	host := stripHostPort(r.Host)
+	if !IsCodePreviewHost(host) {
+		return SubdomainTarget{}, false
+	}
+	var claims previewClaims
+	ok := false
+	if r.URL.Path == previewExchangePath {
+		claims, ok = parsePreviewToken(r.URL.Query().Get("t"), host)
+	}
+	if !ok {
+		for _, c := range r.Cookies() {
+			if c.Name != previewCookieName && c.Name != previewEmbedCookieName {
+				continue
+			}
+			if claims, ok = parsePreviewToken(c.Value, host); ok {
+				break
+			}
+		}
+	}
+	if !ok {
+		return SubdomainTarget{}, false
+	}
+	label, _, _ := strings.Cut(host, ".")
+	i := strings.LastIndex(label, "-")
+	port, err := strconv.Atoi(label[i+1:])
+	if i <= 0 || err != nil || port < 1 || port > 65535 {
+		return SubdomainTarget{}, false
+	}
+	container := label[:i]
+	if claims.Org != "" || claims.Team != "" {
+		if pool, err := codeSandboxPoolCtx(r.Context()); err == nil {
+			pool.SetSessionScope(claims.Session, claims.Org, claims.Team)
+		}
+	}
+	GetSubdomainRouter().RegisterTokenHost(host, container, claims.Session, port)
+	return SubdomainTarget{ContainerName: container, SessionID: claims.Session, ContainerPort: port, RequireToken: true}, true
 }

@@ -138,7 +138,7 @@ func (c *botContentCodec) decodeActivity(ctx context.Context, id store.BotID, se
 	if _, err := botActivityContentKind(kind); err != nil {
 		return nil, err
 	}
-	if record.SchemaVersion != store.BotSchemaVersion || record.BotID != id || id == uuid.Nil || record.Sequence != sequence || sequence < 1 || record.Kind != kind || record.CreatedAt.IsZero() || !record.CreatedAt.Equal(created) || record.RunID != nil && *record.RunID == uuid.Nil {
+	if record.SchemaVersion != store.BotSchemaVersion || record.BotID != id || id == uuid.Nil || record.Sequence != sequence || sequence < 1 || record.Kind != kind || record.CreatedAt.IsZero() || !sameStoredInstant(record.CreatedAt, created) || record.RunID != nil && *record.RunID == uuid.Nil {
 		return nil, store.ErrBotInvalid
 	}
 	if err := validateRuntimePayload(record.botRuntimeInline); err != nil {
@@ -201,4 +201,17 @@ func (c *botContentCodec) decodeActivity(ctx context.Context, id store.BotID, se
 		return nil, store.ErrBotInvalid
 	}
 	return &a, nil
+}
+
+// sameStoredInstant compares an instant embedded in a record with the same
+// instant read back from a SQL timestamp column. PostgreSQL timestamptz keeps
+// microseconds (rounded), SQLite keeps nanoseconds; the embedded copy always
+// has the original nanoseconds. Anything closer than one microsecond is the
+// same stored instant.
+func sameStoredInstant(embedded, column time.Time) bool {
+	d := embedded.Sub(column)
+	if d < 0 {
+		d = -d
+	}
+	return d < time.Microsecond
 }

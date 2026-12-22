@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -22,8 +21,8 @@ func sessionDataStage(h *harness) error {
 		h.skip("all", "ASTONISH_CC_FAKE_GITHUB not set")
 		return nil
 	}
-	if _, err := exec.LookPath("docker"); err != nil {
-		h.skip("all", "docker CLI not available on the host")
+	if !outerAvailable() {
+		h.skip("all", "docker/kubectl CLI not available on the host")
 		return nil
 	}
 	var bodies []string
@@ -47,11 +46,11 @@ func sessionDataStage(h *harness) error {
 	}
 
 	outerMounted := func() error {
-		cid, err := dockerContainer(s.ID)
+		cid, err := outerTarget(s.ID)
 		if err != nil {
 			return err
 		}
-		out, err := exec.Command("docker", "exec", cid, "sh", "-c", "grep ' /sandbox/rootfs/astonish/session-data ' /proc/mounts").CombinedOutput()
+		out, err := outerExec(cid, "grep ' /sandbox/rootfs/astonish/session-data ' /proc/mounts", nil)
 		if err != nil {
 			return fmt.Errorf("no bind mount in outer container: %s %v", out, err)
 		}
@@ -96,12 +95,18 @@ func sessionDataStage(h *harness) error {
 	}
 	h.pass("data-survives-pause-resume")
 
-	cid, err := dockerContainer(s.ID)
+	cid, err := outerTarget(s.ID)
 	if err != nil {
 		return h.fail("data-not-in-upper", err)
 	}
-	check := `u=/var/astonish/overlay/upper/astonish/session-data; echo "upper:"; ls -la $u 2>&1; echo "data:"; ls -la /var/astonish/overlay/session-data 2>&1; grep session-data /proc/mounts; test ! -e $u/keep.txt && test -z "$(ls -A $u 2>/dev/null | grep -v '^[.]wh[.]')" && test -f /var/astonish/overlay/session-data/keep.txt && echo UPPER-CLEAN`
-	if out, err := exec.Command("docker", "exec", cid, "sh", "-c", check).CombinedOutput(); err != nil || !strings.Contains(string(out), "UPPER-CLEAN") {
+	// Docker keeps the folder in the -overlay volume, Kubernetes in the
+	// session's uppers PVC folder; both are outside the upper.
+	dataDir := "/var/astonish/overlay/session-data"
+	if k8sContext() != "" {
+		dataDir = "/mnt/astonish-uppers/session-data"
+	}
+	check := `u=/var/astonish/overlay/upper/astonish/session-data; d=` + dataDir + `; echo "upper:"; ls -la $u 2>&1; echo "data:"; ls -la $d 2>&1; grep session-data /proc/mounts; test ! -e $u/keep.txt && test -z "$(ls -A $u 2>/dev/null | grep -v '^[.]wh[.]')" && test -f $d/keep.txt && echo UPPER-CLEAN`
+	if out, err := outerExec(cid, check, nil); err != nil || !strings.Contains(string(out), "UPPER-CLEAN") {
 		return h.fail("data-not-in-upper", fmt.Errorf("%s %v", out, err))
 	}
 	h.pass("data-not-in-upper")
@@ -131,9 +136,7 @@ func sessionMakefileProbe(h *harness, sid, cid string) error {
 		return err
 	}
 	// docker cp cannot reach inside the fuse-overlayfs root; stream it in.
-	cp := exec.Command("docker", "exec", "-i", cid, "sh", "-c", "cat > /sandbox/rootfs/tmp/mk/Makefile")
-	cp.Stdin = bytes.NewReader(mk)
-	if out, err := cp.CombinedOutput(); err != nil {
+	if out, err := outerExec(cid, "cat > /sandbox/rootfs/tmp/mk/Makefile", bytes.NewReader(mk)); err != nil {
 		return fmt.Errorf("copy Makefile: %s %v", out, err)
 	}
 	probe := "printf 'cc-sd-probe:\\n\\t@echo SDDIR=$$ASTONISH_SANDBOX_DIR\\n' > /tmp/mk/probe.mk && cd /tmp/mk && env -u ASTONISH_SANDBOX_DIR make -s -f Makefile -f probe.mk cc-sd-probe 2>/dev/null; echo MK-DONE"

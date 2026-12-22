@@ -117,7 +117,7 @@ func routineReadRequest(ctx context.Context, a HttpRequestArgs, p RoutineReadPol
 				return nil, routineReadPolicyFailure{fmt.Errorf("routine read private address denied")}
 			}
 		}
-		return (&net.Dialer{}).DialContext(c, network, net.JoinHostPort(ips[0].IP.String(), port))
+		return dialFirstReachable(c, network, port, ips)
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: httpReqDefaultTimeout, CheckRedirect: func(r *http.Request, via []*http.Request) error {

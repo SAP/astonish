@@ -74,20 +74,31 @@ func (b *K8sBackend) sessionServiceExec(ctx context.Context, id, op string, svc 
 	return string(res.Stdout), nil
 }
 
-// StartSessionService starts the fixed browser session service.
+// StartSessionService starts the fixed browser session service. Unmanaged
+// sessions (Code Cloud) have no run supervisor: the browser runs detached
+// in the overlay, as on Docker.
 func (b *K8sBackend) StartSessionService(ctx context.Context, id string, svc sandbox.SessionServiceID, vp sandbox.Viewport) error {
+	if b.computeRun(id) == nil {
+		return b.startUnmanagedBrowser(ctx, id, svc, vp)
+	}
 	_, err := b.sessionServiceExec(ctx, id, sandbox.RunSupervisorServiceStart, svc, vp)
 	return err
 }
 
 // StopSessionService kills and joins the session service.
 func (b *K8sBackend) StopSessionService(ctx context.Context, id string, svc sandbox.SessionServiceID) error {
+	if b.computeRun(id) == nil {
+		return b.stopUnmanagedBrowser(ctx, id, svc)
+	}
 	_, err := b.sessionServiceExec(ctx, id, sandbox.RunSupervisorServiceStop, svc, sandbox.Viewport{})
 	return err
 }
 
 // SessionServiceStatus reports whether the session service is running.
 func (b *K8sBackend) SessionServiceStatus(ctx context.Context, id string, svc sandbox.SessionServiceID) (sandbox.SessionServiceState, error) {
+	if b.computeRun(id) == nil {
+		return b.unmanagedBrowserStatus(ctx, id, svc)
+	}
 	out, err := b.sessionServiceExec(ctx, id, sandbox.RunSupervisorServiceStatus, svc, sandbox.Viewport{})
 	if err != nil {
 		return "", err
@@ -138,4 +149,64 @@ func (b *K8sBackend) execStreamInPod(ctx context.Context, pod string, argv []str
 		stream.mu.Unlock()
 	}()
 	return stream, nil
+}
+
+func (b *K8sBackend) unmanagedBrowserExec(ctx context.Context, id, script string) (string, int, error) {
+	if b.computeRun(id) != nil {
+		return "", -1, errors.New("sandbox/k8s: managed session")
+	}
+	state, err := b.SessionState(ctx, id)
+	if err != nil {
+		return "", -1, err
+	}
+	if state != sandbox.SessionStateRunning {
+		return "", -1, fmt.Errorf("sandbox/k8s: session %s is %s", id, state)
+	}
+	res, err := b.Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", script}})
+	if err != nil {
+		return "", -1, err
+	}
+	return string(res.Stdout) + string(res.Stderr), res.ExitCode, nil
+}
+
+func (b *K8sBackend) startUnmanagedBrowser(ctx context.Context, id string, svc sandbox.SessionServiceID, vp sandbox.Viewport) error {
+	if svc != sandbox.SessionServiceBrowser {
+		return fmt.Errorf("sandbox/k8s: unknown session service %q", svc)
+	}
+	out, code, err := b.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserStartScript(vp))
+	if err != nil {
+		return fmt.Errorf("sandbox/k8s: start browser: %w", err)
+	}
+	if code != 0 || !strings.Contains(out, sandbox.UnmanagedBrowserReadyMarker) {
+		return fmt.Errorf("sandbox/k8s: start browser (exit %d): %s", code, truncate(out, 2048))
+	}
+	return nil
+}
+
+func (b *K8sBackend) stopUnmanagedBrowser(ctx context.Context, id string, svc sandbox.SessionServiceID) error {
+	if svc != sandbox.SessionServiceBrowser {
+		return fmt.Errorf("sandbox/k8s: unknown session service %q", svc)
+	}
+	if state, err := b.SessionState(ctx, id); err == nil && state != sandbox.SessionStateRunning {
+		return nil
+	}
+	_, _, err := b.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserStopScript)
+	return err
+}
+
+func (b *K8sBackend) unmanagedBrowserStatus(ctx context.Context, id string, svc sandbox.SessionServiceID) (sandbox.SessionServiceState, error) {
+	if svc != sandbox.SessionServiceBrowser {
+		return "", fmt.Errorf("sandbox/k8s: unknown session service %q", svc)
+	}
+	if state, err := b.SessionState(ctx, id); err == nil && state != sandbox.SessionStateRunning {
+		return sandbox.SessionServiceStopped, nil
+	}
+	out, _, err := b.unmanagedBrowserExec(ctx, id, sandbox.UnmanagedBrowserCountScript)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := strconv.Atoi(strings.TrimSpace(out)); n >= 2 {
+		return sandbox.SessionServiceRunning, nil
+	}
+	return sandbox.SessionServiceStopped, nil
 }

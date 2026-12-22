@@ -36,7 +36,9 @@ secrets:
   existingSecret: astonish-secrets
 
 api:
-  replicaCount: 1
+  # Two API pods, as in the cloud: requests land on different pods, so
+  # state kept in one pod's memory shows up as a bug locally.
+  replicaCount: 2
   resources:
     requests:
       cpu: 100m
@@ -56,6 +58,11 @@ worker:
       memory: 1Gi
 
 config:
+  # The local stack exercises Code Cloud and Bots (both off by default in
+  # releases).
+  featureFlags:
+    codeCloud: true
+    botsUI: true
   storage:
     backend: postgres
     postgres:
@@ -120,6 +127,24 @@ sandbox:
 
   openshell:
     enabled: false
+
+# Shared session files (/workspace), as in the cloud: chats get a file-service
+# workspace that the API serves without a running sandbox. Secrets are
+# created by `make k8s-local-secrets`. local-path is ReadWriteOnce only,
+# which is fine on this single node.
+fileService:
+  enabled: true
+  signingKeySecret: astonish-files-signing
+  tlsSecret: astonish-files-tls
+  caSecret: astonish-files-ca
+  storage:
+    pvcName: astonish-files
+    storageClassName: local-path
+    size: 10Gi
+    accessMode: ReadWriteOnce
+    singleNode: true
+  # local-path volumes are root-owned; sandbox pods expect protected owner 0:0.
+  runAsRoot: true
 
 fuseDevicePlugin:
   enabled: false

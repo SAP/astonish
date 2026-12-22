@@ -123,10 +123,13 @@ describe('CodeSidebar', () => {
     expect(screen.getByRole('button', { name: 'New session in todo-app' })).toBeDisabled()
   })
 
-  it('New session navigates to /code', async () => {
+  it('the + in the Sessions header starts a new session (no big New session button)', async () => {
     const onNavigate = vi.fn()
     render(<CodeSidebar sessions={[]} loading={false} activeId="x" onNavigate={onNavigate} />)
-    await userEvent.click(screen.getByRole('button', { name: /New session/ }))
+    const plus = screen.getByRole('button', { name: 'New session' })
+    expect(plus.parentElement).toHaveTextContent(/^Sessions/)
+    expect(plus).not.toHaveTextContent(/New session/)
+    await userEvent.click(plus)
     expect(onNavigate).toHaveBeenCalledWith('/code')
   })
 

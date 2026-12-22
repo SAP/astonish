@@ -276,3 +276,28 @@ func TestBridgeTerminalActivity(t *testing.T) {
 		t.Fatalf("activity calls = %d, wrote %q", calls, srvStream.wrote)
 	}
 }
+
+// The sweep may run in another replica (the Kubernetes worker): the idle
+// pause is recorded on the sandbox row and the API view reads it from there.
+func TestCodeIdlePauseRecordedOnSandboxRow(t *testing.T) {
+	e := newIdleSweepEnv(t, time.Now().Add(-2*time.Hour))
+	if _, err := CodeCloudIdleSweep(context.Background(), e.target(nil)); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := e.store.Get(context.Background(), e.sid)
+	if err != nil || rec == nil || rec.IdlePausedAt == nil {
+		t.Fatalf("idle pause not recorded on the row: %+v %v", rec, err)
+	}
+	codeIdlePaused.Delete(e.sid) // another replica has no in-memory record
+	SetCodeCloudIdleLimit(30 * time.Minute)
+	t.Cleanup(func() { SetCodeCloudIdleLimit(0) })
+	resp := CodeSessionResponse{ID: e.sid, Status: CodeSessionPaused}
+	codeApplyIdlePause(&resp, rec)
+	if resp.PausedReason != "idle" || resp.IdleLimitMinutes != 30 || resp.PausedAt == "" {
+		t.Fatalf("view from row = %+v", resp)
+	}
+	codeSetIdlePausedAt(context.Background(), e.store, e.sid, nil)
+	if rec, _ = e.store.Get(context.Background(), e.sid); rec.IdlePausedAt != nil {
+		t.Fatal("not cleared")
+	}
+}

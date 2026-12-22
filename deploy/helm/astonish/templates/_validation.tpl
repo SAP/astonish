@@ -29,8 +29,8 @@ Checks:
 {{- if and $f.namespace (ne $f.namespace (include "astonish.namespace.sandbox" .)) -}}
 {{- fail "fileService.namespace must equal sandbox namespace: PVCs cannot cross namespaces" -}}
 {{- end -}}
-{{- if ne $f.storage.accessMode "ReadWriteMany" -}}
-{{- fail "fileService.storage.accessMode must be ReadWriteMany for concurrent compute" -}}
+{{- if and (ne $f.storage.accessMode "ReadWriteMany") (not $f.storage.singleNode) -}}
+{{- fail "fileService.storage.accessMode must be ReadWriteMany for concurrent compute (fileService.storage.singleNode allows ReadWriteOnce on one-node clusters only)" -}}
 {{- end -}}
 {{- $claim := default $f.storage.pvcName $f.storage.existingClaim -}}
 {{- if or (not $claim) (eq $claim .Values.sandbox.storage.layers.pvcName) (eq $claim .Values.sandbox.storage.uppers.pvcName) -}}

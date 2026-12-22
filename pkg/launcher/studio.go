@@ -332,9 +332,17 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 			api.ServeSubdomainProxy(w, r, target.SessionID, target.ContainerPort)
 			return
 		}
+		if target, ok := api.ResolveCodePreviewTarget(r); ok {
+			// Registered by another API replica: rebuilt from the signed token.
+			api.ServeCodePreview(w, r, target)
+			return
+		}
 		if api.IsCodePreviewHost(r.Host) {
-			// Never serve Studio on an unregistered (e.g. paused) preview host.
-			api.ServeCodePreviewUnavailable(w, r)
+			// Never serve Studio on an unregistered preview host. Without a
+			// valid token or cookie for it (none, another session's, or one
+			// revoked by a pause) this is an access error, as on a
+			// registered host.
+			api.ServeCodePreviewAccessRequired(w, r)
 			return
 		}
 		studioHandler.ServeHTTP(w, r)

@@ -53,6 +53,17 @@ data:
           resource: {{ printf "%s/api/mcp" (trimSuffix "/" $oauthIssuer) | quote }}
           {{- end }}
           {{- end }}
+    {{- with .Values.config.featureFlags }}
+    {{- if or (not (kindIs "invalid" .botsUI)) (not (kindIs "invalid" .codeCloud)) }}
+    feature_flags:
+      {{- if not (kindIs "invalid" .botsUI) }}
+      bots_ui: {{ .botsUI }}
+      {{- end }}
+      {{- if not (kindIs "invalid" .codeCloud) }}
+      code_cloud: {{ .codeCloud }}
+      {{- end }}
+    {{- end }}
+    {{- end }}
     {{- if .Values.fileService.enabled }}
     file_service:
       enabled: true

@@ -1181,18 +1181,22 @@ func init() {
 	sandboxsessionDescPinned := sandboxsessionFields[12].Descriptor()
 	// sandboxsession.DefaultPinned holds the default value on creation for the pinned field.
 	sandboxsession.DefaultPinned = sandboxsessionDescPinned.Default.(bool)
+	// sandboxsessionDescPreviewGeneration is the schema descriptor for preview_generation field.
+	sandboxsessionDescPreviewGeneration := sandboxsessionFields[14].Descriptor()
+	// sandboxsession.DefaultPreviewGeneration holds the default value on creation for the preview_generation field.
+	sandboxsession.DefaultPreviewGeneration = sandboxsessionDescPreviewGeneration.Default.(int64)
 	// sandboxsessionDescCreatedAt is the schema descriptor for created_at field.
-	sandboxsessionDescCreatedAt := sandboxsessionFields[14].Descriptor()
+	sandboxsessionDescCreatedAt := sandboxsessionFields[16].Descriptor()
 	// sandboxsession.DefaultCreatedAt holds the default value on creation for the created_at field.
 	sandboxsession.DefaultCreatedAt = sandboxsessionDescCreatedAt.Default.(func() time.Time)
 	// sandboxsessionDescUpdatedAt is the schema descriptor for updated_at field.
-	sandboxsessionDescUpdatedAt := sandboxsessionFields[15].Descriptor()
+	sandboxsessionDescUpdatedAt := sandboxsessionFields[17].Descriptor()
 	// sandboxsession.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	sandboxsession.DefaultUpdatedAt = sandboxsessionDescUpdatedAt.Default.(func() time.Time)
 	// sandboxsession.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	sandboxsession.UpdateDefaultUpdatedAt = sandboxsessionDescUpdatedAt.UpdateDefault.(func() time.Time)
 	// sandboxsessionDescLastActiveAt is the schema descriptor for last_active_at field.
-	sandboxsessionDescLastActiveAt := sandboxsessionFields[16].Descriptor()
+	sandboxsessionDescLastActiveAt := sandboxsessionFields[18].Descriptor()
 	// sandboxsession.DefaultLastActiveAt holds the default value on creation for the last_active_at field.
 	sandboxsession.DefaultLastActiveAt = sandboxsessionDescLastActiveAt.Default.(func() time.Time)
 	// sandboxsessionDescID is the schema descriptor for id field.

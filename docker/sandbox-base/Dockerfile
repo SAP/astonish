@@ -136,7 +136,7 @@ COPY docker/sandbox-base/astonish-base-tools.sh /tmp/astonish-base-tools.sh
 RUN sh /tmp/astonish-base-tools.sh \
     && rm -f /tmp/astonish-base-tools.sh \
     && test -s /etc/astonish-base-image.json \
-    && command -v git node rg chromium Xkasmvnc >/dev/null
+    && command -v git node rg make gcc chromium Xkasmvnc >/dev/null
 
 # Managed runs opt in with ASTONISH_RUN_SUPERVISOR_INCARNATION (physical UUID).
 # UID/GID default to 1000; the runtime must delegate writable cgroup v2 with

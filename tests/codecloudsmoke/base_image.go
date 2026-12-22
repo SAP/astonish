@@ -93,9 +93,8 @@ func (h *harness) sse(method, path string, body any, timeout time.Duration) (str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	if h.token != "" {
-		req.Header.Set("Authorization", "Bearer "+h.token)
-	}
+	_ = h.ensureLogin()
+	h.authHeader(req.Header)
 	client := &http.Client{Timeout: timeout, Jar: h.client.Jar, Transport: h.client.Transport}
 	resp, err := client.Do(req)
 	if err != nil {

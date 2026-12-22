@@ -70,6 +70,10 @@ ROOT="${ASTONISH_SERVICE_ROOT:-/tmp/astonish-proc/services}"
 die() { echo "astonish-service: $*" >&2; exit 2; }
 valid() { printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}$' || die "invalid service name: $1"; }
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && ! grep -qs '^State:.Z' "/proc/$1/status"; }
+# pstart prints a process's start time (clock ticks since boot): a pid file
+# from before a container restart can name an unrelated process.
+pstart() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+svc_alive() { p=$(cat "$1/pid" 2>/dev/null); alive "$p" || return 1; [ ! -s "$1/pidstart" ] || [ "$(pstart "$p")" = "$(cat "$1/pidstart")" ]; }
 jstr() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r\t')"; }
 quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
@@ -80,12 +84,13 @@ launch() {
   date +%s > "$dir/started"
   D="$dir" setsid sh -c '[ -r /run/astonish/secrets.env ] && . /run/astonish/secrets.env; cd "$(cat "$D/cwd")" 2>/dev/null; sh -c "$(cat "$D/cmd")"; echo $? > "$D/exit"' </dev/null >>"$dir/out.log" 2>&1 &
   echo $! > "$dir/pid"
+  pstart $! > "$dir/pidstart"
 }
 
 stop_svc() {
   dir="$ROOT/$1"
   pid=$(cat "$dir/pid" 2>/dev/null)
-  if alive "$pid"; then
+  if svc_alive "$dir"; then
     kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
     i=0
     while [ $i -lt 80 ] && alive "$pid"; do i=$((i+1)); sleep 0.1; done
@@ -108,7 +113,7 @@ cmd_start() {
   done
   dir="$ROOT/$name"
   mkdir -p "$dir"
-  if alive "$(cat "$dir/pid" 2>/dev/null)"; then echo "already running"; exit 0; fi
+  if svc_alive "$dir"; then echo "already running"; exit 0; fi
   if [ $# -gt 0 ]; then
     c=""
     if [ $# -eq 1 ]; then c="$1"; else for a in "$@"; do c="$c $(quote "$a")"; done; fi
@@ -129,7 +134,7 @@ cmd_list() {
     [ -f "$dir/cmd" ] || continue
     name=$(basename "$dir")
     pid=$(cat "$dir/pid" 2>/dev/null)
-    if alive "$pid"; then st=running; elif [ -f "$dir/stopped" ]; then st=stopped; else st=exited; fi
+    if svc_alive "$dir"; then st=running; elif [ -f "$dir/stopped" ]; then st=stopped; else st=exited; fi
     [ $first -eq 1 ] || printf ','
     first=0
     printf '{"name":%s,"status":"%s","command":%s' "$(jstr "$name")" "$st" "$(jstr "$(cat "$dir/cmd")")"
@@ -150,7 +155,7 @@ cmd_mark_resume() {
   : > "$ROOT/.resume.tmp"
   for dir in "$ROOT"/*/; do
     [ -f "$dir/target" ] || continue
-    alive "$(cat "$dir/pid" 2>/dev/null)" && basename "$dir" >> "$ROOT/.resume.tmp"
+    svc_alive "$dir" && basename "$dir" >> "$ROOT/.resume.tmp"
   done
   mv "$ROOT/.resume.tmp" "$ROOT/.resume"
   echo "marked $(wc -l < "$ROOT/.resume" | tr -d ' ')"
@@ -160,7 +165,7 @@ cmd_resume() {
   [ -f "$ROOT/.resume" ] || { echo "nothing to resume"; exit 0; }
   while read -r name; do
     [ -n "$name" ] && [ -f "$ROOT/$name/cmd" ] || continue
-    alive "$(cat "$ROOT/$name/pid" 2>/dev/null)" && continue
+    svc_alive "$ROOT/$name" && continue
     launch "$name"
     echo "resumed $name"
   done < "$ROOT/.resume"

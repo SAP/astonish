@@ -136,6 +136,8 @@ func (s *localSessionStore) Put(_ context.Context, sess *store.SandboxSession) e
 		if !existing.CreatedAt.IsZero() && (cp.CreatedAt.IsZero() || existing.CreatedAt.Before(cp.CreatedAt)) {
 			cp.CreatedAt = existing.CreatedAt
 		}
+		// Owned by SetIdlePausedAt / BumpPreviewGeneration.
+		cp.IdlePausedAt, cp.PreviewGeneration = existing.IdlePausedAt, existing.PreviewGeneration
 	}
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = now
@@ -310,8 +312,44 @@ func (s *localSessionStore) TouchActivity(_ context.Context, sessionID string) e
 	return s.saveLocked()
 }
 
+// SetIdlePausedAt mirrors the team store: only the idle-pause field changes.
+func (s *localSessionStore) SetIdlePausedAt(_ context.Context, sessionID string, at *time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[sessionID]
+	if !ok {
+		return nil
+	}
+	if at != nil {
+		t := *at
+		e.IdlePausedAt = &t
+	} else {
+		if e.IdlePausedAt == nil {
+			return nil
+		}
+		e.IdlePausedAt = nil
+	}
+	return s.saveLocked()
+}
+
+// BumpPreviewGeneration increments the session's preview revocation counter.
+func (s *localSessionStore) BumpPreviewGeneration(_ context.Context, sessionID string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[sessionID]
+	if !ok {
+		return 0, fmt.Errorf("sandbox session %s not found", sessionID)
+	}
+	e.PreviewGeneration++
+	return e.PreviewGeneration, s.saveLocked()
+}
+
 // Compile-time assertion.
-var _ store.SandboxSessionStore = (*localSessionStore)(nil)
+var (
+	_ store.SandboxSessionStore           = (*localSessionStore)(nil)
+	_ store.SandboxIdlePauseStore         = (*localSessionStore)(nil)
+	_ store.SandboxPreviewGenerationStore = (*localSessionStore)(nil)
+)
 
 // Install the default factory for NewSessionRegistry via package init.
 // Platform-mode callers bypass this factory via NewSessionRegistryFromStore.

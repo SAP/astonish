@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -130,11 +129,11 @@ func secretsStage(h *harness) error {
 	}
 	h.pass("tool-call-sees-env-and-file")
 
-	cid, err := dockerContainer(s.ID)
+	cid, err := outerTarget(s.ID)
 	if err != nil {
 		return h.fail("docker-inspect", err)
 	}
-	inspect, err := exec.Command("docker", "inspect", cid).Output()
+	inspect, err := outerSpec(cid)
 	if err != nil {
 		return h.fail("docker-inspect", err)
 	}

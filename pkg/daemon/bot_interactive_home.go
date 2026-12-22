@@ -40,12 +40,12 @@ func (w *BotWorker) prepareInteractiveHome(ctx context.Context, repo store.BotSt
 		if run.Intent == store.BotIntentConversation && run.Presentation == store.BotRunPresentationHomeInteractive {
 			record, readErr := runtime.ReadBotMandate(ctx, *run.MandateRef)
 			if readErr != nil {
-				return readErr
+				return fmt.Errorf("read run mandate: %w", readErr)
 			}
 			purpose = record.Mandate.Purpose
 		}
 		if _, err = execution.VerifyBotMandateAuthorization(ctx, runtime, *run.MandateRef, purpose); err != nil {
-			return err
+			return fmt.Errorf("verify run mandate: %w", err)
 		}
 		b, err := repo.Get(ctx, id)
 		if err != nil {

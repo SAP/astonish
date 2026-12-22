@@ -20,10 +20,19 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
+        {{- if .Values.fileService.runAsRoot }}
+        # Local single-node stacks: the claim is root-owned local storage and
+        # sandbox pods expect the default protected owner 0:0. No added
+        # capabilities; the service only owns what it creates.
+        runAsNonRoot: false
+        runAsUser: 0
+        runAsGroup: 0
+        {{- else }}
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       containers:

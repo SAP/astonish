@@ -224,6 +224,47 @@ func (_u *SandboxSessionUpdate) SetNillablePinned(v *bool) *SandboxSessionUpdate
 	return _u
 }
 
+// SetIdlePausedAt sets the "idle_paused_at" field.
+func (_u *SandboxSessionUpdate) SetIdlePausedAt(v time.Time) *SandboxSessionUpdate {
+	_u.mutation.SetIdlePausedAt(v)
+	return _u
+}
+
+// SetNillableIdlePausedAt sets the "idle_paused_at" field if the given value is not nil.
+func (_u *SandboxSessionUpdate) SetNillableIdlePausedAt(v *time.Time) *SandboxSessionUpdate {
+	if v != nil {
+		_u.SetIdlePausedAt(*v)
+	}
+	return _u
+}
+
+// ClearIdlePausedAt clears the value of the "idle_paused_at" field.
+func (_u *SandboxSessionUpdate) ClearIdlePausedAt() *SandboxSessionUpdate {
+	_u.mutation.ClearIdlePausedAt()
+	return _u
+}
+
+// SetPreviewGeneration sets the "preview_generation" field.
+func (_u *SandboxSessionUpdate) SetPreviewGeneration(v int64) *SandboxSessionUpdate {
+	_u.mutation.ResetPreviewGeneration()
+	_u.mutation.SetPreviewGeneration(v)
+	return _u
+}
+
+// SetNillablePreviewGeneration sets the "preview_generation" field if the given value is not nil.
+func (_u *SandboxSessionUpdate) SetNillablePreviewGeneration(v *int64) *SandboxSessionUpdate {
+	if v != nil {
+		_u.SetPreviewGeneration(*v)
+	}
+	return _u
+}
+
+// AddPreviewGeneration adds value to the "preview_generation" field.
+func (_u *SandboxSessionUpdate) AddPreviewGeneration(v int64) *SandboxSessionUpdate {
+	_u.mutation.AddPreviewGeneration(v)
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *SandboxSessionUpdate) SetCreatedBy(v uuid.UUID) *SandboxSessionUpdate {
 	_u.mutation.SetCreatedBy(v)
@@ -390,6 +431,18 @@ func (_u *SandboxSessionUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.Pinned(); ok {
 		_spec.SetField(sandboxsession.FieldPinned, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.IdlePausedAt(); ok {
+		_spec.SetField(sandboxsession.FieldIdlePausedAt, field.TypeTime, value)
+	}
+	if _u.mutation.IdlePausedAtCleared() {
+		_spec.ClearField(sandboxsession.FieldIdlePausedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.PreviewGeneration(); ok {
+		_spec.SetField(sandboxsession.FieldPreviewGeneration, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedPreviewGeneration(); ok {
+		_spec.AddField(sandboxsession.FieldPreviewGeneration, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(sandboxsession.FieldCreatedBy, field.TypeUUID, value)
@@ -617,6 +670,47 @@ func (_u *SandboxSessionUpdateOne) SetNillablePinned(v *bool) *SandboxSessionUpd
 	return _u
 }
 
+// SetIdlePausedAt sets the "idle_paused_at" field.
+func (_u *SandboxSessionUpdateOne) SetIdlePausedAt(v time.Time) *SandboxSessionUpdateOne {
+	_u.mutation.SetIdlePausedAt(v)
+	return _u
+}
+
+// SetNillableIdlePausedAt sets the "idle_paused_at" field if the given value is not nil.
+func (_u *SandboxSessionUpdateOne) SetNillableIdlePausedAt(v *time.Time) *SandboxSessionUpdateOne {
+	if v != nil {
+		_u.SetIdlePausedAt(*v)
+	}
+	return _u
+}
+
+// ClearIdlePausedAt clears the value of the "idle_paused_at" field.
+func (_u *SandboxSessionUpdateOne) ClearIdlePausedAt() *SandboxSessionUpdateOne {
+	_u.mutation.ClearIdlePausedAt()
+	return _u
+}
+
+// SetPreviewGeneration sets the "preview_generation" field.
+func (_u *SandboxSessionUpdateOne) SetPreviewGeneration(v int64) *SandboxSessionUpdateOne {
+	_u.mutation.ResetPreviewGeneration()
+	_u.mutation.SetPreviewGeneration(v)
+	return _u
+}
+
+// SetNillablePreviewGeneration sets the "preview_generation" field if the given value is not nil.
+func (_u *SandboxSessionUpdateOne) SetNillablePreviewGeneration(v *int64) *SandboxSessionUpdateOne {
+	if v != nil {
+		_u.SetPreviewGeneration(*v)
+	}
+	return _u
+}
+
+// AddPreviewGeneration adds value to the "preview_generation" field.
+func (_u *SandboxSessionUpdateOne) AddPreviewGeneration(v int64) *SandboxSessionUpdateOne {
+	_u.mutation.AddPreviewGeneration(v)
+	return _u
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_u *SandboxSessionUpdateOne) SetCreatedBy(v uuid.UUID) *SandboxSessionUpdateOne {
 	_u.mutation.SetCreatedBy(v)
@@ -813,6 +907,18 @@ func (_u *SandboxSessionUpdateOne) sqlSave(ctx context.Context) (_node *SandboxS
 	}
 	if value, ok := _u.mutation.Pinned(); ok {
 		_spec.SetField(sandboxsession.FieldPinned, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.IdlePausedAt(); ok {
+		_spec.SetField(sandboxsession.FieldIdlePausedAt, field.TypeTime, value)
+	}
+	if _u.mutation.IdlePausedAtCleared() {
+		_spec.ClearField(sandboxsession.FieldIdlePausedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.PreviewGeneration(); ok {
+		_spec.SetField(sandboxsession.FieldPreviewGeneration, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedPreviewGeneration(); ok {
+		_spec.AddField(sandboxsession.FieldPreviewGeneration, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.CreatedBy(); ok {
 		_spec.SetField(sandboxsession.FieldCreatedBy, field.TypeUUID, value)

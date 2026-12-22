@@ -72,17 +72,17 @@ Two local stacks cover the two product shapes. Pick the one that matches the beh
 Kubernetes stack details:
 
 - Runs on colima's single-node k3s (`colima start --kubernetes`). Every `kubectl`/`helm` call is pinned to `K8S_LOCAL_CONTEXT` (default `colima`); never point these targets at a shared cluster.
-- Images are built for the node's arch and pushed to the public ephemeral registry `ttl.sh` under a unique per-build path (`ttl.sh/astonish-<id>-<sha>-<epoch>/...:24h`), so no registry credentials are needed and each deploy rolls the pods. The refs are recorded in gitignored `.k8s-local/images.env`. Images expire after 24h — rerun `make k8s-local-images`. ttl.sh is public: never bake secrets into images.
+- Images are built for the node's arch. `K8S_LOCAL_IMAGES=local` (default) builds them straight into colima's Docker engine, which is the k3s node's container runtime, as `astonish-local/{astonish,astonish-sandbox-base}:dev-<sha>-<epoch>` with `pullPolicy=IfNotPresent`: no registry, no push or pull. It needs single-node colima with the docker runtime (checked by `k8s-local-check`), and after a successful deploy older `astonish-local` tags and build cache older than 24h are removed so the colima disk does not fill (each image is pinned by a stopped `astonish-local-pin-*` container against kubelet image GC). `K8S_LOCAL_IMAGES=ttl` pushes to the public ephemeral registry `ttl.sh` under a unique per-build path (`ttl.sh/astonish-<id>-<sha>-<epoch>/...:24h`) for multi-node or remote clusters; those images expire after 24h and ttl.sh is public, so never bake secrets into images. Either way the refs are recorded in gitignored `.k8s-local/images.env`.
 - PostgreSQL is a single `pgvector/pgvector:0.8.2-pg18-bookworm` StatefulSet (`deploy/local/postgres.yaml`), matching the cloud CloudNativePG cluster (PG 18, pgvector 0.8.2). Astonish connects as the superuser and auto-bootstraps `astonish_local_*` databases.
 - Values live in `deploy/helm/astonish/values-local.yaml` (no secrets). Storage is `local-path` with `ReadWriteOnce` PVCs, which is valid only because the cluster has one node. Sandbox pods run privileged fuse-overlayfs, like the dev/SAP clusters.
-- Secrets (`astonish-secrets`, `astonish-pg-superuser`) are generated in-cluster once and kept across redeploys.
+- Secrets (`astonish-secrets`, `astonish-pg-superuser`, and the file-service `astonish-files-{signing,tls,ca}`) are generated in-cluster once and kept across redeploys; `k8s-local-deploy` creates any that are missing.
 - **Default dev login** (seeded by `make k8s-local-seed`, part of `k8s-local-up`): email `dev@astonish.local`, password `AstonishDev123!`. It is the first registered user, so it owns the default organization (full admin). Use it to sign in from the browser at `http://localhost:9494` (with `make k8s-local-forward` running) and for API/harness access. The same values are written to gitignored `.k8s-local/credentials.env` (`ASTONISH_K8S_URL`, `ASTONISH_K8S_EMAIL`, `ASTONISH_K8S_PASSWORD`). These credentials are for the local colima stack only; never reuse them on shared or cloud deployments. Override with `K8S_LOCAL_DEV_EMAIL` / `K8S_LOCAL_DEV_PASSWORD` only on a fresh stack (`make k8s-local-destroy` first), because the first user can only be created once.
 - Login is real (builtin email/password + JWT), exactly like the cloud. Do not switch this stack to `auth.mode: none`; that mode is SQLite-only by design.
 
 ```bash
-make k8s-local-up          # full flow: UI build, images → ttl.sh, postgres, secrets, helm deploy, seed check, localhost:9494, dev admin
-make k8s-local-images      # rebuild + push images only (K8S_LOCAL_SKIP_UI=1 reuses web/dist)
-make k8s-local-deploy      # helm upgrade with the last pushed images, then re-publish localhost:9494
+make k8s-local-up          # full flow: UI build, images (local engine, or ttl.sh with K8S_LOCAL_IMAGES=ttl), postgres, secrets, helm deploy, seed check, localhost:9494, dev admin
+make k8s-local-images      # rebuild images only (K8S_LOCAL_SKIP_UI=1 reuses web/dist)
+make k8s-local-deploy      # helm upgrade with the last built images, then re-publish localhost:9494
 make k8s-local-expose      # (re)publish the API on http://localhost:9494 and wait for /api/readyz
 make k8s-local-seed        # ensure the dev admin exists (idempotent) and rewrite .k8s-local/credentials.env
 make k8s-local-token       # print a bearer access token for the dev admin

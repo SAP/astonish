@@ -77,6 +77,9 @@ func resourcesStage(h *harness) error {
 	}
 	_ = json.Unmarshal(data, &view)
 	res := view.Resources
+	if k8sContext() != "" {
+		return h.resourcesK8s(p.ID, sid, res)
+	}
 	if !res.LiveResize || res.MaxCPUs == 0 || res.MaxMemoryMiB == 0 {
 		return h.fail("view", fmt.Errorf("resources view %+v", res))
 	}
@@ -128,6 +131,42 @@ func resourcesStage(h *harness) error {
 	}
 	h.pass("over-capacity-rejected")
 
+	for _, id := range []string{sid, sid2} {
+		if code, err := h.deleteSession(id); err != nil || code != http.StatusNoContent {
+			return h.fail("cleanup", fmt.Errorf("HTTP %d %v", code, err))
+		}
+	}
+	h.pass("cleanup")
+	return nil
+}
+
+// resourcesK8s: Kubernetes has no live resize; a changed size is saved and
+// applies to new sessions, whose pod limits match it.
+func (h *harness) resourcesK8s(projectID, sid string, res smokeResources) error {
+	if res.LiveResize {
+		return h.fail("view", fmt.Errorf("kubernetes reported live resize: %+v", res))
+	}
+	h.pass("view-reports-no-live-resize")
+	const mem, cpus = 1536, 1
+	code, data, err := h.request(http.MethodPut, "/api/code/projects/"+projectID+"/resources", map[string]int{"memoryMiB": mem, "cpus": cpus})
+	if err != nil || code != http.StatusOK || !strings.Contains(string(data), `"liveResize":false`) {
+		return h.fail("put", fmt.Errorf("HTTP %d %s %v", code, data, err))
+	}
+	h.pass("saved-for-new-sessions")
+	sid2, err := h.newProjectSession(projectID)
+	if err != nil {
+		return h.fail("new-session", err)
+	}
+	pod, err := outerTarget(sid2)
+	if err != nil {
+		return h.fail("new-session-limits", err)
+	}
+	out, err := exec.Command("kubectl", "--context", k8sContext(), "-n", k8sSandboxNS(), "get", "pod", pod, "-o", // #nosec G204 -- test harness
+		"jsonpath={.spec.containers[0].resources.limits.memory} {.spec.containers[0].resources.limits.cpu}").Output()
+	if err != nil || strings.TrimSpace(string(out)) != fmt.Sprintf("%dMi %d", mem, cpus) {
+		return h.fail("new-session-limits", fmt.Errorf("pod limits %q %v", out, err))
+	}
+	h.pass("new-session-has-project-limits")
 	for _, id := range []string{sid, sid2} {
 		if code, err := h.deleteSession(id); err != nil || code != http.StatusNoContent {
 			return h.fail("cleanup", fmt.Errorf("HTTP %d %v", code, err))

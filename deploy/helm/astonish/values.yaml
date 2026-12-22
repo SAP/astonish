@@ -57,6 +57,11 @@ worker:
 # Non-sandbox fields only — the sandbox block is derived from .Values.sandbox.*
 # below and spliced in automatically (single source of truth).
 config:
+  # Installation-wide feature flags (feature_flags in config.yaml). null keeps
+  # the release default; Code Cloud is off by default.
+  featureFlags:
+    botsUI: null
+    codeCloud: null
   storage:
     backend: postgres
     postgres:
@@ -229,6 +234,11 @@ sandbox:
   seed:
     enabled: true
     backoffLimit: 6
+    # Versions of @base kept on the layers PVC after a reseed (the current
+    # one included). Sessions composed from an older version keep using it;
+    # a session paused across more upgrades than this resumes on the
+    # current @base (its saved upper is replayed onto the new lower).
+    keepVersions: 3
     resources:
       requests:
         cpu: 100m
@@ -542,12 +552,19 @@ fileService:
   # exports stamp service-created objects with the anonymous identity and
   # must set it explicitly (for example "65534:65534"); never guessed.
   protectedOwner: ""
+  # runAsRoot runs the service as root with protected owner 0:0 (no added
+  # capabilities). Only for local single-node stacks on root-owned local
+  # storage (values-local.yaml); clusters use the non-root 10001 identity.
+  runAsRoot: false
   storage:
     pvcName: astonish-files
     existingClaim: ""
     storageClassName: ""
     size: 50Gi
     accessMode: ReadWriteMany
+    # singleNode allows a ReadWriteOnce claim. Only for one-node clusters
+    # (local colima): every pod shares the node, so RWO still mounts in all.
+    singleNode: false
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}

@@ -388,7 +388,7 @@ func TestBuildPodManifest_EnvAndMounts(t *testing.T) {
 		t.Fatalf("container must have a preStop exec hook to persist the upper on manual pod deletion")
 	}
 	preStop := strings.Join(c.Lifecycle.PreStop.Exec.Command, " ")
-	for _, want := range []string{"/var/astonish/overlay/upper", "SESSION_DIR=\"/mnt/astonish-uppers\"", "upper.tar.zst", "mv \"$TMP\" \"$FINAL\""} {
+	for _, want := range []string{"[ ! -e \"" + upperPersistedMarker + "\" ] || exit 0", "/var/astonish/overlay/upper", "SESSION_DIR=\"/mnt/astonish-uppers\"", "upper.tar.zst", "mv \"$TMP\" \"$FINAL\""} {
 		if !strings.Contains(preStop, want) {
 			t.Errorf("preStop hook missing %q: %s", want, preStop)
 		}
@@ -915,6 +915,24 @@ func TestStopSession_DeletesPodAndMarksEvicted(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("persist script missing %q:\n%s", want, script)
 		}
+	}
+
+	if !strings.Contains(script, "touch \""+upperPersistedMarker+"\"") {
+		t.Errorf("persist script does not mark the upper persisted:\n%s", script)
+	}
+	// The pod is deleted with a short positive grace period, never a force
+	// delete (grace 0), so the kubelet stops the old containers before the
+	// API object disappears and a resume cannot overlap it.
+	var grace *int64
+	for _, a := range cs.(interface {
+		Actions() []clientgotesting.Action
+	}).Actions() {
+		if d, ok := a.(clientgotesting.DeleteActionImpl); ok && d.GetResource().Resource == "pods" && d.GetName() == podNameForSession("s1") {
+			grace = d.GetDeleteOptions().GracePeriodSeconds
+		}
+	}
+	if grace == nil || *grace <= 0 {
+		t.Errorf("pod delete grace = %v, want a positive grace period", grace)
 	}
 
 	// Pod should be gone.

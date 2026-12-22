@@ -299,3 +299,36 @@ func TestBotContentActivityExactPublicationReplay(t *testing.T) {
 		t.Fatalf("exact replay: %v %d %#v", err, sequence, run.Report)
 	}
 }
+
+// PostgreSQL timestamptz keeps microseconds; the embedded record keeps the
+// original nanoseconds. A Bot activity read back from PostgreSQL must decode.
+func TestSameStoredInstantMicrosecondColumn(t *testing.T) {
+	embedded := time.Date(2026, 12, 21, 18, 51, 37, 783097149, time.UTC)
+	column := embedded.Truncate(time.Microsecond)
+	if !sameStoredInstant(embedded, column) {
+		t.Fatal("microsecond-rounded column must match the embedded instant")
+	}
+	if !sameStoredInstant(embedded, embedded.Round(time.Microsecond)) {
+		t.Fatal("rounded-up column must match")
+	}
+	if sameStoredInstant(embedded, column.Add(-time.Microsecond)) {
+		t.Fatal("a different microsecond is a different instant")
+	}
+}
+
+func TestSameBotLeaseComparesExpiryAsInstant(t *testing.T) {
+	at := time.Date(2026, 12, 21, 19, 52, 45, 240000000, time.UTC)
+	a := store.BotLease{BotID: uuid.New(), RunID: uuid.New(), WorkerID: "w", Fence: 3, ExpiresAt: at}
+	b := a
+	b.ExpiresAt = at.In(time.FixedZone("db", 0))
+	if a == b {
+		t.Fatal("fixture must differ by location only")
+	}
+	if !sameBotLease(a, b) {
+		t.Fatal("same instant in another location is the same lease")
+	}
+	b.Fence = 4
+	if sameBotLease(a, b) {
+		t.Fatal("different fence is a different lease")
+	}
+}

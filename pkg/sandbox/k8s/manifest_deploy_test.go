@@ -292,7 +292,7 @@ func TestChart_RBACCoversBackendCalls(t *testing.T) {
 	// (apiGroup, resource) → set of required verbs.
 	type key struct{ group, resource string }
 	required := map[key][]string{
-		{"", "pods"}:                             {"get", "list", "watch", "create", "delete"},
+		{"", "pods"}:                             {"get", "list", "watch", "create", "update", "delete"},
 		{"", "pods/exec"}:                        {"create"},
 		{"", "pods/status"}:                      {"update"},
 		{"", "services"}:                         {"get", "list", "create", "delete"},

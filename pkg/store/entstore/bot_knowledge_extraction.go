@@ -961,7 +961,7 @@ func ReadBotKnowledgeTurnInput(c context.Context, s store.BotStore, lease store.
 			return err
 		}
 		// Commit retries may read terminal evidence, but cannot mint extraction authority.
-		if saved.Run.Lease != lease {
+		if !sameBotLease(saved.Run.Lease, lease) {
 			return store.ErrBotConflict
 		}
 		out = store.BotRunInput{Bot: root.Bot, Run: saved.Run, Work: saved.Work.Clone(), Instructions: saved.Instructions, Attachments: saved.Attachments}
@@ -1845,4 +1845,11 @@ func (r *botRepository) TransitionBotKnowledgeExtraction(c context.Context, q st
 		err = store.ErrBotKnowledgeStaleCAS
 	}
 	return
+}
+
+// sameBotLease compares leases by value. ExpiresAt is compared as an instant:
+// a timestamp read back from PostgreSQL carries a different *time.Location than
+// the one the worker holds, so struct equality would never match.
+func sameBotLease(a, b store.BotLease) bool {
+	return a.BotID == b.BotID && a.RunID == b.RunID && a.WorkerID == b.WorkerID && a.Fence == b.Fence && a.ExpiresAt.Equal(b.ExpiresAt)
 }

@@ -932,6 +932,16 @@ The optional `sandbox.SessionDataBackend` interface (`PrepareSessionData(ctx, se
 - **Kubernetes:** source `/mnt/astonish-uppers/session-data`, inside the pod's SubPath folder on the uppers PVC, next to `upper.tar.zst`. `buildPersistUpperScript` only tars the node-local upper, so the folder is never archived. It survives pod deletion on pause and is removed with the session folder.
 - **OpenShell:** not implemented.
 
+### 3.7.1b Session snapshots (`SessionSnapshotter`)
+
+`SnapshotSize` and `SnapshotSession` capture a running session's upper (minus validated excludes, after a fixed-string secret scan fed on stdin) as a content-addressed layer; see code-cloud.md "Environments". The size and scan scripts are shared (`pkg/sandbox/snapshot_scripts.go`).
+
+- **Docker:** `docker exec` tar of the upper, extracted on the host layers dir.
+- **Kubernetes:** the session pod's layers mount is read-only, so the tar is streamed from the session pod's outer container through the API into a short-lived `astonish.io/type=layer-writer` pod that mounts the layers PVC read-write, extracts into `__staging-<pod>-1` and renames it to `<sha256>`. The GC reconciler's staging cleanup skips running writer pods.
+- **OpenShell:** not implemented (`sandbox.ErrSnapshotUnsupported`).
+
+**Kubernetes exec target.** Ordinary (unmanaged) `Exec`, `ExecStreaming` and `ExecInteractive` commands are wrapped to `chroot /sandbox/rootfs` and `cd` into `WorkDir`, so they see the session's filesystem as on Docker. Commands starting with `astonish-shell`, the `astonish` wrapper or `astonish-host` are passed through. Before the overlay exists the command runs in the base image with its arguments.
+
 ### 3.7.2 Live resize (`SupportsLiveResize`)
 
 Code Cloud projects size their sessions individually (memory / CPUs) and can change that while sessions run.
@@ -1325,7 +1335,7 @@ The `@base` template is seeded by a Helm `post-install,post-upgrade` Job (`{rele
 - Runs the same `astonish-sandbox-base` image used by sandbox pods, with `imagePullPolicy: IfNotPresent` hard-pinned (the chart's runtime auto-detection does not apply here — operators bump the chart, expecting determinism).
 - Mounts the `astonish-layers` PVC RW at `/mnt/astonish-layers`.
 - Tars its own rootfs (excluding `/proc /sys /dev /mnt /sandbox /var/astonish`) into `/mnt/astonish-layers/@base/rootfs/`.
-- **Idempotency guard:** if `@base/rootfs` exists and is non-empty, the Job exits 0 without re-tarring. To force a reseed, an operator clears `@base/rootfs/` (e.g., from a debug pod) and runs `helm upgrade`.
+- **Idempotency per image:** the Job records the image it seeded from in `@base/.seeded-from`. With the same image it exits 0 without re-tarring; a changed `sandbox.image` reseeds. The new tree is staged in `@base.staging` and swapped in with renames; the previous tree stays as `@base.prev` (running sessions keep their open lower) until the next reseed. An `@base` seeded before the stamp existed is reseeded once. To force a reseed with the same image, delete `@base/.seeded-from` and run `helm upgrade`.
 - `helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded` — pods are auto-cleaned on success.
 - Hook weight `5` so it runs after PVCs/RBAC are ready.
 

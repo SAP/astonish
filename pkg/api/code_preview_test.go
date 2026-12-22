@@ -1,13 +1,17 @@
 package api
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/store"
 )
 
 const testPreviewHost = "astonish-session-abc-8765.localhost"
@@ -364,5 +368,121 @@ func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
 		if got := r.Header.Get("Referer"); got != tc.wantReferer {
 			t.Errorf("referer %q -> %q, want %q", tc.referer, got, tc.wantReferer)
 		}
+	}
+}
+
+// Behind a load balancer the preview host may reach an API replica that did
+// not list the ports: the signed token (shared key) rebuilds the route.
+func TestResolveCodePreviewTargetFromToken(t *testing.T) {
+	host := "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b-8080.localhost"
+	tok := issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, User: "u", Org: "default", Team: "general"}, time.Minute)
+	t.Cleanup(func() { GetSubdomainRouter().UnregisterHost(host) })
+
+	req := httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+tok, nil)
+	target, ok := ResolveCodePreviewTarget(req)
+	if !ok || target.SessionID != "sess-x" || target.ContainerPort != 8080 || target.ContainerName != "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b" || !target.RequireToken {
+		t.Fatalf("target %+v %v", target, ok)
+	}
+	if got, ok := GetSubdomainRouter().LookupTarget(host); !ok || got.SessionID != "sess-x" {
+		t.Fatalf("route not registered: %+v %v", got, ok)
+	}
+
+	// Cookie on a later request works too; unsigned or foreign tokens do not.
+	req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494/", nil)
+	req.AddCookie(&http.Cookie{Name: previewCookieName, Value: issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host}, time.Minute)})
+	if _, ok := ResolveCodePreviewTarget(req); !ok {
+		t.Fatal("cookie not accepted")
+	}
+	for _, bad := range []string{"garbage", issuePreviewToken("sess-x", "other-8080.localhost", "", time.Minute)} {
+		req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+bad, nil)
+		if _, ok := ResolveCodePreviewTarget(req); ok {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if _, ok := ResolveCodePreviewTarget(httptest.NewRequest(http.MethodGet, "http://studio.example.com/", nil)); ok {
+		t.Fatal("non-preview host resolved")
+	}
+}
+
+// A higher generation from another replica is accepted and adopted, so
+// older tokens are refused afterwards.
+func TestPreviewGenerationCatchesUp(t *testing.T) {
+	sid := "sess-gen-" + time.Now().Format("150405.000")
+	old := issuePreviewToken(sid, testPreviewHost, "", time.Minute)
+	RevokeCodePreviews(sid)
+	newer := issuePreviewToken(sid, testPreviewHost, "", time.Minute)
+	previewGenerations.Delete(sid) // the other replica never saw the pause
+	if _, ok := verifyPreviewToken(newer, testPreviewHost); !ok {
+		t.Fatal("higher generation refused")
+	}
+	if _, ok := verifyPreviewToken(old, testPreviewHost); ok {
+		t.Fatal("older generation accepted after catching up")
+	}
+}
+
+// previewGenStore is the durable sandbox-session row shared by "replicas".
+type previewGenStore struct {
+	store.SandboxSessionStore
+	mu   sync.Mutex
+	gens map[string]int64
+}
+
+func (s *previewGenStore) Get(_ context.Context, id string) (*store.SandboxSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.gens[id]
+	if !ok {
+		return nil, nil
+	}
+	return &store.SandboxSession{SessionID: id, PreviewGeneration: g}, nil
+}
+func (s *previewGenStore) BumpPreviewGeneration(_ context.Context, id string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gens[id]++
+	return s.gens[id], nil
+}
+
+// A pause handled by one replica revokes preview links on every replica: the
+// durable counter on the session row is bumped, and another replica (which
+// never saw the pause locally) refuses the old cookie once its short cache
+// expires. A deleted session (row gone) is refused too.
+func TestPreviewRevocationAcrossReplicas(t *testing.T) {
+	sid := "sess-durable-" + time.Now().Format("150405.000000000")
+	st := &previewGenStore{gens: map[string]int64{sid: 0}}
+	prev := codePreviewGenerationStore
+	codePreviewGenerationStore = func(context.Context, string, string) store.SandboxSessionStore { return st }
+	t.Cleanup(func() { codePreviewGenerationStore = prev })
+	claims := previewClaims{Session: sid, Host: testPreviewHost, Org: "o", Team: "t"}
+	old := issueScopedPreviewToken(claims, time.Minute)
+	if _, ok := verifyPreviewToken(old, testPreviewHost); !ok {
+		t.Fatal("fresh token refused")
+	}
+	// Replica A pauses.
+	releaseCodePreviewsDurable(context.Background(), st, sid, "", false)
+	// Replica B: no local revocation, stale cache entry expired.
+	previewGenerations.Delete(sid)
+	codePreviewDurableGens.Delete(sid)
+	if _, ok := verifyPreviewToken(old, testPreviewHost); ok {
+		t.Fatal("old cookie accepted on another replica after pause")
+	}
+	fresh := issueScopedPreviewToken(claims, time.Minute)
+	if _, ok := verifyPreviewToken(fresh, testPreviewHost); !ok {
+		t.Fatal("token issued after the pause refused")
+	}
+	st.mu.Lock()
+	delete(st.gens, sid)
+	st.mu.Unlock()
+	codePreviewDurableGens.Delete(sid)
+	if _, ok := verifyPreviewToken(fresh, testPreviewHost); ok {
+		t.Fatal("token for a deleted session accepted")
+	}
+}
+
+// A token bound to session A's host is not accepted for session B's host.
+func TestPreviewTokenBoundToItsSessionHost(t *testing.T) {
+	a := issuePreviewToken("sess-a", "cname-a-3000.localhost", "", time.Minute)
+	if _, ok := verifyPreviewToken(a, "cname-b-3000.localhost"); ok {
+		t.Fatal("token for session A accepted on session B's host")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -294,11 +295,15 @@ type botRepository struct {
 	taskVerifier    func(context.Context, store.BotTaskPublication, string) error
 }
 
+// clock is the repository's time source. Instants are kept at microsecond
+// precision: PostgreSQL timestamptz stores microseconds, so a nanosecond value
+// written to a column and also embedded in a record (leases, activity times)
+// would no longer compare equal after a round trip.
 func (r *botRepository) clock() time.Time {
 	if r.now != nil {
-		return r.now().UTC()
+		return r.now().UTC().Truncate(time.Microsecond)
 	}
-	return time.Now().UTC()
+	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
 // botRepositoryClockForTest is a TEST-ONLY injectable clock consulted by the
@@ -816,7 +821,7 @@ func (r *botRepository) ClaimRun(ctx context.Context, req store.BotClaimRequest)
 				return err
 			}
 		}
-		lease = store.BotLease{BotID: req.BotID, RunID: req.RunID, WorkerID: req.WorkerID, Fence: rec.Fence + 1, ExpiresAt: req.ExpiresAt.UTC()}
+		lease = store.BotLease{BotID: req.BotID, RunID: req.RunID, WorkerID: req.WorkerID, Fence: rec.Fence + 1, ExpiresAt: req.ExpiresAt.UTC().Truncate(time.Microsecond)}
 		run.Run.Status = store.RunRunning
 		run.Run.StartedAt = &now
 		run.Run.Lease = lease
@@ -869,6 +874,7 @@ func (r *botRepository) RenewLease(ctx context.Context, lease store.BotLease, ex
 		return store.BotLease{}, err
 	}
 	now := r.clock()
+	expires = expires.UTC().Truncate(time.Microsecond)
 	if !expires.After(now) || expires.Sub(now) > 5*time.Minute {
 		return store.BotLease{}, store.ErrBotInvalid
 	}
@@ -1214,7 +1220,18 @@ func WithEmployeeScheduleCoordinator(ctx context.Context) context.Context {
 
 func (r *botRepository) CommitRun(ctx context.Context, q store.BotRunCommit) (outErr error) {
 	finish := ObserveBotExecutionStage(ctx, BotStageCommit)
-	defer func() { finish(outErr) }()
+	defer func() {
+		finish(outErr)
+		if outErr != nil {
+			// Identifiers and the error only; never report or instruction content.
+			// Lease and fence races are ordinary (another attempt won).
+			level := slog.LevelWarn
+			if errors.Is(outErr, store.ErrBotConflict) || errors.Is(outErr, store.ErrBotExpired) {
+				level = slog.LevelInfo
+			}
+			slog.Log(ctx, level, "bot run commit rejected", "bot_id", q.Lease.BotID, "run_id", q.Lease.RunID, "fence", q.Lease.Fence, "status", q.Status, "error", outErr)
+		}
+	}()
 	if q.ModelSelection != nil && (strings.TrimSpace(q.ModelSelection.Provider) == "" || strings.TrimSpace(q.ModelSelection.Model) == "") {
 		return store.ErrBotInvalid
 	}
@@ -2704,7 +2721,7 @@ func (r *botRepository) Create(ctx context.Context, req store.BotCreateRequest) 
 	if err != nil {
 		return nil, err
 	}
-	rec, v, goals, err := prepareBotCreate(req, actor, r.auth.scope, time.Now().UTC())
+	rec, v, goals, err := prepareBotCreate(req, actor, r.auth.scope, r.clock())
 	if err != nil {
 		return nil, err
 	}
@@ -2839,7 +2856,7 @@ func (r *botRepository) SaveGoal(ctx context.Context, req store.BotGoalUpdate) (
 		if err != nil {
 			return err
 		}
-		if err := tx.InsertActivity(ctx, store.BotActivity{BotID: req.BotID, Sequence: rec.LastSequence + 1, Kind: store.BotActivityCorrection, Payload: payload, CreatedAt: time.Now().UTC()}, fmt.Sprintf("goal:%s:%d", g.ID, g.Revision)); err != nil {
+		if err := tx.InsertActivity(ctx, store.BotActivity{BotID: req.BotID, Sequence: rec.LastSequence + 1, Kind: store.BotActivityCorrection, Payload: payload, CreatedAt: r.clock()}, fmt.Sprintf("goal:%s:%d", g.ID, g.Revision)); err != nil {
 			return err
 		}
 		result = &g
@@ -2887,7 +2904,7 @@ func (r *botRepository) ApplyVersion(ctx context.Context, req store.BotVersionRe
 		}
 		v.Version = rec.Bot.Version + 1
 		v.CreatedBy = actor
-		v.CreatedAt = time.Now().UTC()
+		v.CreatedAt = r.clock()
 		if err := botdomain.ValidateVersion(v); err != nil {
 			return err
 		}

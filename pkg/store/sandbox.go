@@ -389,10 +389,16 @@ type SandboxSession struct {
 	ExposedPorts []int               `json:"exposed_ports,omitempty"`
 	BaseDomain   string              `json:"base_domain,omitempty"`
 	Pinned       bool                `json:"pinned,omitempty"`
-	CreatedBy    string              `json:"created_by,omitempty"`
-	CreatedAt    time.Time           `json:"created_at"`
-	UpdatedAt    time.Time           `json:"updated_at"`
-	LastActiveAt time.Time           `json:"last_active_at"`
+	// IdlePausedAt is set when the Code Cloud idle sweep paused the session;
+	// resume clears it.
+	IdlePausedAt *time.Time `json:"idle_paused_at,omitempty"`
+	// PreviewGeneration is the Code Cloud preview revocation counter (read
+	// only through Put; changed by SandboxPreviewGenerationStore).
+	PreviewGeneration int64     `json:"preview_generation,omitempty"`
+	CreatedBy         string    `json:"created_by,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	LastActiveAt      time.Time `json:"last_active_at"`
 }
 
 // SandboxSessionGCInfo is the platform-admin view used by background GC
@@ -425,7 +431,12 @@ type SandboxSessionFilter struct {
 type SandboxSessionStore interface {
 	// Put inserts or replaces the row keyed by SessionID. CreatedAt is
 	// preserved across replaces (the implementation keeps the earliest
-	// CreatedAt it has seen); UpdatedAt is bumped to now().
+	// CreatedAt it has seen); UpdatedAt is bumped to now(). Put writes the
+	// whole placement: an empty ContainerName, PodName or NodeName clears
+	// it (the backend released the compute), so callers must pass a record
+	// read with Get, never a partial one. IdlePausedAt and
+	// PreviewGeneration are owned by their dedicated setters and are only
+	// written on insert.
 	Put(ctx context.Context, sess *SandboxSession) error
 
 	// Get returns the row by SessionID, or nil, nil if absent.
@@ -471,6 +482,23 @@ type SandboxSessionStore interface {
 	// exec/push/pull to drive the idle timeout watchdog. No-op if the row
 	// is absent.
 	TouchActivity(ctx context.Context, sessionID string) error
+}
+
+// SandboxIdlePauseStore records the Code Cloud idle pause on one column, so it
+// never rewrites the rest of the row (state, pod and container names) that a
+// concurrent resume on another replica may have changed.
+type SandboxIdlePauseStore interface {
+	// SetIdlePausedAt sets (or, with nil, clears) only the idle-pause time.
+	// A missing row is not an error.
+	SetIdlePausedAt(ctx context.Context, sessionID string, at *time.Time) error
+}
+
+// SandboxPreviewGenerationStore keeps the Code Cloud preview revocation
+// counter on the session row, so a pause on one replica revokes preview
+// links on every replica.
+type SandboxPreviewGenerationStore interface {
+	// BumpPreviewGeneration increments the counter and returns the new value.
+	BumpPreviewGeneration(ctx context.Context, sessionID string) (int64, error)
 }
 
 // SandboxSessionProvider is an optional interface that PlatformBackend

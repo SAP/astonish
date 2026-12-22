@@ -209,7 +209,13 @@ func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNode
 		resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
 	}
 	codeApplyStartup(&resp)
-	codeApplyIdlePause(&resp)
+	var rec *store.SandboxSession
+	if resp.Status == CodeSessionPaused {
+		if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+			rec, _ = reg.GetSession(m.ID)
+		}
+	}
+	codeApplyIdlePause(&resp, rec)
 	return resp
 }
 
@@ -505,11 +511,15 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	container := codeContainerName(r, m.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 	defer cancel()
-	if err := codePauseSession(ctx, pool, m.ID, container, codeSessionToken(r, m.ID)); err != nil {
+	var gens previewGenerationBumper
+	if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+		gens = reg
+	}
+	if err := codePauseSession(ctx, pool, gens, m.ID, container, codeSessionToken(r, m.ID)); err != nil {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
 	}
-	codeIdlePaused.Delete(m.ID)
+	codeClearIdlePause(r, m.ID)
 	respondJSON(w, http.StatusOK, codeSessionView(r.Context(), r, pool, *m))
 }
 
@@ -530,7 +540,7 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	// Resuming is activity; the idle sweep skips the session meanwhile.
 	codeResuming.Store(m.ID, true)
 	defer codeResuming.Delete(m.ID)
-	codeIdlePaused.Delete(m.ID)
+	codeClearIdlePause(r, m.ID)
 	codeActivity.Delete(m.ID)
 	codeTouchActivity(r, m.ID)
 	if err := codeProvision(r.Context(), r, pool, m.ID); err != nil {
@@ -540,6 +550,9 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeStartup.forget(m.ID)
+	// Clear again: an idle sweep that paused the session just before this
+	// resume may have recorded its pause after the first clear.
+	codeClearIdlePause(r, m.ID)
 	codeActivity.Delete(m.ID)
 	codeTouchActivity(r, m.ID)
 	bootstrap := "none"

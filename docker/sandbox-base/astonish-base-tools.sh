@@ -172,7 +172,7 @@ chmod +x /home/browser/.vnc/xstartup
 chown browser:browser /home/browser/.vnc/xstartup'
   run 'touch /home/browser/.vnc/.de-was-selected && chown browser:browser /home/browser/.vnc/.de-was-selected'
   run 'printf "kasmvnc\nkasmvnc\n" | /usr/bin/kasmvncpasswd -u user -w /home/browser/.kasmpasswd && cp /home/browser/.kasmpasswd /root/.kasmpasswd'
-  run 'apt-get install -y gcc'
+  run 'command -v gcc >/dev/null 2>&1 || { apt-get install -y gcc && touch /tmp/.astonish-shim-gcc; }'
   run 'cat > /tmp/hwcap_mask.c << '\''SHIMEOF'\''
 
 #define _GNU_SOURCE
@@ -259,7 +259,7 @@ SHIMEOF
 gcc -shared -fPIC -o /usr/lib/hwcap_mask.so /tmp/hwcap_mask.c
 rm -f /tmp/hwcap_mask.c
 printf '\''/usr/lib/hwcap_mask.so\n'\'' > /etc/ld.so.preload'
-  run 'apt-get remove -y gcc && apt-get autoremove -y'
+  run 'if [ -f /tmp/.astonish-shim-gcc ]; then apt-get remove -y gcc && apt-get autoremove -y; rm -f /tmp/.astonish-shim-gcc; fi'
   run 'chown -R browser:browser /home/browser'
   run 'apt-get clean'
   run 'rm -rf '\''/var/lib/apt/lists/*'\'''

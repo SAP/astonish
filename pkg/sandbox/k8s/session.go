@@ -192,6 +192,25 @@ func toDNSLabel(s string) string {
 	return string(out)
 }
 
+// containerHandleForSession is the session's short container handle. It is
+// the first DNS label of preview hosts (<handle>-<port>.<domain>), so it
+// must leave room for "-65535" within the 63-character label limit; pod
+// names (up to 63) do not.
+func containerHandleForSession(sessionID string) string {
+	const prefix = "astn-"
+	const maxLabel = 20
+	clean := toDNSLabel(sessionID)
+	if len(clean) > maxLabel {
+		clean = clean[:maxLabel]
+	}
+	clean = strings.Trim(clean, "-")
+	if clean == "" {
+		clean = "s"
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return fmt.Sprintf("%s%s-%x", prefix, clean, sum[:6])
+}
+
 func hashDNSLabel(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("h%x", sum[:8])
@@ -299,7 +318,7 @@ func (b *K8sBackend) buildPodManifest(spec sandbox.SessionSpec) (*corev1.Pod, er
 					},
 					Lifecycle: &corev1.Lifecycle{
 						PreStop: &corev1.LifecycleHandler{
-							Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", buildPersistUpperScript(mountUppers, "")}},
+							Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", buildPreStopPersistScript(mountUppers)}},
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -618,6 +637,16 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 		if err != nil {
 			return nil, fmt.Errorf("CreateSession: fetch existing pod: %w", err)
 		}
+		// Never adopt a pod that is being deleted (a pause that just
+		// ended): wait for it to go and create a fresh one.
+		if created.DeletionTimestamp != nil {
+			if err := b.waitPodGone(ctx, pod.Name, podGoneTimeout); err != nil {
+				return nil, fmt.Errorf("CreateSession: %w", err)
+			}
+			if created, err = b.client.CoreV1().Pods(b.cfg.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+				return nil, fmt.Errorf("CreateSession: create pod: %w", err)
+			}
+		}
 	}
 	if _, managed := ctx.Value(computeRunLaunchKey{}).(sandbox.ComputeRunToken); managed {
 		if err := validateManagedOuterNamespaces(created); err != nil {
@@ -652,6 +681,10 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 	rec.UpperLayerID = encodeSessionWorkspaceRecipe(created.Annotations[annotationLayerChain], spec.Workspace)
 	rec.State = store.SandboxSessionStateCreating
 	rec.PodName = created.Name
+	// The container name is the session's stable handle for previews and
+	// exposed ports (registry lookups by container), as on Docker. It is
+	// deterministic per session, so it survives pause/resume.
+	rec.ContainerName = containerHandleForSession(spec.SessionID)
 	rec.NodeName = created.Spec.NodeName
 	rec.UpdatedAt = now
 	if rec.LastActiveAt.IsZero() {
@@ -804,6 +837,47 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 	return nil
 }
 
+// markSessionRunning records a ready pod as running in the registry
+// (create and resume leave it creating/resuming). Callers that list running
+// sessions, such as the Code Cloud idle sweep, rely on it. Best effort.
+func (b *K8sBackend) markSessionRunning(sessionID, podName string) {
+	rec, err := b.sessions.GetSession(sessionID)
+	if err != nil || rec == nil || rec.PodName != podName || rec.State == store.SandboxSessionStateRunning {
+		return
+	}
+	if rec.State != store.SandboxSessionStateCreating && rec.State != store.SandboxSessionStateResuming {
+		return
+	}
+	rec.State = store.SandboxSessionStateRunning
+	rec.UpdatedAt = time.Now().UTC()
+	_ = b.sessions.PutSession(rec)
+}
+
+// podGoneTimeout bounds the wait for a deleted session pod to disappear.
+const podGoneTimeout = 2 * time.Minute
+
+// waitPodGone polls until the pod no longer exists.
+func (b *K8sBackend) waitPodGone(ctx context.Context, name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("wait for pod %s to go: %w", name, err)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("pod %s still exists after %s", name, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func layerChainFromSessionRecord(rec *store.SandboxSession) []string {
 	return splitLayerChain(persistedLayerChain(rec))
 }
@@ -889,9 +963,19 @@ func (b *K8sBackend) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("StopSession: persist upper: %w", err)
 	}
 
-	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{})
+	// The upper is persisted (and the persisted marker makes the PreStop hook
+	// a no-op): delete with a short grace period, not zero. A zero grace is a
+	// force delete, which removes the API object before the kubelet has
+	// stopped the containers, so a resume could start a second pod of the
+	// session next to the still-running old one. Then wait until the pod is
+	// gone, so a resume right after creates a fresh pod.
+	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(stopGracePeriodSeconds)})
 	if err != nil && !apierrors.IsNotFound(err) {
+		b.clearUpperPersistedMarker(ctx, rec.PodName)
 		return fmt.Errorf("StopSession: delete pod: %w", err)
+	}
+	if err := b.waitPodGone(ctx, rec.PodName, podGoneTimeout); err != nil {
+		return fmt.Errorf("StopSession: %w", err)
 	}
 	rec.State = store.SandboxSessionStateEvicted
 	rec.PodName = ""
@@ -904,11 +988,32 @@ func (b *K8sBackend) StopSession(ctx context.Context, sessionID string) error {
 	return nil
 }
 
+// stopGracePeriodSeconds is the grace for deleting a pod whose upper
+// StopSession has just persisted: long enough for the kubelet to stop the
+// containers (the PreStop hook sees the persisted marker and exits).
+const stopGracePeriodSeconds = 5
+
+// upperPersistedMarker (node-local, inside the pod's overlay emptyDir) tells
+// the PreStop hook that StopSession already persisted the upper.
+const upperPersistedMarker = mountOverlay + "/.astonish-upper-persisted"
+
+// buildPreStopPersistScript persists the upper on pod termination unless
+// StopSession already did (marker present).
+func buildPreStopPersistScript(uppersPath string) string {
+	return fmt.Sprintf("[ ! -e %q ] || exit 0\n", upperPersistedMarker) + buildPersistUpperScript(uppersPath, "")
+}
+
+// clearUpperPersistedMarker re-enables the PreStop persist when the pod
+// survives a failed stop. Best effort.
+func (b *K8sBackend) clearUpperPersistedMarker(ctx context.Context, podName string) {
+	_, _ = b.execInPod(ctx, podName, sandbox.ExecSpec{Command: []string{"/bin/rm", "-f", upperPersistedMarker}})
+}
+
 func (b *K8sBackend) persistUpperTarball(ctx context.Context, podName, sessionID string) error {
 	if _, err := upperDirNameForSession(sessionID); err != nil {
 		return err
 	}
-	script := buildPersistUpperScript(mountUppers, "")
+	script := buildPersistUpperScript(mountUppers, "") + fmt.Sprintf("touch %q\n", upperPersistedMarker)
 	res, err := b.execInPod(ctx, podName, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", script}})
 	if err != nil {
 		return err
@@ -1159,6 +1264,7 @@ func (b *K8sBackend) WaitForSessionReady(ctx context.Context, sessionID string) 
 			switch pod.Status.Phase {
 			case corev1.PodRunning:
 				if isPodReady(pod) {
+					b.markSessionRunning(sessionID, podName)
 					return nil
 				}
 			case corev1.PodFailed, corev1.PodSucceeded:

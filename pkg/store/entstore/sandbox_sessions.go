@@ -78,6 +78,9 @@ func (s *teamSandboxSessionStore) Put(ctx context.Context, sess *store.SandboxSe
 	if sess.PodName != "" {
 		create.SetPodName(sess.PodName)
 	}
+	if sess.IdlePausedAt != nil {
+		create.SetIdlePausedAt(*sess.IdlePausedAt)
+	}
 	if sess.NodeName != "" {
 		create.SetNodeName(sess.NodeName)
 	}
@@ -223,6 +226,44 @@ func (s *teamSandboxSessionStore) SetPinned(ctx context.Context, sessionID strin
 	return nil
 }
 
+var (
+	_ store.SandboxIdlePauseStore         = (*teamSandboxSessionStore)(nil)
+	_ store.SandboxPreviewGenerationStore = (*teamSandboxSessionStore)(nil)
+)
+
+// SetIdlePausedAt updates only idle_paused_at, never state or placement.
+func (s *teamSandboxSessionStore) SetIdlePausedAt(ctx context.Context, sessionID string, at *time.Time) error {
+	mut := s.client.SandboxSession.Update().Where(sandboxsession.IDEQ(sessionID))
+	if at != nil {
+		mut = mut.SetIdlePausedAt(*at)
+	} else {
+		mut = mut.Where(sandboxsession.IdlePausedAtNotNil()).ClearIdlePausedAt()
+	}
+	if _, err := mut.Save(ctx); err != nil {
+		return fmt.Errorf("sandbox session set idle pause: %w", err)
+	}
+	return nil
+}
+
+// BumpPreviewGeneration increments preview_generation atomically in SQL.
+func (s *teamSandboxSessionStore) BumpPreviewGeneration(ctx context.Context, sessionID string) (int64, error) {
+	n, err := s.client.SandboxSession.Update().
+		Where(sandboxsession.IDEQ(sessionID)).
+		AddPreviewGeneration(1).
+		Save(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("sandbox session bump preview generation: %w", err)
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("sandbox session %s not found", sessionID)
+	}
+	row, err := s.client.SandboxSession.Get(ctx, sessionID)
+	if err != nil {
+		return 0, fmt.Errorf("sandbox session read preview generation: %w", err)
+	}
+	return row.PreviewGeneration, nil
+}
+
 func (s *teamSandboxSessionStore) SetUpperLayer(ctx context.Context, sessionID, upperLayerID string) error {
 	mut := s.client.SandboxSession.Update().
 		Where(sandboxsession.IDEQ(sessionID)).
@@ -286,6 +327,11 @@ func entSandboxToStore(row *teament.SandboxSession) *store.SandboxSession {
 	if row.CreatedBy != nil {
 		sess.CreatedBy = row.CreatedBy.String()
 	}
+	if row.IdlePausedAt != nil {
+		t := *row.IdlePausedAt
+		sess.IdlePausedAt = &t
+	}
+	sess.PreviewGeneration = row.PreviewGeneration
 	sess.ExposedPorts = anyToPorts(row.ExposedPorts)
 	if row.BotHomeBinding != nil {
 		sess.BotHomeBinding = new(store.BotHomeBinding)
@@ -325,8 +371,15 @@ func anyToPorts(a []any) []int {
 }
 
 func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxSession) {
+	// Put replaces the row. An empty container/pod/node name means the
+	// backend released it (a stopped or evicted session), so it is cleared:
+	// keeping the old pod name made a paused Kubernetes session look like
+	// its terminating (then deleted) pod, so SessionState reported it as
+	// running and resume never recreated it.
 	if sess.ContainerName != "" {
 		mut.SetContainerName(sess.ContainerName)
+	} else {
+		mut.ClearContainerName()
 	}
 	if sess.TemplateID != "" {
 		mut.SetTemplateID(parseUUIDOrZero(sess.TemplateID))
@@ -338,9 +391,13 @@ func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxS
 	}
 	if sess.PodName != "" {
 		mut.SetPodName(sess.PodName)
+	} else {
+		mut.ClearPodName()
 	}
 	if sess.NodeName != "" {
 		mut.SetNodeName(sess.NodeName)
+	} else {
+		mut.ClearNodeName()
 	}
 	if sess.BaseDomain != "" {
 		mut.SetBaseDomain(sess.BaseDomain)
@@ -353,6 +410,8 @@ func applyOptionalFields(mut *teament.SandboxSessionUpdate, sess *store.SandboxS
 	} else {
 		mut.SetExposedPorts([]any{})
 	}
+	// idle_paused_at and preview_generation are owned by SetIdlePausedAt and
+	// BumpPreviewGeneration: a Put carrying a stale copy must not undo them.
 }
 
 func parseUUIDOrZero(s string) uuid.UUID {

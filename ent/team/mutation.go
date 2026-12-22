@@ -34672,30 +34672,33 @@ func (m *NetworkPolicyMutation) ResetEdge(name string) error {
 // SandboxSessionMutation represents an operation that mutates the SandboxSession nodes in the graph.
 type SandboxSessionMutation struct {
 	config
-	op                  Op
-	typ                 string
-	id                  *string
-	chat_session_id     *string
-	bot_home_binding    *map[string]interface{}
-	backend             *string
-	container_name      *string
-	template_id         *uuid.UUID
-	upper_layer_id      *string
-	state               *sandboxsession.State
-	pod_name            *string
-	node_name           *string
-	exposed_ports       *[]interface{}
-	appendexposed_ports []interface{}
-	base_domain         *string
-	pinned              *bool
-	created_by          *uuid.UUID
-	created_at          *time.Time
-	updated_at          *time.Time
-	last_active_at      *time.Time
-	clearedFields       map[string]struct{}
-	done                bool
-	oldValue            func(context.Context) (*SandboxSession, error)
-	predicates          []predicate.SandboxSession
+	op                    Op
+	typ                   string
+	id                    *string
+	chat_session_id       *string
+	bot_home_binding      *map[string]interface{}
+	backend               *string
+	container_name        *string
+	template_id           *uuid.UUID
+	upper_layer_id        *string
+	state                 *sandboxsession.State
+	pod_name              *string
+	node_name             *string
+	exposed_ports         *[]interface{}
+	appendexposed_ports   []interface{}
+	base_domain           *string
+	pinned                *bool
+	idle_paused_at        *time.Time
+	preview_generation    *int64
+	addpreview_generation *int64
+	created_by            *uuid.UUID
+	created_at            *time.Time
+	updated_at            *time.Time
+	last_active_at        *time.Time
+	clearedFields         map[string]struct{}
+	done                  bool
+	oldValue              func(context.Context) (*SandboxSession, error)
+	predicates            []predicate.SandboxSession
 }
 
 var _ ent.Mutation = (*SandboxSessionMutation)(nil)
@@ -35327,6 +35330,111 @@ func (m *SandboxSessionMutation) ResetPinned() {
 	m.pinned = nil
 }
 
+// SetIdlePausedAt sets the "idle_paused_at" field.
+func (m *SandboxSessionMutation) SetIdlePausedAt(t time.Time) {
+	m.idle_paused_at = &t
+}
+
+// IdlePausedAt returns the value of the "idle_paused_at" field in the mutation.
+func (m *SandboxSessionMutation) IdlePausedAt() (r time.Time, exists bool) {
+	v := m.idle_paused_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIdlePausedAt returns the old "idle_paused_at" field's value of the SandboxSession entity.
+// If the SandboxSession object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SandboxSessionMutation) OldIdlePausedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIdlePausedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIdlePausedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIdlePausedAt: %w", err)
+	}
+	return oldValue.IdlePausedAt, nil
+}
+
+// ClearIdlePausedAt clears the value of the "idle_paused_at" field.
+func (m *SandboxSessionMutation) ClearIdlePausedAt() {
+	m.idle_paused_at = nil
+	m.clearedFields[sandboxsession.FieldIdlePausedAt] = struct{}{}
+}
+
+// IdlePausedAtCleared returns if the "idle_paused_at" field was cleared in this mutation.
+func (m *SandboxSessionMutation) IdlePausedAtCleared() bool {
+	_, ok := m.clearedFields[sandboxsession.FieldIdlePausedAt]
+	return ok
+}
+
+// ResetIdlePausedAt resets all changes to the "idle_paused_at" field.
+func (m *SandboxSessionMutation) ResetIdlePausedAt() {
+	m.idle_paused_at = nil
+	delete(m.clearedFields, sandboxsession.FieldIdlePausedAt)
+}
+
+// SetPreviewGeneration sets the "preview_generation" field.
+func (m *SandboxSessionMutation) SetPreviewGeneration(i int64) {
+	m.preview_generation = &i
+	m.addpreview_generation = nil
+}
+
+// PreviewGeneration returns the value of the "preview_generation" field in the mutation.
+func (m *SandboxSessionMutation) PreviewGeneration() (r int64, exists bool) {
+	v := m.preview_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPreviewGeneration returns the old "preview_generation" field's value of the SandboxSession entity.
+// If the SandboxSession object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SandboxSessionMutation) OldPreviewGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPreviewGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPreviewGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPreviewGeneration: %w", err)
+	}
+	return oldValue.PreviewGeneration, nil
+}
+
+// AddPreviewGeneration adds i to the "preview_generation" field.
+func (m *SandboxSessionMutation) AddPreviewGeneration(i int64) {
+	if m.addpreview_generation != nil {
+		*m.addpreview_generation += i
+	} else {
+		m.addpreview_generation = &i
+	}
+}
+
+// AddedPreviewGeneration returns the value that was added to the "preview_generation" field in this mutation.
+func (m *SandboxSessionMutation) AddedPreviewGeneration() (r int64, exists bool) {
+	v := m.addpreview_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPreviewGeneration resets all changes to the "preview_generation" field.
+func (m *SandboxSessionMutation) ResetPreviewGeneration() {
+	m.preview_generation = nil
+	m.addpreview_generation = nil
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (m *SandboxSessionMutation) SetCreatedBy(u uuid.UUID) {
 	m.created_by = &u
@@ -35518,7 +35626,7 @@ func (m *SandboxSessionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SandboxSessionMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 18)
 	if m.chat_session_id != nil {
 		fields = append(fields, sandboxsession.FieldChatSessionID)
 	}
@@ -35554,6 +35662,12 @@ func (m *SandboxSessionMutation) Fields() []string {
 	}
 	if m.pinned != nil {
 		fields = append(fields, sandboxsession.FieldPinned)
+	}
+	if m.idle_paused_at != nil {
+		fields = append(fields, sandboxsession.FieldIdlePausedAt)
+	}
+	if m.preview_generation != nil {
+		fields = append(fields, sandboxsession.FieldPreviewGeneration)
 	}
 	if m.created_by != nil {
 		fields = append(fields, sandboxsession.FieldCreatedBy)
@@ -35599,6 +35713,10 @@ func (m *SandboxSessionMutation) Field(name string) (ent.Value, bool) {
 		return m.BaseDomain()
 	case sandboxsession.FieldPinned:
 		return m.Pinned()
+	case sandboxsession.FieldIdlePausedAt:
+		return m.IdlePausedAt()
+	case sandboxsession.FieldPreviewGeneration:
+		return m.PreviewGeneration()
 	case sandboxsession.FieldCreatedBy:
 		return m.CreatedBy()
 	case sandboxsession.FieldCreatedAt:
@@ -35640,6 +35758,10 @@ func (m *SandboxSessionMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldBaseDomain(ctx)
 	case sandboxsession.FieldPinned:
 		return m.OldPinned(ctx)
+	case sandboxsession.FieldIdlePausedAt:
+		return m.OldIdlePausedAt(ctx)
+	case sandboxsession.FieldPreviewGeneration:
+		return m.OldPreviewGeneration(ctx)
 	case sandboxsession.FieldCreatedBy:
 		return m.OldCreatedBy(ctx)
 	case sandboxsession.FieldCreatedAt:
@@ -35741,6 +35863,20 @@ func (m *SandboxSessionMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetPinned(v)
 		return nil
+	case sandboxsession.FieldIdlePausedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIdlePausedAt(v)
+		return nil
+	case sandboxsession.FieldPreviewGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPreviewGeneration(v)
+		return nil
 	case sandboxsession.FieldCreatedBy:
 		v, ok := value.(uuid.UUID)
 		if !ok {
@@ -35776,13 +35912,21 @@ func (m *SandboxSessionMutation) SetField(name string, value ent.Value) error {
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *SandboxSessionMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addpreview_generation != nil {
+		fields = append(fields, sandboxsession.FieldPreviewGeneration)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *SandboxSessionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case sandboxsession.FieldPreviewGeneration:
+		return m.AddedPreviewGeneration()
+	}
 	return nil, false
 }
 
@@ -35791,6 +35935,13 @@ func (m *SandboxSessionMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *SandboxSessionMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case sandboxsession.FieldPreviewGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPreviewGeneration(v)
+		return nil
 	}
 	return fmt.Errorf("unknown SandboxSession numeric field %s", name)
 }
@@ -35816,6 +35967,9 @@ func (m *SandboxSessionMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(sandboxsession.FieldBaseDomain) {
 		fields = append(fields, sandboxsession.FieldBaseDomain)
+	}
+	if m.FieldCleared(sandboxsession.FieldIdlePausedAt) {
+		fields = append(fields, sandboxsession.FieldIdlePausedAt)
 	}
 	if m.FieldCleared(sandboxsession.FieldCreatedBy) {
 		fields = append(fields, sandboxsession.FieldCreatedBy)
@@ -35851,6 +36005,9 @@ func (m *SandboxSessionMutation) ClearField(name string) error {
 		return nil
 	case sandboxsession.FieldBaseDomain:
 		m.ClearBaseDomain()
+		return nil
+	case sandboxsession.FieldIdlePausedAt:
+		m.ClearIdlePausedAt()
 		return nil
 	case sandboxsession.FieldCreatedBy:
 		m.ClearCreatedBy()
@@ -35898,6 +36055,12 @@ func (m *SandboxSessionMutation) ResetField(name string) error {
 		return nil
 	case sandboxsession.FieldPinned:
 		m.ResetPinned()
+		return nil
+	case sandboxsession.FieldIdlePausedAt:
+		m.ResetIdlePausedAt()
+		return nil
+	case sandboxsession.FieldPreviewGeneration:
+		m.ResetPreviewGeneration()
 		return nil
 	case sandboxsession.FieldCreatedBy:
 		m.ResetCreatedBy()

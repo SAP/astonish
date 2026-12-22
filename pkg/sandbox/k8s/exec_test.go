@@ -184,7 +184,8 @@ func TestExec_ZeroExitCaptures(t *testing.T) {
 	}
 	// Expect FOO='bar', cd '/work', exec 'echo' 'hi' in the -c arg.
 	script := strings.Join(cmds, " ")
-	for _, want := range []string{"cd '/work'", "FOO='bar'", "exec 'echo' 'hi'"} {
+	// The command runs inside the session overlay with cwd /work.
+	for _, want := range []string{"FOO='bar'", "chroot", "'overlay-exec' '/work' 'echo' 'hi'"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("wrapped command missing %q: %s", want, script)
 		}

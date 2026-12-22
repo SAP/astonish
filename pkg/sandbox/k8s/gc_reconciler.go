@@ -420,10 +420,11 @@ func gcReclaimStaging(ctx context.Context, cfg GCReconcilerConfig) int {
 		return 0
 	}
 
-	// Collect names of currently running (or pending) template builder pods.
+	// Collect names of currently running (or pending) template builder and
+	// snapshot layer-writer pods.
 	runningBuilders := map[string]bool{}
 	if pods, listErr := cfg.Client.CoreV1().Pods(cfg.Namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labelType + "=" + typeTemplateBuilder,
+		LabelSelector: labelType + " in (" + typeTemplateBuilder + "," + typeLayerWriter + ")",
 	}); listErr == nil {
 		for i := range pods.Items {
 			p := &pods.Items[i]

@@ -48,10 +48,21 @@ func sessionMetadataEqual(md map[string]any) func(*sql.Selector) {
 			return
 		}
 		raw, _ := json.Marshal(md)
+		col := s.C("metadata")
+		// Arguments go through Builder.Arg so each dialect gets its own
+		// placeholder ($n on PostgreSQL; a literal "?" there is a syntax
+		// error and broke session file admission on every Postgres
+		// deployment).
 		if s.Dialect() == "postgres" {
-			s.Where(sql.ExprP(s.C("metadata")+" = CAST(? AS jsonb)", string(raw)))
+			s.Where(sql.P(func(b *sql.Builder) {
+				b.WriteString(col + " = CAST(").Arg(string(raw)).WriteString(" AS jsonb)")
+			}))
 		} else {
-			s.Where(sql.ExprP("NOT EXISTS (SELECT fullkey, type, atom FROM json_tree("+s.C("metadata")+") EXCEPT SELECT fullkey, type, atom FROM json_tree(?)) AND NOT EXISTS (SELECT fullkey, type, atom FROM json_tree(?) EXCEPT SELECT fullkey, type, atom FROM json_tree("+s.C("metadata")+"))", string(raw), string(raw)))
+			s.Where(sql.P(func(b *sql.Builder) {
+				b.WriteString("NOT EXISTS (SELECT fullkey, type, atom FROM json_tree(" + col + ") EXCEPT SELECT fullkey, type, atom FROM json_tree(").Arg(string(raw)).
+					WriteString(")) AND NOT EXISTS (SELECT fullkey, type, atom FROM json_tree(").Arg(string(raw)).
+					WriteString(") EXCEPT SELECT fullkey, type, atom FROM json_tree(" + col + "))")
+			}))
 		}
 	}
 }

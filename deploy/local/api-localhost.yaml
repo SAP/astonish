@@ -9,8 +9,10 @@
 # deploy/helm/astonish/values-local.yaml and avoids the Docker/SQLite daemon
 # on 9393. Applied by `make k8s-local-deploy`.
 #
-# sessionAffinity keeps SSE streams on one API pod if replicas are raised
-# (the cloud ingress uses cookie affinity for the same reason).
+# No session affinity: with two API replicas (values-local.yaml) requests
+# are spread across the pods. ClientIP affinity would pin every local
+# request to one pod (all traffic comes from the same address) and hide
+# cross-pod bugs.
 apiVersion: v1
 kind: Service
 metadata:
@@ -19,7 +21,7 @@ metadata:
     app.kubernetes.io/part-of: astonish-local
 spec:
   type: LoadBalancer
-  sessionAffinity: ClientIP
+  sessionAffinity: None
   selector:
     app.kubernetes.io/name: astonish
     app.kubernetes.io/instance: astonish

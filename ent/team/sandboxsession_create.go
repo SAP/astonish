@@ -158,6 +158,34 @@ func (_c *SandboxSessionCreate) SetNillablePinned(v *bool) *SandboxSessionCreate
 	return _c
 }
 
+// SetIdlePausedAt sets the "idle_paused_at" field.
+func (_c *SandboxSessionCreate) SetIdlePausedAt(v time.Time) *SandboxSessionCreate {
+	_c.mutation.SetIdlePausedAt(v)
+	return _c
+}
+
+// SetNillableIdlePausedAt sets the "idle_paused_at" field if the given value is not nil.
+func (_c *SandboxSessionCreate) SetNillableIdlePausedAt(v *time.Time) *SandboxSessionCreate {
+	if v != nil {
+		_c.SetIdlePausedAt(*v)
+	}
+	return _c
+}
+
+// SetPreviewGeneration sets the "preview_generation" field.
+func (_c *SandboxSessionCreate) SetPreviewGeneration(v int64) *SandboxSessionCreate {
+	_c.mutation.SetPreviewGeneration(v)
+	return _c
+}
+
+// SetNillablePreviewGeneration sets the "preview_generation" field if the given value is not nil.
+func (_c *SandboxSessionCreate) SetNillablePreviewGeneration(v *int64) *SandboxSessionCreate {
+	if v != nil {
+		_c.SetPreviewGeneration(*v)
+	}
+	return _c
+}
+
 // SetCreatedBy sets the "created_by" field.
 func (_c *SandboxSessionCreate) SetCreatedBy(v uuid.UUID) *SandboxSessionCreate {
 	_c.mutation.SetCreatedBy(v)
@@ -271,6 +299,10 @@ func (_c *SandboxSessionCreate) defaults() {
 		v := sandboxsession.DefaultPinned
 		_c.mutation.SetPinned(v)
 	}
+	if _, ok := _c.mutation.PreviewGeneration(); !ok {
+		v := sandboxsession.DefaultPreviewGeneration
+		_c.mutation.SetPreviewGeneration(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := sandboxsession.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -314,6 +346,9 @@ func (_c *SandboxSessionCreate) check() error {
 	}
 	if _, ok := _c.mutation.Pinned(); !ok {
 		return &ValidationError{Name: "pinned", err: errors.New(`team: missing required field "SandboxSession.pinned"`)}
+	}
+	if _, ok := _c.mutation.PreviewGeneration(); !ok {
+		return &ValidationError{Name: "preview_generation", err: errors.New(`team: missing required field "SandboxSession.preview_generation"`)}
 	}
 	switch _c.driver.Dialect() {
 	case dialect.MySQL, dialect.SQLite:
@@ -420,6 +455,14 @@ func (_c *SandboxSessionCreate) createSpec() (*SandboxSession, *sqlgraph.CreateS
 	if value, ok := _c.mutation.Pinned(); ok {
 		_spec.SetField(sandboxsession.FieldPinned, field.TypeBool, value)
 		_node.Pinned = value
+	}
+	if value, ok := _c.mutation.IdlePausedAt(); ok {
+		_spec.SetField(sandboxsession.FieldIdlePausedAt, field.TypeTime, value)
+		_node.IdlePausedAt = &value
+	}
+	if value, ok := _c.mutation.PreviewGeneration(); ok {
+		_spec.SetField(sandboxsession.FieldPreviewGeneration, field.TypeInt64, value)
+		_node.PreviewGeneration = value
 	}
 	if value, ok := _c.mutation.CreatedBy(); ok {
 		_spec.SetField(sandboxsession.FieldCreatedBy, field.TypeUUID, value)

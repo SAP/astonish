@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -41,6 +42,10 @@ type harness struct {
 	client *http.Client
 	stage  string
 	failed bool
+	// email/password: cookie sign-in like Studio (multi-user daemons),
+	// renewed before the 15-minute access cookie expires.
+	email, password string
+	loggedInAt      time.Time
 	// created session IDs, deleted on exit as a safety net.
 	created map[string]bool
 }
@@ -85,7 +90,52 @@ func (h *harness) fail(step string, err error) error {
 	return fmt.Errorf("%s/%s: %w", h.stage, step, err)
 }
 
+// ensureLogin signs in (again) with the cookie flow when credentials are
+// configured and the last sign-in is older than ten minutes.
+func (h *harness) ensureLogin() error {
+	if h.email == "" || time.Since(h.loggedInAt) < 10*time.Minute {
+		return nil
+	}
+	raw, _ := json.Marshal(map[string]string{"email": h.email, "password": h.password})
+	resp, err := h.client.Post(h.base+"/api/auth/login", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("login: HTTP %d %s", resp.StatusCode, data)
+	}
+	h.loggedInAt = time.Now()
+	return nil
+}
+
+// authHeader sets the bearer token or the session cookies on hdr.
+func (h *harness) authHeader(hdr http.Header) {
+	if h.token != "" {
+		hdr.Set("Authorization", "Bearer "+h.token)
+	}
+	if h.email != "" {
+		// Cookie-authenticated mutations need Studio's CSRF header.
+		hdr.Set("X-Requested-With", "XMLHttpRequest")
+	}
+	if h.email != "" && h.client.Jar != nil {
+		if u, err := url.Parse(h.base); err == nil {
+			var parts []string
+			for _, c := range h.client.Jar.Cookies(u) {
+				parts = append(parts, c.Name+"="+c.Value)
+			}
+			if len(parts) > 0 {
+				hdr.Set("Cookie", strings.Join(parts, "; "))
+			}
+		}
+	}
+}
+
 func (h *harness) request(method, path string, body any) (int, []byte, error) {
+	if err := h.ensureLogin(); err != nil {
+		return 0, nil, err
+	}
 	var rd io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
@@ -100,6 +150,9 @@ func (h *harness) request(method, path string, body any) (int, []byte, error) {
 	}
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)
+	}
+	if h.email != "" {
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
@@ -178,10 +231,11 @@ func (h *harness) waitRunning(id string, timeout time.Duration) error {
 // status when the upgrade is refused.
 func (h *harness) dialTerminal(id string) (*websocket.Conn, int, error) {
 	u := "ws" + strings.TrimPrefix(h.base, "http") + "/api/code/sessions/" + id + "/terminal"
-	hdr := http.Header{}
-	if h.token != "" {
-		hdr.Set("Authorization", "Bearer "+h.token)
+	if err := h.ensureLogin(); err != nil {
+		return nil, 0, err
 	}
+	hdr := http.Header{}
+	h.authHeader(hdr)
 	dialer := websocket.Dialer{HandshakeTimeout: 30 * time.Second, NetDialContext: localhostDialer()}
 	conn, resp, err := dialer.Dial(u, hdr)
 	if err != nil {
@@ -257,7 +311,15 @@ func main() {
 	token := flag.String("token", os.Getenv("ASTONISH_TOKEN"), "optional bearer token")
 	flag.Parse()
 
-	h := &harness{base: strings.TrimRight(*base, "/"), token: *token, client: newClient(), created: map[string]bool{}}
+	h := &harness{base: strings.TrimRight(*base, "/"), token: *token, client: newClient(), created: map[string]bool{},
+		email: os.Getenv("ASTONISH_CC_LOGIN_EMAIL"), password: os.Getenv("ASTONISH_CC_LOGIN_PASSWORD")}
+	if h.email != "" {
+		h.token = ""
+		if err := h.ensureLogin(); err != nil {
+			fmt.Printf("FAIL login: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	want := map[string]bool{}
 	for _, s := range strings.Split(*which, ",") {
 		if s = strings.TrimSpace(s); s != "" {

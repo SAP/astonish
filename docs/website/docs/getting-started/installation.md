@@ -28,7 +28,7 @@ The script detects your OS and architecture, downloads the appropriate binary, a
 
 Requirements:
 
-- Go 1.26.0 or later
+- Go 1.27.0 or later
 - Node.js 18+ (for building the Studio UI)
 - Make
 

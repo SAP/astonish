@@ -99,7 +99,9 @@ func runInspector() {
 
 	// Generate per-run secret (reserved for future admin endpoints).
 	secret := mustGenSecret(32)
-	if err := os.WriteFile(e2eboot.InspectorSecretFile, []byte(secret), 0600); err != nil {
+	// Fixed well-known path (also removed by --cleanup); 0600 and guarded by the
+	// single-instance check above.
+	if err := os.WriteFile(e2eboot.InspectorSecretFile, []byte(secret), 0600); err != nil { //nolint:gosec // G303: intentional fixed path
 		fail("write secret file: %v", err)
 	}
 

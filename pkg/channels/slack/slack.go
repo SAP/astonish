@@ -208,11 +208,11 @@ func (s *SlackChannel) startSocketMode(ctx context.Context) error {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		if err := smClient.RunContext(pollCtx); err != nil {
-			if pollCtx.Err() == nil {
-				s.logger.Printf("[slack] Socket Mode error: %v", err)
-				s.setError(fmt.Sprintf("socket mode error: %v", err))
-			}
+		// RunContext only returns on failure or cancellation (always non-nil).
+		err := smClient.RunContext(pollCtx)
+		if pollCtx.Err() == nil {
+			s.logger.Printf("[slack] Socket Mode error: %v", err)
+			s.setError(fmt.Sprintf("socket mode error: %v", err))
 		}
 	}()
 

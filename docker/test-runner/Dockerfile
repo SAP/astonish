@@ -5,7 +5,7 @@
 # scripts/test-pr-linux.sh builds this image and runs the unchanged test-pr
 # commands inside a privileged container. Tool versions are pinned and
 # checksum-verified; nothing is fetched at test time.
-FROM golang:1.26-bookworm
+FROM golang:1.27-bookworm
 
 ARG TARGETARCH
 ARG HELM_VERSION=v3.19.0

@@ -6,10 +6,10 @@ Thank you for your interest in contributing to Astonish! This document provides 
 
 ### Prerequisites
 
-- **Go 1.25+** (toolchain 1.26+)
+- **Go 1.27+**
 - **Node.js 24+** with npm
 - **Make** (for build automation)
-- **golangci-lint v2.12.x** (must match CI — see `.golangci-version` / `.github/workflows/lint.yml`)
+- **golangci-lint v2.16.x** (must match CI — see `.golangci-version` / `.github/workflows/lint.yml`)
 
 ### Getting Started
 
@@ -30,8 +30,8 @@ make build       # Go binary only
 Install the same golangci-lint minor version as CI (`.golangci-version`):
 
 ```bash
-brew install golangci-lint   # or pin via the official install script to v2.12.2
-golangci-lint version        # expect 2.12.x
+brew install golangci-lint   # or pin via the official install script to v2.16.0
+golangci-lint version        # expect 2.16.x
 make lint                    # config verify + full lint (same as CI)
 ```
 

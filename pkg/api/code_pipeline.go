@@ -436,7 +436,7 @@ func (j *codeJob) stepCreateRepo(ctx context.Context, p *store.CodeProject, log 
 		return nil
 	}
 	gh := j.gh.WithToken(j.token)
-	repo, err := gh.GetRepo(ctx, p.RepoOwner, p.RepoName)
+	_, err := gh.GetRepo(ctx, p.RepoOwner, p.RepoName)
 	switch {
 	case err == nil:
 		return fmt.Errorf("repository %s/%s already exists on GitHub; choose another name", p.RepoOwner, p.RepoName)
@@ -444,7 +444,7 @@ func (j *codeJob) stepCreateRepo(ctx context.Context, p *store.CodeProject, log 
 	default:
 		return fmt.Errorf("check repository: %w", err)
 	}
-	repo, err = gh.CreateRepo(ctx, p.RepoOwner, j.ownerType != "org", p.RepoName, p.Private)
+	repo, err := gh.CreateRepo(ctx, p.RepoOwner, j.ownerType != "org", p.RepoName, p.Private)
 	if err != nil {
 		return fmt.Errorf("create repository: %w", err)
 	}

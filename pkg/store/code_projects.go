@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -316,7 +320,98 @@ type CodeProject struct {
 	CreatedBy          string                  `json:"createdBy"`
 	CreatedAt          time.Time               `json:"createdAt"`
 	UpdatedAt          time.Time               `json:"updatedAt"`
+	// Process holds the project's process settings.
+	Process CodeProcessConfig `json:"process"`
 }
+
+// CodeProcessDefaultBase is the artifact base when a project sets none.
+const CodeProcessDefaultBase = "docs"
+
+// CodeProcessConfig is a project's process configuration.
+type CodeProcessConfig struct {
+	// ArtifactsBase is the workspace-relative folder process documents are
+	// written under (<base>/<feature>/<file>). Empty means "docs".
+	ArtifactsBase string `json:"artifactsBase,omitempty"`
+	// PackID names the process pack runs use. Empty means the built-in
+	// default; resolution happens in the API.
+	PackID string `json:"packId,omitempty"`
+}
+
+// Base returns the cleaned artifact base, "docs" when empty or invalid.
+func (c CodeProcessConfig) Base() string {
+	b := strings.ReplaceAll(strings.TrimSpace(c.ArtifactsBase), "\\", "/")
+	if b == "" || strings.HasPrefix(b, "/") {
+		return CodeProcessDefaultBase
+	}
+	b = path.Clean(b)
+	if b == "." || b == ".." || strings.HasPrefix(b, "../") {
+		return CodeProcessDefaultBase
+	}
+	for _, part := range strings.Split(b, "/") {
+		if part == ".." {
+			return CodeProcessDefaultBase
+		}
+	}
+	return b
+}
+
+// codeArtifactsPart matches one folder name of an artifacts base.
+var codeArtifactsPart = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidateArtifactsBase checks a documents folder entered by a user and
+// returns it cleaned. Empty means the default ("docs"). The folder must be
+// relative to the workspace, stay inside it and not touch .git.
+func ValidateArtifactsBase(raw string) (string, error) {
+	b := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	b = strings.TrimSuffix(b, "/")
+	if b == "" {
+		return "", nil
+	}
+	if len(b) > 200 {
+		return "", fmt.Errorf("documents folder is too long (at most 200 characters)")
+	}
+	if strings.HasPrefix(b, "/") {
+		return "", fmt.Errorf("documents folder must be relative to the repository root, not an absolute path")
+	}
+	for _, part := range strings.Split(b, "/") {
+		switch {
+		case part == "" || part == ".":
+			continue
+		case part == "..":
+			return "", fmt.Errorf("documents folder must stay inside the repository (no \"..\")")
+		case strings.EqualFold(part, ".git"):
+			return "", fmt.Errorf("documents folder cannot be inside .git")
+		case strings.EqualFold(part, ".github"):
+			// CI workflows and repository settings live there.
+			return "", fmt.Errorf("documents folder cannot be inside .github")
+		case !codeArtifactsPart.MatchString(part):
+			return "", fmt.Errorf("documents folder %q may only use letters, digits, '.', '_', '-' and '/'", raw)
+		}
+	}
+	c := path.Clean(b)
+	if c == "." {
+		return "", fmt.Errorf("documents folder cannot be the repository root; use a folder such as docs")
+	}
+	return c, nil
+}
+
+// CodeProcessRecord is the persisted process state of a session. The run
+// documents are opaque JSON here; their type lives in pkg/process.
+type CodeProcessRecord struct {
+	Run        json.RawMessage   `json:"run,omitempty"`
+	History    []json.RawMessage `json:"history,omitempty"`
+	Feature    string            `json:"feature,omitempty"`
+	Rev        int64             `json:"-"`
+	LeaseOwner string            `json:"-"`
+	LeaseUntil *time.Time        `json:"-"`
+}
+
+var (
+	// ErrCodeProcessConflict is returned when a CAS write lost a race.
+	ErrCodeProcessConflict = errors.New("code process: revision conflict")
+	// ErrCodeProcessLeased is returned when another owner holds the lease.
+	ErrCodeProcessLeased = errors.New("code process: leased by another driver")
+)
 
 // CodeEnvStatus is the status of one environment version.
 type CodeEnvStatus string
@@ -353,6 +448,9 @@ type CodeSessionRole string
 const (
 	CodeSessionOrigin  CodeSessionRole = "origin"
 	CodeSessionProject CodeSessionRole = "project"
+	// CodeSessionAgent marks a hidden process role session; its parent is
+	// the session the user opened.
+	CodeSessionAgent CodeSessionRole = "agent"
 )
 
 // CodeSessionBinding binds a chat session to a project and env version.
@@ -362,7 +460,9 @@ type CodeSessionBinding struct {
 	EnvVersion int             `json:"envVersion"`
 	Role       CodeSessionRole `json:"role"`
 	UserID     string          `json:"userId"`
-	CreatedAt  time.Time       `json:"createdAt"`
+	// ParentSessionID is set for agent (role) sessions.
+	ParentSessionID string    `json:"parentSessionId,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 var (
@@ -405,4 +505,31 @@ type CodeProjectStore interface {
 	GetBinding(ctx context.Context, sessionID string) (*CodeSessionBinding, error)
 	ListBindings(ctx context.Context, projectID string) ([]*CodeSessionBinding, error)
 	UnbindSession(ctx context.Context, sessionID string) error
+	// UnbindSessionTree removes the binding of sessionID and of every
+	// agent session whose parent it is, atomically.
+	UnbindSessionTree(ctx context.Context, sessionID string) error
+
+	// BindRoleSession binds a hidden agent session to its parent, copying
+	// the parent's project and env version (the parent may be standalone).
+	// ListBindings never returns agent bindings.
+	BindRoleSession(ctx context.Context, roleSessionID, parentSessionID, userID string) error
+	// ListRoleSessions returns the agent bindings whose parent is parentID.
+	ListRoleSessions(ctx context.Context, parentID string) ([]*CodeSessionBinding, error)
+
+	// EnsureStandaloneBinding creates a binding with no project (nil UUID)
+	// for an unbound session so it can hold a process record. Existing
+	// bindings are left untouched.
+	EnsureStandaloneBinding(ctx context.Context, sessionID, userID string) error
+	// GetProcess returns nil, nil when the session is unbound. A bound
+	// session without a run returns a record with an empty Run, so callers
+	// still learn the revision to compare-and-set against.
+	GetProcess(ctx context.Context, sessionID string) (*CodeProcessRecord, error)
+	// CASProcess writes rec when the stored revision equals expectRev and
+	// returns the new revision; ErrCodeProcessConflict otherwise.
+	CASProcess(ctx context.Context, sessionID string, expectRev int64, rec CodeProcessRecord) (int64, error)
+	// AcquireProcessLease takes or renews the lease when it is free,
+	// expired or already held by owner; ErrCodeProcessLeased otherwise.
+	AcquireProcessLease(ctx context.Context, sessionID, owner string, until time.Time) error
+	// ReleaseProcessLease clears the lease when owner holds it.
+	ReleaseProcessLease(ctx context.Context, sessionID, owner string) error
 }

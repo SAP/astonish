@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, Workflow, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PinnedTargets from './PinnedTargets'
+import RoleSelector, { ORCHESTRATOR_TAB } from './RoleSelector'
 import PublishDialog from './PublishDialog'
 import SaveEnvironmentDialog from './SaveEnvironmentDialog'
 import GitSyncControls from './GitSyncControls'
@@ -16,9 +17,10 @@ import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
 import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
-import { loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
+import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
 import useSetupStep from './useSetupStep'
+import { takePendingProcess, type PendingProcess } from './pendingTurn'
 
 export interface CodeSessionViewProps {
   session: CodeSession
@@ -49,6 +51,13 @@ const STATUS_PILL: Record<CodeSessionStatus, { label: string; className: string 
 }
 
 const STARTUP_POLL_MS = 1500
+/** Process poll interval while a run is active (board, role sessions). */
+export const SESSION_PROCESS_POLL_MS = 3000
+const ROLE_KEY = 'astonish-code-role:'
+
+function loadRole(sessionId: string): string {
+  try { return window.sessionStorage.getItem(ROLE_KEY + sessionId) ?? ORCHESTRATOR_TAB } catch { return ORCHESTRATOR_TAB }
+}
 
 function startupInProgress(s: CodeSession): boolean {
   return s.status === 'starting' || (!!s.startup && !s.startup.done && !s.startup.error)
@@ -95,7 +104,27 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   // Git state changed in the Git tab or by header push/pull: refresh the other.
   const [gitSignal, setGitSignal] = useState(0)
   const bumpGit = useCallback(() => setGitSignal(n => n + 1), [])
-  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running' })
+  // The session's process run (Process tab, role selector, composer).
+  const [processView, setProcessView] = useState<CodeProcessView | null>(null)
+  const [processSignal, setProcessSignal] = useState(0)
+  const run = processView?.run ?? null
+  const runActive = !!run && processActive(run.status)
+  const v2 = !!run && run.version >= 2
+  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running', watch: runActive })
+  // The role whose session the transcript shows ('' = the Orchestrator).
+  const [role, setRoleState] = useState<string>(() => loadRole(initial.id))
+  useEffect(() => { setRoleState(loadRole(session.id)) }, [session.id])
+  const setRole = useCallback((id: string) => {
+    setRoleState(id)
+    try { window.sessionStorage.setItem(ROLE_KEY + session.id, id) } catch { /* storage unavailable */ }
+  }, [session.id])
+  const roleSessionId = v2 && role !== ORCHESTRATOR_TAB ? run?.roles[role]?.sessionId ?? '' : ''
+  const viewingRole = !!roleSessionId
+  const roleChat = useCodeChat(roleSessionId, undefined, { watch: true, readOnly: true })
+  useEffect(() => {
+    // The selection resets when the run (or the role's session) is gone.
+    if (processView && role !== ORCHESTRATOR_TAB && !roleSessionId) setRole(ORCHESTRATOR_TAB)
+  }, [processView, role, roleSessionId, setRole])
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<CodeModeId>(loadCodeMode)
   const [autoApprove, setAutoApprove] = useState(true)
@@ -152,6 +181,47 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }, [browserCalls, chat.loading])
 
   useEffect(() => { saveCodeMode(mode) }, [mode])
+
+  // A Factory run handed off by the home starts once the session runs.
+  const [processStartError, setProcessStartError] = useState<{ pending: PendingProcess; message: string } | null>(null)
+  const [processStarting, setProcessStarting] = useState(false)
+  const startProcess = useCallback(async (pending: PendingProcess) => {
+    setProcessStarting(true)
+    setProcessStartError(null)
+    try {
+      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}) })
+      setPanelOpen(true)
+      setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
+      setRefreshSignal(n => n + 1)
+      setProcessSignal(n => n + 1)
+      onChangedRef.current()
+    } catch (err) {
+      setProcessStartError({ pending, message: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setProcessStarting(false)
+    }
+  }, [])
+  // The pane reports every view it loads; the session view loads on
+  // refresh and polls while a run is active.
+  useEffect(() => {
+    let cancelled = false
+    getCodeProcess(session.id).then(v => { if (!cancelled) setProcessView(v) }).catch(() => { /* no process API */ })
+    return () => { cancelled = true }
+  }, [session.id, refreshSignal, processSignal, session.process?.status])
+  useEffect(() => {
+    if (!runActive) return
+    const timer = window.setInterval(() => {
+      getCodeProcess(session.id).then(setProcessView).catch(() => { /* keep the last view */ })
+    }, SESSION_PROCESS_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [runActive, session.id])
+  const openItems = run ? run.items.filter(it => it.status !== 'done' && it.status !== 'cancelled').length : 0
+  const sessionRunning = session.status === 'running'
+  useEffect(() => {
+    if (!sessionRunning) return
+    const pending = takePendingProcess(session.id)
+    if (pending) void startProcess(pending)
+  }, [session.id, sessionRunning, startProcess])
   useEffect(() => {
     try { window.localStorage.setItem(PANEL_KEY, String(Math.round(panelWidth))) } catch { /* storage unavailable */ }
   }, [panelWidth])
@@ -188,8 +258,12 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }
 
   const submit = () => {
-    if (!input.trim()) return
-    chat.send(input, { mode, autoApprove })
+    const text = input.trim()
+    if (!text) return
+    if (viewingRole) return
+    // During a run the mode controls are hidden: the Orchestrator always
+    // gets a Normal turn, whatever mode was last picked.
+    chat.send(input, runActive ? { mode: CodeMode.Normal, autoApprove: true } : { mode, autoApprove })
     setInput('')
   }
 
@@ -333,19 +407,43 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
       <div ref={bodyRef} className="flex min-h-0 flex-1">
         <section className="relative flex min-w-0 flex-1 flex-col">
           {starting && <SessionStartupOverlay session={session} onRetry={retryStartup} />}
-          <CodeTranscript
-            messages={chat.messages}
-            isStreaming={chat.isStreaming}
-            loading={chat.loading}
-            starting={session.status === 'starting'}
-            container={session.container}
-            source={containerSource}
-            onApprovePlan={() => chat.approvePlan(autoApprove)}
-            onShowPlan={showPlan}
-            onApproval={opt => chat.respondApproval(opt, autoApprove)}
-            onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
-            onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
-          />
+          {processStarting && (
+            <div role="status" className="mx-auto mt-3 flex w-full max-w-3xl items-center gap-2 px-6 text-xs text-muted-foreground" data-testid="process-starting">
+              <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden /> Starting the Factory run…
+            </div>
+          )}
+          {processStartError && (
+            <div role="alert" className="mx-auto mt-3 flex w-full max-w-3xl items-start gap-2 px-6 text-xs" data-testid="process-start-error">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
+              <span className="min-w-0 flex-1 text-destructive">Couldn&apos;t start the Factory run: {processStartError.message}</span>
+              <Button size="sm" variant="outline" onClick={() => { void startProcess(processStartError.pending) }} disabled={processStarting}>Retry</Button>
+            </div>
+          )}
+          {v2 && run && <RoleSelector run={run} selected={viewingRole ? role : ORCHESTRATOR_TAB} onSelect={setRole} />}
+          {viewingRole ? (
+            <CodeTranscript
+              key={roleSessionId}
+              messages={roleChat.messages}
+              isStreaming={roleChat.isStreaming}
+              loading={roleChat.loading}
+              container={session.container}
+              source={containerSource}
+            />
+          ) : (
+            <CodeTranscript
+              messages={chat.messages}
+              isStreaming={chat.isStreaming}
+              loading={chat.loading}
+              starting={session.status === 'starting'}
+              container={session.container}
+              source={containerSource}
+              onApprovePlan={() => chat.approvePlan(autoApprove)}
+              onShowPlan={showPlan}
+              onApproval={opt => chat.respondApproval(opt, autoApprove)}
+              onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
+              onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
+            />
+          )}
           <div className="mx-auto w-full max-w-3xl px-6 pb-5">
             <CodeComposer
               variant="docked"
@@ -356,11 +454,17 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               onModeChange={setMode}
               autoApprove={autoApprove}
               onAutoApproveChange={setAutoApprove}
-              disabled={paused || starting}
-              disabledReason={starting ? 'Starting session…' : 'Session paused — resume to continue'}
-              busy={chat.isStreaming}
-              onStop={chat.stop}
+              disabled={paused || starting || viewingRole}
+              disabledReason={viewingRole ? 'Talk to the Orchestrator to give this agent instructions' : starting ? 'Starting session…' : 'Session paused — resume to continue'}
+              busy={!viewingRole && chat.isStreaming}
+              onStop={viewingRole ? undefined : chat.stop}
               autoFocus
+              placeholder={runActive ? 'Message the Orchestrator…' : undefined}
+              modeSlot={runActive ? (
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 text-xs font-medium text-primary" data-testid="factory-run-pill">
+                  <Workflow className="size-3.5" aria-hidden /> Factory run · {openItems} open item{openItems === 1 ? '' : 's'}
+                </span>
+              ) : undefined}
             />
           </div>
         </section>
@@ -394,6 +498,10 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                 browserSignal={browserSignal}
                 projectId={projectId}
                 onPinsChanged={setPinned}
+                process={processView}
+                processSignal={processSignal + refreshSignal}
+                onProcessView={setProcessView}
+                onOpenRole={setRole}
               />
             </div>
           </div>

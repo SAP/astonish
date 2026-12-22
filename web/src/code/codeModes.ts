@@ -1,11 +1,14 @@
 /**
- * Code Cloud turn modes — parity with the `astonish code` TUI: Normal and
- * Plan (Shift+Tab toggles). Plan is the codegraph-guided plan mode; on the
- * wire it is the `graphPlanMode` request flag, exactly as the TUI sends it.
+ * Code Cloud modes. Normal and Plan are per turn — parity with the
+ * `astonish code` TUI (Shift+Tab toggles); Plan is the codegraph-guided plan
+ * mode, sent as the `graphPlanMode` request flag. Factory is chosen for a
+ * session from the home composer: it starts a process run instead of a
+ * chat turn and never reaches /api/studio/chat.
  */
 export const CodeMode = {
   Normal: 'normal',
   Plan: 'plan',
+  Factory: 'factory',
 } as const
 
 export type CodeModeId = typeof CodeMode[keyof typeof CodeMode]
@@ -30,7 +33,23 @@ export const CODE_MODES: readonly CodeModeInfo[] = [
     description: 'Maps the code, plans first, you approve, then it builds',
     placeholder: 'Describe the goal — Astonish plans before building…',
   },
+  {
+    id: CodeMode.Factory,
+    label: 'Factory',
+    description: 'Runs the full process: requirements, design, plan, implementation, QA review and delivery (a PR for projects)',
+    placeholder: 'Describe the feature or fix…',
+  },
 ]
+
+/** Modes that send a chat turn (everything except Factory). */
+export function isTurnMode(id: CodeModeId): boolean {
+  return id === CodeMode.Normal || id === CodeMode.Plan
+}
+
+/** Modes offered by a composer: Factory only on the home composer. */
+export function availableCodeModes(allowFactory: boolean): readonly CodeModeInfo[] {
+  return allowFactory ? CODE_MODES : CODE_MODES.filter(m => isTurnMode(m.id))
+}
 
 const MODE_STORAGE_KEY = 'astonish-code-mode'
 
@@ -42,9 +61,10 @@ export function codeModeInfo(id: CodeModeId): CodeModeInfo {
   return CODE_MODES.find(m => m.id === id) ?? CODE_MODES[0]
 }
 
-export function nextCodeMode(id: CodeModeId): CodeModeId {
-  const idx = CODE_MODES.findIndex(m => m.id === id)
-  return CODE_MODES[(idx + 1) % CODE_MODES.length].id
+export function nextCodeMode(id: CodeModeId, opts: { allowFactory?: boolean } = {}): CodeModeId {
+  const modes = availableCodeModes(!!opts.allowFactory)
+  const idx = modes.findIndex(m => m.id === id)
+  return modes[(idx + 1) % modes.length].id
 }
 
 export interface ModeRequestFlags {
@@ -57,10 +77,13 @@ export function modeRequestFlags(id: CodeModeId): ModeRequestFlags {
   return {}
 }
 
-export function loadCodeMode(): CodeModeId {
+/** Stored mode; Factory is restored only for the home composer. */
+export function loadCodeMode(opts: { allowFactory?: boolean } = {}): CodeModeId {
   try {
     const stored = window.localStorage.getItem(MODE_STORAGE_KEY)
-    return isCodeMode(stored) ? stored : CodeMode.Normal
+    if (!isCodeMode(stored)) return CodeMode.Normal
+    if (stored === CodeMode.Factory && !opts.allowFactory) return CodeMode.Normal
+    return stored
   } catch {
     return CodeMode.Normal
   }

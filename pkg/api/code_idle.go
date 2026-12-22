@@ -237,6 +237,9 @@ func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error)
 			if b, _ := t.Projects.GetBinding(ctx, id); b != nil && b.ProjectID != "" && codeJobRunning(b.ProjectID) {
 				continue
 			}
+			if codeProcessBlocksIdle(ctx, t.Projects, id) {
+				continue
+			}
 		}
 		if pool == nil {
 			if pool, err = codeRefreshPoolFn(ctx); err != nil {

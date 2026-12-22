@@ -18,14 +18,16 @@ export interface CodeTranscriptProps {
   messages: ChatMsg[]
   isStreaming: boolean
   loading: boolean
-  starting: boolean
+  starting?: boolean
   container?: string
   /** What the container is built from, e.g. "Env v1" or "@base". */
   source?: string
-  onApprovePlan: () => void
+  /** Absent in read-only views (role sessions): plans show without Approve. */
+  onApprovePlan?: () => void
   /** Opens the plan in the side panel. When set, plans render as a compact card here. */
   onShowPlan?: () => void
-  onApproval: (option: string) => void
+  /** Absent in read-only views: approval prompts show without buttons. */
+  onApproval?: (option: string) => void
   /** Answers an ask_user question; the answer is sent as the next user turn. */
   onAnswerQuestion?: (questionId: string, answer: string) => void
   onRetry?: () => void
@@ -78,7 +80,7 @@ function AgentBubble({ content }: { content: string }) {
 }
 
 /** Compact in-chat plan card; the full live checklist is in the panel's Plan tab. */
-function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMessage; disabled: boolean; onApprove: () => void; onShow: () => void }) {
+function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMessage; disabled: boolean; onApprove?: () => void; onShow: () => void }) {
   const p = planProgress(plan)
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm" data-testid="code-plan-summary">
@@ -89,13 +91,13 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
           {p.label} · {p.done}/{p.total} phases{p.running ? ` · ${p.running.description || p.running.name}` : ''}
         </p>
       </div>
-      {planAwaitingApproval(plan) && <Button size="sm" onClick={onApprove} disabled={disabled}>Approve plan</Button>}
+      {planAwaitingApproval(plan) && onApprove && <Button size="sm" onClick={onApprove} disabled={disabled}>Approve plan</Button>}
       <Button size="sm" variant="outline" onClick={onShow}><PanelRight className="size-3.5" aria-hidden /> View plan</Button>
     </div>
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -162,7 +164,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
             </p>
             <div className="flex flex-wrap gap-2">
               {options.map(opt => (
-                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval(opt)} disabled={isStreaming}>
+                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval}>
                   {opt}
                 </Button>
               ))}

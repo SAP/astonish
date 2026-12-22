@@ -164,6 +164,12 @@ func (_c *CodeProjectCreate) SetSecretRequirements(v []map[string]interface{}) *
 	return _c
 }
 
+// SetProcessConfig sets the "process_config" field.
+func (_c *CodeProjectCreate) SetProcessConfig(v map[string]interface{}) *CodeProjectCreate {
+	_c.mutation.SetProcessConfig(v)
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *CodeProjectCreate) SetStatus(v codeproject.Status) *CodeProjectCreate {
 	_c.mutation.SetStatus(v)
@@ -541,6 +547,10 @@ func (_c *CodeProjectCreate) createSpec() (*CodeProject, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SecretRequirements(); ok {
 		_spec.SetField(codeproject.FieldSecretRequirements, field.TypeJSON, value)
 		_node.SecretRequirements = value
+	}
+	if value, ok := _c.mutation.ProcessConfig(); ok {
+		_spec.SetField(codeproject.FieldProcessConfig, field.TypeJSON, value)
+		_node.ProcessConfig = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

@@ -34,6 +34,9 @@ function isBusy(s: CodeSession): boolean {
 }
 
 function sessionStatusLabel(s: CodeSession): string {
+  if (s.process?.status === 'waiting_user') return 'Factory · waiting for you'
+  if (s.process?.status === 'running') return `Factory · ${s.process.open ?? 0} open`
+  if (s.process?.status === 'paused' || s.process?.status === 'interrupted') return 'Factory · paused'
   if (s.status === 'running' && s.isRunning) return 'working'
   return STATUS_LABEL[s.status] ?? s.status
 }

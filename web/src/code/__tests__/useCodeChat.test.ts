@@ -4,17 +4,18 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ChatMsg, PlanSnapshot } from '@/components/chat/chatTypes'
 
 const connectChat = vi.fn()
+const connectChatStream = vi.fn()
 const fetchSessionHistory = vi.fn()
 const fetchSessionStatus = vi.fn()
 vi.mock('@/api/studioChat', () => ({
   connectChat: (...args: unknown[]) => connectChat(...args),
-  connectChatStream: vi.fn(() => new AbortController()),
+  connectChatStream: (...args: unknown[]) => connectChatStream(...args),
   fetchSessionHistory: (...args: unknown[]) => fetchSessionHistory(...args),
   fetchSessionStatus: (...args: unknown[]) => fetchSessionStatus(...args),
   stopChat: vi.fn(),
 }))
 
-import useCodeChat, { PLAN_APPROVAL_MESSAGE, applyCodeEvent, historyToCodeMessages } from '../useCodeChat'
+import useCodeChat, { CODE_WATCH_POLL_MS, PLAN_APPROVAL_MESSAGE, applyCodeEvent, historyToCodeMessages } from '../useCodeChat'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import { setPendingTurn } from '../pendingTurn'
 import { CodeMode } from '../codeModes'
@@ -126,6 +127,7 @@ describe('historyToCodeMessages grouping', () => {
 describe('useCodeChat', () => {
   beforeEach(() => {
     connectChat.mockReset().mockReturnValue(new AbortController())
+    connectChatStream.mockReset().mockImplementation(() => new AbortController())
     fetchSessionHistory.mockReset().mockResolvedValue({ id: 's', title: '', messages: [] })
     fetchSessionStatus.mockReset().mockResolvedValue({ sessionId: 's', running: false })
   })
@@ -170,6 +172,62 @@ describe('useCodeChat', () => {
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(connectChat).toHaveBeenCalledTimes(1)
     expect(connectChat.mock.calls[0][0]).toMatchObject({ message: 'first', graphPlanMode: true })
+    expect(fetchSessionHistory).not.toHaveBeenCalled()
+  })
+
+  it('a late onDone from an aborted stream does not end the next stream', async () => {
+    const { result } = renderHook(() => useCodeChat('s6'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.send('first', { mode: CodeMode.Normal, autoApprove: true }))
+    const first = connectChat.mock.calls[0][0] as { onDone: () => void }
+    act(() => result.current.send('second', { mode: CodeMode.Normal, autoApprove: true }))
+    expect(result.current.isStreaming).toBe(true)
+    act(() => first.onDone())
+    expect(result.current.isStreaming).toBe(true)
+    const second = connectChat.mock.calls[1][0] as { onDone: () => void }
+    act(() => second.onDone())
+    expect(result.current.isStreaming).toBe(false)
+  })
+
+  it('watch attaches to a server-started turn and reloads history when it ends', async () => {
+    vi.useFakeTimers()
+    try {
+      const { result } = renderHook(() => useCodeChat('s5', undefined, { watch: true }))
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(connectChatStream).not.toHaveBeenCalled()
+      fetchSessionStatus.mockResolvedValue({ sessionId: 's5', running: true })
+      await act(async () => { vi.advanceTimersByTime(CODE_WATCH_POLL_MS); await Promise.resolve(); await Promise.resolve() })
+      expect(connectChatStream).toHaveBeenCalledTimes(1)
+      expect(result.current.isStreaming).toBe(true)
+      // While attached, ticks do not attach again.
+      await act(async () => { vi.advanceTimersByTime(CODE_WATCH_POLL_MS); await Promise.resolve() })
+      expect(connectChatStream).toHaveBeenCalledTimes(1)
+      const { onEvent, onDone } = connectChatStream.mock.calls[0][0] as { onEvent: (t: string, d: Record<string, unknown>) => void; onDone: () => void }
+      act(() => onEvent('text', { text: 'live role work' }))
+      expect(result.current.messages.at(-1)).toMatchObject({ type: 'agent', content: 'live role work' })
+      fetchSessionHistory.mockResolvedValue({ id: 's5', title: '', messages: [{ type: 'user', content: 'handoff' }, { type: 'agent', content: 'live role work' }] })
+      fetchSessionStatus.mockResolvedValue({ sessionId: 's5', running: false })
+      await act(async () => { onDone(); await Promise.resolve(); await Promise.resolve() })
+      expect(result.current.isStreaming).toBe(false)
+      expect(result.current.messages.map(m => m.type)).toEqual(['user', 'agent'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('readOnly never sends', async () => {
+    setPendingTurn({ sessionId: 's6', text: 'nope', mode: CodeMode.Normal, autoApprove: true })
+    const { result } = renderHook(() => useCodeChat('s6', undefined, { readOnly: true }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => result.current.send('hello', { mode: CodeMode.Normal, autoApprove: true }))
+    act(() => result.current.approvePlan(true))
+    expect(connectChat).not.toHaveBeenCalled()
+    expect(result.current.messages).toEqual([])
+  })
+
+  it('an empty session id loads nothing', async () => {
+    const { result } = renderHook(() => useCodeChat('', undefined, { watch: true, readOnly: true }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
     expect(fetchSessionHistory).not.toHaveBeenCalled()
   })
 })

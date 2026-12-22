@@ -3,6 +3,7 @@
 package team
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -26,6 +27,16 @@ type CodeSessionBinding struct {
 	Role codesessionbinding.Role `json:"role,omitempty"`
 	// UserID holds the value of the "user_id" field.
 	UserID string `json:"user_id,omitempty"`
+	// ParentSessionID holds the value of the "parent_session_id" field.
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// Process holds the value of the "process" field.
+	Process map[string]interface{} `json:"process,omitempty"`
+	// ProcessRev holds the value of the "process_rev" field.
+	ProcessRev int64 `json:"process_rev,omitempty"`
+	// ProcessLeaseOwner holds the value of the "process_lease_owner" field.
+	ProcessLeaseOwner string `json:"process_lease_owner,omitempty"`
+	// ProcessLeaseUntil holds the value of the "process_lease_until" field.
+	ProcessLeaseUntil *time.Time `json:"process_lease_until,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt    time.Time `json:"created_at,omitempty"`
 	selectValues sql.SelectValues
@@ -36,11 +47,13 @@ func (*CodeSessionBinding) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case codesessionbinding.FieldEnvVersion:
+		case codesessionbinding.FieldProcess:
+			values[i] = new([]byte)
+		case codesessionbinding.FieldEnvVersion, codesessionbinding.FieldProcessRev:
 			values[i] = new(sql.NullInt64)
-		case codesessionbinding.FieldID, codesessionbinding.FieldRole, codesessionbinding.FieldUserID:
+		case codesessionbinding.FieldID, codesessionbinding.FieldRole, codesessionbinding.FieldUserID, codesessionbinding.FieldParentSessionID, codesessionbinding.FieldProcessLeaseOwner:
 			values[i] = new(sql.NullString)
-		case codesessionbinding.FieldCreatedAt:
+		case codesessionbinding.FieldProcessLeaseUntil, codesessionbinding.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
 		case codesessionbinding.FieldProjectID:
 			values[i] = new(uuid.UUID)
@@ -88,6 +101,39 @@ func (_m *CodeSessionBinding) assignValues(columns []string, values []any) error
 				return fmt.Errorf("unexpected type %T for field user_id", values[i])
 			} else if value.Valid {
 				_m.UserID = value.String
+			}
+		case codesessionbinding.FieldParentSessionID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field parent_session_id", values[i])
+			} else if value.Valid {
+				_m.ParentSessionID = value.String
+			}
+		case codesessionbinding.FieldProcess:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field process", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.Process); err != nil {
+					return fmt.Errorf("unmarshal field process: %w", err)
+				}
+			}
+		case codesessionbinding.FieldProcessRev:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field process_rev", values[i])
+			} else if value.Valid {
+				_m.ProcessRev = value.Int64
+			}
+		case codesessionbinding.FieldProcessLeaseOwner:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field process_lease_owner", values[i])
+			} else if value.Valid {
+				_m.ProcessLeaseOwner = value.String
+			}
+		case codesessionbinding.FieldProcessLeaseUntil:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field process_lease_until", values[i])
+			} else if value.Valid {
+				_m.ProcessLeaseUntil = new(time.Time)
+				*_m.ProcessLeaseUntil = value.Time
 			}
 		case codesessionbinding.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -142,6 +188,23 @@ func (_m *CodeSessionBinding) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("user_id=")
 	builder.WriteString(_m.UserID)
+	builder.WriteString(", ")
+	builder.WriteString("parent_session_id=")
+	builder.WriteString(_m.ParentSessionID)
+	builder.WriteString(", ")
+	builder.WriteString("process=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Process))
+	builder.WriteString(", ")
+	builder.WriteString("process_rev=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ProcessRev))
+	builder.WriteString(", ")
+	builder.WriteString("process_lease_owner=")
+	builder.WriteString(_m.ProcessLeaseOwner)
+	builder.WriteString(", ")
+	if v := _m.ProcessLeaseUntil; v != nil {
+		builder.WriteString("process_lease_until=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

@@ -126,7 +126,7 @@ func codeSetupStepForSession(ctx context.Context, ps store.CodeProjectStore, ses
 		return nil, "", false
 	}
 	b, err := ps.GetBinding(ctx, sessionID)
-	if err != nil || b == nil {
+	if err != nil || b == nil || b.ProjectID == "" {
 		return nil, "", false
 	}
 	p, err := ps.GetProject(ctx, b.ProjectID)
@@ -825,7 +825,7 @@ func codeDockerTools(r *http.Request, pool sandbox.ToolNodePool, sessionID strin
 	if ps == nil || pool == nil || pool.GetBackend() == nil || sessionID == "" {
 		return nil
 	}
-	if b, err := ps.GetBinding(r.Context(), sessionID); err != nil || b == nil {
+	if b, err := ps.GetBinding(r.Context(), sessionID); err != nil || b == nil || b.ProjectID == "" {
 		return nil
 	}
 	backend := pool.GetBackend()

@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
-import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, Workflow, type LucideIcon } from 'lucide-react'
 
-import type { CodeProject } from '@/api/code'
+import { listCodeProcessPacks, type CodeProcessTrack, type CodeProcessTrackInfo, type CodeProject } from '@/api/code'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
-import { CODE_MODES, CodeMode, codeModeInfo, nextCodeMode, type CodeModeId } from './codeModes'
+import { CodeMode, availableCodeModes, codeModeInfo, nextCodeMode, type CodeModeId } from './codeModes'
 
 export type CodeComposerVariant = 'hero' | 'docked'
 
@@ -27,21 +27,72 @@ export interface CodeComposerProps {
   /** Hero only: selected project id ('' = no project, from scratch). */
   projectId?: string
   onProjectChange?: (projectId: string) => void
+  /** Hero only: offer the Factory mode. */
+  allowFactory?: boolean
+  /** Factory: selected track ('' = Auto). */
+  track?: CodeProcessTrack | ''
+  onTrackChange?: (track: CodeProcessTrack | '') => void
+  /** Replaces the mode control (e.g. a "Factory run" pill during a run). */
+  modeSlot?: ReactNode
+  /** Overrides the mode placeholder. */
+  placeholder?: string
+}
+
+/** Tracks of the default process pack ([] while loading or unavailable). */
+export function useProcessTracks(): CodeProcessTrackInfo[] {
+  const [tracks, setTracks] = useState<CodeProcessTrackInfo[]>([])
+  useEffect(() => {
+    let cancelled = false
+    listCodeProcessPacks()
+      .then(v => {
+        if (cancelled) return
+        const pack = v.packs.find(p => p.id === v.defaultPackId) ?? v.packs[0]
+        setTracks(pack?.tracks ?? [])
+      })
+      .catch(() => { /* Auto only */ })
+    return () => { cancelled = true }
+  }, [])
+  return tracks
+}
+
+function trackLabel(id: string): string {
+  return id ? id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, ' ') : 'Auto'
+}
+
+/** Track picker: Auto plus the tracks the process pack declares. */
+export function TrackSelect({ value, onChange, disabled }: { value: CodeProcessTrack | ''; onChange: (t: CodeProcessTrack | '') => void; disabled?: boolean }) {
+  const tracks = useProcessTracks()
+  return (
+    <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      Track
+      <select
+        aria-label="Track"
+        value={value}
+        disabled={disabled}
+        onChange={e => onChange(e.target.value)}
+        className="h-7 rounded-md border border-[color:var(--border-soft)] bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+      >
+        <option value="">Auto</option>
+        {tracks.map(t => <option key={t.id} value={t.id} title={t.description}>{trackLabel(t.id)}</option>)}
+      </select>
+    </label>
+  )
 }
 
 const MODE_ICONS: Record<CodeModeId, LucideIcon> = {
   [CodeMode.Normal]: MessageSquare,
   [CodeMode.Plan]: ListChecks,
+  [CodeMode.Factory]: Workflow,
 }
 
 const MIN_ROWS = 1
 const MAX_ROWS = 8
 const LINE_HEIGHT_PX = 22
 
-export function ModeSegmentedControl({ mode, onModeChange, disabled }: { mode: CodeModeId; onModeChange: (m: CodeModeId) => void; disabled?: boolean }) {
+export function ModeSegmentedControl({ mode, onModeChange, disabled, allowFactory }: { mode: CodeModeId; onModeChange: (m: CodeModeId) => void; disabled?: boolean; allowFactory?: boolean }) {
   return (
     <div role="radiogroup" aria-label="Mode" className="inline-flex items-center rounded-lg bg-muted p-0.5">
-      {CODE_MODES.map(m => {
+      {availableCodeModes(!!allowFactory).map(m => {
         const Icon = MODE_ICONS[m.id]
         const active = m.id === mode
         return (
@@ -122,7 +173,9 @@ export default function CodeComposer({
   value, onChange, onSubmit, mode, onModeChange, autoApprove, onAutoApproveChange,
   disabled, disabledReason, busy, onStop, variant, autoFocus,
   projects = [], projectId = '', onProjectChange,
+  allowFactory, track = '', onTrackChange, modeSlot, placeholder: placeholderOverride,
 }: CodeComposerProps) {
+  const factory = allowFactory && mode === CodeMode.Factory
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const canSend = !disabled && !busy && value.trim().length > 0
 
@@ -147,7 +200,8 @@ export default function CodeComposer({
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab' && e.shiftKey) {
       e.preventDefault()
-      onModeChange(nextCodeMode(mode))
+      if (modeSlot) return
+      onModeChange(nextCodeMode(mode, { allowFactory }))
       return
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -156,7 +210,7 @@ export default function CodeComposer({
     }
   }
 
-  const placeholder = disabled && disabledReason ? disabledReason : codeModeInfo(mode).placeholder
+  const placeholder = disabled && disabledReason ? disabledReason : placeholderOverride ?? codeModeInfo(mode).placeholder
 
   return (
     <div className="w-full">
@@ -190,19 +244,26 @@ export default function CodeComposer({
           )}
         />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3 pt-1">
-          <ModeSegmentedControl mode={mode} onModeChange={onModeChange} disabled={disabled} />
-          <label
-            className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-            title="Tools run inside the isolated container"
-          >
-            <Switch
-              checked={autoApprove}
-              onCheckedChange={v => onAutoApproveChange(v === true)}
-              disabled={disabled}
-              aria-label="Auto-approve"
-            />
-            Auto-approve
-          </label>
+          {modeSlot ?? <ModeSegmentedControl mode={mode} onModeChange={onModeChange} disabled={disabled} allowFactory={allowFactory} />}
+          {factory ? (
+            <>
+              <TrackSelect value={track} onChange={t => onTrackChange?.(t)} disabled={disabled || busy} />
+              <span className="text-[11px] text-muted-foreground">The Orchestrator runs the team</span>
+            </>
+          ) : !modeSlot && (
+            <label
+              className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+              title="Tools run inside the isolated container"
+            >
+              <Switch
+                checked={autoApprove}
+                onCheckedChange={v => onAutoApproveChange(v === true)}
+                disabled={disabled}
+                aria-label="Auto-approve"
+              />
+              Auto-approve
+            </label>
+          )}
           <div className="flex-1" />
           <span className="hidden text-[11px] text-muted-foreground md:inline" aria-hidden>
             ⏎ send · ⇧⏎ newline · ⇧⇥ mode
@@ -222,11 +283,14 @@ export default function CodeComposer({
               type="button"
               onClick={submit}
               disabled={!canSend}
-              aria-label="Send"
-              title="Send"
-              className="inline-flex size-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label={factory ? 'Start' : 'Send'}
+              title={factory ? 'Start' : 'Send'}
+              className={cn(
+                'inline-flex h-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40',
+                factory ? 'gap-1.5 px-3.5 text-xs font-medium' : 'size-9',
+              )}
             >
-              <ArrowUp className="size-4" aria-hidden />
+              {factory ? <><Workflow className="size-3.5" aria-hidden /> Start</> : <ArrowUp className="size-4" aria-hidden />}
             </button>
           )}
         </div>

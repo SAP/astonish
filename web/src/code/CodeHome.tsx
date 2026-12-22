@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { AlertCircle, Cloud, Download, Loader2, RotateCcw, Sparkles } from 'lucide-react'
 
-import type { CodeProject } from '@/api/code'
+import type { CodeProcessTrack, CodeProject } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import CodeComposer from './CodeComposer'
-import { CODE_SUGGESTIONS, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
+import { CODE_SUGGESTIONS, CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 
 export interface StartRequest {
   text: string
@@ -12,6 +12,8 @@ export interface StartRequest {
   autoApprove: boolean
   /** Boot from this project's current env instead of starting from scratch. */
   projectId?: string
+  /** Factory: the track to run (absent = Auto, classified on the server). */
+  track?: CodeProcessTrack
 }
 
 export interface CodeHomeProps {
@@ -33,7 +35,8 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
   const [projectId, setProjectId] = useState('')
   // Ignore a selection whose project disappeared or lost its env.
   const target = projects.some(p => p.id === projectId && p.currentEnv > 0) ? projectId : ''
-  const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
+  const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode({ allowFactory: true }))
+  const [track, setTrack] = useState<CodeProcessTrack | ''>('')
   const [autoApprove, setAutoApprove] = useState(true)
 
   const setMode = (next: CodeModeId) => {
@@ -44,7 +47,10 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
   const start = (raw: string) => {
     const value = raw.trim()
     if (!value || starting) return
-    onStart(target ? { text: value, mode, autoApprove, projectId: target } : { text: value, mode, autoApprove })
+    const req: StartRequest = { text: value, mode, autoApprove }
+    if (target) req.projectId = target
+    if (mode === CodeMode.Factory && track) req.track = track
+    onStart(req)
     setText('')
   }
 
@@ -80,6 +86,9 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
             projects={projects}
             projectId={target}
             onProjectChange={setProjectId}
+            allowFactory
+            track={track}
+            onTrackChange={setTrack}
           />
         </div>
 

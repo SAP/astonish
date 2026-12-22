@@ -11,8 +11,8 @@ import CodeSessionView from './CodeSessionView'
 import CodeSidebar from './CodeSidebar'
 import ImportProjectView from './ImportProjectView'
 import ProjectView from './ProjectView'
-import { setPendingTurn } from './pendingTurn'
-import { titleFrom } from './codeModes'
+import { setPendingProcess, setPendingTurn } from './pendingTurn'
+import { CodeMode, titleFrom } from './codeModes'
 
 export interface CodeAppProps {
   theme: 'dark' | 'light'
@@ -140,7 +140,11 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
         : await createCodeSession(title)
       if (!mounted.current) return
       if (request.projectId) void refreshProjects()
-      setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove })
+      if (request.mode === CodeMode.Factory) {
+        setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}) })
+      } else {
+        setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove })
+      }
       setSessions(prev => [created, ...prev.filter(s => s.id !== optimisticId && s.id !== created.id)])
       onNavigate(buildPath('code', { sessionId: created.id }))
     } catch (err) {

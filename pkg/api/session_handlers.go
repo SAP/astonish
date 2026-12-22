@@ -1031,6 +1031,12 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	if IsCodeCloudApp(appName) {
+		// Code Cloud sessions own a sandbox, bindings, a process run and
+		// agent sessions: delete them through the Code Cloud path.
+		CodeSessionDeleteHandler(w, r)
+		return
+	}
 	deleteStudioSession(w, r, sessionID, appName)
 }
 

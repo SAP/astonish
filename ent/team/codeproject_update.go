@@ -216,6 +216,18 @@ func (_u *CodeProjectUpdate) ClearSecretRequirements() *CodeProjectUpdate {
 	return _u
 }
 
+// SetProcessConfig sets the "process_config" field.
+func (_u *CodeProjectUpdate) SetProcessConfig(v map[string]interface{}) *CodeProjectUpdate {
+	_u.mutation.SetProcessConfig(v)
+	return _u
+}
+
+// ClearProcessConfig clears the value of the "process_config" field.
+func (_u *CodeProjectUpdate) ClearProcessConfig() *CodeProjectUpdate {
+	_u.mutation.ClearProcessConfig()
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *CodeProjectUpdate) SetStatus(v codeproject.Status) *CodeProjectUpdate {
 	_u.mutation.SetStatus(v)
@@ -450,6 +462,12 @@ func (_u *CodeProjectUpdate) sqlSave(ctx context.Context) (_node int, err error)
 	if _u.mutation.SecretRequirementsCleared() {
 		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.ProcessConfig(); ok {
+		_spec.SetField(codeproject.FieldProcessConfig, field.TypeJSON, value)
+	}
+	if _u.mutation.ProcessConfigCleared() {
+		_spec.ClearField(codeproject.FieldProcessConfig, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)
 	}
@@ -681,6 +699,18 @@ func (_u *CodeProjectUpdateOne) AppendSecretRequirements(v []map[string]interfac
 // ClearSecretRequirements clears the value of the "secret_requirements" field.
 func (_u *CodeProjectUpdateOne) ClearSecretRequirements() *CodeProjectUpdateOne {
 	_u.mutation.ClearSecretRequirements()
+	return _u
+}
+
+// SetProcessConfig sets the "process_config" field.
+func (_u *CodeProjectUpdateOne) SetProcessConfig(v map[string]interface{}) *CodeProjectUpdateOne {
+	_u.mutation.SetProcessConfig(v)
+	return _u
+}
+
+// ClearProcessConfig clears the value of the "process_config" field.
+func (_u *CodeProjectUpdateOne) ClearProcessConfig() *CodeProjectUpdateOne {
+	_u.mutation.ClearProcessConfig()
 	return _u
 }
 
@@ -947,6 +977,12 @@ func (_u *CodeProjectUpdateOne) sqlSave(ctx context.Context) (_node *CodeProject
 	}
 	if _u.mutation.SecretRequirementsCleared() {
 		_spec.ClearField(codeproject.FieldSecretRequirements, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ProcessConfig(); ok {
+		_spec.SetField(codeproject.FieldProcessConfig, field.TypeJSON, value)
+	}
+	if _u.mutation.ProcessConfigCleared() {
+		_spec.ClearField(codeproject.FieldProcessConfig, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(codeproject.FieldStatus, field.TypeEnum, value)

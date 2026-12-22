@@ -207,8 +207,10 @@ type CodeProjectResponse struct {
 	GitHost string `json:"gitHost"`
 	// Resources is the project's session sizing.
 	Resources CodeProjectResourcesView `json:"resources"`
-	CreatedAt string                   `json:"createdAt"`
-	UpdatedAt string                   `json:"updatedAt"`
+	// Process is the project's process settings (documents folder).
+	Process   CodeProjectProcessView `json:"process"`
+	CreatedAt string                 `json:"createdAt"`
+	UpdatedAt string                 `json:"updatedAt"`
 }
 
 func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.CodeProject, userID string) CodeProjectResponse {
@@ -228,6 +230,7 @@ func codeProjectView(ctx context.Context, ps store.CodeProjectStore, p *store.Co
 	out.PinnedTargets = append([]string{}, codePinnedTargets(p)...)
 	out.GitHost = codeProjectGitHost(p)
 	out.Resources = codeResourcesView(ctx, p, codeCurrentPool())
+	out.Process = codeProjectProcessView(p)
 	// Projects that never ran a job (imports) have no pipeline to show.
 	var steps []store.CodePublishStep
 	if len(p.Publish.Steps) > 0 {
@@ -392,7 +395,7 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Resume the session to publish")
 		return
 	}
-	if b, _ := ps.GetBinding(r.Context(), m.ID); b != nil {
+	if b, _ := ps.GetBinding(r.Context(), m.ID); b != nil && b.ProjectID != "" {
 		respondError(w, http.StatusConflict, "This session already belongs to a project")
 		return
 	}
@@ -839,6 +842,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	registerCodeSetupRoutes(router)
 	registerCodeServiceRoutes(router)
 	registerCodeResourceRoutes(router)
+	registerCodeProcessSettingsRoutes(router)
 	registerCodeSecretRoutes(router)
 	registerCodeGitRoutes(router)
 }

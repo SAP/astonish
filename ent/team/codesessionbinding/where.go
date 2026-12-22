@@ -80,6 +80,26 @@ func UserID(v string) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldEQ(FieldUserID, v))
 }
 
+// ParentSessionID applies equality check predicate on the "parent_session_id" field. It's identical to ParentSessionIDEQ.
+func ParentSessionID(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldParentSessionID, v))
+}
+
+// ProcessRev applies equality check predicate on the "process_rev" field. It's identical to ProcessRevEQ.
+func ProcessRev(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessRev, v))
+}
+
+// ProcessLeaseOwner applies equality check predicate on the "process_lease_owner" field. It's identical to ProcessLeaseOwnerEQ.
+func ProcessLeaseOwner(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseUntil applies equality check predicate on the "process_lease_until" field. It's identical to ProcessLeaseUntilEQ.
+func ProcessLeaseUntil(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessLeaseUntil, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldEQ(FieldCreatedAt, v))
@@ -248,6 +268,236 @@ func UserIDEqualFold(v string) predicate.CodeSessionBinding {
 // UserIDContainsFold applies the ContainsFold predicate on the "user_id" field.
 func UserIDContainsFold(v string) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldContainsFold(FieldUserID, v))
+}
+
+// ParentSessionIDEQ applies the EQ predicate on the "parent_session_id" field.
+func ParentSessionIDEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldParentSessionID, v))
+}
+
+// ParentSessionIDNEQ applies the NEQ predicate on the "parent_session_id" field.
+func ParentSessionIDNEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNEQ(FieldParentSessionID, v))
+}
+
+// ParentSessionIDIn applies the In predicate on the "parent_session_id" field.
+func ParentSessionIDIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIn(FieldParentSessionID, vs...))
+}
+
+// ParentSessionIDNotIn applies the NotIn predicate on the "parent_session_id" field.
+func ParentSessionIDNotIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotIn(FieldParentSessionID, vs...))
+}
+
+// ParentSessionIDGT applies the GT predicate on the "parent_session_id" field.
+func ParentSessionIDGT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGT(FieldParentSessionID, v))
+}
+
+// ParentSessionIDGTE applies the GTE predicate on the "parent_session_id" field.
+func ParentSessionIDGTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGTE(FieldParentSessionID, v))
+}
+
+// ParentSessionIDLT applies the LT predicate on the "parent_session_id" field.
+func ParentSessionIDLT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLT(FieldParentSessionID, v))
+}
+
+// ParentSessionIDLTE applies the LTE predicate on the "parent_session_id" field.
+func ParentSessionIDLTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLTE(FieldParentSessionID, v))
+}
+
+// ParentSessionIDContains applies the Contains predicate on the "parent_session_id" field.
+func ParentSessionIDContains(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContains(FieldParentSessionID, v))
+}
+
+// ParentSessionIDHasPrefix applies the HasPrefix predicate on the "parent_session_id" field.
+func ParentSessionIDHasPrefix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasPrefix(FieldParentSessionID, v))
+}
+
+// ParentSessionIDHasSuffix applies the HasSuffix predicate on the "parent_session_id" field.
+func ParentSessionIDHasSuffix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasSuffix(FieldParentSessionID, v))
+}
+
+// ParentSessionIDEqualFold applies the EqualFold predicate on the "parent_session_id" field.
+func ParentSessionIDEqualFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEqualFold(FieldParentSessionID, v))
+}
+
+// ParentSessionIDContainsFold applies the ContainsFold predicate on the "parent_session_id" field.
+func ParentSessionIDContainsFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContainsFold(FieldParentSessionID, v))
+}
+
+// ProcessIsNil applies the IsNil predicate on the "process" field.
+func ProcessIsNil() predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIsNull(FieldProcess))
+}
+
+// ProcessNotNil applies the NotNil predicate on the "process" field.
+func ProcessNotNil() predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotNull(FieldProcess))
+}
+
+// ProcessRevEQ applies the EQ predicate on the "process_rev" field.
+func ProcessRevEQ(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessRev, v))
+}
+
+// ProcessRevNEQ applies the NEQ predicate on the "process_rev" field.
+func ProcessRevNEQ(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNEQ(FieldProcessRev, v))
+}
+
+// ProcessRevIn applies the In predicate on the "process_rev" field.
+func ProcessRevIn(vs ...int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIn(FieldProcessRev, vs...))
+}
+
+// ProcessRevNotIn applies the NotIn predicate on the "process_rev" field.
+func ProcessRevNotIn(vs ...int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotIn(FieldProcessRev, vs...))
+}
+
+// ProcessRevGT applies the GT predicate on the "process_rev" field.
+func ProcessRevGT(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGT(FieldProcessRev, v))
+}
+
+// ProcessRevGTE applies the GTE predicate on the "process_rev" field.
+func ProcessRevGTE(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGTE(FieldProcessRev, v))
+}
+
+// ProcessRevLT applies the LT predicate on the "process_rev" field.
+func ProcessRevLT(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLT(FieldProcessRev, v))
+}
+
+// ProcessRevLTE applies the LTE predicate on the "process_rev" field.
+func ProcessRevLTE(v int64) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLTE(FieldProcessRev, v))
+}
+
+// ProcessLeaseOwnerEQ applies the EQ predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerNEQ applies the NEQ predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerNEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNEQ(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerIn applies the In predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIn(FieldProcessLeaseOwner, vs...))
+}
+
+// ProcessLeaseOwnerNotIn applies the NotIn predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerNotIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotIn(FieldProcessLeaseOwner, vs...))
+}
+
+// ProcessLeaseOwnerGT applies the GT predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerGT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGT(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerGTE applies the GTE predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerGTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGTE(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerLT applies the LT predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerLT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLT(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerLTE applies the LTE predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerLTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLTE(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerContains applies the Contains predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerContains(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContains(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerHasPrefix applies the HasPrefix predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerHasPrefix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasPrefix(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerHasSuffix applies the HasSuffix predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerHasSuffix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasSuffix(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerEqualFold applies the EqualFold predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerEqualFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEqualFold(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseOwnerContainsFold applies the ContainsFold predicate on the "process_lease_owner" field.
+func ProcessLeaseOwnerContainsFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContainsFold(FieldProcessLeaseOwner, v))
+}
+
+// ProcessLeaseUntilEQ applies the EQ predicate on the "process_lease_until" field.
+func ProcessLeaseUntilEQ(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilNEQ applies the NEQ predicate on the "process_lease_until" field.
+func ProcessLeaseUntilNEQ(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNEQ(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilIn applies the In predicate on the "process_lease_until" field.
+func ProcessLeaseUntilIn(vs ...time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIn(FieldProcessLeaseUntil, vs...))
+}
+
+// ProcessLeaseUntilNotIn applies the NotIn predicate on the "process_lease_until" field.
+func ProcessLeaseUntilNotIn(vs ...time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotIn(FieldProcessLeaseUntil, vs...))
+}
+
+// ProcessLeaseUntilGT applies the GT predicate on the "process_lease_until" field.
+func ProcessLeaseUntilGT(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGT(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilGTE applies the GTE predicate on the "process_lease_until" field.
+func ProcessLeaseUntilGTE(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGTE(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilLT applies the LT predicate on the "process_lease_until" field.
+func ProcessLeaseUntilLT(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLT(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilLTE applies the LTE predicate on the "process_lease_until" field.
+func ProcessLeaseUntilLTE(v time.Time) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLTE(FieldProcessLeaseUntil, v))
+}
+
+// ProcessLeaseUntilIsNil applies the IsNil predicate on the "process_lease_until" field.
+func ProcessLeaseUntilIsNil() predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIsNull(FieldProcessLeaseUntil))
+}
+
+// ProcessLeaseUntilNotNil applies the NotNil predicate on the "process_lease_until" field.
+func ProcessLeaseUntilNotNil() predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotNull(FieldProcessLeaseUntil))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

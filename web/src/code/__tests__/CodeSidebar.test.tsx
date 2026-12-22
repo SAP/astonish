@@ -65,6 +65,20 @@ describe('CodeSidebar', () => {
     expect(onNavigate).toHaveBeenCalledWith('/code/s/a')
   })
 
+  it('labels a session with a Factory run by its open items', () => {
+    const sessions = [
+      session({ id: 'f', title: 'Coupons', status: 'running', isRunning: true, process: { status: 'running', open: 3, done: 2, total: 5 } }),
+      session({ id: 'w', title: 'Waiting', status: 'running', process: { status: 'waiting_user', open: 1, done: 0, total: 1 } }),
+      session({ id: 'g', title: 'Receipts', status: 'running', process: { status: 'interrupted', open: 1, done: 0, total: 1 } }),
+      session({ id: 'h', title: 'Plain', status: 'running', process: null }),
+    ]
+    render(<CodeSidebar sessions={sessions} loading={false} activeId="" onNavigate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'session Coupons Factory · 3 open' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Receipts Factory · paused' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Waiting Factory · waiting for you' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Plain running' })).toBeInTheDocument()
+  })
+
   it('shows the empty Projects copy and no P1 footer', () => {
     render(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={vi.fn()} />)
     expect(screen.getByText('No projects yet — publish a session or import a repository.')).toBeInTheDocument()

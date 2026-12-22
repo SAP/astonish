@@ -9,7 +9,7 @@ REQUIRED_GOLANGCI_VERSION_FILE=".golangci-version"
 if [ -f "$REQUIRED_GOLANGCI_VERSION_FILE" ]; then
 	REQUIRED_GOLANGCI_VERSION=$(tr -d '[:space:]' < "$REQUIRED_GOLANGCI_VERSION_FILE" | sed 's/^v//')
 else
-	REQUIRED_GOLANGCI_VERSION="2.12.2"
+	REQUIRED_GOLANGCI_VERSION="2.16.0"
 fi
 
 # ============================================================================

@@ -17,7 +17,7 @@ import type {
   Edge,
   Connection,
   OnSelectionChangeParams,
-  NodeChange,
+  NodeChangeset,
   EdgeChange,
   OnNodeDrag,
   NodeMouseHandler,
@@ -201,9 +201,9 @@ function FlowCanvasInner({
 
   
   // Wrap node change handler to detect deletions and notify parent
-  const handleNodesChange = useCallback((changes: NodeChange<Node>[]) => {
+  const handleNodesChange = useCallback((changes: NodeChangeset<Node>) => {
     // Check for node removals
-    const removals = changes.filter(change => change.type === 'remove')
+    const removals = changes.getByType('remove')
     if (removals.length > 0 && onNodeDelete) {
       // Get the IDs of removed nodes that are not start/end
       const removedIds = removals
@@ -615,7 +615,7 @@ function FlowCanvasInner({
         nodesConnectable={!isRunning}
         elementsSelectable={!isRunning}
         deleteKeyCode={['Backspace', 'Delete']}
-        colorMode={theme as 'dark' | 'light' | 'system'}
+        forceColorMode={theme === 'light' ? 'light' : 'dark'}
         minZoom={0.1}
         maxZoom={2}
         onNodeDragStart={handleNodeDragStart}

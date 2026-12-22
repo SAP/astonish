@@ -24,7 +24,9 @@ func TestBotScheduledMandateExactAdmission(t *testing.T) {
 			// Existing source ceiling is intentionally lower; use daily schedule and move
 			// the test clock close to its next occurrence instead of renewing authority.
 			q.Payload.Schedule.Trigger.Cron = "0 9 * * *"
-			now := time.Now().UTC()
+			// Real schedules fire on whole cron instants; Linux clocks carry nanoseconds
+			// that the scheduler row does not round-trip, so pin to a second boundary.
+			now := time.Now().UTC().Truncate(time.Second)
 			r.now = func() time.Time { return now }
 			op, err := s.EnqueueAuthorizedOperation(worker, q)
 			if err != nil {

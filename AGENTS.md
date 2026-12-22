@@ -6,7 +6,7 @@ Astonish is an AI-agent platform distributed as one Go binary. It supports a loc
 
 The repository is primarily:
 
-- **Go 1.26** (`go.mod`, toolchain `go1.26.1`) for the CLI, agent runtime, API, storage, TUI, and sandbox backends.
+- **Go 1.27** (`go.mod` `go 1.27.0`) for the CLI, agent runtime, API, storage, TUI, and sandbox backends.
 - **React 19 + TypeScript/legacy JSX + Vite + Tailwind CSS 4** under `web/`.
 - **Ent** for scoped persistence, with SQLite for personal/development use and PostgreSQL for the multi-tenant platform.
 
@@ -35,7 +35,7 @@ Before changing a subsystem, read the nearest nested `AGENTS.md`; those files co
 
 ## Setup, build, and run
 
-Prerequisites: Go 1.26.x, Node.js 24+ with npm, Make, and golangci-lint matching `.golangci-version` (currently the 2.12 minor line).
+Prerequisites: Go 1.27.x, Node.js 24+ with npm, Make, and golangci-lint matching `.golangci-version` (currently the 2.16 minor line).
 
 ```bash
 make build-all       # Ent generation + npm/UI build + Go binary; also configures git hooks

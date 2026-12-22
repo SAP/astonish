@@ -243,6 +243,14 @@ Settings:
 | User preference | Personal → General → Theme | Per-user override (`""` = inherit) |
 | Product fallback | code | `neutral` |
 
+### Upgrade behavior
+
+Instances and users that never saved a pack resolve through the cascade to the product
+default, so upgrading moves them from Classic to **Neutral** (intended: Neutral is the new
+default). Saved user or platform choices are kept. A platform admin can pin the previous look
+instance-wide with Platform → General → Default theme → Classic. Patching the platform default
+with an empty value stores the product default (`neutral`) explicitly.
+
 ### Preference + API
 
 | Endpoint / API | Role |

@@ -46,6 +46,8 @@ const { theme, toggleTheme, brandTheme, setBrandTheme, availableBrandThemes } = 
 6. CTA tokens `--cta-background` / `--cta-foreground` / `--cta-shadow` come from the shared
    colorful-pack default (gradient + white); override them if the pack's primary is light.
 7. Never put `text-white` on `bg-primary` / `send-gradient`; use `text-primary-foreground`.
+8. `--code-background` / `--code-inline-background` have root defaults for light and `html.dark`;
+   a pack that overrides them in its light block must also set them in its `.dark` block.
 
 ## Token layers
 

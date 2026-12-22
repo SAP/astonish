@@ -67,6 +67,11 @@ const sandboxHTMLBody = `
      near-white, so keep their text readable via the pack's on-brand color. */
   .bg-brand.text-white,
   .bg-brand .text-white { color: var(--color-on-brand, #ffffff) !important; }
+  /* Bare brand fills (no text class) would inherit body text = brand color under
+     monochrome packs; give them the on-brand color. Covers opacity variants too. */
+  .bg-brand:not([class*="text-"]),
+  [class*="bg-brand/"]:not([class*="text-"]),
+  [class*="bg-brand/"].text-white { color: var(--color-on-brand, #ffffff); }
   #root { min-height: 20px; }
   /* Force the component's outermost element to be transparent so the App Canvas
      background shows through. LLMs frequently generate bg-gray-950, bg-black,

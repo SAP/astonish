@@ -122,7 +122,7 @@ export default function Sidebar({
           <div
             key={agent.id}
             className={cn(
-              sidebarRowClass, 'gap-0.5 pr-1',
+              sidebarRowClass, 'gap-0.5 pr-1', agent.description && 'h-auto min-h-[var(--app-row-height)] py-1',
               isSelected
                 ? 'bg-[color:var(--item-active)]'
                 : 'hover:bg-[color:var(--item-hover)]'
@@ -133,8 +133,13 @@ export default function Sidebar({
               className={cn('flex h-full min-w-0 flex-1 items-center text-left', sidebarRowPaddingClass, 'pr-1')}
               title={agent.description || ''}
             >
-              <span className={sidebarTitleClass}>
-                {snakeToTitleCase(agent.name.includes('/') ? agent.name.split('/').pop()! : agent.name)}
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className={sidebarTitleClass}>
+                  {snakeToTitleCase(agent.name.includes('/') ? agent.name.split('/').pop()! : agent.name)}
+                </span>
+                {agent.description && (
+                  <span className="truncate text-[12px] leading-4 text-[color:var(--text-faint)]">{agent.description}</span>
+                )}
               </span>
             </button>
 
@@ -147,7 +152,7 @@ export default function Sidebar({
                   e.stopPropagation()
                   onPublishFlow(agent)
                 }}
-                className="size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-all hover:bg-[color:var(--item-active)] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+                className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-[color:var(--item-active)] hover:text-foreground"
                 title="Publish to Team"
               >
                 <Upload size={14} />
@@ -162,7 +167,7 @@ export default function Sidebar({
                   e.stopPropagation()
                   onForkFlow(agent)
                 }}
-                className="size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-all hover:bg-[color:var(--item-active)] hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
+                className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-[color:var(--item-active)] hover:text-foreground"
                 title="Fork to Personal"
               >
                 <GitFork size={14} />
@@ -176,7 +181,7 @@ export default function Sidebar({
                 e.stopPropagation()
                 onDeleteAgent(agent)
               }}
-              className="size-7 shrink-0 rounded-md text-muted-foreground opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 group-focus-within:opacity-100"
+              className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-destructive/10 hover:text-destructive"
               title={agent.source === 'store' ? 'Uninstall flow' : 'Delete agent'}
             >
               <Trash2 size={14} />
@@ -187,7 +192,7 @@ export default function Sidebar({
     </div>
   )
 
-  const renderSection = (title: string, agents: Agent[], icon: ReactNode, sectionKey: string, colorClass = 'text-muted-foreground'): ReactNode => {
+  const renderSection = (title: string, agents: Agent[], icon: ReactNode, sectionKey: string): ReactNode => {
     if (agents.length === 0) return null
     const isCollapsed = collapsedSections[sectionKey]
 
@@ -198,7 +203,7 @@ export default function Sidebar({
           className={cn(sidebarHeadingClass, 'flex h-8 w-full items-center gap-1.5 rounded-lg transition-colors hover:bg-[color:var(--item-hover)] hover:text-foreground')}
         >
           {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-          <span className={colorClass}>{icon}</span>
+          <span className="text-muted-foreground">{icon}</span>
           <span>{title}</span>
           <span className="ml-auto text-[12px] tabular-nums text-[color:var(--text-faint)]">{agents.length}</span>
         </button>

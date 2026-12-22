@@ -1272,10 +1272,27 @@ body {
   background: var(--bg-grad, var(--background));
 }
 
+/* Primary CTA surface. Sets its own text color from --cta-foreground, so do not
+   rely on text-* utilities on the same element (this unlayered rule wins). */
 .send-gradient {
   background: var(--cta-background, linear-gradient(135deg, var(--brand), var(--accent2)));
   color: var(--cta-foreground, #ffffff);
   box-shadow: var(--cta-shadow, none);
+}
+
+/* Sidebar row actions (delete, publish…): stay in the layout so touch can reach
+   them; fade in on hover/focus, always visible on devices without hover. */
+.sidebar-row-action {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.group:hover .sidebar-row-action,
+.group:focus-within .sidebar-row-action,
+.sidebar-row-action:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .sidebar-row-action { opacity: 1; }
 }
 
 /* Neutral pack: flatten decorative gradients (monochrome) */

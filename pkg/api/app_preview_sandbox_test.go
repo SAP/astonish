@@ -25,6 +25,9 @@ func TestSandboxHTML_AppCanvasNeutralDark(t *testing.T) {
 	if !strings.Contains(html, ".bg-brand.text-white") {
 		t.Error("sandbox should remap legacy bg-brand text-white for readability")
 	}
+	if !strings.Contains(html, `.bg-brand:not([class*="text-"])`) {
+		t.Error("sandbox should give bare bg-brand fills the on-brand text color")
+	}
 	if strings.Contains(html, "#0b1222") {
 		t.Error("sandbox HTML should not use legacy slate canvas #0b1222")
 	}

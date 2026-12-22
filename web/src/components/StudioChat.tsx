@@ -3417,7 +3417,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                       <div
                         className="p-4 rounded-lg max-w-[90%]"
                         style={{
-                          background: 'var(--chat-user-background)',
+                          // Agent's question: neutral card, never the user-bubble accent.
+                          background: 'var(--card)',
                           border: '1px solid var(--border-color)',
                         }}
                       >

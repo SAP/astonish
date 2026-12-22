@@ -171,8 +171,11 @@ function pageChecks(pack, mode, groups) {
       facts.userBubbleContrast = Number(c.toFixed(2))
       if (c < 7) fail(`user bubble text contrast ${c.toFixed(2)} < 7`)
     }
+    // Row delete stays in the layout (reachable by touch), only faded until hover/focus.
+    const trash = row && row.querySelector('[aria-label^="Delete"]')
+    if (!trash || getComputedStyle(trash).display === 'none') fail('session row delete control must stay in the layout for touch')
     // Sidebar rows show only the title (no relative time).
-    if (row && /\b(ago|just now)\b/.test(row.textContent || '')) fail(`session row should show only the title, got "${row.textContent}"`)
+    if (row && /\b(ago|just now)\b/.test(row.innerText || '')) fail(`session row should show only the title, got "${row.innerText}"`)
   }
 
   if (groups.includes('contrast')) {

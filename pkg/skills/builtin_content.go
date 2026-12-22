@@ -291,7 +291,7 @@ export default function WeatherApp() {
     <div className="p-6 space-y-4">
       <div className="flex gap-2">
         <input value={city} onChange={e => setCity(e.target.value)}
-          className="flex-1 px-3 py-2 bg-surface-2 border border-app-border rounded-lg text-white"
+          className="flex-1 px-3 py-2 bg-surface-2 border border-app-border rounded-lg text-app"
           placeholder="Enter city..." />
         <button onClick={() => setQuery(city)}
           className="px-4 py-2 bg-brand text-on-brand rounded-lg hover:opacity-90">
@@ -300,7 +300,7 @@ export default function WeatherApp() {
       </div>
       {loading && <p className="text-app-muted">Loading...</p>}
       {error && <p className="p-2 rounded-lg border border-danger-border bg-danger-soft text-danger text-sm">{error}</p>}
-      {data && <p className="text-2xl text-white">{data?.current_condition?.[0]?.temp_C}°C</p>}
+      {data && <p className="text-2xl text-app">{data?.current_condition?.[0]?.temp_C}°C</p>}
     </div>
   );
 }
@@ -316,7 +316,7 @@ export default function GitHubRepos() {
 
   return (
     <div className="p-4 space-y-2">
-      <h2 className="text-lg font-bold text-white">My Repos</h2>
+      <h2 className="text-lg font-bold text-app">My Repos</h2>
       {data?.map(repo => (
         <div key={repo.id} className="p-2 bg-surface-2 rounded text-app">{repo.full_name}</div>
       ))}
@@ -339,7 +339,7 @@ export default function AIDeployments() {
 
   return (
     <div className="p-4 space-y-2">
-      <h2 className="text-lg font-bold text-white">Deployments</h2>
+      <h2 className="text-lg font-bold text-app">Deployments</h2>
       {data?.resources?.map(d => (
         <div key={d.id} className="p-2 bg-surface-2 rounded text-app">{d.name} — {d.status}</div>
       ))}
@@ -412,7 +412,7 @@ export default function TaskManager() {
     <div className="p-4 space-y-2">
       {data?.rows?.map(task => (
         <div key={task.id} className="flex justify-between items-center p-2 bg-surface-2 rounded">
-          <span className="text-white">{task.title}</span>
+          <span className="text-app">{task.title}</span>
           <button onClick={() => handleComplete(task.id)} className="px-2 py-1 text-xs bg-green-600 text-white rounded">Done</button>
         </div>
       ))}

@@ -81,10 +81,12 @@ function ExpandedBotSidebar({ activeId, activeScope, onToggleSidebar }: BotSideb
 function BotSidebarItem({ bot, activeId, activeScope, onDelete }: { bot: Bot; activeId?: string; activeScope?: BotScope; onDelete?: () => void }) {
   const selected = bot.id === activeId && bot.scope === (activeScope || 'personal')
   const date = formatTimeAgo(bot.home_updated_at || bot.updated_at)
+  const metaId = `bot-row-meta-${bot.scope}-${bot.id}`
   return <div className={cn(sidebarRowClass, 'relative', selected ? 'bg-[color:var(--item-active)]' : 'hover:bg-[color:var(--item-hover)]')}>
-    <a href={`#${botPath(bot.id, bot.scope)}`} aria-label={bot.name} title={sidebarRowTooltip(bot.message_count, date, bot.name)} aria-current={selected ? 'page' : undefined} className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] focus-visible:outline focus-visible:outline-ring', sidebarRowPaddingClass, onDelete && 'group-hover:pr-9 group-focus-within:pr-9')}>
+    <a href={`#${botPath(bot.id, bot.scope)}`} aria-label={bot.name} aria-describedby={metaId} title={sidebarRowTooltip(bot.message_count, date, bot.name)} aria-current={selected ? 'page' : undefined} className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] focus-visible:outline focus-visible:outline-ring', sidebarRowPaddingClass, onDelete && 'pr-9')}>
       <span className={sidebarTitleClass}>{bot.name}</span>
+      <span id={metaId} hidden>{sidebarRowTooltip(bot.message_count, date)}</span>
     </a>
-    {onDelete && <button type="button" onClick={onDelete} aria-label={`Delete ${bot.name}`} title={`Delete ${bot.name}`} className={cn(sidebarTrashClass, 'absolute right-1.5 top-1/2 hidden -translate-y-1/2 group-hover:inline-flex group-focus-within:inline-flex')}><Trash2 size={14} aria-hidden="true" /></button>}
+    {onDelete && <button type="button" onClick={onDelete} aria-label={`Delete ${bot.name}`} title={`Delete ${bot.name}`} className={cn(sidebarTrashClass, 'sidebar-row-action absolute right-1.5 top-1/2 inline-flex -translate-y-1/2')}><Trash2 size={14} aria-hidden="true" /></button>}
   </div>
 }

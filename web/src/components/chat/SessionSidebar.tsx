@@ -110,6 +110,7 @@ export default function SessionSidebar({
               data-session-row
               onClick={() => onSelectSession(session)}
               title={sidebarRowTooltip(session.messageCount, timeAgo)}
+              aria-describedby={`session-row-meta-${session.id}`}
               className={cn(
                 sidebarRowClass, sidebarRowPaddingClass, 'shrink-0',
                 activeSessionId === session.id
@@ -123,6 +124,7 @@ export default function SessionSidebar({
               <span className={sidebarTitleClass}>
                 {session.title || 'Untitled'}
               </span>
+              <span id={`session-row-meta-${session.id}`} hidden>{sidebarRowTooltip(session.messageCount, timeAgo)}</span>
               <div
                 role="button"
                 tabIndex={0}
@@ -133,7 +135,7 @@ export default function SessionSidebar({
                     onDeleteSession(e as unknown as React.MouseEvent, session.id)
                   }
                 }}
-                className={cn(sidebarTrashClass, 'hidden group-hover:inline-flex group-focus-within:inline-flex')}
+                className={cn(sidebarTrashClass, 'sidebar-row-action inline-flex')}
                 title="Delete conversation"
                 aria-label={`Delete ${session.title || 'conversation'}`}
               >

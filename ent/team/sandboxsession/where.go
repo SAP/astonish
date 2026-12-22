@@ -115,6 +115,11 @@ func IdlePausedAt(v time.Time) predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldEQ(FieldIdlePausedAt, v))
 }
 
+// PreviewGeneration applies equality check predicate on the "preview_generation" field. It's identical to PreviewGenerationEQ.
+func PreviewGeneration(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldEQ(FieldPreviewGeneration, v))
+}
+
 // CreatedBy applies equality check predicate on the "created_by" field. It's identical to CreatedByEQ.
 func CreatedBy(v uuid.UUID) predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldEQ(FieldCreatedBy, v))
@@ -768,6 +773,46 @@ func IdlePausedAtIsNil() predicate.SandboxSession {
 // IdlePausedAtNotNil applies the NotNil predicate on the "idle_paused_at" field.
 func IdlePausedAtNotNil() predicate.SandboxSession {
 	return predicate.SandboxSession(sql.FieldNotNull(FieldIdlePausedAt))
+}
+
+// PreviewGenerationEQ applies the EQ predicate on the "preview_generation" field.
+func PreviewGenerationEQ(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldEQ(FieldPreviewGeneration, v))
+}
+
+// PreviewGenerationNEQ applies the NEQ predicate on the "preview_generation" field.
+func PreviewGenerationNEQ(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldNEQ(FieldPreviewGeneration, v))
+}
+
+// PreviewGenerationIn applies the In predicate on the "preview_generation" field.
+func PreviewGenerationIn(vs ...int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldIn(FieldPreviewGeneration, vs...))
+}
+
+// PreviewGenerationNotIn applies the NotIn predicate on the "preview_generation" field.
+func PreviewGenerationNotIn(vs ...int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldNotIn(FieldPreviewGeneration, vs...))
+}
+
+// PreviewGenerationGT applies the GT predicate on the "preview_generation" field.
+func PreviewGenerationGT(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldGT(FieldPreviewGeneration, v))
+}
+
+// PreviewGenerationGTE applies the GTE predicate on the "preview_generation" field.
+func PreviewGenerationGTE(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldGTE(FieldPreviewGeneration, v))
+}
+
+// PreviewGenerationLT applies the LT predicate on the "preview_generation" field.
+func PreviewGenerationLT(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldLT(FieldPreviewGeneration, v))
+}
+
+// PreviewGenerationLTE applies the LTE predicate on the "preview_generation" field.
+func PreviewGenerationLTE(v int64) predicate.SandboxSession {
+	return predicate.SandboxSession(sql.FieldLTE(FieldPreviewGeneration, v))
 }
 
 // CreatedByEQ applies the EQ predicate on the "created_by" field.

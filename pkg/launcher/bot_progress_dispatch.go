@@ -153,8 +153,8 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	}
 	callErr = errors.Join(callErr, call.Err())
 	outcome := store.BotProgressDispatchUncertain
-	readOnly := botProgressReadOnly(ctx, t, args)
-	if readOnly {
+	pinnedRead := botProgressPinnedRead(t, args)
+	if botProgressReadOnly(ctx, t, args) {
 		outcome = store.BotProgressDispatchSettled
 	}
 	evidence := ""
@@ -188,11 +188,12 @@ func (b *botFactoryBinding) progressTool(ctx botBoundToolContext, t botRunnableT
 	// not infer nonexecution from an error or a response's status/success fields.
 	if receipt, ok := bot.TakeToolOutcome(ctx, ctx.FunctionCallID()); ok {
 		bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), receipt)
-		// A pinned read has no effect to verify: a receipt that only records a
-		// failed source access (for example a transport error from web_fetch)
-		// is not verified but leaves the read settled. A conflicting receipt or
-		// an explicitly unresolved effect is still uncertain.
-		if invocationCompleted && (receipt.ReceiptConflict || len(receipt.Unverified) != 0 || !receipt.Verified && !readOnly) {
+		// A pinned built-in read (botProgressPinnedRead, e.g. web_fetch) has no
+		// effect to verify: a receipt that only records a failed source access
+		// (a transport error) is not verified but leaves the read settled.
+		// Classifier-read tools may persist state, so they keep the strict rule.
+		// A conflicting receipt or an explicitly unresolved effect is uncertain.
+		if invocationCompleted && (receipt.ReceiptConflict || len(receipt.Unverified) != 0 || !receipt.Verified && !pinnedRead) {
 			outcome = store.BotProgressDispatchUncertain
 			evidence = ""
 		}

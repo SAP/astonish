@@ -45,6 +45,8 @@ type SandboxSession struct {
 	Pinned bool `json:"pinned,omitempty"`
 	// IdlePausedAt holds the value of the "idle_paused_at" field.
 	IdlePausedAt *time.Time `json:"idle_paused_at,omitempty"`
+	// PreviewGeneration holds the value of the "preview_generation" field.
+	PreviewGeneration int64 `json:"preview_generation,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
 	CreatedBy *uuid.UUID `json:"created_by,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
@@ -67,6 +69,8 @@ func (*SandboxSession) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case sandboxsession.FieldPinned:
 			values[i] = new(sql.NullBool)
+		case sandboxsession.FieldPreviewGeneration:
+			values[i] = new(sql.NullInt64)
 		case sandboxsession.FieldID, sandboxsession.FieldChatSessionID, sandboxsession.FieldBackend, sandboxsession.FieldContainerName, sandboxsession.FieldUpperLayerID, sandboxsession.FieldState, sandboxsession.FieldPodName, sandboxsession.FieldNodeName, sandboxsession.FieldBaseDomain:
 			values[i] = new(sql.NullString)
 		case sandboxsession.FieldIdlePausedAt, sandboxsession.FieldCreatedAt, sandboxsession.FieldUpdatedAt, sandboxsession.FieldLastActiveAt:
@@ -182,6 +186,12 @@ func (_m *SandboxSession) assignValues(columns []string, values []any) error {
 				_m.IdlePausedAt = new(time.Time)
 				*_m.IdlePausedAt = value.Time
 			}
+		case sandboxsession.FieldPreviewGeneration:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field preview_generation", values[i])
+			} else if value.Valid {
+				_m.PreviewGeneration = value.Int64
+			}
 		case sandboxsession.FieldCreatedBy:
 			if value, ok := values[i].(*sql.NullScanner); !ok {
 				return fmt.Errorf("unexpected type %T for field created_by", values[i])
@@ -293,6 +303,9 @@ func (_m *SandboxSession) String() string {
 		builder.WriteString("idle_paused_at=")
 		builder.WriteString(v.Format(time.ANSIC))
 	}
+	builder.WriteString(", ")
+	builder.WriteString("preview_generation=")
+	builder.WriteString(fmt.Sprintf("%v", _m.PreviewGeneration))
 	builder.WriteString(", ")
 	if v := _m.CreatedBy; v != nil {
 		builder.WriteString("created_by=")

@@ -40,6 +40,8 @@ const (
 	FieldPinned = "pinned"
 	// FieldIdlePausedAt holds the string denoting the idle_paused_at field in the database.
 	FieldIdlePausedAt = "idle_paused_at"
+	// FieldPreviewGeneration holds the string denoting the preview_generation field in the database.
+	FieldPreviewGeneration = "preview_generation"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
 	FieldCreatedBy = "created_by"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -68,6 +70,7 @@ var Columns = []string{
 	FieldBaseDomain,
 	FieldPinned,
 	FieldIdlePausedAt,
+	FieldPreviewGeneration,
 	FieldCreatedBy,
 	FieldCreatedAt,
 	FieldUpdatedAt,
@@ -93,6 +96,8 @@ var (
 	DefaultExposedPorts []interface{}
 	// DefaultPinned holds the default value on creation for the "pinned" field.
 	DefaultPinned bool
+	// DefaultPreviewGeneration holds the default value on creation for the "preview_generation" field.
+	DefaultPreviewGeneration int64
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -196,6 +201,11 @@ func ByPinned(opts ...sql.OrderTermOption) OrderOption {
 // ByIdlePausedAt orders the results by the idle_paused_at field.
 func ByIdlePausedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldIdlePausedAt, opts...).ToFunc()
+}
+
+// ByPreviewGeneration orders the results by the preview_generation field.
+func ByPreviewGeneration(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPreviewGeneration, opts...).ToFunc()
 }
 
 // ByCreatedBy orders the results by the created_by field.

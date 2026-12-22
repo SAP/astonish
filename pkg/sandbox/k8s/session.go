@@ -318,7 +318,7 @@ func (b *K8sBackend) buildPodManifest(spec sandbox.SessionSpec) (*corev1.Pod, er
 					},
 					Lifecycle: &corev1.Lifecycle{
 						PreStop: &corev1.LifecycleHandler{
-							Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", buildPersistUpperScript(mountUppers, "")}},
+							Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", buildPreStopPersistScript(mountUppers)}},
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -963,11 +963,15 @@ func (b *K8sBackend) StopSession(ctx context.Context, sessionID string) error {
 		return fmt.Errorf("StopSession: persist upper: %w", err)
 	}
 
-	// The upper is persisted: delete without the grace period (whose PreStop
-	// would tar it again) and wait until the pod is gone, so a resume right
-	// after creates a fresh pod instead of adopting the terminating one.
-	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(0)})
+	// The upper is persisted (and the persisted marker makes the PreStop hook
+	// a no-op): delete with a short grace period, not zero. A zero grace is a
+	// force delete, which removes the API object before the kubelet has
+	// stopped the containers, so a resume could start a second pod of the
+	// session next to the still-running old one. Then wait until the pod is
+	// gone, so a resume right after creates a fresh pod.
+	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, rec.PodName, metav1.DeleteOptions{GracePeriodSeconds: int64Ptr(stopGracePeriodSeconds)})
 	if err != nil && !apierrors.IsNotFound(err) {
+		b.clearUpperPersistedMarker(ctx, rec.PodName)
 		return fmt.Errorf("StopSession: delete pod: %w", err)
 	}
 	if err := b.waitPodGone(ctx, rec.PodName, podGoneTimeout); err != nil {
@@ -984,11 +988,32 @@ func (b *K8sBackend) StopSession(ctx context.Context, sessionID string) error {
 	return nil
 }
 
+// stopGracePeriodSeconds is the grace for deleting a pod whose upper
+// StopSession has just persisted: long enough for the kubelet to stop the
+// containers (the PreStop hook sees the persisted marker and exits).
+const stopGracePeriodSeconds = 5
+
+// upperPersistedMarker (node-local, inside the pod's overlay emptyDir) tells
+// the PreStop hook that StopSession already persisted the upper.
+const upperPersistedMarker = mountOverlay + "/.astonish-upper-persisted"
+
+// buildPreStopPersistScript persists the upper on pod termination unless
+// StopSession already did (marker present).
+func buildPreStopPersistScript(uppersPath string) string {
+	return fmt.Sprintf("[ ! -e %q ] || exit 0\n", upperPersistedMarker) + buildPersistUpperScript(uppersPath, "")
+}
+
+// clearUpperPersistedMarker re-enables the PreStop persist when the pod
+// survives a failed stop. Best effort.
+func (b *K8sBackend) clearUpperPersistedMarker(ctx context.Context, podName string) {
+	_, _ = b.execInPod(ctx, podName, sandbox.ExecSpec{Command: []string{"/bin/rm", "-f", upperPersistedMarker}})
+}
+
 func (b *K8sBackend) persistUpperTarball(ctx context.Context, podName, sessionID string) error {
 	if _, err := upperDirNameForSession(sessionID); err != nil {
 		return err
 	}
-	script := buildPersistUpperScript(mountUppers, "")
+	script := buildPersistUpperScript(mountUppers, "") + fmt.Sprintf("touch %q\n", upperPersistedMarker)
 	res, err := b.execInPod(ctx, podName, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", script}})
 	if err != nil {
 		return err

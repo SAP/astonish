@@ -135,7 +135,7 @@ var codeTurnHeartbeat = time.Minute
 // running Makefile targets are marked (resume restarts them), previews are
 // released and the session browser is reset. Used by the Pause button and
 // the idle sweep.
-func codePauseSession(ctx context.Context, pool sandbox.ToolNodePool, id, container, token string) error {
+func codePauseSession(ctx context.Context, pool sandbox.ToolNodePool, gens previewGenerationBumper, id, container, token string) error {
 	backend := pool.GetBackend()
 	if st, err := backend.SessionState(ctx, id); err == nil && st == sandbox.SessionStateRunning {
 		codeMarkResumeTargets(ctx, backend, id, token)
@@ -143,7 +143,7 @@ func codePauseSession(ctx context.Context, pool sandbox.ToolNodePool, id, contai
 	if err := backend.StopSession(ctx, id); err != nil {
 		return err
 	}
-	releaseCodePreviews(id, container, false)
+	releaseCodePreviewsDurable(ctx, gens, id, container, false)
 	if shared := sandbox.SessionDialBackend(backend.Kind()); shared != nil {
 		sandbox.ResetSessionBrowser(shared, id)
 	}
@@ -160,11 +160,16 @@ func codeApplyIdlePause(resp *CodeSessionResponse, rec *store.SandboxSession) {
 		return
 	}
 	var p codeIdlePause
-	if v, ok := codeIdlePaused.Load(resp.ID); ok {
-		p = v.(codeIdlePause)
-	} else if rec != nil && rec.IdlePausedAt != nil {
+	switch v, ok := codeIdlePaused.Load(resp.ID); {
+	case rec != nil && rec.IdlePausedAt != nil:
 		p = codeIdlePause{At: *rec.IdlePausedAt, Limit: codeIdleLimit}
-	} else {
+		if ok && v.(codeIdlePause).Limit > 0 {
+			p.Limit = v.(codeIdlePause).Limit
+		}
+	case ok && rec == nil:
+		// Stores without the column (no row given): the in-memory record.
+		p = v.(codeIdlePause)
+	default:
 		return
 	}
 	resp.PausedReason = "idle"
@@ -242,7 +247,11 @@ func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error)
 			pool.SetSessionScope(id, t.OrgSlug, t.TeamSlug)
 		}
 		pctx, cancel := context.WithTimeout(ctx, codeProvisionTimeout)
-		err = codePauseSession(pctx, pool, id, rec.ContainerName, "")
+		var gens previewGenerationBumper
+		if g, ok := t.Sandbox.(previewGenerationBumper); ok {
+			gens = g
+		}
+		err = codePauseSession(pctx, pool, gens, id, rec.ContainerName, "")
 		cancel()
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("pause %s: %w", id, err))
@@ -259,16 +268,14 @@ func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error)
 
 // codeSetIdlePausedAt records (at != nil) or clears the idle-pause time on
 // the session's sandbox row. Best effort.
+// It writes only that column (store.SandboxIdlePauseStore): a whole-row Put
+// here could overwrite a resume that another replica committed meanwhile.
 func codeSetIdlePausedAt(ctx context.Context, st store.SandboxSessionStore, id string, at *time.Time) {
-	if st == nil {
+	idle, ok := st.(store.SandboxIdlePauseStore)
+	if !ok {
 		return
 	}
-	rec, err := st.Get(ctx, id)
-	if err != nil || rec == nil || (rec.IdlePausedAt == nil && at == nil) {
-		return
-	}
-	rec.IdlePausedAt = at
-	if err := st.Put(ctx, rec); err != nil {
+	if err := idle.SetIdlePausedAt(ctx, id, at); err != nil {
 		slog.Debug("code idle: record pause", "session", id, "error", err)
 	}
 }
@@ -277,11 +284,8 @@ func codeSetIdlePausedAt(ctx context.Context, st store.SandboxSessionStore, id s
 func codeClearIdlePause(r *http.Request, id string) {
 	codeIdlePaused.Delete(id)
 	if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
-		if rec, err := reg.GetSession(id); err == nil && rec != nil && rec.IdlePausedAt != nil {
-			rec.IdlePausedAt = nil
-			if err := reg.PutSession(rec); err != nil {
-				slog.Debug("code idle: clear pause", "session", id, "error", err)
-			}
+		if err := reg.SetIdlePausedAt(r.Context(), id, nil); err != nil {
+			slog.Debug("code idle: clear pause", "session", id, "error", err)
 		}
 	}
 }

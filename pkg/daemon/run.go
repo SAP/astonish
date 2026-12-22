@@ -1149,6 +1149,10 @@ func Run(cfg RunConfig) error {
 		if limit := codeCloudIdleLimit(appCfg); limit > 0 {
 			api.SetCodeCloudIdleLimit(limit)
 		}
+		// Preview links are signed with a key derived from the platform JWT
+		// secret, resolved like the auth layer (config, then environment), so
+		// every replica accepts links the others issue.
+		api.SetCodePreviewSecret(appCfg.Storage.Auth.GetJWTSecret())
 	}
 	if daemonMode != config.DaemonModeAPI && appCfg.Features.IsCodeCloudEnabled() {
 		logger.Printf("[code-cloud] enabled (feature flag code_cloud)")

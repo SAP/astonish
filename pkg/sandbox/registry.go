@@ -260,6 +260,25 @@ func (r *SessionRegistry) importLegacyIfNeeded(dataDir string) error {
 // Public API (preserved from the pre-cutover implementation)
 // --------------------------------------------------------------------------
 
+// SetIdlePausedAt records or clears the Code Cloud idle pause on the
+// session's row without rewriting the rest of it (see
+// store.SandboxIdlePauseStore). Stores without the capability are skipped.
+func (r *SessionRegistry) SetIdlePausedAt(ctx context.Context, sessionID string, at *time.Time) error {
+	if st, ok := r.storeForSession(sessionID).(store.SandboxIdlePauseStore); ok {
+		return st.SetIdlePausedAt(ctx, sessionID, at)
+	}
+	return nil
+}
+
+// BumpPreviewGeneration increments the session's durable preview revocation
+// counter (see store.SandboxPreviewGenerationStore).
+func (r *SessionRegistry) BumpPreviewGeneration(ctx context.Context, sessionID string) (int64, error) {
+	if st, ok := r.storeForSession(sessionID).(store.SandboxPreviewGenerationStore); ok {
+		return st.BumpPreviewGeneration(ctx, sessionID)
+	}
+	return 0, fmt.Errorf("sandbox session store has no preview generation")
+}
+
 // Put registers a session-to-container mapping.
 func (r *SessionRegistry) Put(sessionID, containerName, templateName string) error {
 	if sessionID == "" {

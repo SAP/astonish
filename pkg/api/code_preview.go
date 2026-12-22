@@ -70,12 +70,37 @@ func previewSigningKey() []byte {
 		if _, err := rand.Read(previewKey); err != nil {
 			panic(fmt.Sprintf("preview key: %v", err))
 		}
+		slog.Warn("Code Cloud previews use a process-random signing key (no JWT secret): preview links work only on the replica that issued them")
 	})
 	return previewKey
 }
 
+// codePreviewSecret is the platform JWT secret installed at startup
+// (SetCodePreviewSecret). It is resolved like the auth layer resolves it:
+// storage.auth.jwt_secret first, then ASTONISH_JWT_SECRET.
+var codePreviewSecret struct {
+	sync.RWMutex
+	value string
+}
+
+// SetCodePreviewSecret installs the cluster-wide secret preview tokens are
+// derived from. Call it before serving; the key is fixed on first use.
+func SetCodePreviewSecret(secret string) {
+	codePreviewSecret.Lock()
+	codePreviewSecret.value = strings.TrimSpace(secret)
+	codePreviewSecret.Unlock()
+}
+
 // codePreviewSharedSecret is the cluster-wide JWT secret (replaced in tests).
-var codePreviewSharedSecret = func() string { return strings.TrimSpace(os.Getenv("ASTONISH_JWT_SECRET")) }
+var codePreviewSharedSecret = func() string {
+	codePreviewSecret.RLock()
+	v := codePreviewSecret.value
+	codePreviewSecret.RUnlock()
+	if v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("ASTONISH_JWT_SECRET"))
+}
 
 type previewClaims struct {
 	Session string `json:"s"`
@@ -113,10 +138,83 @@ func observePreviewGeneration(sessionID string, gen uint64) {
 	}
 }
 
-// RevokeCodePreviews invalidates all preview tokens/cookies of a session.
+// RevokeCodePreviews invalidates all preview tokens/cookies of a session on
+// this replica. Pause also bumps the durable counter on the session row
+// (releaseCodePreviews), which the other replicas read.
 func RevokeCodePreviews(sessionID string) {
 	v, _ := previewGenerations.LoadOrStore(sessionID, new(atomic.Uint64))
 	v.(*atomic.Uint64).Add(1)
+	codePreviewDurableGens.Delete(sessionID)
+}
+
+// previewGenerationBumper is the durable revocation counter (the session's
+// sandbox row): *sandbox.SessionRegistry and the team session store.
+type previewGenerationBumper interface {
+	BumpPreviewGeneration(ctx context.Context, sessionID string) (int64, error)
+}
+
+// codePreviewGenerationStore resolves a team's sandbox session store for the
+// durable preview generation (replaced in tests). Nil without a platform
+// backend (personal mode: one process, the in-memory counter is enough).
+var codePreviewGenerationStore = func(ctx context.Context, org, team string) store.SandboxSessionStore {
+	if org == "" || team == "" {
+		return nil
+	}
+	provider, ok := getPlatformBackend().(store.SandboxSessionProvider)
+	if !ok || provider == nil {
+		return nil
+	}
+	return provider.SandboxSessionsForTeam(ctx, org, team)
+}
+
+// codePreviewDurableTTL bounds how long a replica trusts its cached copy of a
+// session's durable preview generation: a pause on another replica revokes
+// links here within this time.
+const codePreviewDurableTTL = 3 * time.Second
+
+type codePreviewDurableGen struct {
+	gen    uint64
+	exists bool
+	at     time.Time
+}
+
+var codePreviewDurableGens sync.Map // sessionID -> codePreviewDurableGen
+
+// durablePreviewGeneration returns the session row's preview generation and
+// whether the row exists. ok is false when no durable store is available.
+func durablePreviewGeneration(ctx context.Context, org, team, sessionID string) (gen uint64, exists, ok bool) {
+	if v, hit := codePreviewDurableGens.Load(sessionID); hit {
+		if c := v.(codePreviewDurableGen); time.Since(c.at) < codePreviewDurableTTL {
+			return c.gen, c.exists, true
+		}
+	}
+	st := codePreviewGenerationStore(ctx, org, team)
+	if st == nil {
+		return 0, false, false
+	}
+	rec, err := st.Get(ctx, sessionID)
+	if err != nil {
+		return 0, false, false
+	}
+	c := codePreviewDurableGen{exists: rec != nil, at: time.Now()}
+	if rec != nil && rec.PreviewGeneration > 0 {
+		c.gen = uint64(rec.PreviewGeneration)
+	}
+	codePreviewDurableGens.Store(sessionID, c)
+	return c.gen, c.exists, true
+}
+
+// currentPreviewGeneration is the highest of the local and durable counters.
+// A durable store that no longer has the session (deleted) revokes it.
+func currentPreviewGeneration(ctx context.Context, c previewClaims) (uint64, bool) {
+	gen := previewGeneration(c.Session)
+	if d, exists, ok := durablePreviewGeneration(ctx, c.Org, c.Team, c.Session); ok {
+		if !exists {
+			return 0, false
+		}
+		gen = max(gen, d)
+	}
+	return gen, true
 }
 
 func previewSign(payload []byte) []byte {
@@ -133,7 +231,7 @@ func issuePreviewToken(sessionID, hostname, userID string, ttl time.Duration) st
 // issueScopedPreviewToken signs c (session, host, user and tenant scope).
 func issueScopedPreviewToken(c previewClaims, ttl time.Duration) string {
 	c.Host = strings.ToLower(c.Host)
-	c.Gen = previewGeneration(c.Session)
+	c.Gen, _ = currentPreviewGeneration(context.Background(), c)
 	c.Exp = time.Now().Add(ttl).Unix()
 	payload, _ := json.Marshal(c)
 	enc := base64.RawURLEncoding
@@ -166,11 +264,16 @@ func parsePreviewToken(tok, hostname string) (previewClaims, bool) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return none, false
 	}
-	// Generations are per replica (bumped by pause/delete on the replica
-	// that handled them). A token minted by another replica may carry a
-	// higher one: accept it and catch up, so older tokens are then refused
-	// here too. A lower generation is always refused.
-	if c.Session == "" || c.Host != strings.ToLower(hostname) || time.Now().Unix() >= c.Exp || c.Gen < previewGeneration(c.Session) {
+	if c.Session == "" || c.Host != strings.ToLower(hostname) || time.Now().Unix() >= c.Exp {
+		return none, false
+	}
+	// The revocation generation is durable on the session row (pause bumps
+	// it on whichever replica handled it), cached here for a few seconds,
+	// plus this replica's counter. A token minted by another replica may
+	// carry a higher one: accept it and catch up. A lower one is refused,
+	// and so is a session whose row is gone (deleted).
+	current, live := currentPreviewGeneration(context.Background(), c)
+	if !live || c.Gen < current {
 		return none, false
 	}
 	observePreviewGeneration(c.Session, c.Gen)
@@ -528,15 +631,30 @@ func closeCodePreviewTransports(sessionID string, port int) {
 // revocation counter is dropped too: the hosts are gone and session IDs are
 // never reused, so no token can become valid again.
 func releaseCodePreviews(sessionID, container string, deleted bool) {
+	releaseCodePreviewsDurable(context.Background(), nil, sessionID, container, deleted)
+}
+
+// releaseCodePreviewsDurable also bumps the durable counter on the session
+// row (gens), so every replica refuses the old tokens and cookies, not only
+// this one. Deleted sessions need no bump: their row is gone, which revokes.
+func releaseCodePreviewsDurable(ctx context.Context, gens previewGenerationBumper, sessionID, container string, deleted bool) {
 	if container != "" {
 		GetSubdomainRouter().UnregisterAllForContainer(container)
 	}
 	closeCodePreviewTransports(sessionID, 0)
+	codePreviewDurableGens.Delete(sessionID)
 	if deleted {
 		previewGenerations.Delete(sessionID)
 		return
 	}
 	RevokeCodePreviews(sessionID)
+	if gens != nil {
+		if gen, err := gens.BumpPreviewGeneration(ctx, sessionID); err != nil {
+			slog.Warn("code preview: durable revocation", "session", sessionID, "error", err)
+		} else {
+			observePreviewGeneration(sessionID, uint64(gen))
+		}
+	}
 }
 
 // dialCodePreviewPort opens a byte stream to 127.0.0.1:port inside the

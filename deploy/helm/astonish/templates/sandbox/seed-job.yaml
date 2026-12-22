@@ -4,8 +4,9 @@
 #
 # Runs on post-install AND post-upgrade. Idempotent per image: @base records
 # the image it was seeded from (@base/.seeded-from) and a changed
-# sandbox.image reseeds it (staged, then swapped in; the previous tree stays
-# as @base.prev for sessions still running on it).
+# sandbox.image reseeds it. @base is a symlink to an immutable version
+# directory under @base.d/, replaced atomically; the newest
+# sandbox.seed.keepVersions versions are kept for running sessions.
 #
 # hook-delete-policy: the previous hook Job is deleted before the new
 # one is created, and a successful Job is cleaned up after completion
@@ -43,20 +44,29 @@ spec:
             - |
               set -eu
               L=/mnt/astonish-layers
-              DEST=$L/@base/rootfs
               IMAGE={{ include "astonish.sandbox.image" . | quote }}
-              STAMP=$L/@base/.seeded-from
-              # @base follows the sandbox image: an unchanged image is a
-              # no-op; a new image reseeds. The new tree is staged next to
-              # @base and swapped in with renames, so running sessions keep
-              # the previous tree (kept as @base.prev until the next swap).
-              if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$IMAGE" ]; then
+              # @base is a symlink to an immutable version directory
+              # (@base.d/<id>). A new image is extracted into a new version and
+              # the link is replaced with one rename (mv -T), so @base never
+              # disappears. Running sessions keep the version their overlay
+              # was composed from; the newest versions are kept
+              # (sandbox.seed.keepVersions) so those lowers stay in place.
+              if [ "$(cat "$L/@base/.seeded-from" 2>/dev/null)" = "$IMAGE" ] && [ -n "$(ls -A "$L/@base/rootfs" 2>/dev/null)" ]; then
                 echo "astonish-seed: @base already seeded from $IMAGE; nothing to do"
                 exit 0
               fi
+              mkdir -p "$L/@base.d"
+              # Adopt a pre-symlink @base directory (and its old @base.prev).
+              if [ -d "$L/@base" ] && [ ! -L "$L/@base" ]; then
+                mv -T "$L/@base" "$L/@base.d/legacy-$(date +%s)"
+                ln -s "$(ls -1t "$L/@base.d" | head -1 | sed 's|^|@base.d/|')" "$L/@base"
+              fi
+              [ ! -d "$L/@base.prev" ] || mv -T "$L/@base.prev" "$L/@base.d/legacy-prev-$(date +%s)"
               echo "astonish-seed: seeding @base from $IMAGE"
-              STAGE=$L/@base.staging
-              rm -rf "$STAGE"
+              # No "$$": the kubelet rewrites "$$" in container args to "$".
+              V="v$(date +%s)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
+              STAGE="$L/@base.d/.staging-$V"
+              rm -rf "$L/@base.d"/.staging-*
               mkdir -p "$STAGE/rootfs"
               cd /
               tar --numeric-owner --xattrs --acls \
@@ -65,12 +75,15 @@ spec:
                   --exclude=./var/astonish \
                   -cf - . | tar -xf - -C "$STAGE/rootfs"
               printf '%s\n' "$IMAGE" > "$STAGE/.seeded-from"
-              if [ -d "$L/@base" ]; then
-                rm -rf "$L/@base.prev"
-                mv "$L/@base" "$L/@base.prev"
-              fi
-              mv "$STAGE" "$L/@base"
-              echo "astonish-seed: done"
+              mv -T "$STAGE" "$L/@base.d/$V"
+              ln -sfn "@base.d/$V" "$L/@base.next"
+              mv -T "$L/@base.next" "$L/@base"
+              # Keep the newest versions; never the one @base points to.
+              current="$(readlink "$L/@base")"
+              ls -1t "$L/@base.d" | grep -v '^\.staging-' | tail -n +{{ add1 (int .Values.sandbox.seed.keepVersions) }} | while read -r old; do
+                [ "@base.d/$old" = "$current" ] || rm -rf "$L/@base.d/$old"
+              done
+              echo "astonish-seed: done ($current)"
           volumeMounts:
             - name: layers
               mountPath: /mnt/astonish-layers

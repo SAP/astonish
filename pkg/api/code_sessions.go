@@ -511,7 +511,11 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	container := codeContainerName(r, m.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
 	defer cancel()
-	if err := codePauseSession(ctx, pool, m.ID, container, codeSessionToken(r, m.ID)); err != nil {
+	var gens previewGenerationBumper
+	if reg, err := sandboxSessionRegistryForRequest(r); err == nil && reg != nil {
+		gens = reg
+	}
+	if err := codePauseSession(ctx, pool, gens, m.ID, container, codeSessionToken(r, m.ID)); err != nil {
 		respondError(w, http.StatusInternalServerError, "pause: "+err.Error())
 		return
 	}
@@ -546,6 +550,9 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeStartup.forget(m.ID)
+	// Clear again: an idle sweep that paused the session just before this
+	// resume may have recorded its pause after the first clear.
+	codeClearIdlePause(r, m.ID)
 	codeActivity.Delete(m.ID)
 	codeTouchActivity(r, m.ID)
 	bootstrap := "none"

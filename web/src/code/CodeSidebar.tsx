@@ -154,7 +154,7 @@ export default function CodeSidebar({
               aria-label="Import repository"
               title="Import repository"
               onClick={() => onNavigate(buildPath('code', { subView: 'import' }))}
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Plus className="size-3.5" aria-hidden />
             </button>
@@ -222,7 +222,7 @@ export default function CodeSidebar({
               aria-label="New session"
               title="New session"
               onClick={() => onNavigate(buildPath('code'))}
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Plus className="size-3.5" aria-hidden />
             </button>

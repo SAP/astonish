@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
@@ -236,5 +237,32 @@ func TestBotWebFetchTransportFailureSettlesProgress(t *testing.T) {
 	}
 	if p.outcome != store.BotProgressDispatchSettled {
 		t.Fatalf("failed read left the dispatch %q", p.outcome)
+	}
+}
+
+// The failed-read exemption is limited to pinned built-in reads. A
+// classifier-read tool (which may persist state) whose receipt is unverified
+// still leaves the dispatch uncertain.
+func TestBotClassifierReadUnverifiedReceiptStaysUncertain(t *testing.T) {
+	p := &recoveryDispatch{}
+	b := progressBindingForTest(&p.progressDispatchProbe)
+	b.owner = bot.WithProgressDispatch(b.owner, p)
+	identity := execution.BotRunIdentity{BotID: uuid.New(), RunID: uuid.New(), Version: 1, ActorID: uuid.NewString(), OrgSlug: "org", TeamSlug: "team"}
+	policy, err := execution.NewRunPolicy(execution.RunPolicySpec{Identity: identity, Level: execution.AutonomyScoped, ToolExecutionMode: execution.ToolExecutionTrusted, AllowedTools: []string{"browser_evaluate"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.owner = execution.WithRunPolicy(execution.WithBotRunIdentity(b.owner, identity), policy)
+	b.owner = agent.WithBotPolicyRuntime(b.owner, agent.BotPolicyRuntime{Classifier: botFactoryTestClassifier{}})
+	ctx := botBoundToolContext{Context: progressCallContext{base: b.owner}, owner: b.owner}
+	_, _ = b.progressTool(ctx, progressNamedTool{name: "browser_evaluate"}, map[string]any{"expression": "document.title"}, func(c tool.Context, _ any) (map[string]any, error) {
+		bot.RecordToolOutcome(c, c.FunctionCallID(), bot.ToolOutcome{})
+		return map[string]any{"result": "x"}, nil
+	})
+	if err := b.progress.boundary(b.owner); err == nil {
+		t.Fatal("unverified classifier-read receipt settled the dispatch")
+	}
+	if p.outcome != store.BotProgressDispatchUncertain {
+		t.Fatalf("outcome=%q, want uncertain", p.outcome)
 	}
 }

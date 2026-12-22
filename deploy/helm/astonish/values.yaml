@@ -234,6 +234,11 @@ sandbox:
   seed:
     enabled: true
     backoffLimit: 6
+    # Versions of @base kept on the layers PVC after a reseed (the current
+    # one included). Sessions composed from an older version keep using it;
+    # a session paused across more upgrades than this resumes on the
+    # current @base (its saved upper is replayed onto the new lower).
+    keepVersions: 3
     resources:
       requests:
         cpu: 100m

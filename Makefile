@@ -920,8 +920,8 @@ push-all-dev-fast: push-dev-fast push-sandbox-base-dev-fast push-sandbox-openshe
 #     sandbox session pods come and go, so without a container using it the
 #     kubelet image GC deletes the sandbox image under disk pressure and new
 #     sessions fail with ErrImagePull (nothing can pull it back). After a
-#     successful deploy, older astonish-local tags and the build cache are
-#     removed.
+#     successful deploy, older astonish-local tags and build cache older
+#     than 24h are removed.
 #   ttl — push to ttl.sh (anonymous, ephemeral registry; the tag is the TTL,
 #     max 24h) under a unique path, for multi-node or remote clusters:
 #     ttl.sh/astonish-<dev-id>-<git-sha>-<epoch>/{astonish,astonish-sandbox-base}:24h
@@ -1086,7 +1086,7 @@ k8s-local-files-secrets: k8s-local-check
 	fi
 
 # Helm install/upgrade using the last pushed images (run k8s-local-images first).
-k8s-local-deploy: k8s-local-check
+k8s-local-deploy: k8s-local-check k8s-local-files-secrets
 	@test -f $(K8S_LOCAL_STATE)/images.env || { echo "ERROR: no built images; run 'make k8s-local-images' (or k8s-local-up)"; exit 1; }
 	@ls deploy/helm/astonish/charts/*.tgz >/dev/null 2>&1 || helm dependency build deploy/helm/astonish
 	@set -e; . ./$(K8S_LOCAL_STATE)/images.env; \
@@ -1125,7 +1125,7 @@ k8s-local-prune-images:
 	for ref in $$(docker --context $(K8S_LOCAL_DOCKER_CONTEXT) images --format '{{.Repository}}:{{.Tag}}' | grep -E '^astonish-local/(astonish|astonish-sandbox-base):' | grep -v ":$$K8S_LOCAL_TAG$$"); do \
 		docker --context $(K8S_LOCAL_DOCKER_CONTEXT) rmi $$ref >/dev/null 2>&1 && echo "Removed old image $$ref" || true; \
 	done; \
-	docker --context $(K8S_LOCAL_DOCKER_CONTEXT) builder prune -af >/dev/null 2>&1 || true
+	docker --context $(K8S_LOCAL_DOCKER_CONTEXT) builder prune -f --filter until=24h >/dev/null 2>&1 || true
 
 # Publish the API on macOS localhost via a k3s servicelb LoadBalancer Service
 # (deploy/local/api-localhost.yaml); colima forwards the VM port to localhost.

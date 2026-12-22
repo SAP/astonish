@@ -55,6 +55,11 @@ func (SandboxSession) Fields() []ent.Field {
 		field.Time("idle_paused_at").
 			Optional().
 			Nillable(),
+		// preview_generation is the Code Cloud preview revocation counter.
+		// Pause bumps it; every replica refuses preview tokens and cookies
+		// minted with a lower value.
+		field.Int64("preview_generation").
+			Default(0),
 		field.UUID("created_by", uuid.UUID{}).
 			Optional().
 			Nillable(),

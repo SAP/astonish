@@ -1272,6 +1272,7 @@ var (
 		{Name: "base_domain", Type: field.TypeString, Nullable: true},
 		{Name: "pinned", Type: field.TypeBool, Default: false},
 		{Name: "idle_paused_at", Type: field.TypeTime, Nullable: true},
+		{Name: "preview_generation", Type: field.TypeInt64, Default: 0},
 		{Name: "created_by", Type: field.TypeUUID, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
 		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
@@ -1291,7 +1292,7 @@ var (
 			{
 				Name:    "sandboxsession_state_last_active_at",
 				Unique:  false,
-				Columns: []*schema.Column{SandboxSessionsColumns[7], SandboxSessionsColumns[17]},
+				Columns: []*schema.Column{SandboxSessionsColumns[7], SandboxSessionsColumns[18]},
 			},
 			{
 				Name:    "sandboxsession_upper_layer_id",

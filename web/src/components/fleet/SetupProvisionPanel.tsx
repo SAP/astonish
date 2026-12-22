@@ -37,7 +37,7 @@ export default function SetupProvisionPanel({
       {onOpenChat && (
         <button
           onClick={onOpenChat}
-          className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-white"
+          className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground"
         >
           <ExternalLink size={12} /> Continue in guided setup (chat)
         </button>

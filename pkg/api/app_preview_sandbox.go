@@ -31,20 +31,21 @@ window.onerror = function(msg, src, line, col, err) {
 // It contains the styles, DOM, and the application bootstrap script.
 const sandboxHTMLBody = `
 <style type="text/tailwindcss">
-  /* Astonish App Canvas — light + dark × brand pack. Defaults = Nova dark;
+  /* Astonish App Canvas — light + dark × brand pack. Defaults = Neutral dark;
      parent postMessage { type:'theme', mode, pack, tokens } overrides CSS vars.
-     Generated apps use: bg-surface, text-app, border-app-border, bg-brand, … */
+     Generated apps use: bg-surface, text-app, border-app-border, bg-brand text-on-brand, … */
   @theme {
-    --color-app-canvas: #160b1f;
-    --color-surface: #1d0f28;
-    --color-surface-2: #100816;
-    --color-app: #fceef7;
-    --color-app-muted: #b49bc3;
-    --color-app-border: rgba(240, 220, 255, 0.10);
-    --color-brand: #ff6b9d;
-    --color-brand-strong: #ffb86b;
-    --color-accent3: #b478ff;
-    --color-chart-grid: #3d2450;
+    --color-app-canvas: #0f0f11;
+    --color-surface: #1f1f21;
+    --color-surface-2: #252527;
+    --color-app: #ececed;
+    --color-app-muted: #a0a0a6;
+    --color-app-border: rgba(255, 255, 255, 0.10);
+    --color-brand: #ececed;
+    --color-brand-strong: #c8c8cc;
+    --color-accent3: #8e8e93;
+    --color-chart-grid: #2c2c2e;
+    --color-on-brand: #0f0f11;
     --color-danger: #fca5a5;
     --color-danger-soft: rgba(239, 68, 68, 0.15);
     --color-danger-border: rgba(248, 113, 113, 0.35);
@@ -59,9 +60,18 @@ const sandboxHTMLBody = `
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-  body { padding: 16px; color: var(--color-app, #fceef7); }
-  /* Canvas color comes from tokens (applyAppCanvas). Defaults match Nova dark. */
-  html { background: var(--color-app-canvas, #160b1f) !important; }
+  body { padding: 16px; color: var(--color-app, #ececed); }
+  /* Canvas color comes from tokens (applyAppCanvas). Defaults match Neutral dark. */
+  html { background: var(--color-app-canvas, #0f0f11) !important; }
+  /* Legacy apps wrote bg-brand text-white; with monochrome packs the brand fill can be
+     near-white, so keep their text readable via the pack's on-brand color. */
+  .bg-brand.text-white,
+  .bg-brand .text-white { color: var(--color-on-brand, #ffffff) !important; }
+  /* Bare brand fills (no text class) would inherit body text = brand color under
+     monochrome packs; give them the on-brand color. Covers opacity variants too. */
+  .bg-brand:not([class*="text-"]),
+  [class*="bg-brand/"]:not([class*="text-"]),
+  [class*="bg-brand/"].text-white { color: var(--color-on-brand, #ffffff); }
   #root { min-height: 20px; }
   /* Force the component's outermost element to be transparent so the App Canvas
      background shows through. LLMs frequently generate bg-gray-950, bg-black,
@@ -138,7 +148,7 @@ const sandboxHTMLBody = `
   /**
    * Apply App Canvas tokens for brand pack + light/dark mode.
    * Brand keys: canvas, surface, surface2, app, appMuted, appBorder,
-   *             brand, brandStrong, accent3, chartGrid
+   *             brand, brandStrong, accent3, chartGrid, onBrand
    * Semantic: danger, dangerSoft, dangerBorder, warning*, success*
    * Maps onto --color-* vars used by Tailwind @theme utilities.
    */
@@ -162,6 +172,7 @@ const sandboxHTMLBody = `
       brandStrong: '--color-brand-strong',
       accent3: '--color-accent3',
       chartGrid: '--color-chart-grid',
+      onBrand: '--color-on-brand',
       danger: '--color-danger',
       dangerSoft: '--color-danger-soft',
       dangerBorder: '--color-danger-border',

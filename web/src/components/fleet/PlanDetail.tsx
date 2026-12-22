@@ -363,7 +363,7 @@ export default function PlanDetail({ planKey, onNavigate, onRefresh, theme }: Pl
 function PlanActions({ isDuplicating, isDeleting, onLaunch, onDuplicate, onDelete }: { isDuplicating: boolean; isDeleting: boolean; onLaunch: () => void; onDuplicate: () => void; onDelete: () => void }) {
   return (
     <div className="flex items-center gap-2 flex-wrap justify-end">
-      <button onClick={onLaunch} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-white transition-colors">
+      <button onClick={onLaunch} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-colors">
         <Play size={12} /> Launch
       </button>
       <button onClick={onDuplicate} disabled={isDuplicating} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg hover:bg-white/10 transition-colors disabled:opacity-50" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-color)' }}>
@@ -593,7 +593,7 @@ function LaunchDialog({ planName, message, isLaunching, onMessage, onCancel, onL
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button onClick={onCancel} className="px-4 py-2 text-sm rounded-lg hover:bg-white/5" style={{ color: 'var(--text-secondary)' }}>Cancel</button>
-            <button onClick={onLaunch} disabled={isLaunching} className="px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-white rounded-lg disabled:opacity-50">{isLaunching ? 'Launching...' : 'Launch'}</button>
+            <button onClick={onLaunch} disabled={isLaunching} className="px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg disabled:opacity-50">{isLaunching ? 'Launching...' : 'Launch'}</button>
           </div>
         </div>
       </div>

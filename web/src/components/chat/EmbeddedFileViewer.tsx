@@ -175,7 +175,7 @@ export default function EmbeddedFileViewer({ artifact, sessionId, onOpenInPanel,
         className="flex items-center gap-2.5 px-3 py-2"
         style={{
           borderBottom: '1px solid var(--border-color)',
-          background: 'var(--bg-secondary)',
+          background: 'var(--header-background)',
         }}
       >
         {/* File icon */}

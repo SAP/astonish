@@ -302,10 +302,10 @@ function BrandThemeSection() {
   return (
     <Card className="border-border bg-card shadow-sm">
       <CardHeader>
-        <CardTitle className="text-base">Default brand theme</CardTitle>
+        <CardTitle className="text-base">Default theme</CardTitle>
         <CardDescription>
-          Instance-wide color pack for the login screen and for users who have not chosen a personal theme.
-          Each user can override this under Personal → General. Light/dark mode is separate (header toggle).
+          Instance-wide color theme for the login screen and for users who have not chosen a personal theme.
+          Neutral (clean monochrome) is the product default when none is set. Each user can override this under Personal → General. Light/dark mode is separate (header toggle).
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">

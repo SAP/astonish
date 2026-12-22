@@ -53,8 +53,7 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center gap-8 px-6 py-12 animate-in fade-in-0 slide-in-from-bottom-2 duration-500">
         <div className="flex flex-col items-center gap-4 text-center">
           <div className="relative">
-            <div className="absolute inset-0 rounded-2xl bg-primary/25 blur-xl" aria-hidden />
-            <div className="relative flex size-14 items-center justify-center rounded-2xl bg-primary/15 text-primary ring-1 ring-primary/20 shadow-[var(--shadow-elevated)]">
+            <div className="relative flex size-14 items-center justify-center rounded-2xl bg-secondary text-foreground ring-1 ring-[color:var(--border)]">
               <Cloud className="size-7" aria-hidden />
             </div>
           </div>

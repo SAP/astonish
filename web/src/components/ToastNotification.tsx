@@ -16,8 +16,8 @@ export default function ToastNotification({ toast, onDismiss }: ToastNotificatio
           toast.type === 'error' 
             ? 'bg-red-500/90 text-white' 
             : toast.type === 'info'
-              ? 'bg-gradient-to-r from-primary to-[var(--brand-strong)] text-primary-foreground'
-              : 'bg-gradient-to-r from-emerald-500/90 to-teal-500/90 text-white'
+              ? 'bg-popover text-foreground border border-[color:var(--border)] shadow-[var(--shadow-elevated)]'
+              : 'bg-emerald-600 text-white'
         } ${toast.persistent ? 'cursor-pointer hover:scale-[1.02] transition-transform' : ''}`}
         style={{ minWidth: '280px' }}
         onClick={() => toast.persistent && toast.action ? toast.action.onClick() : undefined}

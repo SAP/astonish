@@ -460,7 +460,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
       case 0:
         return (
           <div className="text-center">
-            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gradient-to-br from-primary to-[var(--accent3)] mb-6"><Sparkles size={40} className="text-white" /></div>
+            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-secondary mb-6"><Sparkles size={40} className="text-foreground" /></div>
             <h1 className="text-3xl font-bold mb-4" style={{ color: 'var(--text-primary)' }}>Welcome to Astonish Studio</h1>
             <p className="text-lg mb-6 max-w-md mx-auto" style={{ color: 'var(--text-muted)' }}>Build powerful AI agents visually. Let's get you set up in just a few steps.</p>
             <div className="flex flex-col gap-3 max-w-sm mx-auto text-left p-4 rounded-lg" style={{ background: 'var(--bg-tertiary)' }}>
@@ -699,7 +699,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                   }}
                   disabled={platformInitializing || !bootstrapToken.trim() || !pgUser || !pgPassword}
                   className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-                  style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                  style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                 >
                   {platformInitializing ? (
                     <><Loader2 size={18} className="animate-spin" />Initializing Platform...</>
@@ -778,7 +778,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
               ))}
             </div>
             {error && <div className="mt-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center gap-2"><AlertCircle size={18} className="text-red-400" /><span className="text-sm text-red-400">{error}</span></div>}
-            <button onClick={handleTestConnection} disabled={isLoading || !Object.values(credentials).some(v => v)} className="mt-6 w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50" style={{ background: testSuccess ? 'var(--bg-tertiary)' : 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: testSuccess ? 'var(--text-secondary)' : 'white' }}>
+            <button onClick={handleTestConnection} disabled={isLoading || !Object.values(credentials).some(v => v)} className="mt-6 w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50" style={{ background: testSuccess ? 'var(--bg-tertiary)' : 'var(--cta-background)', color: testSuccess ? 'var(--text-secondary)' : 'var(--cta-foreground)' }}>
               {isLoading ? <><Loader2 size={18} className="animate-spin" />Testing Connection...</> : testSuccess ? <><Check size={18} />Connection Verified</> : <><Zap size={18} />Test Connection</>}
             </button>
           </div>
@@ -794,7 +794,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
               <input type="text" value={instanceName} onChange={e => setInstanceName(e.target.value)} placeholder="e.g., openai-prod, anthropic-dev" className="w-full pl-10 pr-4 py-3 rounded-lg border focus:ring-2 focus:ring-primary focus:border-transparent transition-all" style={{ background: 'var(--bg-tertiary)', borderColor: 'var(--border-color)', color: 'var(--text-primary)' }} autoFocus />
             </div>
             {error && <div className="mt-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center gap-2"><AlertCircle size={18} className="text-red-400" /><span className="text-sm text-red-400">{error}</span></div>}
-            <button onClick={handleSaveProvider} disabled={isLoading || !instanceName.trim()} className="mt-6 w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50" style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}>
+            <button onClick={handleSaveProvider} disabled={isLoading || !instanceName.trim()} className="mt-6 w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50" style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}>
               {isLoading ? <><Loader2 size={18} className="animate-spin" />Saving...</> : <><Check size={18} />Save Provider</>}
             </button>
           </div>
@@ -875,7 +875,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                               onClick={handleInstallWebServer}
                               disabled={isLoading || !webApiKey}
                               className="px-4 py-2 rounded-lg font-medium text-sm transition-all disabled:opacity-50"
-                              style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                              style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                             >
                               {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Install'}
                             </button>
@@ -888,7 +888,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                             onClick={handleInstallWebServer}
                             disabled={isLoading}
                             className="px-4 py-2 rounded-lg font-medium text-sm transition-all disabled:opacity-50"
-                            style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                            style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                           >
                             {isLoading ? <Loader2 size={16} className="animate-spin" /> : 'Install'}
                           </button>
@@ -986,7 +986,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
               onClick={handleSaveBrowser}
               disabled={isLoading || (browserEngine === 'custom' && !browserCustomPath) || (browserEngine === 'remote' && !browserRemoteHost)}
               className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-              style={{ background: browserSaved ? 'var(--bg-tertiary)' : 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: browserSaved ? 'var(--text-secondary)' : 'var(--brand-foreground)' }}
+              style={{ background: browserSaved ? 'var(--bg-tertiary)' : 'var(--cta-background)', color: browserSaved ? 'var(--text-secondary)' : 'var(--cta-foreground)' }}
             >
               {isLoading ? <><Loader2 size={18} className="animate-spin" />Saving...</> : browserSaved ? <><Check size={18} />Saved</> : <><Check size={18} />Save Browser Config</>}
             </button>
@@ -1051,7 +1051,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                     <button
                       onClick={handleSandboxInit}
                       className="w-full py-3 rounded-lg font-medium flex items-center justify-center gap-2 transition-all"
-                      style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                      style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                     >
                       <Shield size={18} />Initialize Sandbox
                     </button>
@@ -1087,7 +1087,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                     <button
                       onClick={handleSandboxInit}
                       className="w-full py-2 rounded-lg font-medium text-sm transition-all"
-                      style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                      style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                     >
                       Retry
                     </button>
@@ -1115,7 +1115,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
                   <button
                     onClick={loadSandboxStatus}
                     className="flex-1 py-2.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2 transition-all"
-                    style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}
+                    style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
                   >
                     {isLoading ? <Loader2 size={16} className="animate-spin" /> : null}
                     I've installed Incus — Retry
@@ -1160,7 +1160,7 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
         const finalProvider = getProviderInfo(selectedProvider)
         return (
           <div className="text-center">
-            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gradient-to-br from-green-500 to-emerald-400 mb-6"><Check size={40} className="text-white" /></div>
+            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-emerald-600 mb-6"><Check size={40} className="text-white" /></div>
             <h2 className="text-2xl font-bold mb-4" style={{ color: 'var(--text-primary)' }}>You're All Set!</h2>
             <p className="text-lg mb-6" style={{ color: 'var(--text-muted)' }}>Astonish Studio is ready to use.</p>
             <div className="inline-block text-left p-4 rounded-lg space-y-3 min-w-[280px]" style={{ background: 'var(--bg-tertiary)' }}>
@@ -1216,11 +1216,11 @@ export default function SetupWizard({ onComplete }: { onComplete: () => void }) 
         <div className="flex justify-between mt-8 pt-6" style={{ borderTop: '1px solid var(--border-color)' }}>
           <button onClick={goBack} disabled={step === 0 || sandboxInitializing} className="flex items-center gap-2 px-4 py-2 rounded-lg transition-all disabled:opacity-30" style={{ color: 'var(--text-secondary)' }}><ChevronLeft size={18} />Back</button>
           {isLastStep ? (
-            <button onClick={handleComplete} disabled={isLoading} className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium transition-all" style={{ background: 'linear-gradient(to right, var(--brand), var(--brand-strong))', color: 'white' }}>
+            <button onClick={handleComplete} disabled={isLoading} className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium transition-all" style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}>
               {isLoading ? <><Loader2 size={18} className="animate-spin" />Saving...</> : <><Sparkles size={18} />Get Started</>}
             </button>
           ) : (
-            <button onClick={goNext} disabled={!canProceed() || sandboxInitializing} className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium transition-all disabled:opacity-50" style={{ background: canProceed() && !sandboxInitializing ? 'linear-gradient(to right, var(--brand), var(--brand-strong))' : 'var(--bg-tertiary)', color: canProceed() && !sandboxInitializing ? 'white' : 'var(--text-muted)' }}>
+            <button onClick={goNext} disabled={!canProceed() || sandboxInitializing} className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium transition-all disabled:opacity-50" style={{ background: canProceed() && !sandboxInitializing ? 'var(--cta-background)' : 'var(--bg-tertiary)', color: canProceed() && !sandboxInitializing ? 'var(--cta-foreground)' : 'var(--text-muted)' }}>
               Continue<ChevronRight size={18} />
             </button>
           )}

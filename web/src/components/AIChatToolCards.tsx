@@ -114,7 +114,7 @@ export function ToolInstallCard({ tool, installingTool, onInstall }: ToolInstall
           <button
             onClick={handleInstallClick}
             disabled={isInstalling}
-            className="flex items-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary/90 disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
+            className="flex items-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground text-xs font-medium rounded-lg transition-colors whitespace-nowrap"
           >
             {isInstalling ? (
               <>
@@ -162,7 +162,7 @@ export function ToolInstallCard({ tool, installingTool, onInstall }: ToolInstall
             <button
               onClick={handleInstallClick}
               disabled={isInstalling}
-              className="flex-1 flex items-center justify-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary/90 disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors"
+              className="flex-1 flex items-center justify-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground text-xs font-medium rounded-lg transition-colors"
             >
               {isInstalling ? (
                 <>
@@ -192,7 +192,7 @@ export function StoreResultsPanel({ storeResults, installingTool, onInstall, onS
   const hasMore = storeResults.length > INITIAL_COUNT
   
   return (
-    <div className="bg-gradient-to-r from-primary/20 to-[var(--accent3)]/20 border border-primary/30 rounded-lg p-3 space-y-3">
+    <div className="bg-[color:var(--item-hover)] border border-[color:var(--border)] rounded-lg p-3 space-y-3">
       <div className="flex items-center gap-2 text-sm font-medium text-primary">
         <Package size={16} />
         <span>Found {storeResults.length} matching tools in store:</span>
@@ -268,7 +268,7 @@ export function InternetResultsPanel({ results, onClear, onInstall, installingTo
   }
   
   return (
-    <div className="bg-gradient-to-r from-blue-600/20 to-cyan-600/20 border border-blue-500/30 rounded-lg p-3 space-y-3">
+    <div className="bg-[color:var(--item-hover)] border border-[color:var(--border)] rounded-lg p-3 space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-medium text-blue-300">
           <Globe size={16} />

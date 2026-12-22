@@ -45,6 +45,8 @@ export type AppCanvasBrandTokens = {
   accent3: string
   /** Chart grid lines */
   chartGrid: string
+  /** Text/icon color on top of `brand` fills (primary buttons) */
+  onBrand: string
 }
 
 /**
@@ -92,6 +94,7 @@ export const APP_CANVAS_CSS_VARS = {
   brandStrong: '--color-brand-strong',
   accent3: '--color-accent3',
   chartGrid: '--color-chart-grid',
+  onBrand: '--color-on-brand',
   danger: '--color-danger',
   dangerSoft: '--color-danger-soft',
   dangerBorder: '--color-danger-border',
@@ -137,6 +140,34 @@ export const APP_CANVAS_SEMANTIC: Record<AppCanvasMode, AppCanvasSemanticTokens>
  * Align with shell tokens in index.css. Unshipped packs stay defined for enablement.
  */
 export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
+  neutral: {
+    light: {
+      canvas: '#fcfcfc',
+      surface: '#ffffff',
+      surface2: '#f4f4f5',
+      app: '#0d0d0d',
+      appMuted: '#5d5d63',
+      appBorder: 'rgba(0, 0, 0, 0.08)',
+      brand: '#0d0d0d',
+      brandStrong: '#3a3a3f',
+      accent3: '#8e8e93',
+      chartGrid: '#e5e5e7',
+      onBrand: '#ffffff',
+    },
+    dark: {
+      canvas: '#0f0f11',
+      surface: '#1f1f21',
+      surface2: '#252527',
+      app: '#ececed',
+      appMuted: '#a0a0a6',
+      appBorder: 'rgba(255, 255, 255, 0.10)',
+      brand: '#ececed',
+      brandStrong: '#c8c8cc',
+      accent3: '#8e8e93',
+      chartGrid: '#2c2c2e',
+      onBrand: '#0f0f11',
+    },
+  },
   nova: {
     light: {
       canvas: '#fdf4f7',
@@ -149,6 +180,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#f09144',
       accent3: '#9457e6',
       chartGrid: '#e8d0dc',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#160b1f',
@@ -161,6 +193,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#ffb86b',
       accent3: '#b478ff',
       chartGrid: '#3d2450',
+      onBrand: '#ffffff',
     },
   },
   ember: {
@@ -175,6 +208,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#e0a84a',
       accent3: '#a87898',
       chartGrid: '#e5d8cc',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#14100e',
@@ -187,6 +221,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#e8c070',
       accent3: '#d4a0b8',
       chartGrid: '#4a3020',
+      onBrand: '#ffffff',
     },
   },
   amethyst: {
@@ -201,6 +236,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#9b6dff',
       accent3: '#6a7cff',
       chartGrid: '#ddd0f0',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#120a1c',
@@ -213,6 +249,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#c4a0ff',
       accent3: '#7b8cff',
       chartGrid: '#352450',
+      onBrand: '#ffffff',
     },
   },
   sage: {
@@ -227,6 +264,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#8faf5a',
       accent3: '#3d8fa8',
       chartGrid: '#d0e0d8',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#0c1210',
@@ -239,6 +277,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#b5d46a',
       accent3: '#5ec8e0',
       chartGrid: '#1e4034',
+      onBrand: '#0c1210',
     },
   },
   aster: {
@@ -253,6 +292,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#b070ff',
       accent3: '#6a5cff',
       chartGrid: '#ddd0f0',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#10081a',
@@ -265,6 +305,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#e080ff',
       accent3: '#8866ff',
       chartGrid: '#3a2060',
+      onBrand: '#ffffff',
     },
   },
   classic: {
@@ -279,6 +320,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#3d3580',
       accent3: '#818cf8',
       chartGrid: '#d7ddff',
+      onBrand: '#ffffff',
     },
     dark: {
       canvas: '#0b1222',
@@ -291,6 +333,7 @@ export const APP_CANVAS_BY_BRAND: Record<BrandTheme, AppCanvasPack> = {
       brandStrong: '#a5b4fc',
       accent3: '#c4b5fd',
       chartGrid: '#35448f',
+      onBrand: '#ffffff',
     },
   },
 }

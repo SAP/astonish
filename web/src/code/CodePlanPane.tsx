@@ -71,7 +71,7 @@ export default function CodePlanPane({ plan, visible, disabled, onApprove }: Cod
 
   return (
     <div className="h-full overflow-y-auto" data-testid="code-plan-pane">
-      <div className="sticky top-0 z-10 space-y-2 border-b border-border bg-[color:var(--panel-bg,var(--card))] px-3 py-3">
+      <div className="sticky top-0 z-10 space-y-2 border-b border-border bg-[color:var(--header-background)] px-3 py-3">
         <p className="text-sm font-semibold leading-snug text-foreground">{plan.goal}</p>
         <div className="flex items-center justify-between text-[11px] text-muted-foreground">
           <span data-testid="code-plan-status">{p.label}</span>

@@ -202,7 +202,7 @@ export default function TemplateDetail({ templateKey, templates, setupProfiles =
               </button>
               <button
                 onClick={() => setSetupOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-white transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-colors"
               >
                 <Users size={12} /> Create Plan
               </button>

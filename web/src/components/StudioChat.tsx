@@ -2648,11 +2648,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                     </div>
                     <div
                       data-testid="agent-message-bubble"
-                      className="p-4 rounded-lg max-w-[90%] min-w-0 overflow-x-auto"
-                      style={{
-                        backgroundColor: theme === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'white',
-                        border: '1px solid var(--border-color)',
-                      }}
+                      className="chat-bubble-agent min-w-0 overflow-x-auto [&_.markdown-body>*:last-child]:mb-0"
                     >
                       {!imageOnly && (rawViewIndices.has(index) ? (
                         <pre className="text-sm whitespace-pre-wrap break-words font-mono" style={{ color: 'var(--text-primary)' }}>
@@ -3003,7 +2999,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         )}
         {/* Messages Area (with scroll-to-bottom button) */}
         <div className="flex-1 relative overflow-hidden">
-        <div ref={scrollRef} data-testid="message-area" className="absolute inset-0 overflow-y-auto p-4 space-y-4">
+        <div ref={scrollRef} data-testid="message-area" className="absolute inset-0 overflow-y-auto py-4 px-[max(1rem,calc((100%-48rem)/2))] space-y-4">
           {isLoadingHistory ? (
             <div className="flex items-center justify-center py-16">
               <Loader size={24} className="animate-spin text-primary" />
@@ -3058,7 +3054,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                           <div className={`flex flex-wrap gap-2 ${userMsg.content ? 'mt-2' : ''}`}>
                             {userMsg.attachments.map((att, i) => (
                               <div key={i} className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
-                                style={{ background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.15)' }}>
+                                style={{ background: 'color-mix(in oklab, currentColor 8%, transparent)', border: '1px solid color-mix(in oklab, currentColor 14%, transparent)' }}>
                                 {att.mimeType.startsWith('image/') && att.data ? (
                                   <img
                                     src={`data:${att.mimeType};base64,${att.data}`}
@@ -3421,7 +3417,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                       <div
                         className="p-4 rounded-lg max-w-[90%]"
                         style={{
-                          background: theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'white',
+                          // Agent's question: neutral card, never the user-bubble accent.
+                          background: 'var(--card)',
                           border: '1px solid var(--border-color)',
                         }}
                       >
@@ -3574,7 +3571,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
         {/* Input Area — equal padding above/below the pill; border sits outside that space */}
         <div
-          className="relative border-t border-border bg-transparent px-4 pt-4 pb-4 sm:px-6"
+          className="relative bg-transparent px-4 pt-2 pb-4 sm:px-6"
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -3593,18 +3590,18 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
           {/* Slash command popup */}
           {showSlashPopup && filteredSlashCommands.length > 0 && (
-            <div className="absolute bottom-full right-4 left-4 z-50 mb-1 overflow-hidden rounded-lg border border-border bg-card shadow-[var(--shadow-elevated)]">
+            <div className="absolute bottom-full right-4 left-4 z-50 mx-auto mb-1 max-w-3xl overflow-hidden rounded-xl border border-border bg-popover p-1 shadow-[var(--shadow-elevated)]">
               {filteredSlashCommands.map(({ cmd, desc }, i) => (
                 <button
                   key={cmd}
                   type="button"
                   onClick={() => handleSlashSelect(cmd)}
                   className={cn(
-                    'flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors',
-                    i === slashIndex ? 'bg-primary/15' : 'hover:bg-primary/10'
+                    'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors',
+                    i === slashIndex ? 'bg-[color:var(--item-active)]' : 'hover:bg-[color:var(--item-hover)]'
                   )}
                 >
-                  <code className="font-mono text-sm text-primary">{cmd}</code>
+                  <code className="font-mono text-sm text-foreground">{cmd}</code>
                   <span className="text-xs text-muted-foreground">{desc}</span>
                 </button>
               ))}
@@ -3613,7 +3610,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
           {/* Attachment preview strip */}
           {attachments.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-2">
+            <div className="mx-auto flex w-full max-w-3xl items-center gap-2 overflow-x-auto pb-2">
               {attachments.map(att => (
                 <div
                   key={att.id}
@@ -3659,14 +3656,14 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
           <form
             onSubmit={handleSubmit}
-            className="flex items-end gap-2.5 rounded-[var(--radius-lg)] border border-[color:var(--border-soft)] bg-[color:var(--input-bg)] p-2.5 pl-3.5 shadow-[var(--input-shadow)]"
+            className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-[24px] border-0 bg-[color:var(--input-bg)] p-2 pl-3 shadow-[var(--input-shadow)]"
           >
             {isStreaming && !botThread && (
               <Button
                 type="button"
                 variant="destructive"
                 onClick={handleStop}
-                className="size-8 shrink-0 rounded-[10px] p-0"
+                className="size-8 shrink-0 rounded-full p-0"
                 title="Stop"
               >
                 <Square size={14} />
@@ -3676,11 +3673,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
               <Button
                 type="button"
                 variant="ghost"
-                className="size-8 shrink-0 rounded-[10px] p-0"
+                className="size-8 shrink-0 rounded-full p-0"
                 title="View session memories — click to review and edit"
                 onClick={() => setShowMemoryPanel(true)}
               >
-                <Brain size={16} className="text-primary" />
+                <Brain size={16} className="text-foreground" />
               </Button>
             )}
             <Button
@@ -3688,10 +3685,10 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
               variant="ghost"
               onClick={() => fileInputRef.current?.click()}
               disabled={!!botThread?.toolFree || botSubmitting || !!botThread?.readOnly || (isStreaming && !isFleetMode)}
-              className="size-8 shrink-0 rounded-[10px] p-0"
+              className="size-8 shrink-0 rounded-full p-0"
               title="Attach files (images, PDFs, text files)"
             >
-              <Paperclip size={16} className={attachments.length > 0 ? 'text-primary' : 'text-muted-foreground'} />
+              <Paperclip size={16} className={attachments.length > 0 ? 'text-foreground' : 'text-muted-foreground'} />
             </Button>
             <Textarea
               data-testid="chat-input"
@@ -3752,13 +3749,13 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                       : 'Say hi, or drop a task in here…'
               }
               rows={1}
-              className="min-h-8 max-h-[200px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-[13.5px] shadow-none focus-visible:border-0 focus-visible:ring-0 dark:bg-transparent dark:shadow-none"
+              className="min-h-8 max-h-[200px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-[length:var(--text-chat)] shadow-none focus-visible:border-0 focus-visible:ring-0 dark:bg-transparent dark:shadow-none"
             />
             <Button
               data-testid="send-button"
               type="submit"
               disabled={botSubmitting || !!botThread?.readOnly || (isStreaming && !isFleetMode) || (!input.trim() && attachments.length === 0)}
-              className="send-gradient size-8 shrink-0 rounded-[10px] p-0 text-white hover:opacity-90"
+              className="send-gradient size-8 shrink-0 rounded-full p-0 hover:opacity-85 disabled:opacity-30"
               aria-label="Send message"
             >
               <Send size={15} />

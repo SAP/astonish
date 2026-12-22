@@ -1018,7 +1018,7 @@ describe('StudioChat', () => {
     expect(controller.signal.aborted).toBe(true)
   })
 
-  it('uses the same translucent dark background for transcript and activity agent bubbles', async () => {
+  it('renders transcript and activity agent replies without a bubble (ChatGPT-style)', async () => {
     vi.mocked(fetchSessionHistory).mockResolvedValue({
       id: 'agent-bubbles', title: 'Agent bubbles', messages: [
         { type: 'agent', content: 'Writing the first section.' },
@@ -1035,7 +1035,9 @@ describe('StudioChat', () => {
     const bubbles = await screen.findAllByTestId('agent-message-bubble')
     expect(bubbles).toHaveLength(2)
     for (const bubble of bubbles) {
-      expect(bubble).toHaveStyle({ backgroundColor: 'rgba(255, 255, 255, 0.08)' })
+      // Only user messages get a bubble; agent replies share one plain treatment.
+      expect(bubble).toHaveClass('chat-bubble-agent')
+      expect(bubble.getAttribute('style') || '').not.toMatch(/background|border/)
     }
   })
 

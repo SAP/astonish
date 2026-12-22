@@ -113,7 +113,7 @@ export function ToolNodeForm({ data, onChange, theme, availableTools = [] }: Too
               const newKey = `arg_${Object.keys(data.args || {}).length + 1}`
               onChange({ ...data, args: { ...(data.args || {}), [newKey]: '{variable}' } })
             }}
-            className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-white transition-colors"
+            className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-primary-foreground transition-colors"
           >
             <Plus size={12} />
             Add

@@ -708,7 +708,7 @@ function FlowCanvasInner({
               
               <button
                 onClick={() => onOpenAIChat()}
-                className="send-gradient flex items-center gap-2 rounded-xl px-6 py-3 font-medium text-white shadow-none transition-all hover:scale-105 hover:opacity-90"
+                className="send-gradient flex items-center gap-2 rounded-xl px-6 py-3 font-medium shadow-none transition-all hover:opacity-85"
               >
                 <Sparkles className="h-5 w-5" />
                 Create with AI
@@ -738,7 +738,7 @@ function FlowCanvasInner({
           <Panel position="bottom-center" className="mb-4">
             <button
               onClick={() => onOpenAIChat({ context: 'multi_node', nodeIds: selectedRealNodes })}
-              className="send-gradient flex items-center gap-2 rounded-lg px-4 py-2.5 font-medium text-white shadow-none transition-all hover:scale-105 hover:opacity-90"
+              className="send-gradient flex items-center gap-2 rounded-lg px-4 py-2.5 font-medium shadow-none transition-all hover:opacity-85"
             >
               <Sparkles size={18} />
               AI Assist ({selectedRealNodes.length} nodes)

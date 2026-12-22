@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { snakeToTitleCase } from '../utils/formatters'
+import { sidebarHeadingClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass } from './chat/sidebarPresentation'
 
 interface Agent {
   id: string
@@ -114,35 +115,32 @@ export default function Sidebar({
   }
 
   const renderAgentList = (agentList: Agent[]): ReactNode => (
-    <div className="space-y-1">
+    <div className="flex flex-col gap-px">
       {agentList.map((agent) => {
         const isSelected = selectedAgent?.id === agent.id
         return (
           <div
             key={agent.id}
             className={cn(
-              'group flex items-center gap-1 rounded-[var(--radius-md)] border px-2 py-2 transition-colors',
+              sidebarRowClass, 'gap-0.5 pr-1', agent.description && 'h-auto min-h-[var(--app-row-height)] py-1',
               isSelected
                 ? 'bg-[color:var(--item-active)]'
-                : 'border-transparent hover:bg-[color:var(--item-hover)]'
+                : 'hover:bg-[color:var(--item-hover)]'
             )}
-            style={isSelected ? {
-              borderColor: 'color-mix(in oklab, var(--brand) 28%, transparent)',
-            } : undefined}
           >
             <button
               onClick={() => onAgentSelect(agent)}
-              className="min-w-0 flex-1 text-left"
+              className={cn('flex h-full min-w-0 flex-1 items-center text-left', sidebarRowPaddingClass, 'pr-1')}
               title={agent.description || ''}
             >
-              <div className="truncate text-sm font-medium text-foreground">
-                {snakeToTitleCase(agent.name.includes('/') ? agent.name.split('/').pop()! : agent.name)}
-              </div>
-              {agent.description && (
-                <div className="mt-0.5 max-w-40 truncate text-xs text-[color:var(--text-faint,var(--text-muted))]">
-                  {agent.description}
-                </div>
-              )}
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className={sidebarTitleClass}>
+                  {snakeToTitleCase(agent.name.includes('/') ? agent.name.split('/').pop()! : agent.name)}
+                </span>
+                {agent.description && (
+                  <span className="truncate text-[12px] leading-4 text-[color:var(--text-faint)]">{agent.description}</span>
+                )}
+              </span>
             </button>
 
             {agent.scope === 'personal' && onPublishFlow && (
@@ -154,7 +152,7 @@ export default function Sidebar({
                   e.stopPropagation()
                   onPublishFlow(agent)
                 }}
-                className="size-7 shrink-0 text-primary opacity-0 transition-all hover:bg-[color:var(--item-active)] group-hover:opacity-100"
+                className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-[color:var(--item-active)] hover:text-foreground"
                 title="Publish to Team"
               >
                 <Upload size={14} />
@@ -169,7 +167,7 @@ export default function Sidebar({
                   e.stopPropagation()
                   onForkFlow(agent)
                 }}
-                className="size-7 shrink-0 text-[color:var(--success,#22c55e)] opacity-0 transition-all hover:bg-green-500/10 group-hover:opacity-100"
+                className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-[color:var(--item-active)] hover:text-foreground"
                 title="Fork to Personal"
               >
                 <GitFork size={14} />
@@ -183,7 +181,7 @@ export default function Sidebar({
                 e.stopPropagation()
                 onDeleteAgent(agent)
               }}
-              className="size-7 shrink-0 text-destructive opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+              className="size-7 shrink-0 rounded-md text-muted-foreground sidebar-row-action transition-colors hover:bg-destructive/10 hover:text-destructive"
               title={agent.source === 'store' ? 'Uninstall flow' : 'Delete agent'}
             >
               <Trash2 size={14} />
@@ -194,7 +192,7 @@ export default function Sidebar({
     </div>
   )
 
-  const renderSection = (title: string, agents: Agent[], icon: ReactNode, sectionKey: string, colorClass = 'text-muted-foreground'): ReactNode => {
+  const renderSection = (title: string, agents: Agent[], icon: ReactNode, sectionKey: string): ReactNode => {
     if (agents.length === 0) return null
     const isCollapsed = collapsedSections[sectionKey]
 
@@ -202,12 +200,12 @@ export default function Sidebar({
       <div className="mb-2">
         <button
           onClick={() => toggleSection(sectionKey)}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-semibold tracking-wide text-[color:var(--text-faint,var(--text-muted))] uppercase transition-colors hover:bg-[color:var(--item-hover)] hover:text-foreground"
+          className={cn(sidebarHeadingClass, 'flex h-8 w-full items-center gap-1.5 rounded-lg transition-colors hover:bg-[color:var(--item-hover)] hover:text-foreground')}
         >
           {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-          <span className={colorClass}>{icon}</span>
+          <span className="text-muted-foreground">{icon}</span>
           <span>{title}</span>
-          <span className="ml-auto rounded-full bg-[color:var(--bg-tertiary)] px-1.5 py-0.5 text-[10px] text-[color:var(--text-faint,var(--text-muted))]">{agents.length}</span>
+          <span className="ml-auto text-[12px] tabular-nums text-[color:var(--text-faint)]">{agents.length}</span>
         </button>
         {!isCollapsed && renderAgentList(agents)}
       </div>
@@ -215,15 +213,15 @@ export default function Sidebar({
   }
 
   return (
-    <div className="flex w-64 flex-col border-r border-border bg-[color:var(--work-sidebar,var(--sidebar-background))]">
-      <div className="border-b border-border p-3">
-        <Button onClick={onCreateNew} className="h-10 w-full gap-2 rounded-xl font-semibold shadow-none">
-          <Plus size={18} />
+    <div className="flex w-[var(--app-sidebar-width)] min-w-[var(--app-sidebar-width)] shrink-0 flex-col border-r border-border bg-[color:var(--sidebar-background)]">
+      <div className="px-2 pt-2 pb-1">
+        <Button onClick={onCreateNew} variant="ghost" className="h-9 w-full justify-start gap-2 rounded-[10px] px-2.5 text-[14px] font-medium text-foreground shadow-none hover:bg-[color:var(--item-hover)]">
+          <Plus size={16} />
           New Flow
         </Button>
       </div>
 
-      <div className="space-y-2 border-b border-border p-2">
+      <div className="space-y-2 px-2 pb-2">
         <div className="relative">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[color:var(--text-faint,var(--text-muted))]" />
           <Input
@@ -231,12 +229,12 @@ export default function Sidebar({
             placeholder="Search flows"
             value={searchQuery}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchQuery(e.target.value)}
-            className="border-[color:var(--border-soft,var(--border))] bg-[color:var(--search-bg,var(--bg-tertiary))] pl-8 text-sm shadow-none"
+            className="h-9 rounded-full border-0 bg-[color:var(--search-bg)] pl-8 text-[13.5px] shadow-none"
           />
         </div>
 
         <Select value={sourceFilter} onValueChange={setSourceFilter}>
-          <SelectTrigger className="w-full border-[color:var(--border-soft,var(--border))] bg-[color:var(--search-bg,var(--bg-tertiary))] text-sm text-foreground shadow-none">
+          <SelectTrigger className="h-8 w-full rounded-full border-0 bg-secondary px-3 text-[12.5px] text-foreground shadow-none">
             <SelectValue placeholder="All Sources" />
           </SelectTrigger>
           <SelectContent>
@@ -252,7 +250,7 @@ export default function Sidebar({
         </Select>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-2">
+      <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-3">
         {isLoading ? (
           <div className="space-y-2 py-4">
             <Skeleton className="h-8 w-full" />
@@ -261,10 +259,10 @@ export default function Sidebar({
           </div>
         ) : (
           <>
-            {isPlatformMode && renderSection('Personal', groupedAgents.personal, <User size={12} />, 'personal', 'text-primary')}
-            {isPlatformMode && renderSection('Team', groupedAgents.team, <Users size={12} />, 'team', 'text-primary')}
-            {!isPlatformMode && renderSection('Local', groupedAgents.local, <FolderOpen size={12} />, 'local', 'text-primary')}
-            {renderSection('Official Store', groupedAgents.official, <Store size={12} />, 'official', 'text-primary')}
+            {isPlatformMode && renderSection('Personal', groupedAgents.personal, <User size={12} />, 'personal')}
+            {isPlatformMode && renderSection('Team', groupedAgents.team, <Users size={12} />, 'team')}
+            {!isPlatformMode && renderSection('Local', groupedAgents.local, <FolderOpen size={12} />, 'local')}
+            {renderSection('Official Store', groupedAgents.official, <Store size={12} />, 'official')}
 
             {Object.entries(groupedAgents.taps).map(([tapName, tapAgents]) => (
               <div key={`tap-${tapName}`}>

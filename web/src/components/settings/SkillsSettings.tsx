@@ -726,7 +726,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
         <div
           key={`${f.path}/${f.filename}`}
           onClick={() => switchToFile(f.path, f.filename)}
-          className={`group flex items-center justify-between px-2 py-1 rounded cursor-pointer text-sm ${isActive ? 'bg-primary text-white' : 'hover:bg-gray-800/60'}`}
+          className={`group flex items-center justify-between px-2 py-1 rounded cursor-pointer text-sm ${isActive ? 'bg-[color:var(--item-active)] text-foreground' : 'hover:bg-[color:var(--item-hover)]'}`}
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <FileText size={14} className="flex-shrink-0" />
@@ -756,7 +756,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={closeEditor}
-              className="p-1.5 rounded-lg transition-colors hover:bg-gray-600/30 flex-shrink-0"
+              className="p-1.5 rounded-lg transition-colors hover:bg-secondary flex-shrink-0"
               style={{ color: 'var(--text-muted)' }}
             >
               <X size={18} />
@@ -887,7 +887,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
                       {issue.suggestion && !matchingAck && (
                         <button
                           onClick={() => handleApplyFix(issue.suggestion)}
-                          className="text-xs px-2 py-1 rounded transition-colors bg-primary/80 hover:bg-primary text-white font-medium"
+                          className="text-xs px-2 py-1 rounded transition-colors bg-primary/80 hover:bg-primary text-primary-foreground font-medium"
                         >
                           Apply Fix
                         </button>
@@ -966,7 +966,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
                      }
                    }
                  }}
-                 className={`group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer ${currentFilename === 'SKILL.md' ? 'bg-primary text-white' : 'hover:bg-gray-800/60'}`}
+                 className={`group flex items-center gap-1.5 px-2 py-1 rounded cursor-pointer ${currentFilename === 'SKILL.md' ? 'bg-[color:var(--item-active)] text-foreground' : 'hover:bg-[color:var(--item-hover)]'}`}
                >
                  <FileText size={14} />
                  <span className="font-medium">SKILL.md</span>
@@ -1039,7 +1039,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
                onClick={(e) => e.stopPropagation()}>
                <div className="flex items-center justify-between mb-4">
                  <h3 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Add New File</h3>
-                 <button onClick={() => { setShowAddFile(false); setAddFileError(null) }} className="p-1.5 rounded-lg hover:bg-gray-600/30" style={{ color: 'var(--text-muted)' }}>
+                 <button onClick={() => { setShowAddFile(false); setAddFileError(null) }} className="p-1.5 rounded-lg hover:bg-secondary" style={{ color: 'var(--text-muted)' }}>
                    <X size={18} />
                  </button>
                </div>
@@ -1350,7 +1350,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
             style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)' }}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Create New Skill</h3>
-              <button onClick={() => setShowCreate(false)} className="p-1.5 rounded-lg hover:bg-gray-600/30" style={{ color: 'var(--text-muted)' }}>
+              <button onClick={() => setShowCreate(false)} className="p-1.5 rounded-lg hover:bg-secondary" style={{ color: 'var(--text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
@@ -1537,7 +1537,7 @@ function SkillRow({ skill, showScope, onView, onEdit, onDelete }: SkillRowProps)
         {onView && (
           <button
             onClick={onView}
-            className="p-1.5 rounded-lg transition-colors hover:bg-gray-600/30"
+            className="p-1.5 rounded-lg transition-colors hover:bg-secondary"
             style={{ color: 'var(--text-muted)' }}
             title="View"
           >
@@ -1547,7 +1547,7 @@ function SkillRow({ skill, showScope, onView, onEdit, onDelete }: SkillRowProps)
         {onEdit && (
           <button
             onClick={onEdit}
-            className="p-1.5 rounded-lg transition-colors hover:bg-gray-600/30"
+            className="p-1.5 rounded-lg transition-colors hover:bg-secondary"
             style={{ color: 'var(--text-muted)' }}
             title="Edit"
           >

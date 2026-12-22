@@ -94,7 +94,7 @@ export function FleetSettingsEditor({ settings, setupProfileKey, setupProfiles, 
           <button
             onClick={save}
             disabled={status === 'saving'}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-white disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50"
           >
             {status === 'saving' ? <Loader size={12} className="animate-spin" /> : status === 'saved' ? <Check size={12} /> : null}
             {status === 'saving' ? 'Saving...' : status === 'saved' ? 'Saved' : 'Save Settings'}
@@ -307,7 +307,7 @@ export function FleetAgentsEditor({
           {!readOnly && onAddAgent && (
             <button
               onClick={() => { setListError(null); setAddOpen(true) }}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-white transition-colors"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-colors"
             >
               <Plus size={12} /> Add Agent
             </button>
@@ -455,19 +455,19 @@ function AddAgentDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center" onKeyDown={(e) => { if (e.key === 'Escape' && !submitting) onClose() }}>
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => { if (!submitting) onClose() }} />
       <div className="relative w-full max-w-md mx-4 rounded-2xl shadow-2xl overflow-hidden" style={{ background: 'var(--bg-secondary)' }}>
-        <div className="px-6 py-5" style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}>
+        <div className="px-6 py-5" style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)' }}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center">
-                <Plus size={20} className="text-white" />
+              <div className="w-10 h-10 rounded-xl bg-black/10 flex items-center justify-center">
+                <Plus size={20} />
               </div>
               <div>
-                <h2 className="text-lg font-semibold text-white">Add Agent</h2>
-                <p className="text-sm text-white/70">Add a role to this fleet template</p>
+                <h2 className="text-lg font-semibold">Add Agent</h2>
+                <p className="text-sm opacity-70">Add a role to this fleet template</p>
               </div>
             </div>
-            <button type="button" onClick={onClose} disabled={submitting} className="p-2 rounded-lg hover:bg-white/10 transition-colors disabled:opacity-50">
-              <X size={20} className="text-white" />
+            <button type="button" onClick={onClose} disabled={submitting} className="p-2 rounded-lg hover:bg-black/10 transition-colors disabled:opacity-50">
+              <X size={20} />
             </button>
           </div>
         </div>
@@ -517,7 +517,7 @@ function AddAgentDialog({
             <button type="button" onClick={onClose} disabled={submitting} className="flex-1 px-4 py-3 rounded-xl text-sm font-medium transition-colors disabled:opacity-50" style={{ background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>
               Cancel
             </button>
-            <button type="submit" disabled={submitting} className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-white transition-colors disabled:opacity-50" style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}>
+            <button type="submit" disabled={submitting} className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium transition-colors disabled:opacity-50" style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}>
               {submitting ? <Loader size={18} className="animate-spin" /> : <Plus size={18} />}
               {submitting ? 'Adding…' : 'Create Agent'}
             </button>
@@ -830,7 +830,7 @@ export function AgentEditorPanel({
         <div className="flex gap-2">
           <button onClick={onClose} className="px-4 py-2 text-sm rounded-lg hover:bg-white/5" style={{ color: 'var(--text-secondary)' }}>Cancel</button>
           {!readOnly && (
-            <button onClick={save} disabled={saving} className="px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-white rounded-lg disabled:opacity-50">
+            <button onClick={save} disabled={saving} className="px-4 py-2 text-sm bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg disabled:opacity-50">
               {saving ? 'Saving...' : 'Save Agent'}
             </button>
           )}

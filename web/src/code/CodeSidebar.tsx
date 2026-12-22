@@ -134,7 +134,7 @@ export default function CodeSidebar({
   return (
     <aside
       aria-label="Code sessions"
-      className="flex w-64 shrink-0 flex-col min-h-0 border-r border-border bg-[color:var(--panel-background)]"
+      className="flex w-64 shrink-0 flex-col min-h-0 border-r border-border bg-[color:var(--sidebar-background)]"
     >
       <div className="flex items-center gap-2.5 px-3 pt-3.5 pb-3">
         <span className="flex size-7 items-center justify-center rounded-lg bg-primary/15 text-primary">

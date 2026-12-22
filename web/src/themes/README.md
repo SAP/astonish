@@ -7,11 +7,12 @@ Authoritative product rules (invariants, cascade, what agents must not hard-code
 | Axis | Mechanism | Values |
 |------|-----------|--------|
 | **Mode** | `html` class `dark` | light (default) / dark |
-| **Brand pack** | `html[data-theme="…"]` | `classic` (default), `aster`, `nova`, `sage`, `ember` (shipped); `amethyst` reserved |
+| **Brand pack** | `html[data-theme="…"]` | `neutral` (default), `classic`, `aster`, `nova`, `sage`, `ember` (shipped); `amethyst` reserved |
 
-**Cascade:** user preference → platform default → `classic`.  
+**Cascade:** user preference → platform default → `neutral`.  
 **UI:** Personal → General (user) · Platform → General (instance default).  
-**Combobox order:** Classic, Aster, Nova, Sage, Ember.  
+**Combobox order:** Neutral, Classic, Aster, Nova, Sage, Ember.  
+**Neutral** is the monochrome default (ChatGPT/Grok-style): flat gray surfaces, Inter, and a primary color equal to the text color.  
 **Classic** is the pre-rebrand indigo/slate palette (`#0b1222` / `#5f4fb2` family).
 
 Do not collapse brand + mode into one enum. They compose:
@@ -42,6 +43,11 @@ const { theme, toggleTheme, brandTheme, setBrandTheme, availableBrandThemes } = 
 3. Use the **same variable names** listed in `REQUIRED_THEME_TOKENS` (`brandTheme.ts`).
 4. Set `BRAND_THEME_META.ember.shipped = true` when ready for the UI switcher.
 5. Prefer tokens in components; avoid hard-coded hex in chrome.
+6. CTA tokens `--cta-background` / `--cta-foreground` / `--cta-shadow` come from the shared
+   colorful-pack default (gradient + white); override them if the pack's primary is light.
+7. Never put `text-white` on `bg-primary` / `send-gradient`; use `text-primary-foreground`.
+8. `--code-background` / `--code-inline-background` have root defaults for light and `html.dark`;
+   a pack that overrides them in its light block must also set them in its `.dark` block.
 
 ## Token layers
 
@@ -66,7 +72,7 @@ Apps render in a sandboxed iframe and follow Studio **light/dark** and **brand p
 When you add a brand pack:
 
 1. Shell CSS in `index.css` (light + dark).
-2. **Also** fill `APP_CANVAS_BY_BRAND.ember.light` and `.dark` if not already stubbed.
+2. **Also** fill `APP_CANVAS_BY_BRAND.ember.light` and `.dark` if not already stubbed, including `onBrand` (text color on the brand fill).
 3. Flip `shipped: true`.
 
 Token-based apps retheme when `html[data-theme]` or `html.dark` changes. Apps with hard-coded `bg-gray-900` do not.

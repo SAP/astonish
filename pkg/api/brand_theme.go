@@ -8,11 +8,13 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// Product default brand pack for fresh installs and unresolved cascade.
-const defaultBrandTheme = "classic"
+// Product default brand pack for fresh installs and unresolved cascade
+// (Neutral: monochrome light/dark).
+const defaultBrandTheme = "neutral"
 
 // shippedBrandThemes is the server allowlist (must stay in sync with web brandTheme.ts shipped packs).
 var shippedBrandThemes = map[string]bool{
+	"neutral": true,
 	"nova":    true,
 	"aster":   true,
 	"sage":    true,
@@ -29,7 +31,7 @@ func NormalizeBrandTheme(theme string) string {
 	return ""
 }
 
-// ResolveBrandTheme cascades user → platform → product default (classic).
+// ResolveBrandTheme cascades user → platform → product default (neutral).
 func ResolveBrandTheme(userTheme, platformDefault string) string {
 	if t := NormalizeBrandTheme(userTheme); t != "" {
 		return t
@@ -211,7 +213,7 @@ func PatchPlatformBrandThemeHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "unknown or unshipped brand theme")
 		return
 	}
-	// Empty body → product default (classic) stored explicitly for clarity.
+	// Empty body → product default (neutral) stored explicitly for clarity.
 	if next == "" {
 		next = defaultBrandTheme
 	}

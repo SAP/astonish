@@ -3,6 +3,9 @@ package api
 import "testing"
 
 func TestNormalizeBrandTheme(t *testing.T) {
+	if got := NormalizeBrandTheme("Neutral"); got != "neutral" {
+		t.Fatalf("neutral should be shipped, got %q", got)
+	}
 	if got := NormalizeBrandTheme("Aster"); got != "aster" {
 		t.Fatalf("got %q", got)
 	}
@@ -27,6 +30,9 @@ func TestNormalizeBrandTheme(t *testing.T) {
 }
 
 func TestResolveBrandTheme(t *testing.T) {
+	if got := ResolveBrandTheme("", ""); got != "neutral" {
+		t.Fatalf("product default should be neutral, got %q", got)
+	}
 	if got := ResolveBrandTheme("", ""); got != defaultBrandTheme {
 		t.Fatalf("empty cascade: want %q got %q", defaultBrandTheme, got)
 	}

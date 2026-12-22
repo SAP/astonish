@@ -1,25 +1,26 @@
 /**
- * Brand theme packs (Nova, future Ember/Amethyst/…).
+ * Brand theme packs (Neutral default, Classic, Nova, Ember, …).
  *
  * Mode (light/dark) is separate: documentElement.classList 'dark'.
- * Brand pack is documentElement.dataset.theme = 'nova' | 'ember' | …
+ * Brand pack is documentElement.dataset.theme = 'neutral' | 'classic' | …
  *
  * Components must use CSS variables / semantic Tailwind classes so swapping
  * packs only requires adding a token dictionary in index.css (or themes/*.css).
  */
 
-export const BRAND_THEMES = ['nova', 'ember', 'amethyst', 'sage', 'aster', 'classic'] as const
+export const BRAND_THEMES = ['neutral', 'nova', 'ember', 'amethyst', 'sage', 'aster', 'classic'] as const
 
 export type BrandTheme = (typeof BRAND_THEMES)[number]
 
-/** Product default for fresh installs and unresolved cascade. */
-export const DEFAULT_BRAND_THEME: BrandTheme = 'classic'
+/** Product default for fresh installs and unresolved cascade (monochrome). */
+export const DEFAULT_BRAND_THEME: BrandTheme = 'neutral'
 
 /**
- * Combobox / display order — Classic first (default), then bold, then calm.
+ * Combobox / display order — Neutral first (default), then Classic, bold, calm.
  * Filter with shipped meta before rendering.
  */
 export const BRAND_THEME_SELECT_ORDER: BrandTheme[] = [
+  'neutral',
   'classic',
   'aster',
   'nova',
@@ -33,6 +34,7 @@ export const PLATFORM_BRAND_THEME_STORAGE_KEY = 'astonish-platform-brand-theme'
 
 /** Human labels for settings / switchers (not all packs may ship yet). */
 export const BRAND_THEME_META: Record<BrandTheme, { label: string; tone: string; shipped: boolean }> = {
+  neutral: { label: 'Neutral', tone: 'clean · monochrome', shipped: true },
   nova: { label: 'Nova', tone: 'bold · playful', shipped: true },
   ember: { label: 'Ember', tone: 'calm · warm', shipped: true },
   amethyst: { label: 'Amethyst', tone: 'safe · purple', shipped: false },
@@ -56,7 +58,7 @@ export function shippedBrandThemes(): BrandTheme[] {
 }
 
 /**
- * Cascade: user preference → platform default → product default (classic).
+ * Cascade: user preference → platform default → product default (neutral).
  * Empty / unshipped values are skipped.
  */
 export function resolveBrandTheme(
@@ -86,7 +88,7 @@ export function applyBrandTheme(brand: BrandTheme = getStoredBrandTheme()): Bran
 
 /**
  * Required CSS custom properties every brand pack must define (light + dark).
- * Used as a checklist when adding Ember/Amethyst/etc.
+ * Used as a checklist when adding a pack.
  */
 export const REQUIRED_THEME_TOKENS = [
   // Brand accents
@@ -97,6 +99,10 @@ export const REQUIRED_THEME_TOKENS = [
   '--accent2',
   '--accent3',
   '--accent-glow',
+  // Primary CTA (send button, login, run) — gradient for colorful packs, flat for Neutral
+  '--cta-background',
+  '--cta-foreground',
+  '--cta-shadow',
   // shadcn semantic
   '--background',
   '--foreground',

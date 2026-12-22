@@ -54,7 +54,7 @@ export function LlmNodeForm({ data, onChange, theme, availableTools = [], availa
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
             className={`px-3 py-1.5 text-sm font-medium rounded-t transition-colors ${
-              activeTab === tab.id ? 'bg-primary text-white' : 'bg-gray-600/30'
+              activeTab === tab.id ? 'bg-primary text-primary-foreground' : 'bg-secondary'
             }`}
             style={{ color: activeTab !== tab.id ? 'var(--text-muted)' : undefined }}
           >
@@ -130,7 +130,7 @@ export function LlmNodeForm({ data, onChange, theme, availableTools = [], availa
                     const newKey = `field_${Object.keys(data.output_model || {}).length + 1}`
                     onChange({ ...data, output_model: { ...(data.output_model || {}), [newKey]: 'str' } })
                   }}
-                  className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-white transition-colors"
+                  className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-primary-foreground transition-colors"
                 >
                   <Plus size={12} />
                   Add
@@ -166,7 +166,7 @@ export function LlmNodeForm({ data, onChange, theme, availableTools = [], availa
                     const newItems = [...(data.user_message || []), '']
                     onChange({ ...data, user_message: newItems })
                   }}
-                  className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-white transition-colors"
+                  className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary hover:bg-primary/90 text-primary-foreground transition-colors"
                 >
                   <Plus size={12} />
                   Add

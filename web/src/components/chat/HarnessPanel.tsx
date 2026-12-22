@@ -250,8 +250,8 @@ export default function HarnessPanel({
         </div>
       </div>
 
-      {/* Elevated chrome bar (card, not near-black panel-background) so it reads on bg-background */}
-      <div className="flex shrink-0 items-center justify-between border-b border-border bg-card px-4 py-3">
+      {/* Chrome bar uses the shared header surface (same as the top bar) */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border bg-[color:var(--header-background)] px-4 py-3">
         <div className="min-w-0">
           <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
             {harnessKindLabel(focus.kind)}

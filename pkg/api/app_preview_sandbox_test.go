@@ -5,12 +5,25 @@ import (
 	"testing"
 )
 
-func TestSandboxHTML_AppCanvasNovaNight(t *testing.T) {
+func TestSandboxHTML_AppCanvasNeutralDark(t *testing.T) {
 	html := buildSandboxFullHTML()
 
-	// Default canvas = Nova night — not the old slate #0b1222 / light #fafbfe.
-	if !strings.Contains(html, "#160b1f") {
-		t.Error("sandbox HTML should use Nova night canvas #160b1f as default")
+	// Default canvas = Neutral dark (product default) — not the old slate #0b1222 / light #fafbfe.
+	if !strings.Contains(html, "#0f0f11") {
+		t.Error("sandbox HTML should use Neutral dark canvas #0f0f11 as default")
+	}
+	if strings.Contains(html, "#160b1f") {
+		t.Error("sandbox HTML should no longer default to Nova night #160b1f")
+	}
+	// Monochrome brand fill needs an on-brand text token + legacy text-white remap.
+	if !strings.Contains(html, "--color-on-brand:") {
+		t.Error("sandbox @theme missing --color-on-brand")
+	}
+	if !strings.Contains(html, "onBrand: '--color-on-brand'") {
+		t.Error("applyAppCanvas should map onBrand token")
+	}
+	if !strings.Contains(html, ".bg-brand.text-white") {
+		t.Error("sandbox should remap legacy bg-brand text-white for readability")
 	}
 	if strings.Contains(html, "#0b1222") {
 		t.Error("sandbox HTML should not use legacy slate canvas #0b1222")

@@ -207,7 +207,7 @@ export default function SessionMemoryPanel({ sessionId, isConsolidating = false,
                   <button
                     onClick={applyExtraction}
                     disabled={applyingExtraction}
-                    className="text-xs px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-white transition-colors disabled:opacity-50"
+                    className="text-xs px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-colors disabled:opacity-50"
                   >
                     {applyingExtraction ? 'Applying...' : 'Apply'}
                   </button>

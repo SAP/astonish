@@ -178,7 +178,7 @@ export default function SetupWizard({ templateKey, templateName, onClose, onComp
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
         <div className="rounded-lg p-6 max-w-md" style={{ background: 'var(--bg-secondary)' }}>
           <p className="text-sm text-red-400 mb-4">{error}</p>
-          <button onClick={onClose} className="text-sm px-3 py-1.5 rounded bg-primary text-white">Close</button>
+          <button onClick={onClose} className="text-sm px-3 py-1.5 rounded bg-primary text-primary-foreground">Close</button>
         </div>
       </div>
     )
@@ -318,7 +318,7 @@ export default function SetupWizard({ templateKey, templateName, onClose, onComp
             <button
               onClick={goNext}
               disabled={busy}
-              className="flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-primary hover:bg-primary/90 text-white disabled:opacity-50"
+              className="flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50"
             >
               {busy ? <Loader size={14} className="animate-spin" /> : stepType === 'review' ? 'Save Plan' : <>Next <ChevronRight size={14} /></>}
             </button>

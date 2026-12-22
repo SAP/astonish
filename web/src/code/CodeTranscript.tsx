@@ -66,11 +66,11 @@ function AgentMarkdown({ content }: { content: string }) {
   )
 }
 
-/** Final agent answer: same bubble treatment as Studio chat. */
+/** Final agent answer: plain text on the page (no bubble), same as Studio chat. */
 function AgentBubble({ content }: { content: string }) {
   return (
     <div className="flex justify-start" data-testid="code-agent-bubble">
-      <div className="chat-bubble-agent min-w-0 max-w-[92%] overflow-x-auto px-4 py-3 [&_.markdown-body>*:last-child]:mb-0">
+      <div className="chat-bubble-agent min-w-0 overflow-x-auto [&_.markdown-body>*:last-child]:mb-0">
         <AgentMarkdown content={content} />
       </div>
     </div>

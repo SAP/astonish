@@ -130,7 +130,7 @@ export default function NodeEditor({ node, onSave, onClose, theme, availableTool
           {onAIAssist && !readOnly && (
             <button
               onClick={() => onAIAssist(node, nodeName, editedData)}
-              className="send-gradient flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium text-white transition-all hover:opacity-90"
+              className="send-gradient flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium transition-all hover:opacity-85"
               title="Get AI suggestions for this node"
             >
               <Sparkles size={14} />

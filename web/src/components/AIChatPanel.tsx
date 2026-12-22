@@ -1091,7 +1091,7 @@ export default function AIChatPanel({
             <div 
               className={`max-w-[85%] px-3 py-2 rounded-lg text-sm ${
                 msg.role === 'user' 
-                  ? 'bg-primary text-white' 
+                  ? 'bg-primary text-primary-foreground' 
                   : msg.role === 'system'
                   ? 'bg-green-600/20 text-green-400 text-center w-full'
                   : msg.isError

@@ -426,7 +426,7 @@ export default function SlidesView({ theme, deckSlug, templatesView, isPlatformM
       <div className="flex flex-1 flex-col overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
         <div
           className="flex shrink-0 items-center gap-3 px-4 py-2"
-          style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--bg-secondary)' }}
+          style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--header-background)' }}
         >
           <button
             onClick={() => { setSelectedSlug(null); setShowVersions(false); onNavigate?.('/slides') }}

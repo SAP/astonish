@@ -32,6 +32,7 @@ describe('appCanvas', () => {
       'brandStrong',
       'accent3',
       'chartGrid',
+      'onBrand',
     ] as const
     for (const brand of BRAND_THEMES) {
       const pack = APP_CANVAS_BY_BRAND[brand]
@@ -119,10 +120,19 @@ describe('appCanvas', () => {
     expect(brands.size).toBe(BRAND_THEMES.length)
   })
 
-  it('defaults to product default (classic) canvas for DEFAULT_BRAND_THEME', () => {
+  it('defaults to product default (neutral) canvas for DEFAULT_BRAND_THEME', () => {
     document.documentElement.classList.add('dark')
     expect(getAppCanvasTokens(DEFAULT_BRAND_THEME, 'dark').canvas).toBe(
-      APP_CANVAS_BY_BRAND.classic.dark.canvas,
+      APP_CANVAS_BY_BRAND.neutral.dark.canvas,
     )
+  })
+
+  it('neutral onBrand contrasts with the monochrome brand fill', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const t = APP_CANVAS_BY_BRAND.neutral[mode]
+      expect(t.onBrand).not.toBe(t.brand)
+    }
+    expect(APP_CANVAS_BY_BRAND.neutral.dark.onBrand).toBe('#0f0f11')
+    expect(APP_CANVAS_CSS_VARS.onBrand).toBe('--color-on-brand')
   })
 })

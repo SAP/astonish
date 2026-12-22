@@ -165,10 +165,12 @@ export default function LoginPage({ onLogin, onRegister, pendingVerificationEmai
             <div
               className="inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-4"
               style={{
-                background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)',
+                background: 'var(--cta-background)',
+                color: 'var(--cta-foreground)',
+                boxShadow: 'var(--cta-shadow)',
               }}
             >
-              <Mail size={28} className="text-white" />
+              <Mail size={28} />
             </div>
             <h1
               className="text-2xl font-bold"
@@ -241,9 +243,11 @@ export default function LoginPage({ onLogin, onRegister, pendingVerificationEmai
             <button
               type="submit"
               disabled={loading || verificationCode.length !== 6}
-              className="w-full py-3 rounded-xl text-white font-medium text-sm flex items-center justify-center gap-2 transition-all hover:opacity-90 disabled:opacity-50"
+              className="w-full py-3 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-all hover:opacity-90 disabled:opacity-50"
               style={{
-                background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)',
+                background: 'var(--cta-background)',
+                color: 'var(--cta-foreground)',
+                boxShadow: 'var(--cta-shadow)',
               }}
             >
               {loading ? (
@@ -299,7 +303,8 @@ export default function LoginPage({ onLogin, onRegister, pendingVerificationEmai
             <div
               className="inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-4"
               style={{
-                background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                background: '#d97706',
+                color: '#ffffff',
               }}
             >
               <Clock size={28} className="text-white" />
@@ -379,10 +384,12 @@ export default function LoginPage({ onLogin, onRegister, pendingVerificationEmai
           <div
             className="inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-4"
             style={{
-              background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)',
+              background: 'var(--cta-background)',
+              color: 'var(--cta-foreground)',
+              boxShadow: 'var(--cta-shadow)',
             }}
           >
-            <span className="text-3xl text-white font-bold">A</span>
+            <span className="text-3xl font-bold">A</span>
           </div>
           <h1
             className="text-2xl font-bold"
@@ -505,9 +512,11 @@ export default function LoginPage({ onLogin, onRegister, pendingVerificationEmai
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 rounded-xl text-white font-medium text-sm flex items-center justify-center gap-2 transition-all hover:opacity-90 disabled:opacity-50"
+            className="w-full py-3 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-all hover:opacity-90 disabled:opacity-50"
             style={{
-              background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)',
+              background: 'var(--cta-background)',
+              color: 'var(--cta-foreground)',
+              boxShadow: 'var(--cta-shadow)',
             }}
           >
             {loading ? (

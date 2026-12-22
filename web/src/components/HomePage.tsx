@@ -44,22 +44,22 @@ export default function HomePage({ onSuggestionClick, userDisplayName }: HomePag
       <div className="flex w-full max-w-[900px] flex-col items-center gap-5">
         <div className="hero-card-nova w-full px-6 py-5 text-center shadow-none sm:px-8 sm:py-6">
           <AstonishLogo size="lg" className="mx-auto" />
-          <h1 className="font-display mt-3 text-[26px] leading-snug tracking-[-0.03em] text-[color:var(--text-primary)] sm:text-[32px]">
+          <h1 className="font-display mt-4 text-[28px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
             Hello, {name}.{' '}
             <em className="text-gradient-nova not-italic" style={{ fontStyle: 'italic' }}>
               Ready when you are.
             </em>
           </h1>
-          <p className="mx-auto mt-2 max-w-[480px] text-[13px] leading-relaxed text-[color:var(--text-muted)] text-pretty sm:text-[14px]">
+          <p className="mx-auto mt-2 max-w-[480px] text-[14px] leading-relaxed text-muted-foreground text-pretty">
             I&apos;m here to run tasks, wrangle knowledge, and spin up little agent teams — whatever the day throws at us.
           </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             {suggestions.map((text) => (
               <button
                 key={text}
                 type="button"
                 onClick={() => onSuggestionClick?.(text)}
-                className="rounded-full border border-[color:var(--border-soft)] bg-[color:var(--pill-bg)] px-3.5 py-1.5 text-[12px] text-[color:var(--text-strong,var(--text-primary))] transition-[border-color,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] hover:border-[color:var(--brand)] hover:bg-[color:var(--item-active)] hover:shadow-[0_0_0_1px_var(--brand)] sm:text-[13px]"
+                className="h-9 rounded-full border border-[color:var(--border)] bg-transparent px-4 text-[13.5px] text-foreground transition-colors duration-150 hover:bg-[color:var(--item-hover)]"
               >
                 {text}
               </button>
@@ -71,22 +71,19 @@ export default function HomePage({ onSuggestionClick, userDisplayName }: HomePag
           {tiles.map(({ title, description, Icon, gradient }) => (
             <div
               key={title}
-              className="group flex items-start gap-3 rounded-[16px] border border-[color:var(--card-border)] px-3.5 py-3.5 shadow-none transition-[transform,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.4,0,0.2,1)] hover:-translate-y-0.5 hover:border-[color:var(--brand)] hover:shadow-[0_0_0_1px_var(--brand),0_20px_40px_-20px_var(--accent-glow)]"
-              style={{
-                background: 'var(--card-surface)',
-              }}
+              className="group flex items-start gap-3 rounded-xl border border-[color:var(--card-border)] bg-[color:var(--card)] px-3.5 py-3.5 shadow-none transition-colors duration-150 hover:bg-[color:var(--item-hover)]"
             >
               <div
-                className="flex size-9 shrink-0 items-center justify-center rounded-xl text-white shadow-[0_8px_20px_-8px_var(--accent-glow)]"
+                className="tile-gradient flex size-9 shrink-0 items-center justify-center rounded-[10px] text-white"
                 style={{ background: gradient }}
               >
                 <Icon size={17} strokeWidth={1.75} />
               </div>
               <div className="min-w-0 pt-0.5">
-                <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[color:var(--text-primary)]">
+                <h3 className="text-[14px] font-medium text-foreground">
                   {title}
                 </h3>
-                <p className="mt-0.5 text-[12px] leading-relaxed text-[color:var(--text-muted)]">
+                <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">
                   {description}
                 </p>
               </div>

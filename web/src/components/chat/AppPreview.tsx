@@ -345,9 +345,10 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
           width: '100%',
           height: fillHeight ? '100%' : `${height}px`,
           border: 'none',
-          borderRadius: '8px',
+          borderRadius: 0,
           overflow: 'hidden',
-          background: 'var(--card)',
+          display: 'block',
+          background: 'var(--background)',
           transition: fillHeight ? undefined : 'height 0.2s ease',
         }}
         title="App Preview"

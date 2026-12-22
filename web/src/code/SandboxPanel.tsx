@@ -98,7 +98,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
   }
 
   return (
-    <aside className="flex h-full min-h-0 flex-col border-l border-border bg-[color:var(--panel-bg,var(--card))]" aria-label="Sandbox">
+    <aside className="flex h-full min-h-0 flex-col border-l border-border bg-[color:var(--header-background)]" aria-label="Sandbox">
       <div className="flex items-center gap-2 px-3 pt-3 pb-2">
         <span className="flex size-6 items-center justify-center rounded-md bg-muted text-muted-foreground"><Server className="size-3.5" aria-hidden /></span>
         <div className="min-w-0">

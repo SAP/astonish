@@ -101,17 +101,19 @@ export default function AppPreviewCard({
             : 'my-3 rounded-xl overflow-hidden w-full'
       }
       style={fullscreen ? {} : {
-        border: `1px solid ${isActive ? 'var(--brand)' : 'var(--card-border, var(--border-color))'}`,
-        background: 'var(--card)',
-        boxShadow: 'var(--shadow-soft)',
+        // Same hairline as every other surface; the active app is marked by the Save
+        // button, not a brand-colored outline (which renders white under Neutral).
+        border: `1px solid ${isActive ? 'var(--input, var(--border-color))' : 'var(--card-border, var(--border-color))'}`,
+        background: 'var(--background)',
+        boxShadow: 'none',
       }}
     >
-      {/* Toolbar — lifted surface so it doesn't disappear into the harness body */}
+      {/* Toolbar — shared header surface (same as the top bar) */}
       <div
         className="px-4 py-3 flex items-center justify-between"
         style={{
           borderBottom: '1px solid var(--border-color)',
-          background: 'color-mix(in oklab, var(--brand) 10%, var(--card))',
+          background: 'var(--header-background)',
         }}
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -211,7 +213,7 @@ export default function AppPreviewCard({
       {showSaveDialog && (
         <div
           className="flex items-center gap-2 px-4 py-2.5"
-          style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--bg-tertiary)' }}
+          style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--header-background)' }}
         >
           <label className="text-xs whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
             App name:
@@ -287,7 +289,8 @@ export default function AppPreviewCard({
       )}
 
       {/* Preview */}
-      <div className={stretchPreview ? 'flex-1 min-h-0 overflow-hidden p-2' : 'px-3 py-2'}>
+      {/* App canvas fills the card edge-to-edge so no second gray frame shows around it */}
+      <div className={stretchPreview ? 'flex-1 min-h-0 overflow-hidden' : ''}>
         <AppPreview
           code={displayedData.code}
           maxHeight={stretchPreview ? 9999 : 500}

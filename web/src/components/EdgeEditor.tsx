@@ -184,9 +184,9 @@ export default function EdgeEditor({
         <div className="flex items-center gap-3">
           <div 
             className="w-8 h-8 rounded-lg flex items-center justify-center"
-            style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}
+            style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)' }}
           >
-            <GitBranch size={16} className="text-white" />
+            <GitBranch size={16} />
           </div>
           <div>
             <h3 className="font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -221,7 +221,7 @@ export default function EdgeEditor({
                 setMode('visual')
               }}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                mode === 'visual' ? 'bg-primary text-white' : ''
+                mode === 'visual' ? 'bg-primary text-primary-foreground' : ''
               }`}
               style={mode !== 'visual' ? { color: 'var(--text-muted)' } : {}}
               disabled={readOnly}
@@ -241,7 +241,7 @@ export default function EdgeEditor({
                 setMode('advanced')
               }}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                mode === 'advanced' ? 'bg-primary text-white' : ''
+                mode === 'advanced' ? 'bg-primary text-primary-foreground' : ''
               }`}
               style={mode !== 'advanced' ? { color: 'var(--text-muted)' } : {}}
               disabled={readOnly}
@@ -262,7 +262,7 @@ export default function EdgeEditor({
             )}
             <button
               onClick={handleClose}
-              className="px-3 py-1.5 rounded text-sm font-medium text-white bg-primary hover:bg-primary/90 transition-colors"
+              className="px-3 py-1.5 rounded text-sm font-medium text-primary-foreground bg-primary hover:bg-primary/90 transition-colors"
             >
               Done
             </button>

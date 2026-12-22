@@ -24,21 +24,22 @@ describe('brandTheme', () => {
     localStorage.removeItem(BRAND_THEME_STORAGE_KEY)
   })
 
-  it('ships bold, classic, and calm packs; product default is Classic', () => {
+  it('ships neutral, bold, classic, and calm packs; product default is Neutral', () => {
+    expect(BRAND_THEME_META.neutral.shipped).toBe(true)
     expect(BRAND_THEME_META.nova.shipped).toBe(true)
     expect(BRAND_THEME_META.aster.shipped).toBe(true)
     expect(BRAND_THEME_META.classic.shipped).toBe(true)
     expect(BRAND_THEME_META.sage.shipped).toBe(true)
     expect(BRAND_THEME_META.ember.shipped).toBe(true)
     expect(BRAND_THEME_META.amethyst.shipped).toBe(false)
-    expect(DEFAULT_BRAND_THEME).toBe('classic')
+    expect(DEFAULT_BRAND_THEME).toBe('neutral')
   })
 
-  it('lists Classic first; then Aster, Nova, Sage, Ember', () => {
+  it('lists Neutral first; then Classic, Aster, Nova, Sage, Ember', () => {
     const shipped = shippedBrandThemes()
-    expect(shipped[0]).toBe('classic')
-    expect(shipped).toEqual(['classic', 'aster', 'nova', 'sage', 'ember'])
-    expect(BRAND_THEME_SELECT_ORDER[0]).toBe('classic')
+    expect(shipped[0]).toBe('neutral')
+    expect(shipped).toEqual(['neutral', 'classic', 'aster', 'nova', 'sage', 'ember'])
+    expect(BRAND_THEME_SELECT_ORDER[0]).toBe('neutral')
   })
 
   it('applyBrandTheme accepts classic pre-rebrand pack', () => {
@@ -46,8 +47,9 @@ describe('brandTheme', () => {
     expect(document.documentElement.dataset.theme).toBe('classic')
   })
 
-  it('resolveBrandTheme cascades user → platform → classic', () => {
-    expect(resolveBrandTheme('', '')).toBe('classic')
+  it('resolveBrandTheme cascades user → platform → neutral', () => {
+    expect(resolveBrandTheme('', '')).toBe('neutral')
+    expect(resolveBrandTheme('', 'classic')).toBe('classic')
     expect(resolveBrandTheme('', 'nova')).toBe('nova')
     expect(resolveBrandTheme('aster', 'nova')).toBe('aster')
     expect(resolveBrandTheme('amethyst', 'nova')).toBe('nova')
@@ -61,10 +63,14 @@ describe('brandTheme', () => {
     expect(localStorage.getItem(BRAND_THEME_STORAGE_KEY)).toBe('classic')
   })
 
-  it('applyBrandTheme falls back for unshipped packs to Classic', () => {
+  it('applyBrandTheme falls back for unshipped packs to Neutral', () => {
     const next = applyBrandTheme('amethyst')
     expect(next).toBe(DEFAULT_BRAND_THEME)
-    expect(document.documentElement.dataset.theme).toBe('classic')
+    expect(document.documentElement.dataset.theme).toBe('neutral')
+  })
+
+  it('getStoredBrandTheme defaults to Neutral with nothing stored', () => {
+    expect(getStoredBrandTheme()).toBe('neutral')
   })
 
   it('applyBrandTheme accepts calm Sage and Ember', () => {

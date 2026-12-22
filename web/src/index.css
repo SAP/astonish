@@ -44,6 +44,36 @@
   --radius: 0.875rem;
   --success: #149647;
   --warning: #e49425;
+
+  /* Shared layout + type scale (all packs; sizes only, no colors) */
+  --app-header-height: 48px;
+  --app-sidebar-width: 260px;
+  --app-row-height: 36px;
+  --text-ui: 14px;
+  --text-ui-sm: 13px;
+  --text-ui-xs: 12px;
+  --text-chat: 15px;
+  --leading-chat: 1.6;
+
+  /* Every chrome/header bar (top bar, harness panel, app/report/file viewers,
+     Code sandbox) shares the top bar surface so headers never read as gray cards. */
+  --header-background: var(--shell-background);
+
+  /* Code blocks (packs may override) */
+  --code-background: #f4f4f5;
+  --code-inline-background: rgba(99, 110, 131, 0.15);
+}
+
+html.dark {
+  --code-background: #111827;
+  --code-inline-background: rgba(110, 118, 129, 0.35);
+}
+
+/* Primary CTA (send button, login, flow run) — colorful packs keep the gradient */
+html:not([data-theme="neutral"]) {
+  --cta-background: linear-gradient(135deg, var(--brand), var(--accent2));
+  --cta-foreground: #ffffff;
+  --cta-shadow: 0 4px 14px -4px var(--accent-glow);
 }
 
 /* Nova brand pack — light (also default when data-theme is unset) */
@@ -1010,6 +1040,206 @@ html[data-theme="classic"].dark {
   --radius-sm: 10px;
 }
 
+/*
+ * Neutral brand pack — product default. Fully monochrome (ChatGPT / Grok style):
+ * primary = foreground, flat backgrounds, Inter, no glow. Flow node colors stay
+ * softly tinted so node types remain distinguishable.
+ */
+html[data-theme="neutral"] {
+  --brand: #0d0d0d;
+  --brand-strong: #3a3a3f;
+  --brand-muted: rgba(0, 0, 0, 0.05);
+  --brand-foreground: #ffffff;
+  --accent2: #3a3a3f;
+  --accent3: #8e8e93;
+  --accent-glow: transparent;
+
+  --background: #fcfcfc;
+  --foreground: #0d0d0d;
+  --card: #ffffff;
+  --card-foreground: #0d0d0d;
+  --popover: #ffffff;
+  --popover-foreground: #0d0d0d;
+  --primary: var(--brand);
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #3a3a3f;
+  --muted: #f4f4f5;
+  --muted-foreground: #5d5d63;
+  --accent: rgba(0, 0, 0, 0.05);
+  --accent-foreground: #0d0d0d;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: rgba(0, 0, 0, 0.08);
+  --input: rgba(0, 0, 0, 0.12);
+  --ring: var(--brand);
+
+  --bg-primary: var(--background);
+  --bg-secondary: var(--card);
+  --bg-tertiary: #f4f4f5;
+  --bg-grad: #fcfcfc;
+  --surface-muted: #ececee;
+  --text-primary: var(--foreground);
+  --text-secondary: #3a3a3f;
+  --text-muted: #5d5d63;
+  --text-faint: #8f8f94;
+  --border-color: var(--border);
+  --border-soft: rgba(0, 0, 0, 0.08);
+  --accent-strong: var(--brand-strong);
+  --accent-soft: var(--brand-muted);
+  --success: #149647;
+  --warning: #e49425;
+  --danger: var(--destructive);
+  --info: #5d5d63;
+  --shell-background: #fcfcfc;
+  --panel-background: #ffffff;
+  --panel-border: var(--border);
+  --sidebar-background: #fcfcfc;
+  --work-background: #fcfcfc;
+  --work-sidebar: var(--sidebar-background);
+  --work-panel: #ffffff;
+  --canvas-background: #fcfcfc;
+  --item-active: rgba(0, 0, 0, 0.07);
+  --item-hover: rgba(0, 0, 0, 0.04);
+  --search-bg: rgba(0, 0, 0, 0.04);
+  --pill-bg: rgba(0, 0, 0, 0.04);
+  --input-bg: #ffffff;
+  --input-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(0, 0, 0, 0.04), 0 4px 40px 4px rgba(0, 0, 0, 0.03);
+  --card-surface: #ffffff;
+  --card-border: rgba(0, 0, 0, 0.08);
+  /* The one accent in Neutral: a soft lavender user bubble (ChatGPT-style) */
+  --chat-user-background: #ede5fc;
+  --chat-user-border: transparent;
+  --chat-user-foreground: var(--foreground);
+  --chat-agent-background: transparent;
+  --chat-thinking-background: rgba(0, 0, 0, 0.04);
+  --tool-background: rgba(0, 0, 0, 0.04);
+  --node-input: #e4e8ee;
+  --node-llm: #55657f;
+  --node-tool: #4c7a7a;
+  --node-output: #8a7a5c;
+  --node-start: #22c55e;
+  --node-end: var(--destructive);
+
+  --overflow-node-bg: #ffffff;
+  --overflow-node-border: rgba(0, 0, 0, 0.08);
+  --overflow-icon-bg: #f4f4f5;
+  --overflow-node-title: #0d0d0d;
+  --overflow-node-subtitle: #5d5d63;
+  --overflow-handle-bg: #8f8f94;
+  --overflow-handle-border: #ffffff;
+
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.05), 0 2px 8px rgba(0, 0, 0, 0.04);
+  --shadow-elevated: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.08);
+  --code-background: #f4f4f5;
+  --code-inline-background: rgba(0, 0, 0, 0.05);
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: var(--font-ui);
+  --radius: 0.625rem;
+  --radius-lg: 12px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  --cta-background: var(--primary);
+  --cta-foreground: var(--primary-foreground);
+  --cta-shadow: none;
+}
+
+html[data-theme="neutral"].dark {
+  --brand: #ececed;
+  --brand-strong: #c8c8cc;
+  --brand-muted: rgba(255, 255, 255, 0.08);
+  --brand-foreground: #0f0f11;
+  --accent2: #c8c8cc;
+  --accent3: #8e8e93;
+  --accent-glow: transparent;
+
+  --background: #0f0f11;
+  --foreground: #ececed;
+  --card: #1f1f21;
+  --card-foreground: #ececed;
+  --popover: #252527;
+  --popover-foreground: #ececed;
+  --primary: var(--brand);
+  --primary-foreground: #0f0f11;
+  --secondary: #1f1f21;
+  --secondary-foreground: #c5c5ca;
+  --muted: #1f1f21;
+  --muted-foreground: #a0a0a6;
+  --accent: rgba(255, 255, 255, 0.08);
+  --accent-foreground: #ececed;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.08);
+  --input: rgba(255, 255, 255, 0.12);
+  --ring: var(--brand);
+
+  --bg-primary: var(--background);
+  --bg-secondary: var(--card);
+  --bg-tertiary: #252527;
+  --bg-grad: #0f0f11;
+  --surface-muted: #252527;
+  --text-primary: var(--foreground);
+  --text-secondary: #c5c5ca;
+  --text-muted: #a0a0a6;
+  --text-faint: #6e6e73;
+  --border-color: var(--border);
+  --border-soft: rgba(255, 255, 255, 0.10);
+  --accent-strong: var(--brand-strong);
+  --accent-soft: var(--brand-muted);
+  --danger: var(--destructive);
+  --info: #a0a0a6;
+  --shell-background: #0f0f11;
+  --panel-background: #1f1f21;
+  --panel-border: var(--border);
+  --sidebar-background: #0f0f11;
+  --work-background: #0f0f11;
+  --work-sidebar: var(--sidebar-background);
+  --work-panel: #1f1f21;
+  --canvas-background: #0f0f11;
+  --item-active: rgba(255, 255, 255, 0.10);
+  --item-hover: rgba(255, 255, 255, 0.06);
+  --search-bg: rgba(255, 255, 255, 0.05);
+  --pill-bg: rgba(255, 255, 255, 0.06);
+  --input-bg: #252527;
+  --input-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --card-surface: #1f1f21;
+  --card-border: rgba(255, 255, 255, 0.08);
+  /* The one accent in Neutral: a deep indigo user bubble (ChatGPT-style) */
+  --chat-user-background: #181a33;
+  --chat-user-border: transparent;
+  --chat-user-foreground: var(--foreground);
+  --chat-agent-background: transparent;
+  --chat-thinking-background: rgba(255, 255, 255, 0.06);
+  --tool-background: rgba(255, 255, 255, 0.05);
+  --node-input: #2f3640;
+  --node-llm: #4a5a78;
+  --node-tool: #3f6b6b;
+  --node-output: #7a6a4f;
+  --node-start: #22c55e;
+  --node-end: var(--destructive);
+
+  --overflow-node-bg: #1f1f21;
+  --overflow-node-border: rgba(255, 255, 255, 0.08);
+  --overflow-icon-bg: #0f0f11;
+  --overflow-node-title: #ececed;
+  --overflow-node-subtitle: #a0a0a6;
+  --overflow-handle-bg: #6e6e73;
+  --overflow-handle-border: #1f1f21;
+
+  --shadow-soft: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.40);
+  --shadow-elevated: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.50);
+  --code-background: #1b1b1d;
+  --code-inline-background: rgba(255, 255, 255, 0.08);
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: var(--font-ui);
+  --radius-lg: 12px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  --cta-background: var(--primary);
+  --cta-foreground: var(--primary-foreground);
+  --cta-shadow: none;
+}
+
 * {
   border-color: var(--border);
   outline-color: color-mix(in srgb, var(--ring) 50%, transparent);
@@ -1018,6 +1248,9 @@ html[data-theme="classic"].dark {
 body {
   margin: 0;
   font-family: var(--font-ui, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-size: var(--text-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   background: var(--bg-grad, var(--bg-primary));
   color: var(--text-primary);
   transition: background-color 0.25s ease, color 0.25s ease;
@@ -1040,8 +1273,22 @@ body {
 }
 
 .send-gradient {
-  background: linear-gradient(135deg, var(--brand), var(--accent2));
-  box-shadow: 0 4px 14px -4px var(--accent-glow);
+  background: var(--cta-background, linear-gradient(135deg, var(--brand), var(--accent2)));
+  color: var(--cta-foreground, #ffffff);
+  box-shadow: var(--cta-shadow, none);
+}
+
+/* Neutral pack: flatten decorative gradients (monochrome) */
+html[data-theme="neutral"] .text-gradient-nova {
+  background: none;
+  color: var(--foreground);
+  -webkit-text-fill-color: currentColor;
+}
+
+html[data-theme="neutral"] .tile-gradient {
+  background: var(--secondary) !important;
+  color: var(--foreground) !important;
+  box-shadow: none !important;
 }
 
 /* Empty-chat hero — multi-stop wash from pack accents (brand → accent2 → accent3) */
@@ -1054,6 +1301,11 @@ body {
   );
   border: 1px solid var(--card-border, var(--border));
   border-radius: var(--radius-xl, 28px);
+}
+
+html[data-theme="neutral"] .hero-card-nova {
+  background: transparent;
+  border-color: transparent;
 }
 
 button, input, select, textarea {
@@ -1109,9 +1361,9 @@ button:not(:disabled),
 }
 
 .react-flow__edge.selected .react-flow__edge-path {
-  stroke: #22d3ee !important;
+  stroke: var(--brand) !important;
   stroke-width: 3 !important;
-  filter: drop-shadow(0 0 4px #22d3ee);
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--brand) 60%, transparent));
 }
 
 @keyframes dash {
@@ -1219,7 +1471,7 @@ button:not(:disabled),
   background: var(--chat-user-background);
   color: var(--chat-user-foreground, var(--foreground));
   border: 1px solid var(--chat-user-border, color-mix(in oklab, var(--brand) 28%, transparent));
-  border-radius: calc(var(--radius-md) + 2px);
+  border-radius: 18px;
   box-shadow: none;
 }
 
@@ -1228,10 +1480,15 @@ button:not(:disabled),
   color: inherit;
 }
 
+/* Assistant replies render directly on the page (ChatGPT-style): no bubble,
+   border or padding — only the user's message sits in a bubble. */
 .chat-bubble-agent {
-  background: var(--chat-agent-background);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius-md) + 2px);
+  width: 100%;
+  max-width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
   box-shadow: none;
 }
 
@@ -1251,9 +1508,9 @@ button:not(:disabled),
 }
 
 .markdown-body {
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--text-secondary);
+  font-size: var(--text-chat, 15px);
+  line-height: var(--leading-chat, 1.6);
+  color: var(--text-primary);
 }
 
 .markdown-body h1, .markdown-body h2, .markdown-body h3,
@@ -1280,24 +1537,21 @@ button:not(:disabled),
   padding: 0.2em 0.4em;
   margin: 0;
   font-size: 85%;
-  background-color: rgba(99, 110, 131, 0.15);
+  background-color: var(--code-inline-background);
   border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
-
-.dark .markdown-body code { background-color: rgba(110, 118, 129, 0.35); }
 
 .markdown-body pre {
   padding: 14px;
   overflow: auto;
   font-size: 85%;
   line-height: 1.45;
-  background-color: #f3f4f6;
+  background-color: var(--code-background);
   border-radius: 10px;
   margin-bottom: 1em;
 }
 
-.dark .markdown-body pre { background-color: #111827; }
 
 .markdown-body pre code {
   padding: 0;

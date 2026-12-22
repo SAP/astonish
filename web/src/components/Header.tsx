@@ -134,7 +134,7 @@ export default function Header({
         {!isRunning && (
           <button
             onClick={onRun}
-            className="send-gradient flex items-center gap-2 rounded-lg px-5 py-2 font-semibold text-white shadow-none transition-all hover:opacity-90 hover:scale-[1.02]"
+            className="send-gradient flex items-center gap-2 rounded-lg px-5 py-2 font-semibold shadow-none transition-all hover:opacity-85"
           >
             <Play size={18} />
             Run
@@ -144,8 +144,8 @@ export default function Header({
         {!isRunning && readOnly && onCopyToLocal && (
           <button
             onClick={onCopyToLocal}
-            className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors"
-            style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--accent3) 100%)' }}
+            className="flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors"
+            style={{ background: 'var(--cta-background)', color: 'var(--cta-foreground)', boxShadow: 'var(--cta-shadow)' }}
           >
             <Copy size={16} />
             Copy to Local

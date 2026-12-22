@@ -142,7 +142,7 @@ export function OutputModelEditor({ value, onChange, theme, hideLabel = false, s
           {!singleField && (
             <button
               onClick={handleAdd}
-              className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-primary text-white hover:bg-primary/90"
+              className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-primary text-primary-foreground hover:bg-primary/90"
             >
               <Plus size={12} /> Add
             </button>

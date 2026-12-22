@@ -2114,7 +2114,7 @@ layout:
             setAIFocusedNode(null)
             setShowAIChat(true)
           }}
-          className="send-gradient fixed bottom-4 right-4 z-40 flex size-14 items-center justify-center rounded-full text-white shadow-[var(--shadow-elevated)] transition-all hover:scale-105 hover:opacity-90"
+          className="send-gradient fixed bottom-4 right-4 z-40 flex size-14 items-center justify-center rounded-full shadow-[var(--shadow-elevated)] transition-opacity hover:opacity-85"
           title="AI Assistant"
         >
           <svg className="size-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">

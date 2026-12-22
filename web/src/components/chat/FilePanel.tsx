@@ -294,7 +294,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
             {/* Overlay header */}
             <div
               className="flex items-center gap-3 px-5 py-3 shrink-0"
-              style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--bg-secondary)' }}
+              style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--header-background)' }}
             >
               {/* File icon + name */}
               <div

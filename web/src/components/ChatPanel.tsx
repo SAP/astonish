@@ -87,7 +87,7 @@ export default function ChatPanel({ messages, onSendMessage, onStartRun, onStop,
     <div className="flex flex-col h-full" style={{ background: 'var(--bg-secondary)' }}>
       {/* Header */}
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-color)] bg-[var(--bg-tertiary)]">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-color)] bg-[var(--header-background)]">
         <div className="flex items-center gap-2">
            <Brain size={18} style={{ color: 'var(--brand)' }} />
            <span className="font-semibold text-[var(--text-primary)]">Agent Chat</span>

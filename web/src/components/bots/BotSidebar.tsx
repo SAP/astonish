@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, Clock, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import BotDeleteDialog from './BotDeleteDialog'
 import { Button } from '@/components/ui/button'
 import { BotStatus, listBots, type Bot, type BotScope } from '@/api/bots'
@@ -10,7 +10,7 @@ import NewBotDialog from './NewBotDialog'
 import { botPath } from './botRoute'
 import { useWorkspaceResource } from './workspaceResource'
 import { cn } from '@/lib/utils'
-import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarMetadataClass, sidebarSeparatorClass, sidebarTrashClass } from '../chat/sidebarPresentation'
+import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarRowTooltip, sidebarTrashClass } from '../chat/sidebarPresentation'
 
 interface BotSidebarProps {
   activeId?: string
@@ -66,10 +66,10 @@ function ExpandedBotSidebar({ activeId, activeScope, onToggleSidebar }: BotSideb
         {onToggleSidebar && <Button type="button" size="icon" variant="ghost" className={sidebarActionClass} aria-label="Hide sidebar" title="Hide sidebar" onClick={onToggleSidebar}><ChevronRight className="size-4 rotate-180" /></Button>}
       </div>
     </div>
-    <div className="space-y-0.5 px-2">
-      {resource.loading && <p role="status" className="px-3 text-xs text-muted-foreground">Loading Bots…</p>}
+    <div className="flex flex-col gap-px px-2">
+      {resource.loading && <p role="status" className="px-2.5 text-[13px] text-muted-foreground">Loading Bots…</p>}
       {resource.error && <div role="alert" className="px-3 text-xs text-destructive">{resource.error}<Button size="sm" variant="ghost" aria-label="Retry Bots" title={resource.error} onClick={resource.retry}>Retry Bots</Button></div>}
-      {!resource.loading && !resource.error && bots.length === 0 && <p className="px-3 text-xs text-muted-foreground">No Bots yet. Create a Bot.</p>}
+      {!resource.loading && !resource.error && bots.length === 0 && <p className="px-2.5 text-[13px] text-muted-foreground">No Bots yet. Create a Bot.</p>}
       {bots.map(bot => <BotSidebarItem key={`${viewer}/${team}/${bot.scope}/${bot.id}`} bot={bot} activeId={activeId} activeScope={activeScope} onDelete={viewer === bot.owner_id ? () => setDeleteTarget(bot) : undefined} />)}
     </div>
     {deleteTarget && <BotDeleteDialog key={`${viewer}/${team}/${deleteTarget.scope}/${deleteTarget.id}`} bot={deleteTarget} onClose={() => setDeleteTarget(null)} />}
@@ -82,19 +82,9 @@ function BotSidebarItem({ bot, activeId, activeScope, onDelete }: { bot: Bot; ac
   const selected = bot.id === activeId && bot.scope === (activeScope || 'personal')
   const date = formatTimeAgo(bot.home_updated_at || bot.updated_at)
   return <div className={cn(sidebarRowClass, 'relative', selected ? 'bg-[color:var(--item-active)]' : 'hover:bg-[color:var(--item-hover)]')}>
-    <a href={`#${botPath(bot.id, bot.scope)}`} aria-label={bot.name} title={bot.name} aria-current={selected ? 'page' : undefined} className={cn('block min-w-0 rounded-[var(--radius-md)] focus-visible:outline focus-visible:outline-ring', sidebarRowPaddingClass)}>
-      <div className="min-w-0 pr-6">
-        <p className={sidebarTitleClass}>{bot.name}</p>
-        <div className={sidebarMetadataClass}>
-          <Clock size={10} aria-hidden="true" />
-          <span>{date}</span>
-          {bot.message_count !== undefined && <>
-            {date && <span className={sidebarSeparatorClass} />}
-            <span>{bot.message_count} msg{bot.message_count !== 1 ? 's' : ''}</span>
-          </>}
-        </div>
-      </div>
+    <a href={`#${botPath(bot.id, bot.scope)}`} aria-label={bot.name} title={sidebarRowTooltip(bot.message_count, date, bot.name)} aria-current={selected ? 'page' : undefined} className={cn('flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] focus-visible:outline focus-visible:outline-ring', sidebarRowPaddingClass, onDelete && 'group-hover:pr-9 group-focus-within:pr-9')}>
+      <span className={sidebarTitleClass}>{bot.name}</span>
     </a>
-    {onDelete && <button type="button" onClick={onDelete} aria-label={`Delete ${bot.name}`} title={`Delete ${bot.name}`} className={cn(sidebarTrashClass, 'absolute right-3 top-2.5 shrink-0')}><Trash2 size={12} aria-hidden="true" /></button>}
+    {onDelete && <button type="button" onClick={onDelete} aria-label={`Delete ${bot.name}`} title={`Delete ${bot.name}`} className={cn(sidebarTrashClass, 'absolute right-1.5 top-1/2 hidden -translate-y-1/2 group-hover:inline-flex group-focus-within:inline-flex')}><Trash2 size={14} aria-hidden="true" /></button>}
   </div>
 }

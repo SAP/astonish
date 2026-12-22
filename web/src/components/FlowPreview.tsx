@@ -69,7 +69,7 @@ function FullscreenFlowView({ nodes, edges, onClose }: { nodes: Node[]; edges: E
       }}
     >
       {/* Toolbar */}
-      <div className="flex items-center justify-between px-4 py-2" style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--bg-secondary)' }}>
+      <div className="flex items-center justify-between px-4 py-2" style={{ borderBottom: '1px solid var(--border-color)', background: 'var(--header-background)' }}>
         <span className="text-sm font-medium" style={{ color: 'var(--brand)' }}>Flow Preview</span>
         <div className="flex items-center gap-3">
           <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Scroll to zoom &middot; Drag to pan &middot; Esc to close</span>

@@ -38,11 +38,11 @@ export default function Dashboard() {
       <div className="flex gap-2">
         <button
           onClick={() => setPeriod('week')}
-          className={` + "`px-3 py-1 rounded text-sm ${period === 'week' ? 'bg-brand text-white' : 'bg-surface-2 text-app-muted hover:text-app border border-app-border'}`" + `}
+          className={` + "`px-3 py-1 rounded text-sm ${period === 'week' ? 'bg-brand text-on-brand' : 'bg-surface-2 text-app-muted hover:text-app border border-app-border'}`" + `}
         >Week</button>
         <button
           onClick={() => setPeriod('month')}
-          className={` + "`px-3 py-1 rounded text-sm ${period === 'month' ? 'bg-brand text-white' : 'bg-surface-2 text-app-muted hover:text-app border border-app-border'}`" + `}
+          className={` + "`px-3 py-1 rounded text-sm ${period === 'month' ? 'bg-brand text-on-brand' : 'bg-surface-2 text-app-muted hover:text-app border border-app-border'}`" + `}
         >Month</button>
       </div>
       <ResponsiveContainer width="100%" height={200}>
@@ -98,7 +98,7 @@ Sandbox Tailwind tokens (use these instead of raw slate ` + "`bg-gray-900`" + `)
 - **Page/section cards:** ` + "`bg-surface border border-app-border rounded-xl`" + `
 - **Inner elements (keys, inputs, nested):** ` + "`bg-surface-2 border border-app-border rounded-lg`" + `
 - **Text hierarchy:** ` + "`text-app`" + ` (primary), ` + "`text-app-muted`" + ` (secondary/labels)
-- **Primary actions:** ` + "`bg-brand text-white`" + ` (pack brand accent)
+- **Primary actions:** ` + "`bg-brand text-on-brand`" + ` (pack brand accent; ` + "`text-on-brand`" + ` keeps text readable on every pack, including monochrome Neutral)
 - **Secondary highlight:** ` + "`text-brand-strong`" + `
 - **Tertiary accent:** ` + "`text-accent3`" + ` for secondary metrics
 - **Error banner:** ` + "`bg-danger-soft border border-danger-border text-danger`" + ` (readable in light and dark)
@@ -136,7 +136,7 @@ Use brand / accent3 / emerald / amber per card to distinguish metrics.
 </div>
 ` + "```" + `
 
-**Button:** ` + "`<button className=\"px-4 py-2 bg-brand text-white rounded-lg hover:opacity-90 transition-opacity text-sm\">Click me</button>`" + `
+**Button:** ` + "`<button className=\"px-4 py-2 bg-brand text-on-brand rounded-lg hover:opacity-90 transition-opacity text-sm\">Click me</button>`" + `
 
 **Subtle/secondary button:** ` + "`<button className=\"px-3 py-1.5 rounded-lg text-xs bg-surface-2 text-app-muted hover:text-app border border-app-border transition-colors\">Option</button>`" + `
 
@@ -198,7 +198,7 @@ const [tab, setTab] = useState('overview');
   <div className="grid grid-cols-4 gap-2">
     <button className="bg-surface-2 text-app rounded-xl py-3 border border-app-border">7</button>
     {/* … */}
-    <button className="bg-brand text-white rounded-xl py-3">=</button>
+    <button className="bg-brand text-on-brand rounded-xl py-3">=</button>
   </div>
 </div>
 ` + "```" + `
@@ -294,7 +294,7 @@ export default function WeatherApp() {
           className="flex-1 px-3 py-2 bg-surface-2 border border-app-border rounded-lg text-white"
           placeholder="Enter city..." />
         <button onClick={() => setQuery(city)}
-          className="px-4 py-2 bg-brand text-white rounded-lg hover:opacity-90">
+          className="px-4 py-2 bg-brand text-on-brand rounded-lg hover:opacity-90">
           Search
         </button>
       </div>
@@ -367,7 +367,7 @@ export default function AgentDashboard() {
           className="flex-1 px-3 py-2 bg-surface-2 border border-app-border rounded-lg text-app"
           placeholder="Ask the agent..." />
         <button onClick={() => { setSubmitted(query); if (submitted === query) refetch(); }}
-          className="px-4 py-2 bg-brand text-white rounded-lg hover:opacity-90">
+          className="px-4 py-2 bg-brand text-on-brand rounded-lg hover:opacity-90">
           Ask
         </button>
       </div>
@@ -487,7 +487,7 @@ export default function ArticleViewer() {
     <div className="p-4">
       <p className="text-app">{article}</p>
       <button onClick={handleSummarize} disabled={loading}
-        className="mt-4 px-4 py-2 bg-brand text-white rounded-lg disabled:opacity-50">
+        className="mt-4 px-4 py-2 bg-brand text-on-brand rounded-lg disabled:opacity-50">
         {loading ? 'Summarizing...' : 'Summarize'}
       </button>
       {summary && <div className="mt-4 p-3 bg-surface-2 rounded-lg text-app">{summary}</div>}
@@ -613,7 +613,7 @@ export default function TodoApp() {
           onKeyDown={e => e.key === 'Enter' && addTodo()}
           className="flex-1 bg-surface-2 border border-app-border rounded-lg px-3 py-2 text-app"
           placeholder="Add a todo..." />
-        <button onClick={addTodo} className="px-4 py-2 bg-brand text-white rounded-lg">Add</button>
+        <button onClick={addTodo} className="px-4 py-2 bg-brand text-on-brand rounded-lg">Add</button>
       </div>
       {todos.map(todo => (
         <div key={todo.id} className="flex items-center gap-3 p-3 bg-surface rounded-lg border border-app-border">

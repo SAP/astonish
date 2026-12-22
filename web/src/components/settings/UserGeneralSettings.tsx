@@ -50,9 +50,9 @@ export default function UserGeneralSettings() {
     <div className="max-w-2xl space-y-6">
       <Card className="border-border bg-card shadow-sm">
         <CardHeader>
-          <CardTitle className="text-base">Brand theme</CardTitle>
+          <CardTitle className="text-base">Theme</CardTitle>
           <CardDescription>
-            Your color pack for Studio chrome and generated apps. Layout stays the same — only colors change.
+            Color theme for Studio and generated apps. Neutral is the clean monochrome default; other packs add brand color.
             Light/dark mode is separate (header toggle).
           </CardDescription>
         </CardHeader>

@@ -129,10 +129,10 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
   }, [])
 
   const navButtonClass = (view: string) => cn(
-    'h-auto gap-1.5 rounded-[var(--radius-md)] px-3 py-[7px] text-[13px] font-medium',
+    'h-8 gap-1.5 rounded-lg border-0 px-2.5 text-[13.5px] font-medium shadow-none',
     currentView === view
-      ? 'border border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground shadow-none hover:bg-[color:var(--item-active)]'
-      : 'border border-transparent bg-transparent text-[color:var(--text-faint)] hover:bg-[color:var(--item-hover)] hover:text-foreground'
+      ? 'bg-[color:var(--item-active)] text-foreground hover:bg-[color:var(--item-active)]'
+      : 'bg-transparent text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground'
   )
 
   const renderInlineNavButton = (item: NavItem, extraClass = 'hidden md:inline-flex') => (
@@ -154,7 +154,7 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
       type="button"
       variant="ghost"
       onClick={() => mobileNav(item.view)}
-      className={cn('h-11 w-full justify-start gap-3 rounded-xl px-4', currentView === item.view ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'hover:bg-accent hover:text-accent-foreground')}
+      className={cn('h-11 w-full justify-start gap-3 rounded-xl px-4', currentView === item.view ? 'bg-[color:var(--item-active)] text-foreground hover:bg-[color:var(--item-active)]' : 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')}
     >
       <item.Icon size={16} />
       {item.label}
@@ -163,12 +163,12 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
 
   return (
     <>
-      <div className="relative z-50 flex h-14 items-center justify-between border-b border-border bg-[var(--shell-background)] px-4 backdrop-blur-xl">
-        <div className="flex min-w-0 shrink items-center gap-3">
+      <div className="relative z-50 flex h-[var(--app-header-height)] shrink-0 items-center justify-between border-b border-border bg-[var(--shell-background)] px-3">
+        <div className="flex min-w-0 shrink items-center gap-1">
           <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="flex md:hidden" aria-label="Open navigation menu">
-                <Menu size={20} />
+              <Button variant="ghost" size="icon-sm" className="flex text-muted-foreground md:hidden" aria-label="Open navigation menu">
+                <Menu size={18} />
               </Button>
             </SheetTrigger>
             <SheetContent side="left" className="w-72 border-panel-border bg-panel-background p-0 md:hidden">
@@ -227,7 +227,7 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
                     </Button>
                   )}
                   <Button type="button" variant="outline" size="icon" onClick={onToggleTheme} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}>
-                    {theme === 'dark' ? <Sun size={18} className="text-yellow-400" /> : <Moon size={18} />}
+                    {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
                   </Button>
                 </div>
 
@@ -258,9 +258,9 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
             </SheetContent>
           </Sheet>
 
-          <button type="button" onClick={() => nav('chat')} className="flex shrink-0 items-center gap-2.5 rounded-xl pr-2">
+          <button type="button" onClick={() => nav('chat')} className="mr-2 flex shrink-0 items-center gap-2 rounded-lg pr-1">
             <AstonishLogo size="sm" alt="Astonish" />
-            <span className="hidden whitespace-nowrap text-base font-semibold text-foreground sm:inline">
+            <span className="hidden whitespace-nowrap text-[15px] font-semibold text-foreground sm:inline">
               Astonish Studio
             </span>
           </button>
@@ -271,14 +271,14 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
           {showMore && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" className={cn(navButtonClass('more'), 'hidden md:inline-flex lg:hidden', isMoreActive && 'bg-primary text-primary-foreground hover:bg-primary/90')}>
+                <Button variant="ghost" className={cn(navButtonClass('more'), 'hidden md:inline-flex lg:hidden', isMoreActive && 'bg-[color:var(--item-active)] text-foreground hover:bg-[color:var(--item-active)]')}>
                   <MoreHorizontal size={14} />
                   More
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="z-[60] min-w-40">
                 {moreItems.map(item => (
-                  <DropdownMenuItem key={item.view} onSelect={() => nav(item.view)} className={cn(currentView === item.view && 'bg-accent text-accent-foreground')}>
+                  <DropdownMenuItem key={item.view} onSelect={() => nav(item.view)} className={cn(currentView === item.view && 'bg-[color:var(--item-active)] text-foreground')}>
                     <item.Icon size={14} />
                     {item.label}
                   </DropdownMenuItem>
@@ -289,8 +289,8 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
         </div>
 
         {(defaultProvider || defaultModel) && (
-          <div className="hidden shrink-0 items-center gap-2 rounded-full border border-[color:var(--border-soft)] bg-[color:var(--pill-bg)] px-3 py-1.5 2xl:flex">
-            <span className="size-2 rounded-full bg-primary shadow-[0_0_0_3px_var(--brand-muted)]" />
+          <div className="hidden shrink-0 items-center gap-2 rounded-full border border-transparent bg-[color:var(--pill-bg)] px-3 py-1 2xl:flex">
+            <span className="size-1.5 rounded-full bg-[color:var(--text-faint)]" />
             <div className="flex items-center gap-1.5 leading-tight">
               <span className="text-[12px] font-medium text-foreground">{defaultProvider || 'Not configured'}</span>
               <span className="text-[12px] text-muted-foreground">·</span>
@@ -300,7 +300,7 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
           </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1">
           {isPlatformMode && teams && teams.length > 1 && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -313,7 +313,7 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
                 <DropdownMenuLabel>Team</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 {teams.map(t => (
-                  <DropdownMenuItem key={t.slug} onSelect={() => onTeamChange?.(t.slug)} className={cn(t.slug === activeTeam && 'bg-accent text-accent-foreground')}>
+                  <DropdownMenuItem key={t.slug} onSelect={() => onTeamChange?.(t.slug)} className={cn(t.slug === activeTeam && 'bg-[color:var(--item-active)] text-foreground')}>
                     {t.name}
                   </DropdownMenuItem>
                 ))}
@@ -324,36 +324,36 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
           {sandboxStatus && (
             <Button
               type="button"
-              variant="outline"
-              size="icon"
+              variant="ghost"
+              size="icon-sm"
               onClick={onOpenSandbox}
-              className={cn('hidden rounded-full sm:inline-flex', sandboxSecure ? 'text-green-500' : 'text-amber-500')}
+              className={cn('hidden rounded-lg hover:bg-[color:var(--item-hover)] sm:inline-flex', sandboxSecure ? 'text-green-500 hover:text-green-500' : 'text-amber-500 hover:text-amber-500')}
               title={sandboxSecure ? 'Sandbox: Secure — sessions run in isolated containers' : 'Sandbox: Disabled — sessions run on host (click to configure)'}
             >
-              {sandboxSecure ? <ShieldCheck size={18} /> : <ShieldAlert size={18} />}
+              {sandboxSecure ? <ShieldCheck size={17} /> : <ShieldAlert size={17} />}
             </Button>
           )}
 
-          <Button type="button" variant="outline" size="icon" onClick={onToggleTheme} className="hidden rounded-full sm:inline-flex" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
-            {theme === 'dark' ? <Sun size={18} className="text-yellow-400" /> : <Moon size={18} />}
+          <Button type="button" variant="ghost" size="icon-sm" onClick={onToggleTheme} className="hidden rounded-lg text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground sm:inline-flex" title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </Button>
 
           <Button
             type="button"
-            variant={currentView === 'settings' ? 'default' : 'outline'}
-            size="icon"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => nav('settings')}
-            className="hidden rounded-full sm:inline-flex"
+            className={cn('hidden rounded-lg sm:inline-flex', currentView === 'settings' ? 'bg-[color:var(--item-active)] text-foreground hover:bg-[color:var(--item-active)]' : 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')}
             title="Settings"
           >
-            <Settings size={18} />
+            <Settings size={17} />
           </Button>
 
           {isPlatformMode && user && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button type="button" variant="ghost" className="hidden h-9 rounded-full px-1.5 md:inline-flex" aria-label="Open user menu">
-                  <span className="flex size-8 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
+                <Button type="button" variant="ghost" className="hidden h-8 rounded-full px-1 md:inline-flex" aria-label="Open user menu">
+                  <span className="flex size-7 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
                     {initials}
                   </span>
                 </Button>
@@ -372,7 +372,7 @@ export default function TopBar({ theme, onToggleTheme, onOpenSandbox, defaultPro
                     <DropdownMenuSeparator />
                     <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">Organization</DropdownMenuLabel>
                     {orgs.map(o => (
-                      <DropdownMenuItem key={o.slug} onSelect={() => onOrgSwitch?.(o.slug)} className={cn(o.slug === org?.slug && 'bg-accent text-accent-foreground')}>
+                      <DropdownMenuItem key={o.slug} onSelect={() => onOrgSwitch?.(o.slug)} className={cn(o.slug === org?.slug && 'bg-[color:var(--item-active)] text-foreground')}>
                         <span className="flex-1">{o.name}</span>
                         <Badge variant="secondary" className="text-[10px]">{o.role}</Badge>
                       </DropdownMenuItem>

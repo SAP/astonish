@@ -1,4 +1,4 @@
-import { ChevronRight, Clock, Loader2, MessageSquare, Plus, Search, Trash2, Users } from 'lucide-react'
+import { ChevronRight, Loader2, MessageSquare, Plus, Search, Trash2, Users } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import BotSidebar from '../bots/BotSidebar'
 import type { ChatSession } from '../../api/studioChat'
 import type { BotScope } from '../../api/bots'
-import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarMetadataClass, sidebarSeparatorClass, sidebarTrashClass } from './sidebarPresentation'
+import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarRowTooltip, sidebarTrashClass } from './sidebarPresentation'
 
 // Extended ChatSession with optional fleet fields
 interface SidebarSession extends ChatSession {
@@ -60,7 +60,7 @@ export default function SessionSidebar({
   }
 
   return (
-    <div className="flex w-[260px] min-w-[260px] flex-shrink-0 flex-col border-r border-border bg-[color:var(--sidebar-background)]">
+    <div className="flex w-[var(--app-sidebar-width)] min-w-[var(--app-sidebar-width)] flex-shrink-0 flex-col border-r border-border bg-[color:var(--sidebar-background)]">
       {botsUiEnabled && <BotSidebar activeId={activeBotId} activeScope={activeBotScope} onToggleSidebar={onToggleSidebar} />}
       <div className={sidebarHeaderClass}>
         <span className={sidebarHeadingClass}>Chats</span>
@@ -75,7 +75,7 @@ export default function SessionSidebar({
         </div>
       </div>
 
-      <div className="px-3.5 pb-3">
+      <div className="px-2 pb-2">
         <div className="relative">
           <Search className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[color:var(--text-faint)]" />
           <Input
@@ -83,74 +83,65 @@ export default function SessionSidebar({
             value={sessionFilter}
             onChange={(e) => onSessionFilterChange(e.target.value)}
             placeholder="Search conversations..."
-            className="h-9 border-[color:var(--border-soft)] bg-[color:var(--search-bg)] pl-8 text-[12.5px] shadow-none"
+            className="h-9 rounded-full border-0 bg-[color:var(--search-bg)] pl-8 text-[13.5px] shadow-none"
           />
         </div>
       </div>
 
-      <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+      <div className="flex flex-1 flex-col gap-px overflow-y-auto px-2 pb-3">
         {isLoadingSessions ? (
-          <div className="flex items-center justify-center py-8 text-primary">
+          <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
           </div>
         ) : sessions.length === 0 ? (
           <div className="px-4 py-8 text-center">
             <MessageSquare className="mx-auto mb-2 size-6 text-[color:var(--text-faint)]" />
-            <p className="text-xs text-[color:var(--text-faint)]">
+            <p className="text-[13px] text-muted-foreground">
               {sessionFilter ? 'No matching conversations' : 'No conversations yet'}
             </p>
           </div>
         ) : (
-          sessions.map(session => (
+          sessions.map(session => {
+            const timeAgo = formatTimeAgo(session.updatedAt)
+            return (
             <button
               key={session.id}
               type="button"
+              data-session-row
               onClick={() => onSelectSession(session)}
+              title={sidebarRowTooltip(session.messageCount, timeAgo)}
               className={cn(
-                sidebarRowClass, sidebarRowPaddingClass,
+                sidebarRowClass, sidebarRowPaddingClass, 'shrink-0',
                 activeSessionId === session.id
                   ? 'bg-[color:var(--item-active)]'
                   : 'hover:bg-[color:var(--item-hover)]'
               )}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    {session.fleetKey && (
-                      <Users size={12} className="shrink-0 text-primary" />
-                    )}
-                    <p className={sidebarTitleClass}>
-                      {session.title || 'Untitled'}
-                    </p>
-                  </div>
-                  <div className={sidebarMetadataClass}>
-                    <Clock size={10} />
-                    <span>{formatTimeAgo(session.updatedAt)}</span>
-                    <span className={sidebarSeparatorClass} />
-                    <span>
-                      {session.messageCount} msg{session.messageCount !== 1 ? 's' : ''}
-                    </span>
-                  </div>
-                </div>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={(e) => onDeleteSession(e as unknown as React.MouseEvent, session.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onDeleteSession(e as unknown as React.MouseEvent, session.id)
-                    }
-                  }}
-                  className={sidebarTrashClass}
-                  title="Delete conversation"
-                  aria-label={`Delete ${session.title || 'conversation'}`}
-                >
-                  <Trash2 size={12} className="text-destructive" />
-                </div>
+              {session.fleetKey && (
+                <Users size={12} className="shrink-0 text-muted-foreground" />
+              )}
+              <span className={sidebarTitleClass}>
+                {session.title || 'Untitled'}
+              </span>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={(e) => onDeleteSession(e as unknown as React.MouseEvent, session.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onDeleteSession(e as unknown as React.MouseEvent, session.id)
+                  }
+                }}
+                className={cn(sidebarTrashClass, 'hidden group-hover:inline-flex group-focus-within:inline-flex')}
+                title="Delete conversation"
+                aria-label={`Delete ${session.title || 'conversation'}`}
+              >
+                <Trash2 size={14} />
               </div>
             </button>
-          ))
+            )
+          })
         )}
       </div>
     </div>

@@ -45,6 +45,8 @@ type CodeProject struct {
 	Resources map[string]interface{} `json:"resources,omitempty"`
 	// SecretRequirements holds the value of the "secret_requirements" field.
 	SecretRequirements []map[string]interface{} `json:"secret_requirements,omitempty"`
+	// ProcessConfig holds the value of the "process_config" field.
+	ProcessConfig map[string]interface{} `json:"process_config,omitempty"`
 	// Status holds the value of the "status" field.
 	Status codeproject.Status `json:"status,omitempty"`
 	// Source holds the value of the "source" field.
@@ -69,7 +71,7 @@ func (*CodeProject) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case codeproject.FieldPublishState, codeproject.FieldSetupState, codeproject.FieldResources, codeproject.FieldSecretRequirements:
+		case codeproject.FieldPublishState, codeproject.FieldSetupState, codeproject.FieldResources, codeproject.FieldSecretRequirements, codeproject.FieldProcessConfig:
 			values[i] = new([]byte)
 		case codeproject.FieldPrivate:
 			values[i] = new(sql.NullBool)
@@ -186,6 +188,14 @@ func (_m *CodeProject) assignValues(columns []string, values []any) error {
 			} else if value != nil && len(*value) > 0 {
 				if err := json.Unmarshal(*value, &_m.SecretRequirements); err != nil {
 					return fmt.Errorf("unmarshal field secret_requirements: %w", err)
+				}
+			}
+		case codeproject.FieldProcessConfig:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field process_config", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ProcessConfig); err != nil {
+					return fmt.Errorf("unmarshal field process_config: %w", err)
 				}
 			}
 		case codeproject.FieldStatus:
@@ -311,6 +321,9 @@ func (_m *CodeProject) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("secret_requirements=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SecretRequirements))
+	builder.WriteString(", ")
+	builder.WriteString("process_config=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ProcessConfig))
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))

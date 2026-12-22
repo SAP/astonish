@@ -50,6 +50,9 @@ func (CodeProject) Fields() []ent.Field {
 		// project need (no values).
 		field.JSON("secret_requirements", []map[string]any{}).
 			Optional(),
+		// process_config holds project process settings (artifact base).
+		field.JSON("process_config", map[string]any{}).
+			Optional(),
 		field.Enum("status").
 			Values("publishing", "ready", "failed").
 			Default("publishing"),

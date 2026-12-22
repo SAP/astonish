@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import CodeHome from '../CodeHome'
 import { CODE_SUGGESTIONS, CodeMode, loadCodeMode, modeRequestFlags, nextCodeMode, titleFrom } from '../codeModes'
-import { setPendingTurn, takePendingTurn } from '../pendingTurn'
+import { setPendingTurn, takePendingProcess, takePendingTurn } from '../pendingTurn'
 import CodeApp from '../CodeApp'
 
 vi.mock('../ProjectView', () => ({
@@ -28,6 +28,10 @@ vi.mock('@/api/code', async () => {
     getCodeSession: vi.fn(),
     listCodeProjects: vi.fn().mockResolvedValue([]),
     createProjectSession: vi.fn(),
+    listCodeProcessPacks: vi.fn().mockResolvedValue({
+      defaultPackId: 'software-dev',
+      packs: [{ id: 'software-dev', name: 'Software development', version: '2', digest: 'x', tracks: [{ id: 'feature', description: '' }, { id: 'bug', description: '' }, { id: 'chore', description: '' }] }],
+    }),
   }
 })
 
@@ -55,6 +59,16 @@ describe('codeModes', () => {
     expect(modeRequestFlags(CodeMode.Normal)).toEqual({})
     // Plan is the codegraph-guided plan mode, sent as graphPlanMode like the TUI.
     expect(modeRequestFlags(CodeMode.Plan)).toEqual({ graphPlanMode: true })
+  })
+
+  it('cycles Factory only where it is allowed and never restores it in a session', () => {
+    expect(nextCodeMode(CodeMode.Plan, { allowFactory: true })).toBe(CodeMode.Factory)
+    expect(nextCodeMode(CodeMode.Factory, { allowFactory: true })).toBe(CodeMode.Normal)
+    expect(modeRequestFlags(CodeMode.Factory)).toEqual({})
+    localStorage.setItem('astonish-code-mode', 'factory')
+    expect(loadCodeMode()).toBe(CodeMode.Normal)
+    expect(loadCodeMode({ allowFactory: true })).toBe(CodeMode.Factory)
+    localStorage.removeItem('astonish-code-mode')
   })
 
   it('ignores unknown stored modes', () => {
@@ -116,7 +130,31 @@ describe('CodeHome', () => {
     expect(box).toHaveAttribute('placeholder', 'Describe the goal — Astonish plans before building…')
     expect(screen.queryByRole('radio', { name: 'Graph Plan' })).toBeNull()
     fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })
+    expect(radio('Factory')).toHaveAttribute('aria-checked', 'true')
+    expect(box).toHaveAttribute('placeholder', 'Describe the feature or fix…')
+    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })
     expect(radio('Normal')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('Factory shows the track select, hides Auto-approve and starts with the track', async () => {
+    const onStart = vi.fn()
+    render(<CodeHome onStart={onStart} />)
+    expect(screen.queryByRole('combobox', { name: 'Track' })).toBeNull()
+    await userEvent.click(radio('Factory'))
+    expect(screen.queryByRole('switch', { name: 'Auto-approve' })).toBeNull()
+    expect(screen.getByText('The Orchestrator runs the team')).toBeInTheDocument()
+    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+    await userEvent.type(box, 'Add a coupon field')
+    // Auto (no track) by default.
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(onStart).toHaveBeenLastCalledWith({ text: 'Add a coupon field', mode: CodeMode.Factory, autoApprove: true })
+    await screen.findByRole('option', { name: 'Bug' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Track' }), 'bug')
+    await userEvent.type(box, 'Coupons fail')
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(onStart).toHaveBeenLastCalledWith({ text: 'Coupons fail', mode: CodeMode.Factory, autoApprove: true, track: 'bug' })
+    await userEvent.click(radio('Normal'))
+    expect(screen.queryByRole('combobox', { name: 'Track' })).toBeNull()
   })
 
   it('Enter submits, Shift+Enter does not, empty is not submitted', async () => {
@@ -249,6 +287,25 @@ describe('CodeApp', () => {
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/new-1'))
     expect(createCodeSession).toHaveBeenCalledWith(CODE_SUGGESTIONS[0])
     expect(takePendingTurn('new-1')).toEqual({ sessionId: 'new-1', text: CODE_SUGGESTIONS[0], mode: CodeMode.Plan, autoApprove: true })
+  })
+
+  it('a Factory start stores a pending process run, not a chat turn', async () => {
+    vi.mocked(createCodeSession).mockResolvedValue({
+      id: 'new-f', title: 'Add a coupon field', status: 'starting',
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    })
+    const onNavigate = vi.fn()
+    render(<CodeApp theme="dark" sessionId="" onNavigate={onNavigate} />)
+    await screen.findByText('No sessions yet')
+    await userEvent.click(radio('Factory'))
+    await screen.findByRole('option', { name: 'Feature' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Track' }), 'feature')
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'Add a coupon field')
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('/code/s/new-f'))
+    expect(takePendingTurn('new-f')).toBeUndefined()
+    expect(takePendingProcess('new-f')).toEqual({ sessionId: 'new-f', request: 'Add a coupon field', track: 'feature' })
+    localStorage.removeItem('astonish-code-mode')
   })
 
   it('shows an inline error when creation fails', async () => {

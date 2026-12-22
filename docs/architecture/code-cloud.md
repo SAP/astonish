@@ -1,6 +1,6 @@
-# Code Cloud (P1–P3)
+# Code Cloud (P1–P4a)
 
-Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is a snapshot of that session, proven in a fresh container and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (connect-only: ready in seconds with no environment), optional and redoable setup steps that run as chat sessions (understand the project, set up the environment, live preview), **Save as environment** from any project session, an environment version history, and garbage collection of old environment templates. There is no environment recipe: an environment is a snapshot of a working session (see [Environments (snapshots)](#environments-snapshots)). The process engine is a later phase (see [Forward compatibility](#forward-compatibility)).
+Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is a snapshot of that session, proven in a fresh container and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (connect-only: ready in seconds with no environment), optional and redoable setup steps that run as chat sessions (understand the project, set up the environment, live preview), **Save as environment** from any project session, an environment version history, and garbage collection of old environment templates. There is no environment recipe: an environment is a snapshot of a working session (see [Environments (snapshots)](#environments-snapshots)). P4a adds process runs: in **Factory** mode an Orchestrator agent leads a team of role agents — each in its own persistent session — through one request under rules declared by a process pack (see [Process runs (P4a)](#process-runs-p4a)); approval gates and the rest of P4 are later phases (see [Forward compatibility](#forward-compatibility)).
 
 ## Feature flag
 
@@ -18,19 +18,20 @@ or `ASTONISH_CODE_CLOUD=1`, then restart the daemon. While the flag is off:
 
 See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) enables it for the throwaway daemon.
 
-## Scope (P1–P3)
+## Scope (P1–P4a)
 
 | In | Out (later phases) |
 |---|---|
 | Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`) | Webhooks / GitHub App (changes are polled) |
 | Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
 | Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains |
-| In-container codegraph, tools, stdio MCP | Factory mode / process engine / Orchestrator (P4) |
+| In-container codegraph, tools, stdio MCP | Approval gates (P4b); Delivery Dossier and Vibe→Factory escalation (P4c); acceptance drills (P4d) |
 | Token-gated live previews of any listening port | Standalone (non-Studio) shell |
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (restarts the Makefile targets that were running) / delete | |
 | P2: GitHub device-flow connection, Publish pipeline, Projects, Env vN templates, project sessions | Cross-session service networking (microservices talking to each other) |
 | P3: one pipeline engine (publish / environment), env version history, connect-only repo import with a repo map, setup steps as chat sessions, Save as environment (snapshots; Docker and Kubernetes), refresh loop (records the tip only), env GC. The earlier unattended onboarding turn, onboarding-PR merge gate, environment recipe and Rebuild are removed | Snapshots on OpenShell |
+| P4a: process packs as data (`pkg/process`: roles, item kinds, generic rules), the Orchestrator agent, persistent role sessions, Factory mode, the role selector and the Process tab item board | Artifacts in another repository, editing processes (P5) |
 
 ## Runtime composition
 
@@ -430,6 +431,126 @@ The sandbox panel's **Git** tab (`web/src/code/GitPane.tsx`, `pkg/api/code_scm.g
 - File browser paths are resolved with `realpath` inside the container; anything that resolves outside the workspace (including through symlinks) is refused.
 - MCP servers are routed into the session container with credentials withheld: a server whose env references stored credentials (`{{CREDENTIAL:...}}`) or carries a non-empty value under a secret-looking key (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, `*_KEY`, `*AUTH*`, …) refuses to start in Code Cloud, because the container runs agent-written code without per-tool authorization. Servers without credentials (codegraph) are unaffected. The key heuristic is best effort; secrets under innocuous names are not detected.
 
+## Process runs (P4a)
+
+A process run carries one request through a **process pack**: a team of agents (roles), the kinds of work items they own, the rules that govern the board and the Orchestrator's playbook. Everything about the team and the steps is data. No Go or TypeScript code names a role, an item kind, a track or a flag; the engine, the driver, the tools and the UI read them from the run's frozen pack, so later phases can customize the team and the process without code changes.
+
+- **Engine** (`pkg/process`): pure Go, no model. Pack schema and validation (`pack.go`), the run and its board (`machine.go`, `items.go`) and a generic rule evaluator (`rules.go`).
+- **Orchestrator**: an AI agent turn in the session the user opened (the *main session*). It acts only through rule-checked tools (`pkg/api/code_process_tools.go`).
+- **Roles**: each works in its own hidden, persistent session (`pkg/api/code_process_roles.go`).
+- **Driver** (`pkg/api/code_process.go`): starts role turns for pending handoffs, applies their reports and wakes the Orchestrator when there is something to decide. HTTP and the view are in `code_process_http.go`.
+
+```
+user ──▶ Orchestrator turn (main session, process tools)
+           │ create items / assign ── checked by the pack rules
+           ▼
+       driver (lease) ── roles without the exclusive capability run in parallel
+           │                       role session (hidden, aliased to the main container)
+           │                       … role_report{done|blocked|findings}
+           ▼
+       board updated → next Orchestrator turn → … → deliver (deliver_requires) → PR
+```
+
+### The pack (schema 2)
+
+A pack is YAML parsed with unknown fields rejected. Validation errors name the field path (`rules[2].needs[0]: unknown kind "spec"`).
+
+| Section | Fields |
+|---|---|
+| Header | `schema: 2`, `id`, `name`, `version`, `description`, `max_loops` (default 3) |
+| `roles` | `id`, `name`, `description`, `instructions`, optional `model` (per-request model override), `capabilities` (e.g. `writes_code`), `owns_docs` (bare file names), `tool_groups` (stored for a later phase; empty = the default Code Cloud tools) |
+| `kinds` | `id`, `label`, `prefix` (2–6 capitals; item ids are `<prefix>-<n>`), exactly one of `owner` (a role) and `clarification` (owner chosen per item), optional `produces` (a document), `work` (code work), `review` |
+| `findings_kind`, `blocked_kind` | The kind created for each review finding, and the clarification kind created for each question of a blocked role |
+| `flags` | Request properties the classifier detects, each with a description (e.g. `touches_ui`) |
+| `tracks` | Request classes, each with a description |
+| `rules` | Entries of the generic rule types below |
+| `playbook` | The Orchestrator's guidance; `{{roles}}`, `{{kinds}}` and `{{rules}}` are rendered from the pack |
+
+Generic rule types (`process.CheckAssign`, `process.CheckDeliver`). A refusal is a `RuleError{rule: "rules[<i>].<type>" | "board", reason}`; the reason is the rule's `reason` followed by the generated detail.
+
+| Type | Parameters | Check | Example refusal |
+|---|---|---|---|
+| `requires` | `kind`, `needs`, `when_flag?`, `unless_kind?`, `satisfied_by_prior` | An item of `kind` cannot be assigned until an item of each needed kind is done in this run (or, with `satisfied_by_prior`, in an earlier delivery). Skipped when `when_flag` is unset, or for items descending from an `unless_kind` item | "No development work without a requirement. (CODE-1 needs Requirements (REQ) done first: there is no REQ item yet)" |
+| `owner` | — | An item goes only to its owner role | "REQ-1 belongs to Product Owner, not Developer" |
+| `blocked_parent` | — | No assignment while the item has open clarifications | "CODE-1 is waiting on CLAR-2" |
+| `exclusive` | `capability` | At most one role with the capability works at a time (checked on assign and on start) | "QA Engineer cannot start while Developer is working (only one writes_code role at a time)" |
+| `loop_limit` | `kind`, `max?` | Reviews may send a work item back at most `max` (default `max_loops`) times | "CODE-1 has been sent back 4 times (limit 3); ask the user how to proceed" |
+| `deliver_requires` | `all_done`, `at_least_one`, `no_blocked`, `review_after_work` | Delivery needs those kinds done, nothing blocked, no handoff running and an approved review after the last change | "no review after the last change (BUG-1)" |
+
+Board checks apply to every assignment: the run is open, the role and items exist, items are open or blocked and listed once.
+
+The built-in `software-dev` pack (`pkg/process/builtin/software-dev.yaml`) is today's team as data: Product Owner, Architect, UX Designer, Developer and QA Engineer (the last two have `writes_code`); kinds REQ, ARCH, UX, CODE, BUG, REV and CLAR; flag `touches_ui`; tracks feature, bug and chore; rules: CODE needs REQ, CODE needs UX when `touches_ui`, BUG needs REQ (all satisfied by an earlier delivery), owner, blocked_parent, exclusive `writes_code`, loop_limit CODE, and delivery once every CODE and BUG item is done with an approved review after the last change.
+
+**Pack source.** `process.PackSource` (`Pack(ctx, id)`, `List(ctx)`) resolves ids; `BuiltinSource` serves the embedded packs and `ChainSource` chains sources (earlier ones shadow later ones). A run's pack is the start request's `packId`, else the project's `process.packId`, else `software-dev`; an unknown id is 400. **Every run freezes a copy of its pack** and its 12-character sha256 digest, so editing or replacing a pack never changes a running or finished run. Store-backed packs (per team or project), a pack editor and approval gates are later phases: they add a source in front of the built-ins (and new rule types) without touching the engine, because the engine only ever reads the frozen pack.
+
+### The Orchestrator
+
+- The user talks only to the Orchestrator, in the main session. Approvals and answers go through it, and it is the only party that talks to the agents. It asks the user through the ordinary ask-user flow.
+- Its per-turn system context is the pack's rendered playbook (roles, kinds and rules tables), the request, track, flags, feature folder and board, and "you alone talk to the user and the agents; never do an agent's work".
+- Its tools are added by `codeCloudNativeTools` only for a main session whose binding holds an open (running or waiting) run — decided from the store, never from a client field:
+  - `process_create_items{items:[{kind, title, detail, owner?, parent?}]}`;
+  - `process_assign{role, items, handoff}` — a refusal is a tool result `{ok:false, refused:true, rule, reason}` and is recorded on the run;
+  - `process_status{}` — the board, roles, latest reports and whether delivery is allowed;
+  - `process_deliver{summary}` — refused until `deliver_requires` passes.
+  Tool descriptions list the pack's role and kind ids, so the model sees the valid values. Every write is a compare-and-set update of the run.
+- The driver starts an Orchestrator turn with a `**New request**` message at the start, and with a `**Reports**` message (each finished handoff's summary, questions, findings and created items, the user's messages, driver notices) whenever there is something new.
+
+### Work items and reports
+
+A role ends each turn with `role_report{status, summary, questions?, findings?, verdict?, docs?}` (the only process tool a role turn gets; `topic` must be a pack role id). The report is validated when submitted and applied when the turn ends:
+
+- `done` — the items are done (a clarification's summary becomes its answer); documents are recorded (the kind's `produces` by default).
+- `blocked` — the items are blocked and each question becomes a `blocked_kind` item owned by its topic role, with the blocked item as parent. When every clarification is done the parent reopens, and the next handoff to its owner carries the answers.
+- a review with `changes_requested` (or status `findings`) — the review is done and each finding becomes a `findings_kind` item for that kind's owner, with the reviewed item as parent; the root work item's loop count goes up.
+- a turn that ends without a report (or with an invalid one, or that fails) fails the handoff: its items are blocked and the Orchestrator is told.
+
+### Role sessions
+
+- One persistent chat session per role, created on first use and kept for the whole Code session (and carried into later runs of the same pack), so every handoff continues the same conversation: the Developer who fixes QA findings is the same Developer.
+- A role session is a hidden child of the main session: it is created with the parent-session state key (session lists skip it) and bound with binding role `agent` and `parent_session_id` (project session lists, env GC and live counts skip it). It shares the main session's project and env version.
+- A role turn is a server-started turn in the role session whose tools run in the main session's container: before the turn the role id is leased as an alias of the main session's pool client (`ChildAliasLeaser`, or a plain alias on legacy pools) and the browser session is aliased; the lease is released after the turn. Role ids are never `Remove`d from the pool. Git, Docker and service tools resolve through the main session.
+- A browser post into a role session is `403 "This is an agent's session; talk to the Orchestrator"`; only server-started role turns may write there.
+- Deleting the main session first stops and deletes its role sessions and their bindings.
+- When the role has a `model`, its turns use it as a per-request model override.
+
+**Isolation.** A role starts with only what it was handed: the handoff message (`**Orchestrator → {Role}** · {ids}`, the handoff text, item details, the document to write, answers or open findings on rework, the documents available). It never sees the Orchestrator's or the user's conversation, nor another role's reasoning. The documents therefore must stand on their own as the specification, and QA reviews the change without the Developer's reasoning.
+
+### Concurrency and the driver
+
+- The driver holds the run's lease (60 s, renewed every 20 s) and an in-process slot per session. It starts every pending handoff the rules allow now: roles without an `exclusive` capability run in parallel; a role with one waits while another role with the same capability works.
+- When no role is running it delivers (when requested), runs an Orchestrator turn (when there is something new) or rests: a delivered run whose board is closed goes back to `delivered`, anything else becomes `waiting_user`. A busy main session (the user's own turn) is retried every 5 s, up to 12 times. After 100 Orchestrator turns in one pass the run fails.
+- **Triggers.** Start, Continue and session Resume start the driver with that request's context. A user's own turn in a session with an open run (and `/process/input`) wakes the run when the turn ends; a message after delivery reopens it (`Reopen`), so a follow-up goes to the Orchestrator with every role's history intact — for example a bug straight to the Developer, since requirements exist from the earlier delivery. No identity is ever rebuilt in the background.
+- **Recovery and leases.** If the driver's pod stops, the lease expires and the run reads as `interrupted`; it continues only on a user request (Continue or session Resume), and handoffs that were running re-run. Pause, interrupt, resume, reopen and cancel bump the run's epoch; a result for a superseded attempt is never applied. Pause and cancel stop the Orchestrator's and every role's turn. The idle sweep skips a session whose run is running with a live lease (role turns run under it).
+- **Delivery.** Project sessions work on branch `astonish/<feature>`; delivery commits and opens (or reuses) the pull request through the same code as `POST /git/pr`; the PR body lists the documents and done items. Standalone sessions finish "Delivered in the sandbox". A failed delivery is a notice for the next Orchestrator turn.
+- **Artifacts.** Documents go to `<base>/<feature>/<file>` in the workspace (`process.artifactsBase`, default `docs`). The feature slug comes from the first request and is reused by later runs in the session.
+
+### Storage
+
+The run lives on the session's `code_session_bindings` row: `process` (current run, the last 10 runs, the feature slug), `process_rev` (compare-and-set revision) and the lease. Standalone sessions get a binding with a nil project id. **Legacy P4a runs** (the earlier fixed stage list) are shown only in history and are never resumed.
+
+### Scripted mode (tests only)
+
+`scripted: true` on start (or `ASTONISH_CODE_PROCESS_SCRIPTED=1`) replaces model turns with a script — honoured only with `ASTONISH_CODE_TEST_ROUTES=1`, otherwise 400. A script is a list of steps (`create`, `assign` with the role's scripted report, `expect_refusal`, `deliver`, `expect_deliver_refused`, `wait`) naming roles and kinds as data; the scripted Orchestrator calls the same operations as the tools, so every pack rule is exercised. Without a body `script` the pack's built-in script is used (`software-dev.script.json` plays the acceptance scenario). Scripted roles write their documents and persist the handoff and reply into their sessions; with `ASTONISH_CODE_PROCESS_SCRIPTED_STREAM=1` they also stream through a registered runner (UI live-attach check). `ASTONISH_CODE_PROCESS_EXTRA_PACKS=<dir>` adds packs from a directory in front of the built-ins (the smoke uses the test-only two-role pack in `pkg/process/testdata`); also test routes only. Body `flags` and `script` are 400 outside scripted runs.
+
+### HTTP
+
+| Method & path | Behaviour |
+|---|---|
+| `POST /api/code/sessions/{id}/process` | `{request, track?, packId?, scripted?}` (+ test-only `flags`, `script`) → 202 with the view. 400 for an unknown pack or a track the pack does not declare; 403 for a role session; 409 when a run is open or the agent is working; 412 when the session is not running |
+| `GET /api/code/sessions/{id}/process` | `{run, history}`: the frozen pack (`id, name, version, digest, roles, kinds, rules`), status (`waiting_user` too), items (kind, owner, parent, docs with `exists`, loops, answer, verdict), roles (`sessionId`, status, usage, turns), handoffs, `lastRefusal` and the refusal log, usage, PR URL |
+| `POST …/process/input` | `{text}` for the Orchestrator; reopens a delivered run and wakes a waiting one; 409 without an open run, 413 over the limits |
+| `POST …/process/pause` · `…/continue` · `…/cancel` | Pause stops every turn of the run; Continue needs a running session (412) and restarts the driver with this request; Cancel ends the run |
+| `GET /api/code/process/packs` | `{packs:[{id, name, version, description, digest, tracks}], defaultPackId}` (the composer's track select) |
+
+`GET /api/code/sessions` and `/{id}` include `process: {status, open, done, total}` while a run is not finished (the sidebar shows "Factory · N open" or "Factory · waiting for you").
+
+### UI
+
+- **Role selector.** Above the transcript: Orchestrator, then the run's pack roles in pack order (`RoleSelector.tsx`). Roles without a session are disabled ("Not involved yet"); a working role has a pulsing dot. Selecting a role shows its session in the same transcript component, read-only (no approval or question actions); the composer is disabled with "Talk to the Orchestrator to give this agent instructions". The selection is kept per session in `sessionStorage` and resets when the role's session is gone. Without a run the session behaves as plain Normal/Plan.
+- **Live attach.** While a run is open the main session's chat hook watches for server-started turns, and every role view does: it polls the session status every 2 s while not streaming, attaches to the runner's stream when one appears and reloads the persisted history once the stream ends. Live and restored transcripts go through the same `applyCodeEvent` / `historyToCodeMessages`.
+- **Orchestrator composer.** During a run it sends ordinary turns ("Message the Orchestrator…") and shows a "Factory run · N open items" pill.
+- **Process tab** (`ProcessPane.tsx`, `ProcessItemRow.tsx`): request, track, flags, `pack@version`, digest, feature folder, branch, usage; "Waiting for your reply to the Orchestrator"; "Last refused: …"; the roles strip (status, turns, tokens, Open); the item board grouped In progress, Blocked, Open, Done with kind labels and owner names from the pack, parent, documents and loops; Pause/Cancel, Continue, the delivered/failed/cancelled footers with the PR link and earlier runs. The tab badge is done/total items. The track select lists the default pack's tracks.
+
 ## UI module (`web/src/code/`)
 
 A separable module that only reuses exported chat primitives (`connectChat`, `connectChatStream`, `PlanPanel`, `ToolActivityBlock` + `buildChronologicalActivityRenderIndex`, `planState.ts`, markdown components, `ui/*`). `StudioChat.tsx` is not modified.
@@ -437,9 +558,11 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | File | Role |
 |---|---|
 | `CodeApp.tsx` | Layout: sessions sidebar + home or session view; polling while sessions start/run |
-| `CodeHome.tsx`, `CodeComposer.tsx`, `codeModes.ts`, `pendingTurn.ts` | Hero composer, Normal/Plan segmented control (Shift+Tab toggles; Plan sends `graphPlanMode`), Auto-approve, suggestion chips; first-turn hand-off |
+| `CodeHome.tsx`, `CodeComposer.tsx`, `codeModes.ts`, `pendingTurn.ts` | Hero composer, Normal/Plan/Factory segmented control (Shift+Tab cycles; Plan sends `graphPlanMode`; Factory only on the home composer, with a Track select and Start instead of Auto-approve), suggestion chips; first-turn and Factory-run hand-off |
+| `ProcessPane.tsx`, `ProcessItemRow.tsx` | Process tab: loading/error/empty (Start a Factory run form) states, request, track, flags, pack version and digest, feature folder, branch, usage, waiting-user and last-refusal notes, the roles strip (Open shows a role's session), the item board grouped by status with labels from the run's pack, Pause/Cancel, Continue, failed/cancelled/delivered footers with the PR link, earlier runs; polls every 3 s while active, 15 s otherwise |
+| `RoleSelector.tsx` | Orchestrator plus the run's pack roles above the transcript; role views are read-only and the composer says to talk to the Orchestrator |
 | `CodeSessionView.tsx` | Header (status, Pause/Resume, two-step Delete, panel toggle), transcript, docked composer, resizable Sandbox panel |
-| `useCodeChat.ts` | `applyCodeEvent` pure reducer + `historyToCodeMessages`: one ordered source of truth for live, reconnect and restore |
+| `useCodeChat.ts` | `applyCodeEvent` pure reducer + `historyToCodeMessages`: one ordered source of truth for live, reconnect and restore; `watch` attaches to server-started turns (status poll every 2 s, history reload when the stream ends); `readOnly` for role views |
 | `CodeTranscript.tsx` | User and agent bubbles with Studio `markdown-body` typography, folded tool activity (restore keeps only rendered types so artifact receipts don't split folds), plan card, approvals, notices, errors with Retry |
 | `SandboxPanel.tsx`, `PreviewPane.tsx`, `FilesPane.tsx`, `BrowserPane.tsx` | Preview · Terminal · Files · Browser; panes stay mounted; paused → "Container stopped" |
 | `../components/SandboxTerminal.tsx` | Shared xterm/WebSocket PTY client (team container terminal is a thin wrapper) |
@@ -464,7 +587,10 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | GitHub App sign-in (deferred) | Each deployment (company/org) registers its own GitHub App: web flow (Authorize and redirect, no code), repository-level access through installations, user tokens with refresh. The admin configures app ID, client ID/secret and callback. Until then: the OAuth device flow on github.com and personal access tokens (any host) |
 | Cross-session services | Services stay inside each project container today; connecting sessions of different microservices is deferred |
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
-| P4 process engine | PlanRuntime snapshots are the base for `pkg/process`; mode selector gains Factory |
+| P4b approval gates | A new generic rule type over the board, and the Orchestrator's ask-user flow for the decision |
+| P4c Delivery Dossier, Vibe→Factory escalation | The run record keeps items, handoffs with reports, refusals and per-role usage |
+| P4d acceptance drills | A rule type or review kind backed by a drill |
+| P5 editing processes, packs per team or project, artifacts in another repository | `PackSource` (a store-backed source in front of the built-ins), the project `packId`, frozen per-run packs, roles' `model` and `tool_groups`, `<base>/<feature>/<file>` paths |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
 
 ## Kubernetes
@@ -496,6 +622,8 @@ bash tests/codecloudsmoke/run.sh all          # every registered stage
 ASTONISH_CC_LLM=1 bash tests/codecloudsmoke/run.sh runtime   # adds a real Plan model turn
 ```
 
-For `all`, `github`, `publish`, `import`, `setup`, `refresh`, `startup`, `makefile`, `ui-startup`, `ui-makefile`, `secrets` or the Docker stages, `run.sh` also builds and starts `tests/codecloudsmoke/fakegithub` (device flow, REST incl. repos and pulls, `file://` bare remotes, `/__fake/seed` and `/__fake/merge`) and points the daemon at it via the `ASTONISH_GITHUB_*` variables. The `publish` stage publishes a session, waits for every pipeline step, clones the pushed repo on the host, checks that the fake token appears in no API body or repo file, checks the pipeline is create_repo, push, snapshot, prove, publish and the repo has no `.astonish`, boots a project session from Env v1 (the origin session's `/opt` marker came with the snapshot, no env.yaml exists) and loads its preview. `run.sh` builds the binary, starts the throwaway daemon with its own config and data directories (`XDG_CONFIG_HOME`, `ASTONISH_DATA_DIR` under a temporary directory: its own database, sessions and credential store; the user's `config.yaml` is copied without `single_user_email`, the embedding models are linked, and the user's configured `@base` top-layer record is copied so sessions boot from the same base sandbox; removed on exit unless `ASTONISH_CC_KEEP=1`), so smoke runs never replace the user's GitHub connections; it refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.
+For `all`, `github`, `publish`, `import`, `pr`, `process`, `ui-process`, `setup`, `refresh`, `startup`, `makefile`, `ui-startup`, `ui-makefile`, `secrets` or the Docker stages, `run.sh` also builds and starts `tests/codecloudsmoke/fakegithub` (device flow, REST incl. repos and pulls, `file://` bare remotes, `/__fake/seed` and `/__fake/merge`) and points the daemon at it via the `ASTONISH_GITHUB_*` variables. The `publish` stage publishes a session, waits for every pipeline step, clones the pushed repo on the host, checks that the fake token appears in no API body or repo file, checks the pipeline is create_repo, push, snapshot, prove, publish and the repo has no `.astonish`, boots a project session from Env v1 (the origin session's `/opt` marker came with the snapshot, no env.yaml exists) and loads its preview. `run.sh` builds the binary, starts the throwaway daemon with its own config and data directories (`XDG_CONFIG_HOME`, `ASTONISH_DATA_DIR` under a temporary directory: its own database, sessions and credential store; the user's `config.yaml` is copied without `single_user_email`, the embedding models are linked, and the user's configured `@base` top-layer record is copied so sessions boot from the same base sandbox; removed on exit unless `ASTONISH_CC_KEEP=1`), so smoke runs never replace the user's GitHub connections; it refuses to start when the port (`ASTONISH_CC_PORT`, default 9494) is already in use, starts `astonish daemon run --port`, waits for `/api/sandbox/status`, runs the stages and stops only the daemon it started.
 
 P3 stages: `ghe` (`run.sh` starts a second fake GitHub serving its REST API under `/api/v3` as a GitHub Enterprise stand-in: a wrong PAT is rejected, the right one connects that host; import, a project session checkout and push, and publish all reach that host with its token; disconnecting it makes push ask to connect that host; no API body contains the token); `import` (seed a repo → import returns ready in seconds with `currentEnv 0`, a repo map and no PR → a project session has the checkout → commit in the terminal and push through `git/push` changes the remote); `setup` (a docs repo lists three steps and saves an environment with `no Makefile` in the proof; in a code repo's environment step session the harness writes `/opt/cc-marker`, a gitignored `build/out.txt`, `/tmp/cc-tmp`, shell history and an untracked workspace Makefile with a `serve` target; Save runs snapshot, prove, publish and the proof log has `makefile: `; the remote is unchanged and has no PR; a new session on v1 has `/opt`, the build output and the Makefile but not `/tmp` or the history, is on the default-branch tip, nothing listens until `make/targets/serve/run`, then it serves the page; `/recipe` is 404); `idle` (`ASTONISH_CC_IDLE_PAUSE=30s`, exported only for this run: terminal and preview activity every 8 s keeps a session with a running serve target alive past the limit; once activity stops, the session is paused while its status and ports are polled every 3 s, reports `pausedReason: idle`, and the Docker container is stopped but kept; Resume restores the files, restarts serve and the preview answers); `pr` (on the default branch `git/pr` is `409` and the fake GitHub has no PR; on a feature branch with an uncommitted change it pushes the branch and opens PR #1 (`201`), a second request returns the same PR (`200`, no duplicate), `GET git/pr` reports it, an unknown session is `404`, no API body contains the token; `ghe` also opens a PR on the enterprise host); `ui-pr` (headless Chrome: on a feature branch the header's Create PR opens the dialog with the branch and base `main`, creating it shows the `#1` link, also after a reload); `startup` (create answers in < 2 s with `starting`, the steps reach ready, no make process and no start-services log, HEAD is the seeded tip); `makefile` (targets with descriptions; a finishing target exits 0 with its log; a failing one exits non-zero; a serving one listens and previews; a pin round-trips; pause/resume restarts only the running target; a repo without a Makefile reports `hasMakefile: false`); `ui-startup` (headless Chrome: `+` shows a starting row within 1 s, the overlay, then an enabled composer); `ui-makefile` (headless Chrome: Services lists the targets, Run shows ✓ done, a pin adds a header button that starts the serving target on its port); `refresh` (`ASTONISH_CODE_REFRESH_INTERVAL=5s`: a host commit only updates `remoteSha` and sets `behind`, no job starts, and a new session on Env v1 is on the new tip); `secrets` (an api_key secret → `SMOKE_API_KEY` and a raw_content secret → `~/.config/smoke/creds.json`: session create is 412 listing both, providing the values stores personal credentials, a new session's tool call sees the variable and the file (0600 env file), `docker inspect` contains neither, a team credential satisfies the requirement for a new session, a provided value written to `/opt/leak.txt` makes Save fail at the snapshot step naming the file and not the value, and after removing it Save succeeds; no API body contains a value). Docker stages (Docker backend; SKIP elsewhere): `docker-session` (import a repo with a Dockerfile → environment step → `POST /sessions/{id}/docker` → `docker run --rm busybox` works, `docker buildx build --load` of a small Dockerfile and `docker compose version` work, `/var/lib/docker` is a separate mount and the overlay upper holds no Docker data); `docker-env` (a session with Docker enabled and a Makefile target `web` that runs a busybox httpd container (run after the session is ready) saves and proves Env v1 — the proof prepares Docker and sees the port — a new session on v1 serves the container's page, the env layer has `dockerd` but no image data). `docker` runs both. `session-data` (Docker backend: `/astonish/session-data` is bind-mounted in the outer container; `.wh.probe` and `.wh..wh..opq` can be created there while `/root/.wh.probe` fails with `Invalid argument`; a file written there survives pause and resume; the overlay upper holds only the empty mount point (an opaque marker at most) while the file is in `/var/astonish/overlay/session-data`; the repository Makefile, run inside the session, exports `ASTONISH_SANDBOX_DIR=/astonish/session-data/astonish`). Process and environment stages (they rebuild the sandbox image first unless `ASTONISH_CC_SKIP_IMAGE=1`, and export `ASTONISH_CODE_TEST_ROUTES=1`): `procs` (a background `shell_command` is read, written and killed from later tool calls; a 330 s foreground command completes); `services` (a `web` service runs on its port and serves the preview, restarts with a new pid, stops, starts and has logs); `resources` (a 4 GiB / 3 CPU project resizes its running container per `docker inspect`, a new session starts with the same limits, over-capacity values get 400); `browser` (`POST /api/code/sessions/{id}/browser` starts the container browser without a tool call, the status reports it viewable and the KasmVNC viewer is served; a second call reuses it; with `ASTONISH_CC_LLM=1` a model turn's `browser_navigate` drives the same Chromium — one main browser process — and the tab still shows it); `checklist` (an environment step session's checklist is restored from history as one plan message with plan_id `setup-checklist-<id>` and its statuses).
+
+P4a stages: `process` (scripted runs on a project session: start is 202, an unknown pack is 400, a second start or input without a run is 409; the Product Owner, Architect and UX Designer each work in their own role session in parallel (overlapping handoffs) and their documents are in the main container; role sessions are not listed; assigning code before the requirements is refused with the rule's reason; a Developer "blocked" report becomes CLAR items for the Product Owner and UX Designer whose answers are handed back to the same Developer session; QA's finding becomes BUG-1 for the Developer, whose one session holds all three handoffs; delivery is refused until an approved review follows the last change, then opens PR #1 from `astonish/<feature>`; no role history contains the Orchestrator's conversation; a follow-up message after delivery routes a bug straight to the Developer, reusing its session; a run paused through session Pause continues on Resume with the same feature folder and role sessions; a standalone session's run is delivered in the sandbox; `process-custom-pack` runs the test-only two-role pack from `ASTONISH_CODE_PROCESS_EXTRA_PACKS` with its own rules; with `ASTONISH_CC_LLM=1` one unscripted request runs through the real Orchestrator and roles); `ui-process` (headless Chrome, with scripted and streaming turns: Factory on the home composer starts a run, the role selector lists Orchestrator and the five roles, the Developer tab shows its handoff read-only with the composer disabled, a running role turn streams into the open view without a reload, the Process tab shows the item board and roles, the run is delivered in the sandbox, a two-role pack run shows exactly Orchestrator, Writer and Reviewer, and on a project session the Process tab's start form runs to the PR link).

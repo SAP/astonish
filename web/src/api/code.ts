@@ -29,6 +29,8 @@ export interface CodeSession {
   /** Env version the session booted from; absent/0 for the origin session. */
   envVersion?: number
   role?: CodeSessionRole
+  /** Present while the session has a non-terminal process run. */
+  process?: { status: CodeProcessRunStatus; open: number; done: number; total: number } | null
   /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
   startup?: CodeStartup
   /** Set when the daemon paused the session after inactivity. */
@@ -979,4 +981,235 @@ export async function controlCodeService(id: string, name: string, action: CodeS
 export async function fetchCodeServiceLogs(id: string, name: string, tail = 200): Promise<string> {
   const data = await json<{ log: string }>(await teamFetch(sessionPath(id, `/services/${encodeURIComponent(name)}/logs?tail=${tail}`)))
   return data.log ?? ''
+}
+
+// --- Process runs (Factory mode) --------------------------------------------
+//
+// Everything about the team, the work-item kinds and the rules comes from the
+// run's frozen process pack (`run.pack`); nothing here names a role or kind.
+
+export const CodeProcessRunStatus = {
+  Running: 'running',
+  WaitingUser: 'waiting_user',
+  Paused: 'paused',
+  Interrupted: 'interrupted',
+  Failed: 'failed',
+  Delivered: 'delivered',
+  Cancelled: 'cancelled',
+} as const
+export type CodeProcessRunStatus = typeof CodeProcessRunStatus[keyof typeof CodeProcessRunStatus]
+
+export const CodeProcessItemStatus = {
+  Open: 'open',
+  Assigned: 'assigned',
+  Active: 'active',
+  Blocked: 'blocked',
+  Done: 'done',
+  Cancelled: 'cancelled',
+} as const
+export type CodeProcessItemStatus = typeof CodeProcessItemStatus[keyof typeof CodeProcessItemStatus]
+
+/** A track id declared by the run's pack ('' = let the server classify). */
+export type CodeProcessTrack = string
+
+export interface CodeProcessUsage {
+  inputTokens: number
+  outputTokens: number
+  seconds: number
+}
+
+export interface CodeProcessFile {
+  path: string
+  /** null when the container is not running (unknown). */
+  exists: boolean | null
+}
+
+export interface CodeProcessRole {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface CodeProcessKind {
+  id: string
+  label: string
+  prefix: string
+  owner?: string
+  work?: boolean
+  review?: boolean
+  clarification?: boolean
+}
+
+export interface CodeProcessPack {
+  id: string
+  name: string
+  version: string
+  digest: string
+  roles: CodeProcessRole[]
+  kinds: CodeProcessKind[]
+  /** The pack's rules as plain sentences. */
+  rules: string
+}
+
+export interface CodeProcessItem {
+  id: string
+  kind: string
+  title: string
+  detail?: string
+  owner: string
+  status: CodeProcessItemStatus
+  parent?: string
+  docs: CodeProcessFile[]
+  loops: number
+  answer?: string
+  verdict?: string
+}
+
+export interface CodeProcessRoleState {
+  sessionId?: string
+  status: 'idle' | 'running' | 'failed'
+  usage: CodeProcessUsage
+  turns: number
+}
+
+export interface CodeProcessHandoff {
+  id: string
+  role: string
+  items: string[]
+  status: 'pending' | 'running' | 'done' | 'failed'
+  attempt: number
+  report?: string
+  summary?: string
+  error?: string
+}
+
+export interface CodeProcessRefusal {
+  rule: string
+  reason: string
+}
+
+export interface CodeProcessRun {
+  id: string
+  version: number
+  pack: CodeProcessPack
+  request: string
+  track: CodeProcessTrack
+  flags: string[]
+  feature: string
+  featureDir: string
+  branch?: string
+  status: CodeProcessRunStatus
+  waitingUser: boolean
+  items: CodeProcessItem[]
+  roles: Record<string, CodeProcessRoleState>
+  handoffs: CodeProcessHandoff[]
+  lastRefusal?: CodeProcessRefusal
+  refusals: CodeProcessRefusal[]
+  inbox: number
+  orchTurns: number
+  usage: CodeProcessUsage
+  error?: string
+  prUrl?: string
+  delivered: boolean
+  standalone: boolean
+  startedAt: string
+  updatedAt: string
+  finishedAt?: string
+}
+
+export interface CodeProcessHistoryItem {
+  id: string
+  request: string
+  status: CodeProcessRunStatus
+  prUrl?: string
+  finishedAt?: string
+}
+
+export interface CodeProcessView {
+  run: CodeProcessRun | null
+  history: CodeProcessHistoryItem[]
+}
+
+export interface StartCodeProcessRequest {
+  request: string
+  track?: CodeProcessTrack
+  packId?: string
+  scripted?: boolean
+}
+
+function normalizeRun(run: CodeProcessRun | null | undefined): CodeProcessRun | null {
+  if (!run) return null
+  return {
+    ...run,
+    pack: { ...run.pack, roles: run.pack?.roles ?? [], kinds: run.pack?.kinds ?? [], rules: run.pack?.rules ?? '' },
+    items: (run.items ?? []).map(it => ({ ...it, docs: it.docs ?? [] })),
+    roles: run.roles ?? {},
+    handoffs: run.handoffs ?? [],
+    refusals: run.refusals ?? [],
+    flags: run.flags ?? [],
+  }
+}
+
+function normalizeProcessView(view: CodeProcessView | null): CodeProcessView {
+  return { run: normalizeRun(view?.run), history: Array.isArray(view?.history) ? view!.history : [] }
+}
+
+export async function startCodeProcess(sessionId: string, req: StartCodeProcessRequest): Promise<CodeProcessView> {
+  return normalizeProcessView(await json<CodeProcessView>(await teamFetch(sessionPath(sessionId, '/process'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  })))
+}
+
+export async function getCodeProcess(sessionId: string): Promise<CodeProcessView> {
+  return normalizeProcessView(await json<CodeProcessView>(await teamFetch(sessionPath(sessionId, '/process'))))
+}
+
+async function processAction(sessionId: string, action: 'pause' | 'continue' | 'cancel'): Promise<CodeProcessView> {
+  return normalizeProcessView(await json<CodeProcessView>(await teamFetch(sessionPath(sessionId, `/process/${action}`), { method: 'POST' })))
+}
+
+export const pauseCodeProcess = (sessionId: string) => processAction(sessionId, 'pause')
+export const continueCodeProcess = (sessionId: string) => processAction(sessionId, 'continue')
+export const cancelCodeProcess = (sessionId: string) => processAction(sessionId, 'cancel')
+
+/** True while the run has not reached a final state. */
+export function processActive(status: CodeProcessRunStatus | undefined): boolean {
+  return status === 'running' || status === 'waiting_user' || status === 'paused' || status === 'interrupted'
+}
+
+/** Display name of a role (the raw id when the pack does not know it). */
+export function processRoleName(pack: CodeProcessPack | undefined, id: string): string {
+  return pack?.roles.find(r => r.id === id)?.name || id
+}
+
+/** Label of an item kind (the raw id when the pack does not know it). */
+export function processKindLabel(pack: CodeProcessPack | undefined, id: string): string {
+  return pack?.kinds.find(k => k.id === id)?.label || id
+}
+
+export interface CodeProcessTrackInfo {
+  id: string
+  description: string
+}
+
+export interface CodeProcessPackInfo {
+  id: string
+  name: string
+  version: string
+  description?: string
+  digest: string
+  tracks: CodeProcessTrackInfo[]
+}
+
+export interface CodeProcessPacks {
+  packs: CodeProcessPackInfo[]
+  defaultPackId: string
+}
+
+/** The process packs a run can use (tracks come from the pack). */
+export async function listCodeProcessPacks(): Promise<CodeProcessPacks> {
+  const v = await json<CodeProcessPacks>(await teamFetch('/api/code/process/packs'))
+  return { packs: (v?.packs ?? []).map(p => ({ ...p, tracks: p.tracks ?? [] })), defaultPackId: v?.defaultPackId ?? '' }
 }

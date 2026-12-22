@@ -676,19 +676,19 @@ func init() {
 	// codeproject.DefaultCurrentEnv holds the default value on creation for the current_env field.
 	codeproject.DefaultCurrentEnv = codeprojectDescCurrentEnv.Default.(int)
 	// codeprojectDescRemoteSha is the schema descriptor for remote_sha field.
-	codeprojectDescRemoteSha := codeprojectFields[16].Descriptor()
+	codeprojectDescRemoteSha := codeprojectFields[17].Descriptor()
 	// codeproject.DefaultRemoteSha holds the default value on creation for the remote_sha field.
 	codeproject.DefaultRemoteSha = codeprojectDescRemoteSha.Default.(string)
 	// codeprojectDescCreatedBy is the schema descriptor for created_by field.
-	codeprojectDescCreatedBy := codeprojectFields[19].Descriptor()
+	codeprojectDescCreatedBy := codeprojectFields[20].Descriptor()
 	// codeproject.DefaultCreatedBy holds the default value on creation for the created_by field.
 	codeproject.DefaultCreatedBy = codeprojectDescCreatedBy.Default.(string)
 	// codeprojectDescCreatedAt is the schema descriptor for created_at field.
-	codeprojectDescCreatedAt := codeprojectFields[20].Descriptor()
+	codeprojectDescCreatedAt := codeprojectFields[21].Descriptor()
 	// codeproject.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codeproject.DefaultCreatedAt = codeprojectDescCreatedAt.Default.(func() time.Time)
 	// codeprojectDescUpdatedAt is the schema descriptor for updated_at field.
-	codeprojectDescUpdatedAt := codeprojectFields[21].Descriptor()
+	codeprojectDescUpdatedAt := codeprojectFields[22].Descriptor()
 	// codeproject.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	codeproject.DefaultUpdatedAt = codeprojectDescUpdatedAt.Default.(func() time.Time)
 	// codeproject.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
@@ -707,8 +707,20 @@ func init() {
 	codesessionbindingDescUserID := codesessionbindingFields[4].Descriptor()
 	// codesessionbinding.DefaultUserID holds the default value on creation for the user_id field.
 	codesessionbinding.DefaultUserID = codesessionbindingDescUserID.Default.(string)
+	// codesessionbindingDescParentSessionID is the schema descriptor for parent_session_id field.
+	codesessionbindingDescParentSessionID := codesessionbindingFields[5].Descriptor()
+	// codesessionbinding.DefaultParentSessionID holds the default value on creation for the parent_session_id field.
+	codesessionbinding.DefaultParentSessionID = codesessionbindingDescParentSessionID.Default.(string)
+	// codesessionbindingDescProcessRev is the schema descriptor for process_rev field.
+	codesessionbindingDescProcessRev := codesessionbindingFields[7].Descriptor()
+	// codesessionbinding.DefaultProcessRev holds the default value on creation for the process_rev field.
+	codesessionbinding.DefaultProcessRev = codesessionbindingDescProcessRev.Default.(int64)
+	// codesessionbindingDescProcessLeaseOwner is the schema descriptor for process_lease_owner field.
+	codesessionbindingDescProcessLeaseOwner := codesessionbindingFields[8].Descriptor()
+	// codesessionbinding.DefaultProcessLeaseOwner holds the default value on creation for the process_lease_owner field.
+	codesessionbinding.DefaultProcessLeaseOwner = codesessionbindingDescProcessLeaseOwner.Default.(string)
 	// codesessionbindingDescCreatedAt is the schema descriptor for created_at field.
-	codesessionbindingDescCreatedAt := codesessionbindingFields[5].Descriptor()
+	codesessionbindingDescCreatedAt := codesessionbindingFields[10].Descriptor()
 	// codesessionbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codesessionbinding.DefaultCreatedAt = codesessionbindingDescCreatedAt.Default.(func() time.Time)
 	// codesessionbindingDescID is the schema descriptor for id field.

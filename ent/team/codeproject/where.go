@@ -675,6 +675,16 @@ func SecretRequirementsNotNil() predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldNotNull(FieldSecretRequirements))
 }
 
+// ProcessConfigIsNil applies the IsNil predicate on the "process_config" field.
+func ProcessConfigIsNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldIsNull(FieldProcessConfig))
+}
+
+// ProcessConfigNotNil applies the NotNil predicate on the "process_config" field.
+func ProcessConfigNotNil() predicate.CodeProject {
+	return predicate.CodeProject(sql.FieldNotNull(FieldProcessConfig))
+}
+
 // StatusEQ applies the EQ predicate on the "status" field.
 func StatusEQ(v Status) predicate.CodeProject {
 	return predicate.CodeProject(sql.FieldEQ(FieldStatus, v))

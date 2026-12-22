@@ -2,6 +2,7 @@ package entstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -592,5 +593,200 @@ func TestCodeProjectLegacyAwaitingMergeLoadsReady(t *testing.T) {
 	fillCodeProject(p, &teament.CodeProject{ID: uuid.New(), Status: codeLegacyAwaitingMerge})
 	if p.Status != store.CodeProjectReady {
 		t.Fatalf("status = %q", p.Status)
+	}
+}
+
+func TestCodeProcessCASAndLease(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	if rec, err := cp.GetProcess(ctx, "nobody"); err != nil || rec != nil {
+		t.Fatalf("GetProcess unbound = %+v, %v", rec, err)
+	}
+	if err := cp.EnsureStandaloneBinding(ctx, "s1", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := cp.GetProcess(ctx, "s1")
+	if err != nil || rec == nil || rec.Rev != 0 || len(rec.Run) != 0 {
+		t.Fatalf("empty record = %+v, %v", rec, err)
+	}
+	put := store.CodeProcessRecord{Run: json.RawMessage(`{"id":"r1","status":"running"}`), Feature: "coupon",
+		History: []json.RawMessage{json.RawMessage(`{"id":"r0"}`)}}
+	rev, err := cp.CASProcess(ctx, "s1", 0, put)
+	if err != nil || rev != 1 {
+		t.Fatalf("CAS = %d, %v", rev, err)
+	}
+	if _, err := cp.CASProcess(ctx, "s1", 0, put); !errors.Is(err, store.ErrCodeProcessConflict) {
+		t.Fatalf("stale CAS err = %v", err)
+	}
+	got, err := cp.GetProcess(ctx, "s1")
+	if err != nil || got.Rev != 1 || got.Feature != "coupon" || len(got.History) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	var run map[string]any
+	if err := json.Unmarshal(got.Run, &run); err != nil || run["id"] != "r1" {
+		t.Fatalf("run %s %v", got.Run, err)
+	}
+	// Binding helpers still see a project-less binding.
+	if b, _ := cp.GetBinding(ctx, "s1"); b == nil || b.ProjectID != "" || b.UserID != "u1" {
+		t.Fatalf("standalone binding %+v", b)
+	}
+	if err := cp.EnsureStandaloneBinding(ctx, "s1", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := cp.GetBinding(ctx, "s1"); b.UserID != "u1" {
+		t.Fatal("ensure overwrote existing binding")
+	}
+
+	now := time.Now()
+	if err := cp.AcquireProcessLease(ctx, "s1", "A", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "s1", "A", now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "s1", "B", now.Add(time.Minute)); !errors.Is(err, store.ErrCodeProcessLeased) {
+		t.Fatalf("B while A holds = %v", err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "nobody", "B", now.Add(time.Minute)); err == nil || errors.Is(err, store.ErrCodeProcessLeased) {
+		t.Fatalf("unbound lease = %v", err)
+	}
+	// Expire A's lease, then B takes it.
+	if err := cp.AcquireProcessLease(ctx, "s1", "A", now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "s1", "B", now.Add(time.Minute)); err != nil {
+		t.Fatalf("B after expiry: %v", err)
+	}
+	got, _ = cp.GetProcess(ctx, "s1")
+	if got.LeaseOwner != "B" || got.LeaseUntil == nil {
+		t.Fatalf("lease %+v", got)
+	}
+	if err := cp.ReleaseProcessLease(ctx, "s1", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = cp.GetProcess(ctx, "s1"); got.LeaseOwner != "B" {
+		t.Fatal("release by non-owner cleared lease")
+	}
+	if err := cp.ReleaseProcessLease(ctx, "s1", "B"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = cp.GetProcess(ctx, "s1"); got.LeaseOwner != "" || got.LeaseUntil != nil {
+		t.Fatalf("after release %+v", got)
+	}
+	if err := cp.AcquireProcessLease(ctx, "s1", "A", now.Add(time.Minute)); err != nil {
+		t.Fatalf("A after release: %v", err)
+	}
+}
+
+func TestCodeProjectProcessConfigRoundTrip(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("proc")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := cp.GetProject(ctx, p.ID)
+	if got.Process.Base() != "docs" {
+		t.Fatalf("default base %q", got.Process.Base())
+	}
+	got.Process.ArtifactsBase = "design/specs/"
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = cp.GetProject(ctx, p.ID)
+	if got.Process.ArtifactsBase != "design/specs/" || got.Process.Base() != "design/specs" {
+		t.Fatalf("custom base %+v %q", got.Process, got.Process.Base())
+	}
+	for _, bad := range []string{"../x", "/abs", "a/../../b", ".."} {
+		if b := (store.CodeProcessConfig{ArtifactsBase: bad}).Base(); b != "docs" {
+			t.Fatalf("Base(%q) = %q", bad, b)
+		}
+	}
+}
+
+func TestStandaloneBindingKeepsProjectLookupsNil(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("lookups")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "bound", ProjectID: p.ID, Role: store.CodeSessionProject}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.EnsureStandaloneBinding(ctx, "alone", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := cp.ListBindings(ctx, p.ID)
+	if err != nil || len(list) != 1 || list[0].SessionID != "bound" {
+		t.Fatalf("project bindings = %+v, %v", list, err)
+	}
+	// EnsureStandaloneBinding leaves a project binding alone.
+	if err := cp.EnsureStandaloneBinding(ctx, "bound", "u2"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := cp.GetBinding(ctx, "bound"); b.ProjectID != p.ID {
+		t.Fatalf("bound binding changed: %+v", b)
+	}
+	if err := cp.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := cp.GetBinding(ctx, "alone"); b == nil {
+		t.Fatal("deleting a project removed a standalone binding")
+	}
+}
+
+func TestRoleBindingHiddenFromProjectLists(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	p := newTestCodeProject("roles")
+	if err := cp.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "main", ProjectID: p.ID, EnvVersion: 2, Role: store.CodeSessionProject}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.BindRoleSession(ctx, "main-dev", "main", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	// Idempotent for the same parent.
+	if err := cp.BindRoleSession(ctx, "main-dev", "main", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := cp.GetBinding(ctx, "main-dev")
+	if err != nil || b == nil || b.Role != store.CodeSessionAgent || b.ParentSessionID != "main" || b.ProjectID != p.ID || b.EnvVersion != 2 {
+		t.Fatalf("role binding %+v %v", b, err)
+	}
+	list, err := cp.ListBindings(ctx, p.ID)
+	if err != nil || len(list) != 1 || list[0].SessionID != "main" {
+		t.Fatalf("project bindings include agent: %+v %v", list, err)
+	}
+	roles, err := cp.ListRoleSessions(ctx, "main")
+	if err != nil || len(roles) != 1 || roles[0].SessionID != "main-dev" {
+		t.Fatalf("role sessions %+v %v", roles, err)
+	}
+	if err := cp.BindRoleSession(ctx, "x", "nobody", "u1"); err == nil {
+		t.Fatal("unbound parent accepted")
+	}
+	if err := cp.BindRoleSession(ctx, "y", "main-dev", "u1"); err == nil {
+		t.Fatal("agent parent accepted")
+	}
+	if err := cp.BindRoleSession(ctx, "main", "main", "u1"); err == nil {
+		t.Fatal("self parent accepted")
+	}
+	// Standalone parents work too.
+	if err := cp.EnsureStandaloneBinding(ctx, "solo", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.BindRoleSession(ctx, "solo-po", "solo", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := cp.GetBinding(ctx, "solo-po"); b == nil || b.ProjectID != "" || b.ParentSessionID != "solo" {
+		t.Fatalf("standalone role binding %+v", b)
+	}
+	// Pack id round-trips in the process config.
+	got, _ := cp.GetProject(ctx, p.ID)
+	got.Process.PackID = "two-role"
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = cp.GetProject(ctx, p.ID); got.Process.PackID != "two-role" {
+		t.Fatalf("pack id %+v", got.Process)
 	}
 }

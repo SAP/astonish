@@ -780,6 +780,7 @@ var (
 		{Name: "setup_state", Type: field.TypeJSON, Nullable: true},
 		{Name: "resources", Type: field.TypeJSON, Nullable: true},
 		{Name: "secret_requirements", Type: field.TypeJSON, Nullable: true},
+		{Name: "process_config", Type: field.TypeJSON, Nullable: true},
 		{Name: "status", Type: field.TypeEnum, Enums: []string{"publishing", "ready", "failed"}, Default: "publishing"},
 		{Name: "source", Type: field.TypeEnum, Enums: []string{"publish", "import"}, Default: "publish"},
 		{Name: "remote_sha", Type: field.TypeString, Default: ""},
@@ -812,8 +813,13 @@ var (
 		{Name: "id", Type: field.TypeString},
 		{Name: "project_id", Type: field.TypeUUID},
 		{Name: "env_version", Type: field.TypeInt, Default: 0},
-		{Name: "role", Type: field.TypeEnum, Enums: []string{"origin", "project"}},
+		{Name: "role", Type: field.TypeEnum, Enums: []string{"origin", "project", "agent"}},
 		{Name: "user_id", Type: field.TypeString, Default: ""},
+		{Name: "parent_session_id", Type: field.TypeString, Default: ""},
+		{Name: "process", Type: field.TypeJSON, Nullable: true},
+		{Name: "process_rev", Type: field.TypeInt64, Default: 0},
+		{Name: "process_lease_owner", Type: field.TypeString, Default: ""},
+		{Name: "process_lease_until", Type: field.TypeTime, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
 	}
 	// CodeSessionBindingsTable holds the schema information for the "code_session_bindings" table.
@@ -826,6 +832,11 @@ var (
 				Name:    "codesessionbinding_project_id",
 				Unique:  false,
 				Columns: []*schema.Column{CodeSessionBindingsColumns[1]},
+			},
+			{
+				Name:    "codesessionbinding_parent_session_id",
+				Unique:  false,
+				Columns: []*schema.Column{CodeSessionBindingsColumns[5]},
 			},
 		},
 	}

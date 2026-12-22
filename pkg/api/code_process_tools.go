@@ -1,0 +1,613 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"google.golang.org/adk/tool"
+	"google.golang.org/adk/tool/functiontool"
+
+	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// Orchestrator and role tools.
+//
+// The tools are generic: role and kind ids come from the run's frozen pack,
+// and every write goes through the pack rule engine (process.CheckAssign /
+// CheckDeliver) inside a compare-and-set update. Which tools a turn gets is
+// decided here from the session binding and the process record, never from
+// a client field: the main session with an open run gets the Orchestrator
+// tools; a server-started role turn gets role_report only.
+
+// CodeProcessItemArg is one item to create.
+type CodeProcessItemArg struct {
+	Kind   string `json:"kind" jsonschema:"Item kind id from the process pack."`
+	Title  string `json:"title" jsonschema:"Short title."`
+	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
+	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
+	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
+}
+
+type CodeProcessCreateArgs struct {
+	Items []CodeProcessItemArg `json:"items" jsonschema:"Items to add to the board."`
+}
+
+type CodeProcessAssignArgs struct {
+	Role    string   `json:"role" jsonschema:"Role id that gets the work."`
+	Items   []string `json:"items" jsonschema:"Ids of the items to hand over."`
+	Handoff string   `json:"handoff" jsonschema:"The message to the role: what to do, what to read. Never paste another agent's conversation."`
+}
+
+type CodeProcessStatusArgs struct{}
+
+type CodeProcessDeliverArgs struct {
+	Summary string `json:"summary,omitempty" jsonschema:"What was delivered, for the pull request."`
+}
+
+// CodeRoleReportArgs is the body of role_report.
+type CodeRoleReportArgs struct {
+	Status    string             `json:"status" jsonschema:"done, blocked or findings."`
+	Summary   string             `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
+	Questions []process.Question `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
+	Findings  []process.Finding  `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
+	Verdict   string             `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
+	Docs      []string           `json:"docs,omitempty" jsonschema:"Bare file names of the feature documents you wrote."`
+}
+
+func (a CodeRoleReportArgs) report() process.Report {
+	return process.Report{Status: process.ReportStatus(a.Status), Summary: a.Summary, Questions: a.Questions,
+		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs}
+}
+
+// --- shared operations (tools and the scripted Orchestrator) -----------------
+
+var errCodeNoOpenRun = errors.New("there is no open process run in this session")
+
+func codeOpCreateItems(ctx context.Context, ps store.CodeProjectStore, mainID string, items []CodeProcessItemArg) ([]process.Item, error) {
+	if len(items) == 0 {
+		return nil, errors.New("no items")
+	}
+	var created []process.Item
+	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
+		created = nil
+		if !run.Status.Open() {
+			return false, errCodeNoOpenRun
+		}
+		now := time.Now()
+		for i, a := range items {
+			it, err := run.CreateItem(process.KindID(a.Kind), a.Title, a.Detail, process.RoleID(a.Owner), a.Parent, now)
+			if err != nil {
+				return false, fmt.Errorf("items[%d]: %w", i, err)
+			}
+			created = append(created, *it)
+		}
+		return true, nil
+	})
+	return created, err
+}
+
+// codeOpAssign hands items to a role. A rule refusal is returned as the
+// *process.RuleError and is recorded on the run.
+func codeOpAssign(ctx context.Context, ps store.CodeProjectStore, mainID, role string, ids []string, text string) (*process.Handoff, *process.RuleError, error) {
+	var h process.Handoff
+	var refusal *process.RuleError
+	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
+		refusal = nil
+		if !run.Status.Open() {
+			return false, errCodeNoOpenRun
+		}
+		got, err := run.Assign(process.RoleID(role), ids, text, time.Now())
+		var rerr *process.RuleError
+		if errors.As(err, &rerr) {
+			refusal = rerr
+			return true, nil // record the refusal
+		}
+		if err != nil {
+			return false, err
+		}
+		h = got
+		return true, nil
+	})
+	if err != nil || refusal != nil {
+		return nil, refusal, err
+	}
+	return &h, nil, nil
+}
+
+func codeOpDeliver(ctx context.Context, ps store.CodeProjectStore, mainID, summary string) (*process.RuleError, error) {
+	var refusal *process.RuleError
+	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
+		refusal = nil
+		if !run.Status.Open() {
+			return false, errCodeNoOpenRun
+		}
+		var rerr *process.RuleError
+		if err := run.RequestDeliver(summary); errors.As(err, &rerr) {
+			refusal = rerr
+		} else if err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	return refusal, err
+}
+
+func codeRefusalResult(r *process.RuleError) map[string]any {
+	return map[string]any{"ok": false, "refused": true, "rule": r.Rule, "reason": r.Reason}
+}
+
+func codeStatusResult(run *process.Run) map[string]any {
+	items := make([]map[string]any, 0, len(run.Items))
+	for _, it := range run.Items {
+		m := map[string]any{"id": it.ID, "kind": it.Kind, "title": it.Title, "owner": it.Owner, "status": it.Status}
+		if it.Parent != "" {
+			m["parent"] = it.Parent
+		}
+		if it.Answer != "" {
+			m["answer"] = it.Answer
+		}
+		if it.Loops > 0 {
+			m["loops"] = it.Loops
+		}
+		items = append(items, m)
+	}
+	roles := map[string]any{}
+	for id, rs := range run.Roles {
+		if rs != nil {
+			roles[string(id)] = map[string]any{"status": rs.Status, "turns": rs.Turns}
+		}
+	}
+	var reports []map[string]any
+	for _, h := range run.Handoffs {
+		if h.Report == nil && h.Status != process.HandoffFailed {
+			continue
+		}
+		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status}
+		if h.Report != nil {
+			m["report"] = h.Report
+		}
+		if h.Error != "" {
+			m["error"] = h.Error
+		}
+		reports = append(reports, m)
+	}
+	if len(reports) > 10 {
+		reports = reports[len(reports)-10:]
+	}
+	out := map[string]any{"ok": true, "status": run.Status, "items": items, "roles": roles, "reports": reports, "delivered": run.Delivered}
+	if rerr := process.CheckDeliver(run); rerr != nil {
+		out["deliverBlockedBy"] = rerr.Reason
+	} else {
+		out["deliverable"] = true
+	}
+	return out
+}
+
+// --- tool construction ------------------------------------------------------
+
+// codeProcessTools returns the process tools for a Code Cloud turn in
+// sessionID (nil when none apply).
+func codeProcessTools(r *http.Request, sessionID string) []tool.Tool {
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return nil
+	}
+	if tr, ok := codeTurnRoleFrom(r.Context()); ok && tr.Role != "" {
+		if t := codeRoleReportTool(ps, tr); t != nil {
+			return []tool.Tool{t}
+		}
+		return nil
+	}
+	if _, isRole := codeRoleMain(r, sessionID); isRole {
+		return nil
+	}
+	run, _, err := codeLoadRun(r.Context(), ps, sessionID)
+	if err != nil || run == nil || !run.Status.Open() {
+		return nil
+	}
+	return codeOrchestratorTools(ps, sessionID, &run.Pack)
+}
+
+func codePackRoleList(p *process.Pack) string {
+	var parts []string
+	for _, r := range p.Roles {
+		parts = append(parts, string(r.ID)+" ("+r.Name+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func codePackKindList(p *process.Pack) string {
+	var parts []string
+	for _, k := range p.Kinds {
+		s := string(k.ID) + " (" + k.Label
+		if k.Clarification {
+			s += ", needs an owner"
+		} else {
+			s += ", owner " + string(k.Owner)
+		}
+		parts = append(parts, s+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.Pack) []tool.Tool {
+	var out []tool.Tool
+	add := func(t tool.Tool, err error) {
+		if err != nil {
+			slog.Warn("code process tool", "error", err)
+			return
+		}
+		out = append(out, t)
+	}
+	add(functiontool.New(functiontool.Config{
+		Name:        "process_create_items",
+		Description: "Add work items to the process board. Kinds: " + codePackKindList(p) + ". Returns the new item ids.",
+	}, func(ctx tool.Context, args CodeProcessCreateArgs) (map[string]any, error) {
+		created, err := codeOpCreateItems(ctx, ps, mainID, args.Items)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		ids := make([]string, len(created))
+		for i, it := range created {
+			ids[i] = it.ID
+		}
+		return map[string]any{"ok": true, "created": ids}, nil
+	}))
+	add(functiontool.New(functiontool.Config{
+		Name: "process_assign",
+		Description: "Hand work items to a role with a short handoff message. Roles: " + codePackRoleList(p) +
+			". The process rules are checked; a refusal names the rule and the reason. The role works after your turn ends; you get its report.",
+	}, func(ctx tool.Context, args CodeProcessAssignArgs) (map[string]any, error) {
+		h, refusal, err := codeOpAssign(ctx, ps, mainID, args.Role, args.Items, args.Handoff)
+		switch {
+		case err != nil:
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		case refusal != nil:
+			return codeRefusalResult(refusal), nil
+		}
+		return map[string]any{"ok": true, "handoff": h.ID, "role": h.Role, "items": h.Items}, nil
+	}))
+	add(functiontool.New(functiontool.Config{
+		Name:        "process_status",
+		Description: "Show the process board: items, roles, the latest reports and whether delivery is allowed.",
+	}, func(ctx tool.Context, _ CodeProcessStatusArgs) (map[string]any, error) {
+		run, _, err := codeLoadRun(ctx, ps, mainID)
+		if err != nil || run == nil {
+			return map[string]any{"ok": false, "error": errCodeNoOpenRun.Error()}, nil
+		}
+		return codeStatusResult(run), nil
+	}))
+	add(functiontool.New(functiontool.Config{
+		Name:        "process_deliver",
+		Description: "Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
+	}, func(ctx tool.Context, args CodeProcessDeliverArgs) (map[string]any, error) {
+		refusal, err := codeOpDeliver(ctx, ps, mainID, args.Summary)
+		switch {
+		case err != nil:
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		case refusal != nil:
+			return codeRefusalResult(refusal), nil
+		}
+		return map[string]any{"ok": true, "delivering": true}, nil
+	}))
+	return out
+}
+
+func codeRoleReportTool(ps store.CodeProjectStore, tr codeTurnRole) tool.Tool {
+	t, err := functiontool.New(functiontool.Config{
+		Name:        "role_report",
+		Description: "End your turn with a report to the Orchestrator: status done, blocked (with questions, each tagged with the role id that can answer) or findings (reviews: findings and a verdict). Call it exactly once, as your last action.",
+	}, func(ctx tool.Context, args CodeRoleReportArgs) (map[string]any, error) {
+		_, _, err := codeUpdateRun(ctx, ps, tr.Main, func(run *process.Run) (bool, error) {
+			return true, run.SubmitReport(tr.Handoff, tr.Attempt, args.report())
+		})
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		return map[string]any{"ok": true, "note": "Report recorded. Finish your turn now."}, nil
+	})
+	if err != nil {
+		slog.Warn("code role_report tool", "error", err)
+		return nil
+	}
+	return t
+}
+
+// --- scripted Orchestrator and roles (test routes only) ---------------------
+
+// codeScriptStep is one step of a scripted Orchestrator. Item refs are
+// labels set by earlier create steps, or literal item ids.
+type codeScriptStep struct {
+	Op     string          `json:"op"` // create, assign, expect_refusal, deliver, expect_deliver_refused, wait
+	Label  string          `json:"label,omitempty"`
+	Kind   string          `json:"kind,omitempty"`
+	Title  string          `json:"title,omitempty"`
+	Detail string          `json:"detail,omitempty"`
+	Owner  string          `json:"owner,omitempty"`
+	Parent string          `json:"parent,omitempty"`
+	Role   string          `json:"role,omitempty"`
+	Items  []string        `json:"items,omitempty"`
+	Text   string          `json:"text,omitempty"`
+	Expect string          `json:"expect,omitempty"`
+	Report *process.Report `json:"report,omitempty"`
+}
+
+var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true}
+
+func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var steps []codeScriptStep
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		return nil, err
+	}
+	for i, s := range steps {
+		if !codeScriptOps[s.Op] {
+			return nil, fmt.Errorf("steps[%d]: unknown op %q", i, s.Op)
+		}
+		if s.Op == "assign" && s.Report == nil {
+			return nil, fmt.Errorf("steps[%d]: assign needs a report for the scripted role", i)
+		}
+	}
+	return steps, nil
+}
+
+func codeScriptRef(run *process.Run, ref string) string {
+	if id, ok := run.ScriptLabels[ref]; ok {
+		return id
+	}
+	return ref
+}
+
+func codeScriptRefs(run *process.Run, refs []string) []string {
+	out := make([]string, len(refs))
+	for i, r := range refs {
+		out[i] = codeScriptRef(run, r)
+	}
+	return out
+}
+
+// scriptedOrchestrator plays script steps from the run's cursor up to the
+// next wait. It persists the turn into the main session like a model turn.
+func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) codeTurnResult {
+	select {
+	case <-ctx.Done():
+		return codeTurnResult{Err: ctx.Err()}
+	case <-time.After(codeScriptedStageDelay):
+	}
+	run, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
+	if err != nil || run == nil {
+		return codeTurnResult{Err: fmt.Errorf("scripted orchestrator: %v", err)}
+	}
+	steps, err := codeParseScript(run.Script)
+	if err != nil {
+		return codeTurnResult{Err: err}
+	}
+	if e.persist != nil {
+		e.persist(ctx, e.sessionID, "user", msg)
+	}
+	var log []string
+	fail := func(err error) codeTurnResult {
+		log = append(log, "script failed: "+err.Error())
+		if e.persist != nil {
+			e.persist(ctx, e.sessionID, "model", strings.Join(log, "\n"))
+		}
+		_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+			if !cur.Status.Open() && cur.Status != process.RunRunning {
+				return false, nil
+			}
+			return cur.Fail("scripted orchestrator: "+err.Error(), time.Now()) == nil, nil
+		})
+		return codeTurnResult{Err: err}
+	}
+	pos := run.ScriptPos
+	advance := func(to int) {
+		_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+			cur.ScriptPos = to
+			return true, nil
+		})
+	}
+	// stopped reports a step that hit a run paused or cancelled meanwhile:
+	// the step is retried after a resume.
+	stopped := func(err error) bool { return errors.Is(err, errCodeNoOpenRun) }
+	for pos < len(steps) {
+		s := steps[pos]
+		if s.Op == "wait" {
+			advance(pos + 1)
+			break
+		}
+		cur, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
+		if err != nil || cur == nil {
+			return fail(fmt.Errorf("load run: %v", err))
+		}
+		if !cur.Status.Open() {
+			return codeTurnResult{Err: errCodeNoOpenRun}
+		}
+		switch s.Op {
+		case "create":
+			parent := ""
+			if s.Parent != "" {
+				parent = codeScriptRef(cur, s.Parent)
+			}
+			created, err := codeOpCreateItems(ctx, e.ps, e.sessionID, []CodeProcessItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent}})
+			if stopped(err) {
+				return codeTurnResult{Err: err}
+			}
+			if err != nil {
+				return fail(fmt.Errorf("step %d create: %w", pos, err))
+			}
+			id := created[0].ID
+			if s.Label != "" {
+				_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+					if cur.ScriptLabels == nil {
+						cur.ScriptLabels = map[string]string{}
+					}
+					cur.ScriptLabels[s.Label] = id
+					return true, nil
+				})
+			}
+			log = append(log, fmt.Sprintf("process_create_items → %s %s", id, s.Title))
+		case "assign", "expect_refusal":
+			ids := codeScriptRefs(cur, s.Items)
+			h, refusal, err := codeOpAssign(ctx, e.ps, e.sessionID, s.Role, ids, s.Text)
+			if stopped(err) {
+				return codeTurnResult{Err: err}
+			}
+			if err != nil {
+				return fail(fmt.Errorf("step %d assign: %w", pos, err))
+			}
+			if s.Op == "expect_refusal" {
+				if refusal == nil || !strings.Contains(refusal.Reason, s.Expect) {
+					return fail(fmt.Errorf("step %d: expected a refusal containing %q, got %+v", pos, s.Expect, refusal))
+				}
+				log = append(log, fmt.Sprintf("process_assign %s %v → refused (%s): %s", s.Role, ids, refusal.Rule, refusal.Reason))
+				break
+			}
+			if refusal != nil {
+				return fail(fmt.Errorf("step %d: assign refused: %s", pos, refusal.Reason))
+			}
+			step := pos
+			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+				if cur.ScriptLabels == nil {
+					cur.ScriptLabels = map[string]string{}
+				}
+				cur.ScriptLabels["handoff:"+h.ID] = strconv.Itoa(step)
+				return true, nil
+			})
+			log = append(log, fmt.Sprintf("process_assign %s %v → %s", s.Role, ids, h.ID))
+		case "deliver", "expect_deliver_refused":
+			refusal, err := codeOpDeliver(ctx, e.ps, e.sessionID, s.Text)
+			if stopped(err) {
+				return codeTurnResult{Err: err}
+			}
+			if err != nil {
+				return fail(fmt.Errorf("step %d deliver: %w", pos, err))
+			}
+			if s.Op == "expect_deliver_refused" {
+				if refusal == nil || !strings.Contains(refusal.Reason, s.Expect) {
+					return fail(fmt.Errorf("step %d: expected delivery refused with %q, got %+v", pos, s.Expect, refusal))
+				}
+				log = append(log, "process_deliver → refused: "+refusal.Reason)
+				break
+			}
+			if refusal != nil {
+				return fail(fmt.Errorf("step %d: delivery refused: %s", pos, refusal.Reason))
+			}
+			log = append(log, "process_deliver → delivering")
+		}
+		pos++
+		advance(pos)
+	}
+	if len(log) == 0 {
+		log = append(log, "Nothing to do.")
+	}
+	if e.persist != nil {
+		e.persist(ctx, e.sessionID, "model", strings.Join(log, "\n"))
+	}
+	return codeTurnResult{FinalText: strings.Join(log, "\n")}
+}
+
+// scriptedRole plays a role turn: it writes the documents the items
+// produce, records code work, persists the handoff and a reply in the role
+// session, and returns the script's report.
+func (e *codeProcessEnv) scriptedRole(ctx context.Context, run *process.Run, h *process.Handoff, sid, msg string) (*process.Report, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(codeScriptedStageDelay):
+	}
+	steps, err := codeParseScript(run.Script)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := strconv.Atoi(run.ScriptLabels["handoff:"+h.ID])
+	if err != nil || idx < 0 || idx >= len(steps) || steps[idx].Report == nil {
+		return nil, fmt.Errorf("no scripted report for %s", h.ID)
+	}
+	rep := *steps[idx].Report
+	if e.persist != nil {
+		e.persist(ctx, sid, "user", msg)
+	}
+	for _, id := range h.Items {
+		it := run.Item(id)
+		if it == nil {
+			continue
+		}
+		k := run.Pack.Kind(it.Kind)
+		if k == nil {
+			continue
+		}
+		if k.Produces != "" && rep.Status != process.ReportBlocked {
+			content := "# " + k.Label + "\n\n" + run.Request + "\n\n" + it.Title + "\n"
+			if k.Review {
+				content = "Verdict: " + string(rep.Verdict) + "\n\n" + rep.Summary + "\n"
+			}
+			if err := e.write(ctx, run.FeatureDir+"/"+k.Produces, content); err != nil {
+				return nil, err
+			}
+		}
+		if k.Work && rep.Status == process.ReportDone {
+			if err := e.appendLine(ctx, "SCRIPTED.md", fmt.Sprintf("%s %s: %s", run.Feature, it.ID, it.Title)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	reply := "role_report · " + string(rep.Status) + ": " + rep.Summary
+	if codeScriptedStreamEnabled() {
+		codeScriptedStream(ctx, sid, run.Pack.RoleName(h.Role)+" is working on "+strings.Join(h.Items, ", ")+"… "+reply)
+	}
+	if e.persist != nil {
+		e.persist(ctx, sid, "model", reply)
+	}
+	return &rep, nil
+}
+
+// codeScriptedStreamEnabled reports whether scripted role turns stream
+// through a registered runner (test-only: the UI live-attach check).
+func codeScriptedStreamEnabled() bool {
+	return codeTestRoutesEnabled() && os.Getenv("ASTONISH_CODE_PROCESS_SCRIPTED_STREAM") == "1"
+}
+
+// codeScriptedStreamDuration is how long a scripted role turn streams.
+var codeScriptedStreamDuration = 6 * time.Second
+
+// codeScriptedStream registers a runner for sessionID that streams text
+// for a few seconds, so a browser watching the session attaches to it
+// exactly as to a model turn.
+func codeScriptedStream(ctx context.Context, sessionID, text string) {
+	runner := newChatRunner(sessionID, "", codeTurnAppName, false)
+	reg := getChatRunnerRegistry()
+	if reg.Get(sessionID) != nil {
+		return
+	}
+	reg.Register(sessionID, runner)
+	defer reg.Unregister(sessionID)
+	words := strings.Fields(text)
+	step := codeScriptedStreamDuration / time.Duration(max(1, len(words)))
+	for i, w := range words {
+		if i > 0 {
+			w = " " + w
+		}
+		runner.emitEvent("text", map[string]any{"text": w})
+		select {
+		case <-ctx.Done():
+		case <-time.After(step):
+		}
+	}
+	runner.emitEvent("done", map[string]any{"done": true})
+	runner.doneMu.Lock()
+	runner.done = true
+	runner.doneMu.Unlock()
+	close(runner.titleDone)
+	runner.closeSubscribers()
+}

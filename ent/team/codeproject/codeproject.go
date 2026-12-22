@@ -41,6 +41,8 @@ const (
 	FieldResources = "resources"
 	// FieldSecretRequirements holds the string denoting the secret_requirements field in the database.
 	FieldSecretRequirements = "secret_requirements"
+	// FieldProcessConfig holds the string denoting the process_config field in the database.
+	FieldProcessConfig = "process_config"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldSource holds the string denoting the source field in the database.
@@ -77,6 +79,7 @@ var Columns = []string{
 	FieldSetupState,
 	FieldResources,
 	FieldSecretRequirements,
+	FieldProcessConfig,
 	FieldStatus,
 	FieldSource,
 	FieldRemoteSha,

@@ -495,7 +495,7 @@ func codeServiceTools(r *http.Request, pool sandbox.ToolNodePool, sessionID stri
 	if ps == nil || pool == nil || pool.GetBackend() == nil || sessionID == "" {
 		return nil
 	}
-	if b, err := ps.GetBinding(r.Context(), sessionID); err != nil || b == nil {
+	if b, err := ps.GetBinding(r.Context(), sessionID); err != nil || b == nil || b.ProjectID == "" {
 		return nil
 	}
 	backend := pool.GetBackend()

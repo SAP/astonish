@@ -55,6 +55,16 @@ type CodeSessionResponse struct {
 	PausedReason     string `json:"pausedReason,omitempty"`
 	PausedAt         string `json:"pausedAt,omitempty"`
 	IdleLimitMinutes int    `json:"idleLimitMinutes,omitempty"`
+	// Process summarises a non-terminal process run (sidebar label).
+	Process *CodeSessionProcessSummary `json:"process,omitempty"`
+}
+
+// CodeSessionProcessSummary summarises a session's open process run.
+type CodeSessionProcessSummary struct {
+	Status string `json:"status"`
+	Open   int    `json:"open"`
+	Done   int    `json:"done"`
+	Total  int    `json:"total"`
 }
 
 type codeSessionMeta struct {
@@ -206,7 +216,10 @@ func codeSessionView(ctx context.Context, r *http.Request, pool sandbox.ToolNode
 		}
 	}
 	if b := codeBinding(r, m.ID); b != nil {
-		resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
+		if b.ProjectID != "" {
+			resp.ProjectID, resp.EnvVersion, resp.Role = b.ProjectID, b.EnvVersion, string(b.Role)
+		}
+		resp.Process = codeSessionProcessSummary(ctx, codeProjectStore(r), m.ID)
 	}
 	codeApplyStartup(&resp)
 	var rec *store.SandboxSession
@@ -499,6 +512,10 @@ func CodeSessionPauseHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A process run pauses with its session; its stage turn is stopped.
+	if _, err := codePauseProcessRun(r, m.ID); err != nil {
+		slog.Warn("code session pause: process run", "session", m.ID, "error", err)
+	}
 	if codeRunnerActive(m.ID) {
 		respondError(w, http.StatusConflict, "the agent is working; stop it before pausing")
 		return
@@ -563,6 +580,10 @@ func CodeSessionResumeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := codeResumeTargets(r.Context(), pool.GetBackend(), m.ID, token); err != nil {
 		slog.Info("code session resume targets", "session", m.ID, "error", err)
 	}
+	// A paused or interrupted process run continues with this request.
+	if _, err := codeResumeProcessRun(r, m.ID); err != nil {
+		slog.Warn("code session resume: process run", "session", m.ID, "error", err)
+	}
 	resp := codeSessionView(r.Context(), r, pool, *m)
 	respondJSON(w, http.StatusOK, map[string]any{"session": resp, "status": resp.Status, "bootstrap": bootstrap})
 }
@@ -576,6 +597,8 @@ func CodeSessionDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	if runner := getChatRunnerRegistry().Get(m.ID); runner != nil && !runner.IsDone() {
 		runner.Stop()
 	}
+	// Role sessions go first; they only ever hold pool aliases.
+	codeDeleteRoleSessions(r, m.ID)
 	releaseCodePreviews(m.ID, codeContainerName(r, m.ID), true)
 	if pool, err := codeSandboxPool(r); err == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
@@ -693,6 +716,7 @@ func registerCodeRoutes(router *mux.Router) {
 		router.HandleFunc("/api/code/sessions/{id}/_checklist", CodeSessionTestChecklistHandler).Methods("POST")
 	}
 	registerCodeProjectRoutes(router)
+	registerCodeProcessRoutes(router)
 }
 
 // codeTestRoutesEnabled gates test-only routes (smoke harness). They are

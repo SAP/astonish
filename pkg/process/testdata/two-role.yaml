@@ -1,0 +1,44 @@
+schema: 2
+id: two-role
+name: Writing desk
+version: "1"
+description: A writer drafts and a reviewer checks. Test-only pack proving the engine is generic.
+roles:
+  - id: writer
+    name: Writer
+    description: Writes drafts and fixes review notes.
+    capabilities: [edits]
+    owns_docs: [draft.md]
+    instructions: |
+      You are the Writer. Write or revise draft.md as you are asked, then
+      report what you changed.
+  - id: reviewer
+    name: Reviewer
+    description: Checks drafts.
+    instructions: |
+      You are the Reviewer. Read draft.md and report verdict approved or
+      changes_requested with one finding per problem.
+kinds:
+  - {id: DRAFT, label: Draft, prefix: DRAFT, owner: writer, work: true, produces: draft.md}
+  - {id: CHECK, label: Check, prefix: CHK, owner: reviewer, review: true}
+  - {id: NOTE, label: Note, prefix: NOTE, clarification: true}
+findings_kind: DRAFT
+blocked_kind: NOTE
+tracks:
+  - id: piece
+    description: Any writing request.
+rules:
+  - type: requires
+    kind: CHECK
+    needs: [DRAFT]
+    reason: Nothing to check without a draft.
+  - type: owner
+  - type: deliver_requires
+    all_done: [DRAFT]
+    at_least_one: [DRAFT]
+    review_after_work: true
+playbook: |
+  You coordinate a writing desk.
+  {{roles}}
+  {{kinds}}
+  {{rules}}

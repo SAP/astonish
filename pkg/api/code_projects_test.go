@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ type memCodeProjects struct {
 	projects      map[string]*store.CodeProject
 	envs          map[string]*store.CodeEnvVersion
 	bindings      map[string]*store.CodeSessionBinding
+	procs         map[string]*memCodeProcess
 }
 
 func newMemCodeProjects() *memCodeProjects {
@@ -164,7 +166,35 @@ func (m *memCodeProjects) ListBindings(_ context.Context, p string) ([]*store.Co
 	defer m.mu.Unlock()
 	var out []*store.CodeSessionBinding
 	for _, b := range m.bindings {
-		if b.ProjectID == p {
+		if b.ProjectID == p && b.Role != store.CodeSessionAgent {
+			out = append(out, cloneJSON(b))
+		}
+	}
+	return out, nil
+}
+func (m *memCodeProjects) BindRoleSession(_ context.Context, roleID, parentID, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	parent, ok := m.bindings[parentID]
+	if !ok {
+		return fmt.Errorf("parent session %s is not bound", parentID)
+	}
+	if parent.Role == store.CodeSessionAgent || roleID == parentID {
+		return fmt.Errorf("invalid parent %s", parentID)
+	}
+	if cur, ok := m.bindings[roleID]; ok && (cur.Role != store.CodeSessionAgent || cur.ParentSessionID != parentID) {
+		return fmt.Errorf("session %s is already bound", roleID)
+	}
+	m.bindings[roleID] = &store.CodeSessionBinding{SessionID: roleID, ProjectID: parent.ProjectID, EnvVersion: parent.EnvVersion,
+		Role: store.CodeSessionAgent, UserID: userID, ParentSessionID: parentID, CreatedAt: time.Now()}
+	return nil
+}
+func (m *memCodeProjects) ListRoleSessions(_ context.Context, parentID string) ([]*store.CodeSessionBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.CodeSessionBinding
+	for _, b := range m.bindings {
+		if b.Role == store.CodeSessionAgent && b.ParentSessionID == parentID {
 			out = append(out, cloneJSON(b))
 		}
 	}
@@ -174,6 +204,91 @@ func (m *memCodeProjects) UnbindSession(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.bindings, id)
+	delete(m.procs, id)
+	return nil
+}
+
+// memCodeProcess is the in-memory process state of one binding.
+type memCodeProcess struct {
+	rec        store.CodeProcessRecord
+	leaseOwner string
+	leaseUntil time.Time
+}
+
+func (m *memCodeProjects) EnsureStandaloneBinding(_ context.Context, id, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.bindings[id]; !ok {
+		m.bindings[id] = &store.CodeSessionBinding{SessionID: id, Role: store.CodeSessionProject, UserID: userID, CreatedAt: time.Now()}
+	}
+	return nil
+}
+
+func (m *memCodeProjects) proc(id string) *memCodeProcess {
+	if m.procs == nil {
+		m.procs = map[string]*memCodeProcess{}
+	}
+	p := m.procs[id]
+	if p == nil {
+		p = &memCodeProcess{}
+		m.procs[id] = p
+	}
+	return p
+}
+
+func (m *memCodeProjects) GetProcess(_ context.Context, id string) (*store.CodeProcessRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.bindings[id]; !ok {
+		return nil, nil
+	}
+	p := m.proc(id)
+	rec := *cloneJSON(&p.rec)
+	rec.Rev = p.rec.Rev
+	rec.LeaseOwner = p.leaseOwner
+	if !p.leaseUntil.IsZero() {
+		u := p.leaseUntil
+		rec.LeaseUntil = &u
+	}
+	return &rec, nil
+}
+
+func (m *memCodeProjects) CASProcess(_ context.Context, id string, expect int64, rec store.CodeProcessRecord) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.bindings[id]; !ok {
+		return 0, store.ErrCodeProcessConflict
+	}
+	p := m.proc(id)
+	if p.rec.Rev != expect {
+		return 0, store.ErrCodeProcessConflict
+	}
+	next := *cloneJSON(&rec)
+	next.Rev = expect + 1
+	p.rec = next
+	return next.Rev, nil
+}
+
+func (m *memCodeProjects) AcquireProcessLease(_ context.Context, id, owner string, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.bindings[id]; !ok {
+		return store.ErrCodeProjectNotFound
+	}
+	p := m.proc(id)
+	if p.leaseOwner != "" && p.leaseOwner != owner && time.Now().Before(p.leaseUntil) {
+		return store.ErrCodeProcessLeased
+	}
+	p.leaseOwner, p.leaseUntil = owner, until
+	return nil
+}
+
+func (m *memCodeProjects) ReleaseProcessLease(_ context.Context, id, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.procs[id]; p != nil && p.leaseOwner == owner {
+		p.leaseOwner, p.leaseUntil = "", time.Time{}
+	}
 	return nil
 }
 

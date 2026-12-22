@@ -119,6 +119,30 @@ func codeSecretRequirementsFromMaps(m []map[string]any) []store.CodeSecretRequir
 	return out
 }
 
+func codeProcessConfigToMap(c store.CodeProcessConfig) map[string]any {
+	out := map[string]any{}
+	if strings.TrimSpace(c.ArtifactsBase) != "" {
+		out["artifactsBase"] = c.ArtifactsBase
+	}
+	if strings.TrimSpace(c.PackID) != "" {
+		out["packId"] = c.PackID
+	}
+	return out
+}
+
+func codeProcessConfigFromMap(m map[string]any) store.CodeProcessConfig {
+	var c store.CodeProcessConfig
+	if len(m) == 0 {
+		return c
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return c
+	}
+	_ = json.Unmarshal(raw, &c)
+	return c
+}
+
 func codePublishStateFromMap(m map[string]any) store.CodePublishState {
 	var st store.CodePublishState
 	if len(m) == 0 {
@@ -168,6 +192,7 @@ func fillCodeProject(p *store.CodeProject, row *teament.CodeProject) {
 	}
 	p.Publish = codePublishStateFromMap(row.PublishState)
 	p.Setup = codeSetupStateFromMap(row.SetupState)
+	p.Process = codeProcessConfigFromMap(row.ProcessConfig)
 	p.Resources = codeResourcesFromMap(row.Resources)
 	p.SecretRequirements = codeSecretRequirementsFromMaps(row.SecretRequirements)
 	p.Source = store.CodeProjectSource(row.Source)
@@ -231,6 +256,7 @@ func (s *teamCodeProjectStore) CreateProject(ctx context.Context, p *store.CodeP
 		SetSetupState(setup).
 		SetResources(codeResourcesToMap(p.Resources)).
 		SetSecretRequirements(secrets).
+		SetProcessConfig(codeProcessConfigToMap(p.Process)).
 		SetStatus(codeProjectStatus(p.Status)).
 		SetSource(codeProjectSource(p.Source)).
 		SetRemoteSha(p.RemoteSHA).
@@ -306,6 +332,7 @@ func (s *teamCodeProjectStore) UpdateProject(ctx context.Context, p *store.CodeP
 	}
 	upd := s.client.CodeProject.UpdateOneID(uid).
 		SetSecretRequirements(secrets).
+		SetProcessConfig(codeProcessConfigToMap(p.Process)).
 		SetName(p.Name).
 		SetStatus(codeProjectStatus(p.Status)).
 		SetSource(codeProjectSource(p.Source)).
@@ -547,9 +574,14 @@ func (s *teamCodeProjectStore) DeleteEnvVersion(ctx context.Context, projectID s
 func fillCodeSessionBinding(b *store.CodeSessionBinding, row *teament.CodeSessionBinding) {
 	b.SessionID = row.ID
 	b.ProjectID = row.ProjectID.String()
+	if row.ProjectID == uuid.Nil {
+		// Standalone binding: holds a process record, no project.
+		b.ProjectID = ""
+	}
 	b.EnvVersion = row.EnvVersion
 	b.Role = store.CodeSessionRole(row.Role)
 	b.UserID = row.UserID
+	b.ParentSessionID = row.ParentSessionID
 	b.CreatedAt = row.CreatedAt
 }
 
@@ -620,7 +652,7 @@ func (s *teamCodeProjectStore) ListBindings(ctx context.Context, projectID strin
 		return nil, err
 	}
 	rows, err := s.client.CodeSessionBinding.Query().
-		Where(teamcodesessionbinding.ProjectIDEQ(pid)).
+		Where(teamcodesessionbinding.ProjectIDEQ(pid), teamcodesessionbinding.RoleNEQ(teamcodesessionbinding.RoleAgent)).
 		Order(teament.Asc(teamcodesessionbinding.FieldCreatedAt)).
 		All(ctx)
 	if err != nil {
@@ -643,5 +675,193 @@ func (s *teamCodeProjectStore) UnbindSession(ctx context.Context, sessionID stri
 	_, err := s.client.CodeSessionBinding.Delete().
 		Where(teamcodesessionbinding.IDEQ(sessionID)).
 		Exec(ctx)
+	return err
+}
+
+// BindRoleSession binds a hidden agent session to its parent session.
+func (s *teamCodeProjectStore) BindRoleSession(ctx context.Context, roleSessionID, parentSessionID, userID string) error {
+	if strings.TrimSpace(roleSessionID) == "" || strings.TrimSpace(parentSessionID) == "" {
+		return fmt.Errorf("role session binding requires session ids")
+	}
+	if roleSessionID == parentSessionID {
+		return fmt.Errorf("a session cannot be its own parent")
+	}
+	parent, err := s.client.CodeSessionBinding.Get(ctx, parentSessionID)
+	if teament.IsNotFound(err) {
+		return fmt.Errorf("parent session %s is not bound", parentSessionID)
+	}
+	if err != nil {
+		return err
+	}
+	if parent.Role == teamcodesessionbinding.RoleAgent {
+		return fmt.Errorf("parent session %s is itself an agent session", parentSessionID)
+	}
+	existing, err := s.client.CodeSessionBinding.Get(ctx, roleSessionID)
+	switch {
+	case err == nil:
+		if existing.Role != teamcodesessionbinding.RoleAgent || existing.ParentSessionID != parentSessionID {
+			return fmt.Errorf("session %s is already bound", roleSessionID)
+		}
+		return existing.Update().SetProjectID(parent.ProjectID).SetEnvVersion(parent.EnvVersion).Exec(ctx)
+	case !teament.IsNotFound(err):
+		return err
+	}
+	err = s.client.CodeSessionBinding.Create().
+		SetID(roleSessionID).
+		SetProjectID(parent.ProjectID).
+		SetEnvVersion(parent.EnvVersion).
+		SetRole(teamcodesessionbinding.RoleAgent).
+		SetUserID(userID).
+		SetParentSessionID(parentSessionID).
+		Exec(ctx)
+	if teament.IsConstraintError(err) {
+		return nil
+	}
+	return err
+}
+
+// ListRoleSessions returns the agent bindings of a parent session.
+func (s *teamCodeProjectStore) ListRoleSessions(ctx context.Context, parentID string) ([]*store.CodeSessionBinding, error) {
+	if strings.TrimSpace(parentID) == "" {
+		return nil, nil
+	}
+	rows, err := s.client.CodeSessionBinding.Query().
+		Where(teamcodesessionbinding.ParentSessionIDEQ(parentID), teamcodesessionbinding.RoleEQ(teamcodesessionbinding.RoleAgent)).
+		Order(teament.Asc(teamcodesessionbinding.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*store.CodeSessionBinding, 0, len(rows))
+	for _, row := range rows {
+		b := &store.CodeSessionBinding{}
+		fillCodeSessionBinding(b, row)
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// EnsureStandaloneBinding creates a project-less binding when none exists.
+func (s *teamCodeProjectStore) EnsureStandaloneBinding(ctx context.Context, sessionID, userID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("code session binding requires a session id")
+	}
+	if _, err := s.client.CodeSessionBinding.Get(ctx, sessionID); err == nil {
+		return nil
+	} else if !teament.IsNotFound(err) {
+		return err
+	}
+	err := s.client.CodeSessionBinding.Create().
+		SetID(sessionID).
+		SetProjectID(uuid.Nil).
+		SetRole(teamcodesessionbinding.RoleProject).
+		SetUserID(userID).
+		Exec(ctx)
+	if teament.IsConstraintError(err) {
+		return nil // created concurrently
+	}
+	return err
+}
+
+// codeProcessDoc is the JSON shape of the process column.
+type codeProcessDoc struct {
+	Run     json.RawMessage   `json:"run,omitempty"`
+	History []json.RawMessage `json:"history,omitempty"`
+	Feature string            `json:"feature,omitempty"`
+}
+
+// GetProcess returns the process record of a bound session.
+func (s *teamCodeProjectStore) GetProcess(ctx context.Context, sessionID string) (*store.CodeProcessRecord, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	row, err := s.client.CodeSessionBinding.Get(ctx, sessionID)
+	if teament.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec := &store.CodeProcessRecord{
+		Rev:        row.ProcessRev,
+		LeaseOwner: row.ProcessLeaseOwner,
+		LeaseUntil: row.ProcessLeaseUntil,
+	}
+	if len(row.Process) > 0 {
+		raw, err := json.Marshal(row.Process)
+		if err != nil {
+			return nil, fmt.Errorf("marshal process: %w", err)
+		}
+		var doc codeProcessDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, fmt.Errorf("decode process: %w", err)
+		}
+		rec.Run, rec.History, rec.Feature = doc.Run, doc.History, doc.Feature
+	}
+	return rec, nil
+}
+
+// CASProcess writes the record when process_rev still equals expectRev.
+func (s *teamCodeProjectStore) CASProcess(ctx context.Context, sessionID string, expectRev int64, rec store.CodeProcessRecord) (int64, error) {
+	raw, err := json.Marshal(codeProcessDoc{Run: rec.Run, History: rec.History, Feature: rec.Feature})
+	if err != nil {
+		return 0, fmt.Errorf("marshal process: %w", err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0, fmt.Errorf("encode process: %w", err)
+	}
+	n, err := s.client.CodeSessionBinding.Update().
+		Where(teamcodesessionbinding.IDEQ(sessionID), teamcodesessionbinding.ProcessRevEQ(expectRev)).
+		SetProcess(doc).
+		SetProcessRev(expectRev + 1).
+		Save(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, store.ErrCodeProcessConflict
+	}
+	return expectRev + 1, nil
+}
+
+// AcquireProcessLease takes the lease when free, expired or already owned.
+func (s *teamCodeProjectStore) AcquireProcessLease(ctx context.Context, sessionID, owner string, until time.Time) error {
+	if owner == "" {
+		return fmt.Errorf("code process lease requires an owner")
+	}
+	now := time.Now()
+	n, err := s.client.CodeSessionBinding.Update().
+		Where(
+			teamcodesessionbinding.IDEQ(sessionID),
+			teamcodesessionbinding.Or(
+				teamcodesessionbinding.ProcessLeaseOwnerEQ(""),
+				teamcodesessionbinding.ProcessLeaseOwnerEQ(owner),
+				teamcodesessionbinding.ProcessLeaseUntilIsNil(),
+				teamcodesessionbinding.ProcessLeaseUntilLT(now),
+			),
+		).
+		SetProcessLeaseOwner(owner).
+		SetProcessLeaseUntil(until).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, gerr := s.client.CodeSessionBinding.Get(ctx, sessionID); teament.IsNotFound(gerr) {
+			return store.ErrCodeProjectNotFound
+		}
+		return store.ErrCodeProcessLeased
+	}
+	return nil
+}
+
+// ReleaseProcessLease clears the lease held by owner.
+func (s *teamCodeProjectStore) ReleaseProcessLease(ctx context.Context, sessionID, owner string) error {
+	_, err := s.client.CodeSessionBinding.Update().
+		Where(teamcodesessionbinding.IDEQ(sessionID), teamcodesessionbinding.ProcessLeaseOwnerEQ(owner)).
+		SetProcessLeaseOwner("").
+		ClearProcessLeaseUntil().
+		Save(ctx)
 	return err
 }

@@ -1,3 +1,4 @@
+import type { CodeProcessTrack } from '@/api/code'
 import type { CodeModeId } from './codeModes'
 
 /**
@@ -29,4 +30,32 @@ export function takePendingTurn(sessionId: string): PendingTurn | undefined {
 /** Non-consuming check, e.g. to show "sending your first message…". */
 export function hasPendingTurn(sessionId: string): boolean {
   return pending.has(sessionId)
+}
+
+/**
+ * Hand-off of a Factory run: the home creates the session, stores the
+ * request here, and the session view starts the run once the session is
+ * running.
+ */
+export interface PendingProcess {
+  sessionId: string
+  request: string
+  track?: CodeProcessTrack
+}
+
+const pendingProcesses = new Map<string, PendingProcess>()
+
+export function setPendingProcess(p: PendingProcess): void {
+  pendingProcesses.set(p.sessionId, p)
+}
+
+/** Returns the pending process run for the session (if any) and clears it. */
+export function takePendingProcess(sessionId: string): PendingProcess | undefined {
+  const p = pendingProcesses.get(sessionId)
+  pendingProcesses.delete(sessionId)
+  return p
+}
+
+export function hasPendingProcess(sessionId: string): boolean {
+  return pendingProcesses.has(sessionId)
 }

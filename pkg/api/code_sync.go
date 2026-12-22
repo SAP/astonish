@@ -349,7 +349,7 @@ func codeSyncTargetFor(w http.ResponseWriter, r *http.Request, sessionID string,
 		return t, true
 	}
 	b, _ := ps.GetBinding(r.Context(), sessionID)
-	if b == nil {
+	if b == nil || b.ProjectID == "" {
 		return t, true
 	}
 	p, err := ps.GetProject(r.Context(), b.ProjectID)
@@ -531,7 +531,7 @@ func NewCodeGitAgentSync(r *http.Request, pool sandbox.ToolNodePool, sessionID s
 	}
 	t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: sessionID}
 	if ps := codeProjectStore(r); ps != nil {
-		if b, _ := ps.GetBinding(r.Context(), sessionID); b != nil {
+		if b, _ := ps.GetBinding(r.Context(), sessionID); b != nil && b.ProjectID != "" {
 			if p, err := ps.GetProject(r.Context(), b.ProjectID); err == nil {
 				t.project = p
 			}

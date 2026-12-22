@@ -22,6 +22,16 @@ const (
 	FieldRole = "role"
 	// FieldUserID holds the string denoting the user_id field in the database.
 	FieldUserID = "user_id"
+	// FieldParentSessionID holds the string denoting the parent_session_id field in the database.
+	FieldParentSessionID = "parent_session_id"
+	// FieldProcess holds the string denoting the process field in the database.
+	FieldProcess = "process"
+	// FieldProcessRev holds the string denoting the process_rev field in the database.
+	FieldProcessRev = "process_rev"
+	// FieldProcessLeaseOwner holds the string denoting the process_lease_owner field in the database.
+	FieldProcessLeaseOwner = "process_lease_owner"
+	// FieldProcessLeaseUntil holds the string denoting the process_lease_until field in the database.
+	FieldProcessLeaseUntil = "process_lease_until"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// Table holds the table name of the codesessionbinding in the database.
@@ -35,6 +45,11 @@ var Columns = []string{
 	FieldEnvVersion,
 	FieldRole,
 	FieldUserID,
+	FieldParentSessionID,
+	FieldProcess,
+	FieldProcessRev,
+	FieldProcessLeaseOwner,
+	FieldProcessLeaseUntil,
 	FieldCreatedAt,
 }
 
@@ -53,6 +68,12 @@ var (
 	DefaultEnvVersion int
 	// DefaultUserID holds the default value on creation for the "user_id" field.
 	DefaultUserID string
+	// DefaultParentSessionID holds the default value on creation for the "parent_session_id" field.
+	DefaultParentSessionID string
+	// DefaultProcessRev holds the default value on creation for the "process_rev" field.
+	DefaultProcessRev int64
+	// DefaultProcessLeaseOwner holds the default value on creation for the "process_lease_owner" field.
+	DefaultProcessLeaseOwner string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// IDValidator is a validator for the "id" field. It is called by the builders before save.
@@ -66,6 +87,7 @@ type Role string
 const (
 	RoleOrigin  Role = "origin"
 	RoleProject Role = "project"
+	RoleAgent   Role = "agent"
 )
 
 func (r Role) String() string {
@@ -75,7 +97,7 @@ func (r Role) String() string {
 // RoleValidator is a validator for the "role" field enum values. It is called by the builders before save.
 func RoleValidator(r Role) error {
 	switch r {
-	case RoleOrigin, RoleProject:
+	case RoleOrigin, RoleProject, RoleAgent:
 		return nil
 	default:
 		return fmt.Errorf("codesessionbinding: invalid enum value for role field: %q", r)
@@ -108,6 +130,26 @@ func ByRole(opts ...sql.OrderTermOption) OrderOption {
 // ByUserID orders the results by the user_id field.
 func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserID, opts...).ToFunc()
+}
+
+// ByParentSessionID orders the results by the parent_session_id field.
+func ByParentSessionID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldParentSessionID, opts...).ToFunc()
+}
+
+// ByProcessRev orders the results by the process_rev field.
+func ByProcessRev(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProcessRev, opts...).ToFunc()
+}
+
+// ByProcessLeaseOwner orders the results by the process_lease_owner field.
+func ByProcessLeaseOwner(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProcessLeaseOwner, opts...).ToFunc()
+}
+
+// ByProcessLeaseUntil orders the results by the process_lease_until field.
+func ByProcessLeaseUntil(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProcessLeaseUntil, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

@@ -392,7 +392,7 @@ func CodePublishHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "Resume the session to publish")
 		return
 	}
-	if b, _ := ps.GetBinding(r.Context(), m.ID); b != nil {
+	if b, _ := ps.GetBinding(r.Context(), m.ID); b != nil && b.ProjectID != "" {
 		respondError(w, http.StatusConflict, "This session already belongs to a project")
 		return
 	}

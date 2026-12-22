@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
@@ -91,6 +92,87 @@ func (_u *CodeSessionBindingUpdate) SetNillableUserID(v *string) *CodeSessionBin
 	return _u
 }
 
+// SetParentSessionID sets the "parent_session_id" field.
+func (_u *CodeSessionBindingUpdate) SetParentSessionID(v string) *CodeSessionBindingUpdate {
+	_u.mutation.SetParentSessionID(v)
+	return _u
+}
+
+// SetNillableParentSessionID sets the "parent_session_id" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdate) SetNillableParentSessionID(v *string) *CodeSessionBindingUpdate {
+	if v != nil {
+		_u.SetParentSessionID(*v)
+	}
+	return _u
+}
+
+// SetProcess sets the "process" field.
+func (_u *CodeSessionBindingUpdate) SetProcess(v map[string]interface{}) *CodeSessionBindingUpdate {
+	_u.mutation.SetProcess(v)
+	return _u
+}
+
+// ClearProcess clears the value of the "process" field.
+func (_u *CodeSessionBindingUpdate) ClearProcess() *CodeSessionBindingUpdate {
+	_u.mutation.ClearProcess()
+	return _u
+}
+
+// SetProcessRev sets the "process_rev" field.
+func (_u *CodeSessionBindingUpdate) SetProcessRev(v int64) *CodeSessionBindingUpdate {
+	_u.mutation.ResetProcessRev()
+	_u.mutation.SetProcessRev(v)
+	return _u
+}
+
+// SetNillableProcessRev sets the "process_rev" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdate) SetNillableProcessRev(v *int64) *CodeSessionBindingUpdate {
+	if v != nil {
+		_u.SetProcessRev(*v)
+	}
+	return _u
+}
+
+// AddProcessRev adds value to the "process_rev" field.
+func (_u *CodeSessionBindingUpdate) AddProcessRev(v int64) *CodeSessionBindingUpdate {
+	_u.mutation.AddProcessRev(v)
+	return _u
+}
+
+// SetProcessLeaseOwner sets the "process_lease_owner" field.
+func (_u *CodeSessionBindingUpdate) SetProcessLeaseOwner(v string) *CodeSessionBindingUpdate {
+	_u.mutation.SetProcessLeaseOwner(v)
+	return _u
+}
+
+// SetNillableProcessLeaseOwner sets the "process_lease_owner" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdate) SetNillableProcessLeaseOwner(v *string) *CodeSessionBindingUpdate {
+	if v != nil {
+		_u.SetProcessLeaseOwner(*v)
+	}
+	return _u
+}
+
+// SetProcessLeaseUntil sets the "process_lease_until" field.
+func (_u *CodeSessionBindingUpdate) SetProcessLeaseUntil(v time.Time) *CodeSessionBindingUpdate {
+	_u.mutation.SetProcessLeaseUntil(v)
+	return _u
+}
+
+// SetNillableProcessLeaseUntil sets the "process_lease_until" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdate) SetNillableProcessLeaseUntil(v *time.Time) *CodeSessionBindingUpdate {
+	if v != nil {
+		_u.SetProcessLeaseUntil(*v)
+	}
+	return _u
+}
+
+// ClearProcessLeaseUntil clears the value of the "process_lease_until" field.
+func (_u *CodeSessionBindingUpdate) ClearProcessLeaseUntil() *CodeSessionBindingUpdate {
+	_u.mutation.ClearProcessLeaseUntil()
+	return _u
+}
+
 // Mutation returns the CodeSessionBindingMutation object of the builder.
 func (_u *CodeSessionBindingUpdate) Mutation() *CodeSessionBindingMutation {
 	return _u.mutation
@@ -159,6 +241,30 @@ func (_u *CodeSessionBindingUpdate) sqlSave(ctx context.Context) (_node int, err
 	}
 	if value, ok := _u.mutation.UserID(); ok {
 		_spec.SetField(codesessionbinding.FieldUserID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ParentSessionID(); ok {
+		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Process(); ok {
+		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)
+	}
+	if _u.mutation.ProcessCleared() {
+		_spec.ClearField(codesessionbinding.FieldProcess, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ProcessRev(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessRev, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedProcessRev(); ok {
+		_spec.AddField(codesessionbinding.FieldProcessRev, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.ProcessLeaseOwner(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseOwner, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ProcessLeaseUntil(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseUntil, field.TypeTime, value)
+	}
+	if _u.mutation.ProcessLeaseUntilCleared() {
+		_spec.ClearField(codesessionbinding.FieldProcessLeaseUntil, field.TypeTime)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -240,6 +346,87 @@ func (_u *CodeSessionBindingUpdateOne) SetNillableUserID(v *string) *CodeSession
 	if v != nil {
 		_u.SetUserID(*v)
 	}
+	return _u
+}
+
+// SetParentSessionID sets the "parent_session_id" field.
+func (_u *CodeSessionBindingUpdateOne) SetParentSessionID(v string) *CodeSessionBindingUpdateOne {
+	_u.mutation.SetParentSessionID(v)
+	return _u
+}
+
+// SetNillableParentSessionID sets the "parent_session_id" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdateOne) SetNillableParentSessionID(v *string) *CodeSessionBindingUpdateOne {
+	if v != nil {
+		_u.SetParentSessionID(*v)
+	}
+	return _u
+}
+
+// SetProcess sets the "process" field.
+func (_u *CodeSessionBindingUpdateOne) SetProcess(v map[string]interface{}) *CodeSessionBindingUpdateOne {
+	_u.mutation.SetProcess(v)
+	return _u
+}
+
+// ClearProcess clears the value of the "process" field.
+func (_u *CodeSessionBindingUpdateOne) ClearProcess() *CodeSessionBindingUpdateOne {
+	_u.mutation.ClearProcess()
+	return _u
+}
+
+// SetProcessRev sets the "process_rev" field.
+func (_u *CodeSessionBindingUpdateOne) SetProcessRev(v int64) *CodeSessionBindingUpdateOne {
+	_u.mutation.ResetProcessRev()
+	_u.mutation.SetProcessRev(v)
+	return _u
+}
+
+// SetNillableProcessRev sets the "process_rev" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdateOne) SetNillableProcessRev(v *int64) *CodeSessionBindingUpdateOne {
+	if v != nil {
+		_u.SetProcessRev(*v)
+	}
+	return _u
+}
+
+// AddProcessRev adds value to the "process_rev" field.
+func (_u *CodeSessionBindingUpdateOne) AddProcessRev(v int64) *CodeSessionBindingUpdateOne {
+	_u.mutation.AddProcessRev(v)
+	return _u
+}
+
+// SetProcessLeaseOwner sets the "process_lease_owner" field.
+func (_u *CodeSessionBindingUpdateOne) SetProcessLeaseOwner(v string) *CodeSessionBindingUpdateOne {
+	_u.mutation.SetProcessLeaseOwner(v)
+	return _u
+}
+
+// SetNillableProcessLeaseOwner sets the "process_lease_owner" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdateOne) SetNillableProcessLeaseOwner(v *string) *CodeSessionBindingUpdateOne {
+	if v != nil {
+		_u.SetProcessLeaseOwner(*v)
+	}
+	return _u
+}
+
+// SetProcessLeaseUntil sets the "process_lease_until" field.
+func (_u *CodeSessionBindingUpdateOne) SetProcessLeaseUntil(v time.Time) *CodeSessionBindingUpdateOne {
+	_u.mutation.SetProcessLeaseUntil(v)
+	return _u
+}
+
+// SetNillableProcessLeaseUntil sets the "process_lease_until" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdateOne) SetNillableProcessLeaseUntil(v *time.Time) *CodeSessionBindingUpdateOne {
+	if v != nil {
+		_u.SetProcessLeaseUntil(*v)
+	}
+	return _u
+}
+
+// ClearProcessLeaseUntil clears the value of the "process_lease_until" field.
+func (_u *CodeSessionBindingUpdateOne) ClearProcessLeaseUntil() *CodeSessionBindingUpdateOne {
+	_u.mutation.ClearProcessLeaseUntil()
 	return _u
 }
 
@@ -341,6 +528,30 @@ func (_u *CodeSessionBindingUpdateOne) sqlSave(ctx context.Context) (_node *Code
 	}
 	if value, ok := _u.mutation.UserID(); ok {
 		_spec.SetField(codesessionbinding.FieldUserID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ParentSessionID(); ok {
+		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Process(); ok {
+		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)
+	}
+	if _u.mutation.ProcessCleared() {
+		_spec.ClearField(codesessionbinding.FieldProcess, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ProcessRev(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessRev, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedProcessRev(); ok {
+		_spec.AddField(codesessionbinding.FieldProcessRev, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.ProcessLeaseOwner(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseOwner, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ProcessLeaseUntil(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseUntil, field.TypeTime, value)
+	}
+	if _u.mutation.ProcessLeaseUntilCleared() {
+		_spec.ClearField(codesessionbinding.FieldProcessLeaseUntil, field.TypeTime)
 	}
 	_node = &CodeSessionBinding{config: _u.config}
 	_spec.Assign = _node.assignValues

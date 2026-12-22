@@ -62,6 +62,68 @@ func (_c *CodeSessionBindingCreate) SetNillableUserID(v *string) *CodeSessionBin
 	return _c
 }
 
+// SetParentSessionID sets the "parent_session_id" field.
+func (_c *CodeSessionBindingCreate) SetParentSessionID(v string) *CodeSessionBindingCreate {
+	_c.mutation.SetParentSessionID(v)
+	return _c
+}
+
+// SetNillableParentSessionID sets the "parent_session_id" field if the given value is not nil.
+func (_c *CodeSessionBindingCreate) SetNillableParentSessionID(v *string) *CodeSessionBindingCreate {
+	if v != nil {
+		_c.SetParentSessionID(*v)
+	}
+	return _c
+}
+
+// SetProcess sets the "process" field.
+func (_c *CodeSessionBindingCreate) SetProcess(v map[string]interface{}) *CodeSessionBindingCreate {
+	_c.mutation.SetProcess(v)
+	return _c
+}
+
+// SetProcessRev sets the "process_rev" field.
+func (_c *CodeSessionBindingCreate) SetProcessRev(v int64) *CodeSessionBindingCreate {
+	_c.mutation.SetProcessRev(v)
+	return _c
+}
+
+// SetNillableProcessRev sets the "process_rev" field if the given value is not nil.
+func (_c *CodeSessionBindingCreate) SetNillableProcessRev(v *int64) *CodeSessionBindingCreate {
+	if v != nil {
+		_c.SetProcessRev(*v)
+	}
+	return _c
+}
+
+// SetProcessLeaseOwner sets the "process_lease_owner" field.
+func (_c *CodeSessionBindingCreate) SetProcessLeaseOwner(v string) *CodeSessionBindingCreate {
+	_c.mutation.SetProcessLeaseOwner(v)
+	return _c
+}
+
+// SetNillableProcessLeaseOwner sets the "process_lease_owner" field if the given value is not nil.
+func (_c *CodeSessionBindingCreate) SetNillableProcessLeaseOwner(v *string) *CodeSessionBindingCreate {
+	if v != nil {
+		_c.SetProcessLeaseOwner(*v)
+	}
+	return _c
+}
+
+// SetProcessLeaseUntil sets the "process_lease_until" field.
+func (_c *CodeSessionBindingCreate) SetProcessLeaseUntil(v time.Time) *CodeSessionBindingCreate {
+	_c.mutation.SetProcessLeaseUntil(v)
+	return _c
+}
+
+// SetNillableProcessLeaseUntil sets the "process_lease_until" field if the given value is not nil.
+func (_c *CodeSessionBindingCreate) SetNillableProcessLeaseUntil(v *time.Time) *CodeSessionBindingCreate {
+	if v != nil {
+		_c.SetProcessLeaseUntil(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *CodeSessionBindingCreate) SetCreatedAt(v time.Time) *CodeSessionBindingCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -125,6 +187,18 @@ func (_c *CodeSessionBindingCreate) defaults() {
 		v := codesessionbinding.DefaultUserID
 		_c.mutation.SetUserID(v)
 	}
+	if _, ok := _c.mutation.ParentSessionID(); !ok {
+		v := codesessionbinding.DefaultParentSessionID
+		_c.mutation.SetParentSessionID(v)
+	}
+	if _, ok := _c.mutation.ProcessRev(); !ok {
+		v := codesessionbinding.DefaultProcessRev
+		_c.mutation.SetProcessRev(v)
+	}
+	if _, ok := _c.mutation.ProcessLeaseOwner(); !ok {
+		v := codesessionbinding.DefaultProcessLeaseOwner
+		_c.mutation.SetProcessLeaseOwner(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := codesessionbinding.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -149,6 +223,15 @@ func (_c *CodeSessionBindingCreate) check() error {
 	}
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`team: missing required field "CodeSessionBinding.user_id"`)}
+	}
+	if _, ok := _c.mutation.ParentSessionID(); !ok {
+		return &ValidationError{Name: "parent_session_id", err: errors.New(`team: missing required field "CodeSessionBinding.parent_session_id"`)}
+	}
+	if _, ok := _c.mutation.ProcessRev(); !ok {
+		return &ValidationError{Name: "process_rev", err: errors.New(`team: missing required field "CodeSessionBinding.process_rev"`)}
+	}
+	if _, ok := _c.mutation.ProcessLeaseOwner(); !ok {
+		return &ValidationError{Name: "process_lease_owner", err: errors.New(`team: missing required field "CodeSessionBinding.process_lease_owner"`)}
 	}
 	switch _c.driver.Dialect() {
 	case dialect.MySQL, dialect.SQLite:
@@ -211,6 +294,26 @@ func (_c *CodeSessionBindingCreate) createSpec() (*CodeSessionBinding, *sqlgraph
 	if value, ok := _c.mutation.UserID(); ok {
 		_spec.SetField(codesessionbinding.FieldUserID, field.TypeString, value)
 		_node.UserID = value
+	}
+	if value, ok := _c.mutation.ParentSessionID(); ok {
+		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
+		_node.ParentSessionID = value
+	}
+	if value, ok := _c.mutation.Process(); ok {
+		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)
+		_node.Process = value
+	}
+	if value, ok := _c.mutation.ProcessRev(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessRev, field.TypeInt64, value)
+		_node.ProcessRev = value
+	}
+	if value, ok := _c.mutation.ProcessLeaseOwner(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseOwner, field.TypeString, value)
+		_node.ProcessLeaseOwner = value
+	}
+	if value, ok := _c.mutation.ProcessLeaseUntil(); ok {
+		_spec.SetField(codesessionbinding.FieldProcessLeaseUntil, field.TypeTime, value)
+		_node.ProcessLeaseUntil = &value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(codesessionbinding.FieldCreatedAt, field.TypeTime, value)

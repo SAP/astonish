@@ -130,16 +130,34 @@ export interface CodeChat {
 export interface UseCodeChatOptions {
   /** False while the session is still starting: the pending first turn waits. */
   ready?: boolean
+  /**
+   * Attach to turns the server starts (process runs): while not streaming,
+   * poll the session status and attach when a runner appears; reload the
+   * history once that stream ends.
+   */
+  watch?: boolean
+  /** View only (role sessions): send and the turn actions do nothing. */
+  readOnly?: boolean
 }
+
+/** Status poll interval while watching for server-started turns. */
+export const CODE_WATCH_POLL_MS = 2000
 
 export default function useCodeChat(sessionId: string, onTurnDone?: () => void, opts?: UseCodeChatOptions): CodeChat {
   const ready = opts?.ready !== false
+  const watch = !!opts?.watch
+  const readOnly = !!opts?.readOnly
   const [messages, setMessages] = useState<ChatMsg[]>([])
   const [isStreaming, setIsStreaming] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [lastUserText, setLastUserText] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  const streamingRef = useRef(false)
+  useEffect(() => { streamingRef.current = isStreaming }, [isStreaming])
+  // Bumped when a watched (server-started) stream ends: history reloads.
+  const [reloadSignal, setReloadSignal] = useState(0)
+  const watchedRef = useRef(false)
   const onDoneRef = useRef(onTurnDone)
   useEffect(() => { onDoneRef.current = onTurnDone }, [onTurnDone])
 
@@ -155,6 +173,10 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     setIsStreaming(false)
     setMessages(finalizeStreaming)
     controllerRef.current = null
+    if (watchedRef.current) {
+      watchedRef.current = false
+      setReloadSignal(n => n + 1)
+    }
   }, [])
 
   const fail = useCallback((err: Error) => {
@@ -165,7 +187,7 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
 
   const send = useCallback((text: string, opts: SendOptions) => {
     const message = text.trim()
-    if (!message) return
+    if (!message || readOnly || !sessionId) return
     controllerRef.current?.abort()
     setError(null)
     setLastUserText(message)
@@ -182,7 +204,7 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
       onError: fail,
       onDone: finish,
     })
-  }, [sessionId, onEvent, fail, finish])
+  }, [sessionId, readOnly, onEvent, fail, finish])
 
   // Load history, re-attach to an active runner, then send the pending first turn once.
   useEffect(() => {
@@ -190,6 +212,10 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     setMessages([])
     setLoading(true)
     setError(null)
+    if (!sessionId) {
+      setLoading(false)
+      return () => { cancelled = true }
+    }
     const run = async () => {
       if (hasPendingTurn(sessionId)) {
         // The first turn is sent by the effect below once the session is ready.
@@ -224,18 +250,51 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId])
 
+  // A watched stream ended: reload the persisted history (the same source
+  // a page reload would show).
+  useEffect(() => {
+    if (!reloadSignal || !sessionId) return
+    let cancelled = false
+    fetchSessionHistory(sessionId, CODE_CLOUD_APP)
+      .then(history => { if (!cancelled) setMessages(historyToCodeMessages((history.messages || []) as Array<Record<string, unknown>>)) })
+      .catch(() => { /* keep the live transcript */ })
+    return () => { cancelled = true }
+  }, [reloadSignal, sessionId])
+
+  // Watch for server-started turns and attach to them live.
+  useEffect(() => {
+    if (!watch || !sessionId) return
+    let cancelled = false
+    const tick = async () => {
+      if (streamingRef.current || controllerRef.current) return
+      try {
+        const status = await fetchSessionStatus(sessionId)
+        if (cancelled || !status.running || streamingRef.current || controllerRef.current) return
+        watchedRef.current = true
+        streamingRef.current = true
+        setIsStreaming(true)
+        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: fail, onDone: finish })
+      } catch {
+        // Best-effort: the next tick retries.
+      }
+    }
+    const timer = window.setInterval(() => { void tick() }, CODE_WATCH_POLL_MS)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [watch, sessionId, onEvent, fail, finish])
+
   // Send the pending first turn exactly once, when the session is ready.
   useEffect(() => {
-    if (!ready) return
+    if (!ready || readOnly || !sessionId) return
     const pending = takePendingTurn(sessionId)
     if (pending) send(pending.text, { mode: pending.mode, autoApprove: pending.autoApprove })
-  }, [sessionId, ready, send])
+  }, [sessionId, ready, readOnly, send])
 
   const stop = useCallback(() => {
+    if (readOnly) return
     void stopChat(sessionId)
     controllerRef.current?.abort()
     finish()
-  }, [sessionId, finish])
+  }, [sessionId, readOnly, finish])
 
   const approvePlan = useCallback((autoApprove: boolean) => {
     send(PLAN_APPROVAL_MESSAGE, { mode: CodeMode.Normal, autoApprove, approvedPlanExecution: true })

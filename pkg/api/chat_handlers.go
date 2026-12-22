@@ -887,6 +887,17 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	if req.SessionID != "" && !requireSessionIDOwner(w, r, req.SessionID) {
 		return
 	}
+	// Process role sessions accept only server-started turns.
+	if req.SessionID != "" && IsCodeCloudApp(effectiveApp) {
+		if _, isRole := codeRoleMain(r, req.SessionID); isRole {
+			if tr, ok := codeTurnRoleFrom(r.Context()); !ok || tr.Role == "" {
+				respondError(w, http.StatusForbidden, errCodeRoleSessionForbidden)
+				return
+			}
+		}
+		// A follow-up to a delivered run reopens it for the Orchestrator.
+		codeProcessBeforeUserTurn(r, req.SessionID)
+	}
 
 	cm := GetChatManager()
 	if err := cm.ensureReady(r.Context()); err != nil {
@@ -1570,8 +1581,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			SessionService: sessionService, SessionID: sessionID, UserID: userID, AppName: effectiveApp,
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
-			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, sessionID, &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
-			Secrets:     codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, sessionID),
+			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID), &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
+			Secrets:     codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID)),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup
@@ -1618,6 +1629,9 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if setup := codeCloudSetupSessionContext(r, sessionID, ws, codeDockerCapable(comp.SandboxPool)); setup != "" {
 			sessionCtx += "\n\n" + setup
+		}
+		if orch := codeProcessTurnContext(r, sessionID); orch != "" {
+			sessionCtx += "\n\n" + orch
 		}
 		runner.InjectSessionContext(sessionCtx)
 	}
@@ -1788,6 +1802,14 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	registry := getChatRunnerRegistry()
 	registry.Register(sessionID, runner)
+	if observe, ok := r.Context().Value(codeTurnObserverKey{}).(func(*ChatRunner)); ok && observe != nil {
+		observe(runner) // server-started Code Cloud turn (code_process_turn.go)
+	}
+	if codeCloud {
+		// A user's own turn in a session with an open process run: the
+		// driver continues with this request's context once it ends.
+		codeProcessAfterUserTurn(r, sessionID, runner)
+	}
 	unlockAdmission()
 	unlockAdmission = func() {}
 
@@ -2581,5 +2603,9 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 	ts = append(ts, setup...)
 	ts = append(ts, codeChecklistTools(r, sessionID, checklist)...)
 	ts = append(ts, codeDockerTools(r, pool, sessionID)...)
-	return append(ts, codeServiceTools(r, pool, sessionID)...)
+	ts = append(ts, codeServiceTools(r, pool, sessionID)...)
+	// Process tools are chosen from the binding and the run record: the
+	// Orchestrator tools for a main session with an open run, role_report
+	// for a server-started role turn.
+	return append(ts, codeProcessTools(r, sessionID)...)
 }

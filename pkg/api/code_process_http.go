@@ -1,0 +1,811 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/mux"
+	"google.golang.org/adk/model"
+
+	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// HTTP surface and view of Code Cloud process runs (code_process.go).
+
+type CodeProcessFile struct {
+	Path   string `json:"path"`
+	Exists *bool  `json:"exists"`
+}
+
+type CodeProcessPackRole struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type CodeProcessPackKind struct {
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	Prefix        string `json:"prefix"`
+	Owner         string `json:"owner,omitempty"`
+	Work          bool   `json:"work,omitempty"`
+	Review        bool   `json:"review,omitempty"`
+	Clarification bool   `json:"clarification,omitempty"`
+}
+
+type CodeProcessPackView struct {
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	Version string                `json:"version"`
+	Digest  string                `json:"digest"`
+	Roles   []CodeProcessPackRole `json:"roles"`
+	Kinds   []CodeProcessPackKind `json:"kinds"`
+	Rules   string                `json:"rules"`
+}
+
+type CodeProcessItemView struct {
+	ID      string            `json:"id"`
+	Kind    string            `json:"kind"`
+	Title   string            `json:"title"`
+	Detail  string            `json:"detail,omitempty"`
+	Owner   string            `json:"owner"`
+	Status  string            `json:"status"`
+	Parent  string            `json:"parent,omitempty"`
+	Docs    []CodeProcessFile `json:"docs"`
+	Loops   int               `json:"loops"`
+	Answer  string            `json:"answer,omitempty"`
+	Verdict string            `json:"verdict,omitempty"`
+}
+
+type CodeProcessRoleView struct {
+	SessionID string        `json:"sessionId,omitempty"`
+	Status    string        `json:"status"`
+	Usage     process.Usage `json:"usage"`
+	Turns     int           `json:"turns"`
+}
+
+type CodeProcessHandoffView struct {
+	ID        string     `json:"id"`
+	Role      string     `json:"role"`
+	Items     []string   `json:"items"`
+	Status    string     `json:"status"`
+	Attempt   int        `json:"attempt"`
+	At        time.Time  `json:"at"`
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
+	Report    string     `json:"report,omitempty"`
+	Summary   string     `json:"summary,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	Created   []string   `json:"created,omitempty"`
+}
+
+type CodeProcessRunView struct {
+	ID          string                         `json:"id"`
+	Version     int                            `json:"version"`
+	Pack        CodeProcessPackView            `json:"pack"`
+	Request     string                         `json:"request"`
+	Track       string                         `json:"track"`
+	Flags       []string                       `json:"flags"`
+	Feature     string                         `json:"feature"`
+	FeatureDir  string                         `json:"featureDir"`
+	Branch      string                         `json:"branch,omitempty"`
+	Status      string                         `json:"status"`
+	WaitingUser bool                           `json:"waitingUser"`
+	Items       []CodeProcessItemView          `json:"items"`
+	Roles       map[string]CodeProcessRoleView `json:"roles"`
+	Handoffs    []CodeProcessHandoffView       `json:"handoffs"`
+	LastRefusal *process.RuleError             `json:"lastRefusal,omitempty"`
+	Refusals    []process.RuleError            `json:"refusals"`
+	Inbox       int                            `json:"inbox"`
+	OrchTurns   int                            `json:"orchTurns"`
+	Usage       process.Usage                  `json:"usage"`
+	Error       string                         `json:"error,omitempty"`
+	PRURL       string                         `json:"prUrl,omitempty"`
+	Delivered   bool                           `json:"delivered"`
+	Standalone  bool                           `json:"standalone"`
+	StartedAt   time.Time                      `json:"startedAt"`
+	UpdatedAt   time.Time                      `json:"updatedAt"`
+	FinishedAt  *time.Time                     `json:"finishedAt,omitempty"`
+}
+
+type CodeProcessHistoryItem struct {
+	ID         string     `json:"id"`
+	Request    string     `json:"request"`
+	Status     string     `json:"status"`
+	PRURL      string     `json:"prUrl,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+type CodeProcessView struct {
+	Run     *CodeProcessRunView      `json:"run"`
+	History []CodeProcessHistoryItem `json:"history"`
+}
+
+// codeEffectiveStatus reports a running run whose driver lost its lease as
+// interrupted (without writing it).
+func codeEffectiveStatus(run *process.Run, rec *store.CodeProcessRecord, now time.Time) process.RunStatus {
+	if run.Status == process.RunRunning && !codeLeaseLive(rec, now) {
+		return process.RunInterrupted
+	}
+	return run.Status
+}
+
+func codeHistoryItem(raw json.RawMessage) (CodeProcessHistoryItem, bool) {
+	var h CodeProcessHistoryItem
+	return h, json.Unmarshal(raw, &h) == nil && h.ID != ""
+}
+
+func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalone bool, exists func([]string) map[string]bool) CodeProcessView {
+	view := CodeProcessView{History: []CodeProcessHistoryItem{}}
+	if rec != nil {
+		if run == nil && len(rec.Run) > 0 {
+			// A legacy current run is shown as history only.
+			if h, ok := codeHistoryItem(rec.Run); ok {
+				view.History = append(view.History, h)
+			}
+		}
+		for _, raw := range rec.History {
+			if h, ok := codeHistoryItem(raw); ok {
+				view.History = append(view.History, h)
+			}
+		}
+	}
+	if run == nil {
+		return view
+	}
+	var paths []string
+	for _, it := range run.Items {
+		for _, d := range it.Docs {
+			paths = append(paths, run.FeatureDir+"/"+d)
+		}
+	}
+	var have map[string]bool
+	if exists != nil && len(paths) > 0 {
+		have = exists(paths)
+	}
+	status := codeEffectiveStatus(run, rec, time.Now())
+	v := &CodeProcessRunView{
+		ID: run.ID, Version: run.Version, Request: run.Request, Track: string(run.Track), Flags: codeRunFlags(run),
+		Feature: run.Feature, FeatureDir: run.FeatureDir, Branch: run.Branch, Status: string(status),
+		WaitingUser: status == process.RunWaitingUser, Items: []CodeProcessItemView{}, Roles: map[string]CodeProcessRoleView{},
+		Handoffs: []CodeProcessHandoffView{}, LastRefusal: run.LastRefusal, Refusals: append([]process.RuleError{}, run.Refusals...),
+		Inbox: len(run.Inbox), OrchTurns: run.OrchTurns, Usage: run.Usage, Error: run.Error, PRURL: run.PRURL,
+		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
+	}
+	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
+		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack)}
+	for _, r := range run.Pack.Roles {
+		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description})
+	}
+	for _, k := range run.Pack.Kinds {
+		v.Pack.Kinds = append(v.Pack.Kinds, CodeProcessPackKind{ID: string(k.ID), Label: k.Label, Prefix: k.Prefix, Owner: string(k.Owner),
+			Work: k.Work, Review: k.Review, Clarification: k.Clarification})
+	}
+	for _, it := range run.Items {
+		iv := CodeProcessItemView{ID: it.ID, Kind: string(it.Kind), Title: it.Title, Detail: it.Detail, Owner: string(it.Owner),
+			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict)}
+		for _, d := range it.Docs {
+			p := run.FeatureDir + "/" + d
+			f := CodeProcessFile{Path: p}
+			if have != nil {
+				ok := have[p]
+				f.Exists = &ok
+			}
+			iv.Docs = append(iv.Docs, f)
+		}
+		v.Items = append(v.Items, iv)
+	}
+	for id, rs := range run.Roles {
+		if rs != nil {
+			v.Roles[string(id)] = CodeProcessRoleView{SessionID: rs.SessionID, Status: string(rs.Status), Usage: rs.Usage, Turns: rs.Turns}
+		}
+	}
+	for _, h := range run.Handoffs {
+		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Status: string(h.Status), Attempt: h.Attempt,
+			At: h.At, StartedAt: h.StartedAt, EndedAt: h.EndedAt, Error: h.Error, Created: h.Created}
+		if h.Report != nil {
+			hv.Report, hv.Summary = string(h.Report.Status), codeClip(h.Report.Summary, 500)
+		}
+		v.Handoffs = append(v.Handoffs, hv)
+	}
+	view.Run = v
+	return view
+}
+
+// --- handlers ----------------------------------------------------------------
+
+func registerCodeProcessRoutes(router *mux.Router) {
+	router.HandleFunc("/api/code/sessions/{id}/process", CodeProcessGetHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/code/sessions/{id}/process", CodeProcessStartHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/sessions/{id}/process/input", CodeProcessInputHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/sessions/{id}/process/pause", CodeProcessPauseHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/sessions/{id}/process/continue", CodeProcessContinueHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/sessions/{id}/process/cancel", CodeProcessCancelHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/process/packs", CodeProcessPacksHandler).Methods(http.MethodGet)
+}
+
+// CodeProcessPacksHandler handles GET /api/code/process/packs: the packs a
+// run can use (id, name, tracks) and the default id.
+func CodeProcessPacksHandler(w http.ResponseWriter, r *http.Request) {
+	infos, err := codePackSource().List(r.Context())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if infos == nil {
+		infos = []process.PackInfo{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"packs": infos, "defaultPackId": process.DefaultPackID})
+}
+
+// codeProcessCtx resolves the owned session, its store and sandbox state.
+type codeProcessCtx struct {
+	meta    *codeSessionMeta
+	ps      store.CodeProjectStore
+	pool    sandbox.ToolNodePool
+	running bool
+}
+
+func codeProcessResolve(w http.ResponseWriter, r *http.Request) (*codeProcessCtx, bool) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return nil, false
+	}
+	c := &codeProcessCtx{meta: m, ps: codeProjectStore(r)}
+	if pool, err := codeSandboxPool(r); err == nil {
+		c.pool = pool
+		if state, err := pool.GetBackend().SessionState(r.Context(), m.ID); err == nil && state == sandbox.SessionStateRunning {
+			c.running = true
+		}
+	}
+	return c, true
+}
+
+func (c *codeProcessCtx) exists(ctx context.Context) func([]string) map[string]bool {
+	if !c.running || c.pool == nil {
+		return nil
+	}
+	return func(paths []string) map[string]bool {
+		ws := codeWorkspace(c.pool)
+		var script strings.Builder
+		script.WriteString("cd " + shellQuote(ws) + " || exit 0\n")
+		for _, p := range paths {
+			script.WriteString("if [ -s " + shellQuote(p) + " ]; then echo 1; else echo 0; fi\n")
+		}
+		out, _, err := codeExecScript(ctx, c.pool.GetBackend(), c.meta.ID, script.String())
+		if err != nil {
+			return nil
+		}
+		lines := strings.Fields(out)
+		have := map[string]bool{}
+		for i, p := range paths {
+			have[p] = i < len(lines) && lines[i] == "1"
+		}
+		return have
+	}
+}
+
+// CodeProcessGetHandler handles GET /api/code/sessions/{id}/process.
+func CodeProcessGetHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	if c.ps == nil {
+		respondJSON(w, http.StatusOK, CodeProcessView{History: []CodeProcessHistoryItem{}})
+		return
+	}
+	run, rec, err := codeLoadRun(r.Context(), c.ps, c.meta.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	defer cancel()
+	respondJSON(w, http.StatusOK, codeProcessViewOf(rec, run, codeBoundProject(r, c.meta.ID) == nil, c.exists(ctx)))
+}
+
+type codeProcessStartRequest struct {
+	Request  string `json:"request"`
+	Track    string `json:"track,omitempty"`
+	PackID   string `json:"packId,omitempty"`
+	Scripted bool   `json:"scripted,omitempty"`
+	// Flags and Script are test-only (scripted runs).
+	Flags  []string        `json:"flags,omitempty"`
+	Script json.RawMessage `json:"script,omitempty"`
+}
+
+// codeResolvePack picks the pack: the request's id, then the project's,
+// then the default.
+func codeResolvePack(ctx context.Context, reqID string, project *store.CodeProject) (*process.Pack, error) {
+	id := strings.TrimSpace(reqID)
+	if id == "" && project != nil {
+		id = strings.TrimSpace(project.Process.PackID)
+	}
+	if id == "" {
+		id = process.DefaultPackID
+	}
+	return codePackSource().Pack(ctx, id)
+}
+
+// CodeProcessStartHandler handles POST /api/code/sessions/{id}/process.
+func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	var req codeProcessStartRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, codeProcessRequestMax+64<<10)).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.Request = strings.TrimSpace(req.Request)
+	if req.Request == "" || len(req.Request) > codeProcessRequestMax {
+		respondError(w, http.StatusBadRequest, fmt.Sprintf("request is required (at most %d bytes)", codeProcessRequestMax))
+		return
+	}
+	scripted, err := codeProcessScripted(req.Scripted)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !scripted && (len(req.Flags) > 0 || len(req.Script) > 0) {
+		respondError(w, http.StatusBadRequest, "flags and script are only accepted for scripted runs")
+		return
+	}
+	if c.ps == nil {
+		respondError(w, http.StatusServiceUnavailable, "process runs need the team store")
+		return
+	}
+	id := c.meta.ID
+	if _, isRole := codeRoleMain(r, id); isRole {
+		respondError(w, http.StatusForbidden, errCodeRoleSessionForbidden)
+		return
+	}
+	project := codeBoundProject(r, id)
+	pack, err := codeResolvePack(r.Context(), req.PackID, project)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Track != "" && !pack.HasTrack(process.TrackID(req.Track)) {
+		var names []string
+		for _, t := range pack.Tracks {
+			names = append(names, string(t.ID))
+		}
+		respondError(w, http.StatusBadRequest, "track must be one of: "+strings.Join(names, ", "))
+		return
+	}
+	var script json.RawMessage
+	if scripted {
+		script = req.Script
+		if len(script) == 0 {
+			if s, ok := process.BuiltinScript(pack.ID); ok {
+				script = s
+			}
+		}
+		if _, err := codeParseScript(script); err != nil {
+			respondError(w, http.StatusBadRequest, "script: "+err.Error())
+			return
+		}
+	}
+	if !c.running {
+		respondError(w, http.StatusPreconditionFailed, "start or resume the session first")
+		return
+	}
+	if codeRunnerActive(id) {
+		respondError(w, http.StatusConflict, "the agent is working")
+		return
+	}
+	if project == nil {
+		if err := c.ps.EnsureStandaloneBinding(r.Context(), id, effectiveUserID(r)); err != nil {
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	rec, err := c.ps.GetProcess(r.Context(), id)
+	if err != nil || rec == nil {
+		respondError(w, http.StatusInternalServerError, fmt.Sprintf("load process: %v", err))
+		return
+	}
+	prev, err := codeDecodeRun(rec)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if prev != nil && !prev.Status.Terminal() {
+		respondError(w, http.StatusConflict, "a process run is already running; continue or cancel it first")
+		return
+	}
+
+	track, flags := process.TrackID(req.Track), map[process.FlagID]bool{}
+	if scripted {
+		for _, f := range req.Flags {
+			flags[process.FlagID(f)] = true
+		}
+	} else {
+		var llm model.LLM
+		if cm := GetChatManager(); cm.components != nil {
+			llm = cm.components.LLM
+		}
+		ct, cf := codeClassifyRequest(r.Context(), llm, pack, req.Request)
+		flags = cf
+		if track == "" {
+			track = ct
+		}
+	}
+	if track == "" {
+		track = pack.Tracks[0].ID
+	}
+
+	base := store.CodeProcessDefaultBase
+	if project != nil {
+		base = project.Process.Base()
+	}
+	backend := c.pool.GetBackend()
+	ws := codeWorkspace(c.pool)
+	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	defer cancel()
+	feature := rec.Feature
+	if feature == "" {
+		feature = process.UniqueSlug(process.Slug(req.Request), func(s string) bool {
+			_, code, err := codeExecScript(ctx, backend, id, "[ -e "+shellQuote(strings.TrimRight(ws, "/")+"/"+base+"/"+s)+" ]")
+			return err == nil && code == 0
+		})
+	}
+	featureDir, err := process.FeatureDir(base, feature)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	branch := ""
+	if project != nil {
+		branch = process.Branch(feature)
+		out, code, err := codeExecScript(ctx, backend, id, "cd "+shellQuote(ws)+" && git checkout -q -B "+shellQuote(branch))
+		if err != nil || code != 0 {
+			respondError(w, http.StatusInternalServerError, fmt.Sprintf("switch to %s: %s %v", branch, strings.TrimSpace(out), err))
+			return
+		}
+	}
+	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
+	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
+	run.OrchPending = true
+	if prev != nil {
+		codeCarryOver(prev, run)
+	}
+
+	next := *rec
+	next.Feature = feature
+	if len(rec.Run) > 0 && string(rec.Run) != "null" {
+		next.History = append([]json.RawMessage{rec.Run}, rec.History...)
+		if len(next.History) > codeProcessHistoryMax {
+			next.History = next.History[:codeProcessHistoryMax]
+		}
+	}
+	if err := codeSaveRun(r.Context(), c.ps, id, &next, run); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrCodeProcessConflict) {
+			status = http.StatusConflict
+		}
+		respondError(w, status, err.Error())
+		return
+	}
+	codeStartDriver(r, id)
+	codeTouchActivity(r, id)
+	respondJSON(w, http.StatusAccepted, codeProcessViewOf(&next, run, project == nil, nil))
+}
+
+// codeCarryOver keeps what a session's earlier run established: kinds done
+// in a delivery satisfy "prior" requirements, and role sessions (with their
+// memory) carry over when the pack is the same.
+func codeCarryOver(prev, run *process.Run) {
+	for k, v := range prev.Prior {
+		if v && run.Pack.Kind(k) != nil {
+			run.Prior[k] = true
+		}
+	}
+	if prev.Delivered {
+		for _, it := range prev.Items {
+			if it.Status == process.ItemDone && run.Pack.Kind(it.Kind) != nil {
+				run.Prior[it.Kind] = true
+			}
+		}
+	}
+	if prev.PackID != run.PackID {
+		return
+	}
+	for rid, rs := range prev.Roles {
+		if cur := run.Roles[rid]; cur != nil && rs != nil {
+			cur.SessionID = rs.SessionID
+		}
+	}
+}
+
+// CodeProcessInputHandler handles POST .../process/input: a message for
+// the Orchestrator. It reopens a delivered run and wakes a waiting one.
+func CodeProcessInputHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, codeProcessInputMax+1<<10)).Decode(&body); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	body.Text = strings.TrimSpace(body.Text)
+	if body.Text == "" {
+		respondError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if len(body.Text) > codeProcessInputMax {
+		respondError(w, http.StatusRequestEntityTooLarge, "input is too long")
+		return
+	}
+	if c.ps == nil {
+		respondError(w, http.StatusConflict, "no process run in this session")
+		return
+	}
+	full, closed := false, false
+	run, _, err := codeUpdateRun(r.Context(), c.ps, c.meta.ID, func(run *process.Run) (bool, error) {
+		full, closed = false, false
+		if run.Status == process.RunDelivered {
+			_ = run.Reopen()
+		}
+		if run.Status.Terminal() {
+			closed = true
+			return false, nil
+		}
+		if len(run.Inbox) >= codeProcessInboxMax {
+			full = true
+			return false, nil
+		}
+		_ = run.Wake()
+		run.Inbox = append(run.Inbox, body.Text)
+		return true, nil
+	})
+	switch {
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, err.Error())
+	case run == nil || closed:
+		respondError(w, http.StatusConflict, "no process run in progress")
+	case full:
+		respondError(w, http.StatusRequestEntityTooLarge, "too many queued inputs")
+	default:
+		if run.Status == process.RunRunning && c.running {
+			codeStartDriver(r, c.meta.ID)
+		}
+		respondJSON(w, http.StatusOK, map[string]any{"queued": len(run.Inbox)})
+	}
+}
+
+// codeWaitStopped waits for the main and role runners to finish.
+func codeWaitStopped(mainID string, run *process.Run, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for _, id := range codeRunSessionIDs(mainID, run) {
+		for codeRunnerActive(id) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+// codePauseProcessRun pauses a running or waiting run and stops its turns
+// (the Orchestrator's and every role's). It reports whether a run paused.
+func codePauseProcessRun(r *http.Request, sessionID string) (bool, error) {
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return false, nil
+	}
+	paused := false
+	run, _, err := codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
+		paused = run.Pause() == nil
+		return paused, nil
+	})
+	if paused {
+		codeStopRunners(sessionID, run)
+		codeWaitStopped(sessionID, run, 15*time.Second)
+	}
+	return paused, err
+}
+
+// codeResumeProcessRun continues a paused or interrupted run (or a running
+// one whose driver lost its lease) with this request's context.
+func codeResumeProcessRun(r *http.Request, sessionID string) (*process.Run, error) {
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return nil, nil
+	}
+	resumed := false
+	run, _, err := codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
+		resumed = false
+		if run.Status == process.RunRunning {
+			rec, err := ps.GetProcess(r.Context(), sessionID)
+			if err != nil || codeLeaseLive(rec, time.Now()) {
+				return false, err
+			}
+			_ = run.Interrupt()
+		}
+		resumed = run.Resume() == nil
+		return resumed, nil
+	})
+	if err == nil && resumed {
+		codeStartDriver(r, sessionID)
+	}
+	return run, err
+}
+
+// CodeProcessPauseHandler handles POST .../process/pause.
+func CodeProcessPauseHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	paused, err := codePauseProcessRun(r, c.meta.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !paused {
+		respondError(w, http.StatusConflict, "no running process run")
+		return
+	}
+	codeRespondProcess(w, r, c)
+}
+
+// CodeProcessContinueHandler handles POST .../process/continue.
+func CodeProcessContinueHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	if !c.running {
+		respondError(w, http.StatusPreconditionFailed, "resume the session first")
+		return
+	}
+	run, err := codeResumeProcessRun(r, c.meta.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if run == nil || run.Status != process.RunRunning {
+		respondError(w, http.StatusConflict, "no paused or interrupted process run")
+		return
+	}
+	codeRespondProcess(w, r, c)
+}
+
+// CodeProcessCancelHandler handles POST .../process/cancel.
+func CodeProcessCancelHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	if c.ps == nil {
+		respondError(w, http.StatusConflict, "no process run in this session")
+		return
+	}
+	cancelled := false
+	run, _, err := codeUpdateRun(r.Context(), c.ps, c.meta.ID, func(run *process.Run) (bool, error) {
+		cancelled = run.Cancel(time.Now()) == nil
+		return cancelled, nil
+	})
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !cancelled {
+		respondError(w, http.StatusConflict, "no process run in progress")
+		return
+	}
+	codeStopRunners(c.meta.ID, run)
+	codeRespondProcess(w, r, c)
+}
+
+func codeRespondProcess(w http.ResponseWriter, r *http.Request, c *codeProcessCtx) {
+	run, rec, err := codeLoadRun(r.Context(), c.ps, c.meta.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, codeProcessViewOf(rec, run, codeBoundProject(r, c.meta.ID) == nil, nil))
+}
+
+// codeProcessBlocksIdle reports whether a session's process run is being
+// driven (the idle sweep must not pause it). Role turns run under the same
+// driver lease.
+func codeProcessBlocksIdle(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
+	run, rec, err := codeLoadRun(ctx, ps, sessionID)
+	return err == nil && run != nil && run.Status == process.RunRunning && codeLeaseLive(rec, time.Now())
+}
+
+// codeSessionProcessSummary reports a session's non-terminal run (nil when
+// there is none). One record read per session view.
+func codeSessionProcessSummary(ctx context.Context, ps store.CodeProjectStore, sessionID string) *CodeSessionProcessSummary {
+	run, rec, err := codeLoadRun(ctx, ps, sessionID)
+	if err != nil || run == nil || run.Status.Terminal() {
+		return nil
+	}
+	sum := &CodeSessionProcessSummary{Status: string(codeEffectiveStatus(run, rec, time.Now())), Open: run.OpenItems(), Total: len(run.Items)}
+	for _, it := range run.Items {
+		if it.Status == process.ItemDone {
+			sum.Done++
+		}
+	}
+	return sum
+}
+
+// --- user turns --------------------------------------------------------------
+
+// codeProcessTurnContext is the Orchestrator contract added to a main
+// session's turn while it has an open run ("" otherwise, and for role
+// sessions).
+func codeProcessTurnContext(r *http.Request, sessionID string) string {
+	if tr, ok := codeTurnRoleFrom(r.Context()); ok && tr.Role != "" {
+		return ""
+	}
+	if _, isRole := codeRoleMain(r, sessionID); isRole {
+		return ""
+	}
+	run, _, err := codeLoadRun(r.Context(), codeProjectStore(r), sessionID)
+	if err != nil || run == nil || !run.Status.Open() {
+		return ""
+	}
+	return codeOrchestratorSystemContext(run)
+}
+
+// codeProcessBeforeUserTurn reopens a delivered run when the user writes to
+// the Orchestrator, so the turn has the process tools.
+func codeProcessBeforeUserTurn(r *http.Request, sessionID string) {
+	if _, server := codeTurnRoleFrom(r.Context()); server || sessionID == "" {
+		return
+	}
+	ps := codeProjectStore(r)
+	if ps == nil {
+		return
+	}
+	if _, isRole := codeRoleMain(r, sessionID); isRole {
+		return
+	}
+	_, _, _ = codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
+		return run.Reopen() == nil, nil
+	})
+}
+
+// codeProcessAfterUserTurn restarts the driver, with this user request's
+// context, once the user's own turn in a session with an open run ends.
+func codeProcessAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner) {
+	if _, server := codeTurnRoleFrom(r.Context()); server || runner == nil {
+		return
+	}
+	ps := codeProjectStore(r)
+	run, _, err := codeLoadRun(r.Context(), ps, sessionID)
+	if err != nil || run == nil || !run.Status.Open() {
+		return
+	}
+	tc := newCodeTurnContext(r)
+	go func() {
+		for !runner.IsDone() {
+			time.Sleep(100 * time.Millisecond)
+		}
+		cur, _, err := codeUpdateRun(tc.ctx, ps, sessionID, func(cur *process.Run) (bool, error) {
+			return cur.Wake() == nil, nil
+		})
+		if err != nil || cur == nil || cur.Status != process.RunRunning {
+			return
+		}
+		if err := ps.AcquireProcessLease(tc.ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
+			return
+		}
+		codeDriveProcess(tc, sessionID)
+	}()
+}

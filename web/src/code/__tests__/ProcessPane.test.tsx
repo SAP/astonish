@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import type { CodeProcessItem, CodeProcessPack, CodeProcessRun, CodeProcessView } from '@/api/code'
+
+const getCodeProcess = vi.fn()
+const startCodeProcess = vi.fn()
+const pauseCodeProcess = vi.fn()
+const continueCodeProcess = vi.fn()
+const cancelCodeProcess = vi.fn()
+vi.mock('@/api/code', async (orig) => ({
+  ...(await orig<typeof import('@/api/code')>()),
+  getCodeProcess: (...a: unknown[]) => getCodeProcess(...a),
+  startCodeProcess: (...a: unknown[]) => startCodeProcess(...a),
+  pauseCodeProcess: (...a: unknown[]) => pauseCodeProcess(...a),
+  continueCodeProcess: (...a: unknown[]) => continueCodeProcess(...a),
+  cancelCodeProcess: (...a: unknown[]) => cancelCodeProcess(...a),
+  listCodeProcessPacks: vi.fn().mockResolvedValue({ defaultPackId: 'desk', packs: [{ id: 'desk', name: 'Desk', version: '1', digest: 'd', tracks: [{ id: 'piece', description: '' }] }] }),
+}))
+
+import ProcessPane, { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS } from '../ProcessPane'
+
+const usage = { inputTokens: 12000, outputTokens: 3400, seconds: 180 }
+// A pack the UI has never heard of: every label must come from it.
+const pack: CodeProcessPack = {
+  id: 'desk', name: 'Writing desk', version: '3', digest: 'abc123def456', rules: 'A Check item cannot be assigned until a Draft item is done.',
+  roles: [{ id: 'writer', name: 'Writer' }, { id: 'reviewer', name: 'Reviewer' }],
+  kinds: [{ id: 'DRAFT', label: 'Draft', prefix: 'DRAFT', owner: 'writer', work: true }, { id: 'CHECK', label: 'Check', prefix: 'CHK', owner: 'reviewer', review: true }],
+}
+function item(id: string, kind: string, status: CodeProcessItem['status'], extra: Partial<CodeProcessItem> = {}): CodeProcessItem {
+  return { id, kind, title: `${kind} item`, owner: kind === 'DRAFT' ? 'writer' : 'reviewer', status, docs: [], loops: 0, ...extra }
+}
+function run(partial: Partial<CodeProcessRun> = {}): CodeProcessRun {
+  return {
+    id: 'r1', version: 2, pack, request: 'Write a haiku', track: 'piece', flags: [], feature: 'haiku', featureDir: 'docs/haiku',
+    branch: 'astonish/haiku', status: 'running', waitingUser: false, inbox: 0, orchTurns: 2, usage, standalone: false, delivered: false,
+    startedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    roles: { writer: { sessionId: 'w1', status: 'running', usage, turns: 2 }, reviewer: { status: 'idle', usage: { inputTokens: 0, outputTokens: 0, seconds: 0 }, turns: 0 } },
+    handoffs: [], refusals: [],
+    items: [
+      item('DRAFT-1', 'DRAFT', 'done', { docs: [{ path: 'docs/haiku/draft.md', exists: true }] }),
+      item('DRAFT-2', 'DRAFT', 'active', { parent: 'DRAFT-1', loops: 1 }),
+      item('CHK-1', 'CHECK', 'blocked'),
+      item('CHK-2', 'CHECK', 'open'),
+    ],
+    ...partial,
+  }
+}
+const view = (r: CodeProcessRun | null, history: CodeProcessView['history'] = []): CodeProcessView => ({ run: r, history })
+const props = { sessionId: 's1', visible: true, running: true }
+
+describe('ProcessPane', () => {
+  beforeEach(() => {
+    for (const m of [getCodeProcess, startCodeProcess, pauseCodeProcess, continueCodeProcess, cancelCodeProcess]) m.mockReset()
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('shows a spinner while loading, then the error with Retry', async () => {
+    let reject!: (e: Error) => void
+    getCodeProcess.mockImplementationOnce(() => new Promise((_, r) => { reject = r }))
+    render(<ProcessPane {...props} />)
+    expect(screen.getByRole('status', { name: 'Loading process' })).toBeInTheDocument()
+    await act(async () => { reject(new Error('boom')) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom')
+    getCodeProcess.mockResolvedValue(view(null))
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No process run in this session.')).toBeInTheDocument()
+  })
+
+  it('empty state offers a start form with the pack tracks, disabled while stopped or streaming', async () => {
+    getCodeProcess.mockResolvedValue(view(null))
+    const { rerender } = render(<ProcessPane {...props} running={false} />)
+    expect(await screen.findByText('Resume the session first')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeDisabled()
+    rerender(<ProcessPane {...props} streaming />)
+    expect(screen.getByText('Wait for the agent to finish')).toBeInTheDocument()
+    rerender(<ProcessPane {...props} />)
+    startCodeProcess.mockResolvedValue(view(run()))
+    await userEvent.type(screen.getByRole('textbox', { name: 'Factory request' }), 'Write a haiku')
+    await screen.findByRole('option', { name: 'Piece' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Track' }), 'piece')
+    getCodeProcess.mockResolvedValue(view(run()))
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(startCodeProcess).toHaveBeenCalledWith('s1', { request: 'Write a haiku', track: 'piece' })
+    expect(await screen.findByTestId('process-item-CHK-1')).toBeInTheDocument()
+  })
+
+  it('renders the board grouped by status with labels from the pack', async () => {
+    getCodeProcess.mockResolvedValue(view(run()))
+    const onOpenFile = vi.fn()
+    render(<ProcessPane {...props} onOpenFile={onOpenFile} />)
+    expect(await screen.findByText('Write a haiku')).toBeInTheDocument()
+    expect(screen.getByText('desk@3')).toBeInTheDocument()
+    expect(screen.getByText('#abc123def456')).toBeInTheDocument()
+    expect(screen.getByText('docs/haiku/')).toBeInTheDocument()
+    expect(screen.getByText('astonish/haiku')).toBeInTheDocument()
+    expect(screen.getByTestId('process-usage')).toHaveTextContent('12k in · 3.4k out tokens · 3 min')
+    const groups = within(screen.getByTestId('process-board')).getAllByRole('region').map(r => r.getAttribute('aria-label'))
+    expect(groups).toEqual(['In progress', 'Blocked', 'Open', 'Done'])
+    const d2 = screen.getByTestId('process-item-DRAFT-2')
+    expect(within(d2).getByText('Draft')).toBeInTheDocument()
+    expect(within(d2).getByText('Writer')).toBeInTheDocument()
+    expect(within(d2).getByText('for DRAFT-1')).toBeInTheDocument()
+    expect(within(d2).getByText('sent back 1×')).toBeInTheDocument()
+    expect(within(screen.getByTestId('process-item-CHK-1')).getByText('Check')).toBeInTheDocument()
+    await userEvent.click(within(screen.getByTestId('process-item-DRAFT-1')).getByRole('button', { name: /draft\.md/ }))
+    expect(onOpenFile).toHaveBeenCalledWith('docs/haiku/draft.md')
+
+    pauseCodeProcess.mockResolvedValue(view(run({ status: 'paused' })))
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    expect(await screen.findByText('Paused')).toBeInTheDocument()
+  })
+
+  it('lists the pack roles with status and an Open button for roles with a session', async () => {
+    getCodeProcess.mockResolvedValue(view(run()))
+    const onOpenRole = vi.fn()
+    render(<ProcessPane {...props} onOpenRole={onOpenRole} />)
+    const roles = await screen.findByTestId('process-roles')
+    expect(within(roles).getAllByRole('listitem').map(li => li.dataset.testid)).toEqual(['process-role-writer', 'process-role-reviewer'])
+    expect(within(screen.getByTestId('process-role-writer')).getByText('working')).toBeInTheDocument()
+    expect(within(screen.getByTestId('process-role-reviewer')).getByText('not involved yet')).toBeInTheDocument()
+    expect(within(screen.getByTestId('process-role-reviewer')).queryByRole('button')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Writer' }))
+    expect(onOpenRole).toHaveBeenCalledWith('writer')
+  })
+
+  it('shows the last refusal and the waiting-user state', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'waiting_user', waitingUser: true, lastRefusal: { rule: 'rules[0].requires', reason: 'Nothing to check without a draft.' } })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-waiting-user')).toHaveTextContent('Waiting for your reply to the Orchestrator')
+    expect(screen.getByTestId('process-last-refusal')).toHaveTextContent('Last refused: Nothing to check without a draft.')
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument()
+  })
+
+  it('an empty board says so', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ items: [] })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-board-empty')).toBeInTheDocument()
+  })
+
+  it('cancel needs a second click', async () => {
+    getCodeProcess.mockResolvedValue(view(run()))
+    render(<ProcessPane {...props} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(cancelCodeProcess).not.toHaveBeenCalled()
+    cancelCodeProcess.mockResolvedValue(view(run({ status: 'cancelled' })))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel run' }))
+    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start a new run' })).toBeInTheDocument()
+  })
+
+  it('interrupted shows Continue, disabled while the container is stopped', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'interrupted' })))
+    const { rerender } = render(<ProcessPane {...props} running={false} />)
+    expect(await screen.findByText('Interrupted: the server restarted while agents worked')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    rerender(<ProcessPane {...props} />)
+    continueCodeProcess.mockResolvedValue(view(run()))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(continueCodeProcess).toHaveBeenCalledWith('s1')
+    expect(await screen.findByRole('button', { name: 'Pause' })).toBeInTheDocument()
+  })
+
+  it('failed shows the error and a prefilled new-run form', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'failed', error: 'the Orchestrator took too many turns' })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed: the Orchestrator took too many turns')
+    await userEvent.click(screen.getByRole('button', { name: 'Start a new run' }))
+    expect(screen.getByRole('textbox', { name: 'Factory request' })).toHaveValue('Write a haiku')
+  })
+
+  it('delivered links the PR, or says in the sandbox for standalone sessions', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered', prUrl: 'https://github.com/o/r/pull/1' })))
+    const { unmount } = render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-pr-link')).toHaveAttribute('href', 'https://github.com/o/r/pull/1')
+    unmount()
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered', standalone: true, branch: undefined })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-delivered')).toHaveTextContent('Delivered in the sandbox')
+  })
+
+  it('lists earlier runs collapsed', async () => {
+    getCodeProcess.mockResolvedValue(view(null, [{ id: 'old', request: 'Older request', status: 'delivered', finishedAt: '2026-01-01T00:00:00Z' }]))
+    render(<ProcessPane {...props} />)
+    const toggle = await screen.findByRole('button', { name: /Earlier runs \(1\)/ })
+    expect(screen.queryByText('Older request')).toBeNull()
+    await userEvent.click(toggle)
+    expect(screen.getByText('Older request')).toBeInTheDocument()
+  })
+
+  it('polls every 3 s while running and every 15 s otherwise', async () => {
+    vi.useFakeTimers()
+    getCodeProcess.mockResolvedValue(view(run()))
+    render(<ProcessPane {...props} />)
+    await act(async () => { await Promise.resolve() })
+    expect(getCodeProcess).toHaveBeenCalledTimes(1)
+    await act(async () => { vi.advanceTimersByTime(PROCESS_POLL_ACTIVE_MS) })
+    expect(getCodeProcess).toHaveBeenCalledTimes(2)
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered' })))
+    await act(async () => { vi.advanceTimersByTime(PROCESS_POLL_ACTIVE_MS) })
+    await act(async () => { await Promise.resolve() })
+    const n = getCodeProcess.mock.calls.length
+    await act(async () => { vi.advanceTimersByTime(PROCESS_POLL_ACTIVE_MS) })
+    expect(getCodeProcess).toHaveBeenCalledTimes(n)
+    await act(async () => { vi.advanceTimersByTime(PROCESS_POLL_IDLE_MS) })
+    expect(getCodeProcess.mock.calls.length).toBeGreaterThan(n)
+    vi.useRealTimers()
+    await waitFor(() => expect(screen.getByTestId('process-delivered')).toBeInTheDocument())
+  })
+})

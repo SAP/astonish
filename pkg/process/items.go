@@ -1,0 +1,551 @@
+package process
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ItemStatus is the state of a work item.
+type ItemStatus string
+
+const (
+	ItemOpen      ItemStatus = "open"
+	ItemAssigned  ItemStatus = "assigned"
+	ItemActive    ItemStatus = "active"
+	ItemBlocked   ItemStatus = "blocked"
+	ItemDone      ItemStatus = "done"
+	ItemCancelled ItemStatus = "cancelled"
+)
+
+// Closed reports whether the item needs no more work.
+func (s ItemStatus) Closed() bool { return s == ItemDone || s == ItemCancelled }
+
+// Verdict is a review's outcome.
+type Verdict string
+
+const (
+	VerdictApproved         Verdict = "approved"
+	VerdictChangesRequested Verdict = "changes_requested"
+)
+
+// Item is one work item on the board.
+type Item struct {
+	ID      string     `json:"id"`
+	Kind    KindID     `json:"kind"`
+	Title   string     `json:"title"`
+	Detail  string     `json:"detail,omitempty"`
+	Owner   RoleID     `json:"owner"`
+	Status  ItemStatus `json:"status"`
+	Parent  string     `json:"parent,omitempty"`
+	Docs    []string   `json:"docs,omitempty"`
+	Loops   int        `json:"loops,omitempty"`
+	Answer  string     `json:"answer,omitempty"`
+	Verdict Verdict    `json:"verdict,omitempty"`
+	// DoneSeq orders completions within the run (0 while not done).
+	DoneSeq   int       `json:"doneSeq,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// HandoffStatus is the state of a handoff to a role.
+type HandoffStatus string
+
+const (
+	HandoffPending HandoffStatus = "pending"
+	HandoffRunning HandoffStatus = "running"
+	HandoffDone    HandoffStatus = "done"
+	HandoffFailed  HandoffStatus = "failed"
+)
+
+// ReportStatus is how a role ended its turn.
+type ReportStatus string
+
+const (
+	ReportDone     ReportStatus = "done"
+	ReportBlocked  ReportStatus = "blocked"
+	ReportFindings ReportStatus = "findings"
+)
+
+// Question is a blocked role's question for another role.
+type Question struct {
+	Topic RoleID `json:"topic"`
+	Text  string `json:"text"`
+}
+
+// Finding is one review finding.
+type Finding struct {
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Report is the structured end of a role turn.
+type Report struct {
+	Status    ReportStatus `json:"status"`
+	Summary   string       `json:"summary"`
+	Questions []Question   `json:"questions,omitempty"`
+	Findings  []Finding    `json:"findings,omitempty"`
+	Verdict   Verdict      `json:"verdict,omitempty"`
+	Docs      []string     `json:"docs,omitempty"`
+}
+
+// Handoff is one assignment of items to a role, and its result.
+type Handoff struct {
+	ID        string        `json:"id"`
+	Role      RoleID        `json:"role"`
+	Items     []string      `json:"items"`
+	Text      string        `json:"text"`
+	Status    HandoffStatus `json:"status"`
+	At        time.Time     `json:"at"`
+	StartedAt *time.Time    `json:"startedAt,omitempty"`
+	EndedAt   *time.Time    `json:"endedAt,omitempty"`
+	Report    *Report       `json:"report,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	// Seen is set once the Orchestrator was told about the result.
+	Seen bool `json:"seen,omitempty"`
+	// Attempt counts starts; a turn reports against the attempt it ran.
+	Attempt int `json:"attempt,omitempty"`
+	// Created lists the items the report created (clarifications, findings).
+	Created []string `json:"created,omitempty"`
+	// Pending is a report submitted during the turn, applied when it ends.
+	Pending *Report `json:"pending,omitempty"`
+}
+
+// Item returns the item with id, or nil.
+func (r *Run) Item(id string) *Item {
+	for i := range r.Items {
+		if r.Items[i].ID == id {
+			return &r.Items[i]
+		}
+	}
+	return nil
+}
+
+// Handoff returns the handoff with id, or nil.
+func (r *Run) Handoff(id string) *Handoff {
+	for i := range r.Handoffs {
+		if r.Handoffs[i].ID == id {
+			return &r.Handoffs[i]
+		}
+	}
+	return nil
+}
+
+// Children returns the items whose parent is id.
+func (r *Run) Children(id string) []*Item {
+	var out []*Item
+	for i := range r.Items {
+		if r.Items[i].Parent == id {
+			out = append(out, &r.Items[i])
+		}
+	}
+	return out
+}
+
+// CreateItem adds an item. The owner comes from the kind; a clarification
+// kind needs an explicit owner that is a pack role.
+func (r *Run) CreateItem(kind KindID, title, detail string, owner RoleID, parent string, now time.Time) (*Item, error) {
+	r.normalize()
+	k := r.Pack.Kind(kind)
+	if k == nil {
+		return nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil, errors.New("an item needs a title")
+	}
+	switch {
+	case k.Clarification:
+		if owner == "" {
+			return nil, fmt.Errorf("%s items need an owner role", k.ID)
+		}
+		if r.Pack.Role(owner) == nil {
+			return nil, fmt.Errorf("unknown role %q", owner)
+		}
+	case owner != "" && owner != k.Owner:
+		return nil, fmt.Errorf("%s items belong to %s", k.ID, r.Pack.RoleName(k.Owner))
+	default:
+		owner = k.Owner
+	}
+	if parent != "" && r.Item(parent) == nil {
+		return nil, fmt.Errorf("unknown parent item %q", parent)
+	}
+	r.Seq[kind]++
+	it := Item{
+		ID: fmt.Sprintf("%s-%d", k.Prefix, r.Seq[kind]), Kind: kind, Title: title, Detail: strings.TrimSpace(detail),
+		Owner: owner, Status: ItemOpen, Parent: parent, CreatedAt: now, UpdatedAt: now,
+	}
+	r.Items = append(r.Items, it)
+	r.UpdatedAt = now
+	return &r.Items[len(r.Items)-1], nil
+}
+
+// Assign hands items to role. Every pack rule is checked first; a refusal
+// is returned as a *RuleError and recorded as LastRefusal.
+func (r *Run) Assign(role RoleID, ids []string, text string, now time.Time) (Handoff, error) {
+	r.normalize()
+	if rerr := CheckAssign(r, role, ids); rerr != nil {
+		r.refused(rerr)
+		return Handoff{}, rerr
+	}
+	r.LastRefusal = nil
+	h := Handoff{
+		ID: fmt.Sprintf("H-%d", len(r.Handoffs)+1), Role: role, Items: append([]string(nil), ids...),
+		Text: strings.TrimSpace(text), Status: HandoffPending, At: now,
+	}
+	for _, id := range ids {
+		it := r.Item(id)
+		it.Status = ItemAssigned
+		it.UpdatedAt = now
+	}
+	r.Handoffs = append(r.Handoffs, h)
+	r.UpdatedAt = now
+	return h, nil
+}
+
+// PendingHandoffs returns the handoffs not yet started, in order.
+func (r *Run) PendingHandoffs() []*Handoff {
+	var out []*Handoff
+	for i := range r.Handoffs {
+		if r.Handoffs[i].Status == HandoffPending {
+			out = append(out, &r.Handoffs[i])
+		}
+	}
+	return out
+}
+
+// RunningHandoffs returns the handoffs in progress.
+func (r *Run) RunningHandoffs() []*Handoff {
+	var out []*Handoff
+	for i := range r.Handoffs {
+		if r.Handoffs[i].Status == HandoffRunning {
+			out = append(out, &r.Handoffs[i])
+		}
+	}
+	return out
+}
+
+// UnseenResults returns finished handoffs the Orchestrator was not told
+// about yet.
+func (r *Run) UnseenResults() []*Handoff {
+	var out []*Handoff
+	for i := range r.Handoffs {
+		h := &r.Handoffs[i]
+		if !h.Seen && (h.Status == HandoffDone || h.Status == HandoffFailed) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// StartHandoff marks a pending handoff running, unless a rule forbids it
+// now (e.g. an exclusive capability already running).
+func (r *Run) StartHandoff(id string, now time.Time) error {
+	r.normalize()
+	h := r.Handoff(id)
+	if h == nil || h.Status != HandoffPending {
+		return ErrInvalidTransition
+	}
+	if rs := r.Roles[h.Role]; rs != nil && rs.Status == RoleRunning {
+		return &RuleError{Rule: "board", Reason: r.Pack.RoleName(h.Role) + " is already working"}
+	}
+	if rerr := CheckStart(r, h.Role); rerr != nil {
+		return rerr
+	}
+	t := now
+	h.Status, h.StartedAt, h.EndedAt, h.Pending = HandoffRunning, &t, nil, nil
+	h.Attempt++
+	for _, iid := range h.Items {
+		if it := r.Item(iid); it != nil && it.Status == ItemAssigned {
+			it.Status, it.UpdatedAt = ItemActive, now
+		}
+	}
+	rs := r.Roles[h.Role]
+	rs.Status = RoleRunning
+	rs.Turns++
+	r.UpdatedAt = now
+	return nil
+}
+
+// SubmitReport validates a role's report for the running attempt of a
+// handoff and keeps it until the turn ends (ApplyPending).
+func (r *Run) SubmitReport(handoffID string, attempt int, rep Report) error {
+	h := r.Handoff(handoffID)
+	if h == nil || h.Status != HandoffRunning || h.Attempt != attempt {
+		return errors.New("this handoff is no longer running")
+	}
+	if err := r.ValidateReport(h, rep); err != nil {
+		return err
+	}
+	c := rep
+	h.Pending = &c
+	return nil
+}
+
+// FinishHandoff ends the running attempt of a handoff: its submitted report
+// is applied, or the handoff fails with reason (when no report was given).
+func (r *Run) FinishHandoff(handoffID string, attempt int, reason string, now time.Time) ([]Item, error) {
+	h := r.Handoff(handoffID)
+	if h == nil || h.Status != HandoffRunning || h.Attempt != attempt {
+		return nil, ErrInvalidTransition
+	}
+	if h.Pending != nil {
+		rep := *h.Pending
+		h.Pending = nil
+		return r.ApplyReport(handoffID, rep, now)
+	}
+	if reason == "" {
+		reason = "the turn ended without a report"
+	}
+	return nil, r.FailHandoff(handoffID, reason, now)
+}
+
+// FailHandoff records a role turn that ended without a usable report.
+func (r *Run) FailHandoff(id, reason string, now time.Time) error {
+	h := r.Handoff(id)
+	if h == nil || h.Status != HandoffRunning {
+		return ErrInvalidTransition
+	}
+	t := now
+	h.Status, h.EndedAt, h.Error = HandoffFailed, &t, reason
+	for _, iid := range h.Items {
+		if it := r.Item(iid); it != nil && !it.Status.Closed() {
+			it.Status, it.UpdatedAt = ItemBlocked, now
+		}
+	}
+	if rs := r.Roles[h.Role]; rs != nil {
+		rs.Status = RoleFailed
+	}
+	r.UpdatedAt = now
+	return nil
+}
+
+// ValidateReport checks a report against the pack before it is applied.
+func (r *Run) ValidateReport(h *Handoff, rep Report) error {
+	switch rep.Status {
+	case ReportDone, ReportBlocked, ReportFindings:
+	default:
+		return fmt.Errorf("status must be done, blocked or findings (got %q)", rep.Status)
+	}
+	if strings.TrimSpace(rep.Summary) == "" {
+		return errors.New("a report needs a summary")
+	}
+	switch rep.Verdict {
+	case "", VerdictApproved, VerdictChangesRequested:
+	default:
+		return fmt.Errorf("verdict must be approved or changes_requested (got %q)", rep.Verdict)
+	}
+	for i, q := range rep.Questions {
+		if r.Pack.Role(q.Topic) == nil {
+			return fmt.Errorf("questions[%d].topic: unknown role %q", i, q.Topic)
+		}
+		if strings.TrimSpace(q.Text) == "" {
+			return fmt.Errorf("questions[%d].text is empty", i)
+		}
+	}
+	if rep.Status == ReportBlocked && len(rep.Questions) > 0 && r.Pack.BlockedKind == "" {
+		return errors.New("this process has no clarification kind for questions")
+	}
+	review := false
+	for _, id := range h.Items {
+		if it := r.Item(id); it != nil {
+			if k := r.Pack.Kind(it.Kind); k != nil && k.Review {
+				review = true
+			}
+		}
+	}
+	findings := rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested
+	if findings && !review {
+		return errors.New("only a review can report findings")
+	}
+	if findings && len(rep.Findings) == 0 {
+		return errors.New("changes were requested without findings")
+	}
+	if findings && r.Pack.FindingsKind == "" {
+		return errors.New("this process has no kind for review findings")
+	}
+	for i, f := range rep.Findings {
+		if strings.TrimSpace(f.Title) == "" {
+			return fmt.Errorf("findings[%d].title is empty", i)
+		}
+	}
+	return nil
+}
+
+// rootWork returns the topmost work item on it's parent chain (it included).
+func (r *Run) rootWork(it *Item, kind KindID) *Item {
+	var root *Item
+	seen := map[string]bool{}
+	for cur := it; cur != nil && !seen[cur.ID]; cur = r.Item(cur.Parent) {
+		seen[cur.ID] = true
+		if kind == "" {
+			if k := r.Pack.Kind(cur.Kind); k != nil && k.Work {
+				root = cur
+			}
+		} else if cur.Kind == kind {
+			root = cur
+		}
+		if cur.Parent == "" {
+			break
+		}
+	}
+	return root
+}
+
+func (r *Run) finishItem(it *Item, now time.Time) {
+	r.DoneSeq++
+	it.Status, it.DoneSeq, it.UpdatedAt = ItemDone, r.DoneSeq, now
+	r.unblockParent(it, now)
+}
+
+// unblockParent reopens a blocked parent once all its clarifications are done.
+func (r *Run) unblockParent(it *Item, now time.Time) {
+	k := r.Pack.Kind(it.Kind)
+	if k == nil || !k.Clarification || it.Parent == "" {
+		return
+	}
+	p := r.Item(it.Parent)
+	if p == nil || p.Status != ItemBlocked {
+		return
+	}
+	for _, c := range r.Children(p.ID) {
+		if ck := r.Pack.Kind(c.Kind); ck != nil && ck.Clarification && !c.Status.Closed() {
+			return
+		}
+	}
+	p.Status, p.UpdatedAt = ItemOpen, now
+}
+
+// ApplyReport applies a role's report to the board and returns the items
+// it created (clarifications or findings).
+func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, error) {
+	r.normalize()
+	h := r.Handoff(handoffID)
+	if h == nil || h.Status != HandoffRunning {
+		return nil, ErrInvalidTransition
+	}
+	if err := r.ValidateReport(h, rep); err != nil {
+		return nil, err
+	}
+	var created []Item
+	add := func(kind KindID, title, detail string, owner RoleID, parent string) error {
+		it, err := r.CreateItem(kind, title, detail, owner, parent, now)
+		if err != nil {
+			return err
+		}
+		created = append(created, *it)
+		return nil
+	}
+	for _, id := range h.Items {
+		it := r.Item(id)
+		if it == nil || it.Status.Closed() {
+			continue
+		}
+		k := r.Pack.Kind(it.Kind)
+		docs := append([]string(nil), rep.Docs...)
+		if len(docs) == 0 && k != nil && k.Produces != "" && rep.Status != ReportBlocked {
+			docs = []string{k.Produces}
+		}
+		if len(docs) > 0 {
+			it.Docs = docs
+		}
+		switch {
+		case rep.Status == ReportBlocked:
+			it.Status, it.UpdatedAt = ItemBlocked, now
+		case k != nil && k.Review && (rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested):
+			it.Verdict = VerdictChangesRequested
+			r.finishItem(it, now)
+			target := it
+			if p := r.Item(it.Parent); p != nil {
+				target = p
+			}
+			if root := r.rootWork(target, ""); root != nil {
+				root.Loops++
+				root.UpdatedAt = now
+			}
+			for _, f := range rep.Findings {
+				if err := add(r.Pack.FindingsKind, f.Title, f.Detail, "", target.ID); err != nil {
+					return nil, err
+				}
+			}
+		case k != nil && k.Review:
+			it.Verdict = VerdictApproved
+			r.finishItem(it, now)
+		default:
+			if k != nil && k.Clarification {
+				it.Answer = strings.TrimSpace(rep.Summary)
+			}
+			r.finishItem(it, now)
+		}
+	}
+	if rep.Status == ReportBlocked && len(h.Items) > 0 {
+		parent := h.Items[0]
+		for _, q := range rep.Questions {
+			title := q.Text
+			if rs := []rune(title); len(rs) > 80 {
+				title = string(rs[:80]) + "…"
+			}
+			if err := add(r.Pack.BlockedKind, title, q.Text, q.Topic, parent); err != nil {
+				return nil, err
+			}
+		}
+	}
+	t := now
+	repCopy := rep
+	h.Status, h.EndedAt, h.Report = HandoffDone, &t, &repCopy
+	for _, it := range created {
+		h.Created = append(h.Created, it.ID)
+	}
+	if rs := r.Roles[h.Role]; rs != nil {
+		rs.Status = RoleIdle
+	}
+	r.UpdatedAt = now
+	return created, nil
+}
+
+// RequestDeliver asks the driver to deliver, if the delivery rule passes.
+func (r *Run) RequestDeliver(summary string) error {
+	if !r.Status.Open() {
+		return ErrInvalidTransition
+	}
+	if rerr := CheckDeliver(r); rerr != nil {
+		r.refused(rerr)
+		return rerr
+	}
+	r.LastRefusal = nil
+	r.DeliverRequested = true
+	r.DeliverSummary = strings.TrimSpace(summary)
+	return nil
+}
+
+// OpenItems counts the items that are not closed.
+func (r *Run) OpenItems() int {
+	n := 0
+	for _, it := range r.Items {
+		if !it.Status.Closed() {
+			n++
+		}
+	}
+	return n
+}
+
+// MarkSeen records that the Orchestrator was told about these handoffs.
+func (r *Run) MarkSeen(ids []string) {
+	for _, id := range ids {
+		if h := r.Handoff(id); h != nil {
+			h.Seen = true
+		}
+	}
+}
+
+// maxRefusals bounds the refusal log of a run.
+const maxRefusals = 20
+
+func (r *Run) refused(e *RuleError) {
+	r.LastRefusal = e
+	r.Refusals = append(r.Refusals, *e)
+	if len(r.Refusals) > maxRefusals {
+		r.Refusals = r.Refusals[len(r.Refusals)-maxRefusals:]
+	}
+}

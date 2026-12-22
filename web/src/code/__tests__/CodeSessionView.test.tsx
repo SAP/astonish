@@ -9,7 +9,14 @@ const chat = {
   messages: [] as ChatMsg[], isStreaming: false, loading: false, error: null, lastUserText: null,
   send: vi.fn(), stop: vi.fn(), approvePlan: vi.fn(), respondApproval: vi.fn(), answerQuestion: vi.fn(),
 }
-vi.mock('../useCodeChat', () => ({ default: () => chat }))
+const roleChat = { ...chat, messages: [] as ChatMsg[], send: vi.fn() }
+const chatCalls: Array<{ sessionId: string; opts?: { ready?: boolean; watch?: boolean; readOnly?: boolean } }> = []
+vi.mock('../useCodeChat', () => ({
+  default: (sessionId: string, _done: unknown, opts?: { ready?: boolean; watch?: boolean; readOnly?: boolean }) => {
+    chatCalls.push({ sessionId, opts })
+    return opts?.readOnly ? roleChat : chat
+  },
+}))
 vi.mock('../SandboxPanel', () => ({ default: ({ running, source, plan, focus, browserSignal }: { running: boolean; source?: string; plan?: { goal: string } | null; focus?: { tab: string }; browserSignal?: number }) => <div data-testid="sandbox" data-source={source} data-plan={plan?.goal ?? ''} data-focus={focus?.tab ?? ''} data-browser={browserSignal ?? 0}>{running ? 'running' : 'stopped'}</div> }))
 const deleteCodeSession = vi.fn()
 vi.mock('@/api/code', async (orig) => ({
@@ -23,7 +30,11 @@ vi.mock('@/api/code', async (orig) => ({
   completeSetupStep: (...a: unknown[]) => completeSetupStep(...a),
   getCodeSession: (...a: unknown[]) => getCodeSession(...a),
   retryCodeSessionStartup: vi.fn(),
+  startCodeProcess: (...a: unknown[]) => startCodeProcess(...a),
+  getCodeProcess: (...a: unknown[]) => getCodeProcess(...a),
 }))
+const startCodeProcess = vi.fn()
+const getCodeProcess = vi.fn().mockResolvedValue({ run: null, history: [] })
 const getCodeSession = vi.fn()
 const getCodeProject = vi.fn()
 const saveEnvironment = vi.fn()
@@ -31,6 +42,7 @@ const getEnvironmentPreview = vi.fn()
 const completeSetupStep = vi.fn()
 
 import CodeSessionView from '../CodeSessionView'
+import { setPendingProcess, hasPendingProcess } from '../pendingTurn'
 
 const now = new Date().toISOString()
 const session = (status: CodeSession['status']): CodeSession => ({ id: 's1', title: 'Todo app', status, createdAt: now, updatedAt: now, container: 'astn-sess-s1' })
@@ -295,5 +307,82 @@ describe('CodeSessionView', () => {
     expect(await screen.findByRole('button', { name: 'Run daemon' })).toBeEnabled()
     await userEvent.click(screen.getByRole('button', { name: 'Pinned targets' }))
     expect(await screen.findByRole('menuitem', { name: 'Run test from menu' })).toBeInTheDocument()
+  })
+
+  it('starts a pending Factory run once the session runs and focuses the Process tab', async () => {
+    startCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    setPendingProcess({ sessionId: 's1', request: 'Add a coupon field', track: 'feature' })
+    const { rerender } = render(<CodeSessionView session={session('starting')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(startCodeProcess).not.toHaveBeenCalled()
+    rerender(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(startCodeProcess).toHaveBeenCalledWith('s1', { request: 'Add a coupon field', track: 'feature' }))
+    await waitFor(() => expect(screen.getByTestId('sandbox').dataset.focus).toBe('process'))
+    expect(hasPendingProcess('s1')).toBe(false)
+    rerender(<CodeSessionView session={{ ...session('running'), title: 'again' }} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(startCodeProcess).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the Factory start error with Retry', async () => {
+    startCodeProcess.mockReset().mockRejectedValueOnce(new Error('the agent is working')).mockResolvedValue({ run: null, history: [] })
+    setPendingProcess({ sessionId: 's1', request: 'Add a coupon field' })
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const alert = await screen.findByTestId('process-start-error')
+    expect(alert).toHaveTextContent('the agent is working')
+    await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(startCodeProcess).toHaveBeenCalledTimes(2))
+    expect(startCodeProcess).toHaveBeenLastCalledWith('s1', { request: 'Add a coupon field' })
+    await waitFor(() => expect(screen.queryByTestId('process-start-error')).toBeNull())
+  })
+
+  it('shows the role selector during a run and the Developer session read-only', async () => {
+    chat.send.mockReset()
+    const usage = { inputTokens: 0, outputTokens: 0, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'running', waitingUser: false, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [{ id: 'po', name: 'Product Owner' }, { id: 'dev', name: 'Developer' }] },
+        roles: { po: { status: 'idle', usage, turns: 0 }, dev: { sessionId: 's1-dev', status: 'running', usage, turns: 1 } },
+        items: [{ id: 'CODE-1', kind: 'CODE', title: 'c', owner: 'dev', status: 'active', docs: [], loops: 0 }, { id: 'REQ-1', kind: 'REQ', title: 'r', owner: 'po', status: 'done', docs: [], loops: 0 }],
+        handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: false, standalone: true, startedAt: '', updatedAt: '',
+      },
+      history: [],
+    })
+    roleChat.messages = [{ type: 'user', content: '**Orchestrator → Developer** · CODE-1\n\nImplement it.' }] as ChatMsg[]
+    chat.messages = [{ type: 'agent', content: 'Orchestrator talking' }] as ChatMsg[]
+    chatCalls.length = 0
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const tabs = await screen.findByRole('tablist', { name: 'Agents' })
+    expect(within(tabs).getAllByRole('tab').map(t => t.textContent)).toEqual(['Orchestrator', 'Product Owner', 'Developer'])
+    expect(screen.getByTestId('factory-run-pill')).toHaveTextContent('Factory run · 1 open item')
+    const box = screen.getByLabelText('Message Astonish')
+    expect(box).toHaveAttribute('placeholder', 'Message the Orchestrator…')
+    // The main session watches for server-started turns during the run.
+    await waitFor(() => expect(chatCalls.some(c => c.sessionId === 's1' && c.opts?.watch)).toBe(true))
+    expect(screen.getByText('Orchestrator talking')).toBeInTheDocument()
+
+    await userEvent.click(within(tabs).getByRole('tab', { name: /Developer/ }))
+    expect(await screen.findByText(/Implement it\./)).toBeInTheDocument()
+    expect(screen.queryByText('Orchestrator talking')).toBeNull()
+    expect(chatCalls.some(c => c.sessionId === 's1-dev' && c.opts?.readOnly && c.opts?.watch)).toBe(true)
+    expect(screen.getByLabelText('Message Astonish')).toBeDisabled()
+    expect(screen.getByLabelText('Message Astonish')).toHaveAttribute('placeholder', 'Talk to the Orchestrator to give this agent instructions')
+
+    await userEvent.click(within(tabs).getByRole('tab', { name: 'Orchestrator' }))
+    expect(await screen.findByText('Orchestrator talking')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Message Astonish'), 'also fix the footer{Enter}')
+    expect(chat.send).toHaveBeenCalledWith('also fix the footer', expect.anything())
+    expect(roleChat.send).not.toHaveBeenCalled()
+    chat.messages = []
+    roleChat.messages = []
+    sessionStorage.clear()
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+  })
+
+  it('has no role selector without a run', async () => {
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(getCodeProcess).toHaveBeenCalled())
+    expect(screen.queryByRole('tablist', { name: 'Agents' })).toBeNull()
+    expect(screen.queryByTestId('factory-run-pill')).toBeNull()
   })
 })

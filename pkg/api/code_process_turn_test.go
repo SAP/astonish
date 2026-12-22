@@ -1,0 +1,130 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/SAP/astonish/pkg/process"
+)
+
+func TestCodeTurnContextRequiresRequest(t *testing.T) {
+	if res := runCodeTurn(codeTurnContext{}, codeTurnSpec{SessionID: "s"}); !errors.Is(res.Err, errCodeTurnNoContext) {
+		t.Fatalf("zero context = %v", res.Err)
+	}
+}
+
+func TestCodeTurnRequestFlagsPerKind(t *testing.T) {
+	for kind, want := range map[codeTurnKind][2]bool{
+		codeTurnNormal:  {false, false},
+		codeTurnPlan:    {true, false},
+		codeTurnExecute: {false, true},
+	} {
+		req := codeTurnRequest(codeTurnSpec{SessionID: "s", Message: "m", Kind: kind, SystemContext: "ctx"})
+		if req.GraphPlanMode != want[0] || req.ApprovedPlanExecution != want[1] {
+			t.Fatalf("%s: %+v", kind, req)
+		}
+		if req.AppName != CodeCloudAppName || !req.AutoApprove || req.SystemContext != "ctx" || req.PlanMode {
+			t.Fatalf("%s: %+v", kind, req)
+		}
+		if err := validateGraphPlanChatRequest(req, req.AppName); err != nil {
+			t.Fatalf("%s: request rejected by chat validation: %v", kind, err)
+		}
+	}
+}
+
+// runCodeTurnThroughEnv runs runCodeTurn inside a real authenticated
+// request of the HTTP acceptance env and returns its result.
+func runCodeTurnThroughEnv(t *testing.T, env *memoryHTTPAcceptance, spec codeTurnSpec) codeTurnResult {
+	t.Helper()
+	type out struct {
+		Err     string
+		Final   string
+		In, Out int64
+	}
+	path := "/test/code-turn/" + spec.SessionID
+	env.Router.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		res := runCodeTurn(newCodeTurnContext(r), spec)
+		o := out{Final: res.FinalText, In: res.Usage.InputTokens, Out: res.Usage.OutputTokens}
+		if res.Err != nil {
+			o.Err = res.Err.Error()
+		}
+		_ = json.NewEncoder(w).Encode(o)
+	}).Methods(http.MethodPost)
+	resp := env.Request(t, http.MethodPost, path, nil, memoryIdentityAdmin)
+	defer resp.Body.Close()
+	var o out
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		t.Fatal(err)
+	}
+	res := codeTurnResult{FinalText: o.Final, Usage: process.Usage{InputTokens: o.In, OutputTokens: o.Out}}
+	if o.Err != "" {
+		res.Err = errors.New(o.Err)
+	}
+	return res
+}
+
+func TestRunCodeTurnUsesHandlerAndObservesCompletion(t *testing.T) {
+	env := setupMemoryHTTPAcceptance(t, NewMockLLM(TextTurn("hello"), TextTurnWithUsage("stage done", 11, 7, 18)), nil)
+	old := codeTurnAppName
+	codeTurnAppName = studioChatAppName // no sandbox in this env
+	t.Cleanup(func() { codeTurnAppName = old })
+
+	events := env.Turn(t, "", "hello", false)
+	id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+
+	// Observe the runner the handler registers for the internal turn.
+	var seen *ChatRunner
+	activeDuring := false
+	prev := codeTurnObserverHook
+	codeTurnObserverHook = func(cr *ChatRunner) {
+		seen = cr
+		activeDuring = codeRunnerActive(id)
+	}
+	t.Cleanup(func() { codeTurnObserverHook = prev })
+
+	res := runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "**Orchestrator → Developer: Implement**\nGo", Kind: codeTurnNormal})
+	if res.Err != nil {
+		t.Fatalf("turn err: %v", res.Err)
+	}
+	if res.FinalText != "stage done" || res.Usage.InputTokens != 11 || res.Usage.OutputTokens != 7 {
+		t.Fatalf("result = %+v", res)
+	}
+	if seen == nil || !activeDuring {
+		t.Fatalf("runner not registered during the turn (seen=%v active=%v)", seen != nil, activeDuring)
+	}
+	if codeRunnerActive(id) {
+		t.Fatal("runner still active after the turn returned")
+	}
+	// The stage message is an ordinary persisted user message.
+	detail := env.Detail(t, id)
+	found := false
+	for _, m := range detail.Messages {
+		if m.Type == "user" && strings.HasPrefix(m.Content, "**Orchestrator") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stage header not in history: %+v", detail.Messages)
+	}
+}
+
+func TestRunCodeTurnBusySession(t *testing.T) {
+	env := setupMemoryHTTPAcceptance(t, NewMockLLM(TextTurn("hello")), nil)
+	old := codeTurnAppName
+	codeTurnAppName = studioChatAppName
+	t.Cleanup(func() { codeTurnAppName = old })
+	events := env.Turn(t, "", "hello", false)
+	id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+
+	runner := newChatRunner(id, env.UserID, studioChatAppName, false)
+	getChatRunnerRegistry().Register(id, runner)
+	defer getChatRunnerRegistry().Unregister(id)
+	defer runner.Stop()
+	res := runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "x"})
+	if res.Err == nil || res.Err.Error() != errCodeTurnBusy.Error() {
+		t.Fatalf("busy = %v", res.Err)
+	}
+}

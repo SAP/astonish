@@ -11,13 +11,15 @@ vi.mock('@/api/code', async (orig) => ({
   startCodeBrowser: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   listCodeServices: vi.fn().mockResolvedValue([]),
   fetchMakeTargets: vi.fn().mockResolvedValue({ hasMakefile: false, targets: [] }),
+  getCodeProcess: vi.fn().mockResolvedValue({ run: null, history: [] }),
 }))
 const terminalMounts = vi.fn()
 vi.mock('@/components/SandboxTerminal', () => ({
   default: ({ wsUrl }: { wsUrl: string }) => { terminalMounts(wsUrl); return <div data-testid="terminal">{wsUrl}</div> },
 }))
 
-import SandboxPanel from '../SandboxPanel'
+import SandboxPanel, { processBadge } from '../SandboxPanel'
+import type { CodeProcessView } from '@/api/code'
 
 const base = { sessionId: 's1', container: 'astn-sess-s1', theme: 'dark' as const, refreshSignal: 0, onResume: vi.fn() }
 
@@ -80,7 +82,7 @@ describe('SandboxPanel', () => {
     fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
     render(<SandboxPanel {...base} running />)
     const tabs = screen.getAllByRole('tab').map(t => t.textContent)
-    expect(tabs.slice(0, 3)).toEqual(['Plan', 'Preview', 'Services'])
+    expect(tabs.slice(0, 4)).toEqual(['Plan', 'Process', 'Preview', 'Services'])
     await userEvent.click(screen.getByRole('tab', { name: /Services/ }))
     expect(await screen.findByText('No Makefile')).toBeInTheDocument()
   })
@@ -121,5 +123,25 @@ describe('SandboxPanel', () => {
     expect(screen.getByRole('tab', { name: /Plan/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('Step A')).toBeInTheDocument()
     expect(screen.queryByText('Container stopped')).toBeNull()
+  })
+
+  it('has a Process tab that renders while the container is stopped and shows the badge', async () => {
+    const item = (id: string, status: string) => ({ id, kind: 'K', title: id, owner: 'r', status, docs: [], loops: 0 })
+    const view = { run: { status: 'running', items: [item('a', 'done'), item('b', 'active'), item('c', 'cancelled'), item('d', 'open')] }, history: [] } as unknown as CodeProcessView
+    render(<SandboxPanel {...base} running={false} focus={{ tab: 'process', seq: 1 }} process={view} />)
+    expect(screen.getByRole('tab', { name: /Process/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('process-tab-badge')).toHaveTextContent('1/3')
+    expect(await screen.findByText('No process run in this session.')).toBeInTheDocument()
+    expect(screen.queryByText('Container stopped')).toBeNull()
+  })
+
+  it('process badge shows done, failed and nothing without a run', () => {
+    const v = (status: string) => ({ run: { status, items: [] }, history: [] }) as unknown as CodeProcessView
+    expect(processBadge(null)).toBeNull()
+    expect(processBadge({ run: null, history: [] })).toBeNull()
+    expect(processBadge(v('delivered'))?.text).toBe('✓')
+    expect(processBadge(v('failed'))?.text).toBe('!')
+    expect(processBadge(v('cancelled'))).toBeNull()
+    expect(processBadge(v('waiting_user'))).toEqual({ text: '0/0', tone: 'active' })
   })
 })

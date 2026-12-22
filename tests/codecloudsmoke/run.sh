@@ -55,11 +55,25 @@ export ASTONISH_CODE_GIT_ALLOW_FILE=1
 # Test-only daemon routes (/_tool, /_checklist) for the smoke stages.
 export ASTONISH_CODE_TEST_ROUTES=1
 
+# Test-only: process runs started from the UI use scripted stage turns (no
+# model). Honoured only together with ASTONISH_CODE_TEST_ROUTES=1.
+case ",${STAGES}," in
+  *,all,*|*,ui-process,*)
+    export ASTONISH_CODE_PROCESS_SCRIPTED=1
+    # Scripted role turns stream through a runner (UI live-attach check).
+    export ASTONISH_CODE_PROCESS_SCRIPTED_STREAM=1
+    ;;
+esac
+
+# Test-only: extra process packs (the two-role pack proves nothing about
+# the team is built in). Honoured only together with test routes.
+export ASTONISH_CODE_PROCESS_EXTRA_PACKS="$ROOT/pkg/process/testdata"
+
 # Fake GitHub (device flow + REST + file:// bare remotes) for the github and
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,process,*|*,ui-process,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"

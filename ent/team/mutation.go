@@ -20123,6 +20123,7 @@ type CodeProjectMutation struct {
 	resources                 *map[string]interface{}
 	secret_requirements       *[]map[string]interface{}
 	appendsecret_requirements []map[string]interface{}
+	process_config            *map[string]interface{}
 	status                    *codeproject.Status
 	source                    *codeproject.Source
 	remote_sha                *string
@@ -20797,6 +20798,55 @@ func (m *CodeProjectMutation) ResetSecretRequirements() {
 	delete(m.clearedFields, codeproject.FieldSecretRequirements)
 }
 
+// SetProcessConfig sets the "process_config" field.
+func (m *CodeProjectMutation) SetProcessConfig(value map[string]interface{}) {
+	m.process_config = &value
+}
+
+// ProcessConfig returns the value of the "process_config" field in the mutation.
+func (m *CodeProjectMutation) ProcessConfig() (r map[string]interface{}, exists bool) {
+	v := m.process_config
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcessConfig returns the old "process_config" field's value of the CodeProject entity.
+// If the CodeProject object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeProjectMutation) OldProcessConfig(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcessConfig is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcessConfig requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcessConfig: %w", err)
+	}
+	return oldValue.ProcessConfig, nil
+}
+
+// ClearProcessConfig clears the value of the "process_config" field.
+func (m *CodeProjectMutation) ClearProcessConfig() {
+	m.process_config = nil
+	m.clearedFields[codeproject.FieldProcessConfig] = struct{}{}
+}
+
+// ProcessConfigCleared returns if the "process_config" field was cleared in this mutation.
+func (m *CodeProjectMutation) ProcessConfigCleared() bool {
+	_, ok := m.clearedFields[codeproject.FieldProcessConfig]
+	return ok
+}
+
+// ResetProcessConfig resets all changes to the "process_config" field.
+func (m *CodeProjectMutation) ResetProcessConfig() {
+	m.process_config = nil
+	delete(m.clearedFields, codeproject.FieldProcessConfig)
+}
+
 // SetStatus sets the "status" field.
 func (m *CodeProjectMutation) SetStatus(c codeproject.Status) {
 	m.status = &c
@@ -21145,7 +21195,7 @@ func (m *CodeProjectMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeProjectMutation) Fields() []string {
-	fields := make([]string, 0, 21)
+	fields := make([]string, 0, 22)
 	if m.slug != nil {
 		fields = append(fields, codeproject.FieldSlug)
 	}
@@ -21184,6 +21234,9 @@ func (m *CodeProjectMutation) Fields() []string {
 	}
 	if m.secret_requirements != nil {
 		fields = append(fields, codeproject.FieldSecretRequirements)
+	}
+	if m.process_config != nil {
+		fields = append(fields, codeproject.FieldProcessConfig)
 	}
 	if m.status != nil {
 		fields = append(fields, codeproject.FieldStatus)
@@ -21243,6 +21296,8 @@ func (m *CodeProjectMutation) Field(name string) (ent.Value, bool) {
 		return m.Resources()
 	case codeproject.FieldSecretRequirements:
 		return m.SecretRequirements()
+	case codeproject.FieldProcessConfig:
+		return m.ProcessConfig()
 	case codeproject.FieldStatus:
 		return m.Status()
 	case codeproject.FieldSource:
@@ -21294,6 +21349,8 @@ func (m *CodeProjectMutation) OldField(ctx context.Context, name string) (ent.Va
 		return m.OldResources(ctx)
 	case codeproject.FieldSecretRequirements:
 		return m.OldSecretRequirements(ctx)
+	case codeproject.FieldProcessConfig:
+		return m.OldProcessConfig(ctx)
 	case codeproject.FieldStatus:
 		return m.OldStatus(ctx)
 	case codeproject.FieldSource:
@@ -21410,6 +21467,13 @@ func (m *CodeProjectMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetSecretRequirements(v)
 		return nil
+	case codeproject.FieldProcessConfig:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcessConfig(v)
+		return nil
 	case codeproject.FieldStatus:
 		v, ok := value.(codeproject.Status)
 		if !ok {
@@ -21523,6 +21587,9 @@ func (m *CodeProjectMutation) ClearedFields() []string {
 	if m.FieldCleared(codeproject.FieldSecretRequirements) {
 		fields = append(fields, codeproject.FieldSecretRequirements)
 	}
+	if m.FieldCleared(codeproject.FieldProcessConfig) {
+		fields = append(fields, codeproject.FieldProcessConfig)
+	}
 	if m.FieldCleared(codeproject.FieldCheckedAt) {
 		fields = append(fields, codeproject.FieldCheckedAt)
 	}
@@ -21554,6 +21621,9 @@ func (m *CodeProjectMutation) ClearField(name string) error {
 		return nil
 	case codeproject.FieldSecretRequirements:
 		m.ClearSecretRequirements()
+		return nil
+	case codeproject.FieldProcessConfig:
+		m.ClearProcessConfig()
 		return nil
 	case codeproject.FieldCheckedAt:
 		m.ClearCheckedAt()
@@ -21607,6 +21677,9 @@ func (m *CodeProjectMutation) ResetField(name string) error {
 		return nil
 	case codeproject.FieldSecretRequirements:
 		m.ResetSecretRequirements()
+		return nil
+	case codeproject.FieldProcessConfig:
+		m.ResetProcessConfig()
 		return nil
 	case codeproject.FieldStatus:
 		m.ResetStatus()
@@ -21687,19 +21760,25 @@ func (m *CodeProjectMutation) ResetEdge(name string) error {
 // CodeSessionBindingMutation represents an operation that mutates the CodeSessionBinding nodes in the graph.
 type CodeSessionBindingMutation struct {
 	config
-	op             Op
-	typ            string
-	id             *string
-	project_id     *uuid.UUID
-	env_version    *int
-	addenv_version *int
-	role           *codesessionbinding.Role
-	user_id        *string
-	created_at     *time.Time
-	clearedFields  map[string]struct{}
-	done           bool
-	oldValue       func(context.Context) (*CodeSessionBinding, error)
-	predicates     []predicate.CodeSessionBinding
+	op                  Op
+	typ                 string
+	id                  *string
+	project_id          *uuid.UUID
+	env_version         *int
+	addenv_version      *int
+	role                *codesessionbinding.Role
+	user_id             *string
+	parent_session_id   *string
+	process             *map[string]interface{}
+	process_rev         *int64
+	addprocess_rev      *int64
+	process_lease_owner *string
+	process_lease_until *time.Time
+	created_at          *time.Time
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*CodeSessionBinding, error)
+	predicates          []predicate.CodeSessionBinding
 }
 
 var _ ent.Mutation = (*CodeSessionBindingMutation)(nil)
@@ -21970,6 +22049,232 @@ func (m *CodeSessionBindingMutation) ResetUserID() {
 	m.user_id = nil
 }
 
+// SetParentSessionID sets the "parent_session_id" field.
+func (m *CodeSessionBindingMutation) SetParentSessionID(s string) {
+	m.parent_session_id = &s
+}
+
+// ParentSessionID returns the value of the "parent_session_id" field in the mutation.
+func (m *CodeSessionBindingMutation) ParentSessionID() (r string, exists bool) {
+	v := m.parent_session_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParentSessionID returns the old "parent_session_id" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldParentSessionID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParentSessionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParentSessionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParentSessionID: %w", err)
+	}
+	return oldValue.ParentSessionID, nil
+}
+
+// ResetParentSessionID resets all changes to the "parent_session_id" field.
+func (m *CodeSessionBindingMutation) ResetParentSessionID() {
+	m.parent_session_id = nil
+}
+
+// SetProcess sets the "process" field.
+func (m *CodeSessionBindingMutation) SetProcess(value map[string]interface{}) {
+	m.process = &value
+}
+
+// Process returns the value of the "process" field in the mutation.
+func (m *CodeSessionBindingMutation) Process() (r map[string]interface{}, exists bool) {
+	v := m.process
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcess returns the old "process" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldProcess(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcess is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcess requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcess: %w", err)
+	}
+	return oldValue.Process, nil
+}
+
+// ClearProcess clears the value of the "process" field.
+func (m *CodeSessionBindingMutation) ClearProcess() {
+	m.process = nil
+	m.clearedFields[codesessionbinding.FieldProcess] = struct{}{}
+}
+
+// ProcessCleared returns if the "process" field was cleared in this mutation.
+func (m *CodeSessionBindingMutation) ProcessCleared() bool {
+	_, ok := m.clearedFields[codesessionbinding.FieldProcess]
+	return ok
+}
+
+// ResetProcess resets all changes to the "process" field.
+func (m *CodeSessionBindingMutation) ResetProcess() {
+	m.process = nil
+	delete(m.clearedFields, codesessionbinding.FieldProcess)
+}
+
+// SetProcessRev sets the "process_rev" field.
+func (m *CodeSessionBindingMutation) SetProcessRev(i int64) {
+	m.process_rev = &i
+	m.addprocess_rev = nil
+}
+
+// ProcessRev returns the value of the "process_rev" field in the mutation.
+func (m *CodeSessionBindingMutation) ProcessRev() (r int64, exists bool) {
+	v := m.process_rev
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcessRev returns the old "process_rev" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldProcessRev(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcessRev is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcessRev requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcessRev: %w", err)
+	}
+	return oldValue.ProcessRev, nil
+}
+
+// AddProcessRev adds i to the "process_rev" field.
+func (m *CodeSessionBindingMutation) AddProcessRev(i int64) {
+	if m.addprocess_rev != nil {
+		*m.addprocess_rev += i
+	} else {
+		m.addprocess_rev = &i
+	}
+}
+
+// AddedProcessRev returns the value that was added to the "process_rev" field in this mutation.
+func (m *CodeSessionBindingMutation) AddedProcessRev() (r int64, exists bool) {
+	v := m.addprocess_rev
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetProcessRev resets all changes to the "process_rev" field.
+func (m *CodeSessionBindingMutation) ResetProcessRev() {
+	m.process_rev = nil
+	m.addprocess_rev = nil
+}
+
+// SetProcessLeaseOwner sets the "process_lease_owner" field.
+func (m *CodeSessionBindingMutation) SetProcessLeaseOwner(s string) {
+	m.process_lease_owner = &s
+}
+
+// ProcessLeaseOwner returns the value of the "process_lease_owner" field in the mutation.
+func (m *CodeSessionBindingMutation) ProcessLeaseOwner() (r string, exists bool) {
+	v := m.process_lease_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcessLeaseOwner returns the old "process_lease_owner" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldProcessLeaseOwner(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcessLeaseOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcessLeaseOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcessLeaseOwner: %w", err)
+	}
+	return oldValue.ProcessLeaseOwner, nil
+}
+
+// ResetProcessLeaseOwner resets all changes to the "process_lease_owner" field.
+func (m *CodeSessionBindingMutation) ResetProcessLeaseOwner() {
+	m.process_lease_owner = nil
+}
+
+// SetProcessLeaseUntil sets the "process_lease_until" field.
+func (m *CodeSessionBindingMutation) SetProcessLeaseUntil(t time.Time) {
+	m.process_lease_until = &t
+}
+
+// ProcessLeaseUntil returns the value of the "process_lease_until" field in the mutation.
+func (m *CodeSessionBindingMutation) ProcessLeaseUntil() (r time.Time, exists bool) {
+	v := m.process_lease_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProcessLeaseUntil returns the old "process_lease_until" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldProcessLeaseUntil(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProcessLeaseUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProcessLeaseUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProcessLeaseUntil: %w", err)
+	}
+	return oldValue.ProcessLeaseUntil, nil
+}
+
+// ClearProcessLeaseUntil clears the value of the "process_lease_until" field.
+func (m *CodeSessionBindingMutation) ClearProcessLeaseUntil() {
+	m.process_lease_until = nil
+	m.clearedFields[codesessionbinding.FieldProcessLeaseUntil] = struct{}{}
+}
+
+// ProcessLeaseUntilCleared returns if the "process_lease_until" field was cleared in this mutation.
+func (m *CodeSessionBindingMutation) ProcessLeaseUntilCleared() bool {
+	_, ok := m.clearedFields[codesessionbinding.FieldProcessLeaseUntil]
+	return ok
+}
+
+// ResetProcessLeaseUntil resets all changes to the "process_lease_until" field.
+func (m *CodeSessionBindingMutation) ResetProcessLeaseUntil() {
+	m.process_lease_until = nil
+	delete(m.clearedFields, codesessionbinding.FieldProcessLeaseUntil)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *CodeSessionBindingMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -22040,7 +22345,7 @@ func (m *CodeSessionBindingMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeSessionBindingMutation) Fields() []string {
-	fields := make([]string, 0, 5)
+	fields := make([]string, 0, 10)
 	if m.project_id != nil {
 		fields = append(fields, codesessionbinding.FieldProjectID)
 	}
@@ -22052,6 +22357,21 @@ func (m *CodeSessionBindingMutation) Fields() []string {
 	}
 	if m.user_id != nil {
 		fields = append(fields, codesessionbinding.FieldUserID)
+	}
+	if m.parent_session_id != nil {
+		fields = append(fields, codesessionbinding.FieldParentSessionID)
+	}
+	if m.process != nil {
+		fields = append(fields, codesessionbinding.FieldProcess)
+	}
+	if m.process_rev != nil {
+		fields = append(fields, codesessionbinding.FieldProcessRev)
+	}
+	if m.process_lease_owner != nil {
+		fields = append(fields, codesessionbinding.FieldProcessLeaseOwner)
+	}
+	if m.process_lease_until != nil {
+		fields = append(fields, codesessionbinding.FieldProcessLeaseUntil)
 	}
 	if m.created_at != nil {
 		fields = append(fields, codesessionbinding.FieldCreatedAt)
@@ -22072,6 +22392,16 @@ func (m *CodeSessionBindingMutation) Field(name string) (ent.Value, bool) {
 		return m.Role()
 	case codesessionbinding.FieldUserID:
 		return m.UserID()
+	case codesessionbinding.FieldParentSessionID:
+		return m.ParentSessionID()
+	case codesessionbinding.FieldProcess:
+		return m.Process()
+	case codesessionbinding.FieldProcessRev:
+		return m.ProcessRev()
+	case codesessionbinding.FieldProcessLeaseOwner:
+		return m.ProcessLeaseOwner()
+	case codesessionbinding.FieldProcessLeaseUntil:
+		return m.ProcessLeaseUntil()
 	case codesessionbinding.FieldCreatedAt:
 		return m.CreatedAt()
 	}
@@ -22091,6 +22421,16 @@ func (m *CodeSessionBindingMutation) OldField(ctx context.Context, name string) 
 		return m.OldRole(ctx)
 	case codesessionbinding.FieldUserID:
 		return m.OldUserID(ctx)
+	case codesessionbinding.FieldParentSessionID:
+		return m.OldParentSessionID(ctx)
+	case codesessionbinding.FieldProcess:
+		return m.OldProcess(ctx)
+	case codesessionbinding.FieldProcessRev:
+		return m.OldProcessRev(ctx)
+	case codesessionbinding.FieldProcessLeaseOwner:
+		return m.OldProcessLeaseOwner(ctx)
+	case codesessionbinding.FieldProcessLeaseUntil:
+		return m.OldProcessLeaseUntil(ctx)
 	case codesessionbinding.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	}
@@ -22130,6 +22470,41 @@ func (m *CodeSessionBindingMutation) SetField(name string, value ent.Value) erro
 		}
 		m.SetUserID(v)
 		return nil
+	case codesessionbinding.FieldParentSessionID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParentSessionID(v)
+		return nil
+	case codesessionbinding.FieldProcess:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcess(v)
+		return nil
+	case codesessionbinding.FieldProcessRev:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcessRev(v)
+		return nil
+	case codesessionbinding.FieldProcessLeaseOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcessLeaseOwner(v)
+		return nil
+	case codesessionbinding.FieldProcessLeaseUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProcessLeaseUntil(v)
+		return nil
 	case codesessionbinding.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -22148,6 +22523,9 @@ func (m *CodeSessionBindingMutation) AddedFields() []string {
 	if m.addenv_version != nil {
 		fields = append(fields, codesessionbinding.FieldEnvVersion)
 	}
+	if m.addprocess_rev != nil {
+		fields = append(fields, codesessionbinding.FieldProcessRev)
+	}
 	return fields
 }
 
@@ -22158,6 +22536,8 @@ func (m *CodeSessionBindingMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case codesessionbinding.FieldEnvVersion:
 		return m.AddedEnvVersion()
+	case codesessionbinding.FieldProcessRev:
+		return m.AddedProcessRev()
 	}
 	return nil, false
 }
@@ -22174,6 +22554,13 @@ func (m *CodeSessionBindingMutation) AddField(name string, value ent.Value) erro
 		}
 		m.AddEnvVersion(v)
 		return nil
+	case codesessionbinding.FieldProcessRev:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddProcessRev(v)
+		return nil
 	}
 	return fmt.Errorf("unknown CodeSessionBinding numeric field %s", name)
 }
@@ -22181,7 +22568,14 @@ func (m *CodeSessionBindingMutation) AddField(name string, value ent.Value) erro
 // ClearedFields returns all nullable fields that were cleared during this
 // mutation.
 func (m *CodeSessionBindingMutation) ClearedFields() []string {
-	return nil
+	var fields []string
+	if m.FieldCleared(codesessionbinding.FieldProcess) {
+		fields = append(fields, codesessionbinding.FieldProcess)
+	}
+	if m.FieldCleared(codesessionbinding.FieldProcessLeaseUntil) {
+		fields = append(fields, codesessionbinding.FieldProcessLeaseUntil)
+	}
+	return fields
 }
 
 // FieldCleared returns a boolean indicating if a field with the given name was
@@ -22194,6 +22588,14 @@ func (m *CodeSessionBindingMutation) FieldCleared(name string) bool {
 // ClearField clears the value of the field with the given name. It returns an
 // error if the field is not defined in the schema.
 func (m *CodeSessionBindingMutation) ClearField(name string) error {
+	switch name {
+	case codesessionbinding.FieldProcess:
+		m.ClearProcess()
+		return nil
+	case codesessionbinding.FieldProcessLeaseUntil:
+		m.ClearProcessLeaseUntil()
+		return nil
+	}
 	return fmt.Errorf("unknown CodeSessionBinding nullable field %s", name)
 }
 
@@ -22212,6 +22614,21 @@ func (m *CodeSessionBindingMutation) ResetField(name string) error {
 		return nil
 	case codesessionbinding.FieldUserID:
 		m.ResetUserID()
+		return nil
+	case codesessionbinding.FieldParentSessionID:
+		m.ResetParentSessionID()
+		return nil
+	case codesessionbinding.FieldProcess:
+		m.ResetProcess()
+		return nil
+	case codesessionbinding.FieldProcessRev:
+		m.ResetProcessRev()
+		return nil
+	case codesessionbinding.FieldProcessLeaseOwner:
+		m.ResetProcessLeaseOwner()
+		return nil
+	case codesessionbinding.FieldProcessLeaseUntil:
+		m.ResetProcessLeaseUntil()
 		return nil
 	case codesessionbinding.FieldCreatedAt:
 		m.ResetCreatedAt()

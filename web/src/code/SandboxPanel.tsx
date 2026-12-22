@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 
-import { codeTerminalWsUrl } from '@/api/code'
+import { codeTerminalWsUrl, type CodeProcessView } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
@@ -12,12 +12,14 @@ import BrowserPane from './BrowserPane'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
+import ProcessPane from './ProcessPane'
 import ServicesPane from './ServicesPane'
 
 import { SandboxTab, type SandboxTabId } from './sandboxTabs'
 
 const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Plan, label: 'Plan', Icon: ListChecks },
+  { id: SandboxTab.Process, label: 'Process', Icon: Workflow },
   { id: SandboxTab.Preview, label: 'Preview', Icon: Globe },
   { id: SandboxTab.Services, label: 'Services', Icon: Activity },
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
@@ -55,9 +57,32 @@ export interface SandboxPanelProps {
   projectId?: string
   /** Called after the Services tab changed the pinned targets. */
   onPinsChanged?: (pinned: string[]) => void
+  /** The session's process run (Process tab badge). */
+  process?: CodeProcessView | null
+  /** Bumped when the session view changed the process run. */
+  processSignal?: number
+  /** Called with every view the Process tab loads. */
+  onProcessView?: (view: CodeProcessView) => void
+  /** Opens a role's session in the transcript (Process tab). */
+  onOpenRole?: (roleId: string) => void
 }
 
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged }: SandboxPanelProps) {
+/** Tabs that render while the container is stopped (they read stored state). */
+const STOPPED_TABS: readonly SandboxTabId[] = [SandboxTab.Plan, SandboxTab.Process]
+
+/** Process tab badge: done/total items while active, ✓ delivered, ! failed. */
+export function processBadge(view: CodeProcessView | null | undefined): { text: string; tone: 'active' | 'done' | 'failed' | 'idle' } | null {
+  const run = view?.run
+  if (!run) return null
+  if (run.status === 'delivered') return { text: '✓', tone: 'done' }
+  if (run.status === 'failed') return { text: '!', tone: 'failed' }
+  if (run.status === 'cancelled') return null
+  const counted = run.items.filter(it => it.status !== 'cancelled')
+  const done = counted.filter(it => it.status === 'done').length
+  return { text: `${done}/${counted.length}`, tone: run.status === 'running' || run.status === 'waiting_user' ? 'active' : 'idle' }
+}
+
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview
   const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
@@ -72,12 +97,15 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
   }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const progress = plan ? planProgress(plan) : null
+  const badge = processBadge(process)
 
   const pane = (id: SandboxTabId): ReactNode => {
     const visible = tab === id
     switch (id) {
       case SandboxTab.Plan:
         return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
+      case SandboxTab.Process:
+        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={() => select(SandboxTab.Files)} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
@@ -126,12 +154,21 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
                 {progress.done}/{progress.total}
               </span>
             )}
+            {id === SandboxTab.Process && badge && (
+              <span
+                className={cn('rounded-full px-1.5 text-[10px] tabular-nums',
+                  badge.tone === 'active' ? 'bg-primary/15 text-primary' : badge.tone === 'done' ? 'text-[color:var(--success)]' : badge.tone === 'failed' ? 'bg-destructive/15 text-destructive' : 'bg-muted text-muted-foreground')}
+                data-testid="process-tab-badge"
+              >
+                {badge.text}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="relative min-h-0 flex-1">
-        {tab === SandboxTab.Plan || running ? (
-          TABS.filter(({ id }) => running || id === SandboxTab.Plan).map(({ id }) => mounted.has(id) && (
+        {STOPPED_TABS.includes(tab) || running ? (
+          TABS.filter(({ id }) => running || STOPPED_TABS.includes(id)).map(({ id }) => mounted.has(id) && (
             <div key={id} role="tabpanel" className={cn('absolute inset-0', tab === id ? 'block' : 'hidden')}>
               {pane(id)}
             </div>

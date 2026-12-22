@@ -27,9 +27,25 @@ func (CodeSessionBinding) Fields() []ent.Field {
 		field.Int("env_version").
 			Default(0),
 		field.Enum("role").
-			Values("origin", "project"),
+			Values("origin", "project", "agent"),
 		field.String("user_id").
 			Default(""),
+		// parent_session_id is set for hidden process role (agent)
+		// sessions: the session the user opened.
+		field.String("parent_session_id").
+			Default(""),
+		// process holds the session's process run record (current run,
+		// history, feature folder). process_rev is the compare-and-set
+		// revision; the lease stops two API pods driving one run.
+		field.JSON("process", map[string]any{}).
+			Optional(),
+		field.Int64("process_rev").
+			Default(0),
+		field.String("process_lease_owner").
+			Default(""),
+		field.Time("process_lease_until").
+			Optional().
+			Nillable(),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable().
@@ -45,6 +61,7 @@ func (CodeSessionBinding) Fields() []ent.Field {
 func (CodeSessionBinding) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("project_id"),
+		index.Fields("parent_session_id"),
 	}
 }
 

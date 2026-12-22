@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -352,6 +353,43 @@ func (c CodeProcessConfig) Base() string {
 		}
 	}
 	return b
+}
+
+// codeArtifactsPart matches one folder name of an artifacts base.
+var codeArtifactsPart = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidateArtifactsBase checks a documents folder entered by a user and
+// returns it cleaned. Empty means the default ("docs"). The folder must be
+// relative to the workspace, stay inside it and not touch .git.
+func ValidateArtifactsBase(raw string) (string, error) {
+	b := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	b = strings.TrimSuffix(b, "/")
+	if b == "" {
+		return "", nil
+	}
+	if len(b) > 200 {
+		return "", fmt.Errorf("documents folder is too long (at most 200 characters)")
+	}
+	if strings.HasPrefix(b, "/") {
+		return "", fmt.Errorf("documents folder must be relative to the repository root, not an absolute path")
+	}
+	for _, part := range strings.Split(b, "/") {
+		switch {
+		case part == "" || part == ".":
+			continue
+		case part == "..":
+			return "", fmt.Errorf("documents folder must stay inside the repository (no \"..\")")
+		case strings.EqualFold(part, ".git"):
+			return "", fmt.Errorf("documents folder cannot be inside .git")
+		case !codeArtifactsPart.MatchString(part):
+			return "", fmt.Errorf("documents folder %q may only use letters, digits, '.', '_', '-' and '/'", raw)
+		}
+	}
+	c := path.Clean(b)
+	if c == "." {
+		return "", fmt.Errorf("documents folder cannot be the repository root; use a folder such as docs")
+	}
+	return c, nil
 }
 
 // CodeProcessRecord is the persisted process state of a session. The run

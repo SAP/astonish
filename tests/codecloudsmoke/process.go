@@ -184,6 +184,15 @@ func processStage(h *harness) error {
 	if code, data := h.request2(http.MethodPost, "/api/code/sessions/"+s.ID+"/process", map[string]any{"request": "x", "scripted": true, "packId": "nope"}); code != http.StatusBadRequest {
 		return h.fail("process-errors", fmt.Errorf("unknown pack: HTTP %d %s", code, data))
 	}
+	// Project setting: the documents folder runs write to.
+	for _, bad := range []string{"../out", "/abs", ".git/x", "a b"} {
+		if code, data := h.request2(http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]string{"artifactsBase": bad}); code != http.StatusBadRequest {
+			return h.fail("process-docs-folder-setting", fmt.Errorf("folder %q: HTTP %d %s", bad, code, data))
+		}
+	}
+	if code, data := h.request2(http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]string{"artifactsBase": "specs/features/"}); code != http.StatusOK || !strings.Contains(string(data), `"effectiveBase":"specs/features"`) {
+		return h.fail("process-docs-folder-setting", fmt.Errorf("save folder: HTTP %d %s", code, data))
+	}
 
 	code, data = h.startProcess(s.ID, map[string]any{"request": "Add a coupon field to the checkout page", "scripted": true, "flags": []string{"touches_ui"}})
 	if code != http.StatusAccepted {
@@ -228,6 +237,10 @@ func processStage(h *harness) error {
 		return h.fail("process-rule-refusal", fmt.Errorf("refusals %+v", run.Refusals))
 	}
 	h.pass("process-rule-refusal")
+	if !strings.HasPrefix(run.FeatureDir, "specs/features/") {
+		return h.fail("process-docs-folder-setting", fmt.Errorf("feature dir %q does not use the project folder", run.FeatureDir))
+	}
+	h.pass("process-docs-folder-setting")
 
 	c1, c2 := run.item("CLAR-1"), run.item("CLAR-2")
 	if c1 == nil || c2 == nil || c1.Owner != "po" || c2.Owner != "ux" || c1.Parent != "CODE-1" || c1.Answer == "" || c2.Answer == "" {

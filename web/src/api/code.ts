@@ -455,6 +455,8 @@ export interface CodeProject {
   setup?: CodeProjectSetup
   /** Session memory/CPU sizing; absent on older servers. */
   resources?: CodeProjectResources
+  /** Factory process settings; absent on older servers. */
+  process?: CodeProjectProcessSettings
   /** Makefile targets pinned as header buttons. */
   pinnedTargets?: string[]
   /** GitHub host of the repository (normalized web URL). */
@@ -538,6 +540,25 @@ export async function retryCodeProject(id: string): Promise<CodeProject> {
 
 export async function cancelCodeProject(id: string): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/cancel'), { method: 'POST' }))
+}
+
+/** A project's Factory process settings. */
+export interface CodeProjectProcessSettings {
+  /** Configured documents folder; empty means the default. */
+  artifactsBase: string
+  /** Folder runs actually write documents under. */
+  effectiveBase: string
+  /** Folder used when none is configured. */
+  defaultBase: string
+}
+
+/** Sets the folder Factory runs write their documents under. */
+export async function updateProjectProcess(id: string, settings: { artifactsBase: string }): Promise<CodeProject> {
+  return json<CodeProject>(await teamFetch(projectPath(id, '/process'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  }))
 }
 
 export async function updateProjectResources(id: string, resources: { memoryMiB: number; cpus: number }): Promise<CodeProjectResourcesResult> {

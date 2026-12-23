@@ -134,6 +134,14 @@ func TestSplitMessage(t *testing.T) {
 	}
 }
 
+func TestMarkdownToHTMLAsteriskList(t *testing.T) {
+	const input = "* first\n* second\n* *third*\n\n*ordinary emphasis*"
+	const want = "• first\n• second\n• <i>third</i>\n\n<i>ordinary emphasis</i>"
+	if got := MarkdownToHTML(input); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestMarkdownToHTML(t *testing.T) {
 	tests := []struct {
 		name  string

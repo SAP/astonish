@@ -118,3 +118,24 @@ func TestContainerMatchesSession(t *testing.T) {
 		t.Fatal("expected mismatch")
 	}
 }
+
+func TestBrowserNavigateTip_AliasedRoleSessionGetsReachabilityTip(t *testing.T) {
+	mgr := browser.NewManager(browser.BrowserConfig{})
+	mgr.SandboxEnabled = true
+	// A process role session is an alias of the main session, whose
+	// container the browser is bound to.
+	mgr.AliasSession("role-qa-1111", "main-2222")
+	mgr.AliasSession("main-2222", "canon-3333")
+	mgr.EnsureSessionID("role-qa-1111")
+	mgr.SetContainerForTest("astn-sess-canon-3333", "10.0.0.2")
+	tip := sandboxBrowserErrorTip(mgr, fmt.Errorf("net::ERR_CONNECTION_REFUSED"), "http://localhost:5173/")
+	if strings.Contains(tip, "stuck on a previous session") {
+		t.Fatalf("aliased role session got the wrong-session tip: %q", tip)
+	}
+	if !strings.Contains(tip, "in-container Chromium could not reach") {
+		t.Fatalf("tip = %q, want the reachability tip", tip)
+	}
+	if got := mgr.ResolveSessionID("role-qa-1111"); got != "canon-3333" {
+		t.Fatalf("ResolveSessionID = %q", got)
+	}
+}

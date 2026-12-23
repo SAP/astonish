@@ -43,6 +43,9 @@ type Item struct {
 	Loops   int        `json:"loops,omitempty"`
 	Answer  string     `json:"answer,omitempty"`
 	Verdict Verdict    `json:"verdict,omitempty"`
+	// Interrupts counts how often the Orchestrator interrupted this item's
+	// handoffs (interrupt_limit).
+	Interrupts int `json:"interrupts,omitempty"`
 	// DoneSeq orders completions within the run (0 while not done).
 	DoneSeq   int       `json:"doneSeq,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -58,6 +61,36 @@ const (
 	HandoffDone    HandoffStatus = "done"
 	HandoffFailed  HandoffStatus = "failed"
 )
+
+// InterruptMode is how the Orchestrator interrupts a working agent.
+type InterruptMode string
+
+const (
+	// InterruptRedirect stops the turn and re-runs the handoff with the
+	// Orchestrator's correction.
+	InterruptRedirect InterruptMode = "redirect"
+	// InterruptStop stops the turn and fails the handoff.
+	InterruptStop InterruptMode = "stop"
+)
+
+// Valid reports whether m is a known mode.
+func (m InterruptMode) Valid() bool { return m == InterruptRedirect || m == InterruptStop }
+
+// StopRequest is the Orchestrator's request to interrupt a running handoff.
+// The driver running the turn applies it (ApplyInterrupt).
+type StopRequest struct {
+	Mode   InterruptMode `json:"mode"`
+	Reason string        `json:"reason"`
+	At     time.Time     `json:"at"`
+}
+
+// HandoffProgress is a sample of a running turn: its latest actions and the
+// workspace changes so far.
+type HandoffProgress struct {
+	Actions   []string  `json:"actions,omitempty"`
+	Changes   string    `json:"changes,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
 
 // ReportStatus is how a role ended its turn.
 type ReportStatus string
@@ -110,6 +143,19 @@ type Handoff struct {
 	Created []string `json:"created,omitempty"`
 	// Pending is a report submitted during the turn, applied when it ends.
 	Pending *Report `json:"pending,omitempty"`
+	// Interrupted is set when a server restart cut the last attempt off;
+	// the next handoff message says so. Recoveries counts such restarts.
+	Interrupted bool `json:"interrupted,omitempty"`
+	Recoveries  int  `json:"recoveries,omitempty"`
+	// StopRequest is set while the Orchestrator's interrupt waits to be
+	// applied by the driver running the turn.
+	StopRequest *StopRequest `json:"stopRequest,omitempty"`
+	// Redirect is the Orchestrator's correction for the next attempt;
+	// Redirects counts redirects of this handoff.
+	Redirect  string `json:"redirect,omitempty"`
+	Redirects int    `json:"redirects,omitempty"`
+	// Progress is the latest sample of the running turn.
+	Progress *HandoffProgress `json:"progress,omitempty"`
 }
 
 // Item returns the item with id, or nil.
@@ -255,6 +301,7 @@ func (r *Run) StartHandoff(id string, now time.Time) error {
 	}
 	t := now
 	h.Status, h.StartedAt, h.EndedAt, h.Pending = HandoffRunning, &t, nil, nil
+	h.StopRequest, h.Progress = nil, nil // Redirect stays: the next message shows it
 	h.Attempt++
 	for _, iid := range h.Items {
 		if it := r.Item(iid); it != nil && it.Status == ItemAssigned {
@@ -309,6 +356,8 @@ func (r *Run) FailHandoff(id, reason string, now time.Time) error {
 	}
 	t := now
 	h.Status, h.EndedAt, h.Error = HandoffFailed, &t, reason
+	h.Interrupted, h.Pending = false, nil
+	h.StopRequest, h.Progress, h.Redirect = nil, nil, ""
 	for _, iid := range h.Items {
 		if it := r.Item(iid); it != nil && !it.Status.Closed() {
 			it.Status, it.UpdatedAt = ItemBlocked, now
@@ -512,6 +561,8 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 	t := now
 	repCopy := rep
 	h.Status, h.EndedAt, h.Report = HandoffDone, &t, &repCopy
+	h.Interrupted = false
+	h.StopRequest, h.Progress, h.Redirect = nil, nil, ""
 	for _, it := range created {
 		h.Created = append(h.Created, it.ID)
 	}
@@ -535,6 +586,176 @@ func (r *Run) RequestDeliver(summary string) error {
 	r.DeliverRequested = true
 	r.DeliverSummary = strings.TrimSpace(summary)
 	return nil
+}
+
+// CancelItems closes items that are no longer needed. Items being worked on
+// (a running handoff) are refused. Open clarifications of a cancelled item
+// are cancelled with it, pending handoffs lose the cancelled items (and fail
+// when nothing is left), and a parent waiting only on cancelled
+// clarifications reopens.
+func (r *Run) CancelItems(ids []string, reason string, now time.Time) error {
+	r.normalize()
+	if !r.Status.Open() {
+		return &RuleError{Rule: "board", Reason: fmt.Sprintf("the run is %s", r.Status)}
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return &RuleError{Rule: "board", Reason: "a reason is required to cancel items"}
+	}
+	if len(ids) == 0 {
+		return &RuleError{Rule: "board", Reason: "no items to cancel"}
+	}
+	for _, id := range ids {
+		it := r.Item(id)
+		if it == nil {
+			return &RuleError{Rule: "board", Reason: fmt.Sprintf("unknown item %q", id)}
+		}
+		switch it.Status {
+		case ItemOpen, ItemBlocked, ItemAssigned:
+		case ItemActive:
+			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is being worked on; wait for its handoff or pause the run", id)}
+		default:
+			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is already %s", id, it.Status)}
+		}
+	}
+	cancelled := map[string]bool{}
+	var cancel func(it *Item)
+	cancel = func(it *Item) {
+		if cancelled[it.ID] || it.Status.Closed() || it.Status == ItemActive {
+			return
+		}
+		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now
+		cancelled[it.ID] = true
+		for _, c := range r.Children(it.ID) {
+			if k := r.Pack.Kind(c.Kind); k != nil && k.Clarification {
+				cancel(c)
+			}
+		}
+	}
+	for _, id := range ids {
+		cancel(r.Item(id))
+	}
+	for i := range r.Handoffs {
+		h := &r.Handoffs[i]
+		if h.Status != HandoffPending {
+			continue
+		}
+		kept := h.Items[:0:0]
+		for _, id := range h.Items {
+			if !cancelled[id] {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == len(h.Items) {
+			continue
+		}
+		h.Items = kept
+		if len(kept) == 0 {
+			t := now
+			h.Status, h.EndedAt, h.Error, h.Seen = HandoffFailed, &t, "cancelled: "+reason, true
+			h.Pending, h.Interrupted = nil, false
+		}
+	}
+	for id := range cancelled {
+		r.unblockParent(r.Item(id), now)
+	}
+	r.UpdatedAt = now
+	return nil
+}
+
+// RequestInterrupt records the Orchestrator's request to redirect or stop a
+// running handoff. The agent is not touched here: the driver running the
+// turn sees the request and applies it (ApplyInterrupt). A rule refusal is
+// returned as a *RuleError and recorded.
+func (r *Run) RequestInterrupt(id string, mode InterruptMode, reason string, now time.Time) error {
+	r.normalize()
+	if !r.Status.Open() {
+		return ErrInvalidTransition
+	}
+	board := func(msg string) error { return &RuleError{Rule: "board", Reason: msg} }
+	h := r.Handoff(id)
+	if h == nil {
+		return board(fmt.Sprintf("unknown handoff %q", id))
+	}
+	if h.Status != HandoffRunning {
+		return board(id + " is not running")
+	}
+	if h.StopRequest != nil {
+		return board(id + " is already being stopped")
+	}
+	if !mode.Valid() {
+		return board("mode must be redirect or stop")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return board("a reason is required")
+	}
+	if rerr := CheckInterrupt(r, h); rerr != nil {
+		r.refused(rerr)
+		return rerr
+	}
+	r.LastRefusal = nil
+	h.StopRequest = &StopRequest{Mode: mode, Reason: reason, At: now}
+	r.UpdatedAt = now
+	return nil
+}
+
+// ApplyInterrupt resolves the stop request of a running handoff attempt.
+// A report the role already submitted wins: it is applied and the request
+// dropped (applied=false). Otherwise a redirect puts the handoff back to
+// pending with the Orchestrator's correction, and a stop fails it.
+func (r *Run) ApplyInterrupt(id string, attempt int, now time.Time) (bool, error) {
+	r.normalize()
+	h := r.Handoff(id)
+	if h == nil || h.Status != HandoffRunning || h.Attempt != attempt || h.StopRequest == nil {
+		return false, nil
+	}
+	if h.Pending != nil {
+		_, err := r.FinishHandoff(id, attempt, "", now)
+		return false, err
+	}
+	req := *h.StopRequest
+	for _, iid := range h.Items {
+		if it := r.Item(iid); it != nil {
+			it.Interrupts++
+		}
+	}
+	name := fmt.Sprintf("%s (%s)", h.ID, r.Pack.RoleName(h.Role))
+	if req.Mode == InterruptStop {
+		if err := r.FailHandoff(id, "stopped by the Orchestrator: "+req.Reason, now); err != nil {
+			return false, err
+		}
+		h.Seen = true // the Orchestrator asked for it
+		if rs := r.Roles[h.Role]; rs != nil {
+			rs.Status = RoleIdle
+		}
+		return true, nil
+	}
+	h.Status, h.StartedAt = HandoffPending, nil
+	h.Redirect, h.Redirects = req.Reason, h.Redirects+1
+	h.StopRequest, h.Progress = nil, nil
+	for _, iid := range h.Items {
+		if it := r.Item(iid); it != nil && it.Status == ItemActive {
+			it.Status, it.UpdatedAt = ItemAssigned, now
+		}
+	}
+	if rs := r.Roles[h.Role]; rs != nil && rs.Status == RoleRunning {
+		rs.Status = RoleIdle
+	}
+	r.Notices = append(r.Notices, name+" was redirected by the Orchestrator: "+req.Reason)
+	r.UpdatedAt = now
+	return true, nil
+}
+
+// SetProgress records a progress sample of a running attempt.
+func (r *Run) SetProgress(id string, attempt int, p HandoffProgress) bool {
+	h := r.Handoff(id)
+	if h == nil || h.Status != HandoffRunning || h.Attempt != attempt {
+		return false
+	}
+	c := p
+	h.Progress = &c
+	return true
 }
 
 // OpenItems counts the items that are not closed.

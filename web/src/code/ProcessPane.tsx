@@ -3,7 +3,7 @@ import { AlertCircle, ChevronDown, ChevronRight, ExternalLink, Loader2, Pause, P
 
 import {
   cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, startCodeProcess,
-  type CodeProcessItem, type CodeProcessItemStatus, type CodeProcessRun, type CodeProcessTrack, type CodeProcessView,
+  type CodeProcessHandoff, type CodeProcessItem, type CodeProcessItemStatus, type CodeProcessRun, type CodeProcessTrack, type CodeProcessView,
 } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -35,20 +35,92 @@ const GROUPS: { label: string; statuses: CodeProcessItemStatus[] }[] = [
   { label: 'In progress', statuses: ['active', 'assigned'] },
   { label: 'Blocked', statuses: ['blocked'] },
   { label: 'Open', statuses: ['open'] },
-  { label: 'Done', statuses: ['done', 'cancelled'] },
+  { label: 'Done', statuses: ['done'] },
 ]
+
+/** How long after a recovery the "recovered" row stays. */
+export const PROCESS_RECOVERED_SHOW_MS = 10 * 60 * 1000
+
+/** Items whose open handoff a server restart cut off → the attempt it is on. */
+function restartedAttempts(run: CodeProcessRun): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const h of run.handoffs) {
+    if ((h.status !== 'pending' && h.status !== 'running') || !h.recoveries) continue
+    const attempt = h.status === 'pending' ? h.attempt + 1 : h.attempt
+    for (const id of h.items) out[id] = attempt
+  }
+  return out
+}
+
+/** Items whose open handoff the Orchestrator redirected or is stopping. */
+function interruptStates(run: CodeProcessRun): Record<string, { kind: 'redirected' | 'stopping'; reason?: string }> {
+  const out: Record<string, { kind: 'redirected' | 'stopping'; reason?: string }> = {}
+  for (const h of run.handoffs) {
+    if (h.status === 'running' && h.stopRequested) {
+      for (const id of h.items) out[id] = { kind: 'stopping', reason: h.stopReason }
+    } else if (h.status === 'pending' && h.redirect) {
+      for (const id of h.items) out[id] = { kind: 'redirected', reason: h.redirect }
+    }
+  }
+  return out
+}
+
+/** Elapsed time of a running turn: "<1 min", "N min", "Hh Mm". */
+export function fmtElapsed(seconds: number): string {
+  if (seconds < 60) return '<1 min'
+  const min = Math.floor(seconds / 60)
+  if (min < 60) return `${min} min`
+  return `${Math.floor(min / 60)}h ${min % 60}m`
+}
+
+/** The "N files changed" count of a `git diff --stat` summary, if any. */
+function filesChanged(changes?: string): number | undefined {
+  const m = changes?.trim().split('\n').pop()?.match(/(\d+) files? changed/)
+  return m ? Number(m[1]) : undefined
+}
+
+/** The status line of a working role: elapsed time, last action, files changed. */
+function workingLine(h?: CodeProcessHandoff): { text: string; title?: string } {
+  const parts = ['working']
+  if (h?.elapsedSeconds !== undefined) parts.push(fmtElapsed(h.elapsedSeconds))
+  const actions = h?.progress?.actions ?? []
+  if (actions.length > 0) parts.push(actions[actions.length - 1])
+  const n = filesChanged(h?.progress?.changes)
+  if (n !== undefined) parts.push(`${n} file${n === 1 ? '' : 's'} changed`)
+  if (h?.stopRequested) parts.push('stopping…')
+  const title = h?.progress ? [...actions, h.progress.changes ?? ''].filter(Boolean).join('\n') : undefined
+  return { text: parts.join(' · '), title }
+}
+
+function CancelledGroup({ items, run }: { items: CodeProcessItem[]; run: CodeProcessRun }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <section aria-label="Cancelled" data-testid="process-cancelled">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} className="mb-0.5 inline-flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground">
+        {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
+        Cancelled ({items.length})
+      </button>
+      {open && (
+        <ol className="divide-y divide-border rounded-lg border border-border px-3">
+          {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} />)}
+        </ol>
+      )}
+    </section>
+  )
+}
 
 function RolesStrip({ run, onOpenRole }: { run: CodeProcessRun; onOpenRole?: (roleId: string) => void }) {
   return (
     <ul className="divide-y divide-border rounded-lg border border-border px-3" aria-label="Agents" data-testid="process-roles">
       {run.pack.roles.map(r => {
         const st = run.roles[r.id]
+        const working = st?.status === 'running' ? workingLine(run.handoffs.find(h => h.role === r.id && h.status === 'running')) : null
         return (
           <li key={r.id} className="flex items-center gap-2 py-1.5" data-testid={`process-role-${r.id}`}>
             <span className={cn('size-1.5 rounded-full', st?.status === 'running' ? 'animate-pulse bg-primary' : st?.status === 'failed' ? 'bg-destructive' : st?.sessionId ? 'bg-[color:var(--success)]' : 'bg-muted-foreground/30')} aria-hidden />
             <span className="min-w-0 flex-1 truncate text-foreground">{r.name}</span>
-            <span className="text-[11px] text-muted-foreground">
-              {st?.status === 'running' ? 'working' : st?.sessionId ? `${st.turns} turn${st.turns === 1 ? '' : 's'} · ${fmtTokens(st.usage.inputTokens + st.usage.outputTokens)} tok` : 'not involved yet'}
+            <span className="min-w-0 truncate text-[11px] text-muted-foreground" title={working?.title} data-testid={`process-role-status-${r.id}`}>
+              {working ? working.text : st?.sessionId ? `${st.turns} turn${st.turns === 1 ? '' : 's'} · ${fmtTokens(st.usage.inputTokens + st.usage.outputTokens)} tok` : 'not involved yet'}
             </span>
             {onOpenRole && st?.sessionId && (
               <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => onOpenRole(r.id)} aria-label={`Open ${r.name}`}>Open</Button>
@@ -61,6 +133,9 @@ function RolesStrip({ run, onOpenRole }: { run: CodeProcessRun; onOpenRole?: (ro
 }
 
 function Board({ run, onOpenFile }: { run: CodeProcessRun; onOpenFile?: (path: string) => void }) {
+  const restarted = restartedAttempts(run)
+  const interrupts = interruptStates(run)
+  const cancelled = run.items.filter(it => it.status === 'cancelled')
   if (run.items.length === 0) {
     return <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-muted-foreground" data-testid="process-board-empty">The Orchestrator has not created work items yet.</p>
   }
@@ -73,11 +148,12 @@ function Board({ run, onOpenFile }: { run: CodeProcessRun; onOpenFile?: (path: s
           <section key={g.label} aria-label={g.label}>
             <h3 className="mb-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{g.label} · {items.length}</h3>
             <ol className="divide-y divide-border rounded-lg border border-border px-3">
-              {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} onOpenFile={onOpenFile} />)}
+              {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} onOpenFile={onOpenFile} />)}
             </ol>
           </section>
         )
       })}
+      {cancelled.length > 0 && <CancelledGroup items={cancelled} run={run} />}
     </div>
   )
 }
@@ -138,6 +214,8 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
   const [restart, setRestart] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  // When the view was last loaded (the recovered row's 10-minute window).
+  const [loadedAt, setLoadedAt] = useState(0)
   const onViewRef = useRef(onView)
   useEffect(() => { onViewRef.current = onView }, [onView])
 
@@ -145,6 +223,7 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
     try {
       const next = await getCodeProcess(sessionId)
       setView(next)
+      setLoadedAt(Date.now())
       setError(null)
       onViewRef.current?.(next)
     } catch (err) {
@@ -228,6 +307,14 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
             </p>
           </div>
 
+          {run.recoveredAt && loadedAt - new Date(run.recoveredAt).getTime() < PROCESS_RECOVERED_SHOW_MS && (() => {
+            const n = run.handoffs.filter(h => (h.status === 'pending' || h.status === 'running') && h.recoveries).length
+            return (
+              <p className="rounded-lg bg-muted px-3 py-2 text-muted-foreground" role="status" data-testid="process-recovered">
+                Recovered after a server restart{n > 0 ? ` · ${n} handoff${n === 1 ? '' : 's'} restarted` : ''}
+              </p>
+            )
+          })()}
           {run.waitingUser && (
             <p className="rounded-lg bg-primary/10 px-3 py-2 text-primary" role="status" data-testid="process-waiting-user">Waiting for your reply to the Orchestrator</p>
           )}
@@ -257,7 +344,9 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
             {(run.status === 'paused' || run.status === 'interrupted') && (
               <div className="flex items-center gap-2">
                 <span className="flex-1 text-muted-foreground">
-                  {run.status === 'paused' ? 'Paused' : 'Interrupted: the server restarted while agents worked'}
+                  {run.status === 'paused'
+                    ? 'Paused'
+                    : <span data-testid="process-interrupted">Interrupted: {run.interruptReason || 'the server restarted while agents worked'}</span>}
                 </span>
                 {!running && <span className="text-[11px] text-muted-foreground">Resume the session first</span>}
                 <Button size="sm" onClick={() => { void act('continue') }} disabled={!running || busy !== null}>

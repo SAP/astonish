@@ -182,7 +182,7 @@ func TestRuleLoopLimit(t *testing.T) {
 
 func TestCheckDeliver(t *testing.T) {
 	r := newSoftwareRun(t, nil)
-	if rerr := CheckDeliver(r); rerr == nil || rerr.Rule != "rules[7].deliver_requires" || !strings.Contains(rerr.Reason, "nothing to deliver") {
+	if rerr := CheckDeliver(r); rerr == nil || rerr.Rule != "rules[8].deliver_requires" || !strings.Contains(rerr.Reason, "nothing to deliver") {
 		t.Fatalf("empty: %+v", rerr)
 	}
 	req := mk(t, r, "REQ", "", "")
@@ -232,4 +232,11 @@ func (l itemList) ids() []string {
 		out[i] = it.ID
 	}
 	return out
+}
+
+func TestRulesSummaryMentionsInterruptLimit(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	if s := RulesSummary(&r.Pack); !strings.Contains(s, "may be interrupted by the Orchestrator at most 2 times") {
+		t.Fatalf("summary %q", s)
+	}
 }

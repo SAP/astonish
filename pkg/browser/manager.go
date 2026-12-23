@@ -751,6 +751,21 @@ func (m *Manager) AliasSession(childID, parentID string) {
 	m.sessionAliases[childID] = parentID
 }
 
+// ResolveSessionID follows session aliases (a role or sub-agent session to
+// the session that owns the container), at most 4 hops.
+func (m *Manager) ResolveSessionID(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := 0; i < 4; i++ {
+		next, ok := m.sessionAliases[id]
+		if !ok || next == "" || next == id {
+			break
+		}
+		id = next
+	}
+	return id
+}
+
 // ContainerName returns the LXC container name, if the browser is running in
 // a container. Returns empty string for host mode.
 func (m *Manager) ContainerName() string {

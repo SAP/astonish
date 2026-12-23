@@ -68,6 +68,29 @@ func (r *Run) needState(need KindID) (bool, string) {
 	return false, strings.Join(states, ", ")
 }
 
+// CheckInterrupt evaluates the pack's interrupt_limit rules for
+// interrupting handoff h. It returns nil when the interrupt is allowed.
+func CheckInterrupt(run *Run, h *Handoff) *RuleError {
+	p := &run.Pack
+	for i := range p.Rules {
+		rule := &p.Rules[i]
+		if rule.Type != RuleInterruptLimit {
+			continue
+		}
+		max := p.InterruptMax(rule)
+		for _, id := range h.Items {
+			it := run.Item(id)
+			if it == nil || (rule.Kind != "" && it.Kind != rule.Kind) {
+				continue
+			}
+			if it.Interrupts >= max {
+				return refuse(i, rule, fmt.Sprintf("%s has been interrupted %d times (limit %d); let it finish or ask the user", it.ID, it.Interrupts, max))
+			}
+		}
+	}
+	return nil
+}
+
 // CheckAssign evaluates every rule of the run's pack for handing ids to
 // role. It returns nil when the assignment is allowed.
 func CheckAssign(run *Run, role RoleID, ids []string) *RuleError {
@@ -301,13 +324,19 @@ func RulesSummary(p *Pack) string {
 			fmt.Fprintf(&b, "Only one role with %s works at a time; other roles may work in parallel.", r.Capability)
 		case RuleLoopLimit:
 			fmt.Fprintf(&b, "A %s item may be sent back by reviews at most %d times.", r.Kind, p.LoopMax(r))
+		case RuleInterruptLimit:
+			what := "work"
+			if r.Kind != "" {
+				what = string(r.Kind)
+			}
+			fmt.Fprintf(&b, "A %s item may be interrupted by the Orchestrator at most %d times.", what, p.InterruptMax(r))
 		case RuleDeliverRequires:
 			var parts []string
 			if len(r.AtLeastOne) > 0 {
 				parts = append(parts, fmt.Sprintf("at least one %s item is done", joinKinds(r.AtLeastOne, " or ")))
 			}
 			if len(r.AllDone) > 0 {
-				parts = append(parts, fmt.Sprintf("every %s item is done", joinKinds(r.AllDone, " and ")))
+				parts = append(parts, fmt.Sprintf("every %s item is done or cancelled", joinKinds(r.AllDone, " and ")))
 			}
 			if r.NoBlocked {
 				parts = append(parts, "no item is blocked")

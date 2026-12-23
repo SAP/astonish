@@ -375,7 +375,12 @@ func prepareCodeCloudSandbox(ctx context.Context, req api.StudioChatRuntimeReque
 	}
 	cgCtx, cgCancel := context.WithTimeout(ctx, codeCloudCodegraphTimeout)
 	defer cgCancel()
-	if notice := EnsureCodegraphInSandbox(cgCtx, backend, req.SessionID, workspace, nil); notice != "" {
+	// The index lives in the container that owns this session. A Factory
+	// role session is an alias of the main session's client and has no
+	// container of its own, so the backend must be addressed by the
+	// owner's id, not the role's.
+	owner := sandbox.CanonicalSessionID(client, req.SessionID)
+	if notice := EnsureCodegraphInSandbox(cgCtx, backend, owner, workspace, nil); notice != "" {
 		return []string{notice}
 	}
 	return nil

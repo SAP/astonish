@@ -65,6 +65,17 @@ type RoleState struct {
 	Turns     int        `json:"turns"`
 }
 
+// RunOwner is the user a run acts for, and the tenant it belongs to.
+type RunOwner struct {
+	UserID   string `json:"userId"`
+	OrgSlug  string `json:"orgSlug,omitempty"`
+	TeamSlug string `json:"teamSlug,omitempty"`
+}
+
+// MaxRecoveries is how many times one handoff is re-run after being cut off
+// by a server restart before it fails.
+const MaxRecoveries = 2
+
 // Run is one request carried through a frozen pack.
 type Run struct {
 	Version     int    `json:"version"`
@@ -95,8 +106,20 @@ type Run struct {
 	// OrchTurns counts Orchestrator turns the driver started.
 	OrchTurns int `json:"orchTurns"`
 	// OrchPending asks the driver for an Orchestrator turn (a new request).
-	OrchPending bool      `json:"orchPending,omitempty"`
-	Status      RunStatus `json:"status"`
+	OrchPending bool `json:"orchPending,omitempty"`
+	// OrchActive is set while an Orchestrator turn runs. Its inputs (the
+	// results, inbox entries and notices it was given) are consumed only
+	// when it ends, so a turn cut off by a restart is repeated with them.
+	OrchActive      bool     `json:"orchActive,omitempty"`
+	OrchSeenPending []string `json:"orchSeenPending,omitempty"`
+	OrchInboxN      int      `json:"orchInboxN,omitempty"`
+	OrchNoticesN    int      `json:"orchNoticesN,omitempty"`
+	// Owner is who started the run; recovery continues it as this user.
+	Owner *RunOwner `json:"owner,omitempty"`
+	// RecoveredAt and Recoveries record recoveries after server restarts.
+	RecoveredAt *time.Time `json:"recoveredAt,omitempty"`
+	Recoveries  int        `json:"recoveries,omitempty"`
+	Status      RunStatus  `json:"status"`
 
 	Items    []Item                `json:"items"`
 	Seq      map[KindID]int        `json:"seq"`
@@ -237,9 +260,10 @@ func (r *Run) revertRunning() {
 		if h.Status != HandoffRunning {
 			continue
 		}
+		// A submitted report (h.Pending) is kept: Recover applies it.
 		h.Status = HandoffPending
 		h.StartedAt = nil
-		h.Pending = nil
+		h.StopRequest, h.Progress = nil, nil
 		for _, id := range h.Items {
 			if it := r.Item(id); it != nil && it.Status == ItemActive {
 				it.Status = ItemAssigned
@@ -251,14 +275,130 @@ func (r *Run) revertRunning() {
 			rs.Status = RoleIdle
 		}
 	}
+	r.dropOrchTurn()
 }
 
-// Recover puts handoffs left running by a driver that is gone back to
-// pending (a new driver calls it before it starts work).
-func (r *Run) Recover() bool {
-	n := len(r.RunningHandoffs())
-	r.revertRunning()
-	return n > 0
+// BeginOrchTurn records the inputs an Orchestrator turn was given: the
+// finished handoffs it reports and how many inbox entries and notices it
+// shows. They are consumed by EndOrchTurn.
+func (r *Run) BeginOrchTurn(seen []string, inboxN, noticesN int) {
+	r.OrchActive = true
+	r.OrchSeenPending = append([]string(nil), seen...)
+	r.OrchInboxN, r.OrchNoticesN = inboxN, noticesN
+}
+
+// EndOrchTurn consumes the inputs of the Orchestrator turn that ended.
+func (r *Run) EndOrchTurn() {
+	if !r.OrchActive {
+		return
+	}
+	r.MarkSeen(r.OrchSeenPending)
+	r.Inbox = append([]string(nil), r.Inbox[min(r.OrchInboxN, len(r.Inbox)):]...)
+	r.Notices = append([]string(nil), r.Notices[min(r.OrchNoticesN, len(r.Notices)):]...)
+	r.dropOrchTurn()
+}
+
+// dropOrchTurn forgets an Orchestrator turn without consuming its inputs.
+func (r *Run) dropOrchTurn() {
+	r.OrchActive = false
+	r.OrchSeenPending = nil
+	r.OrchInboxN, r.OrchNoticesN = 0, 0
+}
+
+// RecoverReport says what Recover did.
+type RecoverReport struct {
+	Applied      []string `json:"applied,omitempty"`
+	Restarted    []string `json:"restarted,omitempty"`
+	Failed       []string `json:"failed,omitempty"`
+	Interrupted  []string `json:"interrupted,omitempty"`
+	OrchRepeated bool     `json:"orchRepeated,omitempty"`
+}
+
+// Any reports whether Recover changed anything.
+func (rr RecoverReport) Any() bool {
+	return len(rr.Applied)+len(rr.Restarted)+len(rr.Failed)+len(rr.Interrupted) > 0 || rr.OrchRepeated
+}
+
+// Recover repairs a run whose driver is gone (a server restart). A handoff
+// whose role already submitted its report gets the report applied; one cut
+// off mid-turn goes back to pending, flagged Interrupted, unless it was cut
+// off MaxRecoveries times already, in which case it fails. An Orchestrator
+// turn that was running is repeated with the inputs it had. Every change
+// becomes a notice for the next Orchestrator turn.
+func (r *Run) Recover(now time.Time) RecoverReport {
+	r.normalize()
+	var rep RecoverReport
+	name := func(h *Handoff) string { return fmt.Sprintf("%s (%s)", h.ID, r.Pack.RoleName(h.Role)) }
+	for i := range r.Handoffs {
+		h := &r.Handoffs[i]
+		switch {
+		case h.Pending != nil && (h.Status == HandoffRunning || h.Status == HandoffPending):
+			// The report was submitted before the restart (or a pause):
+			// apply it instead of redoing the work.
+			h.Status = HandoffRunning
+			if h.Attempt == 0 {
+				h.Attempt = 1
+			}
+			if _, err := r.FinishHandoff(h.ID, h.Attempt, "", now); err != nil {
+				_ = r.FailHandoff(h.ID, "the report could not be applied after a restart: "+err.Error(), now)
+				rep.Failed = append(rep.Failed, h.ID)
+				r.Notices = append(r.Notices, name(h)+" failed: its report could not be applied after a server restart: "+err.Error())
+				continue
+			}
+			rep.Applied = append(rep.Applied, h.ID)
+			r.Notices = append(r.Notices, name(h)+" had finished before the server restart; its report was applied")
+		case h.Status != HandoffRunning:
+		case h.StopRequest != nil:
+			// The Orchestrator asked to interrupt this turn before the
+			// restart: honor it instead of restarting the turn. If that
+			// fails, never leave the handoff running without a driver.
+			_, err := r.ApplyInterrupt(h.ID, h.Attempt, now)
+			if err == nil && h.Status != HandoffRunning {
+				rep.Interrupted = append(rep.Interrupted, h.ID)
+			} else if h.Status == HandoffRunning {
+				why := "no state change"
+				if err != nil {
+					why = err.Error()
+				}
+				_ = r.FailHandoff(h.ID, "the Orchestrator's interrupt could not be applied after a server restart: "+why, now)
+				rep.Failed = append(rep.Failed, h.ID)
+				r.Notices = append(r.Notices, name(h)+" failed: the interrupt could not be applied after a server restart")
+			}
+		case h.Recoveries >= MaxRecoveries:
+			_ = r.FailHandoff(h.ID, "interrupted repeatedly by server restarts", now)
+			rep.Failed = append(rep.Failed, h.ID)
+			r.Notices = append(r.Notices, name(h)+" failed: interrupted repeatedly by server restarts")
+		default:
+			h.Status, h.StartedAt = HandoffPending, nil
+			h.Interrupted = true
+			h.Recoveries++
+			for _, id := range h.Items {
+				if it := r.Item(id); it != nil && it.Status == ItemActive {
+					it.Status, it.UpdatedAt = ItemAssigned, now
+				}
+			}
+			rep.Restarted = append(rep.Restarted, h.ID)
+			r.Notices = append(r.Notices, fmt.Sprintf("%s was interrupted by a server restart and restarted (attempt %d); do not assign it again", name(h), h.Attempt+1))
+		}
+	}
+	for _, rs := range r.Roles {
+		if rs.Status == RoleRunning {
+			rs.Status = RoleIdle
+		}
+	}
+	if r.OrchActive {
+		r.dropOrchTurn()
+		r.OrchPending = true
+		rep.OrchRepeated = true
+		r.Notices = append(r.Notices, "The previous Orchestrator turn was interrupted by a server restart and is repeated")
+	}
+	if rep.Any() {
+		t := now
+		r.RecoveredAt = &t
+		r.Recoveries++
+		r.UpdatedAt = now
+	}
+	return rep
 }
 
 // Pause stops a running (or waiting) run; running handoffs re-run later.
@@ -272,12 +412,14 @@ func (r *Run) Pause() error {
 	return nil
 }
 
-// Interrupt marks a running run whose driver died.
-func (r *Run) Interrupt() error {
+// Interrupt marks a running run whose driver died; reason (optional) says
+// why it cannot continue by itself.
+func (r *Run) Interrupt(reason string) error {
 	if r.Status != RunRunning {
 		return ErrInvalidTransition
 	}
 	r.Status = RunInterrupted
+	r.Error = reason
 	r.revertRunning()
 	r.Epoch++
 	return nil
@@ -289,6 +431,7 @@ func (r *Run) Resume() error {
 		return ErrInvalidTransition
 	}
 	r.Status = RunRunning
+	r.Error = ""
 	r.Epoch++
 	return nil
 }

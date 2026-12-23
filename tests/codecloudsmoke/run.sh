@@ -159,11 +159,101 @@ if [ -d "$USER_CONFIG_DIR/models" ]; then
 fi
 LOG="$STATE_DIR/config/astonish/logs/daemon.log"
 
-XDG_CONFIG_HOME="$STATE_DIR/config" ASTONISH_DATA_DIR="$STATE_DIR/data" \
-  "$BIN" daemon run --port "$PORT" >"${TMPDIR:-/tmp}/astonish-codecloud.out" 2>&1 &
-DAEMON_PID=$!
+# Test-only process-run recovery timing for the restart checks (restart and
+# ui-process stages): short leases and sweeps. The lease is renewed every
+# third of its TTL, so a driver loses it only after a stall of ~10 s on the
+# single smoke daemon (which then takes the run back itself).
+case ",${STAGES}," in
+  *,all,*|*,restart,*|*,ui-process,*)
+    export ASTONISH_CODE_PROCESS_LEASE_TTL="${ASTONISH_CODE_PROCESS_LEASE_TTL:-10s}"
+    export ASTONISH_CODE_PROCESS_RECOVER_INTERVAL="${ASTONISH_CODE_PROCESS_RECOVER_INTERVAL:-2s}"
+    ;;
+esac
+
+PID_FILE="$STATE_DIR/daemon.pid"
+# start_daemon [VAR=value ...] starts the throwaway daemon (in the
+# background) with extra environment and records its PID.
+start_daemon() {
+  env XDG_CONFIG_HOME="$STATE_DIR/config" ASTONISH_DATA_DIR="$STATE_DIR/data" "$@" \
+    "$BIN" daemon run --port "$PORT" >>"${TMPDIR:-/tmp}/astonish-codecloud.out" 2>&1 &
+  echo $! >"$PID_FILE"
+}
+daemon_pid() { cat "$PID_FILE" 2>/dev/null || true; }
+wait_daemon_up() {
+  for _ in $(seq 1 90); do
+    if [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://localhost:${PORT}/api/sandbox/status")" = "200" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+: >"${TMPDIR:-/tmp}/astonish-codecloud.out"
+start_daemon
+DAEMON_PID="$(daemon_pid)"
+
+# Restart watcher (restart stage): the harness writes a mode to
+# $ASTONISH_CC_RESTART_DIR/restart.req; the watcher kills the daemon with
+# kill -9, restarts it and writes restart.done ("ok" or "failed: ...").
+#   kill9               restart as before (the recovery sweep continues runs)
+#   kill9-nosweep       restart with the recovery sweep disabled
+#   kill9-crash:<role>  restart so the process exits right after <role>'s
+#                       next report is saved, then restart again normally
+RESTART_DIR="$STATE_DIR/restart"
+mkdir -p "$RESTART_DIR"
+export ASTONISH_CC_RESTART_DIR="$RESTART_DIR"
+restart_watcher() {
+  while :; do
+    if [ -f "$RESTART_DIR/restart.req" ]; then
+      mode="$(cat "$RESTART_DIR/restart.req")"
+      rm -f "$RESTART_DIR/restart.req" "$RESTART_DIR/restart.done"
+      pid="$(daemon_pid)"
+      kill -9 "$pid" 2>/dev/null || true
+      # Wait until the port is free (the killed process may stay a zombie
+      # of another shell for a moment).
+      for _ in $(seq 1 100); do
+        curl -s -m 1 -o /dev/null "http://localhost:${PORT}/api/sandbox/status" || break
+        sleep 0.1
+      done
+      result="ok"
+      case "$mode" in
+        kill9) start_daemon ;;
+        kill9-nosweep) start_daemon ASTONISH_CODE_PROCESS_RECOVER_INTERVAL=0 ;;
+        kill9-crash:*)
+          start_daemon ASTONISH_CODE_PROCESS_TEST_CRASH_AFTER_REPORT="${mode#kill9-crash:}"
+          if wait_daemon_up; then
+            echo "crash-armed" >"$RESTART_DIR/restart.armed"
+            cpid="$(daemon_pid)"
+            # The armed daemon exits (code 3) once the report is saved.
+            code=0
+            wait "$cpid" || code=$?
+            echo "$code" >"$RESTART_DIR/restart.exit"
+            if [ "$code" != "3" ]; then
+              result="failed: the armed daemon exited with $code"
+            fi
+            start_daemon
+          else
+            result="failed: the armed daemon did not start"
+          fi
+          ;;
+        *) result="failed: unknown mode $mode"; start_daemon ;;
+      esac
+      if ! wait_daemon_up; then
+        result="failed: the daemon did not come back"
+      fi
+      echo "$result" >"$RESTART_DIR/restart.done"
+    fi
+    sleep 0.2
+  done
+}
+restart_watcher &
+WATCHER_PID=$!
+
 cleanup() {
   status=$?
+  kill "$WATCHER_PID" 2>/dev/null || true
+  DAEMON_PID="$(daemon_pid)"
   kill "$DAEMON_PID" 2>/dev/null || true
   wait "$DAEMON_PID" 2>/dev/null || true
   if [ -n "$FAKEGH_PID" ]; then

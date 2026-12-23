@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,5 +208,19 @@ func TestEnsureCodegraphInSandbox_InitFailureReturnsNotice(t *testing.T) {
 	}
 	if len(messages) != 1 || !strings.Contains(messages[0], "Indexing") {
 		t.Fatalf("progress = %v, want single indexing message", messages)
+	}
+}
+
+// TestEnsureCodegraphInSandbox_UnreachableIsNotInitFailure: when the backend
+// refuses the command, the notice says the command could not run, not that
+// `codegraph init` failed.
+func TestEnsureCodegraphInSandbox_UnreachableIsNotInitFailure(t *testing.T) {
+	m := newCodegraphMockSession(t)
+	m.ExecResultFn = func(string, sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		return nil, errors.New(`sandbox/docker: session "role" is not registered`)
+	}
+	notice := EnsureCodegraphInSandbox(context.Background(), m, "cg", "/root/workspace", nil)
+	if strings.Contains(notice, "init failed") || !strings.Contains(notice, "could not run") || strings.Contains(notice, "not registered") {
+		t.Fatalf("notice = %q", notice)
 	}
 }

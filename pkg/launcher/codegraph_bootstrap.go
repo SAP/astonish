@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,12 @@ const codegraphStillIndexingNotice = "The code index for this project is still b
 const codegraphInitFailedNotice = "codegraph index is not available for this project " +
 	"(npx @colbymchenry/codegraph init failed). " +
 	"codegraph_explore will not be usable — call `gplan_gaps` immediately to skip to the GAP phase."
+
+// codegraphUnreachableNotice is emitted when `codegraph init` could not be
+// run at all (for example the session container refused the command), as
+// opposed to running and failing.
+const codegraphUnreachableNotice = "codegraph index could not be checked or built (the indexing command could not run). " +
+	"codegraph_explore may not be usable — call `gplan_gaps` immediately to skip to the GAP phase."
 
 // codegraphExecutor abstracts where the codegraph index lives and how it is
 // built: on the host filesystem (local code mode) or inside a sandbox
@@ -205,6 +212,15 @@ func ensureCodegraphWith(ctx context.Context, ex codegraphExecutor, dir string, 
 		detail := strings.TrimSpace(out)
 		if detail != "" {
 			return codegraphInitFailedNotice + " (detail: " + detail + ")"
+		}
+		var exitErr *codegraphExitError
+		var procErr *exec.ExitError
+		if !errors.As(err, &exitErr) && !errors.As(err, &procErr) {
+			// init never ran (e.g. the container refused the command): say
+			// so instead of reporting an init failure.
+			// The model only gets the notice; the error stays in the log.
+			slog.Warn("codegraph index check could not run", "dir", dir, "error", err)
+			return codegraphUnreachableNotice
 		}
 		return codegraphInitFailedNotice
 	}

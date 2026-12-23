@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,6 +64,15 @@ type CodeProcessItemView struct {
 	Loops   int               `json:"loops"`
 	Answer  string            `json:"answer,omitempty"`
 	Verdict string            `json:"verdict,omitempty"`
+	// Interrupts counts Orchestrator interrupts of the item's handoffs.
+	Interrupts int `json:"interrupts,omitempty"`
+}
+
+// CodeProcessProgressView is the latest sample of a running role turn.
+type CodeProcessProgressView struct {
+	Actions   []string  `json:"actions"`
+	Changes   string    `json:"changes,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 type CodeProcessRoleView struct {
@@ -85,6 +95,19 @@ type CodeProcessHandoffView struct {
 	Summary   string     `json:"summary,omitempty"`
 	Error     string     `json:"error,omitempty"`
 	Created   []string   `json:"created,omitempty"`
+	// Interrupted: the last attempt was cut off by a server restart and the
+	// handoff re-runs; Recoveries counts such restarts.
+	Interrupted bool `json:"interrupted,omitempty"`
+	Recoveries  int  `json:"recoveries,omitempty"`
+	// ElapsedSeconds and Progress describe a running turn. Redirect is the
+	// Orchestrator's pending correction, Redirects how often it redirected
+	// this handoff, StopRequested the mode of an interrupt not applied yet.
+	ElapsedSeconds int                      `json:"elapsedSeconds,omitempty"`
+	Progress       *CodeProcessProgressView `json:"progress,omitempty"`
+	Redirects      int                      `json:"redirects,omitempty"`
+	Redirect       string                   `json:"redirect,omitempty"`
+	StopRequested  string                   `json:"stopRequested,omitempty"`
+	StopReason     string                   `json:"stopReason,omitempty"`
 }
 
 type CodeProcessRunView struct {
@@ -114,6 +137,12 @@ type CodeProcessRunView struct {
 	StartedAt   time.Time                      `json:"startedAt"`
 	UpdatedAt   time.Time                      `json:"updatedAt"`
 	FinishedAt  *time.Time                     `json:"finishedAt,omitempty"`
+	// RecoveredAt / Recoveries: the run was continued after a server
+	// restart. InterruptReason says why an interrupted run cannot continue
+	// by itself.
+	RecoveredAt     *time.Time `json:"recoveredAt,omitempty"`
+	Recoveries      int        `json:"recoveries,omitempty"`
+	InterruptReason string     `json:"interruptReason,omitempty"`
 }
 
 type CodeProcessHistoryItem struct {
@@ -179,6 +208,10 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		Handoffs: []CodeProcessHandoffView{}, LastRefusal: run.LastRefusal, Refusals: append([]process.RuleError{}, run.Refusals...),
 		Inbox: len(run.Inbox), OrchTurns: run.OrchTurns, Usage: run.Usage, Error: run.Error, PRURL: run.PRURL,
 		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
+		RecoveredAt: run.RecoveredAt, Recoveries: run.Recoveries,
+	}
+	if run.Status == process.RunInterrupted {
+		v.InterruptReason = run.Error
 	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
 		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack)}
@@ -191,7 +224,8 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	}
 	for _, it := range run.Items {
 		iv := CodeProcessItemView{ID: it.ID, Kind: string(it.Kind), Title: it.Title, Detail: it.Detail, Owner: string(it.Owner),
-			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict)}
+			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict),
+			Interrupts: it.Interrupts}
 		for _, d := range it.Docs {
 			p := run.FeatureDir + "/" + d
 			f := CodeProcessFile{Path: p}
@@ -210,7 +244,18 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	}
 	for _, h := range run.Handoffs {
 		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Status: string(h.Status), Attempt: h.Attempt,
-			At: h.At, StartedAt: h.StartedAt, EndedAt: h.EndedAt, Error: h.Error, Created: h.Created}
+			At: h.At, StartedAt: h.StartedAt, EndedAt: h.EndedAt, Error: h.Error, Created: h.Created,
+			Interrupted: h.Interrupted, Recoveries: h.Recoveries, Redirects: h.Redirects, Redirect: h.Redirect}
+		if h.Status == process.HandoffRunning && h.StartedAt != nil {
+			hv.ElapsedSeconds = int(time.Since(*h.StartedAt).Seconds())
+		}
+		if p := h.Progress; p != nil {
+			hv.Progress = &CodeProcessProgressView{Actions: append([]string{}, p.Actions...), Changes: p.Changes, UpdatedAt: p.UpdatedAt}
+		}
+		if h.StopRequest != nil {
+			hv.StopRequested = string(h.StopRequest.Mode)
+			hv.StopReason = h.StopRequest.Reason
+		}
 		if h.Report != nil {
 			hv.Report, hv.Summary = string(h.Report.Status), codeClip(h.Report.Summary, 500)
 		}
@@ -230,6 +275,45 @@ func registerCodeProcessRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/process/continue", CodeProcessContinueHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/code/sessions/{id}/process/cancel", CodeProcessCancelHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/code/process/packs", CodeProcessPacksHandler).Methods(http.MethodGet)
+	if codeTestRoutesEnabled() {
+		// Test-only stand-in for the Orchestrator's process_interrupt tool.
+		router.HandleFunc("/api/code/sessions/{id}/process/_interrupt", CodeProcessTestInterruptHandler).Methods(http.MethodPost)
+	}
+}
+
+// CodeProcessTestInterruptHandler handles POST .../process/_interrupt (test
+// routes only): the same operation as the process_interrupt tool.
+func CodeProcessTestInterruptHandler(w http.ResponseWriter, r *http.Request) {
+	if !codeTestRoutesEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Handoff string `json:"handoff"`
+		Mode    string `json:"mode"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil || body.Handoff == "" {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if c.ps == nil {
+		respondError(w, http.StatusConflict, "no process run in this session")
+		return
+	}
+	refusal, err := codeOpInterrupt(r.Context(), c.ps, c.meta.ID, body.Handoff, body.Mode, body.Reason)
+	switch {
+	case err != nil:
+		respondError(w, http.StatusConflict, err.Error())
+	case refusal != nil:
+		respondJSON(w, http.StatusConflict, codeRefusalResult(refusal))
+	default:
+		codeRespondProcess(w, r, c)
+	}
 }
 
 // CodeProcessPacksHandler handles GET /api/code/process/packs: the packs a
@@ -478,6 +562,13 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
 	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
 	run.OrchPending = true
+	// The owner lets a server continue the run after its pod died
+	// (code_process_recover.go).
+	owner := &process.RunOwner{UserID: effectiveUserID(r)}
+	if tc := store.TenantContextFrom(r.Context()); tc != nil {
+		owner.OrgSlug, owner.TeamSlug = tc.OrgSlug, tc.TeamSlug
+	}
+	run.Owner = owner
 	if prev != nil {
 		codeCarryOver(prev, run)
 	}
@@ -556,6 +647,10 @@ func CodeProcessInputHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "no process run in this session")
 		return
 	}
+	// A lease taken to recover a driverless run is kept until the driver
+	// below starts (or released when none does).
+	_, held := codeRecoverStaleRunHeld(r.Context(), c.ps, c.meta.ID)
+	defer held.release()
 	full, closed := false, false
 	run, _, err := codeUpdateRun(r.Context(), c.ps, c.meta.ID, func(run *process.Run) (bool, error) {
 		full, closed = false, false
@@ -582,8 +677,8 @@ func CodeProcessInputHandler(w http.ResponseWriter, r *http.Request) {
 	case full:
 		respondError(w, http.StatusRequestEntityTooLarge, "too many queued inputs")
 	default:
-		if run.Status == process.RunRunning && c.running {
-			codeStartDriver(r, c.meta.ID)
+		if run.Status == process.RunRunning && c.running && codeStartDriver(r, c.meta.ID) {
+			held.handOver() // the driver holds the lease now
 		}
 		respondJSON(w, http.StatusOK, map[string]any{"queued": len(run.Inbox)})
 	}
@@ -626,20 +721,34 @@ func codeResumeProcessRun(r *http.Request, sessionID string) (*process.Run, erro
 		return nil, nil
 	}
 	resumed := false
+	// Taking the lease does not change the run's CAS revision, so a lease
+	// check inside the update could pass after another pod took the run
+	// over. Take the lease first instead; the driver started below keeps it.
+	leased := codeTakeStaleLease(r.Context(), ps, sessionID)
 	run, _, err := codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
 		resumed = false
+		now := time.Now()
 		if run.Status == process.RunRunning {
-			rec, err := ps.GetProcess(r.Context(), sessionID)
-			if err != nil || codeLeaseLive(rec, time.Now()) {
-				return false, err
+			// A running run whose driver died: recover it in place, under
+			// the lease taken below (a live lease means a driver runs it).
+			if !leased {
+				return false, nil
 			}
-			_ = run.Interrupt()
+			run.Recover(now)
+			resumed = true
+			return true, nil
 		}
-		resumed = run.Resume() == nil
-		return resumed, nil
+		if run.Resume() != nil {
+			return false, nil
+		}
+		run.Recover(now)
+		resumed = true
+		return true, nil
 	})
 	if err == nil && resumed {
 		codeStartDriver(r, sessionID)
+	} else if leased {
+		_ = ps.ReleaseProcessLease(context.WithoutCancel(r.Context()), sessionID, codeProcessOwner)
 	}
 	return run, err
 }
@@ -725,7 +834,16 @@ func codeRespondProcess(w http.ResponseWriter, r *http.Request, c *codeProcessCt
 // driver lease.
 func codeProcessBlocksIdle(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
 	run, rec, err := codeLoadRun(ctx, ps, sessionID)
-	return err == nil && run != nil && run.Status == process.RunRunning && codeLeaseLive(rec, time.Now())
+	if err != nil || run == nil || run.Status != process.RunRunning {
+		return false
+	}
+	now := time.Now()
+	if codeLeaseLive(rec, now) {
+		return true
+	}
+	// A run whose driver just died is about to be recovered by the sweep:
+	// do not pause its container meanwhile.
+	return rec != nil && rec.LeaseUntil != nil && now.Sub(*rec.LeaseUntil) < 2*codeProcessLeaseTTL
 }
 
 // codeSessionProcessSummary reports a session's non-terminal run (nil when
@@ -736,6 +854,9 @@ func codeSessionProcessSummary(ctx context.Context, ps store.CodeProjectStore, s
 		return nil
 	}
 	sum := &CodeSessionProcessSummary{Status: string(codeEffectiveStatus(run, rec, time.Now())), Open: run.OpenItems(), Total: len(run.Items)}
+	if run.Status == process.RunInterrupted {
+		sum.Reason = run.Error
+	}
 	for _, it := range run.Items {
 		if it.Status == process.ItemDone {
 			sum.Done++
@@ -778,48 +899,182 @@ func codeProcessBeforeUserTurn(r *http.Request, sessionID string) func() {
 	if _, isRole := codeRoleMain(r, sessionID); isRole {
 		return nil
 	}
+	// A running run whose driver died is recovered first, so this turn
+	// sees the real board (and the recovery notices), not stale "active"
+	// work. The lease taken for that is kept for the whole turn (no other
+	// pod's sweep may start an Orchestrator turn in this session meanwhile)
+	// and handed to the driver that starts after it (codeProcessAfterUserTurn).
+	_, held := codeRecoverStaleRunHeld(r.Context(), ps, sessionID)
+	codeParkUserTurnLease(sessionID, held)
 	epoch, reopened := 0, false
 	_, _, _ = codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
 		reopened = run.Reopen() == nil
 		epoch = run.Epoch
 		return reopened, nil
 	})
-	if !reopened {
+	if !reopened && held == nil {
 		return nil
 	}
 	ctx := context.WithoutCancel(r.Context())
 	return func() {
-		_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
-			return run.RevertReopen(epoch, time.Now()) == nil, nil
-		})
+		// The turn was rejected before it started: give the lease up.
+		codeClaimUserTurnLease(sessionID).release()
+		if reopened {
+			_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
+				return run.RevertReopen(epoch, time.Now()) == nil, nil
+			})
+		}
 	}
 }
 
 // codeProcessAfterUserTurn restarts the driver, with this user request's
 // context, once the user's own turn in a session with an open run ends.
 func codeProcessAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner) {
+	// The lease a recovery before this turn took (if any) stays held until
+	// the driver below takes it over, or is released when none starts.
+	held := codeClaimUserTurnLease(sessionID)
 	if _, server := codeTurnRoleFrom(r.Context()); server || runner == nil {
+		held.release()
 		return
 	}
 	ps := codeProjectStore(r)
 	run, _, err := codeLoadRun(r.Context(), ps, sessionID)
 	if err != nil || run == nil || !run.Status.Open() {
+		held.release()
 		return
 	}
 	tc := newCodeTurnContext(r)
 	go func() {
+		defer held.release() // no-op once handed over
 		for !runner.IsDone() {
 			time.Sleep(100 * time.Millisecond)
 		}
-		cur, _, err := codeUpdateRun(tc.ctx, ps, sessionID, func(cur *process.Run) (bool, error) {
+		// Wake a waiting run, or drive a running one whose driver died.
+		cur, rec, err := codeUpdateRun(tc.ctx, ps, sessionID, func(cur *process.Run) (bool, error) {
 			return cur.Wake() == nil, nil
 		})
 		if err != nil || cur == nil || cur.Status != process.RunRunning {
 			return
 		}
+		if rec != nil && codeLeaseLive(rec, time.Now()) && rec.LeaseOwner != codeProcessOwner {
+			return // another pod drives it
+		}
+		if codeShuttingDown() {
+			return
+		}
 		if err := ps.AcquireProcessLease(tc.ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
 			return
 		}
+		held.handOver()
 		codeDriveProcess(tc, sessionID)
 	}()
+}
+
+// codeRecoverStaleRun applies Recover to a running run whose lease is dead
+// (its driver died), without starting a driver. It reports whether it did.
+func codeRecoverStaleRun(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
+	recovered, held := codeRecoverStaleRunHeld(ctx, ps, sessionID)
+	held.release()
+	return recovered
+}
+
+// codeHeldLease is a run lease this process took outside a driver and keeps
+// renewed until it is handed to a driver (handOver) or given up (release).
+// Both are idempotent; a nil lease does nothing.
+type codeHeldLease struct {
+	once      sync.Once
+	ps        store.CodeProjectStore
+	sessionID string
+	stopHold  func()
+}
+
+func (h *codeHeldLease) end(release bool) {
+	if h == nil {
+		return
+	}
+	h.once.Do(func() {
+		h.stopHold()
+		if release {
+			_ = h.ps.ReleaseProcessLease(context.Background(), h.sessionID, codeProcessOwner)
+		}
+	})
+}
+
+// release gives the lease up so any pod's sweep can take the run.
+func (h *codeHeldLease) release() { h.end(true) }
+
+// handOver stops renewing; the driver that is about to start (same owner)
+// takes the lease over and releases it when it ends.
+func (h *codeHeldLease) handOver() { h.end(false) }
+
+// codeRecoverStaleRunHeld is codeRecoverStaleRun that keeps the lease it took
+// (renewed) instead of releasing it, so no pod's sweep drives the run until
+// the caller hands it to a driver. held is nil when no lease was taken.
+func codeRecoverStaleRunHeld(ctx context.Context, ps store.CodeProjectStore, sessionID string) (recovered bool, held *codeHeldLease) {
+	if ps == nil {
+		return false, nil
+	}
+	run, _, err := codeLoadRun(ctx, ps, sessionID)
+	if err != nil || run == nil || run.Status != process.RunRunning {
+		return false, nil
+	}
+	// The lease is taken before Recover (see codeResumeProcessRun): a pod
+	// that has just taken the run over keeps it, and its running turn is
+	// never reverted under it.
+	if !codeTakeStaleLease(ctx, ps, sessionID) {
+		return false, nil
+	}
+	bg := context.WithoutCancel(ctx)
+	_, stopHold := codeHoldLease(bg, ps, sessionID)
+	held = &codeHeldLease{ps: ps, sessionID: sessionID, stopHold: stopHold}
+	_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
+		recovered = false
+		if run.Status != process.RunRunning {
+			return false, nil
+		}
+		recovered = run.Recover(time.Now()).Any()
+		return recovered, nil
+	})
+	return recovered, held
+}
+
+// codeUserTurnLeases holds, per main session, the lease a user's turn took
+// when it found the run without a driver (codeProcessBeforeUserTurn). The
+// lease stays with this process for the whole turn, so no other pod's sweep
+// starts an Orchestrator turn in the same session meanwhile; the driver that
+// starts after the turn (codeProcessAfterUserTurn) takes it over.
+var (
+	codeUserTurnLeasesMu sync.Mutex
+	codeUserTurnLeases   = map[string]*codeHeldLease{}
+)
+
+func codeParkUserTurnLease(sessionID string, h *codeHeldLease) {
+	if h == nil {
+		return
+	}
+	codeUserTurnLeasesMu.Lock()
+	prev := codeUserTurnLeases[sessionID]
+	codeUserTurnLeases[sessionID] = h
+	codeUserTurnLeasesMu.Unlock()
+	prev.handOver() // the same lease, now renewed by h
+}
+
+// codeClaimUserTurnLease removes and returns the parked lease (or nil).
+func codeClaimUserTurnLease(sessionID string) *codeHeldLease {
+	codeUserTurnLeasesMu.Lock()
+	defer codeUserTurnLeasesMu.Unlock()
+	h := codeUserTurnLeases[sessionID]
+	delete(codeUserTurnLeases, sessionID)
+	return h
+}
+
+// codeTakeStaleLease takes a running run's lease for this process when no
+// driver holds it (free or expired). A live lease, including one this
+// process holds for its own driver, means the run is being driven.
+func codeTakeStaleLease(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
+	rec, err := ps.GetProcess(ctx, sessionID)
+	if err != nil || rec == nil || codeLeaseLive(rec, time.Now()) {
+		return false
+	}
+	return ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)) == nil
 }

@@ -179,6 +179,8 @@ rules:
     capability: writes_code
   - type: loop_limit
     kind: CODE
+  - type: interrupt_limit
+    max: 2
   - type: deliver_requires
     all_done: [CODE, BUG]
     at_least_one: [CODE, BUG]
@@ -224,3 +226,14 @@ playbook: |
   - Follow-up messages from the user come to you. Decide whether they need
     refined requirements, a design change, or only a bug fix, and route
     them with the same tools.
+
+  When to interrupt a working agent:
+  - Check process_status first: how long the agent has been working, its
+    latest actions and the files it changed.
+  - Use process_interrupt with mode "redirect" when the direction is wrong:
+    a misread or changed requirement, an approach that contradicts the
+    architecture, or work that was superseded. Give the correction as the
+    reason; the agent continues from the workspace with it.
+  - Use mode "stop" when the work is no longer needed at all.
+  - When the work only needs additions or small corrections, let the agent
+    finish and create a follow-up item instead of interrupting it.

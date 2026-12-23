@@ -107,10 +107,113 @@ func uiProcessStage(h *harness) error {
 		return h.fail("ui-process-delivered-link", fmt.Errorf("delivered text %q", txt))
 	}
 	h.pass("ui-process-delivered-link")
+	if err := h.uiRecoveredBanner(page); err != nil {
+		return err
+	}
+	if err := h.uiAgentProgress(page); err != nil {
+		return err
+	}
 	if err := h.uiCustomPackSelector(page); err != nil {
 		return err
 	}
 	return h.uiProcessProjectPR(page)
+}
+
+// uiRecoveredBanner kills the daemon with kill -9 during a run opened in
+// the browser: once the server continued and delivered it, the Process tab
+// says it was recovered after a server restart.
+func (h *harness) uiRecoveredBanner(page *rod.Page) error {
+	const step = "ui-process-recovered-banner"
+	if os.Getenv("ASTONISH_CC_RESTART_DIR") == "" {
+		h.skip(step, "ASTONISH_CC_RESTART_DIR not set")
+		return nil
+	}
+	s, err := h.createSession("ui recovered banner")
+	if err != nil {
+		return h.fail(step, err)
+	}
+	h.created[s.ID] = true
+	defer func() { _, _ = h.deleteSession(s.ID) }()
+	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
+		return h.fail(step, err)
+	}
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a contact page", "scripted": true, "script": restartScript}); code != http.StatusAccepted {
+		return h.fail(step, fmt.Errorf("start: HTTP %d %s", code, data))
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/code/s/' + encodeURIComponent(id); return 1 }`, s.ID); err != nil {
+		return h.fail(step, err)
+	}
+	if _, err := h.waitProcess(s.ID, 120*time.Second, func(r *smokeProcessRun) bool {
+		return len(r.Handoffs) > 0 && r.Handoffs[0].Status == "running"
+	}); err != nil {
+		return h.fail(step, err)
+	}
+	if err := h.requestRestart("kill9", 120*time.Second); err != nil {
+		return h.fail(step, err)
+	}
+	if _, err := h.waitProcess(s.ID, 240*time.Second, func(r *smokeProcessRun) bool { return r.Status == "delivered" }); err != nil {
+		return h.fail(step, err)
+	}
+	banner := `(()=>{const tab=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim().startsWith('Process'));if(tab)tab.click();const b=document.querySelector('[data-testid="process-recovered"]');return b&&b.innerText.includes('Recovered after a server restart')?'ok':''})()`
+	if _, err := waitJS(page, 90*time.Second, banner); err != nil {
+		// The page may hold a connection to the killed daemon: reload once.
+		_ = page.Reload()
+		if _, err := waitJS(page, 60*time.Second, banner); err != nil {
+			txt, _ := page.Eval(`() => (document.querySelector('[data-testid="process-pane"]')?.innerText || 'no pane').slice(0, 600)`)
+			return h.fail(step, fmt.Errorf("%w; pane=%v", err, txt))
+		}
+	}
+	h.pass(step)
+	return nil
+}
+
+// uiAgentProgress opens a run whose Developer works for a while: the
+// Process tab's roles strip shows "working · <time>", and once the
+// Orchestrator's interrupt (the test route) stops it, the item shows
+// "stopping…" or the run leaves running.
+func (h *harness) uiAgentProgress(page *rod.Page) error {
+	const step = "ui-process-agent-progress"
+	s, err := h.createSession("ui agent progress")
+	if err != nil {
+		return h.fail(step, err)
+	}
+	h.created[s.ID] = true
+	defer func() { _, _ = h.deleteSession(s.ID) }()
+	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
+		return h.fail(step, err)
+	}
+	script := json.RawMessage(strings.Replace(string(interruptScript), `"delay":"60s"`, `"delay":"30s"`, 1))
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a profile page", "scripted": true, "script": script}); code != http.StatusAccepted {
+		return h.fail(step, fmt.Errorf("start: HTTP %d %s", code, data))
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/code/s/' + encodeURIComponent(id); return 1 }`, s.ID); err != nil {
+		return h.fail(step, err)
+	}
+	run, err := h.waitProcess(s.ID, 120*time.Second, func(r *smokeProcessRun) bool {
+		d := devHandoff(r)
+		return d != nil && d.Status == "running"
+	})
+	if err != nil {
+		return h.fail(step, err)
+	}
+	working := `(()=>{const tab=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim().startsWith('Process'));if(tab)tab.click();const r=document.querySelector('[data-testid="process-role-status-dev"]');return r&&/working · (<1|\d+) min/.test(r.textContent)?r.textContent:''})()`
+	if _, err := waitJS(page, 60*time.Second, working); err != nil {
+		txt, _ := page.Eval(`() => (document.querySelector('[data-testid="process-roles"]')?.innerText || 'no roles').slice(0, 400)`)
+		return h.fail(step, fmt.Errorf("%w; roles=%v", err, txt))
+	}
+	dev := devHandoff(run)
+	if code, data := h.request2(http.MethodPost, "/api/code/sessions/"+s.ID+"/process/_interrupt", map[string]string{"handoff": dev.ID, "mode": "stop", "reason": "no longer needed"}); code != http.StatusOK {
+		return h.fail(step, fmt.Errorf("interrupt: HTTP %d %s", code, data))
+	}
+	// The stop takes effect within one poll, so the "stopping…" badge may
+	// be gone before the tab refreshes; then the item shows as blocked
+	// (stopped) or the run has left running.
+	stopping := `(()=>{if(document.querySelector('[data-testid="process-item-stopping"]'))return 'stopping';if(document.querySelector('[data-testid^="process-item-CODE"][data-status="blocked"]'))return 'blocked';const t=document.querySelector('[data-testid="process-pane"]')?.innerText||'';return /Waiting for your reply|Failed:/.test(t)?'ended':''})()`
+	if _, err := waitJS(page, 60*time.Second, stopping); err != nil {
+		return h.fail(step, err)
+	}
+	h.pass(step)
+	return nil
 }
 
 // uiCustomPackSelector opens a run of the test-only two-role pack: the

@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -190,5 +191,53 @@ func TestCodeCloudRuntimeRedactsProjectSecrets(t *testing.T) {
 	out := red.Redact("key=sk-live-1234567890abcdef line=\"client_secret\": \"cs-0987654321zyxw\"")
 	if strings.Contains(out, "sk-live-1234567890abcdef") || strings.Contains(out, "cs-0987654321zyxw") {
 		t.Fatalf("secret not redacted: %s", out)
+	}
+}
+
+// ownedClient is a pool client that belongs to another (owner) session, as
+// a Factory role session's alias of the main session's client does.
+type ownedClient struct {
+	catalogueClient
+	owner string
+}
+
+func (c *ownedClient) SandboxSessionID() string { return c.owner }
+
+// TestCodeCloudRuntimeRoleTurnChecksOwnerContainer: a role turn's session id
+// has no container of its own; the codegraph check must address the owner's
+// container, and so finds the index instead of reporting "init failed".
+func TestCodeCloudRuntimeRoleTurnChecksOwnerContainer(t *testing.T) {
+	f := newBotFactoryFixture(t)
+	cfg := &config.AppConfig{}
+	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopePersonal, AppConfig: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inputs.Close() })
+	backend := mock.New()
+	if _, err := backend.CreateSession(t.Context(), sandbox.SessionSpec{SessionID: "main-session", TemplateID: "base"}); err != nil {
+		t.Fatal(err)
+	}
+	backend.ExecResultFn = func(id string, _ sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		if id != "main-session" {
+			return nil, errors.New(`sandbox: session "` + id + `" is not registered`)
+		}
+		return &sandbox.ExecResult{ExitCode: 0}, nil // index present in the owner's container
+	}
+	pool := productionCapabilityPool{backend: backend, client: &ownedClient{owner: "main-session"}}
+	factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, ChatCatalogResources{Pool: pool}, nil)
+	ctx, _ := execution.WithPrincipal(t.Context(), f.req.Principal)
+	runtime, err := factory(ctx, api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: session.InMemoryService(), SessionID: "role-session", UserID: f.req.Principal.Subject, AppName: api.CodeCloudAppName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runtime.Cleanup)
+	if len(runtime.Notices) != 0 {
+		t.Fatalf("role turn got notices %v, want none (index exists in the owner's container)", runtime.Notices)
+	}
+	for _, call := range backend.ExecCalls() {
+		if call.SessionID != "main-session" {
+			t.Fatalf("codegraph exec addressed %q, want the owner main-session", call.SessionID)
+		}
 	}
 }

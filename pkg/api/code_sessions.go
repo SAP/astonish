@@ -65,6 +65,8 @@ type CodeSessionProcessSummary struct {
 	Open   int    `json:"open"`
 	Done   int    `json:"done"`
 	Total  int    `json:"total"`
+	// Reason says why an interrupted run cannot continue by itself.
+	Reason string `json:"reason,omitempty"`
 }
 
 type codeSessionMeta struct {

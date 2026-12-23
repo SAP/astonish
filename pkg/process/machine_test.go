@@ -98,7 +98,7 @@ func TestLifecycle(t *testing.T) {
 	if err := r.Resume(); err != nil || r.Status != RunRunning {
 		t.Fatal("resume")
 	}
-	if err := r.Interrupt(); err != nil || r.Resume() != nil {
+	if err := r.Interrupt(""); err != nil || r.Resume() != nil {
 		t.Fatal("interrupt/resume")
 	}
 	if err := r.WaitUser(); err != nil || r.Status != RunWaitingUser || r.Wake() != nil {

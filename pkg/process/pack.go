@@ -43,7 +43,13 @@ const (
 	RuleExclusive       RuleType = "exclusive"
 	RuleLoopLimit       RuleType = "loop_limit"
 	RuleDeliverRequires RuleType = "deliver_requires"
+	// RuleInterruptLimit caps how often the Orchestrator may interrupt an
+	// item's handoffs (Kind optional; Max, default DefaultMaxInterrupts).
+	RuleInterruptLimit RuleType = "interrupt_limit"
 )
+
+// DefaultMaxInterrupts is the interrupt_limit cap when a rule sets none.
+const DefaultMaxInterrupts = 2
 
 // RoleSpec is one agent of the team.
 type RoleSpec struct {
@@ -212,6 +218,14 @@ func (p *Pack) KindLabel(id KindID) string {
 		return k.Label
 	}
 	return string(id)
+}
+
+// InterruptMax is the effective cap of an interrupt_limit rule.
+func (p *Pack) InterruptMax(r *RuleSpec) int {
+	if r.Max > 0 {
+		return r.Max
+	}
+	return DefaultMaxInterrupts
 }
 
 // LoopMax is the effective cap of a loop_limit rule.
@@ -437,6 +451,13 @@ func (p *Pack) Validate() error {
 			}
 			if !k.Work {
 				return packErr(p.ID, path+".kind", "%q is not a work kind", r.Kind)
+			}
+			if r.Max < 0 {
+				return packErr(p.ID, path+".max", "must not be negative")
+			}
+		case RuleInterruptLimit:
+			if r.Kind != "" && kinds[r.Kind] == nil {
+				return packErr(p.ID, path+".kind", "unknown kind %q", r.Kind)
 			}
 			if r.Max < 0 {
 				return packErr(p.ID, path+".max", "must not be negative")

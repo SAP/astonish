@@ -129,7 +129,9 @@ func sandboxBrowserErrorTip(mgr *browser.Manager, err error, navURL string) stri
 		)
 	}
 
-	if sessionID != "" && !containerMatchesSession(container, sessionID) {
+	// Role and sub-agent sessions are aliases of the session that owns the
+	// container: compare with the session the alias resolves to.
+	if sessionID != "" && !containerMatchesSession(container, sessionID) && !containerMatchesSession(container, mgr.ResolveSessionID(sessionID)) {
 		return fmt.Sprintf(
 			"browser CDP is bound to container %q but the tool session is %q — "+
 				"Manager was stuck on a previous session; retry browser_navigate after session rebound "+

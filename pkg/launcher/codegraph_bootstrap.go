@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,7 +218,9 @@ func ensureCodegraphWith(ctx context.Context, ex codegraphExecutor, dir string, 
 		if !errors.As(err, &exitErr) && !errors.As(err, &procErr) {
 			// init never ran (e.g. the container refused the command): say
 			// so instead of reporting an init failure.
-			return codegraphUnreachableNotice + " (detail: " + err.Error() + ")"
+			// The model only gets the notice; the error stays in the log.
+			slog.Warn("codegraph index check could not run", "dir", dir, "error", err)
+			return codegraphUnreachableNotice
 		}
 		return codegraphInitFailedNotice
 	}

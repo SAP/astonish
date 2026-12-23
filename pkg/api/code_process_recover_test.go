@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,21 +174,20 @@ func recoverTestRequest(t *testing.T, ps *memCodeProjects, user string) *http.Re
 
 // stubRecovery swaps the session check, container and driver of
 // CodeProcessRecover; drives counts started drivers.
-func stubRecovery(t *testing.T, sessionOK bool, containerErr error) *int {
+func stubRecovery(t *testing.T, sessionOK bool, containerErr error) *atomic.Int64 {
 	t.Helper()
 	sc, rc, rd := codeRecoverSessionCheck, codeRecoverContainer, codeRecoverDrive
 	t.Cleanup(func() { codeRecoverSessionCheck, codeRecoverContainer, codeRecoverDrive = sc, rc, rd })
 	codeRecoverSessionCheck = func(*http.Request, string) (bool, error) { return sessionOK, nil }
 	codeRecoverContainer = func(*http.Request, string) error { return containerErr }
-	var mu sync.Mutex
-	drives := 0
-	codeRecoverDrive = func(codeTurnContext, string) { mu.Lock(); drives++; mu.Unlock() }
-	return &drives
+	drives := &atomic.Int64{}
+	codeRecoverDrive = func(codeTurnContext, string) { drives.Add(1) }
+	return drives
 }
 
-func waitDrives(drives *int, want int) bool {
+func waitDrives(drives *atomic.Int64, want int64) bool {
 	for i := 0; i < 100; i++ {
-		if *drives >= want {
+		if drives.Load() >= want {
 			return true
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -221,8 +221,8 @@ func TestRecoverRefusesNonOwner(t *testing.T) {
 		t.Fatalf("outcome %s", got)
 	}
 	run, _ := loadRun(t, ps)
-	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "recovery refused") || *drives != 0 {
-		t.Fatalf("status %s error %q drives %d", run.Status, run.Error, *drives)
+	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "recovery refused") || drives.Load() != 0 {
+		t.Fatalf("status %s error %q drives %d", run.Status, run.Error, drives.Load())
 	}
 }
 
@@ -234,8 +234,8 @@ func TestRecoverRefusesDeletedSession(t *testing.T) {
 		t.Fatalf("outcome %s", got)
 	}
 	run, rec := loadRun(t, ps)
-	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "no longer exists") || *drives != 0 || rec.LeaseOwner != "" {
-		t.Fatalf("status %s error %q drives %d lease %q", run.Status, run.Error, *drives, rec.LeaseOwner)
+	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "no longer exists") || drives.Load() != 0 || rec.LeaseOwner != "" {
+		t.Fatalf("status %s error %q drives %d lease %q", run.Status, run.Error, drives.Load(), rec.LeaseOwner)
 	}
 }
 
@@ -243,12 +243,21 @@ func TestRecoverContainerFailureInterrupts(t *testing.T) {
 	_, _, ps := newProcessTestEnv(t)
 	assignOne(t, ps)
 	drives := stubRecovery(t, true, errors.New("no capacity"))
-	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverFailed {
+	// The container comes back in the background (one slow container must
+	// not hold up the sweep), so the failure shows on the run afterwards.
+	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverRecovered {
 		t.Fatalf("outcome %s", got)
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if run, rec := loadRun(t, ps); run.Status == process.RunInterrupted && rec.LeaseOwner == "" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	run, rec := loadRun(t, ps)
-	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "no capacity") || *drives != 0 || rec.LeaseOwner != "" {
-		t.Fatalf("status %s error %q drives %d lease %q", run.Status, run.Error, *drives, rec.LeaseOwner)
+	if run.Status != process.RunInterrupted || !strings.Contains(run.Error, "no capacity") || drives.Load() != 0 || rec.LeaseOwner != "" {
+		t.Fatalf("status %s error %q drives %d lease %q", run.Status, run.Error, drives.Load(), rec.LeaseOwner)
 	}
 }
 
@@ -275,8 +284,8 @@ func TestRecoverSkipsLiveLeasePausedAndWaiting(t *testing.T) {
 			t.Fatalf("status %s: %s", func() process.RunStatus { run, _ := loadRun(t, ps); return run.Status }(), got)
 		}
 	}
-	if *drives != 0 {
-		t.Fatalf("drives %d", *drives)
+	if drives.Load() != 0 {
+		t.Fatalf("drives %d", drives.Load())
 	}
 }
 
@@ -390,7 +399,10 @@ func TestUserMessageRecoversStaleRun(t *testing.T) {
 	// The driver died: the user's turn sees the recovered board.
 	_ = ps.ReleaseProcessLease(context.Background(), "s1", "live-pod")
 	_ = codeProcessBeforeUserTurn(r, "s1")
-	run, _ := loadRun(t, ps)
+	run, rec := loadRun(t, ps)
+	if rec.LeaseOwner != "" {
+		t.Fatalf("recovery lease not released: %q", rec.LeaseOwner)
+	}
 	h := run.Handoffs[0]
 	if h.Status != process.HandoffPending || !h.Interrupted || run.Item("REQ-1").Status != process.ItemAssigned {
 		t.Fatalf("handoff %+v item %+v", h, run.Item("REQ-1"))
@@ -401,5 +413,28 @@ func TestUserMessageRecoversStaleRun(t *testing.T) {
 	}
 	if len(run.Notices) == 0 || !strings.Contains(strings.Join(run.Notices, "\n"), "interrupted by a server restart") {
 		t.Fatalf("notices %v", run.Notices)
+	}
+}
+
+// A run another pod took over (live lease) is never recovered by a user
+// request or Continue: its running turn is not reverted under that pod.
+func TestResumeLeavesTakenOverRunAlone(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	startCutOff(t, ps, nil)
+	saved := codeProjectStoreOverride
+	codeProjectStoreOverride = ps
+	t.Cleanup(func() { codeProjectStoreOverride = saved })
+	_ = ps.AcquireProcessLease(context.Background(), "s1", "other-pod", time.Now().Add(time.Minute))
+	r, _ := http.NewRequest(http.MethodPost, "/api/code/sessions/s1/process/continue", nil)
+	if _, err := codeResumeProcessRun(r, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if codeRecoverStaleRun(context.Background(), ps, "s1") {
+		t.Fatal("recovered a run another pod drives")
+	}
+	run, rec := loadRun(t, ps)
+	if h := run.Handoffs[0]; h.Status != process.HandoffRunning || h.Recoveries != 0 || rec.LeaseOwner != "other-pod" {
+		t.Fatalf("handoff %+v lease %q", h, rec.LeaseOwner)
 	}
 }

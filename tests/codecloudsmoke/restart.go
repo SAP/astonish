@@ -175,6 +175,8 @@ func (h *harness) restartUserMessageWakes() error {
 	if _, err := h.waitProcess(s.ID, 60*time.Second, func(r *smokeProcessRun) bool { return r.Status == "interrupted" }); err != nil {
 		return h.fail(step, err)
 	}
+	// A negative check: for a few sweep intervals (2 s each) nothing may
+	// move the run on its own.
 	time.Sleep(5 * time.Second)
 	if v, err := h.getProcess(s.ID); err != nil || v.Run == nil || v.Run.Status != "interrupted" || v.Run.Handoffs[0].Attempt != 1 {
 		return h.fail(step, fmt.Errorf("the run moved without the sweep or a message: %+v %v", v, err))

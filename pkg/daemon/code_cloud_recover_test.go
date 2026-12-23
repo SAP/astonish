@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +61,29 @@ func (f *recoverFakeProjects) CASProcess(_ context.Context, id string, expect in
 	rec.LeaseOwner, rec.LeaseUntil = cur.LeaseOwner, cur.LeaseUntil
 	f.recs[id] = &rec
 	return rec.Rev, nil
+}
+
+func (f *recoverFakeProjects) AcquireProcessLease(_ context.Context, id, owner string, until time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec := f.recs[id]
+	if rec == nil {
+		return store.ErrCodeProjectNotFound
+	}
+	if rec.LeaseOwner != "" && rec.LeaseOwner != owner && rec.LeaseUntil != nil && rec.LeaseUntil.After(time.Now()) {
+		return store.ErrCodeProcessLeased
+	}
+	rec.LeaseOwner, rec.LeaseUntil = owner, &until
+	return nil
+}
+
+func (f *recoverFakeProjects) ReleaseProcessLease(_ context.Context, id, owner string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rec := f.recs[id]; rec != nil && rec.LeaseOwner == owner {
+		rec.LeaseOwner, rec.LeaseUntil = "", nil
+	}
+	return nil
 }
 
 func (f *recoverFakeProjects) status(t *testing.T, id string) (process.RunStatus, string) {
@@ -238,5 +262,26 @@ func TestCodeCloudRecoverDisabledAtZero(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Fatal("disabled loop recovered runs")
+	}
+}
+
+// A panic while recovering one run is contained: the sweep logs it and
+// still recovers the other runs (a bad row must not crash every pod).
+func TestCodeCloudRecoverContainsPanic(t *testing.T) {
+	_, deps, calls := newRecoverFixture(t, map[string]bool{"u1/general": true, "gone/general": true})
+	inner := deps.recover
+	deps.recover = func(r *http.Request, id string) api.CodeRecoverOutcome {
+		if id == "expired" {
+			panic("bad record")
+		}
+		return inner(r, id)
+	}
+	var buf strings.Builder
+	tickCodeCloudRecover(context.Background(), deps, log.New(&buf, "", 0))
+	if !strings.Contains(buf.String(), "panic: bad record") {
+		t.Fatalf("panic not logged: %q", buf.String())
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("other runs not recovered: %+v", *calls)
 	}
 }

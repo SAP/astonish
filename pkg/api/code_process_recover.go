@@ -138,7 +138,8 @@ func CodeProcessRecoveryContext(base context.Context, o CodeRecoveryOwner) (cont
 
 // CodeProcessMarkInterrupted stops a running run that cannot be recovered
 // by the server, with a reason the user sees; Continue resumes it with the
-// user's own request.
+// user's own request. Callers that are not the run's driver must hold the
+// lease (see CodeProcessRefuseRecovery).
 func CodeProcessMarkInterrupted(ctx context.Context, ps store.CodeProjectStore, sessionID, reason string) error {
 	if ps == nil {
 		return nil
@@ -149,9 +150,50 @@ func CodeProcessMarkInterrupted(ctx context.Context, ps store.CodeProjectStore, 
 	return err
 }
 
+// CodeProcessRefuseRecovery interrupts a run the server must not continue,
+// under the run's lease, so it never races a pod that has just taken the run
+// over. It returns CodeRecoverLeased when another driver holds the lease.
+func CodeProcessRefuseRecovery(ctx context.Context, ps store.CodeProjectStore, sessionID, reason string) CodeRecoverOutcome {
+	if ps == nil {
+		return CodeRecoverSkipped
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
+		if errors.Is(err, store.ErrCodeProcessLeased) {
+			return CodeRecoverLeased
+		}
+		return CodeRecoverFailed
+	}
+	defer func() { _ = ps.ReleaseProcessLease(ctx, sessionID, codeProcessOwner) }()
+	slog.Warn("code process recover: refused", "session", sessionID, "reason", reason)
+	if err := CodeProcessMarkInterrupted(ctx, ps, sessionID, reason); err != nil {
+		return CodeRecoverFailed
+	}
+	return CodeRecoverRevoked
+}
+
+// codeHoldLease renews this process's lease on a run until stop is closed
+// (container preparation can outlast the lease TTL).
+func codeHoldLease(ctx context.Context, ps store.CodeProjectStore, sessionID string, stop <-chan struct{}) {
+	t := time.NewTicker(codeProcessLeaseRenew)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_ = ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL))
+		}
+	}
+}
+
 // CodeProcessRecover continues the session's run as its owner after its
 // driver died. r must carry the owner-scoped recovery context (or a live
-// user request of the owner).
+// user request of the owner). Authorization and the lease are settled
+// synchronously; bringing the container back and starting the driver run in
+// the background, so one slow container never holds up the sweep.
 func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 	ps := codeProjectStore(r)
 	if ps == nil || codeShuttingDown() {
@@ -176,9 +218,7 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 		return CodeRecoverSkipped
 	}
 	refuse := func(why string) CodeRecoverOutcome {
-		slog.Warn("code process recover: refused", "session", sessionID, "reason", why)
-		_ = CodeProcessMarkInterrupted(context.WithoutCancel(ctx), ps, sessionID, "recovery refused: "+why)
-		return CodeRecoverRevoked
+		return CodeProcessRefuseRecovery(ctx, ps, sessionID, "recovery refused: "+why)
 	}
 	if owner.UserID != effectiveUserID(r) {
 		return refuse("the run belongs to another user")
@@ -187,6 +227,7 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 		return refuse("the run belongs to another team")
 	}
 	if okSession, err := codeRecoverSessionCheck(r, sessionID); err != nil {
+		slog.Warn("code process recover: session check", "session", sessionID, "error", err)
 		return CodeRecoverFailed
 	} else if !okSession {
 		return refuse("the session no longer exists or is not the owner's")
@@ -197,26 +238,42 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 		}
 		return CodeRecoverFailed
 	}
-	if err := codeRecoverContainer(r, sessionID); err != nil {
-		slog.Warn("code process recover: container", "session", sessionID, "error", err)
-		_ = CodeProcessMarkInterrupted(context.WithoutCancel(ctx), ps, sessionID, "recovery failed: "+err.Error())
-		_ = ps.ReleaseProcessLease(context.WithoutCancel(ctx), sessionID, codeProcessOwner)
-		return CodeRecoverFailed
-	}
-	var report process.RecoverReport
-	_, _, err = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
-		if run.Status != process.RunRunning {
-			return false, nil
+	tcx := newCodeTurnContext(r)
+	bg := context.WithoutCancel(ctx)
+	prepare, drive := codeRecoverContainer, codeRecoverDrive
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("code process recover: panic", "session", sessionID, "panic", fmt.Sprint(p))
+				_ = CodeProcessMarkInterrupted(bg, ps, sessionID, "recovery failed: internal error")
+				_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
+			}
+		}()
+		stop := make(chan struct{})
+		go codeHoldLease(bg, ps, sessionID, stop)
+		err := prepare(tcx.request(http.MethodGet, "/internal/code/process/recover"), sessionID)
+		close(stop)
+		if err != nil {
+			slog.Warn("code process recover: container", "session", sessionID, "error", err)
+			_ = CodeProcessMarkInterrupted(bg, ps, sessionID, "recovery failed: "+err.Error())
+			_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
+			return
 		}
-		report = run.Recover(time.Now())
-		return report.Any(), nil
-	})
-	if err != nil {
-		_ = ps.ReleaseProcessLease(context.WithoutCancel(ctx), sessionID, codeProcessOwner)
-		return CodeRecoverFailed
-	}
-	slog.Info("code process recover: continuing run", "session", sessionID, "owner", owner.UserID,
-		"applied", report.Applied, "restarted", report.Restarted, "failed", report.Failed, "orchRepeated", report.OrchRepeated)
-	go codeRecoverDrive(newCodeTurnContext(r), sessionID)
+		var report process.RecoverReport
+		if _, _, err := codeUpdateRun(bg, ps, sessionID, func(run *process.Run) (bool, error) {
+			if run.Status != process.RunRunning {
+				return false, nil
+			}
+			report = run.Recover(time.Now())
+			return report.Any(), nil
+		}); err != nil {
+			_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
+			return
+		}
+		slog.Info("code process recover: continuing run", "session", sessionID, "owner", owner.UserID,
+			"applied", report.Applied, "restarted", report.Restarted, "failed", report.Failed,
+			"interrupted", report.Interrupted, "orchRepeated", report.OrchRepeated)
+		drive(tcx, sessionID)
+	}()
 	return CodeRecoverRecovered
 }

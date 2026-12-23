@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -719,6 +720,44 @@ func TestListRecoverableProcesses(t *testing.T) {
 	}
 	if one, _ := cp.ListRecoverableProcesses(ctx, now, 1); len(one) != 1 {
 		t.Fatalf("limit ignored: %d", len(one))
+	}
+}
+
+// Finished runs (released leases) must never crowd out a run that needs
+// recovery, whatever their number and however NULL leases sort.
+func TestListRecoverableProcessesIgnoresFinishedRuns(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	now := time.Now()
+	for i := 0; i < 60; i++ {
+		id := fmt.Sprintf("done-%02d", i)
+		status := []string{"delivered", "cancelled", "paused", "waiting_user", "interrupted", "failed"}[i%6]
+		if err := cp.EnsureStandaloneBinding(ctx, id, "u1"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cp.CASProcess(ctx, id, 0, store.CodeProcessRecord{Run: json.RawMessage(`{"id":"r","status":"` + status + `"}`),
+			History: []json.RawMessage{json.RawMessage(`{"id":"old","status":"running"}`)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cp.EnsureStandaloneBinding(ctx, "stuck", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.CASProcess(ctx, "stuck", 0, store.CodeProcessRecord{Run: json.RawMessage(`{"id":"r","status":"running"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "stuck", "dead-pod", now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cp.ListRecoverableProcesses(ctx, now, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "stuck" {
+		ids := []string{}
+		for _, b := range got {
+			ids = append(ids, b.SessionID)
+		}
+		t.Fatalf("recoverable = %v, want only the stuck running run", ids)
 	}
 }
 

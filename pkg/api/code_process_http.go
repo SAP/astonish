@@ -106,6 +106,7 @@ type CodeProcessHandoffView struct {
 	Redirects      int                      `json:"redirects,omitempty"`
 	Redirect       string                   `json:"redirect,omitempty"`
 	StopRequested  string                   `json:"stopRequested,omitempty"`
+	StopReason     string                   `json:"stopReason,omitempty"`
 }
 
 type CodeProcessRunView struct {
@@ -252,6 +253,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		}
 		if h.StopRequest != nil {
 			hv.StopRequested = string(h.StopRequest.Mode)
+			hv.StopReason = h.StopRequest.Reason
 		}
 		if h.Report != nil {
 			hv.Report, hv.Summary = string(h.Report.Status), codeClip(h.Report.Summary, 500)
@@ -715,14 +717,18 @@ func codeResumeProcessRun(r *http.Request, sessionID string) (*process.Run, erro
 		return nil, nil
 	}
 	resumed := false
+	// Taking the lease does not change the run's CAS revision, so a lease
+	// check inside the update could pass after another pod took the run
+	// over. Take the lease first instead; the driver started below keeps it.
+	leased := codeTakeStaleLease(r.Context(), ps, sessionID)
 	run, _, err := codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
 		resumed = false
 		now := time.Now()
 		if run.Status == process.RunRunning {
-			// A running run whose driver died: recover it in place.
-			rec, err := ps.GetProcess(r.Context(), sessionID)
-			if err != nil || codeLeaseLive(rec, now) {
-				return false, err
+			// A running run whose driver died: recover it in place, under
+			// the lease taken below (a live lease means a driver runs it).
+			if !leased {
+				return false, nil
 			}
 			run.Recover(now)
 			resumed = true
@@ -737,6 +743,8 @@ func codeResumeProcessRun(r *http.Request, sessionID string) (*process.Run, erro
 	})
 	if err == nil && resumed {
 		codeStartDriver(r, sessionID)
+	} else if leased {
+		_ = ps.ReleaseProcessLease(context.WithoutCancel(r.Context()), sessionID, codeProcessOwner)
 	}
 	return run, err
 }
@@ -950,18 +958,36 @@ func codeRecoverStaleRun(ctx context.Context, ps store.CodeProjectStore, session
 	if ps == nil {
 		return false
 	}
+	run, _, err := codeLoadRun(ctx, ps, sessionID)
+	if err != nil || run == nil || run.Status != process.RunRunning {
+		return false
+	}
+	// The lease is taken before Recover (see codeResumeProcessRun): a pod
+	// that has just taken the run over keeps it, and its running turn is
+	// never reverted under it. The driver restarts after the user's turn.
+	if !codeTakeStaleLease(ctx, ps, sessionID) {
+		return false
+	}
+	defer func() { _ = ps.ReleaseProcessLease(context.WithoutCancel(ctx), sessionID, codeProcessOwner) }()
 	recovered := false
 	_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
 		recovered = false
 		if run.Status != process.RunRunning {
 			return false, nil
 		}
-		rec, err := ps.GetProcess(ctx, sessionID)
-		if err != nil || codeLeaseLive(rec, time.Now()) {
-			return false, err
-		}
 		recovered = run.Recover(time.Now()).Any()
 		return recovered, nil
 	})
 	return recovered
+}
+
+// codeTakeStaleLease takes a running run's lease for this process when no
+// driver holds it (free or expired). A live lease, including one this
+// process holds for its own driver, means the run is being driven.
+func codeTakeStaleLease(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
+	rec, err := ps.GetProcess(ctx, sessionID)
+	if err != nil || rec == nil || codeLeaseLive(rec, time.Now()) {
+		return false
+	}
+	return ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)) == nil
 }

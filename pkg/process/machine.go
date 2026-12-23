@@ -350,9 +350,19 @@ func (r *Run) Recover(now time.Time) RecoverReport {
 		case h.Status != HandoffRunning:
 		case h.StopRequest != nil:
 			// The Orchestrator asked to interrupt this turn before the
-			// restart: honor it instead of restarting the turn.
-			if _, err := r.ApplyInterrupt(h.ID, h.Attempt, now); err == nil {
+			// restart: honor it instead of restarting the turn. If that
+			// fails, never leave the handoff running without a driver.
+			_, err := r.ApplyInterrupt(h.ID, h.Attempt, now)
+			if err == nil && h.Status != HandoffRunning {
 				rep.Interrupted = append(rep.Interrupted, h.ID)
+			} else if h.Status == HandoffRunning {
+				why := "no state change"
+				if err != nil {
+					why = err.Error()
+				}
+				_ = r.FailHandoff(h.ID, "the Orchestrator's interrupt could not be applied after a server restart: "+why, now)
+				rep.Failed = append(rep.Failed, h.ID)
+				r.Notices = append(r.Notices, name(h)+" failed: the interrupt could not be applied after a server restart")
 			}
 		case h.Recoveries >= MaxRecoveries:
 			_ = r.FailHandoff(h.ID, "interrupted repeatedly by server restarts", now)

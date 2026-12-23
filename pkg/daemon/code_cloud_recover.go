@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -43,6 +44,14 @@ func codeCloudRecoverInterval() time.Duration {
 	return codeCloudRecoverDefault
 }
 
+// codeCloudRecoverJitter is a random delay in [0, interval/2).
+func codeCloudRecoverJitter(interval time.Duration) time.Duration {
+	if interval < 2 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(interval / 2))) // #nosec G404 -- scheduling jitter, not security
+}
+
 type codeCloudRecoverDeps struct {
 	teams   func(context.Context) ([]entstore.TeamSandboxStoreTarget, error)
 	backend codeCloudTenants
@@ -67,10 +76,12 @@ func runCodeCloudRecover(ctx context.Context, deps codeCloudRecoverDeps, interva
 		defer busy.Store(false)
 		tickCodeCloudRecover(ctx, deps, logger)
 	}
+	// A random start offset spreads the pods' sweeps (they all start
+	// together after a deploy); the lease decides who takes a run anyway.
 	select {
 	case <-ctx.Done():
 		return
-	case <-time.After(min(5*time.Second, interval)):
+	case <-time.After(min(5*time.Second, interval) + codeCloudRecoverJitter(interval)):
 	}
 	tick()
 	t := time.NewTicker(interval)
@@ -126,29 +137,42 @@ func tickCodeCloudRecover(ctx context.Context, deps codeCloudRecoverDeps, logger
 			if !ok {
 				continue
 			}
-			// Re-authorize on every pickup: the owner must still belong to
-			// the team the run lives in.
-			if owner.OrgSlug != target.OrgSlug || owner.TeamSlug != target.TeamSlug {
-				_ = api.CodeProcessMarkInterrupted(ctx, ps, b.SessionID, "recovery refused: the run belongs to another team")
-				continue
-			}
-			if teams := orgStore.Teams(); teams != nil {
-				member, err := teams.IsTeamMember(ctx, owner.UserID, owner.TeamSlug)
-				if err != nil {
-					continue
-				}
-				if !member {
-					logger.Printf("%s %s: owner is no longer a team member", codeCloudRecoverLogTitle, b.SessionID)
-					_ = api.CodeProcessMarkInterrupted(ctx, ps, b.SessionID, "recovery refused: the owner is no longer a member of the team")
-					continue
-				}
-			}
-			out := codeCloudRecoverOne(ctx, deps, owner, b.SessionID)
+			out := codeCloudRecoverCandidate(ctx, deps, orgStore, ps, target, owner, b.SessionID, logger)
 			if out != api.CodeRecoverSkipped && out != api.CodeRecoverLeased {
 				logger.Printf("%s %s in %s/%s: %s", codeCloudRecoverLogTitle, b.SessionID, owner.OrgSlug, owner.TeamSlug, out)
 			}
 		}
 	}
+}
+
+// codeCloudRecoverCandidate re-authorizes one candidate and recovers it. A
+// panic is contained to this run (it would otherwise crash every pod that
+// sweeps the same row).
+func codeCloudRecoverCandidate(ctx context.Context, deps codeCloudRecoverDeps, orgStore store.OrgDataStore, ps store.CodeProjectStore,
+	target entstore.TeamSandboxStoreTarget, owner api.CodeRecoveryOwner, sessionID string, logger *log.Logger) (out api.CodeRecoverOutcome) {
+	defer func() {
+		if p := recover(); p != nil {
+			logger.Printf("%s %s: panic: %v", codeCloudRecoverLogTitle, sessionID, p)
+			out = api.CodeRecoverFailed
+		}
+	}()
+	// Re-authorize on every pickup: the owner must still belong to the
+	// team the run lives in. A refusal is written under the run's lease.
+	if owner.OrgSlug != target.OrgSlug || owner.TeamSlug != target.TeamSlug {
+		return api.CodeProcessRefuseRecovery(ctx, ps, sessionID, "recovery refused: the run belongs to another team")
+	}
+	if teams := orgStore.Teams(); teams != nil {
+		member, err := teams.IsTeamMember(ctx, owner.UserID, owner.TeamSlug)
+		if err != nil {
+			logger.Printf("%s %s: team membership check failed: %v", codeCloudRecoverLogTitle, sessionID, err)
+			return api.CodeRecoverFailed
+		}
+		if !member {
+			logger.Printf("%s %s: owner is no longer a team member", codeCloudRecoverLogTitle, sessionID)
+			return api.CodeProcessRefuseRecovery(ctx, ps, sessionID, "recovery refused: the owner is no longer a member of the team")
+		}
+	}
+	return codeCloudRecoverOne(ctx, deps, owner, sessionID)
 }
 
 // codeCloudRecoverOne builds the owner-scoped request (through the same

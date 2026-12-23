@@ -331,6 +331,12 @@ func (m *memCodeProjects) ListRecoverableProcesses(_ context.Context, now time.T
 		if b == nil || b.Role == store.CodeSessionAgent || len(p.rec.Run) == 0 {
 			continue
 		}
+		var head struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(p.rec.Run, &head) != nil || head.Status != "running" {
+			continue
+		}
 		if p.leaseOwner != "" && now.Before(p.leaseUntil) {
 			continue
 		}

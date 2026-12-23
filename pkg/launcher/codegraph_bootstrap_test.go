@@ -220,7 +220,7 @@ func TestEnsureCodegraphInSandbox_UnreachableIsNotInitFailure(t *testing.T) {
 		return nil, errors.New(`sandbox/docker: session "role" is not registered`)
 	}
 	notice := EnsureCodegraphInSandbox(context.Background(), m, "cg", "/root/workspace", nil)
-	if strings.Contains(notice, "init failed") || !strings.Contains(notice, "could not run") || !strings.Contains(notice, "not registered") {
+	if strings.Contains(notice, "init failed") || !strings.Contains(notice, "could not run") || strings.Contains(notice, "not registered") {
 		t.Fatalf("notice = %q", notice)
 	}
 }

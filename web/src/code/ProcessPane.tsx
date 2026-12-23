@@ -57,7 +57,7 @@ function interruptStates(run: CodeProcessRun): Record<string, { kind: 'redirecte
   const out: Record<string, { kind: 'redirected' | 'stopping'; reason?: string }> = {}
   for (const h of run.handoffs) {
     if (h.status === 'running' && h.stopRequested) {
-      for (const id of h.items) out[id] = { kind: 'stopping' }
+      for (const id of h.items) out[id] = { kind: 'stopping', reason: h.stopReason }
     } else if (h.status === 'pending' && h.redirect) {
       for (const id of h.items) out[id] = { kind: 'redirected', reason: h.redirect }
     }

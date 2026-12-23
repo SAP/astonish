@@ -190,7 +190,7 @@ describe('ProcessPane', () => {
     expect(groups).toEqual(['In progress', 'Done', 'Cancelled'])
     expect(screen.queryByTestId('process-item-CHK-1')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Cancelled (1)' }))
-    expect(screen.getByTestId('process-item-CHK-1')).toHaveAttribute('title', 'cancelled: duplicate review')
+    expect(within(screen.getByTestId('process-item-CHK-1')).getByTestId('process-item-answer')).toHaveTextContent('cancelled: duplicate review')
   })
 
   it('a working agent shows elapsed time, last action and files changed', async () => {
@@ -208,11 +208,14 @@ describe('ProcessPane', () => {
 
   it('a working agent without progress shows only its elapsed time, and stopping when asked', async () => {
     getCodeProcess.mockResolvedValue(view(run({
-      handoffs: [{ id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'running', attempt: 1, elapsedSeconds: 200, stopRequested: 'stop' }],
+      handoffs: [{ id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'running', attempt: 2, elapsedSeconds: 200, stopRequested: 'redirect', stopReason: 'Use API keys', recoveries: 1, interrupted: true }],
     })))
     render(<ProcessPane {...props} />)
     expect(await screen.findByTestId('process-role-status-writer')).toHaveTextContent('working · 3 min · stopping…')
-    expect(within(screen.getByTestId('process-item-DRAFT-2')).getByTestId('process-item-stopping')).toHaveTextContent('stopping…')
+    const row = within(screen.getByTestId('process-item-DRAFT-2'))
+    expect(row.getByTestId('process-item-stopping')).toHaveTextContent('stopping…')
+    expect(row.getByTestId('process-item-stopping')).toHaveAttribute('title', 'Use API keys')
+    expect(row.queryByTestId('process-item-restarted')).toBeNull()
   })
 
   it('a redirected item shows the badge with the correction as title', async () => {

@@ -1970,16 +1970,17 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
-	// Graceful shutdown with timeout
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
 	// Cancel the main context to stop background goroutines (cleanup, etc.)
 	ctxCancel()
 
 	// Code Cloud process drivers release their leases so another pod
-	// continues their runs at its next recovery sweep.
+	// continues their runs at its next recovery sweep. This has its own
+	// budget (up to 10 s) before the shutdown timeout below starts.
 	api.CodeProcessShutdown()
+
+	// Graceful shutdown with timeout
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	// Join the bootstrap before tearing down stores and process-wide integrations.
 	// Channel factory construction receives the cancelled daemon context, and the

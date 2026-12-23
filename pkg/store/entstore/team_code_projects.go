@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	entsql "entgo.io/ent/dialect/sql"
+	"entgo.io/ent/dialect/sql/sqljson"
+
 	teament "github.com/SAP/astonish/ent/team"
 	teamcodeenvversion "github.com/SAP/astonish/ent/team/codeenvversion"
 	teamcodeproject "github.com/SAP/astonish/ent/team/codeproject"
@@ -896,8 +899,8 @@ func (s *teamCodeProjectStore) ReleaseProcessLease(ctx context.Context, sessionI
 	return err
 }
 
-// ListRecoverableProcesses lists bindings whose process lease is free or
-// expired. The caller decodes each run to decide whether it needs recovery.
+// ListRecoverableProcesses lists bindings whose current run is running and
+// whose process lease is free or expired (the recovery sweep's candidates).
 func (s *teamCodeProjectStore) ListRecoverableProcesses(ctx context.Context, now time.Time, limit int) ([]*store.CodeSessionBinding, error) {
 	if limit <= 0 {
 		limit = 50
@@ -911,6 +914,12 @@ func (s *teamCodeProjectStore) ListRecoverableProcesses(ctx context.Context, now
 				teamcodesessionbinding.ProcessLeaseUntilIsNil(),
 				teamcodesessionbinding.ProcessLeaseUntilLT(now),
 			),
+			// Only runs that are still running need recovery. Finished,
+			// paused and waiting runs (whose leases were released) would
+			// otherwise fill every batch.
+			func(sel *entsql.Selector) {
+				sel.Where(sqljson.ValueEQ(sel.C(teamcodesessionbinding.FieldProcess), "running", sqljson.DotPath("run.status")))
+			},
 		).
 		Order(teament.Asc(teamcodesessionbinding.FieldProcessLeaseUntil)).
 		Limit(limit).

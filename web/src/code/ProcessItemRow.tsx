@@ -32,7 +32,6 @@ export default function ProcessItemRow({ item, pack, restartedAttempt, interrupt
       className={cn('flex gap-2.5 py-2', cancelled && 'opacity-60')}
       data-testid={`process-item-${item.id}`}
       data-status={item.status}
-      title={cancelled && item.answer ? item.answer : undefined}
     >
       <icon.Icon className={cn('mt-0.5 size-4 shrink-0', icon.className)} aria-label={icon.label} />
       <div className="min-w-0 flex-1">
@@ -52,11 +51,11 @@ export default function ProcessItemRow({ item, pack, restartedAttempt, interrupt
           {interrupt?.kind === 'stopping' && (
             <span className="rounded bg-muted px-1.5 text-foreground" data-testid="process-item-stopping" title={interrupt.reason}>stopping…</span>
           )}
-          {restartedAttempt !== undefined && interrupt?.kind !== 'redirected' && (
+          {restartedAttempt !== undefined && !interrupt && (
             <span className="rounded bg-primary/10 px-1.5 text-primary" data-testid="process-item-restarted">restarted (attempt {restartedAttempt})</span>
           )}
         </div>
-        {item.answer && !cancelled && <p className="mt-1 text-[11px] text-muted-foreground" data-testid="process-item-answer">{item.answer}</p>}
+        {item.answer && <p className="mt-1 text-[11px] text-muted-foreground" data-testid="process-item-answer">{item.answer}</p>}
         {item.docs.length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
             {item.docs.map(f => (

@@ -397,11 +397,13 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
+		// The changed and new files (git status, so untracked files count),
+		// then a one-line total the UI reads.
 		out, _, err := codeExecScript(cctx, backend, sessionID, "cd "+shellQuote(ws)+" 2>/dev/null || exit 0; "+
-			"if git rev-parse --verify -q HEAD >/dev/null 2>&1; then git diff --stat HEAD 2>/dev/null | tail -n 15; "+
-			"else n=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); [ \"$n\" != 0 ] && echo \"$n files changed\"; fi")
+			"git status --porcelain 2>/dev/null | head -n 12; "+
+			"n=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' '); [ \"$n\" != 0 ] && echo \"$n files changed\"")
 		if err == nil {
-			p.Changes = codeClip(out, 1500)
+			p.Changes = codeClipTail(strings.TrimSpace(out), 1500)
 		}
 		return p
 	}
@@ -594,6 +596,10 @@ func codeStartDriver(r *http.Request, sessionID string) {
 
 func (e *codeProcessEnv) drive(parent context.Context) {
 	if codeShuttingDown() {
+		// A lease taken for this pass (recovery, a user request) is
+		// released so another pod continues at its next sweep, not after
+		// the TTL.
+		_ = e.ps.ReleaseProcessLease(context.WithoutCancel(parent), e.sessionID, codeProcessOwner)
 		return
 	}
 	if err := e.ps.AcquireProcessLease(parent, e.sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
@@ -1115,6 +1121,14 @@ func codeBoardText(run *process.Run) string {
 		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// codeClipTail keeps the last n runes of s (the summary line stays).
+func codeClipTail(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return "…" + string(r[len(r)-n:])
+	}
+	return s
 }
 
 func codeClip(s string, n int) string {

@@ -160,10 +160,12 @@ fi
 LOG="$STATE_DIR/config/astonish/logs/daemon.log"
 
 # Test-only process-run recovery timing for the restart checks (restart and
-# ui-process stages): short leases and sweeps.
+# ui-process stages): short leases and sweeps. The lease is renewed every
+# third of its TTL, so a driver loses it only after a stall of ~10 s on the
+# single smoke daemon (which then takes the run back itself).
 case ",${STAGES}," in
   *,all,*|*,restart,*|*,ui-process,*)
-    export ASTONISH_CODE_PROCESS_LEASE_TTL="${ASTONISH_CODE_PROCESS_LEASE_TTL:-6s}"
+    export ASTONISH_CODE_PROCESS_LEASE_TTL="${ASTONISH_CODE_PROCESS_LEASE_TTL:-10s}"
     export ASTONISH_CODE_PROCESS_RECOVER_INTERVAL="${ASTONISH_CODE_PROCESS_RECOVER_INTERVAL:-2s}"
     ;;
 esac

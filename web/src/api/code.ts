@@ -1117,6 +1117,8 @@ export interface CodeProcessHandoff {
   redirect?: string
   /** An Orchestrator interrupt that the running turn has not applied yet. */
   stopRequested?: 'redirect' | 'stop'
+  /** The Orchestrator's reason for the pending interrupt. */
+  stopReason?: string
 }
 
 export interface CodeProcessRefusal {

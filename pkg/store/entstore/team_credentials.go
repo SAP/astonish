@@ -19,6 +19,9 @@ type teamCredentialStore struct {
 	client       *teament.Client
 	credKey      []byte // per-org DEK for envelope encryption
 	repairSchema func(context.Context) error
+	// cacheScope identifies the owning org+team for the process-wide OAuth
+	// token cache. It must be unique per tenant (see oauthCacheKey).
+	cacheScope string
 }
 
 var _ store.CredentialStore = (*teamCredentialStore)(nil)
@@ -69,7 +72,10 @@ func (s *teamCredentialStore) Set(ctx context.Context, name string, cred *store.
 		credType = "unknown"
 	}
 
-	return s.setEncrypted(ctx, name, credType, encrypted, true)
+	err = s.setEncrypted(ctx, name, credType, encrypted, true)
+	// Drop any token minted for the previous definition of this credential.
+	globalOAuthCache.invalidate(s.cacheScope, name)
+	return err
 }
 
 func (s *teamCredentialStore) setEncrypted(ctx context.Context, name, credType string, encrypted []byte, allowRepair bool) error {
@@ -116,6 +122,7 @@ func (s *teamCredentialStore) Remove(ctx context.Context, name string) error {
 			Where(credential.NameEQ(name)).
 			Exec(ctx)
 	}
+	globalOAuthCache.invalidate(s.cacheScope, name)
 	if err != nil {
 		return fmt.Errorf("entstore: CredentialStore.Remove: %w", err)
 	}
@@ -161,11 +168,11 @@ func (s *teamCredentialStore) Count(ctx context.Context) int {
 
 func (s *teamCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := s.Get(ctx, name)
-	return store.ResolveCredentialHeader(name, cred, oauthFetcher(name))
+	return store.ResolveCredentialHeader(name, cred, oauthFetcher(s.cacheScope, name))
 }
 
 func (s *teamCredentialStore) InvalidateToken(_ context.Context, name string) {
-	globalOAuthCache.invalidate(name)
+	globalOAuthCache.invalidate(s.cacheScope, name)
 }
 
 // --- Secret key-value store (stored as credentials with name prefix "secret:") ---

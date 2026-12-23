@@ -120,6 +120,16 @@ For OAuth credentials, the store handles automatic token refresh:
 4. The token cache (`tokenCache`) prevents concurrent refresh requests for the same credential.
 5. Refreshed tokens are registered with the Redactor for ongoing redaction.
 
+### Platform (DB-backed) OAuth Token Cache Isolation
+
+DB-backed credential stores (`pkg/store/entstore`) share one process-wide in-memory token cache (`globalOAuthCache` in `oauth_cache.go`) for `oauth_client_credentials`, `openstack_keystone`, and the `oauth_authorization_code` fetcher fallback. Credential names are tenant-chosen and are not unique across teams, users, or organizations, so the cache **must never be keyed by name alone**. Each entry key binds:
+
+- **scope** — the owning tenant: `team\0<org>\0<team>` or `personal\0<org>\0<user>`, set by the tenant router when it builds the store;
+- **name** — the credential name inside that scope;
+- **fingerprint** — an HMAC-SHA256 (random per-process key) over every token-request input (type, auth URL, client ID/secret, scope, Keystone fields), so an edited credential never reuses a token minted for its old definition.
+
+`Set` and `Remove` evict the scope+name entries, `InvalidateToken` (401 retry) evicts only the caller's scope, and inserting a new token drops expired entries and superseded fingerprints. A cached token is therefore only ever returned to the exact tenant credential that produced it.
+
 ### OpenStack Keystone Token Management
 
 `openstack_keystone` mirrors OAuth client_credentials for Keystone v3:

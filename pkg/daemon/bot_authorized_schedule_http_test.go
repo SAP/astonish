@@ -832,7 +832,10 @@ func testBotAuthorizedScheduleHTTPScenario(t *testing.T, clarify, proposal, sync
 				if (scenario == "permission_denied" || scenario == "issuer_denied") && q.Run.IsInteractiveChat() {
 					// RunRequest retains the actual issued lease and its issuance time,
 					// even if startup or private capture spans a supervisor heartbeat.
-					originalClaim, originalClaimAt = q.Run.Lease, q.Now
+					// The store persists lease instants at microsecond precision
+					// (PostgreSQL timestamptz), so compare the TTL at that precision;
+					// q.Now keeps nanoseconds on Linux.
+					originalClaim, originalClaimAt = q.Run.Lease, q.Now.UTC().Truncate(time.Microsecond)
 				}
 				if synchronous && q.Run.IsInteractiveChat() {
 					work, e := repo.(store.BotWorkStore).LoadWork(c, q.Run.Lease)

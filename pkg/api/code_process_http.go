@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -646,7 +647,10 @@ func CodeProcessInputHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, "no process run in this session")
 		return
 	}
-	codeRecoverStaleRun(r.Context(), c.ps, c.meta.ID)
+	// A lease taken to recover a driverless run is kept until the driver
+	// below starts (or released when none does).
+	_, held := codeRecoverStaleRunHeld(r.Context(), c.ps, c.meta.ID)
+	defer held.release()
 	full, closed := false, false
 	run, _, err := codeUpdateRun(r.Context(), c.ps, c.meta.ID, func(run *process.Run) (bool, error) {
 		full, closed = false, false
@@ -673,8 +677,8 @@ func CodeProcessInputHandler(w http.ResponseWriter, r *http.Request) {
 	case full:
 		respondError(w, http.StatusRequestEntityTooLarge, "too many queued inputs")
 	default:
-		if run.Status == process.RunRunning && c.running {
-			codeStartDriver(r, c.meta.ID)
+		if run.Status == process.RunRunning && c.running && codeStartDriver(r, c.meta.ID) {
+			held.handOver() // the driver holds the lease now
 		}
 		respondJSON(w, http.StatusOK, map[string]any{"queued": len(run.Inbox)})
 	}
@@ -897,38 +901,51 @@ func codeProcessBeforeUserTurn(r *http.Request, sessionID string) func() {
 	}
 	// A running run whose driver died is recovered first, so this turn
 	// sees the real board (and the recovery notices), not stale "active"
-	// work. The driver restarts after the turn (codeProcessAfterUserTurn).
-	codeRecoverStaleRun(r.Context(), ps, sessionID)
+	// work. The lease taken for that is kept for the whole turn (no other
+	// pod's sweep may start an Orchestrator turn in this session meanwhile)
+	// and handed to the driver that starts after it (codeProcessAfterUserTurn).
+	_, held := codeRecoverStaleRunHeld(r.Context(), ps, sessionID)
+	codeParkUserTurnLease(sessionID, held)
 	epoch, reopened := 0, false
 	_, _, _ = codeUpdateRun(r.Context(), ps, sessionID, func(run *process.Run) (bool, error) {
 		reopened = run.Reopen() == nil
 		epoch = run.Epoch
 		return reopened, nil
 	})
-	if !reopened {
+	if !reopened && held == nil {
 		return nil
 	}
 	ctx := context.WithoutCancel(r.Context())
 	return func() {
-		_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
-			return run.RevertReopen(epoch, time.Now()) == nil, nil
-		})
+		// The turn was rejected before it started: give the lease up.
+		codeClaimUserTurnLease(sessionID).release()
+		if reopened {
+			_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
+				return run.RevertReopen(epoch, time.Now()) == nil, nil
+			})
+		}
 	}
 }
 
 // codeProcessAfterUserTurn restarts the driver, with this user request's
 // context, once the user's own turn in a session with an open run ends.
 func codeProcessAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner) {
+	// The lease a recovery before this turn took (if any) stays held until
+	// the driver below takes it over, or is released when none starts.
+	held := codeClaimUserTurnLease(sessionID)
 	if _, server := codeTurnRoleFrom(r.Context()); server || runner == nil {
+		held.release()
 		return
 	}
 	ps := codeProjectStore(r)
 	run, _, err := codeLoadRun(r.Context(), ps, sessionID)
 	if err != nil || run == nil || !run.Status.Open() {
+		held.release()
 		return
 	}
 	tc := newCodeTurnContext(r)
 	go func() {
+		defer held.release() // no-op once handed over
 		for !runner.IsDone() {
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -948,6 +965,7 @@ func codeProcessAfterUserTurn(r *http.Request, sessionID string, runner *ChatRun
 		if err := ps.AcquireProcessLease(tc.ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
 			return
 		}
+		held.handOver()
 		codeDriveProcess(tc, sessionID)
 	}()
 }
@@ -955,21 +973,60 @@ func codeProcessAfterUserTurn(r *http.Request, sessionID string, runner *ChatRun
 // codeRecoverStaleRun applies Recover to a running run whose lease is dead
 // (its driver died), without starting a driver. It reports whether it did.
 func codeRecoverStaleRun(ctx context.Context, ps store.CodeProjectStore, sessionID string) bool {
+	recovered, held := codeRecoverStaleRunHeld(ctx, ps, sessionID)
+	held.release()
+	return recovered
+}
+
+// codeHeldLease is a run lease this process took outside a driver and keeps
+// renewed until it is handed to a driver (handOver) or given up (release).
+// Both are idempotent; a nil lease does nothing.
+type codeHeldLease struct {
+	once      sync.Once
+	ps        store.CodeProjectStore
+	sessionID string
+	stopHold  func()
+}
+
+func (h *codeHeldLease) end(release bool) {
+	if h == nil {
+		return
+	}
+	h.once.Do(func() {
+		h.stopHold()
+		if release {
+			_ = h.ps.ReleaseProcessLease(context.Background(), h.sessionID, codeProcessOwner)
+		}
+	})
+}
+
+// release gives the lease up so any pod's sweep can take the run.
+func (h *codeHeldLease) release() { h.end(true) }
+
+// handOver stops renewing; the driver that is about to start (same owner)
+// takes the lease over and releases it when it ends.
+func (h *codeHeldLease) handOver() { h.end(false) }
+
+// codeRecoverStaleRunHeld is codeRecoverStaleRun that keeps the lease it took
+// (renewed) instead of releasing it, so no pod's sweep drives the run until
+// the caller hands it to a driver. held is nil when no lease was taken.
+func codeRecoverStaleRunHeld(ctx context.Context, ps store.CodeProjectStore, sessionID string) (recovered bool, held *codeHeldLease) {
 	if ps == nil {
-		return false
+		return false, nil
 	}
 	run, _, err := codeLoadRun(ctx, ps, sessionID)
 	if err != nil || run == nil || run.Status != process.RunRunning {
-		return false
+		return false, nil
 	}
 	// The lease is taken before Recover (see codeResumeProcessRun): a pod
 	// that has just taken the run over keeps it, and its running turn is
-	// never reverted under it. The driver restarts after the user's turn.
+	// never reverted under it.
 	if !codeTakeStaleLease(ctx, ps, sessionID) {
-		return false
+		return false, nil
 	}
-	defer func() { _ = ps.ReleaseProcessLease(context.WithoutCancel(ctx), sessionID, codeProcessOwner) }()
-	recovered := false
+	bg := context.WithoutCancel(ctx)
+	_, stopHold := codeHoldLease(bg, ps, sessionID)
+	held = &codeHeldLease{ps: ps, sessionID: sessionID, stopHold: stopHold}
 	_, _, _ = codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
 		recovered = false
 		if run.Status != process.RunRunning {
@@ -978,7 +1035,37 @@ func codeRecoverStaleRun(ctx context.Context, ps store.CodeProjectStore, session
 		recovered = run.Recover(time.Now()).Any()
 		return recovered, nil
 	})
-	return recovered
+	return recovered, held
+}
+
+// codeUserTurnLeases holds, per main session, the lease a user's turn took
+// when it found the run without a driver (codeProcessBeforeUserTurn). The
+// lease stays with this process for the whole turn, so no other pod's sweep
+// starts an Orchestrator turn in the same session meanwhile; the driver that
+// starts after the turn (codeProcessAfterUserTurn) takes it over.
+var (
+	codeUserTurnLeasesMu sync.Mutex
+	codeUserTurnLeases   = map[string]*codeHeldLease{}
+)
+
+func codeParkUserTurnLease(sessionID string, h *codeHeldLease) {
+	if h == nil {
+		return
+	}
+	codeUserTurnLeasesMu.Lock()
+	prev := codeUserTurnLeases[sessionID]
+	codeUserTurnLeases[sessionID] = h
+	codeUserTurnLeasesMu.Unlock()
+	prev.handOver() // the same lease, now renewed by h
+}
+
+// codeClaimUserTurnLease removes and returns the parked lease (or nil).
+func codeClaimUserTurnLease(sessionID string) *codeHeldLease {
+	codeUserTurnLeasesMu.Lock()
+	defer codeUserTurnLeasesMu.Unlock()
+	h := codeUserTurnLeases[sessionID]
+	delete(codeUserTurnLeases, sessionID)
+	return h
 }
 
 // codeTakeStaleLease takes a running run's lease for this process when no

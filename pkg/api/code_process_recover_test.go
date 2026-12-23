@@ -398,10 +398,20 @@ func TestUserMessageRecoversStaleRun(t *testing.T) {
 	}
 	// The driver died: the user's turn sees the recovered board.
 	_ = ps.ReleaseProcessLease(context.Background(), "s1", "live-pod")
-	_ = codeProcessBeforeUserTurn(r, "s1")
+	undo := codeProcessBeforeUserTurn(r, "s1")
 	run, rec := loadRun(t, ps)
-	if rec.LeaseOwner != "" {
-		t.Fatalf("recovery lease not released: %q", rec.LeaseOwner)
+	// The lease stays with this process for the user's turn, so no sweep
+	// starts an Orchestrator turn in the session meanwhile.
+	if rec.LeaseOwner != codeProcessOwner || undo == nil {
+		t.Fatalf("recovery lease not held for the turn: %q (undo %v)", rec.LeaseOwner, undo != nil)
+	}
+	if got, _ := ps.ListRecoverableProcesses(context.Background(), time.Now(), 10); len(got) != 0 {
+		t.Fatalf("the sweep would take the run during the user's turn: %d", len(got))
+	}
+	// A turn rejected before it starts gives the lease up.
+	undo()
+	if _, rec := loadRun(t, ps); rec.LeaseOwner != "" {
+		t.Fatalf("lease kept after the turn was rejected: %q", rec.LeaseOwner)
 	}
 	h := run.Handoffs[0]
 	if h.Status != process.HandoffPending || !h.Interrupted || run.Item("REQ-1").Status != process.ItemAssigned {
@@ -438,3 +448,89 @@ func TestResumeLeavesTakenOverRunAlone(t *testing.T) {
 		t.Fatalf("handoff %+v lease %q", h, rec.LeaseOwner)
 	}
 }
+
+// A panic while the container comes back releases the lease and stops its
+// renewal for good (no leaked renewer keeping a driverless run leased).
+func TestRecoverPanicStopsLeaseRenewal(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	startCutOff(t, ps, nil)
+	setLeaseTiming(t, 300*time.Millisecond)
+	_ = ps.AcquireProcessLease(context.Background(), "s1", "dead-pod", time.Now().Add(-time.Second))
+	drives := stubRecovery(t, true, nil)
+	codeRecoverContainer = func(*http.Request, string) error { panic("boom") }
+	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverRecovered {
+		t.Fatalf("outcome %s", got)
+	}
+	waitFor(t, func() bool { run, rec := loadRun(t, ps); return run.Status == process.RunInterrupted && rec.LeaseOwner == "" }, "run interrupted, lease free")
+	// Several renewal periods later the lease is still free.
+	time.Sleep(4 * codeProcessLeaseRenew)
+	if _, rec := loadRun(t, ps); rec.LeaseOwner != "" || drives.Load() != 0 {
+		t.Fatalf("lease re-acquired after the panic: %q drives %d", rec.LeaseOwner, drives.Load())
+	}
+}
+
+// When another pod takes the run over while the container comes back, the
+// recovery leaves the run alone: no Recover, no driver.
+func TestRecoverLeaseLostDuringPrepareSkipsRecover(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	startCutOff(t, ps, nil)
+	setLeaseTiming(t, 300*time.Millisecond)
+	_ = ps.AcquireProcessLease(context.Background(), "s1", "dead-pod", time.Now().Add(-time.Second))
+	drives := stubRecovery(t, true, nil)
+	renew := codeProcessLeaseRenew
+	done := make(chan struct{})
+	codeRecoverContainer = func(*http.Request, string) error {
+		defer close(done)
+		// Another pod takes the run (as after renewals failed for a TTL).
+		ps.mu.Lock()
+		p := ps.proc("s1")
+		p.leaseOwner, p.leaseUntil = "other-pod", time.Now().Add(time.Minute)
+		ps.mu.Unlock()
+		time.Sleep(3 * renew)
+		return nil
+	}
+	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverRecovered {
+		t.Fatalf("outcome %s", got)
+	}
+	<-done
+	time.Sleep(2 * renew)
+	run, rec := loadRun(t, ps)
+	if h := run.Handoffs[0]; h.Status != process.HandoffRunning || h.Recoveries != 0 || rec.LeaseOwner != "other-pod" || drives.Load() != 0 {
+		t.Fatalf("handoff %+v lease %q drives %d", h, rec.LeaseOwner, drives.Load())
+	}
+}
+
+// Only a bounded number of recoveries prepare containers at once; beyond
+// that the run's lease is not taken (left for the next sweep or another pod).
+func TestRecoverBoundsConcurrentPreparation(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	startCutOff(t, ps, nil)
+	_ = ps.AcquireProcessLease(context.Background(), "s1", "dead-pod", time.Now().Add(-time.Second))
+	stubRecovery(t, true, nil)
+	saved := codeRecoverSlots
+	codeRecoverSlots = make(chan struct{}, 1)
+	codeRecoverSlots <- struct{}{} // another recovery is preparing
+	t.Cleanup(func() { codeRecoverSlots = saved })
+	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverBusy {
+		t.Fatalf("outcome %s", got)
+	}
+	if _, rec := loadRun(t, ps); rec.LeaseOwner != "dead-pod" {
+		t.Fatalf("lease taken without a free slot: %q", rec.LeaseOwner)
+	}
+	<-codeRecoverSlots
+	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverRecovered {
+		t.Fatalf("outcome with a free slot %s", got)
+	}
+	waitFor(t, func() bool { return len(codeRecoverSlots) == 0 }, "slot freed")
+}
+
+func setLeaseTiming(t *testing.T, ttl time.Duration) {
+	t.Helper()
+	ot, or := codeProcessLeaseTTL, codeProcessLeaseRenew
+	codeProcessLeaseTTL, codeProcessLeaseRenew = ttl, ttl/3
+	t.Cleanup(func() { codeProcessLeaseTTL, codeProcessLeaseRenew = ot, or })
+}
+

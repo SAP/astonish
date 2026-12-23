@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/execution"
@@ -41,6 +42,9 @@ const (
 	CodeRecoverLeased    CodeRecoverOutcome = "leased"
 	CodeRecoverRevoked   CodeRecoverOutcome = "revoked"
 	CodeRecoverFailed    CodeRecoverOutcome = "failed"
+	// CodeRecoverBusy: this process is already preparing as many recovered
+	// containers as it allows; the run is left for the next sweep.
+	CodeRecoverBusy CodeRecoverOutcome = "busy"
 )
 
 // codeRecoverSessionCheck says whether sessionID is a Code Cloud session
@@ -172,22 +176,52 @@ func CodeProcessRefuseRecovery(ctx context.Context, ps store.CodeProjectStore, s
 	return CodeRecoverRevoked
 }
 
-// codeHoldLease renews this process's lease on a run until stop is closed
-// (container preparation can outlast the lease TTL).
-func codeHoldLease(ctx context.Context, ps store.CodeProjectStore, sessionID string, stop <-chan struct{}) {
-	t := time.NewTicker(codeProcessLeaseRenew)
-	defer t.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			_ = ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL))
+// codeHoldLease renews this process's lease on a run (container preparation
+// can outlast the lease TTL) until stop is called, the context ends or
+// server shutdown begins. The returned context is cancelled as soon as the
+// lease is lost: another pod took it, or renewals kept failing until it
+// would have expired. stop is idempotent and must always be called.
+func codeHoldLease(ctx context.Context, ps store.CodeProjectStore, sessionID string) (lost context.Context, stop func()) {
+	lostCtx, markLost := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var once sync.Once
+	stop = func() { once.Do(func() { close(done) }) }
+	// Read the process-wide settings once, here, not in the goroutine.
+	shutdown, ttl, renew := codeShutdownCtx, codeProcessLeaseTTL, codeProcessLeaseRenew
+	go func() {
+		t := time.NewTicker(renew)
+		defer t.Stop()
+		validUntil := time.Now().Add(ttl)
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-shutdown.Done():
+				return
+			case <-t.C:
+				now := time.Now()
+				err := ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, now.Add(ttl))
+				switch {
+				case err == nil:
+					validUntil = now.Add(ttl)
+				case errors.Is(err, store.ErrCodeProcessLeased) || !now.Before(validUntil):
+					slog.Warn("code process recover: lease lost while preparing", "session", sessionID, "error", err)
+					markLost()
+					return
+				}
+			}
 		}
-	}
+	}()
+	return lostCtx, stop
 }
+
+// codeRecoverSlots bounds how many recoveries prepare containers at once in
+// this process. The sweep only takes a run's lease when a slot is free, so a
+// pod never grabs more runs than it can bring back; the rest stay for the
+// next sweep (on this pod or another). Tests swap it.
+var codeRecoverSlots = make(chan struct{}, 4)
 
 // CodeProcessRecover continues the session's run as its owner after its
 // driver died. r must carry the owner-scoped recovery context (or a live
@@ -232,7 +266,15 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 	} else if !okSession {
 		return refuse("the session no longer exists or is not the owner's")
 	}
+	slots := codeRecoverSlots
+	select {
+	case slots <- struct{}{}:
+	default:
+		return CodeRecoverBusy // the next sweep takes it (here or on another pod)
+	}
+	freeSlot := func() { <-slots }
 	if err := ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
+		freeSlot()
 		if errors.Is(err, store.ErrCodeProcessLeased) {
 			return CodeRecoverLeased
 		}
@@ -242,17 +284,37 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 	bg := context.WithoutCancel(ctx)
 	prepare, drive := codeRecoverContainer, codeRecoverDrive
 	go func() {
+		lost, stopHold := codeHoldLease(bg, ps, sessionID)
+		slotHeld := true
+		releaseSlot := func() {
+			if slotHeld {
+				slotHeld = false
+				freeSlot()
+			}
+		}
 		defer func() {
+			stopHold()
+			releaseSlot()
 			if p := recover(); p != nil {
 				slog.Error("code process recover: panic", "session", sessionID, "panic", fmt.Sprint(p))
 				_ = CodeProcessMarkInterrupted(bg, ps, sessionID, "recovery failed: internal error")
 				_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
 			}
 		}()
-		stop := make(chan struct{})
-		go codeHoldLease(bg, ps, sessionID, stop)
 		err := prepare(tcx.request(http.MethodGet, "/internal/code/process/recover"), sessionID)
-		close(stop)
+		stopHold()
+		releaseSlot()
+		// The run may have been taken over while the container came back
+		// (renewals failed for a whole TTL). Recover must then not touch
+		// it: it would revert the other pod's running turns.
+		if lost.Err() != nil {
+			slog.Warn("code process recover: lease lost during preparation; leaving the run to its new driver", "session", sessionID)
+			return
+		}
+		if aerr := ps.AcquireProcessLease(bg, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); aerr != nil {
+			slog.Warn("code process recover: lease lost before recover", "session", sessionID, "error", aerr)
+			return
+		}
 		if err != nil {
 			slog.Warn("code process recover: container", "session", sessionID, "error", err)
 			_ = CodeProcessMarkInterrupted(bg, ps, sessionID, "recovery failed: "+err.Error())
@@ -267,6 +329,7 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 			report = run.Recover(time.Now())
 			return report.Any(), nil
 		}); err != nil {
+			slog.Warn("code process recover: applying recovery failed", "session", sessionID, "error", err)
 			_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
 			return
 		}

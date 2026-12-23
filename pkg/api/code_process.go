@@ -580,18 +580,19 @@ func codeDriveProcess(tc codeTurnContext, sessionID string) {
 
 // codeStartDriver takes the lease for this process (so the run reads as
 // running at once) and starts the driver with this request's context.
-func codeStartDriver(r *http.Request, sessionID string) {
+func codeStartDriver(r *http.Request, sessionID string) bool {
 	ps := codeProjectStore(r)
 	if ps == nil {
-		return
+		return false
 	}
 	if codeShuttingDown() {
-		return
+		return false
 	}
 	if err := ps.AcquireProcessLease(r.Context(), sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
-		return // another pod drives the run
+		return false // another pod drives the run
 	}
 	go codeDriveProcess(newCodeTurnContext(r), sessionID)
+	return true
 }
 
 func (e *codeProcessEnv) drive(parent context.Context) {

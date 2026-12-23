@@ -138,6 +138,11 @@ func tickCodeCloudRecover(ctx context.Context, deps codeCloudRecoverDeps, logger
 				continue
 			}
 			out := codeCloudRecoverCandidate(ctx, deps, orgStore, ps, target, owner, b.SessionID, logger)
+			if out == api.CodeRecoverBusy {
+				// This pod is preparing as many runs as it allows; the rest
+				// wait for the next sweep (here or on another pod).
+				continue
+			}
 			if out != api.CodeRecoverSkipped && out != api.CodeRecoverLeased {
 				logger.Printf("%s %s in %s/%s: %s", codeCloudRecoverLogTitle, b.SessionID, owner.OrgSlug, owner.TeamSlug, out)
 			}

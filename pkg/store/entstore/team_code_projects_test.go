@@ -727,6 +727,13 @@ func TestListRecoverableProcesses(t *testing.T) {
 // recovery, whatever their number and however NULL leases sort.
 func TestListRecoverableProcessesIgnoresFinishedRuns(t *testing.T) {
 	ctx, cp, _ := newCodeProjectTestTeams(t)
+	assertRecoverableIgnoresFinished(t, ctx, cp)
+}
+
+// assertRecoverableIgnoresFinished is shared by the SQLite test above and
+// the PostgreSQL integration test (the JSON-path predicate is per dialect).
+func assertRecoverableIgnoresFinished(t *testing.T, ctx context.Context, cp store.CodeProjectStore) {
+	t.Helper()
 	now := time.Now()
 	for i := 0; i < 60; i++ {
 		id := fmt.Sprintf("done-%02d", i)

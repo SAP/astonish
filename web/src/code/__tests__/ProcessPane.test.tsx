@@ -19,7 +19,7 @@ vi.mock('@/api/code', async (orig) => ({
   listCodeProcessPacks: vi.fn().mockResolvedValue({ defaultPackId: 'desk', packs: [{ id: 'desk', name: 'Desk', version: '1', digest: 'd', tracks: [{ id: 'piece', description: '' }] }] }),
 }))
 
-import ProcessPane, { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS } from '../ProcessPane'
+import ProcessPane, { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS, fmtElapsed } from '../ProcessPane'
 
 const usage = { inputTokens: 12000, outputTokens: 3400, seconds: 180 }
 // A pack the UI has never heard of: every label must come from it.
@@ -160,6 +160,84 @@ describe('ProcessPane', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(continueCodeProcess).toHaveBeenCalledWith('s1')
     expect(await screen.findByRole('button', { name: 'Pause' })).toBeInTheDocument()
+  })
+
+  it('an interrupted run with a reason says why, and Continue resumes it', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'interrupted', interruptReason: 'recovery refused: the owner is no longer a member of the team' })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-interrupted')).toHaveTextContent('Interrupted: recovery refused: the owner is no longer a member of the team')
+    continueCodeProcess.mockResolvedValue(view(run()))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(continueCodeProcess).toHaveBeenCalledWith('s1')
+  })
+
+  it('shows a recent recovery, restarted badges and collapsed cancelled items', async () => {
+    const recoveredAt = new Date(Date.now() - 60_000).toISOString()
+    getCodeProcess.mockResolvedValue(view(run({
+      recoveredAt, recoveries: 1,
+      handoffs: [{ id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'pending', attempt: 1, interrupted: true, recoveries: 1 }],
+      items: [
+        item('DRAFT-1', 'DRAFT', 'done'),
+        item('DRAFT-2', 'DRAFT', 'assigned'),
+        item('CHK-1', 'CHECK', 'cancelled', { answer: 'cancelled: duplicate review' }),
+      ],
+    })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-recovered')).toHaveTextContent('Recovered after a server restart · 1 handoff restarted')
+    expect(within(screen.getByTestId('process-item-DRAFT-2')).getByTestId('process-item-restarted')).toHaveTextContent('restarted (attempt 2)')
+    expect(within(screen.getByTestId('process-item-DRAFT-1')).queryByTestId('process-item-restarted')).toBeNull()
+    const groups = within(screen.getByTestId('process-board')).getAllByRole('region').map(r => r.getAttribute('aria-label'))
+    expect(groups).toEqual(['In progress', 'Done', 'Cancelled'])
+    expect(screen.queryByTestId('process-item-CHK-1')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancelled (1)' }))
+    expect(screen.getByTestId('process-item-CHK-1')).toHaveAttribute('title', 'cancelled: duplicate review')
+  })
+
+  it('a working agent shows elapsed time, last action and files changed', async () => {
+    getCodeProcess.mockResolvedValue(view(run({
+      handoffs: [{
+        id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'running', attempt: 1, elapsedSeconds: 12 * 60 + 5,
+        progress: { actions: ['shell_command: npm test', 'edit_file: src/auth.ts'], changes: ' src/auth.ts | 40 +++\n 7 files changed, 40 insertions(+)', updatedAt: '2026-01-01T00:00:00Z' },
+      }],
+    })))
+    render(<ProcessPane {...props} />)
+    const status = await screen.findByTestId('process-role-status-writer')
+    expect(status).toHaveTextContent('working · 12 min · edit_file: src/auth.ts · 7 files changed')
+    expect(status.getAttribute('title')).toContain('shell_command: npm test')
+  })
+
+  it('a working agent without progress shows only its elapsed time, and stopping when asked', async () => {
+    getCodeProcess.mockResolvedValue(view(run({
+      handoffs: [{ id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'running', attempt: 1, elapsedSeconds: 200, stopRequested: 'stop' }],
+    })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-role-status-writer')).toHaveTextContent('working · 3 min · stopping…')
+    expect(within(screen.getByTestId('process-item-DRAFT-2')).getByTestId('process-item-stopping')).toHaveTextContent('stopping…')
+  })
+
+  it('a redirected item shows the badge with the correction as title', async () => {
+    getCodeProcess.mockResolvedValue(view(run({
+      handoffs: [{ id: 'H-2', role: 'writer', items: ['DRAFT-2'], status: 'pending', attempt: 1, redirects: 1, redirect: 'Use API keys, not OAuth', recoveries: 1 }],
+      items: [item('DRAFT-2', 'DRAFT', 'assigned')],
+    })))
+    render(<ProcessPane {...props} />)
+    const badge = await screen.findByTestId('process-item-redirected')
+    expect(badge).toHaveTextContent('redirected by the Orchestrator')
+    expect(badge).toHaveAttribute('title', 'Use API keys, not OAuth')
+    expect(screen.queryByTestId('process-item-restarted')).toBeNull()
+  })
+
+  it('formats elapsed time', () => {
+    expect(fmtElapsed(30)).toBe('<1 min')
+    expect(fmtElapsed(180)).toBe('3 min')
+    expect(fmtElapsed(3 * 3600 + 25 * 60)).toBe('3h 25m')
+  })
+
+  it('an old recovery is not shown', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ recoveredAt: '2020-01-01T00:00:00Z', recoveries: 1 })))
+    render(<ProcessPane {...props} />)
+    await screen.findByTestId('process-board')
+    expect(screen.queryByTestId('process-recovered')).toBeNull()
   })
 
   it('failed shows the error and a prefilled new-run form', async () => {

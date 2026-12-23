@@ -30,7 +30,7 @@ export interface CodeSession {
   envVersion?: number
   role?: CodeSessionRole
   /** Present while the session has a non-terminal process run. */
-  process?: { status: CodeProcessRunStatus; open: number; done: number; total: number } | null
+  process?: { status: CodeProcessRunStatus; open: number; done: number; total: number; reason?: string } | null
   /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
   startup?: CodeStartup
   /** Set when the daemon paused the session after inactivity. */
@@ -1084,6 +1084,8 @@ export interface CodeProcessItem {
   loops: number
   answer?: string
   verdict?: string
+  /** How often the Orchestrator interrupted this item's handoffs. */
+  interrupts?: number
 }
 
 export interface CodeProcessRoleState {
@@ -1102,6 +1104,19 @@ export interface CodeProcessHandoff {
   report?: string
   summary?: string
   error?: string
+  /** The last attempt was cut off by a server restart; the handoff re-runs. */
+  interrupted?: boolean
+  /** How many times a server restart cut this handoff off. */
+  recoveries?: number
+  /** Seconds since a running handoff's turn started. */
+  elapsedSeconds?: number
+  /** Latest sample of a running turn: recent tool calls and workspace changes. */
+  progress?: { actions: string[]; changes?: string; updatedAt: string }
+  /** How often the Orchestrator redirected this handoff, and the pending correction. */
+  redirects?: number
+  redirect?: string
+  /** An Orchestrator interrupt that the running turn has not applied yet. */
+  stopRequested?: 'redirect' | 'stop'
 }
 
 export interface CodeProcessRefusal {
@@ -1136,6 +1151,11 @@ export interface CodeProcessRun {
   startedAt: string
   updatedAt: string
   finishedAt?: string
+  /** Set when the run was continued after a server restart. */
+  recoveredAt?: string
+  recoveries?: number
+  /** Why an interrupted run cannot continue by itself. */
+  interruptReason?: string
 }
 
 export interface CodeProcessHistoryItem {

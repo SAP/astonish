@@ -895,3 +895,34 @@ func (s *teamCodeProjectStore) ReleaseProcessLease(ctx context.Context, sessionI
 		Save(ctx)
 	return err
 }
+
+// ListRecoverableProcesses lists bindings whose process lease is free or
+// expired. The caller decodes each run to decide whether it needs recovery.
+func (s *teamCodeProjectStore) ListRecoverableProcesses(ctx context.Context, now time.Time, limit int) ([]*store.CodeSessionBinding, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.client.CodeSessionBinding.Query().
+		Where(
+			teamcodesessionbinding.ProcessNotNil(),
+			teamcodesessionbinding.RoleNEQ(teamcodesessionbinding.RoleAgent),
+			teamcodesessionbinding.Or(
+				teamcodesessionbinding.ProcessLeaseOwnerEQ(""),
+				teamcodesessionbinding.ProcessLeaseUntilIsNil(),
+				teamcodesessionbinding.ProcessLeaseUntilLT(now),
+			),
+		).
+		Order(teament.Asc(teamcodesessionbinding.FieldProcessLeaseUntil)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*store.CodeSessionBinding, 0, len(rows))
+	for _, row := range rows {
+		b := &store.CodeSessionBinding{}
+		fillCodeSessionBinding(b, row)
+		out = append(out, b)
+	}
+	return out, nil
+}

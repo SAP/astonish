@@ -532,4 +532,8 @@ type CodeProjectStore interface {
 	AcquireProcessLease(ctx context.Context, sessionID, owner string, until time.Time) error
 	// ReleaseProcessLease clears the lease when owner holds it.
 	ReleaseProcessLease(ctx context.Context, sessionID, owner string) error
+	// ListRecoverableProcesses returns non-agent bindings holding a process
+	// record whose lease is free or expired at now (the recovery sweep's
+	// candidates), oldest lease first, at most limit.
+	ListRecoverableProcesses(ctx context.Context, now time.Time, limit int) ([]*CodeSessionBinding, error)
 }

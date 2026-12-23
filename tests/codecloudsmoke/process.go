@@ -25,12 +25,24 @@ type smokeProcessItem struct {
 }
 
 type smokeProcessHandoff struct {
-	ID        string     `json:"id"`
-	Role      string     `json:"role"`
-	Items     []string   `json:"items"`
-	Status    string     `json:"status"`
-	StartedAt *time.Time `json:"startedAt"`
-	EndedAt   *time.Time `json:"endedAt"`
+	ID          string     `json:"id"`
+	Role        string     `json:"role"`
+	Items       []string   `json:"items"`
+	Status      string     `json:"status"`
+	StartedAt   *time.Time `json:"startedAt"`
+	EndedAt     *time.Time `json:"endedAt"`
+	Attempt     int        `json:"attempt"`
+	Interrupted bool       `json:"interrupted"`
+	Recoveries  int        `json:"recoveries"`
+	// Interrupt fields (the Orchestrator's process_interrupt).
+	ElapsedSeconds int    `json:"elapsedSeconds"`
+	Redirects      int    `json:"redirects"`
+	StopRequested  string `json:"stopRequested"`
+	Error          string `json:"error"`
+	Progress       *struct {
+		Actions []string `json:"actions"`
+		Changes string   `json:"changes"`
+	} `json:"progress"`
 }
 
 type smokeProcessRun struct {
@@ -58,10 +70,13 @@ type smokeProcessRun struct {
 		Rule   string `json:"rule"`
 		Reason string `json:"reason"`
 	} `json:"refusals"`
-	PRURL      string `json:"prUrl"`
-	Error      string `json:"error"`
-	Delivered  bool   `json:"delivered"`
-	Standalone bool   `json:"standalone"`
+	PRURL           string     `json:"prUrl"`
+	Error           string     `json:"error"`
+	Delivered       bool       `json:"delivered"`
+	Standalone      bool       `json:"standalone"`
+	RecoveredAt     *time.Time `json:"recoveredAt"`
+	Recoveries      int        `json:"recoveries"`
+	InterruptReason string     `json:"interruptReason"`
 }
 
 type smokeProcessView struct {

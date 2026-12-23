@@ -679,6 +679,49 @@ func TestCodeProcessCASAndLease(t *testing.T) {
 	}
 }
 
+func TestListRecoverableProcesses(t *testing.T) {
+	ctx, cp, _ := newCodeProjectTestTeams(t)
+	now := time.Now()
+	put := store.CodeProcessRecord{Run: json.RawMessage(`{"id":"r","status":"running"}`)}
+	for _, id := range []string{"free", "expired", "live", "norun"} {
+		if err := cp.EnsureStandaloneBinding(ctx, id, "u1"); err != nil {
+			t.Fatal(err)
+		}
+		if id != "norun" {
+			if _, err := cp.CASProcess(ctx, id, 0, put); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := cp.AcquireProcessLease(ctx, "expired", "dead-pod", now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AcquireProcessLease(ctx, "live", "pod", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// An agent session with a process record is never a candidate.
+	if err := cp.BindRoleSession(ctx, "role1", "free", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.CASProcess(ctx, "role1", 0, put); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cp.ListRecoverableProcesses(ctx, now, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, b := range got {
+		ids[b.SessionID] = true
+	}
+	if len(got) != 2 || !ids["free"] || !ids["expired"] {
+		t.Fatalf("recoverable = %v", ids)
+	}
+	if one, _ := cp.ListRecoverableProcesses(ctx, now, 1); len(one) != 1 {
+		t.Fatalf("limit ignored: %d", len(one))
+	}
+}
+
 func TestCodeProjectProcessConfigRoundTrip(t *testing.T) {
 	ctx, cp, _ := newCodeProjectTestTeams(t)
 	p := newTestCodeProject("proc")

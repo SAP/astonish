@@ -1170,6 +1170,19 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
+	// Code Cloud process-run recovery: every process that serves the API
+	// continues the runs whose pod died, as their owner.
+	if daemonMode != config.DaemonModeWorker && appCfg.Features.IsCodeCloudEnabled() && entStore != nil {
+		if interval := codeCloudRecoverInterval(); interval > 0 {
+			logger.Printf("[code-cloud] process recovery sweep every %s", interval)
+			go runCodeCloudRecover(ctx, codeCloudRecoverDeps{
+				teams: entStore.ListTeamSandboxStores, backend: backend,
+				baseServices: svc, tenantMW: entstore.TenantMiddleware(entStore),
+				recover: api.CodeProcessRecover,
+			}, interval, log.Default())
+		}
+	}
+
 	if appCfg.Scheduler.IsSchedulerEnabled() && daemonMode != config.DaemonModeAPI {
 		schedulerStarted := time.Now()
 		// Platform mode: use the multi-tenant scheduler that iterates
@@ -1963,6 +1976,10 @@ func Run(cfg RunConfig) error {
 
 	// Cancel the main context to stop background goroutines (cleanup, etc.)
 	ctxCancel()
+
+	// Code Cloud process drivers release their leases so another pod
+	// continues their runs at its next recovery sweep.
+	api.CodeProcessShutdown()
 
 	// Join the bootstrap before tearing down stores and process-wide integrations.
 	// Channel factory construction receives the cancelled daemon context, and the

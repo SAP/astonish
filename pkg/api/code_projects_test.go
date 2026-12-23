@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +320,28 @@ func (m *memCodeProjects) ReleaseProcessLease(_ context.Context, id, owner strin
 		p.leaseOwner, p.leaseUntil = "", time.Time{}
 	}
 	return nil
+}
+
+func (m *memCodeProjects) ListRecoverableProcesses(_ context.Context, now time.Time, limit int) ([]*store.CodeSessionBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*store.CodeSessionBinding
+	for id, p := range m.procs {
+		b := m.bindings[id]
+		if b == nil || b.Role == store.CodeSessionAgent || len(p.rec.Run) == 0 {
+			continue
+		}
+		if p.leaseOwner != "" && now.Before(p.leaseUntil) {
+			continue
+		}
+		cp := *b
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 const codeProjectTestToken = "gho_project_test_secret"

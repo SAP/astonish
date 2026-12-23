@@ -261,7 +261,7 @@ func TestOrchestratorToolsOnlyWithRun(t *testing.T) {
 	}
 	seedRun(t, ps, softwarePack(t), "x", nil, false, nil)
 	inRequest(t, env, "tools1", func(r *http.Request) { names = toolNames(codeProcessTools(r, "s1")) })
-	if strings.Join(names, ",") != "process_create_items,process_assign,process_status,process_deliver" {
+	if strings.Join(names, ",") != "process_create_items,process_assign,process_status,process_cancel_items,process_interrupt,process_deliver" {
 		t.Fatalf("orchestrator tools %v", names)
 	}
 	_ = ps.BindRoleSession(context.Background(), "s1-dev", "s1", "u1")

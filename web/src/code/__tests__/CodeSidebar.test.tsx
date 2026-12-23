@@ -71,10 +71,12 @@ describe('CodeSidebar', () => {
       session({ id: 'w', title: 'Waiting', status: 'running', process: { status: 'waiting_user', open: 1, done: 0, total: 1 } }),
       session({ id: 'g', title: 'Receipts', status: 'running', process: { status: 'interrupted', open: 1, done: 0, total: 1 } }),
       session({ id: 'h', title: 'Plain', status: 'running', process: null }),
+      session({ id: 'i', title: 'Refused', status: 'running', process: { status: 'interrupted', open: 1, done: 0, total: 1, reason: 'recovery refused: the session no longer exists' } }),
     ]
     render(<CodeSidebar sessions={sessions} loading={false} activeId="" onNavigate={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'session Coupons Factory · 3 open' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'session Receipts Factory · paused' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Refused Factory · interrupted' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'session Waiting Factory · waiting for you' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'session Plain running' })).toBeInTheDocument()
   })

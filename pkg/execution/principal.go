@@ -26,6 +26,10 @@ const (
 	AuthMethodLocalOS     AuthMethod = "local_os"
 	AuthMethodOAuth       AuthMethod = "oauth"
 	AuthMethodBotMandate  AuthMethod = "bot_mandate"
+	// AuthMethodCodeRecovery marks the owner-scoped principal a server
+	// builds to continue a Code Cloud process run after its pod died. It is
+	// never accepted on an HTTP surface; see pkg/api/code_process_recover.go.
+	AuthMethodCodeRecovery AuthMethod = "code_process_recovery"
 )
 
 // Surface identifies the transport that initiated an execution.

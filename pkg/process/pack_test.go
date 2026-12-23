@@ -131,6 +131,8 @@ func TestPackValidationErrors(t *testing.T) {
 		{"cap", "capability: writes_code", "capability: flies", `rules[1].capability: no role has capability "flies"`},
 		{"loop kind", "{type: loop_limit, kind: WORK}", "{type: loop_limit, kind: SPEC}", "rules[2].kind"},
 		{"rule type", "{type: loop_limit, kind: WORK}", "{type: magic}", `rules[2].type: unknown rule type "magic"`},
+		{"interrupt kind", "{type: loop_limit, kind: WORK}", "{type: interrupt_limit, kind: NOPE}", `rules[2].kind: unknown kind "NOPE"`},
+		{"interrupt max", "{type: loop_limit, kind: WORK}", "{type: interrupt_limit, max: -1}", "rules[2].max"},
 		{"no deliver", "  - {type: deliver_requires, all_done: [WORK]}\n", "", "exactly one deliver_requires"},
 		{"deliver kinds", "all_done: [WORK]", "all_done: [NOPE]", "rules[3].all_done[0]"},
 		{"playbook", "playbook: go", "playbook: ''", "playbook: is required"},

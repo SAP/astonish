@@ -35,7 +35,7 @@ func TestOrchestratorToolRefusalIsToolError(t *testing.T) {
 	if err != nil || refusal == nil || !strings.Contains(refusal.Reason, "nothing to deliver") {
 		t.Fatalf("deliver %+v %v", refusal, err)
 	}
-	status := codeStatusResult(run)
+	status := codeStatusResult(run, nil)
 	if status["deliverBlockedBy"] == nil || len(status["items"].([]map[string]any)) != 1 {
 		t.Fatalf("status %+v", status)
 	}
@@ -114,5 +114,87 @@ func TestRoleModelOverride(t *testing.T) {
 	env.drive(context.Background())
 	if len(f.specs) == 0 || f.specs[0].Model != "small-model" || codeTurnRequest(f.specs[0]).Model != "small-model" {
 		t.Fatalf("specs %+v", f.specs)
+	}
+}
+
+func TestCancelItemsTool(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	seedRun(t, ps, softwarePack(t), "x", nil, false, nil)
+	created, err := codeOpCreateItems(context.Background(), ps, "s1", []CodeProcessItemArg{{Kind: "REQ", Title: "r"}, {Kind: "REV", Title: "dup review"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := codeOpCancelItems(context.Background(), ps, "s1", []string{created[1].ID}, " "); err == nil {
+		t.Fatal("cancel without a reason accepted")
+	}
+	got, refused, err := codeOpCancelItems(context.Background(), ps, "s1", []string{created[1].ID}, "duplicate of an earlier review")
+	if err != nil || refused != "" || len(got) != 1 || got[0] != created[1].ID {
+		t.Fatalf("cancel %v %q %v", got, refused, err)
+	}
+	// An item being worked on is refused.
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		h, err := run.Assign("po", []string{created[0].ID}, "go", time.Now())
+		if err != nil {
+			return false, err
+		}
+		return true, run.StartHandoff(h.ID, time.Now())
+	})
+	if _, refused, err := codeOpCancelItems(context.Background(), ps, "s1", []string{created[0].ID}, "no longer needed"); err != nil || !strings.Contains(refused, "is being worked on") {
+		t.Fatalf("active cancel refused=%q err=%v", refused, err)
+	}
+	run, rec := loadRun(t, ps)
+	st := codeStatusResult(run, rec)
+	var found bool
+	for _, it := range st["items"].([]map[string]any) {
+		if it["id"] == created[1].ID {
+			found = it["status"] == process.ItemCancelled && it["cancelled"] == "duplicate of an earlier review"
+		}
+	}
+	if !found {
+		t.Fatalf("status items %+v", st["items"])
+	}
+	var names []string
+	for _, tl := range codeOrchestratorTools(ps, "s1", &run.Pack) {
+		names = append(names, tl.Name())
+	}
+	if !strings.Contains(strings.Join(names, ","), "process_cancel_items") {
+		t.Fatalf("tools %v", names)
+	}
+}
+
+func TestProcessStatusShowsRecovery(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	assignOne(t, ps)
+	startCutOff(t, ps, nil)
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		return run.Recover(time.Now()).Any(), nil
+	})
+	run, rec := loadRun(t, ps)
+	st := codeStatusResult(run, rec)
+	open := st["handoffs"].([]map[string]any)
+	if len(open) != 1 || open[0]["interrupted"] != true || open[0]["recoveries"] != 1 || open[0]["attempt"] != 1 {
+		t.Fatalf("open handoffs %+v", open)
+	}
+	if st["recoveredAt"] == nil || st["leaseLive"] != false {
+		t.Fatalf("status %+v", st)
+	}
+	view := codeProcessViewOf(rec, run, true, nil)
+	if !view.Run.Handoffs[0].Interrupted || view.Run.Handoffs[0].Recoveries != 1 || view.Run.RecoveredAt == nil {
+		t.Fatalf("view %+v", view.Run.Handoffs[0])
+	}
+}
+
+func TestInterruptToolDescribed(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	var desc string
+	for _, tl := range codeOrchestratorTools(ps, "s1", softwarePack(t)) {
+		if tl.Name() == "process_interrupt" {
+			desc = tl.Description()
+		}
+	}
+	for _, want := range []string{"redirect", "stop", "follow-up item", "process_status"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("process_interrupt description lacks %q: %q", want, desc)
+		}
 	}
 }

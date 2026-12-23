@@ -1429,6 +1429,7 @@ func (t *teamDataStore) Credentials() store.CredentialStore {
 		repairSchema: func(ctx context.Context) error {
 			return t.client.Schema.Create(ctx, entschema.WithSkipChanges(entschema.ModifyColumn|entschema.DropIndex|entschema.DropColumn))
 		},
+		cacheScope: teamCredentialScope(t.orgSlug, t.teamSlug),
 	}
 }
 func (t *teamDataStore) Docs() store.DocsStore { return &teamDocsStore{client: t.client} }
@@ -1538,6 +1539,16 @@ func (p *personalDataStore) AppState() store.AppStateStore {
 	return &personalAppStateStore{client: p.client}
 }
 func (p *personalDataStore) Flows() store.FlowStore { return &personalFlowStore{client: p.client} }
+
+// orgSlug returns the owning organization slug, or "" when the store was
+// constructed without a parent org (tests / single-user mode).
+func (p *personalDataStore) orgSlug() string {
+	if p.parentOrg == nil {
+		return ""
+	}
+	return p.parentOrg.orgSlug
+}
+
 func (p *personalDataStore) Credentials() store.CredentialStore {
 	return &personalCredentialStore{
 		client:  p.client,
@@ -1545,6 +1556,7 @@ func (p *personalDataStore) Credentials() store.CredentialStore {
 		repairSchema: func(ctx context.Context) error {
 			return p.client.Schema.Create(ctx, entschema.WithSkipChanges(entschema.ModifyColumn|entschema.DropIndex|entschema.DropColumn))
 		},
+		cacheScope: personalCredentialScope(p.orgSlug(), p.userID),
 	}
 }
 func (p *personalDataStore) ScheduledJobs() store.SchedulerStore {

@@ -18,6 +18,9 @@ type personalCredentialStore struct {
 	credKey      []byte // per-org DEK for envelope encryption
 	repairSchema func(context.Context) error
 	mu           sync.RWMutex
+	// cacheScope identifies the owning org+user for the process-wide OAuth
+	// token cache. It must be unique per tenant (see oauthCacheKey).
+	cacheScope string
 }
 
 var _ store.CredentialStore = (*personalCredentialStore)(nil)
@@ -67,7 +70,10 @@ func (cs *personalCredentialStore) Set(ctx context.Context, name string, cred *s
 		return fmt.Errorf("encrypt credential: %w", err)
 	}
 
-	return cs.setEncryptedLocked(ctx, name, cred.Type, encrypted, true)
+	err = cs.setEncryptedLocked(ctx, name, cred.Type, encrypted, true)
+	// Drop any token minted for the previous definition of this credential.
+	globalOAuthCache.invalidate(cs.cacheScope, name)
+	return err
 }
 
 func (cs *personalCredentialStore) setEncryptedLocked(ctx context.Context, name string, credType store.CredentialType, encrypted []byte, allowRepair bool) error {
@@ -125,6 +131,7 @@ func (cs *personalCredentialStore) Remove(ctx context.Context, name string) erro
 			Where(credential.NameEQ(name)).
 			Exec(ctx)
 	}
+	globalOAuthCache.invalidate(cs.cacheScope, name)
 	return err
 }
 
@@ -163,11 +170,11 @@ func (cs *personalCredentialStore) Count(ctx context.Context) int {
 
 func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := cs.Get(ctx, name)
-	return store.ResolveCredentialHeader(name, cred, oauthFetcher(name))
+	return store.ResolveCredentialHeader(name, cred, oauthFetcher(cs.cacheScope, name))
 }
 
 func (cs *personalCredentialStore) InvalidateToken(_ context.Context, name string) {
-	globalOAuthCache.invalidate(name)
+	globalOAuthCache.invalidate(cs.cacheScope, name)
 }
 
 // Secret management - stored as credentials with special type prefix.

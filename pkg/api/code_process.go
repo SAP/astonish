@@ -700,6 +700,21 @@ func (e *codeProcessEnv) drive(parent context.Context) {
 			e.doDeliver(ctx)
 			continue
 		}
+		if len(run.PendingGates()) > 0 && !codeOrchestratorDue(run) {
+			// Work waits for the user's approval: rest quietly (the gate
+			// card asks the user; no "cannot start" notices).
+			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+				if cur.Status != process.RunRunning || len(cur.PendingGates()) == 0 || codeOrchestratorDue(cur) {
+					return false, nil
+				}
+				cur.Rest(time.Now())
+				return true, nil
+			})
+			if cur, _, _ := codeLoadRun(ctx, e.ps, e.sessionID); cur != nil && cur.Status == process.RunRunning {
+				continue
+			}
+			return
+		}
 		if len(run.PendingHandoffs()) > 0 && !codeOrchestratorDue(run) {
 			// Pending but not startable with nothing running: tell the
 			// Orchestrator rather than spin, and after a few tries wait for
@@ -763,7 +778,7 @@ func (e *codeProcessEnv) startHandoff(ctx context.Context, id string, results ch
 		// The message carries an Orchestrator correction once: build it,
 		// then clear the correction in the same write.
 		msg = codeHandoffMessage(cur, h)
-		h.Redirect = ""
+		h.Redirect, h.GateFeedback = "", ""
 		return true, nil
 	})
 	if err != nil || run == nil || attempt == 0 {
@@ -921,6 +936,7 @@ func (e *codeProcessEnv) stopRequested(ctx context.Context, id string, attempt i
 // applyInterrupt resolves the Orchestrator's stop request for a turn that
 // ended. A report given by a scripted turn is submitted first, so it wins.
 func (e *codeProcessEnv) applyInterrupt(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, usage process.Usage, rep *process.Report) {
+	docs := e.gateDocsNow(ctx)
 	_, _, err := codeUpdateRun(context.WithoutCancel(ctx), e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
 		if cur.Epoch != epoch {
 			return false, nil
@@ -937,6 +953,9 @@ func (e *codeProcessEnv) applyInterrupt(ctx context.Context, id string, roleID p
 				return false, nil
 			}
 		}
+		if docs != nil {
+			cur.SyncGates(docs, time.Now())
+		}
 		cur.AddUsage(roleID, usage)
 		return true, nil
 	})
@@ -949,6 +968,7 @@ func (e *codeProcessEnv) applyInterrupt(ctx context.Context, id string, roleID p
 // report is applied, or the handoff fails with reason. A report that cannot
 // be applied fails the handoff instead of leaving it running.
 func (e *codeProcessEnv) finishHandoff(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, reason string, usage process.Usage, rep *process.Report) {
+	docs := e.gateDocsNow(ctx)
 	_, _, err := codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
 		if cur.Epoch != epoch {
 			return false, nil
@@ -979,12 +999,39 @@ func (e *codeProcessEnv) finishHandoff(ctx context.Context, id string, roleID pr
 				return false, nil
 			}
 		}
+		if docs != nil {
+			cur.SyncGates(docs, time.Now())
+		}
 		cur.AddUsage(roleID, usage)
 		return true, nil
 	})
 	if err != nil {
 		slog.Error("code process: finish handoff", "session", e.sessionID, "handoff", id, "error", err)
 	}
+}
+
+// readGateDocs reads the documents the run's gates review from the feature
+// folder (nil when the run has no gates).
+func (e *codeProcessEnv) readGateDocs(ctx context.Context, run *process.Run) map[string]process.DocState {
+	if run == nil || run.GatesOff || len(run.Pack.Gates) == 0 || e.read == nil {
+		return nil
+	}
+	out := map[string]process.DocState{}
+	for _, name := range run.GateDocNames() {
+		text, ok := e.read(ctx, run.FeatureDir+"/"+name)
+		out[name] = process.DocState{Exists: ok, Text: text}
+	}
+	return out
+}
+
+// gateDocsNow loads the run and reads its gated documents (outside the
+// compare-and-set: the role's turn is over, so they are final).
+func (e *codeProcessEnv) gateDocsNow(ctx context.Context) map[string]process.DocState {
+	run, _, err := codeLoadRun(context.WithoutCancel(ctx), e.ps, e.sessionID)
+	if err != nil {
+		return nil
+	}
+	return e.readGateDocs(context.WithoutCancel(ctx), run)
 }
 
 func (e *codeProcessEnv) doDeliver(ctx context.Context) {
@@ -1087,7 +1134,8 @@ func codeOrchestratorSystemContext(run *process.Run) string {
 	b.WriteString("\n\nUse process_create_items, process_assign, process_status, process_cancel_items, process_interrupt and process_deliver. " +
 		"Handoffs interrupted by a server restart re-run by themselves; never assign their items again. " +
 		"You alone talk to the user and to the agents. Never do an agent's work yourself: do not write the documents or the code. " +
-		"After you assign work, end your turn; you are woken with the agents' reports.")
+		"After you assign work, end your turn; you are woken with the agents' reports. " +
+		"Approval gates are decided only by the user on the approval card; you cannot approve and a chat message is not an approval.")
 	return b.String()
 }
 
@@ -1217,6 +1265,25 @@ func codeRedirectNote(reason string) string {
 		". The workspace still holds what you changed; check it (git status), keep what fits and continue from there. End with role_report."
 }
 
+// codeGateFeedbackNote opens the handoff message of a re-run the user's
+// "request changes" at an approval gate queued.
+func codeGateFeedbackNote(run *process.Run, h *process.Handoff) string {
+	var docs []string
+	for _, id := range h.Items {
+		if it := run.Item(id); it != nil {
+			if k := run.Pack.Kind(it.Kind); k != nil && k.Produces != "" {
+				docs = append(docs, run.FeatureDir+"/"+k.Produces)
+			}
+		}
+	}
+	what := "your documents"
+	if len(docs) > 0 {
+		what = strings.Join(docs, ", ")
+	}
+	return "**Changes requested by the user (gate " + h.Gate + "):** " + strings.TrimSpace(h.GateFeedback) +
+		"\n\nRevise " + what + " accordingly and keep what was not questioned. End with role_report."
+}
+
 // codeInterruptedNote opens the handoff message of a handoff whose previous
 // attempt was cut off by a server restart.
 const codeInterruptedNote = "**Note:** your previous attempt at this handoff was interrupted by a server restart. " +
@@ -1226,6 +1293,8 @@ const codeInterruptedNote = "**Note:** your previous attempt at this handoff was
 func codeHandoffMessage(run *process.Run, h *process.Handoff) string {
 	var b strings.Builder
 	switch {
+	case h.GateFeedback != "":
+		b.WriteString(codeGateFeedbackNote(run, h) + "\n\n")
 	case h.Redirect != "":
 		b.WriteString(codeRedirectNote(h.Redirect) + "\n\n")
 	case h.Interrupted:

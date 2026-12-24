@@ -121,6 +121,8 @@ type Report struct {
 	Findings  []Finding    `json:"findings,omitempty"`
 	Verdict   Verdict      `json:"verdict,omitempty"`
 	Docs      []string     `json:"docs,omitempty"`
+	// Risk is the risk the role assessed (risk-based gates read it).
+	Risk RiskLevel `json:"risk,omitempty"`
 }
 
 // Handoff is one assignment of items to a role, and its result.
@@ -156,6 +158,10 @@ type Handoff struct {
 	Redirects int    `json:"redirects,omitempty"`
 	// Progress is the latest sample of the running turn.
 	Progress *HandoffProgress `json:"progress,omitempty"`
+	// Gate is set on a handoff the user's "request changes" at that gate
+	// queued; GateFeedback is the user's feedback for its next message.
+	Gate         string `json:"gate,omitempty"`
+	GateFeedback string `json:"gateFeedback,omitempty"`
 }
 
 // Item returns the item with id, or nil.
@@ -299,6 +305,15 @@ func (r *Run) StartHandoff(id string, now time.Time) error {
 	if rerr := CheckStart(r, h.Role); rerr != nil {
 		return rerr
 	}
+	items := make([]*Item, 0, len(h.Items))
+	for _, iid := range h.Items {
+		if it := r.Item(iid); it != nil {
+			items = append(items, it)
+		}
+	}
+	if rerr := CheckGates(r, items); rerr != nil {
+		return rerr
+	}
 	t := now
 	h.Status, h.StartedAt, h.EndedAt, h.Pending = HandoffRunning, &t, nil, nil
 	h.StopRequest, h.Progress = nil, nil // Redirect stays: the next message shows it
@@ -357,7 +372,7 @@ func (r *Run) FailHandoff(id, reason string, now time.Time) error {
 	t := now
 	h.Status, h.EndedAt, h.Error = HandoffFailed, &t, reason
 	h.Interrupted, h.Pending = false, nil
-	h.StopRequest, h.Progress, h.Redirect = nil, nil, ""
+	h.StopRequest, h.Progress, h.Redirect, h.GateFeedback = nil, nil, "", ""
 	for _, iid := range h.Items {
 		if it := r.Item(iid); it != nil && !it.Status.Closed() {
 			it.Status, it.UpdatedAt = ItemBlocked, now
@@ -379,6 +394,9 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 	}
 	if strings.TrimSpace(rep.Summary) == "" {
 		return errors.New("a report needs a summary")
+	}
+	if !rep.Risk.Valid() {
+		return errors.New("risk must be low, medium or high")
 	}
 	switch rep.Verdict {
 	case "", VerdictApproved, VerdictChangesRequested:
@@ -562,7 +580,10 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 	repCopy := rep
 	h.Status, h.EndedAt, h.Report = HandoffDone, &t, &repCopy
 	h.Interrupted = false
-	h.StopRequest, h.Progress, h.Redirect = nil, nil, ""
+	h.StopRequest, h.Progress, h.Redirect, h.GateFeedback = nil, nil, "", ""
+	if rep.Risk.Rank() > r.Risk.Rank() {
+		r.Risk = rep.Risk
+	}
 	for _, it := range created {
 		h.Created = append(h.Created, it.ID)
 	}

@@ -141,7 +141,14 @@ type Run struct {
 	Usage            Usage       `json:"usage"`
 	// Epoch changes on every pause, interrupt, resume, reopen and cancel,
 	// so a driver can tell that the turn it ran was superseded.
-	Epoch      int        `json:"epoch"`
+	Epoch int `json:"epoch"`
+	// Gates are the raised approval gates; Approvals the approved document
+	// content per gate spec; Risk the highest risk a role reported.
+	Gates     []Gate               `json:"gates,omitempty"`
+	Approvals map[string]*Approval `json:"approvals,omitempty"`
+	Risk      RiskLevel            `json:"risk,omitempty"`
+	// GatesOff: test-only scripted runs: the pack's gates are ignored.
+	GatesOff   bool       `json:"gatesOff,omitempty"`
 	StartedAt  time.Time  `json:"startedAt"`
 	UpdatedAt  time.Time  `json:"updatedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
@@ -233,6 +240,9 @@ func (r *Run) normalize() {
 	}
 	if r.Handoffs == nil {
 		r.Handoffs = []Handoff{}
+	}
+	if r.Approvals == nil {
+		r.Approvals = map[string]*Approval{}
 	}
 }
 

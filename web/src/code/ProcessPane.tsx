@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ChevronDown, ChevronRight, ExternalLink, Loader2, Pause, Play, RotateCcw, Workflow, X } from 'lucide-react'
 
 import {
-  cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, startCodeProcess,
-  type CodeProcessHandoff, type CodeProcessItem, type CodeProcessItemStatus, type CodeProcessRun, type CodeProcessTrack, type CodeProcessView,
+  cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, pendingGates, startCodeProcess,
+  type CodeProcessGate, type CodeProcessHandoff, type CodeProcessItem, type CodeProcessItemStatus, type CodeProcessRun, type CodeProcessTrack, type CodeProcessView,
 } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { TrackSelect } from './CodeComposer'
+import ProcessGateCard from './ProcessGateCard'
 import ProcessItemRow from './ProcessItemRow'
 import { safeHttpUrl } from './safeUrl'
 
@@ -132,8 +133,38 @@ function RolesStrip({ run, onOpenRole }: { run: CodeProcessRun; onOpenRole?: (ro
   )
 }
 
+/** Decided gates, newest last: "G-1 Requirements · approved". */
+function GateHistory({ gates }: { gates: CodeProcessGate[] }) {
+  const [open, setOpen] = useState(false)
+  const label = (g: CodeProcessGate) =>
+    g.status === 'approved' ? 'approved'
+      : g.status === 'changes_requested' ? `changes requested${g.feedback ? `: ${g.feedback}` : ''}`
+        : 'replaced by a newer version'
+  return (
+    <section aria-label="Approvals">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="process-gate-history" className="mb-0.5 inline-flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground">
+        {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
+        Approvals ({gates.length})
+      </button>
+      {open && (
+        <ul className="space-y-0.5" data-testid="process-gate-history-list">
+          {gates.map(g => (
+            <li key={g.id} className="flex gap-2 text-muted-foreground">
+              <span className="font-mono text-[10px]">{g.id}</span>
+              <span className="min-w-0 flex-1 text-foreground">{g.kindLabel} · {label(g)}</span>
+              {g.decidedAt && <span>{new Date(g.decidedAt).toLocaleDateString()}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 function Board({ run, onOpenFile }: { run: CodeProcessRun; onOpenFile?: (path: string) => void }) {
   const restarted = restartedAttempts(run)
+  const awaiting: Record<string, string> = {}
+  for (const g of pendingGates(run)) if (g.item) awaiting[g.item] = g.id
   const interrupts = interruptStates(run)
   const cancelled = run.items.filter(it => it.status === 'cancelled')
   if (run.items.length === 0) {
@@ -148,7 +179,7 @@ function Board({ run, onOpenFile }: { run: CodeProcessRun; onOpenFile?: (path: s
           <section key={g.label} aria-label={g.label}>
             <h3 className="mb-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{g.label} · {items.length}</h3>
             <ol className="divide-y divide-border rounded-lg border border-border px-3">
-              {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} onOpenFile={onOpenFile} />)}
+              {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} awaitingApproval={awaiting[it.id]} onOpenFile={onOpenFile} />)}
             </ol>
           </section>
         )
@@ -273,6 +304,12 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
     )
   }
   const run = view.run
+  const gatesPending = pendingGates(run)
+  const gatesDecided = (run?.gates ?? []).filter(g => g.status !== 'pending')
+  const onGateDecided = (next: CodeProcessView) => {
+    setView(next)
+    onViewRef.current?.(next)
+  }
   const startForm = (initial?: string) => (
     <StartForm sessionId={sessionId} running={running} streaming={streaming} initial={initial} onStarted={() => { setRestart(false); void load() }} />
   )
@@ -315,7 +352,14 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
               </p>
             )
           })()}
-          {run.waitingUser && (
+          {gatesPending.length > 0 && (run.status === 'running' || run.status === 'waiting_user') && (
+            <section aria-label="Needs your approval" className="space-y-2" data-testid="process-gates">
+              {gatesPending.map(g => (
+                <ProcessGateCard key={g.id} sessionId={sessionId} gate={g} onDecided={onGateDecided} onOpenFile={running ? onOpenFile : undefined} />
+              ))}
+            </section>
+          )}
+          {run.waitingUser && gatesPending.length === 0 && (
             <p className="rounded-lg bg-primary/10 px-3 py-2 text-primary" role="status" data-testid="process-waiting-user">Waiting for your reply to the Orchestrator</p>
           )}
           {run.lastRefusal && (
@@ -324,6 +368,7 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
 
           <RolesStrip run={run} onOpenRole={onOpenRole} />
           <Board run={run} onOpenFile={running ? onOpenFile : undefined} />
+          {gatesDecided.length > 0 && <GateHistory gates={gatesDecided} />}
 
           <div className="space-y-2" data-testid="process-footer">
             {(run.status === 'running' || run.status === 'waiting_user') && (

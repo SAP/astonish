@@ -137,7 +137,10 @@ type Pack struct {
 	Flags        []FlagSpec  `yaml:"flags,omitempty" json:"flags,omitempty"`
 	Tracks       []TrackSpec `yaml:"tracks" json:"tracks"`
 	Rules        []RuleSpec  `yaml:"rules" json:"rules"`
-	Playbook     string      `yaml:"playbook" json:"playbook"`
+	// Gates are the approval gates: results the user approves before the
+	// work that depends on them starts.
+	Gates    []GateSpec `yaml:"gates,omitempty" json:"gates,omitempty"`
+	Playbook string     `yaml:"playbook" json:"playbook"`
 }
 
 // DefaultMaxLoops bounds rework loops when the pack does not set max_loops.
@@ -476,11 +479,65 @@ func (p *Pack) Validate() error {
 			return packErr(p.ID, path+".type", "unknown rule type %q", r.Type)
 		}
 	}
+	if err := p.validateGates(kinds); err != nil {
+		return err
+	}
 	if deliver != 1 {
 		return packErr(p.ID, "rules", "exactly one deliver_requires rule is required (got %d)", deliver)
 	}
 	if strings.TrimSpace(p.Playbook) == "" {
 		return packErr(p.ID, "playbook", "is required")
+	}
+	return nil
+}
+
+var approverRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 _-]{0,39}$`)
+
+func (p *Pack) validateGates(kinds map[KindID]*KindSpec) error {
+	ids := map[string]bool{}
+	for i := range p.Gates {
+		g := &p.Gates[i]
+		path := fmt.Sprintf("gates[%d]", i)
+		if !idRe.MatchString(g.ID) {
+			return packErr(p.ID, path+".id", "invalid gate id %q", g.ID)
+		}
+		if ids[g.ID] {
+			return packErr(p.ID, path+".id", "duplicate gate %q", g.ID)
+		}
+		ids[g.ID] = true
+		k := kinds[g.Kind]
+		if k == nil {
+			return packErr(p.ID, path+".kind", "unknown kind %q", g.Kind)
+		}
+		if k.Clarification {
+			return packErr(p.ID, path+".kind", "%q is a clarification kind; answers are never gated", g.Kind)
+		}
+		docs := p.GateDocs(g)
+		if len(docs) == 0 {
+			return packErr(p.ID, path+".documents", "required when the kind produces nothing")
+		}
+		for j, d := range docs {
+			if !fileNameRe.MatchString(d) {
+				return packErr(p.ID, fmt.Sprintf("%s.documents[%d]", path, j), "%q is not a bare file name", d)
+			}
+		}
+		if !g.RiskAtLeast.Valid() {
+			return packErr(p.ID, path+".risk_at_least", "must be low, medium or high (got %q)", g.RiskAtLeast)
+		}
+		for j, b := range g.Blocks {
+			bk := kinds[b]
+			switch {
+			case bk == nil:
+				return packErr(p.ID, fmt.Sprintf("%s.blocks[%d]", path, j), "unknown kind %q", b)
+			case b == g.Kind:
+				return packErr(p.ID, fmt.Sprintf("%s.blocks[%d]", path, j), "a gate cannot block its own kind %q", b)
+			case bk.Clarification:
+				return packErr(p.ID, fmt.Sprintf("%s.blocks[%d]", path, j), "%q is a clarification kind; answers are never blocked", b)
+			}
+		}
+		if g.Approver != "" && !approverRe.MatchString(g.Approver) {
+			return packErr(p.ID, path+".approver", "invalid approver label %q", g.Approver)
+		}
 	}
 	return nil
 }

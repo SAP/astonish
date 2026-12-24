@@ -30,7 +30,7 @@ export interface CodeSession {
   envVersion?: number
   role?: CodeSessionRole
   /** Present while the session has a non-terminal process run. */
-  process?: { status: CodeProcessRunStatus; open: number; done: number; total: number; reason?: string } | null
+  process?: { status: CodeProcessRunStatus; open: number; done: number; total: number; reason?: string; gates?: number } | null
   /** Background startup progress (absent once forgotten, e.g. after a daemon restart). */
   startup?: CodeStartup
   /** Set when the daemon paused the session after inactivity. */
@@ -1070,6 +1070,50 @@ export interface CodeProcessPack {
   kinds: CodeProcessKind[]
   /** The pack's rules as plain sentences. */
   rules: string
+  /** Approval gates the pack declares. */
+  gates?: CodeProcessPackGate[]
+}
+
+export interface CodeProcessPackGate {
+  id: string
+  kind: string
+  documents: string[]
+  riskAtLeast?: string
+  approver?: string
+  blocks: string[]
+}
+
+export type CodeProcessGateStatus = 'pending' | 'approved' | 'changes_requested' | 'superseded'
+
+export interface CodeProcessGateDoc {
+  path: string
+  exists: boolean
+  /** An approval exists and this document differs from it. */
+  changed?: boolean
+  /** Nothing was approved for this gate yet. */
+  new?: boolean
+}
+
+/** An approval gate: documents the user approves before dependent work starts. */
+export interface CodeProcessGate {
+  id: string
+  spec: string
+  kind: string
+  kindLabel: string
+  item?: string
+  status: CodeProcessGateStatus
+  reason: string
+  approver: string
+  blocks: string[]
+  documents: CodeProcessGateDoc[]
+  raisedAt: string
+  decidedAt?: string
+  feedback?: string
+}
+
+export interface CodeProcessGateDetail {
+  gate: CodeProcessGate
+  documents: { path: string; exists: boolean; text: string; approvedText: string }[]
 }
 
 export interface CodeProcessItem {
@@ -1158,6 +1202,11 @@ export interface CodeProcessRun {
   recoveries?: number
   /** Why an interrupted run cannot continue by itself. */
   interruptReason?: string
+  /** Raised approval gates, in order. */
+  gates?: CodeProcessGate[]
+  pendingGates?: number
+  /** The highest risk a role reported. */
+  risk?: 'low' | 'medium' | 'high'
 }
 
 export interface CodeProcessHistoryItem {
@@ -1216,6 +1265,30 @@ async function processAction(sessionId: string, action: 'pause' | 'continue' | '
 export const pauseCodeProcess = (sessionId: string) => processAction(sessionId, 'pause')
 export const continueCodeProcess = (sessionId: string) => processAction(sessionId, 'continue')
 export const cancelCodeProcess = (sessionId: string) => processAction(sessionId, 'cancel')
+
+/** A gate with its documents' snapshot and the currently approved text. */
+export async function getCodeProcessGate(sessionId: string, gateId: string): Promise<CodeProcessGateDetail> {
+  const d = await json<CodeProcessGateDetail>(await teamFetch(sessionPath(sessionId, `/process/gates/${encodeURIComponent(gateId)}`)))
+  return { gate: d.gate, documents: Array.isArray(d.documents) ? d.documents : [] }
+}
+
+/** The user's decision on a gate (409 when it was already decided). */
+export async function decideCodeProcessGate(
+  sessionId: string,
+  gateId: string,
+  body: { decision: 'approve' | 'request_changes'; feedback?: string },
+): Promise<CodeProcessView> {
+  return normalizeProcessView(await json<CodeProcessView>(await teamFetch(sessionPath(sessionId, `/process/gates/${encodeURIComponent(gateId)}`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })))
+}
+
+/** Pending approval gates of a run. */
+export function pendingGates(run: CodeProcessRun | null | undefined): CodeProcessGate[] {
+  return (run?.gates ?? []).filter(g => g.status === 'pending')
+}
 
 /** True while the run has not reached a final state. */
 export function processActive(status: CodeProcessRunStatus | undefined): boolean {

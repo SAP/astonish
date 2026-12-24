@@ -43,6 +43,8 @@ type Item struct {
 	Loops   int        `json:"loops,omitempty"`
 	Answer  string     `json:"answer,omitempty"`
 	Verdict Verdict    `json:"verdict,omitempty"`
+	// Risk is the risk the latest report on this item gave (risk gates).
+	Risk RiskLevel `json:"risk,omitempty"`
 	// Interrupts counts how often the Orchestrator interrupted this item's
 	// handoffs (interrupt_limit).
 	Interrupts int `json:"interrupts,omitempty"`
@@ -527,6 +529,9 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 		}
 		if len(docs) > 0 {
 			it.Docs = docs
+		}
+		if rep.Risk != "" {
+			it.Risk = rep.Risk
 		}
 		switch {
 		case rep.Status == ReportBlocked:

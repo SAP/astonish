@@ -55,6 +55,14 @@ describe('ProcessGateCard', () => {
     getCodeProcessGate.mockResolvedValue({ gate, documents: [{ path: 'docs/c/requirements.md', exists: true, text: '# Requirements', approvedText: '' }] })
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('process-gate-diff')).toHaveTextContent('# Requirements')
+    expect(screen.queryByTestId('process-gate-truncated')).not.toBeInTheDocument()
+  })
+
+  it('says when only the start of a long document is shown', async () => {
+    getCodeProcessGate.mockResolvedValue({ gate, documents: [{ path: 'docs/c/requirements.md', exists: true, text: 'a\nc', approvedText: 'a\nb', truncated: true }] })
+    render(<ProcessGateCard sessionId="s1" gate={gate} onDecided={vi.fn()} />)
+    await userEvent.click(screen.getByTestId('process-gate-toggle'))
+    expect(await screen.findByTestId('process-gate-truncated')).toHaveTextContent('Only the start of the document is shown')
   })
 
   it('Approve decides the gate', async () => {
@@ -101,9 +109,9 @@ describe('lineDiff', () => {
   })
 
   it('falls back for very long texts', () => {
-    const long = Array.from({ length: 2001 }, (_, i) => String(i)).join('\n')
+    const long = Array.from({ length: 1501 }, (_, i) => String(i)).join('\n')
     const d = lineDiff(long, 'y')
-    expect(d.length).toBe(2002)
-    expect(d[2001]).toEqual({ kind: 'add', text: 'y' })
+    expect(d.length).toBe(1502)
+    expect(d[1501]).toEqual({ kind: 'add', text: 'y' })
   })
 })

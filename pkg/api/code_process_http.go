@@ -73,6 +73,9 @@ type CodeProcessGateDocView struct {
 	Exists  bool   `json:"exists"`
 	Changed bool   `json:"changed,omitempty"`
 	New     bool   `json:"new,omitempty"`
+	// Truncated: the snapshot shows only the start of the document (the
+	// approval still covers the whole file).
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // CodeProcessGateView is a raised approval gate.
@@ -112,7 +115,7 @@ func codeGateView(run *process.Run, g *process.Gate) CodeProcessGateView {
 		}
 	}
 	for _, d := range g.Docs {
-		dv := CodeProcessGateDocView{Path: d.Path, Exists: d.Exists}
+		dv := CodeProcessGateDocView{Path: d.Path, Exists: d.Exists, Truncated: d.Truncated}
 		if a == nil {
 			dv.New = true
 		} else if h, ok := approved[d.Name]; !ok || h != d.Hash {
@@ -403,8 +406,13 @@ func CodeProcessTestInterruptHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// codeProcessGateFeedbackMax caps the user's request-changes feedback.
-const codeProcessGateFeedbackMax = 4000
+// codeProcessGateFeedbackMax caps the user's request-changes feedback (in
+// characters); the body cap leaves room for 4-byte characters and JSON
+// escaping, so a long feedback gets the "too long" message.
+const (
+	codeProcessGateFeedbackMax = 4000
+	codeProcessGateBodyMax     = 32 << 10
+)
 
 // CodeProcessGateGetHandler handles GET .../process/gates/{gid}: the gate
 // and, per document, its snapshot and the currently approved text.
@@ -436,6 +444,8 @@ type CodeProcessGateDocDetail struct {
 	Exists       bool   `json:"exists"`
 	Text         string `json:"text"`
 	ApprovedText string `json:"approvedText"`
+	// Truncated: text (or approvedText) is only the start of the document.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // CodeProcessGateDetail is the body of GET .../process/gates/{gid}.
@@ -445,15 +455,17 @@ type CodeProcessGateDetail struct {
 }
 
 func codeGateDetail(run *process.Run, g *process.Gate) CodeProcessGateDetail {
-	approved := map[string]string{}
+	approved := map[string]process.GateDoc{}
 	if a := run.Approvals[g.Spec]; a != nil {
 		for _, d := range a.Docs {
-			approved[d.Name] = d.Text
+			approved[d.Name] = d
 		}
 	}
 	out := CodeProcessGateDetail{Gate: codeGateView(run, g), Documents: []CodeProcessGateDocDetail{}}
 	for _, d := range g.Docs {
-		out.Documents = append(out.Documents, CodeProcessGateDocDetail{Path: d.Path, Exists: d.Exists, Text: d.Text, ApprovedText: approved[d.Name]})
+		a := approved[d.Name]
+		out.Documents = append(out.Documents, CodeProcessGateDocDetail{Path: d.Path, Exists: d.Exists, Text: d.Text, ApprovedText: a.Text,
+			Truncated: d.Truncated || a.Truncated})
 	}
 	return out
 }
@@ -466,11 +478,14 @@ func CodeProcessGateDecideHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, status, msg := codeDecideGateRequest(r.Context(), c.ps, c.meta.ID, mux.Vars(r)["gid"], http.MaxBytesReader(w, r.Body, 8<<10), effectiveUserID(r))
+	run, status, msg := codeDecideGateRequest(r.Context(), c.ps, c.meta.ID, mux.Vars(r)["gid"], http.MaxBytesReader(w, r.Body, codeProcessGateBodyMax), effectiveUserID(r))
 	if status != http.StatusOK {
 		respondError(w, status, msg)
 		return
 	}
+	// The decision wakes a waiting run. Its driver runs in the container;
+	// when that is stopped, the run stays running until the session is
+	// resumed or the recovery sweep picks it up (as for a user message).
 	if run.Status == process.RunRunning && c.running {
 		codeStartDriver(r, c.meta.ID)
 	}
@@ -505,14 +520,14 @@ func codeDecideGateRequest(ctx context.Context, ps store.CodeProjectStore, sessi
 	switch {
 	case errors.Is(err, process.ErrUnknownGate):
 		return nil, http.StatusNotFound, err.Error()
-	case errors.Is(err, process.ErrGateDecided), errors.Is(err, process.ErrInvalidTransition):
+	case errors.Is(err, process.ErrGateDecided), errors.Is(err, process.ErrInvalidTransition), errors.Is(err, process.ErrGateItemBusy):
 		return nil, http.StatusConflict, err.Error()
 	case errors.Is(err, process.ErrFeedbackRequired):
 		return nil, http.StatusBadRequest, err.Error()
 	case err != nil:
 		return nil, http.StatusInternalServerError, err.Error()
 	case run == nil:
-		return nil, http.StatusNotFound, "unknown gate"
+		return nil, http.StatusConflict, "no process run in this session"
 	}
 	return run, http.StatusOK, ""
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { AlertCircle, FileText, Loader2, Lock, RotateCcw } from 'lucide-react'
 
 import {
@@ -24,30 +24,46 @@ function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** The gated documents: the full text, or the changes against the approved version. */
+type GateDetailDoc = CodeProcessGateDetail['documents'][number]
+
+/** One gated document: the full text, or the changes against the approved version (computed once). */
+function GateDocDetail({ doc }: { doc: GateDetailDoc }) {
+  const diff = useMemo(
+    () => (doc.exists && doc.approvedText ? lineDiff(doc.approvedText, doc.text) : null),
+    [doc.exists, doc.approvedText, doc.text],
+  )
+  return (
+    <div>
+      <p className="mb-0.5 font-mono text-[10px] text-muted-foreground">{doc.path}</p>
+      <pre className="max-h-64 overflow-auto rounded-md border border-[color:var(--border-soft)] bg-background p-2 text-[11px] leading-snug whitespace-pre-wrap" data-testid="process-gate-diff">
+        {!doc.exists
+          ? <span className="text-muted-foreground">The document does not exist.</span>
+          : diff
+            ? diff.map((l, i) => (
+              <div
+                key={i}
+                className={cn(l.kind === 'add' && 'text-[color:var(--success)]', l.kind === 'del' && 'text-destructive', l.kind === 'same' && 'text-muted-foreground')}
+                data-diff={l.kind}
+              >
+                {l.kind === 'add' ? '+ ' : l.kind === 'del' ? '− ' : '  '}{l.text}
+              </div>
+            ))
+            : doc.text}
+      </pre>
+      {doc.truncated && (
+        <p className="mt-0.5 text-[10px] text-muted-foreground" data-testid="process-gate-truncated">
+          Only the start of the document is shown; open it in Files for the full text. Approval covers the whole file.
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The gated documents. */
 function GateDetail({ detail }: { detail: CodeProcessGateDetail }) {
   return (
     <div className="space-y-2">
-      {detail.documents.map(d => (
-        <div key={d.path}>
-          <p className="mb-0.5 font-mono text-[10px] text-muted-foreground">{d.path}</p>
-          <pre className="max-h-64 overflow-auto rounded-md border border-[color:var(--border-soft)] bg-background p-2 text-[11px] leading-snug whitespace-pre-wrap" data-testid="process-gate-diff">
-            {!d.exists
-              ? <span className="text-muted-foreground">The document does not exist.</span>
-              : d.approvedText
-                ? lineDiff(d.approvedText, d.text).map((l, i) => (
-                  <div
-                    key={i}
-                    className={cn(l.kind === 'add' && 'text-[color:var(--success)]', l.kind === 'del' && 'text-destructive', l.kind === 'same' && 'text-muted-foreground')}
-                    data-diff={l.kind}
-                  >
-                    {l.kind === 'add' ? '+ ' : l.kind === 'del' ? '− ' : '  '}{l.text}
-                  </div>
-                ))
-                : d.text}
-          </pre>
-        </div>
-      ))}
+      {detail.documents.map(d => <GateDocDetail key={d.path} doc={d} />)}
     </div>
   )
 }

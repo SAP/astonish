@@ -243,7 +243,7 @@ func TestCodeSessionRoutesRejectOtherUsers(t *testing.T) {
 			return nil
 		}
 		methods, _ := route.GetMethods()
-		path := strings.NewReplacer("{id}", s.ID, "{name}", "web", "{target}", "build", "{action:start|stop|restart}", "start", "{action:content}", "content").Replace(tpl)
+		path := strings.NewReplacer("{id}", s.ID, "{name}", "web", "{target}", "build", "{action:start|stop|restart}", "start", "{action:content}", "content", "{gid}", "G-1").Replace(tpl)
 		for _, m := range methods {
 			rec := env.asUser(t, "intruder", m, path)
 			if rec.Code != http.StatusNotFound {

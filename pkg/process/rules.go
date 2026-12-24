@@ -289,9 +289,10 @@ func CheckDeliver(run *Run) *RuleError {
 			}
 		}
 	}
+	// Delivery waits for every gate that is open or not reached yet (its
+	// items unfinished: why is set); a gate that does not apply is ok.
 	for i := range p.Gates {
-		applies, ok, why := run.gateState(i)
-		if !ok && (applies || why != "") {
+		if _, ok, why := run.gateState(i); !ok {
 			return &RuleError{Rule: fmt.Sprintf("gates[%d].%s", i, p.Gates[i].ID), Reason: "delivery waits for approval: " + why}
 		}
 	}

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -181,5 +183,96 @@ func TestStartGatesOffRequiresScripted(t *testing.T) {
 	t.Setenv("ASTONISH_CODE_TEST_ROUTES", "")
 	if _, err := codeProcessScripted(true); err == nil {
 		t.Fatal("scripted without test routes")
+	}
+}
+
+// seedSubmittedReq leaves the PO's REQ report saved but not applied, as a
+// daemon killed between role_report and the end of the handoff does.
+func seedSubmittedReq(t *testing.T, ps *memCodeProjects) {
+	t.Helper()
+	seedGatedRun(t, ps, softwarePack(t), "Add a coupon field", false, nil)
+	_, _, err := codeUpdateRun(context.Background(), ps, "s1", func(run *process.Run) (bool, error) {
+		req, err := run.CreateItem("REQ", "Requirements", "", "", "", run.StartedAt)
+		if err != nil {
+			return false, err
+		}
+		h, err := run.Assign("po", []string{req.ID}, "write", run.StartedAt)
+		if err != nil {
+			return false, err
+		}
+		if err := run.StartHandoff(h.ID, run.StartedAt); err != nil {
+			return false, err
+		}
+		run.OrchPending = false
+		return true, run.SubmitReport(h.ID, 1, process.Report{Status: process.ReportDone, Summary: "written"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A REQ report applied by restart recovery still raises the gate: the
+// driver syncs the gates before it starts more work.
+func TestRecoveredReportRaisesGate(t *testing.T) {
+	env, f, ps := newProcessTestEnv(t)
+	f.files["docs/coupon/requirements.md"] = "# Requirements\n"
+	seedSubmittedReq(t, ps)
+	env.drive(context.Background())
+	run, _ := loadRun(t, ps)
+	if g := run.Gate("G-1"); g == nil || g.Status != process.GatePending || run.GateSyncDue {
+		t.Fatalf("gates %+v due %v status %s err %q", run.Gates, run.GateSyncDue, run.Status, run.Error)
+	}
+}
+
+// A failed document read raises no gate for a "missing" document: the
+// sync stays due, and the next pass with a working read raises the gate.
+func TestGateDocReadFailureRetries(t *testing.T) {
+	env, _, ps := newProcessTestEnv(t)
+	fail := true
+	env.readDoc = func(_ context.Context, rel string) (process.DocState, error) {
+		if fail {
+			return process.DocState{}, errors.New("exec timeout")
+		}
+		return process.DocState{Exists: true, Text: "# R\n"}, nil
+	}
+	seedSubmittedReq(t, ps)
+	env.drive(context.Background())
+	run, _ := loadRun(t, ps)
+	if len(run.Gates) != 0 || !run.GateSyncDue {
+		t.Fatalf("gates %+v due %v", run.Gates, run.GateSyncDue)
+	}
+	if err := process.CheckGates(run, []*process.Item{{ID: "CODE-1", Kind: "CODE"}}); err == nil {
+		t.Fatal("code allowed with an unsynced gate")
+	}
+	fail = false
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(r *process.Run) (bool, error) { return r.Wake() == nil, nil })
+	env.drive(context.Background())
+	run, _ = loadRun(t, ps)
+	if g := run.Gate("G-1"); g == nil || g.Status != process.GatePending || !g.Docs[0].Exists || run.GateSyncDue {
+		t.Fatalf("gates %+v due %v status %s", run.Gates, run.GateSyncDue, run.Status)
+	}
+}
+
+func TestCodeParseDocRead(t *testing.T) {
+	st, err := codeParseDocRead("70000 0123456789ABCDEFfff  \n# head\n")
+	if err != nil || !st.Exists || st.Size != 70000 || st.Hash != "0123456789abcdef" || st.Text != "# head\n" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	for _, bad := range []string{"", "no newline", "x y\n", "12 short\n"} {
+		if _, err := codeParseDocRead(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestGateDecideFeedbackLimits(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	seedGatedRun(t, ps, softwarePack(t), "x", false, nil)
+	// 4000 four-byte characters fit the body cap and get the length check.
+	long := strings.Repeat("😀", codeProcessGateFeedbackMax+1)
+	_, code, msg := codeDecideGateRequest(context.Background(), ps, "s1", "G-1",
+		http.MaxBytesReader(nil, io.NopCloser(strings.NewReader(`{"decision":"request_changes","feedback":"`+long+`"}`)), codeProcessGateBodyMax), "u1")
+	if code != http.StatusBadRequest || !strings.Contains(msg, "too long") {
+		t.Fatalf("%d %s", code, msg)
 	}
 }

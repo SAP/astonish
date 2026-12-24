@@ -1,6 +1,7 @@
 export type DiffLine = { kind: 'same' | 'add' | 'del'; text: string }
 
-const MAX_LINES = 2000
+/** Above this many lines per side the LCS table (n·m cells) gets too large. */
+const MAX_LINES = 1500
 
 /** Line diff of two texts (LCS). Very long inputs fall back to all removed, then all added. */
 export function lineDiff(before: string, after: string): DiffLine[] {

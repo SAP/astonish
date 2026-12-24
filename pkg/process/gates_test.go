@@ -220,7 +220,7 @@ func TestRiskGate(t *testing.T) {
 	if _, err := r2.Assign("dev", []string{code2}, "go", t0); err == nil || !strings.Contains(err.Error(), "risky design") {
 		t.Fatalf("risky design not gated: %v", err)
 	}
-	// A lower risk reported later never lowers the run's risk.
+	// A lower risk reported by another item never lowers the run's risk.
 	arch3 := mk(t, r2, "ARCH", "", "")
 	work(t, r2, "architect", []string{arch3}, Report{Status: ReportDone, Summary: "small", Risk: RiskLow})
 	if r2.Risk != RiskMedium {
@@ -265,5 +265,128 @@ func TestReportRiskValidation(t *testing.T) {
 	_ = r.StartHandoff(h.ID, t0)
 	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "x", Risk: "huge"}); err == nil || !strings.Contains(err.Error(), "risk must be") {
 		t.Fatalf("bad risk accepted: %v", err)
+	}
+}
+
+// A revision that reports a lower risk lifts the risk gate (the latest
+// report of the gated kind counts, not the run's highest).
+func TestRiskGateLiftedByRevision(t *testing.T) {
+	r, _ := gatedReqDone(t, "v1")
+	_ = r.DecideGate("G-1", true, "", "u1", t0)
+	arch := mk(t, r, "ARCH", "", "")
+	code := mk(t, r, "CODE", "", "")
+	work(t, r, "architect", []string{arch}, Report{Status: ReportDone, Summary: "migration", Risk: RiskMedium})
+	ids := r.SyncGates(reqDocs("v1"), t0)
+	if len(ids) != 1 {
+		t.Fatalf("raised %v", ids)
+	}
+	if err := r.DecideGate(ids[0], false, "Avoid the migration", "u1", t0); err != nil {
+		t.Fatal(err)
+	}
+	h := r.PendingHandoffs()
+	if len(h) != 1 || h[0].Role != "architect" {
+		t.Fatalf("handoffs %+v", h)
+	}
+	if err := r.StartHandoff(h[0].ID, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ApplyReport(h[0].ID, Report{Status: ReportDone, Summary: "no migration", Risk: RiskLow}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if ids := r.SyncGates(reqDocs("v1"), t0); len(ids) != 0 {
+		t.Fatalf("low-risk revision raised %v", ids)
+	}
+	if _, err := r.Assign("dev", []string{code}, "go", t0); err != nil {
+		t.Fatalf("low-risk revision still gated: %v", err)
+	}
+	if r.Risk != RiskMedium {
+		t.Fatalf("run risk %s (the highest reported stays visible)", r.Risk)
+	}
+}
+
+// A pending risk gate whose risk is gone is superseded instead of waiting.
+func TestRiskGatePendingSupersededWhenNoLongerNeeded(t *testing.T) {
+	r, _ := gatedReqDone(t, "v1")
+	_ = r.DecideGate("G-1", true, "", "u1", t0)
+	arch := mk(t, r, "ARCH", "", "")
+	work(t, r, "architect", []string{arch}, Report{Status: ReportDone, Summary: "migration", Risk: RiskMedium})
+	ids := r.SyncGates(reqDocs("v1"), t0)
+	r.Item(arch).Risk = RiskLow
+	r.SyncGates(reqDocs("v1"), t0)
+	if g := r.Gate(ids[0]); g.Status != GateSuperseded || len(r.PendingGates()) != 0 || !hasNotice(r, "no longer needs approval") {
+		t.Fatalf("gate %+v", g)
+	}
+}
+
+// A report applied on recovery finishes the REQ without the driver having
+// read the documents: the run asks for a sync, which raises the gate.
+func TestRecoveredReportNeedsGateSync(t *testing.T) {
+	r := newGatedRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	code := mk(t, r, "CODE", "", "")
+	h, _ := r.Assign("po", []string{req}, "go", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, done); err != nil {
+		t.Fatal(err)
+	}
+	if rep := r.Recover(t0); len(rep.Applied) != 1 || r.Item(req).Status != ItemDone {
+		t.Fatalf("recover %+v item %+v", rep, r.Item(req))
+	}
+	if !r.GateSyncDue || !r.GateSyncNeeded() || len(r.Gates) != 0 {
+		t.Fatalf("sync due %v needed %v gates %+v", r.GateSyncDue, r.GateSyncNeeded(), r.Gates)
+	}
+	if ids := r.SyncGates(reqDocs("v1"), t0); len(ids) != 1 || r.GateSyncDue || r.GateSyncNeeded() {
+		t.Fatalf("after sync: ids %v due %v needed %v", ids, r.GateSyncDue, r.GateSyncNeeded())
+	}
+	if _, err := r.Assign("dev", []string{code}, "go", t0); err == nil || !strings.Contains(err.Error(), "waiting for the user's approval") {
+		t.Fatalf("assign %v", err)
+	}
+}
+
+// A gate that applies with neither a pending gate nor an approval (a sync
+// was missed for any reason) is reported as needing a sync.
+func TestGateSyncNeededWhenGateMissing(t *testing.T) {
+	r := newGatedRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	work(t, r, "po", []string{req}, done)
+	if !r.GateSyncNeeded() {
+		t.Fatal("missing gate not detected")
+	}
+	r.SyncGates(reqDocs("v1"), t0)
+	_ = r.DecideGate("G-1", true, "", "u1", t0)
+	if r.GateSyncNeeded() {
+		t.Fatal("sync needed after approval")
+	}
+}
+
+// Requesting changes while the owner is already revising the document is
+// refused: the revised version raises its own gate.
+func TestGateRequestChangesWhileRevising(t *testing.T) {
+	r, req := gatedReqDone(t, "v1")
+	r.Item(req).Status = ItemAssigned
+	if err := r.DecideGate("G-1", false, "x", "u1", t0); !errors.Is(err, ErrGateItemBusy) {
+		t.Fatalf("err %v", err)
+	}
+	if r.Gate("G-1").Status != GatePending {
+		t.Fatal("gate decided")
+	}
+}
+
+// A document longer than the snapshot: the hash covers the whole file
+// (given by the reader) and the snapshot is marked truncated.
+func TestGateLargeDocument(t *testing.T) {
+	r := newGatedRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	work(t, r, "po", []string{req}, done)
+	head := strings.Repeat("x", GateSnapshotMax+10)
+	r.SyncGates(map[string]DocState{"requirements.md": {Exists: true, Text: head, Hash: "aaaaaaaaaaaaaaaa", Size: 200 << 10}}, t0)
+	d := r.Gate("G-1").Docs[0]
+	if d.Hash != "aaaaaaaaaaaaaaaa" || !d.Truncated || d.Size != 200<<10 || len(d.Text) != GateSnapshotMax {
+		t.Fatalf("doc %+v", GateDoc{Name: d.Name, Hash: d.Hash, Size: d.Size, Truncated: d.Truncated})
+	}
+	_ = r.DecideGate("G-1", true, "", "u1", t0)
+	// Same head, different tail (a different whole-file hash) raises G-2.
+	if ids := r.SyncGates(map[string]DocState{"requirements.md": {Exists: true, Text: head, Hash: "bbbbbbbbbbbbbbbb", Size: 200 << 10}}, t0); len(ids) != 1 {
+		t.Fatalf("tail change raised %v", ids)
 	}
 }

@@ -68,16 +68,21 @@ const (
 // GateSnapshotMax caps the stored text of one gated document.
 const GateSnapshotMax = 32 << 10
 
-// GateDoc is one gated document as it was when the gate was raised.
+// GateDoc is one gated document as it was when the gate was raised. Hash
+// covers the whole file; Text is a snapshot clipped to GateSnapshotMax
+// (Truncated when the file is longer).
 type GateDoc struct {
-	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Hash   string `json:"hash"`
-	Exists bool   `json:"exists"`
-	Text   string `json:"text,omitempty"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Hash      string `json:"hash"`
+	Exists    bool   `json:"exists"`
+	Text      string `json:"text,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
-// Gate is a raised approval gate.
+// Gate is a raised approval gate. Run.Gates is append-only (ids are
+// "G-<n>" from its length), so gate ids are never reused.
 type Gate struct {
 	ID        string     `json:"id"`
 	Spec      string     `json:"spec"`
@@ -101,20 +106,27 @@ type Approval struct {
 	At   time.Time `json:"at"`
 }
 
-// DocState is a gated document as read from the workspace.
+// DocState is a gated document as read from the workspace. Text may be a
+// prefix of the file: Hash (when set) is the hash of the whole file and
+// Size its length; otherwise Text is the whole file.
 type DocState struct {
 	Exists bool
 	Text   string
+	Hash   string
+	Size   int64
 }
 
 var (
 	ErrUnknownGate      = errors.New("unknown gate")
 	ErrGateDecided      = errors.New("this approval was already decided")
 	ErrFeedbackRequired = errors.New("feedback is required to request changes")
+	// ErrGateItemBusy: the gated document is being revised; the user
+	// decides on the revised version instead.
+	ErrGateItemBusy = errors.New("the document is being revised; decide on the revised version")
 )
 
-// HashDoc is the content hash of a document ("" for a missing one is the
-// caller's choice; see SyncGates).
+// HashDoc is the content hash of a document: the first 16 hex digits of
+// its sha256 (a missing document has the hash "", see SyncGates).
 func HashDoc(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])[:16]
@@ -213,9 +225,24 @@ func (r *Run) pendingGateFor(spec string) *Gate {
 	return nil
 }
 
+// kindRisk is the highest risk the latest reports of kind's items gave.
+// A revision that reports a lower risk lowers it; a report without a risk
+// keeps the item's earlier one.
+func (r *Run) kindRisk(kind KindID) RiskLevel {
+	var out RiskLevel
+	for _, it := range r.Items {
+		if it.Kind == kind && it.Status != ItemCancelled && it.Risk.Rank() > out.Rank() {
+			out = it.Risk
+		}
+	}
+	return out
+}
+
 // gateState says whether gate spec i currently applies (its kind's items
-// are done, risk reached) and whether it is satisfied, with the reason when
-// it is not.
+// are done, the risk its items reported is reached) and whether it is
+// satisfied, with the reason when it is not. A gate that does not apply
+// yet because its items are unfinished is unsatisfied (reason set); one
+// that does not apply at all is satisfied with no reason.
 func (r *Run) gateState(i int) (applies, satisfied bool, reason string) {
 	if r.GatesOff {
 		return false, true, ""
@@ -238,7 +265,7 @@ func (r *Run) gateState(i int) (applies, satisfied bool, reason string) {
 	if !any {
 		return false, true, ""
 	}
-	if g.RiskAtLeast != "" && r.Risk.Rank() < g.RiskAtLeast.Rank() {
+	if g.RiskAtLeast != "" && r.kindRisk(g.Kind).Rank() < g.RiskAtLeast.Rank() {
 		return false, true, ""
 	}
 	if p := r.pendingGateFor(g.ID); p != nil {
@@ -248,6 +275,25 @@ func (r *Run) gateState(i int) (applies, satisfied bool, reason string) {
 		return true, true, ""
 	}
 	return true, false, label + " has not been approved by the user yet"
+}
+
+// GateSyncNeeded reports whether the run's gates must be synced with the
+// workspace before work goes on: a sync was missed (GateSyncDue: a report
+// applied on recovery, or the documents could not be read), or a gate
+// applies with neither a pending gate nor an approval.
+func (r *Run) GateSyncNeeded() bool {
+	if r.GatesOff || len(r.Pack.Gates) == 0 {
+		return false
+	}
+	if r.GateSyncDue {
+		return true
+	}
+	for i := range r.Pack.Gates {
+		if applies, _, _ := r.gateState(i); applies && r.pendingGateFor(r.Pack.Gates[i].ID) == nil && r.Approvals[r.Pack.Gates[i].ID] == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckGates refuses work on items a gate holds back. Clarification items
@@ -308,11 +354,21 @@ func (r *Run) SyncGates(docs map[string]DocState, now time.Time) []string {
 		return nil
 	}
 	r.normalize()
+	r.GateSyncDue = false
 	var raised []string
 	for i := range r.Pack.Gates {
 		g := &r.Pack.Gates[i]
-		applies, _, _ := r.gateState(i)
+		applies, _, why := r.gateState(i)
 		if !applies {
+			// No longer needed at all (e.g. a revision lowered the risk):
+			// a waiting card goes away. Unfinished items keep it.
+			if p := r.pendingGateFor(g.ID); p != nil && why == "" {
+				t := now
+				p.Status, p.DecidedAt = GateSuperseded, &t
+				stripTexts(p.Docs)
+				r.Notices = append(r.Notices, fmt.Sprintf("%s (%s) no longer needs approval", p.ID, r.Pack.KindLabel(g.Kind)))
+				r.UpdatedAt = now
+			}
 			continue
 		}
 		var cur []GateDoc
@@ -320,8 +376,15 @@ func (r *Run) SyncGates(docs map[string]DocState, now time.Time) []string {
 			st := docs[name]
 			d := GateDoc{Name: name, Path: r.FeatureDir + "/" + name, Exists: st.Exists}
 			if st.Exists {
-				d.Hash = HashDoc(st.Text)
+				d.Hash, d.Size = st.Hash, st.Size
+				if d.Hash == "" {
+					d.Hash = HashDoc(st.Text)
+				}
+				if d.Size < int64(len(st.Text)) {
+					d.Size = int64(len(st.Text))
+				}
 				d.Text = clipBytes(st.Text, GateSnapshotMax)
+				d.Truncated = d.Size > int64(len(d.Text))
 			}
 			cur = append(cur, d)
 		}
@@ -384,6 +447,11 @@ func (r *Run) DecideGate(id string, approve bool, feedback, by string, now time.
 	feedback = strings.TrimSpace(feedback)
 	if !approve && feedback == "" {
 		return ErrFeedbackRequired
+	}
+	if it := r.Item(g.Item); !approve && it != nil && it.Status != ItemDone {
+		// The owner is already revising it (the Orchestrator reassigned
+		// it): the revised version raises its own gate.
+		return ErrGateItemBusy
 	}
 	t := now
 	g.DecidedAt, g.DecidedBy = &t, by

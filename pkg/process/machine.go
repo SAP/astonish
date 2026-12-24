@@ -143,10 +143,16 @@ type Run struct {
 	// so a driver can tell that the turn it ran was superseded.
 	Epoch int `json:"epoch"`
 	// Gates are the raised approval gates; Approvals the approved document
-	// content per gate spec; Risk the highest risk a role reported.
+	// content per gate spec; Risk the highest risk any role reported in
+	// the run (shown to the user; risk gates use the latest report of
+	// their own kind's items, Item.Risk).
 	Gates     []Gate               `json:"gates,omitempty"`
 	Approvals map[string]*Approval `json:"approvals,omitempty"`
 	Risk      RiskLevel            `json:"risk,omitempty"`
+	// GateSyncDue: an item finished without the gated documents being
+	// read (a report applied on recovery, a failed read); the driver syncs
+	// the gates before it starts more work.
+	GateSyncDue bool `json:"gateSyncDue,omitempty"`
 	// GatesOff: test-only scripted runs: the pack's gates are ignored.
 	GatesOff   bool       `json:"gatesOff,omitempty"`
 	StartedAt  time.Time  `json:"startedAt"`
@@ -356,6 +362,7 @@ func (r *Run) Recover(now time.Time) RecoverReport {
 				continue
 			}
 			rep.Applied = append(rep.Applied, h.ID)
+			r.GateSyncDue = r.GateSyncDue || len(r.Pack.Gates) > 0
 			r.Notices = append(r.Notices, name(h)+" had finished before the server restart; its report was applied")
 		case h.Status != HandoffRunning:
 		case h.StopRequest != nil:

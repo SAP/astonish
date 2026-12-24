@@ -1092,6 +1092,8 @@ export interface CodeProcessGateDoc {
   changed?: boolean
   /** Nothing was approved for this gate yet. */
   new?: boolean
+  /** The snapshot holds only the start of the document; the approval covers the whole file. */
+  truncated?: boolean
 }
 
 /** An approval gate: documents the user approves before dependent work starts. */
@@ -1113,7 +1115,7 @@ export interface CodeProcessGate {
 
 export interface CodeProcessGateDetail {
   gate: CodeProcessGate
-  documents: { path: string; exists: boolean; text: string; approvedText: string }[]
+  documents: { path: string; exists: boolean; text: string; approvedText: string; truncated?: boolean }[]
 }
 
 export interface CodeProcessItem {

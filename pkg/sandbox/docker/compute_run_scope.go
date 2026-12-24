@@ -377,7 +377,11 @@ func (db *DockerBackend) retirePriorSessionContainer(ctx context.Context, id str
 	}
 	physical, status := fields[0], fields[3]
 	if status != "exited" && status != "dead" {
-		return fmt.Errorf("sandbox/docker: prior session container is %s and may belong to another daemon; it is never adopted or stopped (stop it to recover this session)", status)
+		msg := fmt.Sprintf("sandbox/docker: prior session container is %s and may belong to another daemon; it is never adopted or stopped (stop it to recover this session)", status)
+		if status == "running" {
+			return &priorSessionContainerRunningError{msg: msg}
+		}
+		return errors.New(msg)
 	}
 	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "container", "rm", physical); err != nil && !isDockerNotFoundError(err) {
 		return fmt.Errorf("sandbox/docker: retire prior session container: %w", err)
@@ -388,6 +392,16 @@ func (db *DockerBackend) retirePriorSessionContainer(ctx context.Context, id str
 		return err
 	}
 	return nil
+}
+
+type priorSessionContainerRunningError struct {
+	msg string
+}
+
+func (e *priorSessionContainerRunningError) Error() string { return e.msg }
+
+func (e *priorSessionContainerRunningError) Is(target error) bool {
+	return target == sandbox.ErrPriorSessionContainerRunning
 }
 
 func (db *DockerBackend) exactCompute(id string, token sandbox.ComputeRunToken) (*dockerComputeRun, error) {

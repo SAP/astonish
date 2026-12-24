@@ -1605,6 +1605,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &imgErr) {
 				// Operator-actionable and secret-free: say which image and how to fix it.
 				msg = "Sandbox unavailable: " + imgErr.Error()
+			} else if errors.Is(err, sandbox.ErrPriorSessionContainerRunning) {
+				msg = "This session's previous sandbox is still running. Stop it or try again shortly."
 			}
 			SendErrorSSE(w, flusher, msg)
 			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -600,6 +601,9 @@ func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
 			}
 			if removed || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("container must be kept: err=%v trace=%q", err, raw)
+			}
+			if got := errors.Is(err, sandbox.ErrPriorSessionContainerRunning); got != (tc.status == "running") {
+				t.Fatalf("errors.Is(err, ErrPriorSessionContainerRunning) = %v, want %v (err=%v)", got, tc.status == "running", err)
 			}
 		})
 	}

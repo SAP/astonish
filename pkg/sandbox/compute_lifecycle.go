@@ -132,6 +132,9 @@ var (
 	ErrComputeLifecycleStale         = errors.New("sandbox: stale compute lifecycle token")
 	ErrComputeLifecycleClosed        = errors.New("sandbox: compute lifecycle shut down")
 	ErrComputeContainmentUnsupported = errors.New("sandbox: trusted compute release verification unavailable")
+	// ErrPriorSessionContainerRunning means a prior daemon's container for the
+	// session is still running and cannot be safely adopted or stopped.
+	ErrPriorSessionContainerRunning = errors.New("sandbox: prior session container is still running")
 )
 
 // ComputeLifecycleCallbacks are trusted backend seams, not generic Backend

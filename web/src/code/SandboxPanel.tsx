@@ -47,8 +47,9 @@ export interface SandboxPanelProps {
   onApprovePlan?: () => void
   /** The agent is working (disables plan approval). */
   streaming?: boolean
-  /** Selects a tab from outside; `seq` changes on every request. */
-  focus?: { tab: SandboxTabId; seq: number }
+  /** Selects a tab from outside; `seq` changes on every request. `path`
+   *  (Files tab) opens that workspace file directly. */
+  focus?: { tab: SandboxTabId; seq: number; path?: string }
   /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
   browserSignal?: number
   /** The container is still starting (tabs wait for it). */
@@ -88,12 +89,22 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
   // Panes mount on first open and stay mounted (terminal keeps its shell).
   const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([initial]))
 
+  // The file the Files tab opens next (links from chat, cards and the board).
+  const [filesOpen, setFilesOpen] = useState<{ path: string; seq: number } | undefined>(
+    () => (focus?.tab === SandboxTab.Files && focus.path ? { path: focus.path, seq: focus.seq } : undefined))
+
   const select = (id: SandboxTabId) => {
     setTab(id)
     setMounted(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
   }
+  const openFile = (path: string) => {
+    setFilesOpen(f => ({ path, seq: (f?.seq ?? 0) + 1 }))
+    select(SandboxTab.Files)
+  }
   useEffect(() => {
-    if (focus) select(focus.tab)
+    if (!focus) return
+    if (focus.tab === SandboxTab.Files && focus.path) openFile(focus.path)
+    else select(focus.tab)
   }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const progress = plan ? planProgress(plan) : null
@@ -105,7 +116,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Plan:
         return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
       case SandboxTab.Process:
-        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={() => select(SandboxTab.Files)} />
+        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={openFile} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
@@ -117,7 +128,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
           </div>
         )
       case SandboxTab.Files:
-        return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
+        return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} openPath={filesOpen} />
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Compute:

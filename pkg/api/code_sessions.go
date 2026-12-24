@@ -785,6 +785,9 @@ type CodeFileEntry struct {
 
 const codeFilePreviewMax = 256 << 10
 
+// codeFileTruncatedHeader marks a file preview cut at codeFilePreviewMax.
+const codeFileTruncatedHeader = "X-Astonish-Truncated"
+
 // codeWorkspacePath validates a workspace-relative path. It rejects absolute
 // paths and any traversal outside the workspace.
 func codeWorkspacePath(raw string) (string, bool) {
@@ -855,14 +858,20 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
 	if mux.Vars(r)["action"] == "content" {
-		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax+1))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
 		}
+		body := res.Stdout
+		if len(body) > codeFilePreviewMax {
+			// The viewer says it shows only the start of the file.
+			body = body[:codeFilePreviewMax]
+			w.Header().Set(codeFileTruncatedHeader, "1")
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(res.Stdout)
+		_, _ = w.Write(body)
 		return
 	}
 	cmd := codeConfinedPathScript(codeWorkspace(pool), target, `cd "$P" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%y\t%s\t%P\n' 2>/dev/null | head -n 500`)

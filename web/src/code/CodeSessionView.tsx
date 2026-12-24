@@ -145,10 +145,15 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     }
     return null
   }, [chat.messages])
-  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number; path?: string } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
   const showPlan = useCallback(() => {
     setPanelOpen(true)
     setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
+  }, [])
+  // Opens a workspace file (chat links, approval cards) in the Files tab.
+  const openFile = useCallback((path: string) => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Files, seq: (f?.seq ?? 0) + 1, path }))
   }, [])
   // A newly proposed plan opens the Plan tab once (not on every progress update).
   const shownPlan = useRef<string | null>(null)
@@ -429,6 +434,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               loading={roleChat.loading}
               container={session.container}
               source={containerSource}
+              onOpenFile={session.status === 'running' ? openFile : undefined}
             />
           ) : (
             <CodeTranscript
@@ -443,6 +449,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               onApproval={opt => chat.respondApproval(opt, autoApprove)}
               onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
               onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
+              onOpenFile={session.status === 'running' ? openFile : undefined}
             />
           )}
           {!viewingRole && runActive && pendingGates(run).length > 0 && (
@@ -454,10 +461,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                   sessionId={session.id}
                   gate={g}
                   onDecided={v => { setProcessView(v); setProcessSignal(n => n + 1) }}
-                  onOpenFile={session.status === 'running' ? () => {
-                    setPanelOpen(true)
-                    setPanelFocus(f => ({ tab: SandboxTab.Files, seq: (f?.seq ?? 0) + 1 }))
-                  } : undefined}
+                  onOpenFile={session.status === 'running' ? openFile : undefined}
                 />
               ))}
             </div>

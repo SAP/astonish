@@ -45,8 +45,9 @@ const cspPolicy = "default-src 'self'; " +
 
 // studioCSP returns cspPolicy with Code Cloud preview origins added to
 // frame-src: *.localhost on any port for loopback Studio, plus
-// <scheme>://*.preview.<host> for the requesting Studio host. Nothing else
-// in the policy changes.
+// <scheme>://*.<preview domain> (the configured domain or the Studio host,
+// whose previews are "<label>-preview.<host>"). Nothing else in the policy
+// changes.
 func studioCSP(r *http.Request) string {
 	frame := "frame-src 'self' http://*.localhost:* https://*.localhost:*"
 	if d := previewDomain(r); d != "localhost" {

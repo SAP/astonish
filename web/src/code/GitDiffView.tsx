@@ -1,4 +1,9 @@
+import { useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, FileDiff } from 'lucide-react'
+
 import { cn } from '@/lib/utils'
+import { CodeSpans, useHighlightedLines } from './CodeView'
+import { parseUnifiedDiff, type DiffFile } from './gitDiffParse'
 
 export interface GitDiffViewProps {
   diff: string
@@ -6,28 +11,93 @@ export interface GitDiffViewProps {
   empty?: string
 }
 
-function lineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'text-muted-foreground'
-  if (line.startsWith('+')) return 'bg-[color:var(--success)]/10 text-[color:var(--success)]'
-  if (line.startsWith('-')) return 'bg-destructive/10 text-destructive'
-  if (line.startsWith('@@')) return 'text-primary'
-  if (/^(diff |index |new file|deleted file|similarity|rename |old mode|new mode|commit |Author:|Date:)/.test(line)) return 'text-muted-foreground'
-  return 'text-foreground'
+const STATUS_LABEL: Record<DiffFile['status'], string> = { modified: 'modified', added: 'added', deleted: 'deleted', renamed: 'renamed' }
+
+/** Rows of one file: numbered old/new gutters, +/− marker, highlighted code. */
+function FileRows({ file }: { file: DiffFile }) {
+  // Highlight the file's rows as one text (hunk order), then map back by index.
+  const rows = useMemo(() => file.hunks.flatMap(h => [{ hunk: h }, ...h.rows.map(r => ({ row: r }))]), [file])
+  const text = useMemo(() => rows.map(r => ('row' in r && r.row ? r.row.text : '')).join('\n'), [rows])
+  const lines = useHighlightedLines(text, file.path)
+  return (
+    <table className="code-hl w-full border-collapse font-mono text-[11px] leading-relaxed">
+      <tbody>
+        {rows.map((r, i) => {
+          if ('hunk' in r && r.hunk) {
+            return (
+              <tr key={i} className="bg-primary/5 text-muted-foreground" data-diff="hunk">
+                <td colSpan={4} className="px-3 py-0.5 whitespace-pre">{r.hunk.header}</td>
+              </tr>
+            )
+          }
+          const row = (r as { row: NonNullable<DiffFile['hunks'][number]['rows'][number]> }).row
+          const tone = row.kind === 'add' ? 'bg-[color:var(--success)]/10' : row.kind === 'del' ? 'bg-destructive/10' : ''
+          const gutter = row.kind === 'add' ? 'bg-[color:var(--success)]/15' : row.kind === 'del' ? 'bg-destructive/15' : ''
+          return (
+            <tr key={i} className={tone} data-diff={row.kind}>
+              <td className={cn('w-px select-none px-2 text-right text-muted-foreground/70 tabular-nums', gutter)} aria-hidden>{row.oldNo ?? ''}</td>
+              <td className={cn('w-px select-none px-2 text-right text-muted-foreground/70 tabular-nums', gutter)} aria-hidden>{row.newNo ?? ''}</td>
+              <td className={cn('w-px select-none pl-1 pr-1', row.kind === 'add' ? 'text-[color:var(--success)]' : row.kind === 'del' ? 'text-destructive' : 'text-muted-foreground')}>
+                {row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}
+              </td>
+              <td className={cn('pr-4 whitespace-pre', row.kind === 'note' && 'italic text-muted-foreground')}>
+                {row.kind === 'note' ? row.text : <CodeSpans line={lines[i] ?? []} />}
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
 }
 
-/** Unified diff with added/removed lines colored. */
+/** One file of the diff with a collapsible header (path, status, +/− counts). */
+function FileBlock({ file }: { file: DiffFile }) {
+  const [open, setOpen] = useState(true)
+  const Chevron = open ? ChevronDown : ChevronRight
+  return (
+    <section className="overflow-hidden rounded-md border border-[color:var(--border-soft)]" data-testid="git-diff-file" aria-label={file.path}>
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
+        className="sticky top-0 z-[1] flex w-full items-center gap-2 border-b border-[color:var(--border-soft)] bg-[color:var(--header-background)] px-2 py-1.5 text-left">
+        <Chevron className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <FileDiff className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={file.path}>
+          {file.status === 'renamed' ? `${file.oldPath} → ${file.newPath}` : file.path}
+        </span>
+        {file.status !== 'modified' && <span className="rounded bg-muted px-1.5 text-[10px] text-muted-foreground">{STATUS_LABEL[file.status]}</span>}
+        <span className="shrink-0 font-mono text-[10px] tabular-nums">
+          <span className="text-[color:var(--success)]">+{file.added}</span> <span className="text-destructive">−{file.removed}</span>
+        </span>
+      </button>
+      {open && (
+        file.binary
+          ? <p className="px-3 py-3 text-xs text-muted-foreground">Binary file changed</p>
+          : file.hunks.length === 0
+            ? <p className="px-3 py-3 text-xs text-muted-foreground">No content changes</p>
+            : <div className="overflow-x-auto"><FileRows file={file} /></div>
+      )}
+    </section>
+  )
+}
+
+/** Unified diff rendered per file like a code review: numbered, colored, highlighted. */
 export default function GitDiffView({ diff, empty = 'No differences' }: GitDiffViewProps) {
+  const parsed = useMemo(() => parseUnifiedDiff(diff), [diff])
   if (!diff.trim()) {
     return <p className="px-3 py-6 text-center text-xs text-muted-foreground">{empty}</p>
   }
-  if (diff.includes('Binary files') && diff.split('\n').length < 8) {
-    return <p className="px-3 py-6 text-center text-xs text-muted-foreground">Binary file changed</p>
+  if (parsed.files.length === 0) {
+    // Not a diff (an error message): show it as is.
+    return <pre className="p-3 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground" data-testid="git-diff">{diff}</pre>
   }
   return (
-    <pre className="min-w-max py-2 font-mono text-[11px] leading-relaxed" data-testid="git-diff">
-      {diff.replace(/\n$/, '').split('\n').map((line, i) => (
-        <div key={i} className={cn('px-3 whitespace-pre', lineClass(line))}>{line || ' '}</div>
-      ))}
-    </pre>
+    <div className="space-y-3 p-2" data-testid="git-diff">
+      {parsed.preamble.some(l => l.trim()) && (
+        <pre className="rounded-md bg-muted/40 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-muted-foreground" data-testid="git-diff-preamble">
+          {parsed.preamble.join('\n').trim()}
+        </pre>
+      )}
+      {parsed.files.map((f, i) => <FileBlock key={`${f.path}-${i}`} file={f} />)}
+    </div>
   )
 }

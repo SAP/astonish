@@ -8,10 +8,10 @@ import PlanPanel from '@/components/chat/PlanPanel'
 import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
-import { markdownComponents } from '@/components/chat/markdownComponents'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import { fileLinkComponents } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
 
 export interface CodeTranscriptProps {
@@ -31,6 +31,8 @@ export interface CodeTranscriptProps {
   /** Answers an ask_user question; the answer is sent as the next user turn. */
   onAnswerQuestion?: (questionId: string, answer: string) => void
   onRetry?: () => void
+  /** Opens a workspace file the agent mentions (links and inline paths). */
+  onOpenFile?: (path: string) => void
 }
 
 function startingSteps(source: string): string[] {
@@ -59,21 +61,22 @@ function StartingCard({ source }: { source: string }) {
   )
 }
 
-/** Shared Studio markdown typography (headings, lists, paragraphs, code). */
-function AgentMarkdown({ content }: { content: string }) {
+/** Shared Studio markdown typography (headings, lists, paragraphs, code); file paths open the file. */
+function AgentMarkdown({ content, onOpenFile }: { content: string; onOpenFile?: (path: string) => void }) {
+  const components = useMemo(() => fileLinkComponents(onOpenFile), [onOpenFile])
   return (
     <div className="markdown-body min-w-0 text-sm text-foreground">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{content}</ReactMarkdown>
     </div>
   )
 }
 
 /** Final agent answer: plain text on the page (no bubble), same as Studio chat. */
-function AgentBubble({ content }: { content: string }) {
+function AgentBubble({ content, onOpenFile }: { content: string; onOpenFile?: (path: string) => void }) {
   return (
     <div className="flex justify-start" data-testid="code-agent-bubble">
       <div className="chat-bubble-agent min-w-0 overflow-x-auto [&_.markdown-body>*:last-child]:mb-0">
-        <AgentMarkdown content={content} />
+        <AgentMarkdown content={content} onOpenFile={onOpenFile} />
       </div>
     </div>
   )
@@ -97,7 +100,7 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, onOpenFile }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -131,7 +134,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           blockId={`code-activity-${activity.start}`}
           entries={activity.entries}
           streaming={streaming}
-          renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
+          renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} onOpenFile={onOpenFile} />}
         />
       )
     }
@@ -144,7 +147,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           </div>
         )
       case 'agent':
-        return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} /> : null
+        return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} onOpenFile={onOpenFile} /> : null
       case 'plan':
         if (onShowPlan) {
           return <PlanSummaryCard key={index} plan={msg as PlanMessage} disabled={isStreaming} onApprove={onApprovePlan} onShow={onShowPlan} />
@@ -175,7 +178,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
       case 'chat_question': {
         const q = msg as ChatQuestionMessage
         if (isChatQuestionAnswered(messages, index)) {
-          return q.prompt ? <AgentBubble key={index} content={q.prompt} /> : null
+          return q.prompt ? <AgentBubble key={index} content={q.prompt} onOpenFile={onOpenFile} /> : null
         }
         return (
           <div key={index} className="w-full max-w-2xl" data-testid="code-question">

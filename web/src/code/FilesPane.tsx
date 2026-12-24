@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, File, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
-import { listCodeFiles, readCodeFile, type CodeFileEntry } from '@/api/code'
+import { listCodeFiles, readCodeFileContent, type CodeFileEntry } from '@/api/code'
+import FileViewer from './FileViewer'
 
 export interface FilesPaneProps {
   sessionId: string
   visible: boolean
   refreshSignal: number
+  /** Opens this workspace-relative file; `seq` changes on every request. */
+  openPath?: { path: string; seq: number }
 }
 
 function formatSize(bytes: number): string {
@@ -15,13 +18,19 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPaneProps) {
-  const [dir, setDir] = useState('')
+function parentDir(path: string): string {
+  return path.split('/').slice(0, -1).join('/')
+}
+
+export default function FilesPane({ sessionId, visible, refreshSignal, openPath }: FilesPaneProps) {
+  const [dir, setDir] = useState(() => (openPath ? parentDir(openPath.path) : ''))
   const [entries, setEntries] = useState<CodeFileEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<CodeFileEntry | null>(null)
   const [content, setContent] = useState('')
+  const [truncated, setTruncated] = useState(false)
+  const [contentError, setContentError] = useState<string | null>(null)
   const [contentLoading, setContentLoading] = useState(false)
 
   const load = useCallback(async (path: string) => {
@@ -41,7 +50,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
     if (visible) void load(dir)
   }, [visible, dir, load, refreshSignal])
 
-  const openFile = async (entry: CodeFileEntry) => {
+  const openFile = useCallback(async (entry: CodeFileEntry) => {
     if (entry.dir) {
       setDir(entry.path)
       setOpen(null)
@@ -49,14 +58,27 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
     }
     setOpen(entry)
     setContentLoading(true)
+    setContentError(null)
     try {
-      setContent(await readCodeFile(sessionId, entry.path))
+      const file = await readCodeFileContent(sessionId, entry.path)
+      setContent(file.content)
+      setTruncated(file.truncated)
     } catch (err) {
-      setContent(err instanceof Error ? err.message : String(err))
+      setContent('')
+      setTruncated(false)
+      setContentError(err instanceof Error ? err.message : String(err))
     } finally {
       setContentLoading(false)
     }
-  }
+  }, [sessionId])
+
+  // Links elsewhere (chat, approval cards, the Process board) open a file directly.
+  useEffect(() => {
+    if (!openPath) return
+    const path = openPath.path.replace(/^\/+/, '')
+    setDir(parentDir(path))
+    void openFile({ name: path.split('/').pop() || path, path, dir: false, size: 0 })
+  }, [openPath?.seq, openPath?.path]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const up = () => {
     setOpen(null)
@@ -72,10 +94,10 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
             <ChevronLeft className="size-3.5" aria-hidden />
           </button>
         )}
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" data-testid="files-path">
           workspace/{open ? open.path : dir}
         </span>
-        <button type="button" onClick={() => { void load(dir) }} aria-label="Refresh files" title="Refresh"
+        <button type="button" onClick={() => { if (open) void openFile(open); else void load(dir) }} aria-label={open ? 'Reload file' : 'Refresh files'} title="Refresh"
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RefreshCw className="size-3.5" aria-hidden />
         </button>
@@ -83,8 +105,15 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
       <div className="min-h-0 flex-1 overflow-auto">
         {open ? (
           contentLoading
-            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-hidden /></div>
-            : <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-foreground">{content}</pre>
+            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading file" /></div>
+            : contentError
+              ? (
+                <div className="flex flex-col items-center gap-2 py-10 text-center text-xs text-muted-foreground" role="alert">
+                  <p>{contentError}</p>
+                  <button type="button" className="font-medium text-primary hover:underline" onClick={() => { void openFile(open) }}>Retry</button>
+                </div>
+              )
+              : <FileViewer key={open.path} path={open.path} content={content} truncated={truncated} />
         ) : loading && entries.length === 0 ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
         ) : error ? (

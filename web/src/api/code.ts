@@ -184,10 +184,15 @@ export async function listCodeFiles(id: string, path = ''): Promise<CodeFileList
 
 /** Reads a workspace file as text (server caps the size). */
 export async function readCodeFile(id: string, path: string): Promise<string> {
+  return (await readCodeFileContent(id, path)).content
+}
+
+/** Reads a workspace file as text; `truncated` when only the start was sent. */
+export async function readCodeFileContent(id: string, path: string): Promise<{ content: string; truncated: boolean }> {
   const query = new URLSearchParams({ path }).toString()
   const response = await teamFetch(`${sessionPath(id, '/files/content')}?${query}`)
   if (!response.ok) throw await errorFrom(response)
-  return response.text()
+  return { content: await response.text(), truncated: response.headers.get('X-Astonish-Truncated') === '1' }
 }
 
 // ── GitHub connection ───────────────────────────────────────────────

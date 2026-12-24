@@ -29,7 +29,9 @@ import (
 
 // Code Cloud live previews. Every listening user port inside a cloud
 // session container is registered on the SubdomainRouter as a token-gated
-// host "<container>-<port>.<previewDomain>". The Studio UI receives a
+// host "<container>-<port>-preview.<previewDomain>" (one label under the base
+// domain, so a single *.<domain> wildcard certificate and DNS record cover
+// every preview). The Studio UI receives a
 // short-lived signed URL; opening it on the preview host exchanges the token
 // for a host-only HttpOnly cookie, and every later request (including
 // WebSocket/HMR upgrades) must carry that cookie. Legacy (non-Code) subdomain
@@ -38,7 +40,7 @@ import (
 const (
 	previewCookieName = "astonish_preview"
 	// previewEmbedCookieName is the iframe variant: the Preview tab embeds a
-	// different site (*.localhost / *.preview.<host>), where browsers neither
+	// different site (*.localhost) or host, where browsers neither
 	// set nor send SameSite=Lax cookies. A SameSite=None; Secure; Partitioned
 	// (CHIPS) cookie is allowed there and stays keyed to the Studio top-level
 	// site. *.localhost counts as a secure context, so Secure works on http.
@@ -290,7 +292,8 @@ func stripHostPort(host string) string {
 
 // previewDomain derives the preview base domain from the Studio request:
 // loopback hosts use *.localhost (resolved to loopback by browsers, no DNS
-// needed); any other host uses preview.<host>.
+// needed); any other host uses the Studio host itself, so previews are
+// "<label>-preview.<host>" and a *.<host> wildcard certificate covers them.
 func previewDomain(r *http.Request) string {
 	if d := configuredPreviewDomain(); d != "" {
 		return d
@@ -302,13 +305,13 @@ func previewDomain(r *http.Request) string {
 	}
 	sharedPreviewDomainWarning.Do(func() {
 		slog.Warn("Code Cloud previews share a site with Studio; set "+codePreviewEnvDomain+" to a dedicated domain",
-			"component", "code-preview", "studio_host", host, "preview_domain", "preview."+host)
+			"component", "code-preview", "studio_host", host, "preview_hosts", "*-preview."+host)
 	})
-	return "preview." + host
+	return host
 }
 
 // sharedPreviewDomainWarning logs once when a non-loopback Studio serves
-// previews on preview.<studio-host> (same site as Studio).
+// previews under its own host (same site as Studio).
 var sharedPreviewDomainWarning sync.Once
 
 func previewScheme(r *http.Request) string {
@@ -337,14 +340,22 @@ func configuredPreviewDomain() string {
 	return strings.Trim(strings.ToLower(strings.TrimSpace(os.Getenv(codePreviewEnvDomain))), ".")
 }
 
-// codePreviewLabelRE matches the "<container>-<port>" first label minted for
-// Code Cloud previews (container names differ per backend).
-var codePreviewLabelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]{1,5}$`)
+// codePreviewLabelSuffix ends every preview host's first label.
+const codePreviewLabelSuffix = "-preview"
+
+// codePreviewLabelRE matches the "<container>-<port>-preview" first label
+// minted for Code Cloud previews (container names differ per backend).
+var codePreviewLabelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]{1,5}-preview$`)
+
+// codePreviewHostname is the preview host of a container port under domain.
+func codePreviewHostname(container string, port int, domain string) string {
+	return fmt.Sprintf("%s-%d%s.%s", container, port, codePreviewLabelSuffix, domain)
+}
 
 // IsCodePreviewHost reports whether host has the shape of a Code Cloud
 // preview host (whether or not it is currently registered): a
-// "<container>-<port>" label under the configured preview domain,
-// *.localhost or *.preview.<host>.
+// "<container>-<port>-preview" label under the configured preview domain,
+// localhost, or a Studio host this process issued previews under.
 func IsCodePreviewHost(host string) bool {
 	h := stripHostPort(host)
 	label, rest, ok := strings.Cut(h, ".")
@@ -357,9 +368,9 @@ func IsCodePreviewHost(host string) bool {
 	if rest == "localhost" {
 		return true
 	}
-	// preview.<studio-host> is only a preview domain once this process has
-	// issued previews under it; a Studio whose own hostname happens to look
-	// like "<name>-<n>.preview.<corp>" must stay reachable.
+	// A Studio host is only a preview domain once this process has issued
+	// previews under it; a Studio whose own hostname happens to look like
+	// "<name>-<n>-preview.<corp>" must stay reachable.
 	_, issued := issuedPreviewDomains.Load(rest)
 	return issued
 }
@@ -787,7 +798,7 @@ type CodePreviewPort struct {
 func registerCodePreview(r *http.Request, container, sessionID string, port int) CodePreviewPort {
 	domain := previewDomain(r)
 	issuedPreviewDomains.Store(domain, struct{}{})
-	hostname := SubdomainHostname(container, port, domain)
+	hostname := codePreviewHostname(container, port, domain)
 	router := GetSubdomainRouter()
 	// Registry writes only when the route is new: polling must stay
 	// side-effect free once a port is known.
@@ -796,8 +807,13 @@ func registerCodePreview(r *http.Request, container, sessionID string, port int)
 			if _, err := reg.ExposePort(container, port); err != nil {
 				slog.Warn("code preview expose port", "container", container, "port", port, "error", err)
 			}
-			if err := reg.SetBaseDomain(container, domain); err != nil {
-				slog.Warn("code preview base domain", "container", container, "error", err)
+			// The legacy sandbox listing re-registers "<container>-<port>.<base>"
+			// WITHOUT a token for a stored base domain; Code previews are
+			// token-gated, so none is stored (and an old one is cleared).
+			if reg.GetBaseDomain(container) != "" {
+				if err := reg.SetBaseDomain(container, ""); err != nil {
+					slog.Warn("code preview base domain", "container", container, "error", err)
+				}
 			}
 		}
 		router.RegisterTokenHost(hostname, container, sessionID, port)
@@ -868,6 +884,7 @@ func ResolveCodePreviewTarget(r *http.Request) (SubdomainTarget, bool) {
 		return SubdomainTarget{}, false
 	}
 	label, _, _ := strings.Cut(host, ".")
+	label = strings.TrimSuffix(label, codePreviewLabelSuffix)
 	i := strings.LastIndex(label, "-")
 	port, err := strconv.Atoi(label[i+1:])
 	if i <= 0 || err != nil || port < 1 || port > 65535 {

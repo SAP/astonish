@@ -103,6 +103,11 @@ func previewStage(h *harness) error {
 	if err != nil {
 		return h.fail("detect-port", err)
 	}
+	// One label under the base domain ("<container>-<port>-preview.<domain>"),
+	// so a single *.<domain> wildcard certificate covers every preview.
+	if u, err := url.Parse(p1.URL); err != nil || !strings.HasSuffix(strings.SplitN(u.Hostname(), ".", 2)[0], fmt.Sprintf("-%d-preview", previewPort)) || strings.Contains(u.Hostname(), ".preview.") {
+		return h.fail("detect-port", fmt.Errorf("preview host %q is not <container>-<port>-preview.<domain>", p1.URL))
+	}
 	if !strings.Contains(p1.PreviewURL, "__astonish_preview?t=") || !strings.HasPrefix(p1.PreviewURL, p1.URL) {
 		return h.fail("detect-port", fmt.Errorf("unexpected urls %+v", p1))
 	}

@@ -1735,3 +1735,33 @@ button:not(:disabled),
 .timeline-line {
   z-index: 1;
 }
+
+/* Code Cloud code/diff views: lezer classHighlighter tokens (codeHighlight.ts). */
+.code-hl .tok-keyword,
+.code-hl .tok-modifier,
+.code-hl .tok-operatorKeyword,
+.code-hl .tok-controlKeyword { color: var(--info); }
+.code-hl .tok-string,
+.code-hl .tok-string2,
+.code-hl .tok-inserted { color: var(--success); }
+.code-hl .tok-number,
+.code-hl .tok-bool,
+.code-hl .tok-atom,
+.code-hl .tok-literal { color: var(--warning); }
+.code-hl .tok-comment,
+.code-hl .tok-meta { color: var(--muted-foreground); font-style: italic; }
+.code-hl .tok-typeName,
+.code-hl .tok-className,
+.code-hl .tok-namespace { color: var(--accent2); }
+.code-hl .tok-propertyName,
+.code-hl .tok-attributeName,
+.code-hl .tok-labelName { color: var(--primary); }
+.code-hl .tok-definition,
+.code-hl .tok-macroName { font-weight: 600; }
+.code-hl .tok-heading { color: var(--primary); font-weight: 600; }
+.code-hl .tok-link,
+.code-hl .tok-url { color: var(--info); text-decoration: underline; }
+.code-hl .tok-deleted,
+.code-hl .tok-invalid { color: var(--destructive); }
+.code-hl .tok-emphasis { font-style: italic; }
+.code-hl .tok-strong { font-weight: 600; }

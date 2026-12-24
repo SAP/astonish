@@ -8,17 +8,15 @@ import PlanPanel from '@/components/chat/PlanPanel'
 import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
-import { markdownComponents } from '@/components/chat/markdownComponents'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
-import WorkspaceFileLink from './WorkspaceFileLink'
-import { keepWorkspaceLinks, workspaceFilePath } from './fileKinds'
+import { keepWorkspaceLinks } from './fileKinds'
 
-/** Download hook for workspace file links in agent messages (null = plain links). */
-interface WorkspaceFiles { workspace?: string; download: (path: string) => Promise<void> }
-const WorkspaceFilesContext = createContext<WorkspaceFiles | null>(null)
+/** How agent messages handle workspace file links (null = plain links). */
+const WorkspaceFilesContext = createContext<FileLinkOptions | null>(null)
 
 export interface CodeTranscriptProps {
   messages: ChatMsg[]
@@ -42,11 +40,14 @@ export interface CodeTranscriptProps {
   /**
    * Downloads a workspace file. When set, links in agent messages that point
    * at workspace files (workspace:outputs/a.pdf, /root/workspace/a.zip,
-   * outputs/a.csv) render as download cards.
+   * outputs/a.csv) render as download cards (binary files only, when
+   * onOpenFile is also set).
    */
   onDownloadFile?: (path: string) => Promise<void>
   /** Absolute workspace path inside the container (default /root/workspace). */
   workspace?: string
+  /** Opens a workspace text file the agent mentions (links and inline paths). */
+  onOpenFile?: (path: string) => void
 }
 
 function startingSteps(source: string): string[] {
@@ -75,23 +76,10 @@ function StartingCard({ source }: { source: string }) {
   )
 }
 
-/** Shared Studio markdown typography (headings, lists, paragraphs, code). */
+/** Shared Studio markdown typography (headings, lists, paragraphs, code); workspace files open or download. */
 function AgentMarkdown({ content }: { content: string }) {
   const files = useContext(WorkspaceFilesContext)
-  const components = useMemo<Partial<Components>>(() => {
-    if (!files) return markdownComponents
-    return {
-      ...markdownComponents,
-      a({ href, children, node: _node, ...props }) {
-        const path = workspaceFilePath(href, files.workspace)
-        if (path) {
-          const label = typeof children === 'string' ? children : Array.isArray(children) && children.every(c => typeof c === 'string') ? children.join('') : undefined
-          return <WorkspaceFileLink path={path} label={label} download={files.download} />
-        }
-        return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>
-      },
-    }
-  }, [files])
+  const components = useMemo<Partial<Components>>(() => fileLinkComponents(files ?? {}), [files])
   return (
     <div className="markdown-body min-w-0 text-sm text-foreground">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
@@ -129,8 +117,8 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace }: CodeTranscriptProps) {
-  const files = useMemo<WorkspaceFiles | null>(() => (onDownloadFile ? { download: onDownloadFile, workspace } : null), [onDownloadFile, workspace])
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile }: CodeTranscriptProps) {
+  const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile ? { download: onDownloadFile, workspace, onOpenFile } : null), [onDownloadFile, workspace, onOpenFile])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])

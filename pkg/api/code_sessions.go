@@ -792,6 +792,9 @@ type CodeFileEntry struct {
 
 const codeFilePreviewMax = 256 << 10
 
+// codeFileTruncatedHeader marks a file preview cut at codeFilePreviewMax.
+const codeFileTruncatedHeader = "X-Astonish-Truncated"
+
 // codeWorkspacePath validates a workspace-relative path. It rejects absolute
 // paths and any traversal outside the workspace.
 func codeWorkspacePath(raw string) (string, bool) {
@@ -904,18 +907,27 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	defer cancel()
 	switch action {
 	case codeFilesContent:
-		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax+1))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
 		}
-		if !codeTextPreview(res.Stdout) {
+		body := res.Stdout
+		truncated := len(body) > codeFilePreviewMax
+		if truncated {
+			// The viewer says it shows only the start of the file.
+			body = body[:codeFilePreviewMax]
+		}
+		if !codeTextPreview(body) {
 			respondError(w, http.StatusUnsupportedMediaType, "This file cannot be shown here; download it instead")
 			return
 		}
+		if truncated {
+			w.Header().Set(codeFileTruncatedHeader, "1")
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(res.Stdout)
+		_, _ = w.Write(body)
 		return
 	case codeFilesDownload:
 		if rel == "" {

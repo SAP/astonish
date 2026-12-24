@@ -14,7 +14,7 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
-const testPreviewHost = "astonish-session-abc-8765.localhost"
+const testPreviewHost = "astonish-session-abc-8765-preview.localhost"
 
 func TestCodePreviewTokenRoundTrip(t *testing.T) {
 	tok := issuePreviewToken("sess-1", testPreviewHost, "user-1", time.Minute)
@@ -223,7 +223,7 @@ func TestCodePreviewDomainAndURL(t *testing.T) {
 		{"localhost:9393", "", "localhost", "http://h.localhost:9393/"},
 		{"127.0.0.1:9393", "", "localhost", "http://h.localhost:9393/"},
 		{"[::1]:9393", "", "localhost", "http://h.localhost:9393/"},
-		{"studio.example.com", "https", "preview.studio.example.com", "https://h.preview.studio.example.com/"},
+		{"studio.example.com", "https", "studio.example.com", "https://h.studio.example.com/"},
 	}
 	for _, tc := range tests {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -247,7 +247,7 @@ func TestCSPFrameSrcIncludesPreview(t *testing.T) {
 		host, want string
 	}{
 		{"localhost:9393", "frame-src 'self' http://*.localhost:* https://*.localhost:*;"},
-		{"studio.example.com:8443", "https://*.preview.studio.example.com:8443"},
+		{"studio.example.com:8443", "https://*.studio.example.com:8443"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Host = tc.host
@@ -374,7 +374,7 @@ func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
 // Behind a load balancer the preview host may reach an API replica that did
 // not list the ports: the signed token (shared key) rebuilds the route.
 func TestResolveCodePreviewTargetFromToken(t *testing.T) {
-	host := "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b-8080.localhost"
+	host := "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b-8080-preview.localhost"
 	tok := issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, User: "u", Org: "default", Team: "general"}, time.Minute)
 	t.Cleanup(func() { GetSubdomainRouter().UnregisterHost(host) })
 
@@ -393,7 +393,7 @@ func TestResolveCodePreviewTargetFromToken(t *testing.T) {
 	if _, ok := ResolveCodePreviewTarget(req); !ok {
 		t.Fatal("cookie not accepted")
 	}
-	for _, bad := range []string{"garbage", issuePreviewToken("sess-x", "other-8080.localhost", "", time.Minute)} {
+	for _, bad := range []string{"garbage", issuePreviewToken("sess-x", "other-8080-preview.localhost", "", time.Minute)} {
 		req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+bad, nil)
 		if _, ok := ResolveCodePreviewTarget(req); ok {
 			t.Fatalf("accepted %q", bad)

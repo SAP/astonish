@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, Download, File, FileArchive, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
-import { downloadCodeFile, listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
+import { downloadCodeFile, listCodeFiles, readCodeFileContent, type CodeFileEntry, type CodeFileListing } from '@/api/code'
 import FileContentView from './FileContentView'
 import { isBinaryFileName } from './fileKinds'
 
@@ -11,10 +11,12 @@ export interface FilesPaneProps {
   refreshSignal: number
   /** Lists a directory (defaults to the Code session files API). */
   list?: (sessionId: string, path: string) => Promise<CodeFileListing>
-  /** Reads a file (defaults to the Code session files API). */
-  read?: (sessionId: string, path: string) => Promise<string>
+  /** Reads a file (defaults to the Code session files API); `truncated` when only its start was sent. */
+  read?: (sessionId: string, path: string) => Promise<string | { content: string; truncated: boolean }>
   /** Downloads a file (defaults to the Code session files API). */
   download?: (sessionId: string, path: string) => Promise<void>
+  /** Opens this workspace-relative file; `seq` changes on every request. */
+  openPath?: { path: string; seq: number }
 }
 
 /** The server answers 415 when a file is not text. */
@@ -28,13 +30,19 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFile, download = downloadCodeFile }: FilesPaneProps) {
-  const [dir, setDir] = useState('')
+function parentDir(path: string): string {
+  return path.split('/').slice(0, -1).join('/')
+}
+
+export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFileContent, download = downloadCodeFile, openPath }: FilesPaneProps) {
+  const [dir, setDir] = useState(() => (openPath ? parentDir(openPath.path) : ''))
   const [entries, setEntries] = useState<CodeFileEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<CodeFileEntry | null>(null)
   const [content, setContent] = useState('')
+  const [truncated, setTruncated] = useState(false)
+  const [contentError, setContentError] = useState<string | null>(null)
   const [contentLoading, setContentLoading] = useState(false)
   /** The open file is binary: show the download card instead of text. */
   const [binary, setBinary] = useState(false)
@@ -70,7 +78,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     if (visible) void load(dir)
   }, [visible, dir, load, refreshSignal])
 
-  const openFile = async (entry: CodeFileEntry) => {
+  const openFile = useCallback(async (entry: CodeFileEntry) => {
     if (entry.dir) {
       setDir(entry.path)
       setOpen(null)
@@ -86,15 +94,28 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     setBinary(false)
     setContent('')
     setContentLoading(true)
+    setContentError(null)
     try {
-      setContent(await read(sessionId, entry.path))
+      const file = await read(sessionId, entry.path)
+      setContent(typeof file === 'string' ? file : file.content)
+      setTruncated(typeof file === 'string' ? false : file.truncated)
     } catch (err) {
+      setContent('')
+      setTruncated(false)
       if (notText(err)) setBinary(true)
-      else setContent(err instanceof Error ? err.message : String(err))
+      else setContentError(err instanceof Error ? err.message : String(err))
     } finally {
       setContentLoading(false)
     }
-  }
+  }, [sessionId, read, save])
+
+  // Links elsewhere (chat, approval cards, the Process board) open a file directly.
+  useEffect(() => {
+    if (!openPath) return
+    const path = openPath.path.replace(/^\/+/, '')
+    setDir(parentDir(path))
+    void openFile({ name: path.split('/').pop() || path, path, dir: false, size: 0 })
+  }, [openPath?.seq, openPath?.path]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const up = () => {
     setOpen(null)
@@ -110,7 +131,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
             <ChevronLeft className="size-3.5" aria-hidden />
           </button>
         )}
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" data-testid="files-path">
           workspace/{open ? open.path : dir}
         </span>
         {open && (
@@ -119,7 +140,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
             {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
           </button>
         )}
-        <button type="button" onClick={() => { void load(dir) }} aria-label="Refresh files" title="Refresh"
+        <button type="button" onClick={() => { if (open) void openFile(open); else void load(dir) }} aria-label={open ? 'Reload file' : 'Refresh files'} title="Refresh"
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RefreshCw className="size-3.5" aria-hidden />
         </button>
@@ -130,7 +151,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
       <div className="min-h-0 flex-1 overflow-auto">
         {open ? (
           contentLoading
-            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-hidden /></div>
+            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading file" /></div>
             : binary ? (
               <div className="flex flex-col items-center gap-3 py-12 text-center" data-testid="files-binary">
                 <FileArchive className="size-6 text-muted-foreground" aria-hidden />
@@ -142,7 +163,18 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 </button>
               </div>
             )
-            : <FileContentView path={open.path} content={content} />
+            : contentError ? (
+              <div className="flex flex-col items-center gap-2 py-10 text-center text-xs text-muted-foreground" role="alert">
+                <p>{contentError}</p>
+                <button type="button" className="font-medium text-primary hover:underline" onClick={() => { void openFile(open) }}>Retry</button>
+              </div>
+            )
+            : (
+              <>
+                {truncated && <p className="border-b border-border px-3 py-1 text-[10px] text-muted-foreground" data-testid="file-truncated">Showing the first 256 KB of this file — download it for the full text.</p>}
+                <FileContentView key={open.path} path={open.path} content={content} />
+              </>
+            )
         ) : loading && entries.length === 0 ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
         ) : error ? (

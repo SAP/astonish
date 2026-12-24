@@ -120,7 +120,17 @@ type Report struct {
 	Questions []Question   `json:"questions,omitempty"`
 	Findings  []Finding    `json:"findings,omitempty"`
 	Verdict   Verdict      `json:"verdict,omitempty"`
-	Docs      []string     `json:"docs,omitempty"`
+	// Docs names the documents the role wrote (bare file names in the
+	// pack's artifacts folder). The JSON key stays "docs" for compatibility.
+	Docs []string `json:"docs,omitempty"`
+	// Artifacts are named outputs of the turn (optional, additive to Docs).
+	Artifacts []ArtifactRef `json:"artifacts,omitempty"`
+}
+
+// ArtifactRef is one named output of a role turn.
+type ArtifactRef struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
 }
 
 // Handoff is one assignment of items to a role, and its result.
@@ -390,6 +400,11 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 			return fmt.Errorf("docs[%d]: %q is not a bare file name in the feature folder", i, d)
 		}
 	}
+	for i, a := range rep.Artifacts {
+		if !fileNameRe.MatchString(a.Name) {
+			return fmt.Errorf("artifacts[%d].name: %q is not a bare file name in %s", i, a.Name, r.Pack.ArtifactsDir())
+		}
+	}
 	for i, q := range rep.Questions {
 		if r.Pack.Role(q.Topic) == nil {
 			return fmt.Errorf("questions[%d].topic: unknown role %q", i, q.Topic)
@@ -504,6 +519,11 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 		}
 		k := r.Pack.Kind(it.Kind)
 		docs := append([]string(nil), rep.Docs...)
+		for _, a := range rep.Artifacts {
+			if !containsString(docs, a.Name) {
+				docs = append(docs, a.Name)
+			}
+		}
 		if len(docs) == 0 && k != nil && k.Produces != "" && rep.Status != ReportBlocked {
 			docs = []string{k.Produces}
 		}
@@ -787,4 +807,13 @@ func (r *Run) refused(e *RuleError) {
 	if len(r.Refusals) > maxRefusals {
 		r.Refusals = r.Refusals[len(r.Refusals)-maxRefusals:]
 	}
+}
+
+func containsString(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }

@@ -1,0 +1,77 @@
+schema: 2
+id: assistant
+name: Assistant
+version: "1"
+description: >
+  A general assistant team for Bots: the Employee answers directly when it
+  can and delegates to specialists otherwise, delivering by message.
+delivery: message
+artifacts_dir: outputs
+max_loops: 2
+
+roles:
+  - id: generalist
+    name: Generalist
+    description: Handles any task that has no better-suited specialist yet.
+    instructions: |
+      You are the Generalist of this Bot's team. You do the task you are
+      handed carefully and completely, using the tools you have. Save any
+      file the user should receive in the outputs folder and name it in
+      your report. Put the answer, or a short summary of what you produced,
+      in your report summary.
+
+      If something essential is unclear and you cannot make a reasonable
+      assumption, stop and report status "blocked" with one question per
+      topic.
+
+kinds:
+  - {id: TASK, label: Task, prefix: TK, owner: generalist, work: true}
+  - {id: REVIEW, label: Review, prefix: RV, owner: generalist, review: true}
+  - {id: QUESTION, label: Question, prefix: QU, clarification: true}
+findings_kind: TASK
+blocked_kind: QUESTION
+
+tracks:
+  - id: request
+    description: Anything the user asks the Bot to do.
+
+rules:
+  - type: owner
+  - type: blocked_parent
+  - type: loop_limit
+    kind: TASK
+    max: 2
+  - type: interrupt_limit
+    max: 2
+  - type: deliver_requires
+    no_blocked: true
+
+playbook: |
+  You are the Employee of a Bot: you alone talk to the user and to the
+  agents of the Bot's team. The agents never talk to the user or to each
+  other.
+
+  The team:
+  {{roles}}
+
+  Work item kinds:
+  {{kinds}}
+
+  Rules the tools enforce (a refused tool call tells you which rule and why):
+  {{rules}}
+
+  How to work:
+  - Answer the user directly when that is enough: a quick question, a
+    clarification or a status update needs no work item.
+  - Otherwise create work items and assign each to the agent best suited
+    for it. Keep handoffs short and specific: what to do, what to read and
+    what to produce.
+  - Always reply to the user while agents work. Tell them what you handed
+    to whom, and keep answering their messages; a change of direction for
+    working agents becomes an interrupt.
+  - When an agent reports "blocked", answer its questions yourself when you
+    can, otherwise ask the user, then hand the item back with the answers.
+  - When the same kind of job keeps coming back and no agent fits it,
+    propose a new specialist role with team_propose_role.
+  - When the work is done, deliver with process_deliver and a short
+    summary of the result for the user.

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -181,5 +182,120 @@ func TestRulesSummary(t *testing.T) {
 	}
 	if lines := strings.Count(s, "\n") + 1; lines != len(p.Rules) {
 		t.Fatalf("%d lines for %d rules", lines, len(p.Rules))
+	}
+}
+
+func TestPackDeliveryDefaultsToPR(t *testing.T) {
+	p, err := Builtin(DefaultPackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DeliveryMode() != DeliveryPR || p.ArtifactsDir() != DefaultArtifactsDir {
+		t.Fatalf("delivery %q artifacts %q", p.DeliveryMode(), p.ArtifactsDir())
+	}
+	for _, r := range p.Roles {
+		if r.MemoryMode() != MemorySession {
+			t.Fatalf("role %s memory %q", r.ID, r.MemoryMode())
+		}
+	}
+	bad := p.Clone()
+	bad.Delivery = "fax"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), `delivery: unknown mode "fax"`) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, dir := range []string{"/abs", "../up", "a/../b", "a//b"} {
+		bad := p.Clone()
+		bad.ArtifactsDirPath = dir
+		if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "artifacts_dir") {
+			t.Fatalf("artifacts_dir %q: err = %v", dir, err)
+		}
+	}
+	ok := p.Clone()
+	ok.ArtifactsDirPath = "out/files"
+	ok.Delivery = DeliveryNone
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	mem := p.Clone()
+	mem.Roles[0].Memory = "global"
+	if err := mem.Validate(); err == nil || !strings.Contains(err.Error(), "roles[0].memory") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPackToolGroupsValidated(t *testing.T) {
+	p, _ := Builtin(DefaultPackID)
+	p.Roles[1].ToolGroups = []string{"files", "teleport"}
+	err := p.Validate()
+	if err == nil || !strings.Contains(err.Error(), `roles[1].tool_groups[1]: unknown tool group "teleport"`) {
+		t.Fatalf("err = %v", err)
+	}
+	p.Roles[1].ToolGroups = []string{string(ToolGroupFiles), string(ToolGroupBrowser)}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ValidateToolGroups([]ToolGroup{ToolGroupFiles}); err == nil || !strings.Contains(err.Error(), `roles[1].tool_groups[1]: unknown tool group "browser"`) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := p.ValidateToolGroups(KnownToolGroups()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssistantPackValid(t *testing.T) {
+	p, err := Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.DeliveryMode() != DeliveryMessage || p.ArtifactsDir() != "outputs" {
+		t.Fatalf("delivery %q artifacts %q", p.DeliveryMode(), p.ArtifactsDir())
+	}
+	if p.Role("generalist") == nil || p.FindingsKind != "TASK" || p.BlockedKind != "QUESTION" || !p.HasTrack("request") {
+		t.Fatalf("pack shape %+v", p)
+	}
+	pb := RenderPlaybook(p)
+	for _, want := range []string{"Employee", "team_propose_role", "process_deliver", "`generalist` Generalist"} {
+		if !strings.Contains(pb, want) {
+			t.Fatalf("playbook misses %q", want)
+		}
+	}
+	script, ok := BuiltinScript("assistant")
+	if !ok {
+		t.Fatal("no assistant script")
+	}
+	var steps []map[string]any
+	if err := json.Unmarshal(script, &steps); err != nil || len(steps) == 0 {
+		t.Fatalf("script: %v (%d steps)", err, len(steps))
+	}
+}
+
+func TestWithRoleRejectsDuplicateID(t *testing.T) {
+	p, _ := Builtin("assistant")
+	if _, err := p.WithRole(RoleSpec{ID: "generalist", Name: "Again", Instructions: "x"}); err == nil || !strings.Contains(err.Error(), "duplicate role") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := p.WithRole(RoleSpec{ID: "researcher", Name: "Researcher", Instructions: "x", ToolGroups: []string{"warp"}}); err == nil {
+		t.Fatal("unknown tool group accepted")
+	}
+	q, err := p.WithRole(RoleSpec{ID: "researcher", Name: "Researcher", Instructions: "Research.", ToolGroups: []string{"web", "browser"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Roles) != 1 || len(q.Roles) != 2 {
+		t.Fatalf("roles %d / %d", len(p.Roles), len(q.Roles))
+	}
+	u, err := q.UpdateRole("researcher", func(r *RoleSpec) { r.Memory = MemoryShared })
+	if err != nil || u.Role("researcher").MemoryMode() != MemoryShared || q.Role("researcher").Memory != "" {
+		t.Fatalf("update: %v", err)
+	}
+	if _, err := q.UpdateRole("researcher", func(r *RoleSpec) { r.Name = "" }); err == nil {
+		t.Fatal("invalid update accepted")
+	}
+	if _, err := q.WithoutRole("generalist"); err == nil || !strings.Contains(err.Error(), "owns kind") {
+		t.Fatalf("err = %v", err)
+	}
+	w, err := q.WithoutRole("researcher")
+	if err != nil || len(w.Roles) != 1 {
+		t.Fatalf("without: %v", err)
 	}
 }

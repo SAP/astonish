@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 
@@ -51,6 +52,49 @@ const (
 // DefaultMaxInterrupts is the interrupt_limit cap when a rule sets none.
 const DefaultMaxInterrupts = 2
 
+// Delivery is how a finished run is delivered.
+type Delivery string
+
+const (
+	// DeliveryPR opens or updates a pull request (the default).
+	DeliveryPR Delivery = "pr"
+	// DeliveryMessage posts the summary (and artifacts) as a message.
+	DeliveryMessage Delivery = "message"
+	// DeliveryNone ends the run without a delivery artifact.
+	DeliveryNone Delivery = "none"
+)
+
+// DefaultArtifactsDir is the artifacts folder when a pack sets none.
+const DefaultArtifactsDir = "docs"
+
+// RoleMemory is the memory scope of a role.
+type RoleMemory string
+
+const (
+	// MemorySession keeps the role's memory in its own session (default).
+	MemorySession RoleMemory = "session"
+	// MemoryShared lets the role read and write the team's shared memory.
+	MemoryShared RoleMemory = "shared"
+)
+
+// ToolGroup names a group of tools a role may use.
+type ToolGroup string
+
+const (
+	ToolGroupBrowser ToolGroup = "browser"
+	ToolGroupWeb     ToolGroup = "web"
+	ToolGroupFiles   ToolGroup = "files"
+	ToolGroupShell   ToolGroup = "shell"
+	ToolGroupMCP     ToolGroup = "mcp"
+	ToolGroupMemory  ToolGroup = "memory"
+	ToolGroupCode    ToolGroup = "code"
+)
+
+// KnownToolGroups lists every tool group a pack may name.
+func KnownToolGroups() []ToolGroup {
+	return []ToolGroup{ToolGroupBrowser, ToolGroupWeb, ToolGroupFiles, ToolGroupShell, ToolGroupMCP, ToolGroupMemory, ToolGroupCode}
+}
+
 // RoleSpec is one agent of the team.
 type RoleSpec struct {
 	ID           RoleID   `yaml:"id" json:"id"`
@@ -60,8 +104,19 @@ type RoleSpec struct {
 	Model        string   `yaml:"model,omitempty" json:"model,omitempty"`
 	Capabilities []string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	OwnsDocs     []string `yaml:"owns_docs,omitempty" json:"ownsDocs,omitempty"`
-	// ToolGroups is stored for a later phase; empty means the default tools.
+	// ToolGroups restricts the role's tools. Adapters enforce it through
+	// TurnSpec.ToolGroups; empty means the adapter's default tools.
 	ToolGroups []string `yaml:"tool_groups,omitempty" json:"toolGroups,omitempty"`
+	// Memory is session (default) or shared.
+	Memory RoleMemory `yaml:"memory,omitempty" json:"memory,omitempty"`
+}
+
+// MemoryMode is the role's memory scope (MemorySession when unset).
+func (r *RoleSpec) MemoryMode() RoleMemory {
+	if r.Memory == "" {
+		return MemorySession
+	}
+	return r.Memory
 }
 
 // Has reports whether the role has capability c.
@@ -138,6 +193,54 @@ type Pack struct {
 	Tracks       []TrackSpec `yaml:"tracks" json:"tracks"`
 	Rules        []RuleSpec  `yaml:"rules" json:"rules"`
 	Playbook     string      `yaml:"playbook" json:"playbook"`
+	// Delivery is pr (default), message or none.
+	Delivery Delivery `yaml:"delivery,omitempty" json:"delivery,omitempty"`
+	// ArtifactsDir is the relative folder for role artifacts (default docs).
+	ArtifactsDirPath string `yaml:"artifacts_dir,omitempty" json:"artifactsDir,omitempty"`
+}
+
+// DeliveryMode is the pack's delivery mode (DeliveryPR when unset).
+func (p *Pack) DeliveryMode() Delivery {
+	if p.Delivery == "" {
+		return DeliveryPR
+	}
+	return p.Delivery
+}
+
+// ArtifactsDir is the pack's artifacts folder (DefaultArtifactsDir when unset).
+func (p *Pack) ArtifactsDir() string {
+	if p.ArtifactsDirPath == "" {
+		return DefaultArtifactsDir
+	}
+	return p.ArtifactsDirPath
+}
+
+// ValidateToolGroups checks every role's tool groups against allowed.
+func (p *Pack) ValidateToolGroups(allowed []ToolGroup) error {
+	ok := map[ToolGroup]bool{}
+	for _, g := range allowed {
+		ok[g] = true
+	}
+	for i, r := range p.Roles {
+		for j, g := range r.ToolGroups {
+			if !ok[ToolGroup(g)] {
+				return packErr(p.ID, fmt.Sprintf("roles[%d].tool_groups[%d]", i, j), "unknown tool group %q", g)
+			}
+		}
+	}
+	return nil
+}
+
+func validArtifactsDir(dir string) bool {
+	if dir == "" || strings.HasPrefix(dir, "/") || strings.Contains(dir, "\\") {
+		return false
+	}
+	for _, part := range strings.Split(dir, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	return path.Clean(dir) == dir && dir != "."
 }
 
 // DefaultMaxLoops bounds rework loops when the pack does not set max_loops.
@@ -311,6 +414,22 @@ func (p *Pack) Validate() error {
 		for _, c := range r.Capabilities {
 			caps[c] = true
 		}
+		switch r.Memory {
+		case "", MemorySession, MemoryShared:
+		default:
+			return packErr(p.ID, path+".memory", "unknown memory mode %q", r.Memory)
+		}
+	}
+	if err := p.ValidateToolGroups(KnownToolGroups()); err != nil {
+		return err
+	}
+	switch p.Delivery {
+	case "", DeliveryPR, DeliveryMessage, DeliveryNone:
+	default:
+		return packErr(p.ID, "delivery", "unknown mode %q", p.Delivery)
+	}
+	if p.ArtifactsDirPath != "" && !validArtifactsDir(p.ArtifactsDirPath) {
+		return packErr(p.ID, "artifacts_dir", "%q must be a relative path without ..", p.ArtifactsDirPath)
 	}
 	if len(p.Kinds) == 0 {
 		return packErr(p.ID, "kinds", "at least one kind is required")
@@ -505,6 +624,58 @@ func (p *Pack) Clone() *Pack {
 	var c Pack
 	_ = json.Unmarshal(b, &c)
 	return &c
+}
+
+// WithRole returns a validated copy of the pack with spec appended.
+func (p *Pack) WithRole(spec RoleSpec) (*Pack, error) {
+	if p.Role(spec.ID) != nil {
+		return nil, packErr(p.ID, "roles", "duplicate role %q", spec.ID)
+	}
+	c := p.Clone()
+	c.Roles = append(c.Roles, spec)
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// UpdateRole returns a validated copy of the pack with role id changed by fn.
+func (p *Pack) UpdateRole(id RoleID, fn func(*RoleSpec)) (*Pack, error) {
+	c := p.Clone()
+	r := c.Role(id)
+	if r == nil {
+		return nil, packErr(p.ID, "roles", "unknown role %q", id)
+	}
+	fn(r)
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// WithoutRole returns a validated copy of the pack without role id. A role
+// that owns a kind cannot be removed.
+func (p *Pack) WithoutRole(id RoleID) (*Pack, error) {
+	if p.Role(id) == nil {
+		return nil, packErr(p.ID, "roles", "unknown role %q", id)
+	}
+	for _, k := range p.Kinds {
+		if k.Owner == id {
+			return nil, packErr(p.ID, "roles", "role %q owns kind %q", id, k.ID)
+		}
+	}
+	c := p.Clone()
+	roles := c.Roles[:0]
+	for _, r := range c.Roles {
+		if r.ID != id {
+			roles = append(roles, r)
+		}
+	}
+	c.Roles = roles
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // RolesTable lists the pack's roles for prompts.

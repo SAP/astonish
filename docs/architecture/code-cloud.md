@@ -439,6 +439,7 @@ A process run carries one request through a **process pack**: a team of agents (
 - **Orchestrator**: an AI agent turn in the session the user opened (the *main session*). It acts only through rule-checked tools (`pkg/api/code_process_tools.go`).
 - **Roles**: each works in its own hidden, persistent session (`pkg/api/code_process_roles.go`).
 - **Driver** (`pkg/api/code_process.go`): starts role turns for pending handoffs, applies their reports and wakes the Orchestrator when there is something to decide. HTTP and the view are in `code_process_http.go`.
+- **Engine**: the driver loop, lease, interrupts, progress sampling, recovery helpers and the tool operations live in the shared, domain-neutral `pkg/agentteam` (see [agent-teams.md](agent-teams.md)); `pkg/api/code_team_adapter.go` is the Code Cloud adapter (storage on the binding, role sessions, git progress, PR delivery).
 
 ```
 user ──▶ Orchestrator turn (main session, process tools)

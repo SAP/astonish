@@ -138,6 +138,20 @@ Related docs:
    - Domain components stay custom React
    - They **consume the same tokens**; they are not rewritten as generic shadcn widgets
 
+## Agent UI kit (web/src/agents)
+
+Domain-neutral components for agent-team workspaces (one lead agent plus pack roles). Code Cloud (Factory runs, lead "Orchestrator") and Bots (lead "Employee") share them. The kit never imports a product API: each product maps its view into `types.ts` (Code: `web/src/code/agentView.ts` `fromCodeProcess`).
+
+| File | Role |
+|------|------|
+| `types.ts` | `AgentRunView`, `AgentRoleView`, `AgentItemView`, `AgentHandoffView`, pack roles/kinds; typed constants `AgentRunStatus`, `AgentItemGroup`; pure `groupItems(run)` |
+| `AgentTabs.tsx` | Lead tab (`LEAD_TAB`) + role tabs; disabled "Not involved yet", pulsing dot while running, ArrowLeft/ArrowRight between enabled tabs |
+| `ActivityBoard.tsx` / `ActivityItemRow.tsx` | Items grouped In progress / Waiting on you / Blocked / Open / Done / collapsed Cancelled; restarted, redirected-by-lead and stopping badges; "Recovered after a server restart" for 10 minutes; "Interrupted: reason" with an action slot; loading skeleton, error + Retry, `emptyState` slot |
+| `TeamStrip.tsx` | Roles with status, working line, turns, tokens, Open |
+| `RunStatusBar.tsx` | "Waiting for your reply to the {lead}" and last refusal |
+| `AgentWorkspaceLayout.tsx` | Header, tabs, transcript, composer, resizable right panel (`panelTabs`, min 320 / default 420, width in localStorage under `panelWidthKey`, panes stay mounted) |
+| `useAgentChat.ts` | Event reducer, history → messages, live attach (2 s poll), stream generations, read-only; parameterized by `appName` and mode hooks. `useCodeChat` is a thin Code wrapper |
+
 ## shadcn/ui usage
 
 Use shadcn primitives for standard application UI:

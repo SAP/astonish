@@ -15,6 +15,7 @@ import (
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -81,228 +82,49 @@ func (a CodeRoleReportArgs) report() process.Report {
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------
 
-var errCodeNoOpenRun = errors.New("there is no open process run in this session")
+var errCodeNoOpenRun = agentteam.ErrNoOpenRun
+
+func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
+	out := make([]agentteam.ItemArg, len(items))
+	for i, a := range items {
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent}
+	}
+	return out
+}
 
 func codeOpCreateItems(ctx context.Context, ps store.CodeProjectStore, mainID string, items []CodeProcessItemArg) ([]process.Item, error) {
-	if len(items) == 0 {
-		return nil, errors.New("no items")
-	}
-	var created []process.Item
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		created = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		now := time.Now()
-		for i, a := range items {
-			it, err := run.CreateItem(process.KindID(a.Kind), a.Title, a.Detail, process.RoleID(a.Owner), a.Parent, now)
-			if err != nil {
-				return false, fmt.Errorf("items[%d]: %w", i, err)
-			}
-			created = append(created, *it)
-		}
-		return true, nil
-	})
-	return created, err
+	return agentteam.CreateItems(ctx, codeRunStore{ps: ps}, mainID, codeItemArgs(items))
 }
 
 // codeOpAssign hands items to a role. A rule refusal is returned as the
 // *process.RuleError and is recorded on the run.
 func codeOpAssign(ctx context.Context, ps store.CodeProjectStore, mainID, role string, ids []string, text string) (*process.Handoff, *process.RuleError, error) {
-	var h process.Handoff
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		got, err := run.Assign(process.RoleID(role), ids, text, time.Now())
-		var rerr *process.RuleError
-		if errors.As(err, &rerr) {
-			refusal = rerr
-			return true, nil // record the refusal
-		}
-		if err != nil {
-			return false, err
-		}
-		h = got
-		return true, nil
-	})
-	if err != nil || refusal != nil {
-		return nil, refusal, err
-	}
-	return &h, nil, nil
+	return agentteam.Assign(ctx, codeRunStore{ps: ps}, mainID, role, ids, text)
 }
 
 func codeOpDeliver(ctx context.Context, ps store.CodeProjectStore, mainID, summary string) (*process.RuleError, error) {
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		var rerr *process.RuleError
-		if err := run.RequestDeliver(summary); errors.As(err, &rerr) {
-			refusal = rerr
-		} else if err != nil {
-			return false, err
-		}
-		return true, nil
-	})
-	return refusal, err
+	return agentteam.Deliver(ctx, codeRunStore{ps: ps}, mainID, summary)
 }
 
-// codeOpCancelItems closes items that are no longer needed. A refusal (an
-// item being worked on, an unknown or closed item) is returned as reason.
+// codeOpCancelItems closes items that are no longer needed.
 func codeOpCancelItems(ctx context.Context, ps store.CodeProjectStore, mainID string, ids []string, reason string) ([]string, string, error) {
-	if len(ids) == 0 {
-		return nil, "", errors.New("no items")
-	}
-	if strings.TrimSpace(reason) == "" {
-		return nil, "", errors.New("a reason is required")
-	}
-	var refused string
-	var cancelled []string
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refused, cancelled = "", nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		before := map[string]process.ItemStatus{}
-		for _, it := range run.Items {
-			before[it.ID] = it.Status
-		}
-		if err := run.CancelItems(ids, strings.TrimSpace(reason), time.Now()); err != nil {
-			refused = err.Error()
-			return false, nil
-		}
-		for _, it := range run.Items {
-			if it.Status == process.ItemCancelled && before[it.ID] != process.ItemCancelled {
-				cancelled = append(cancelled, it.ID)
-			}
-		}
-		return true, nil
-	})
-	return cancelled, refused, err
+	return agentteam.CancelItems(ctx, codeRunStore{ps: ps}, mainID, ids, reason)
 }
 
 // codeOpInterrupt records the Orchestrator's request to redirect or stop a
-// running handoff. A refusal (board or interrupt_limit) is returned as the
-// *process.RuleError and recorded on the run.
+// running handoff.
 func codeOpInterrupt(ctx context.Context, ps store.CodeProjectStore, mainID, handoff, mode, reason string) (*process.RuleError, error) {
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		err := run.RequestInterrupt(strings.TrimSpace(handoff), process.InterruptMode(strings.TrimSpace(mode)), reason, time.Now())
-		var rerr *process.RuleError
-		if errors.As(err, &rerr) {
-			refusal = rerr
-			return rerr.Rule != "board", nil // rule refusals are recorded
-		}
-		if err != nil {
-			return false, err
-		}
-		return true, nil
-	})
-	return refusal, err
+	return agentteam.Interrupt(ctx, codeRunStore{ps: ps}, mainID, handoff, mode, reason)
 }
 
-func codeRefusalResult(r *process.RuleError) map[string]any {
-	return map[string]any{"ok": false, "refused": true, "rule": r.Rule, "reason": r.Reason}
-}
+func codeRefusalResult(r *process.RuleError) map[string]any { return agentteam.RefusalResult(r) }
 
 func codeStatusResult(run *process.Run, rec *store.CodeProcessRecord) map[string]any {
-	items := make([]map[string]any, 0, len(run.Items))
-	for _, it := range run.Items {
-		m := map[string]any{"id": it.ID, "kind": it.Kind, "title": it.Title, "owner": it.Owner, "status": it.Status}
-		if it.Status == process.ItemCancelled {
-			m["cancelled"] = strings.TrimPrefix(it.Answer, "cancelled: ")
-		}
-		if it.Parent != "" {
-			m["parent"] = it.Parent
-		}
-		if it.Answer != "" {
-			m["answer"] = it.Answer
-		}
-		if it.Loops > 0 {
-			m["loops"] = it.Loops
-		}
-		items = append(items, m)
+	if rec == nil {
+		return agentteam.StatusResult(run, nil)
 	}
-	roles := map[string]any{}
-	for id, rs := range run.Roles {
-		if rs != nil {
-			roles[string(id)] = map[string]any{"status": rs.Status, "turns": rs.Turns}
-		}
-	}
-	// Handoffs not finished yet: their state, attempt and whether a restart
-	// cut them off (they re-run by themselves; never assign them again).
-	var open []map[string]any
-	for _, h := range run.Handoffs {
-		if h.Status != process.HandoffPending && h.Status != process.HandoffRunning {
-			continue
-		}
-		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status, "attempt": h.Attempt}
-		if h.StartedAt != nil {
-			m["startedAt"] = h.StartedAt
-		}
-		if h.Interrupted {
-			m["interrupted"] = true
-		}
-		if h.Recoveries > 0 {
-			m["recoveries"] = h.Recoveries
-		}
-		if h.Status == process.HandoffRunning && h.StartedAt != nil {
-			m["elapsedSeconds"] = int(time.Since(*h.StartedAt).Seconds())
-		}
-		if p := h.Progress; p != nil {
-			m["actions"], m["changes"], m["progressAt"] = p.Actions, p.Changes, p.UpdatedAt
-		}
-		if h.Redirects > 0 {
-			m["redirects"] = h.Redirects
-		}
-		if h.StopRequest != nil {
-			m["stopRequested"] = h.StopRequest.Mode
-		}
-		open = append(open, m)
-	}
-	var reports []map[string]any
-	for _, h := range run.Handoffs {
-		if h.Report == nil && h.Status != process.HandoffFailed {
-			continue
-		}
-		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status, "attempt": h.Attempt}
-		if h.Recoveries > 0 {
-			m["recoveries"] = h.Recoveries
-		}
-		if h.Report != nil {
-			m["report"] = h.Report
-		}
-		if h.Error != "" {
-			m["error"] = h.Error
-		}
-		reports = append(reports, m)
-	}
-	if len(reports) > 10 {
-		reports = reports[len(reports)-10:]
-	}
-	out := map[string]any{"ok": true, "status": run.Status, "items": items, "roles": roles, "handoffs": open, "reports": reports, "delivered": run.Delivered}
-	if rec != nil {
-		out["leaseLive"] = codeLeaseLive(rec, time.Now())
-	}
-	if run.RecoveredAt != nil {
-		out["recoveredAt"] = run.RecoveredAt
-		out["recoveries"] = run.Recoveries
-	}
-	if rerr := process.CheckDeliver(run); rerr != nil {
-		out["deliverBlockedBy"] = rerr.Reason
-	} else {
-		out["deliverable"] = true
-	}
-	return out
+	live := codeLeaseLive(rec, time.Now())
+	return agentteam.StatusResult(run, &live)
 }
 
 // --- tool construction ------------------------------------------------------
@@ -453,10 +275,7 @@ func codeRoleReportTool(ps store.CodeProjectStore, tr codeTurnRole) tool.Tool {
 		Name:        "role_report",
 		Description: "End your turn with a report to the Orchestrator: status done, blocked (with questions, each tagged with the role id that can answer) or findings (reviews: findings and a verdict). Call it exactly once, as your last action.",
 	}, func(ctx tool.Context, args CodeRoleReportArgs) (map[string]any, error) {
-		_, _, err := codeUpdateRun(ctx, ps, tr.Main, func(run *process.Run) (bool, error) {
-			return true, run.SubmitReport(tr.Handoff, tr.Attempt, args.report())
-		})
-		if err != nil {
+		if err := agentteam.SubmitReport(ctx, codeRunStore{ps: ps}, tr.Main, tr.Handoff, tr.Attempt, args.report()); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "note": "Report recorded. Finish your turn now."}, nil

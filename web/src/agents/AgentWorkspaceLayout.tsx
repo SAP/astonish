@@ -1,0 +1,139 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+
+import { cn } from '@/lib/utils'
+
+export const AGENT_PANEL_MIN = 320
+export const AGENT_PANEL_DEFAULT = 420
+
+export interface AgentPanelTab {
+  id: string
+  label: string
+  /** Small count or marker next to the label. */
+  badge?: ReactNode
+  render: () => ReactNode
+}
+
+export interface AgentWorkspaceLayoutProps {
+  header?: ReactNode
+  /** AgentTabs (or nothing for a single-agent workspace). */
+  tabs?: ReactNode
+  transcript: ReactNode
+  composer?: ReactNode
+  /** Overlays inside the transcript column (startup, banners). */
+  overlay?: ReactNode
+  /** Right panel tabs; the panel is hidden when empty. */
+  panelTabs?: AgentPanelTab[]
+  /** Selected panel tab (controlled); defaults to the first tab. */
+  panelTab?: string
+  onPanelTabChange?: (id: string) => void
+  /** localStorage key of the panel width. */
+  panelWidthKey: string
+  panelLabel?: string
+}
+
+function loadWidth(key: string): number {
+  try {
+    const n = Number(window.localStorage.getItem(key))
+    return Number.isFinite(n) && n >= AGENT_PANEL_MIN ? n : AGENT_PANEL_DEFAULT
+  } catch {
+    return AGENT_PANEL_DEFAULT
+  }
+}
+
+/**
+ * The agent workspace: header, agent tabs, transcript and composer on the
+ * left, a resizable tabbed panel on the right. The panel width persists in
+ * localStorage; every panel pane stays mounted (hidden when not selected) so
+ * terminals, iframes and polling survive tab switches.
+ */
+export default function AgentWorkspaceLayout({
+  header, tabs, transcript, composer, overlay, panelTabs = [], panelTab, onPanelTabChange, panelWidthKey, panelLabel = 'Workspace panel',
+}: AgentWorkspaceLayoutProps) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(() => loadWidth(panelWidthKey))
+  const [localTab, setLocalTab] = useState(panelTabs[0]?.id ?? '')
+  const selected = panelTab ?? (panelTabs.some(t => t.id === localTab) ? localTab : panelTabs[0]?.id ?? '')
+  const select = useCallback((id: string) => {
+    setLocalTab(id)
+    onPanelTabChange?.(id)
+  }, [onPanelTabChange])
+
+  useEffect(() => {
+    try { window.localStorage.setItem(panelWidthKey, String(Math.round(width))) } catch { /* storage unavailable */ }
+  }, [panelWidthKey, width])
+
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault()
+    const body = bodyRef.current
+    if (!body) return
+    const move = (ev: PointerEvent) => {
+      const rect = body.getBoundingClientRect()
+      setWidth(Math.min(rect.width * 0.7, Math.max(AGENT_PANEL_MIN, rect.right - ev.clientX)))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  const toggleWide = () => {
+    const total = bodyRef.current?.getBoundingClientRect().width ?? 1200
+    setWidth(w => (w > total * 0.5 ? AGENT_PANEL_DEFAULT : total * 0.55))
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="agent-workspace">
+      {header}
+      <div ref={bodyRef} className="flex min-h-0 flex-1">
+        <section className="relative flex min-w-0 flex-1 flex-col">
+          {overlay}
+          {tabs}
+          {transcript}
+          {composer}
+        </section>
+        {panelTabs.length > 0 && (
+          <div className="relative flex shrink-0" style={{ width }} data-testid="agent-panel">
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={`Resize ${panelLabel.toLowerCase()}`}
+              onPointerDown={startResize}
+              onDoubleClick={toggleWide}
+              className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
+            />
+            <div className="flex min-w-0 flex-1 flex-col border-l border-border bg-[color:var(--panel-bg,var(--background))]">
+              <div role="tablist" aria-label={panelLabel} className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2">
+                {panelTabs.map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected === t.id}
+                    onClick={() => select(t.id)}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      selected === t.id ? 'bg-[color:var(--item-hover)] text-foreground' : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t.label}
+                    {t.badge !== undefined && t.badge !== null && t.badge !== false && (
+                      <span className="rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground">{t.badge}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-h-0 flex-1">
+                {panelTabs.map(t => (
+                  <div key={t.id} role="tabpanel" aria-label={t.label} hidden={selected !== t.id} className="absolute inset-0">
+                    {t.render()}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -3,13 +3,12 @@ package daemon
 import (
 	"context"
 	"log"
-	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
@@ -46,10 +45,7 @@ func codeCloudRecoverInterval() time.Duration {
 
 // codeCloudRecoverJitter is a random delay in [0, interval/2).
 func codeCloudRecoverJitter(interval time.Duration) time.Duration {
-	if interval < 2 {
-		return 0
-	}
-	return time.Duration(rand.Int64N(int64(interval / 2))) // #nosec G404 -- scheduling jitter, not security
+	return agentteam.SweepJitter(interval)
 }
 
 type codeCloudRecoverDeps struct {
@@ -68,32 +64,9 @@ func runCodeCloudRecover(ctx context.Context, deps codeCloudRecoverDeps, interva
 	if interval <= 0 || deps.teams == nil || deps.backend == nil || deps.recover == nil || deps.tenantMW == nil {
 		return
 	}
-	var busy atomic.Bool
-	tick := func() {
-		if !busy.CompareAndSwap(false, true) {
-			return
-		}
-		defer busy.Store(false)
-		tickCodeCloudRecover(ctx, deps, logger)
-	}
-	// A random start offset spreads the pods' sweeps (they all start
-	// together after a deploy); the lease decides who takes a run anyway.
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(min(5*time.Second, interval) + codeCloudRecoverJitter(interval)):
-	}
-	tick()
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			tick()
-		}
-	}
+	// The engine's sweep loop: a random start offset spreads the pods'
+	// sweeps, ticks never overlap; the lease decides who takes a run.
+	agentteam.RunSweep(ctx, interval, func(ctx context.Context) { tickCodeCloudRecover(ctx, deps, logger) })
 }
 
 // tickCodeCloudRecover recovers every eligible run of every team once.

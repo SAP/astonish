@@ -334,6 +334,30 @@ describe('CodeSessionView', () => {
     await waitFor(() => expect(screen.queryByTestId('process-start-error')).toBeNull())
   })
 
+  it('shows a pending approval gate in the chat column, not in a role view', async () => {
+    const usage = { inputTokens: 0, outputTokens: 0, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'waiting_user', waitingUser: true, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [{ id: 'po', name: 'Product Owner' }, { id: 'dev', name: 'Developer' }] },
+        roles: { po: { sessionId: 's1-po', status: 'idle', usage, turns: 1 }, dev: { status: 'idle', usage, turns: 0 } },
+        items: [{ id: 'REQ-1', kind: 'REQ', title: 'r', owner: 'po', status: 'done', docs: [], loops: 0 }],
+        handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: false, standalone: true, startedAt: '', updatedAt: '',
+        gates: [{ id: 'G-1', spec: 'requirements', kind: 'REQ', kindLabel: 'Requirements', item: 'REQ-1', status: 'pending', reason: 'Approve first.', approver: 'requester', blocks: ['CODE'], documents: [{ path: 'docs/x/requirements.md', exists: true, new: true }], raisedAt: '' }],
+        pendingGates: 1,
+      },
+      history: [],
+    })
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const gates = await screen.findByTestId('session-gates')
+    expect(within(gates).getByTestId('process-gate-card')).toHaveTextContent('Approval needed · Requirements')
+    const tabs = screen.getByRole('tablist', { name: 'Agents' })
+    await userEvent.click(within(tabs).getByRole('tab', { name: /Product Owner/ }))
+    expect(screen.queryByTestId('session-gates')).toBeNull()
+    await userEvent.click(within(tabs).getByRole('tab', { name: 'Orchestrator' }))
+    expect(await screen.findByTestId('session-gates')).toBeInTheDocument()
+  })
+
   it('shows the role selector during a run and the Developer session read-only', async () => {
     chat.send.mockReset()
     const usage = { inputTokens: 0, outputTokens: 0, seconds: 0 }

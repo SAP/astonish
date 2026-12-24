@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, Workflow, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PinnedTargets from './PinnedTargets'
+import ProcessGateCard from './ProcessGateCard'
 import RoleSelector, { ORCHESTRATOR_TAB } from './RoleSelector'
 import PublishDialog from './PublishDialog'
 import SaveEnvironmentDialog from './SaveEnvironmentDialog'
@@ -443,6 +444,23 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
               onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
             />
+          )}
+          {!viewingRole && runActive && pendingGates(run).length > 0 && (
+            <div className="mx-auto w-full max-w-3xl space-y-2 px-6 pb-2" data-testid="session-gates">
+              {pendingGates(run).map(g => (
+                <ProcessGateCard
+                  key={g.id}
+                  compact
+                  sessionId={session.id}
+                  gate={g}
+                  onDecided={v => { setProcessView(v); setProcessSignal(n => n + 1) }}
+                  onOpenFile={session.status === 'running' ? () => {
+                    setPanelOpen(true)
+                    setPanelFocus(f => ({ tab: SandboxTab.Files, seq: (f?.seq ?? 0) + 1 }))
+                  } : undefined}
+                />
+              ))}
+            </div>
           )}
           <div className="mx-auto w-full max-w-3xl px-6 pb-5">
             <CodeComposer

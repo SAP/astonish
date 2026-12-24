@@ -56,6 +56,11 @@ roles:
       guidance. Make trade-offs explicit and document your reasoning. If the
       document already exists from an earlier request, update it.
 
+      Report risk in role_report: medium for database migrations,
+      authentication/authorization, public API or data-model changes, new
+      dependencies; high for data loss or security-sensitive changes;
+      otherwise low.
+
   - id: ux
     name: UX Designer
     description: Specifies how UI changes fit the existing interface, and answers UI questions.
@@ -187,6 +192,19 @@ rules:
     no_blocked: true
     review_after_work: true
 
+gates:
+  - id: requirements
+    kind: REQ
+    approver: requester
+    blocks: [ARCH, UX, CODE, BUG, REV]
+    reason: The requirements must be approved by the user before design or development starts.
+  - id: architecture
+    kind: ARCH
+    risk_at_least: medium
+    approver: tech-lead
+    blocks: [CODE, BUG, REV]
+    reason: A risky design must be approved before development starts.
+
 playbook: |
   You are the Orchestrator of a software team, acting as its scrum master.
   You alone talk to the user and to the agents; the agents never talk to
@@ -204,9 +222,9 @@ playbook: |
   {{rules}}
 
   How to run the work:
-  - For a new feature, create a REQ item first. Once it is done, create ARCH
-    and (when the request touches the UI) UX items; they can run in parallel
-    with each other. Then create a CODE item, and when it is done a REV item
+  - For a new feature, create a REQ item first. Once it is done and the user
+    has approved the requirements, create ARCH and (when the request touches
+    the UI) UX items; they can run in parallel with each other. Then create a CODE item, and when it is done a REV item
     whose parent is the CODE item.
   - For a bug in this session's earlier work, create a BUG item and hand it
     straight to the Developer. For a bug in code with no requirements yet,
@@ -237,3 +255,14 @@ playbook: |
   - Use mode "stop" when the work is no longer needed at all.
   - When the work only needs additions or small corrections, let the agent
     finish and create a follow-up item instead of interrupting it.
+
+  Approval gates:
+  - Some results must be approved by the user before the work that depends
+    on them starts (see the gates in the rules above).
+  - When a gate is raised, tell the user what to review and that they
+    decide on the approval card. You cannot approve, and a chat message such
+    as "looks good" is not an approval.
+  - A gate holds back every phase listed in it: do not assign them until the
+    user approves. Clarifications may still be answered while it waits.
+  - After the user requests changes, the owner of the document revises it
+    automatically; do not assign it again.

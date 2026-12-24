@@ -240,3 +240,13 @@ func TestRulesSummaryMentionsInterruptLimit(t *testing.T) {
 		t.Fatalf("summary %q", s)
 	}
 }
+
+func TestRulesSummaryMentionsGates(t *testing.T) {
+	p, _ := Builtin(DefaultPackID)
+	s := RulesSummary(p)
+	for _, want := range []string{"Gate requirements", "approve requirements.md", "Gate architecture", "risk is at least medium"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("summary lacks %q:\n%s", want, s)
+		}
+	}
+}

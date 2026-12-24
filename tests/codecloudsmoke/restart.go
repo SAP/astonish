@@ -78,7 +78,7 @@ func restartStage(h *harness) error {
 	}
 
 	// 1. kill -9 while the first handoff's role turn is running.
-	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a settings page", "scripted": true, "script": restartScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a settings page", "scripted": true, "gates": "off", "script": restartScript}); code != http.StatusAccepted {
 		return h.fail("restart-mid-turn-recovers", fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	if _, err := h.waitProcess(s.ID, 120*time.Second, func(r *smokeProcessRun) bool {
@@ -122,7 +122,7 @@ func restartStage(h *harness) error {
 	if err := h.waitRunning(s2.ID, 180*time.Second); err != nil {
 		return h.fail("restart-saved-report-applied", err)
 	}
-	if code, data := h.startProcess(s2.ID, map[string]any{"request": "Add a profile page", "scripted": true, "script": restartScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s2.ID, map[string]any{"request": "Add a profile page", "scripted": true, "gates": "off", "script": restartScript}); code != http.StatusAccepted {
 		return h.fail("restart-saved-report-applied", fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	if err := h.requestRestart("kill9-crash:dev", 300*time.Second); err != nil {
@@ -159,7 +159,7 @@ func (h *harness) restartUserMessageWakes() error {
 	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
 		return h.fail(step, err)
 	}
-	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add an about page", "scripted": true, "script": restartScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add an about page", "scripted": true, "gates": "off", "script": restartScript}); code != http.StatusAccepted {
 		return h.fail(step, fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	if _, err := h.waitProcess(s.ID, 120*time.Second, func(r *smokeProcessRun) bool {

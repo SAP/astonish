@@ -48,7 +48,7 @@ func interruptStage(h *harness) error {
 	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
 		return h.fail("interrupt-progress-visible", err)
 	}
-	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add login", "scripted": true, "script": interruptScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add login", "scripted": true, "gates": "off", "script": interruptScript}); code != http.StatusAccepted {
 		return h.fail("interrupt-progress-visible", fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	run, err := h.waitProcess(s.ID, 120*time.Second, func(r *smokeProcessRun) bool {
@@ -97,7 +97,7 @@ func interruptStage(h *harness) error {
 	if err := h.waitRunning(s2.ID, 180*time.Second); err != nil {
 		return h.fail("interrupt-stop-fails", err)
 	}
-	if code, data := h.startProcess(s2.ID, map[string]any{"request": "Add logout", "scripted": true, "script": interruptScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s2.ID, map[string]any{"request": "Add logout", "scripted": true, "gates": "off", "script": interruptScript}); code != http.StatusAccepted {
 		return h.fail("interrupt-stop-fails", fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	run2, err := h.waitProcess(s2.ID, 120*time.Second, func(r *smokeProcessRun) bool {

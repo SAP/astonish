@@ -230,6 +230,41 @@ describe('ProcessPane', () => {
     expect(screen.queryByTestId('process-item-restarted')).toBeNull()
   })
 
+  it('a pending gate shows the approval card instead of the waiting banner, and decided gates under Approvals', async () => {
+    const gate = (id: string, status: 'pending' | 'approved' | 'changes_requested' | 'superseded', extra = {}) => ({
+      id, spec: 'draft', kind: 'DRAFT', kindLabel: 'Draft', item: 'DRAFT-1', status, reason: 'The draft must be approved.', approver: 'editor',
+      blocks: ['CHECK'], documents: [{ path: 'docs/haiku/draft.md', exists: true, changed: true }], raisedAt: '2026-01-01T00:00:00Z',
+      decidedAt: status === 'pending' ? undefined : '2026-01-02T00:00:00Z', ...extra,
+    })
+    getCodeProcess.mockResolvedValue(view(run({
+      status: 'waiting_user', waitingUser: true,
+      gates: [gate('G-1', 'changes_requested', { feedback: 'Shorter' }), gate('G-2', 'superseded'), gate('G-3', 'pending')],
+      pendingGates: 1,
+    })))
+    render(<ProcessPane {...props} />)
+    const section = await screen.findByTestId('process-gates')
+    const card = within(section).getByTestId('process-gate-card')
+    expect(card).toHaveAttribute('data-gate', 'G-3')
+    expect(card).toHaveTextContent('Approval needed · Draft')
+    expect(card).toHaveTextContent('Approver: editor')
+    expect(card).toHaveTextContent('changed since approval')
+    expect(screen.queryByTestId('process-waiting-user')).toBeNull()
+    expect(within(screen.getByTestId('process-item-DRAFT-1')).getByTestId('process-item-awaiting-approval')).toHaveAttribute('title', 'Gate G-3')
+    await userEvent.click(screen.getByTestId('process-gate-history'))
+    const list = screen.getByTestId('process-gate-history-list')
+    expect(list).toHaveTextContent('Draft · changes requested: Shorter')
+    expect(list).toHaveTextContent('Draft · replaced by a newer version')
+  })
+
+  it('without gates the waiting banner and board are unchanged', async () => {
+    getCodeProcess.mockResolvedValue(view(run({ status: 'waiting_user', waitingUser: true })))
+    render(<ProcessPane {...props} />)
+    expect(await screen.findByTestId('process-waiting-user')).toBeInTheDocument()
+    expect(screen.queryByTestId('process-gates')).toBeNull()
+    expect(screen.queryByTestId('process-gate-history')).toBeNull()
+    expect(screen.queryByTestId('process-item-awaiting-approval')).toBeNull()
+  })
+
   it('formats elapsed time', () => {
     expect(fmtElapsed(30)).toBe('<1 min')
     expect(fmtElapsed(180)).toBe('3 min')

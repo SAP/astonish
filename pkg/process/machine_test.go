@@ -16,7 +16,18 @@ func newSoftwareRun(t *testing.T, flags map[FlagID]bool) *Run {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewRun(p, "r1", "Add a coupon field", "feature", flags, "coupon", t0)
+	r := NewRun(p, "r1", "Add a coupon field", "feature", flags, "coupon", t0)
+	r.GatesOff = true // gate behavior is tested with newGatedRun
+	return r
+}
+
+// newGatedRun is a software-dev run with the pack's approval gates on.
+func newGatedRun(t *testing.T, flags map[FlagID]bool) *Run {
+	t.Helper()
+	r := newSoftwareRun(t, flags)
+	r.GatesOff = false
+	r.FeatureDir = "docs/coupon"
+	return r
 }
 
 func TestNewRunFreezesPack(t *testing.T) {

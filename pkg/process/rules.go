@@ -174,6 +174,9 @@ func CheckAssign(run *Run, role RoleID, ids []string) *RuleError {
 			}
 		}
 	}
+	if rerr := CheckGates(run, items); rerr != nil {
+		return rerr
+	}
 	// A review reviews work: it must hang under a work item, so its
 	// findings always count against that item's loop limit.
 	for _, it := range items {
@@ -286,6 +289,13 @@ func CheckDeliver(run *Run) *RuleError {
 			}
 		}
 	}
+	// Delivery waits for every gate that is open or not reached yet (its
+	// items unfinished: why is set); a gate that does not apply is ok.
+	for i := range p.Gates {
+		if _, ok, why := run.gateState(i); !ok {
+			return &RuleError{Rule: fmt.Sprintf("gates[%d].%s", i, p.Gates[i].ID), Reason: "delivery waits for approval: " + why}
+		}
+	}
 	return nil
 }
 
@@ -351,6 +361,9 @@ func RulesSummary(p *Pack) string {
 			fmt.Fprintf(&b, " %s", strings.TrimSpace(r.Reason))
 		}
 		b.WriteString("\n")
+	}
+	if gs := GatesSummary(p); gs != "" {
+		b.WriteString(gs + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

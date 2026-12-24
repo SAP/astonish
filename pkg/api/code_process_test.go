@@ -88,10 +88,24 @@ func newProcessTestEnv(t *testing.T) (*codeProcessEnv, *fakeProcessEnv, *memCode
 	return env, f, ps
 }
 
+// seedRun seeds a run with the pack's approval gates off (gate behavior
+// is tested with seedGatedRun).
 func seedRun(t *testing.T, ps *memCodeProjects, pack *process.Pack, request string, flags map[process.FlagID]bool, scripted bool, script []byte) *process.Run {
+	t.Helper()
+	return seedRunGates(t, ps, pack, request, flags, scripted, script, true)
+}
+
+// seedGatedRun seeds a run with the pack's approval gates on.
+func seedGatedRun(t *testing.T, ps *memCodeProjects, pack *process.Pack, request string, scripted bool, script []byte) *process.Run {
+	t.Helper()
+	return seedRunGates(t, ps, pack, request, nil, scripted, script, false)
+}
+
+func seedRunGates(t *testing.T, ps *memCodeProjects, pack *process.Pack, request string, flags map[process.FlagID]bool, scripted bool, script []byte, gatesOff bool) *process.Run {
 	t.Helper()
 	run := process.NewRun(pack, "r1", request, pack.Tracks[0].ID, flags, "coupon", time.Now())
 	run.FeatureDir, run.Scripted, run.Script, run.OrchPending = "docs/coupon", scripted, script, true
+	run.GatesOff = gatesOff
 	rec, _ := ps.GetProcess(context.Background(), "s1")
 	rec.Feature = "coupon"
 	if err := codeSaveRun(context.Background(), ps, "s1", rec, run); err != nil {
@@ -137,6 +151,38 @@ func itemStatuses(run *process.Run) map[string]process.ItemStatus {
 		m[it.ID] = it.Status
 	}
 	return m
+}
+
+// The built-in script with the pack's gates on: the run waits at the
+// requirements gate until the user approves, then is delivered.
+func TestCodeProcessScriptedSoftwareDevRunWithGates(t *testing.T) {
+	env, _, ps := newProcessTestEnv(t)
+	script, ok := process.BuiltinScript(process.DefaultPackID)
+	if !ok {
+		t.Fatal("no built-in script")
+	}
+	run := seedGatedRun(t, ps, softwarePack(t), "Add a coupon field to the checkout page", true, script)
+	_, _, _ = codeUpdateRun(context.Background(), ps, "s1", func(r *process.Run) (bool, error) {
+		r.Flags[process.FlagID("touches_ui")] = true
+		return true, nil
+	})
+	_ = run
+	env.drive(context.Background())
+	got, _ := loadRun(t, ps)
+	if got.Status != process.RunWaitingUser || len(got.PendingGates()) != 1 || got.PendingGates()[0].Spec != "requirements" {
+		t.Fatalf("status %s gates %+v err %q", got.Status, got.Gates, got.Error)
+	}
+	if got.Item("CODE-1").Status == process.ItemDone {
+		t.Fatal("code done before the requirements were approved")
+	}
+	if _, err := codeOpDecideGate(context.Background(), ps, "s1", got.PendingGates()[0].ID, true, "", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	env.drive(context.Background())
+	got, _ = loadRun(t, ps)
+	if got.Status != process.RunDelivered {
+		t.Fatalf("status %s err %q gates %+v", got.Status, got.Error, got.Gates)
+	}
 }
 
 func TestCodeProcessScriptedSoftwareDevRun(t *testing.T) {

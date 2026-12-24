@@ -19,12 +19,14 @@ export interface ProcessItemRowProps {
   restartedAttempt?: number
   /** The Orchestrator redirected the item's handoff, or is stopping it. */
   interrupt?: { kind: 'redirected' | 'stopping'; reason?: string }
+  /** The id of the pending approval gate on this item's document, if any. */
+  awaitingApproval?: string
   /** Opens a document in the Files tab (only when the container runs). */
   onOpenFile?: (path: string) => void
 }
 
 /** One work item: id, kind (from the pack), title, owner, parent, docs. */
-export default function ProcessItemRow({ item, pack, restartedAttempt, interrupt, onOpenFile }: ProcessItemRowProps) {
+export default function ProcessItemRow({ item, pack, restartedAttempt, interrupt, awaitingApproval, onOpenFile }: ProcessItemRowProps) {
   const icon = ICONS[item.status] ?? ICONS.open
   const cancelled = item.status === 'cancelled'
   return (
@@ -45,6 +47,9 @@ export default function ProcessItemRow({ item, pack, restartedAttempt, interrupt
           {item.parent && <span>for {item.parent}</span>}
           {item.loops > 0 && <span>sent back {item.loops}×</span>}
           {item.verdict && <span>{item.verdict.replace('_', ' ')}</span>}
+          {awaitingApproval && (
+            <span className="rounded bg-muted px-1.5 text-foreground" data-testid="process-item-awaiting-approval" title={`Gate ${awaitingApproval}`}>awaiting approval</span>
+          )}
           {interrupt?.kind === 'redirected' && (
             <span className="rounded bg-primary/10 px-1.5 text-primary" data-testid="process-item-redirected" title={interrupt.reason}>redirected by the Orchestrator</span>
           )}

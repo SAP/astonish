@@ -72,6 +72,7 @@ describe('CodeSidebar', () => {
       session({ id: 'g', title: 'Receipts', status: 'running', process: { status: 'interrupted', open: 1, done: 0, total: 1 } }),
       session({ id: 'h', title: 'Plain', status: 'running', process: null }),
       session({ id: 'i', title: 'Refused', status: 'running', process: { status: 'interrupted', open: 1, done: 0, total: 1, reason: 'recovery refused: the session no longer exists' } }),
+      session({ id: 'j', title: 'Gated', status: 'running', process: { status: 'waiting_user', open: 1, done: 1, total: 2, gates: 1 } }),
     ]
     render(<CodeSidebar sessions={sessions} loading={false} activeId="" onNavigate={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'session Coupons Factory · 3 open' })).toBeInTheDocument()
@@ -79,6 +80,7 @@ describe('CodeSidebar', () => {
     expect(screen.getByRole('button', { name: 'session Refused Factory · interrupted' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'session Waiting Factory · waiting for you' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'session Plain running' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Gated Factory · needs your approval' })).toBeInTheDocument()
   })
 
   it('shows the empty Projects copy and no P1 footer', () => {

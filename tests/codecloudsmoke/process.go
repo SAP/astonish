@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -70,13 +71,82 @@ type smokeProcessRun struct {
 		Rule   string `json:"rule"`
 		Reason string `json:"reason"`
 	} `json:"refusals"`
-	PRURL           string     `json:"prUrl"`
-	Error           string     `json:"error"`
-	Delivered       bool       `json:"delivered"`
-	Standalone      bool       `json:"standalone"`
-	RecoveredAt     *time.Time `json:"recoveredAt"`
-	Recoveries      int        `json:"recoveries"`
-	InterruptReason string     `json:"interruptReason"`
+	PRURL           string      `json:"prUrl"`
+	Error           string      `json:"error"`
+	Delivered       bool        `json:"delivered"`
+	Standalone      bool        `json:"standalone"`
+	RecoveredAt     *time.Time  `json:"recoveredAt"`
+	Recoveries      int         `json:"recoveries"`
+	InterruptReason string      `json:"interruptReason"`
+	Gates           []smokeGate `json:"gates"`
+	PendingGates    int         `json:"pendingGates"`
+}
+
+type smokeGate struct {
+	ID        string `json:"id"`
+	Spec      string `json:"spec"`
+	Kind      string `json:"kind"`
+	Item      string `json:"item"`
+	Status    string `json:"status"`
+	Feedback  string `json:"feedback"`
+	Documents []struct {
+		Path    string `json:"path"`
+		Changed bool   `json:"changed"`
+		New     bool   `json:"new"`
+	} `json:"documents"`
+}
+
+type smokeGateDetail struct {
+	Gate      smokeGate `json:"gate"`
+	Documents []struct {
+		Path         string `json:"path"`
+		Text         string `json:"text"`
+		ApprovedText string `json:"approvedText"`
+	} `json:"documents"`
+}
+
+func (r *smokeProcessRun) gate(id string) *smokeGate {
+	for i := range r.Gates {
+		if r.Gates[i].ID == id {
+			return &r.Gates[i]
+		}
+	}
+	return nil
+}
+
+// decideGate posts the user's decision on a gate.
+func (h *harness) decideGate(sid, gid, decision, feedback string) (int, string) {
+	return h.request2(http.MethodPost, "/api/code/sessions/"+sid+"/process/gates/"+gid, map[string]string{"decision": decision, "feedback": feedback})
+}
+
+func (h *harness) getGate(sid, gid string) (int, smokeGateDetail) {
+	var d smokeGateDetail
+	code, data, _ := h.request(http.MethodGet, "/api/code/sessions/"+sid+"/process/gates/"+gid, nil)
+	_ = json.Unmarshal(data, &d)
+	return code, d
+}
+
+// autoApprove approves every pending gate of a session's run, like a user
+// on the approval card, until ctx ends.
+func (h *harness) autoApprove(ctx context.Context, sid string) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		v, err := h.getProcess(sid)
+		if err != nil || v.Run == nil {
+			continue
+		}
+		for _, g := range v.Run.Gates {
+			if g.Status == "pending" {
+				_, _ = h.decideGate(sid, g.ID, "approve", "")
+			}
+		}
+	}
 }
 
 type smokeProcessView struct {
@@ -209,7 +279,7 @@ func processStage(h *harness) error {
 		return h.fail("process-docs-folder-setting", fmt.Errorf("save folder: HTTP %d %s", code, data))
 	}
 
-	code, data = h.startProcess(s.ID, map[string]any{"request": "Add a coupon field to the checkout page", "scripted": true, "flags": []string{"touches_ui"}})
+	code, data = h.startProcess(s.ID, map[string]any{"request": "Add a coupon field to the checkout page", "scripted": true, "gates": "off", "flags": []string{"touches_ui"}})
 	if code != http.StatusAccepted {
 		return h.fail("process-start-202", fmt.Errorf("HTTP %d %s", code, data))
 	}
@@ -223,9 +293,11 @@ func processStage(h *harness) error {
 		return h.fail("process-deliver-gate-then-pr", err)
 	}
 
-	// The three document roles worked in their own sessions, in parallel.
+	// The three document roles worked in their own sessions: the
+	// requirements first, then architecture and UX in parallel.
 	po, arch, ux := run.handoffsFor("po"), run.handoffsFor("architect"), run.handoffsFor("ux")
-	if len(po) == 0 || len(arch) == 0 || len(ux) == 0 || !overlaps(po[0], arch[0]) || !overlaps(arch[0], ux[0]) {
+	if len(po) == 0 || len(arch) == 0 || len(ux) == 0 || po[0].EndedAt == nil || arch[0].StartedAt == nil ||
+		arch[0].StartedAt.Before(*po[0].EndedAt) || !overlaps(arch[0], ux[0]) {
 		return h.fail("process-doc-roles-parallel", fmt.Errorf("handoffs %+v", run.Handoffs))
 	}
 	seen := map[string]bool{s.ID: true}
@@ -333,7 +405,7 @@ func processStage(h *harness) error {
 	h.pass("process-followup-bug-direct")
 
 	// Pause while document roles work, then resume.
-	code, data = h.startProcess(s.ID, map[string]any{"request": "Show the coupon total on the receipt page", "scripted": true, "script": pauseScript})
+	code, data = h.startProcess(s.ID, map[string]any{"request": "Show the coupon total on the receipt page", "scripted": true, "gates": "off", "script": pauseScript})
 	if code != http.StatusAccepted {
 		return h.fail("process-pause-resume", fmt.Errorf("start: HTTP %d %s", code, data))
 	}
@@ -372,7 +444,7 @@ func processStage(h *harness) error {
 	if err := h.waitRunning(alone.ID, 180*time.Second); err != nil {
 		return h.fail("process-standalone-in-sandbox", err)
 	}
-	code, data = h.startProcess(alone.ID, map[string]any{"request": "Add a settings page", "scripted": true})
+	code, data = h.startProcess(alone.ID, map[string]any{"request": "Add a settings page", "scripted": true, "gates": "off"})
 	if code != http.StatusAccepted {
 		return h.fail("process-standalone-in-sandbox", fmt.Errorf("HTTP %d %s", code, data))
 	}
@@ -451,7 +523,7 @@ func (h *harness) processCustomPack() error {
 	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
 		return h.fail("process-custom-pack", err)
 	}
-	code, data := h.startProcess(s.ID, map[string]any{"request": "Write a haiku about coupons", "scripted": true, "packId": "two-role", "script": twoRoleScript})
+	code, data := h.startProcess(s.ID, map[string]any{"request": "Write a haiku about coupons", "scripted": true, "gates": "off", "packId": "two-role", "script": twoRoleScript})
 	if code != http.StatusAccepted {
 		return h.fail("process-custom-pack", fmt.Errorf("HTTP %d %s", code, data))
 	}
@@ -488,6 +560,11 @@ func (h *harness) processLLM(projectID string) error {
 	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a footer with the text 'Powered by Astonish' to index.html", "track": "feature"}); code != http.StatusAccepted {
 		return h.fail("process-llm-feature", fmt.Errorf("HTTP %d %s", code, data))
 	}
+	// The real Orchestrator's run stops at the approval gates; approve them
+	// like a user on the card.
+	approveCtx, stopApprove := context.WithCancel(context.Background())
+	defer stopApprove()
+	go h.autoApprove(approveCtx, s.ID)
 	run, err := h.waitProcess(s.ID, 60*time.Minute, func(r *smokeProcessRun) bool { return r.Status == "delivered" })
 	if err != nil {
 		return h.fail("process-llm-feature", err)

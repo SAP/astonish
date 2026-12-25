@@ -668,3 +668,36 @@ func TestBotProposeRoleHintMatchesAskUserSchema(t *testing.T) {
 		t.Fatalf("hint does not match the ask_user schema: %+v", call)
 	}
 }
+
+// The GPT-Ada delivery: the role listed working docs as bare names and every
+// file as an artifact, and the Employee's summary already linked one file.
+// The delivery must add each remaining artifact once, at its real path, and
+// never a bare-name doc or a file the summary already linked.
+func TestBotDeliveredFilesOnlyUnlinkedArtifacts(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	run := process.NewRun(p, "run-1", "video", "bot", nil, "outputs", now)
+	it, _ := run.CreateItem("TASK", "Stage 1", "", "generalist", "", now)
+	h, _ := run.Assign("generalist", []string{it.ID}, "do it", now)
+	_ = run.StartHandoff(h.ID, now)
+	attempt := run.Handoff(h.ID).Attempt
+	if err := run.SubmitReport(h.ID, attempt, process.Report{Status: process.ReportDone, Summary: "ok",
+		Docs:      []string{"gpt-ada.claim-ledger.md", "gpt-ada.research-notes.md"},
+		Artifacts: []process.ArtifactRef{{Name: "gpt-ada/gpt-ada.review.md"}, {Name: "gpt-ada/gpt-ada.extra.md"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.FinishHandoff(h.ID, attempt, "", now); err != nil {
+		t.Fatal(err)
+	}
+	summary := "Please review [gpt-ada.review.md](workspace:outputs/gpt-ada/gpt-ada.review.md)."
+	got := botDeliveredFiles(run, summary)
+	if len(got) != 1 || got[0] != "outputs/gpt-ada/gpt-ada.extra.md" {
+		t.Fatalf("delivered files = %v", got)
+	}
+	if all := botDeliveredFiles(run, ""); len(all) != 2 {
+		t.Fatalf("without links in the summary both artifacts are listed: %v", all)
+	}
+}

@@ -40,7 +40,7 @@ describe('FilesPane', () => {
   it('a text file shows its content with a Download button in the header', async () => {
     const { download } = setup(vi.fn().mockResolvedValue('# Notes'))
     await userEvent.click(await screen.findByText('notes.md'))
-    expect(await screen.findByText('# Notes')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Notes' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Download notes.md' }))
     expect(download).toHaveBeenCalledWith('s1', 'notes.md')
   })
@@ -62,5 +62,17 @@ describe('FilesPane', () => {
     render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={download} />)
     await userEvent.click(await screen.findByText('bundle.zip'))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not download bundle.zip: file not found'))
+  })
+
+  it('a Markdown file renders formatted, with a Source toggle for the raw text', async () => {
+    setup(vi.fn().mockResolvedValue('# Review\n\n| a | b |\n|---|---|\n| 1 | 2 |'))
+    await userEvent.click(await screen.findByText('notes.md'))
+    const md = await screen.findByTestId('file-markdown')
+    expect(md.querySelector('h1')).toHaveTextContent('Review')
+    expect(md.querySelector('table')).not.toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Source' }))
+    expect(screen.getByTestId('file-raw')).toHaveTextContent('# Review')
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(screen.getByTestId('file-markdown')).toBeInTheDocument()
   })
 })

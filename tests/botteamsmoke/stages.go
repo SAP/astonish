@@ -24,7 +24,7 @@ var teamScript = json.RawMessage(`[
   {"op":"propose_role","roleSpec":{"id":"researcher","name":"Researcher","description":"Researches the web.","instructions":"Research carefully and save what you find in outputs.","toolGroups":["browser","web","files"]}},
   {"op":"wait"},
   {"op":"create","label":"t","kind":"TASK","title":"Find flights to Lisbon","owner":"researcher"},
-  {"op":"assign","role":"researcher","items":["t"],"text":"Find cheap flights to Lisbon.","delay":"6s","report":{"status":"done","summary":"Three options under 200 EUR.","artifacts":[{"name":"trip/Flights.md"}],"unmet":["no prices for May 3"]}},
+  {"op":"assign","role":"researcher","items":["t"],"text":"Find cheap flights to Lisbon.","delay":"6s","report":{"status":"done","summary":"Three options under 200 EUR.","artifacts":[{"name":"trip/Flights.md"}],"docs":["trip/flight-notes.md"],"unmet":["no prices for May 3"]}},
   {"op":"wait"},
   {"op":"deliver","text":"Here are three flights to Lisbon under 200 EUR."}
 ]`)
@@ -113,6 +113,10 @@ func teamStage(h *harness) error {
 	msgs, _ = h.messages(b.SessionID)
 	if !strings.Contains(msgs, "Here are three flights to Lisbon") || !strings.Contains(msgs, "outputs/trip/Flights.md") || !strings.Contains(msgs, "unmet: no prices for May 3") {
 		return h.fail("delivers", fmt.Errorf("final message missing: %s", msgs))
+	}
+	// The user receives the deliverable once; working docs are not linked.
+	if strings.Count(msgs, "workspace:outputs/trip/Flights.md") != 1 || strings.Contains(msgs, "workspace:outputs/trip/flight-notes.md") {
+		return h.fail("delivers", fmt.Errorf("delivery must link only the deliverable, once: %s", msgs))
 	}
 	rs := v.Run.Roles["researcher"]
 	role, _ := h.messages(rs.SessionID)

@@ -238,25 +238,51 @@ func botDeliverMessage(ctx context.Context, env *codeProcessEnv, run *process.Ru
 		return
 	}
 	var b strings.Builder
-	if s := strings.TrimSpace(run.DeliverSummary); s != "" {
-		b.WriteString(s)
+	summary := strings.TrimSpace(run.DeliverSummary)
+	if summary != "" {
+		b.WriteString(summary)
 	} else {
 		b.WriteString("Done.")
+	}
+	if files := botDeliveredFiles(run, summary); len(files) > 0 {
+		b.WriteString("\n\n" + botFileLinks(files))
+	}
+	env.persist(ctx, env.sessionID, "model", b.String())
+}
+
+// botDeliveredFiles lists the files the user receives with a delivery: the
+// artifacts of the latest done report per item (what a role produced for the
+// user), as workspace paths, minus those the Employee's summary already
+// links. Working documents (report docs: QC records, ledgers, notes) stay on
+// disk and in the Files tab; they are not linked.
+func botDeliveredFiles(run *process.Run, summary string) []string {
+	latest := map[string]*process.Report{}
+	for i := range run.Handoffs {
+		h := &run.Handoffs[i]
+		if h.Report == nil || h.Status == process.HandoffFailed {
+			continue
+		}
+		for _, id := range h.Items {
+			latest[id] = h.Report
+		}
 	}
 	var files []string
 	seen := map[string]bool{}
 	for _, it := range run.Items {
-		for _, d := range it.Docs {
-			if !seen[d] {
-				seen[d] = true
-				files = append(files, run.Pack.ArtifactsDir()+"/"+d)
+		rep := latest[it.ID]
+		if rep == nil {
+			continue
+		}
+		for _, a := range rep.Artifacts {
+			p := run.Pack.ArtifactsDir() + "/" + a.Name
+			if seen[p] || strings.Contains(summary, "workspace:"+p) || strings.Contains(summary, "workspace:"+(&url.URL{Path: p}).EscapedPath()) {
+				continue
 			}
+			seen[p] = true
+			files = append(files, p)
 		}
 	}
-	if len(files) > 0 {
-		b.WriteString("\n\n" + botFileLinks(files))
-	}
-	env.persist(ctx, env.sessionID, "model", b.String())
+	return files
 }
 
 // botFileLinks renders workspace files as markdown links with the
@@ -468,7 +494,7 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 	b.WriteString("Work comes only from the Employee (the Bot's lead), as handoff messages in this conversation; you never talk to the user. ")
 	b.WriteString("Do not ask questions in chat. If something essential is unclear, report status \"blocked\" with your questions.\n\n")
 	b.WriteString(strings.TrimSpace(role.Instructions))
-	fmt.Fprintf(&b, "\n\nSave files the user should get in the %s folder of the workspace and list them in role_report artifacts (paths relative to that folder, e.g. project/Report.md).", run.Pack.ArtifactsDir())
+	fmt.Fprintf(&b, "\n\nSave your files in the %s folder of the workspace. In role_report, list as artifacts (paths relative to that folder, e.g. project/Report.md) only what the user should receive from this step; when the user's process stops for an approval or review, that is the single review document it describes (combine its parts into one file if needed). List working files (QC records, ledgers, notes, drafts) as docs: they stay in the workspace and are not sent to the user.", run.Pack.ArtifactsDir())
 	b.WriteString(" When the handoff points to the user's process (a skill, workflow or rules file), read the parts that apply in full before you work, and follow them. Before you report done, check your output against those rules and list every rule or requirement you could not meet in role_report unmet — never report a broken rule as done silently.")
 	b.WriteString(" End every turn by calling role_report exactly once: status done, blocked or findings, and a summary the Employee can act on.")
 	return b.String()

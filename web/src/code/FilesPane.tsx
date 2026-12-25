@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, Download, File, FileArchive, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
 import { downloadCodeFile, listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
+import FileContentView from './FileContentView'
 import { isBinaryFileName } from './fileKinds'
 
 export interface FilesPaneProps {
@@ -141,7 +142,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 </button>
               </div>
             )
-            : <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-foreground">{content}</pre>
+            : <FileContentView path={open.path} content={content} />
         ) : loading && entries.length === 0 ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
         ) : error ? (

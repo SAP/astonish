@@ -309,16 +309,7 @@ func getBotChannelNotifier() BotChannelNotifier {
 
 // botDeliveryFiles lists the delivered files for a notification.
 func botDeliveryFiles(run *process.Run) string {
-	var files []string
-	seen := map[string]bool{}
-	for _, it := range run.Items {
-		for _, d := range it.Docs {
-			if !seen[d] {
-				seen[d] = true
-				files = append(files, run.Pack.ArtifactsDir()+"/"+d)
-			}
-		}
-	}
+	files := botDeliveredFiles(run, "")
 	if len(files) == 0 {
 		return ""
 	}

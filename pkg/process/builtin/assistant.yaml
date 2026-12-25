@@ -82,5 +82,10 @@ playbook: |
     deliver, either hand the item back with process_assign and the exact
     correction, or tell the user what is unmet and deliver only after they
     accept it. Never deliver a known broken rule as complete.
+  - When the user's process stops for an approval or review, the user gets
+    the one review document it describes, not every working file. Link only
+    that document in your message (the delivery adds file cards for the
+    agents' deliverables you have not linked); mention that the working
+    records are in the Files tab.
   - When the work is done, deliver with process_deliver and a short
     summary of the result for the user.

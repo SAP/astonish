@@ -73,9 +73,9 @@ type CodeRoleReportArgs struct {
 	Questions []process.Question    `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
 	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
 	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
-	Docs      []string              `json:"docs,omitempty" jsonschema:"File names of the feature documents you wrote (paths relative to the feature or outputs folder)."`
+	Docs      []string              `json:"docs,omitempty" jsonschema:"Working documents you wrote (paths relative to the feature or outputs folder): records, ledgers, notes. Kept in the workspace, not sent to the user."`
 	Risk      string                `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
-	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Files you produced for the user; name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.script.json)."`
+	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Only the files the user should receive from this step (at an approval gate: the single review document); name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.review.md)."`
 	Unmet     []string              `json:"unmet,omitempty" jsonschema:"Requirements of the request or of the user's process that you could not meet, one per entry. Empty when everything was met."`
 }
 

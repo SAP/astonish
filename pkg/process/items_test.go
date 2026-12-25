@@ -280,3 +280,44 @@ func TestReportDocsAliasStillDecodes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportArtifactPathsAllowSubfoldersAndCase(t *testing.T) {
+	p, _ := Builtin(DefaultPackID)
+	r := NewRun(p, "run-1", "req", "feature", nil, "f", t0)
+	h := &Handoff{ID: "h1", Role: "po"}
+	ok := Report{Status: ReportDone, Summary: "s", Docs: []string{"Notes (v2).md"}, Artifacts: []ArtifactRef{
+		{Name: "gpt-ada/GPT-Ada.script.json"}, {Name: "GPT-Ada.narration.txt"}, {Name: "a/b/c/d.md"},
+	}}
+	if err := r.ValidateReport(h, ok); err != nil {
+		t.Fatalf("subfolder / mixed-case artifacts rejected: %v", err)
+	}
+	for _, bad := range []string{"../x.md", "gpt-ada/../../x", "/etc/passwd", "a/b/c/d/e.md", ".env", "a/./b"} {
+		rep := Report{Status: ReportDone, Summary: "s", Artifacts: []ArtifactRef{{Name: bad}}}
+		if err := r.ValidateReport(h, rep); err == nil || !strings.Contains(err.Error(), "must be a file path inside") {
+			t.Errorf("artifact %q: got %v", bad, err)
+		}
+	}
+}
+
+func TestReportUnmetTrimmedAndBounded(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	h, _ := r.Assign("po", []string{req}, "x", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "s", Unmet: []string{strings.Repeat("x", 501)}}); err == nil {
+		t.Fatal("over-long unmet accepted")
+	}
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = "rule"
+	}
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "s", Unmet: many}); err == nil {
+		t.Fatal("21 unmet entries accepted")
+	}
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "s", Unmet: []string{"  Hyperframes share 61% > 40%  ", " ", ""}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Handoff(h.ID).Pending.Unmet; len(got) != 1 || got[0] != "Hyperframes share 61% > 40%" {
+		t.Fatalf("unmet = %q", got)
+	}
+}

@@ -68,18 +68,21 @@ type CodeProcessDeliverArgs struct {
 
 // CodeRoleReportArgs is the body of role_report.
 type CodeRoleReportArgs struct {
-	Status    string             `json:"status" jsonschema:"done, blocked or findings."`
-	Summary   string             `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
-	Questions []process.Question `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
-	Findings  []process.Finding  `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
-	Verdict   string             `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
-	Docs      []string           `json:"docs,omitempty" jsonschema:"Bare file names of the feature documents you wrote."`
-	Risk      string             `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Status    string                `json:"status" jsonschema:"done, blocked or findings."`
+	Summary   string                `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
+	Questions []process.Question    `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
+	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
+	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
+	Docs      []string              `json:"docs,omitempty" jsonschema:"File names of the feature documents you wrote (paths relative to the feature or outputs folder)."`
+	Risk      string                `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Files you produced for the user; name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.script.json)."`
+	Unmet     []string              `json:"unmet,omitempty" jsonschema:"Requirements of the request or of the user's process that you could not meet, one per entry. Empty when everything was met."`
 }
 
 func (a CodeRoleReportArgs) report() process.Report {
 	return process.Report{Status: process.ReportStatus(a.Status), Summary: a.Summary, Questions: a.Questions,
-		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk)}
+		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk),
+		Artifacts: a.Artifacts, Unmet: a.Unmet}
 }
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------

@@ -3,6 +3,7 @@ package process
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -132,6 +133,10 @@ type Report struct {
 	Risk RiskLevel `json:"risk,omitempty"`
 	// Artifacts are named outputs of the turn (optional, additive to Docs).
 	Artifacts []ArtifactRef `json:"artifacts,omitempty"`
+	// Unmet lists requirements of the request or the user's process that the
+	// role could not meet (optional). The Orchestrator sees them and must
+	// resolve them before delivering.
+	Unmet []string `json:"unmet,omitempty"`
 }
 
 // ArtifactRef is one named output of a role turn.
@@ -352,6 +357,7 @@ func (r *Run) SubmitReport(handoffID string, attempt int, rep Report) error {
 	if h == nil || h.Status != HandoffRunning || h.Attempt != attempt {
 		return errors.New("this handoff is no longer running")
 	}
+	rep.NormalizeUnmet()
 	if err := r.ValidateReport(h, rep); err != nil {
 		return err
 	}
@@ -400,6 +406,45 @@ func (r *Run) FailHandoff(id, reason string, now time.Time) error {
 	return nil
 }
 
+const (
+	maxReportUnmet    = 20
+	maxReportUnmetLen = 500
+	maxArtifactDepth  = 4
+)
+
+// artifactSegmentRe is one segment of a report file path: mixed case,
+// spaces and common punctuation, but never a leading dot or dash.
+var artifactSegmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ ()+-]{0,127}$`)
+
+// validArtifactPath reports whether p is a relative file path inside the
+// pack's artifacts folder: 1 to 4 segments, no "." or "..", no leading "/".
+func validArtifactPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00") {
+		return false
+	}
+	segs := strings.Split(p, "/")
+	if len(segs) > maxArtifactDepth {
+		return false
+	}
+	for _, s := range segs {
+		if s == "." || s == ".." || !artifactSegmentRe.MatchString(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeUnmet trims the report's unmet entries and drops empty ones.
+func (rep *Report) NormalizeUnmet() {
+	var out []string
+	for _, u := range rep.Unmet {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	rep.Unmet = out
+}
+
 // ValidateReport checks a report against the pack before it is applied.
 func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 	switch rep.Status {
@@ -419,13 +464,21 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 		return fmt.Errorf("verdict must be approved or changes_requested (got %q)", rep.Verdict)
 	}
 	for i, d := range rep.Docs {
-		if !fileNameRe.MatchString(d) {
-			return fmt.Errorf("docs[%d]: %q is not a bare file name in the feature folder", i, d)
+		if !validArtifactPath(d) {
+			return fmt.Errorf("docs[%d]: %q must be a file path inside the %s folder", i, d, r.Pack.ArtifactsDir())
 		}
 	}
 	for i, a := range rep.Artifacts {
-		if !fileNameRe.MatchString(a.Name) {
-			return fmt.Errorf("artifacts[%d].name: %q is not a bare file name in %s", i, a.Name, r.Pack.ArtifactsDir())
+		if !validArtifactPath(a.Name) {
+			return fmt.Errorf("artifacts[%d].name: %q must be a file path inside the %s folder", i, a.Name, r.Pack.ArtifactsDir())
+		}
+	}
+	if len(rep.Unmet) > maxReportUnmet {
+		return fmt.Errorf("unmet: at most %d entries", maxReportUnmet)
+	}
+	for i, u := range rep.Unmet {
+		if len(u) > maxReportUnmetLen {
+			return fmt.Errorf("unmet[%d]: at most %d characters", i, maxReportUnmetLen)
 		}
 	}
 	for i, q := range rep.Questions {

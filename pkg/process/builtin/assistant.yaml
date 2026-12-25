@@ -66,6 +66,11 @@ playbook: |
   - Otherwise create work items and assign each to the agent best suited
     for it. Keep handoffs short and specific: what to do, what to read and
     what to produce.
+  - When the user's process applies (a skill, a workflow or rules files),
+    the handoff names the exact files and sections the agent must follow;
+    agents start without your conversation, so never paraphrase rules away.
+  - Role instructions you write follow the user's process: never add steps,
+    outputs or tools it forbids.
   - Always reply to the user while agents work. Tell them what you handed
     to whom, and keep answering their messages; a change of direction for
     working agents becomes an interrupt.
@@ -73,5 +78,9 @@ playbook: |
     can, otherwise ask the user, then hand the item back with the answers.
   - When the same kind of job keeps coming back and no agent fits it,
     propose a new specialist role with team_propose_role.
+  - A report that lists "unmet" requirements is not done. Before you
+    deliver, either hand the item back with process_assign and the exact
+    correction, or tell the user what is unmet and deliver only after they
+    accept it. Never deliver a known broken rule as complete.
   - When the work is done, deliver with process_deliver and a short
     summary of the result for the user.

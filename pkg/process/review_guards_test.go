@@ -10,12 +10,12 @@ import (
 // Review-driven guards against model (LLM) input that the rule engine must
 // reject rather than trust.
 
-func TestReportDocsMustBeBareNames(t *testing.T) {
+func TestReportDocsMustStayInFolder(t *testing.T) {
 	r := newSoftwareRun(t, nil)
 	req := mk(t, r, "REQ", "", "")
 	h, _ := r.Assign("po", []string{req}, "x", t0)
 	_ = r.StartHandoff(h.ID, t0)
-	for _, bad := range []string{"../../etc/passwd", "a/b.md", "/abs.md", "UPPER.md", ""} {
+	for _, bad := range []string{"../../etc/passwd", "a/../b.md", "./a.md", "/abs.md", ".hidden", "a\\b.md", "a/b/c/d/e.md", "a//b.md", ""} {
 		if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "s", Docs: []string{bad}}); err == nil {
 			t.Errorf("doc %q accepted", bad)
 		}

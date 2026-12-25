@@ -604,3 +604,39 @@ func TestBotSystemContextNamesSearchTool(t *testing.T) {
 		t.Errorf("nil config = %q", got)
 	}
 }
+
+func TestBotOrchestratorMessageShowsUnmetAndFiles(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	run := process.NewRun(p, "run-1", "make the video package", "bot", nil, "outputs", now)
+	it, err := run.CreateItem("TASK", "Video package", "", "generalist", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, rerr := run.Assign("generalist", []string{it.ID}, "do it", now)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err := run.StartHandoff(h.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	rep := process.Report{Status: process.ReportDone, Summary: "Package written.",
+		Artifacts: []process.ArtifactRef{{Name: "gpt-ada/GPT-Ada.script.json"}},
+		Unmet:     []string{"Hyperframes share 61% > 40%"}}
+	attempt := run.Handoff(h.ID).Attempt
+	if err := run.SubmitReport(h.ID, attempt, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.FinishHandoff(h.ID, attempt, "", now); err != nil {
+		t.Fatal(err)
+	}
+	msg := botPrompts{bot: &store.BotRecord{Name: "Mike"}}.OrchestratorMessage(run)
+	for _, want := range []string{"unmet: Hyperframes share 61% > 40%", "file: outputs/gpt-ada/GPT-Ada.script.json"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("team update missing %q:\n%s", want, msg)
+		}
+	}
+}

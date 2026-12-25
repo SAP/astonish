@@ -157,7 +157,7 @@ func uiStage(h *harness) error {
 	h.pass("delivered")
 
 	// The delivery message links the produced file as a download card.
-	card := `(()=>{const c=[...document.querySelectorAll('[data-testid="workspace-file-link"]')].find(x=>x.innerText.includes('flights.md'));return c&&c.querySelector('button[aria-label="Download flights.md"]')?'ok':''})()`
+	card := `(()=>{const c=[...document.querySelectorAll('[data-testid="workspace-file-link"]')].find(x=>x.innerText.includes('Flights.md'));return c&&c.querySelector('button[aria-label="Download Flights.md"]')?'ok':''})()`
 	if _, err := waitJS(page, 30*time.Second, card); err != nil {
 		return h.fail("delivered-file-card", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
 	}

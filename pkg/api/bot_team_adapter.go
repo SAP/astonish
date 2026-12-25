@@ -436,6 +436,9 @@ func (p botPrompts) OrchestratorMessage(run *process.Run) string {
 		for _, q := range rep.Questions {
 			fmt.Fprintf(&b, "\n  question: %s", codeClip(q.Text, 600))
 		}
+		for _, u := range rep.Unmet {
+			fmt.Fprintf(&b, "\n  unmet: %s", codeClip(u, 300))
+		}
 		for _, a := range rep.Artifacts {
 			fmt.Fprintf(&b, "\n  file: %s/%s", run.Pack.ArtifactsDir(), a.Name)
 		}
@@ -465,7 +468,8 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 	b.WriteString("Work comes only from the Employee (the Bot's lead), as handoff messages in this conversation; you never talk to the user. ")
 	b.WriteString("Do not ask questions in chat. If something essential is unclear, report status \"blocked\" with your questions.\n\n")
 	b.WriteString(strings.TrimSpace(role.Instructions))
-	fmt.Fprintf(&b, "\n\nSave files the user should get in the %s folder of the workspace and list them in role_report artifacts (bare file names).", run.Pack.ArtifactsDir())
+	fmt.Fprintf(&b, "\n\nSave files the user should get in the %s folder of the workspace and list them in role_report artifacts (paths relative to that folder, e.g. project/Report.md).", run.Pack.ArtifactsDir())
+	b.WriteString(" When the handoff points to the user's process (a skill, workflow or rules file), read the parts that apply in full before you work, and follow them. Before you report done, check your output against those rules and list every rule or requirement you could not meet in role_report unmet — never report a broken rule as done silently.")
 	b.WriteString(" End every turn by calling role_report exactly once: status done, blocked or findings, and a summary the Employee can act on.")
 	return b.String()
 }

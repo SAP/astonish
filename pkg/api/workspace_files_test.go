@@ -96,8 +96,8 @@ func TestWorkspaceFilePreviewRefusesBinary(t *testing.T) {
 }
 
 func TestBotFileLinks(t *testing.T) {
-	got := botFileLinks([]string{"outputs/flights.md", "outputs/Q3 [final].zip"})
-	want := "Files:\n- [flights.md](workspace:outputs/flights.md)\n- [Q3 \\[final\\].zip](workspace:outputs/Q3%20%5Bfinal%5D.zip)"
+	got := botFileLinks([]string{"outputs/flights.md", "outputs/Q3 [final].zip", "outputs/trip/Flights.md"})
+	want := "Files:\n- [flights.md](workspace:outputs/flights.md)\n- [Q3 \\[final\\].zip](workspace:outputs/Q3%20%5Bfinal%5D.zip)\n- [Flights.md](workspace:outputs/trip/Flights.md)"
 	if got != want {
 		t.Fatalf("links\n%s\nwant\n%s", got, want)
 	}

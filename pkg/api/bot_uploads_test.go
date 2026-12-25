@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -77,10 +78,8 @@ func runUploadScript(t *testing.T, ws, name string, data []byte, extract bool) [
 }
 
 func TestBotUploadScriptStoresAndExtracts(t *testing.T) {
-	if _, err := exec.LookPath("unzip"); err != nil {
-		if _, err := exec.LookPath("python3"); err != nil {
-			t.Skip("no unzip or python3")
-		}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
 	}
 	ws := t.TempDir()
 	f := runUploadScript(t, ws, "notes.txt", []byte("hello"), false)
@@ -110,6 +109,39 @@ func TestBotUploadScriptStoresAndExtracts(t *testing.T) {
 	}
 	if _, err := os.Stat(ws + "/uploads/broken"); !os.IsNotExist(err) {
 		t.Fatal("failed extraction left a folder")
+	}
+	// The in-container extractor enforces the limits itself, on the bytes
+	// it actually writes (declared sizes are not trusted there).
+	oldMax, oldEntries := botUnzipMaxBytes, botUnzipMaxEntries
+	t.Cleanup(func() { botUnzipMaxBytes, botUnzipMaxEntries = oldMax, oldEntries })
+	botUnzipMaxBytes = 1 << 20
+	f = runUploadScript(t, ws, "big.zip", testZip(t, map[string]string{"a.bin": strings.Repeat("0", 700<<10), "b.bin": strings.Repeat("0", 700<<10)}), true)
+	if f[1] != "" || !strings.Contains(f[3], "unpacks to more than 1 MB") {
+		t.Fatalf("total limit %q", f)
+	}
+	if _, err := os.Stat(ws + "/uploads/big"); !os.IsNotExist(err) {
+		t.Fatal("a refused extraction left files")
+	}
+	botUnzipMaxBytes, botUnzipMaxEntries = oldMax, 2
+	f = runUploadScript(t, ws, "many.zip", testZip(t, map[string]string{"1": "", "2": "", "3": ""}), true)
+	if f[1] != "" || !strings.Contains(f[3], "more than 2 entries") {
+		t.Fatalf("entry limit %q", f)
+	}
+	botUnzipMaxEntries = oldEntries
+	var link bytes.Buffer
+	zw := zip.NewWriter(&link)
+	h := &zip.FileHeader{Name: "l"}
+	h.SetMode(os.ModeSymlink | 0o777)
+	lw, _ := zw.CreateHeader(h)
+	_, _ = lw.Write([]byte("/etc"))
+	_ = zw.Close()
+	if f = runUploadScript(t, ws, "link.zip", link.Bytes(), true); f[1] != "" || !strings.Contains(f[3], "symbolic links") {
+		t.Fatalf("symlink %q", f)
+	}
+	for i, bad := range []string{"../x", "C:/x"} {
+		if f = runUploadScript(t, ws, fmt.Sprintf("bad%d.zip", i), testZip(t, map[string]string{bad: "x"}), true); f[1] != "" || !strings.Contains(f[3], "outside its folder") {
+			t.Fatalf("%s: %q", bad, f)
+		}
 	}
 	// Names are quoted: shell metacharacters are literal.
 	f = runUploadScript(t, ws, "$(touch pwned) 'x'.txt", []byte("q"), false)
@@ -169,7 +201,7 @@ func TestBotFileUploadHandler(t *testing.T) {
 	if len(calls) != 1 || calls[0].SessionID != bt.bot.SessionID || !strings.HasPrefix(calls[0].Path, "/tmp/astonish-upload-") || !bytes.Equal(calls[0].Content, data) {
 		t.Fatalf("push %+v", calls)
 	}
-	if script := (*scripts)[len(*scripts)-1]; !strings.Contains(script, "X=1") || !strings.Contains(script, "'data.zip'") || !strings.Contains(script, "ulimit -f") {
+	if script := (*scripts)[len(*scripts)-1]; !strings.Contains(script, "X=1") || !strings.Contains(script, "'data.zip'") || !strings.Contains(script, "PYX=") {
 		t.Fatalf("script %q", script)
 	}
 	// Another user cannot upload into this Bot.
@@ -221,7 +253,7 @@ func TestBotZipCheck(t *testing.T) {
 	}); !strings.Contains(got, "symbolic links") {
 		t.Fatalf("symlink: %q", got)
 	}
-	for _, name := range []string{"../escape.txt", "a/../../escape", "/abs.txt"} {
+	for _, name := range []string{"../escape.txt", "a/../../escape", "/abs.txt", "C:/win.txt", `c:\\win.txt`} {
 		if got := check(func(zw *zip.Writer) { _, _ = zw.Create(name) }); !strings.Contains(got, "outside") {
 			t.Fatalf("%s: %q", name, got)
 		}
@@ -238,6 +270,28 @@ func TestBotZipCheck(t *testing.T) {
 	}
 	if got := botZipCheck(bytes.NewReader([]byte("nope")), 4); got != "not a valid zip file" {
 		t.Fatalf("invalid: %q", got)
+	}
+}
+
+// Uploads beyond botUploadSlots wait (and give up with the request).
+func TestBotUploadSlotsBounded(t *testing.T) {
+	f, bt, backend, _ := botUploadEnv(t, "/root/workspace/uploads/a.txt\t\t0\t\n")
+	for i := 0; i < cap(botUploadSlots); i++ {
+		botUploadSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(botUploadSlots); i++ {
+			<-botUploadSlots
+		}
+	}()
+	old := botUploadTimeout
+	botUploadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { botUploadTimeout = old })
+	if w := botUpload(f, bt, f.user, "a.txt", []byte("a")); w.Code != http.StatusBadGateway {
+		t.Fatalf("upload past the slot limit: %d %s", w.Code, w.Body.String())
+	}
+	if n := len(backend.PushFileCalls()); n != 0 {
+		t.Fatalf("an upload without a slot reached the container (%d pushes)", n)
 	}
 }
 

@@ -37,6 +37,11 @@ var (
 	botUnzipMaxEntries       = 10000
 )
 
+// botUploadSlots bounds concurrent uploads per daemon process: each may hold
+// up to botUploadMaxBytes on the daemon's temp disk (TMPDIR) while a zip is
+// checked, and some backends buffer a push in memory.
+var botUploadSlots = make(chan struct{}, 4)
+
 // BotUploadsDir is the workspace folder uploads land in.
 const BotUploadsDir = "uploads"
 
@@ -93,17 +98,65 @@ func botUploadIsZip(name, contentType string) bool {
 	return ct == "application/zip" || ct == "application/x-zip-compressed"
 }
 
+// botUnzipPy extracts argv[1] into argv[2] with a running total of written
+// bytes (limit argv[3]) and an entry limit (argv[4]). It refuses symlinks,
+// absolute, drive-letter and ".." paths. Any failure prints one line and
+// exits non-zero; the caller removes the partial folder.
+const botUnzipPy = `import os, sys, zipfile
+src, dst, limit, maxn = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+def fail(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(1)
+total = 0
+try:
+    with zipfile.ZipFile(src) as z:
+        infos = z.infolist()
+        if len(infos) > maxn:
+            fail("it has more than %d entries" % maxn)
+        root = os.path.realpath(dst)
+        for i in infos:
+            name = i.filename.replace("\\", "/")
+            if (i.external_attr >> 16) & 0o170000 == 0o120000:
+                fail("it contains symbolic links")
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if name.startswith("/") or ".." in parts or (parts and len(parts[0]) == 2 and parts[0][1] == ":"):
+                fail("it contains paths outside its folder")
+            if not parts:
+                continue
+            out = os.path.join(root, *parts)
+            if name.endswith("/"):
+                os.makedirs(out, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with z.open(i) as r, open(out, "wb") as w:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    total += len(b)
+                    if total > limit:
+                        fail("it unpacks to more than %d MB" % (limit >> 20))
+                    w.write(b)
+except SystemExit:
+    raise
+except zipfile.BadZipFile:
+    fail("not a valid zip file")
+except Exception as e:
+    fail("could not unpack it: " + str(e)[:200])
+`
+
 // botUploadScript moves the pushed temp file to a unique name in the uploads
 // folder and, when extract is set, extracts it into a unique sibling folder.
 // It prints "dest\textractDir\tfileCount\textractError".
-// Extraction runs with a file-size limit (ulimit -f) as a second guard on top
-// of the checked declared sizes.
+// Extraction runs botUnzipPy, which re-checks every entry and stops once the
+// bytes actually written exceed botUnzipMaxBytes in total (declared sizes can
+// lie), so the limit does not depend on ulimit or the shell's block size.
 func botUploadScript(workspace, tmp, name string, extract bool) string {
 	x := "0"
 	if extract {
 		x = "1"
 	}
-	return fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s; L=%d
+	return "PYX=" + shellQuote(botUnzipPy) + "\n" + fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s; L=%d; M=%d
 U="$W/%s"
 mkdir -p "$U" || exit 4
 case "$N" in
@@ -119,18 +172,15 @@ if [ "$X" = 1 ]; then
   E="$U/$base"; i=2
   while [ -e "$E" ]; do E="$U/$base ($i)"; i=$((i+1)); done
   mkdir -p -- "$E"
-  if command -v unzip >/dev/null 2>&1; then
-    OUT=$( (ulimit -f "$L" 2>/dev/null; unzip -q -o -- "$D" -d "$E") 2>&1); RC=$?
-    [ "$RC" -le 1 ] || ERR="unzip: $(printf '%%s' "$OUT" | head -c 300 | tr '\n\t' '  ')"
-  elif command -v python3 >/dev/null 2>&1; then
-    OUT=$( (ulimit -f "$L" 2>/dev/null; python3 -m zipfile -e "$D" "$E") 2>&1) || ERR="unzip: $(printf '%%s' "$OUT" | tail -c 300 | tr '\n\t' '  ')"
+  if command -v python3 >/dev/null 2>&1; then
+    OUT=$(python3 -c "$PYX" "$D" "$E" "$L" "$M" 2>&1) || ERR="$(printf '%%s' "$OUT" | tail -n 1 | head -c 300 | tr '\n\t' '  ')"
   else
-    ERR="no unzip tool in the container"
+    ERR="python3 is not available in the Bot's computer"
   fi
   if [ -n "$ERR" ]; then rm -rf -- "$E"; E=""; else C=$(find "$E" -type f | wc -l | tr -d ' '); fi
 fi
 printf '%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR"
-`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes/512, BotUploadsDir)
+`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes, botUnzipMaxEntries, BotUploadsDir)
 }
 
 // botZipCheck inspects a zip's central directory and reports why it must not
@@ -154,7 +204,8 @@ func botZipCheck(f io.ReaderAt, size int64) string {
 			return "it contains symbolic links"
 		}
 		n := strings.ReplaceAll(e.Name, "\\", "/")
-		if strings.HasPrefix(n, "/") || n == ".." || strings.HasPrefix(n, "../") || strings.Contains(n, "/../") || strings.HasSuffix(n, "/..") {
+		if strings.HasPrefix(n, "/") || n == ".." || strings.HasPrefix(n, "../") || strings.Contains(n, "/../") || strings.HasSuffix(n, "/..") ||
+			(len(n) >= 2 && n[1] == ':' && unicode.IsLetter(rune(n[0]))) {
 			return "it contains paths outside its folder"
 		}
 	}
@@ -244,6 +295,12 @@ func BotFileUploadHandler(w http.ResponseWriter, r *http.Request) {
 func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, name string, r *http.Request, extract bool) (*BotUploadResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, botUploadTimeout)
 	defer cancel()
+	select {
+	case botUploadSlots <- struct{}{}:
+		defer func() { <-botUploadSlots }()
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for an upload slot: %w", ctx.Err())
+	}
 	backend := pool.GetBackend()
 	ws := codeWorkspace(pool)
 	var body io.Reader = http.MaxBytesReader(nil, r.Body, botUploadMaxBytes)

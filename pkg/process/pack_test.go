@@ -139,6 +139,15 @@ func TestPackValidationErrors(t *testing.T) {
 		{"deliver kinds", "all_done: [WORK]", "all_done: [NOPE]", "rules[3].all_done[0]"},
 		{"playbook", "playbook: go", "playbook: ''", "playbook: is required"},
 		{"unknown field", "playbook: go", "playbook: go\nbogus: 1", "bogus"},
+		{"gate kind", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: NOPE}", `gates[0].kind: unknown kind "NOPE"`},
+		{"gate clar kind", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: Q, documents: [q.md]}", "gates[0].kind: \"Q\" is a clarification kind"},
+		{"gate blocks own", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC, blocks: [SPEC]}", "cannot block its own kind"},
+		{"gate blocks clar", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC, blocks: [Q]}", "answers are never blocked"},
+		{"gate no docs", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: WORK}", "gates[0].documents: required"},
+		{"gate bad doc", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC, documents: [../x.md]}", "gates[0].documents[0]"},
+		{"gate risk", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC, risk_at_least: huge}", "gates[0].risk_at_least"},
+		{"gate dup", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC}\n  - {id: g, kind: SPEC}", `gates[1].id: duplicate gate "g"`},
+		{"gate approver", "playbook: go", "playbook: go\ngates:\n  - {id: g, kind: SPEC, approver: '<b>'}", "gates[0].approver"},
 		{"no tracks", "tracks:\n  - {id: feature, description: f}\n", "tracks: []\n", "tracks: at least one"},
 	}
 	for _, c := range cases {
@@ -181,8 +190,26 @@ func TestRulesSummary(t *testing.T) {
 			t.Fatalf("summary misses %q:\n%s", want, s)
 		}
 	}
-	if lines := strings.Count(s, "\n") + 1; lines != len(p.Rules) {
-		t.Fatalf("%d lines for %d rules", lines, len(p.Rules))
+	if lines := strings.Count(s, "\n") + 1; lines != len(p.Rules)+len(p.Gates) {
+		t.Fatalf("%d lines for %d rules and %d gates", lines, len(p.Rules), len(p.Gates))
+	}
+}
+
+func TestGateDefaultsFromPack(t *testing.T) {
+	p, err := ParsePack([]byte(basePack + "gates:\n  - {id: spec, kind: SPEC}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := p.GateSpec("spec")
+	if docs := p.GateDocs(g); len(docs) != 1 || docs[0] != "a.md" {
+		t.Fatalf("docs %v", docs)
+	}
+	if b := p.GateBlocks(g); len(b) != 1 || b[0] != "WORK" {
+		t.Fatalf("blocks %v", b)
+	}
+	sd, _ := Builtin(DefaultPackID)
+	if len(sd.Gates) != 2 || sd.GateSpec("requirements") == nil || sd.GateSpec("architecture").RiskAtLeast != RiskMedium {
+		t.Fatalf("built-in gates %+v", sd.Gates)
 	}
 }
 

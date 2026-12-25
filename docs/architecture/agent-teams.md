@@ -61,6 +61,10 @@ Bots are stored per scope: personal Bots in the user's personal database, team B
 
 `store.AgentPackStore` implements `process.PackStore`, so `process.StoreSource{Store, ScopeKey: "bot:<id>"}` serves a Bot's pack in front of `BuiltinSource`. The tenant middleware fills `Services.Bots/AgentRuns/AgentPacks` (team) and `Services.PersonalBots/PersonalAgentRuns/PersonalAgentPacks` (personal); `Services.AgentTeams(scope)` returns one scope's stores and never falls back to the other.
 
+## Approval gates
+
+`Team.Gates` (optional, `agentteam.Gates`) lets an adapter keep approval gates in step with the documents roles write: `Prepare` reads the gated documents outside the compare-and-set and returns the change applied inside the write that finishes (or interrupts) a handoff; `SyncIfNeeded` raises gates a missed sync left out before more work starts. While gates are pending and the Orchestrator has nothing new, the driver rests quietly. Code Cloud implements it (`pkg/process/gates.go`, [code-cloud.md](code-cloud.md)); Bots have no gates.
+
 ## External items and requesters (`pkg/process/external.go`)
 
 Work handed outside a team is an **external item** (`Item.External`: `type` `bot` or `code`, plus the target's ids and, once delivered, `url`). `Run.TrackExternal` adds it active and ownerless; `CheckAssign` refuses it, `CheckDeliver` waits for it, `CancelItems` may cancel it and `Run.CloseExternal` finishes it with the other side's answer. The other side records who asked in `Run.Requesters` and tells them on delivery. Bots use this for `bot_handoff` and `code_request` ([bots.md](bots.md#multi-bot-handoffs)); Code Cloud's deliverer notifies requesters of Bot-originated runs.

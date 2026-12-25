@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -73,11 +74,12 @@ type CodeRoleReportArgs struct {
 	Findings  []process.Finding  `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
 	Verdict   string             `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
 	Docs      []string           `json:"docs,omitempty" jsonschema:"Bare file names of the feature documents you wrote."`
+	Risk      string             `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
 }
 
 func (a CodeRoleReportArgs) report() process.Report {
 	return process.Report{Status: process.ReportStatus(a.Status), Summary: a.Summary, Questions: a.Questions,
-		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs}
+		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk)}
 }
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------
@@ -120,11 +122,62 @@ func codeOpInterrupt(ctx context.Context, ps store.CodeProjectStore, mainID, han
 func codeRefusalResult(r *process.RuleError) map[string]any { return agentteam.RefusalResult(r) }
 
 func codeStatusResult(run *process.Run, rec *store.CodeProcessRecord) map[string]any {
+	var out map[string]any
 	if rec == nil {
-		return agentteam.StatusResult(run, nil)
+		out = agentteam.StatusResult(run, nil)
+	} else {
+		live := codeLeaseLive(rec, time.Now())
+		out = agentteam.StatusResult(run, &live)
 	}
-	live := codeLeaseLive(rec, time.Now())
-	return agentteam.StatusResult(run, &live)
+	if gates := codeStatusGates(run); len(gates) > 0 {
+		out["gates"] = gates
+		out["pendingGates"] = len(run.PendingGates())
+	}
+	if run.Risk != "" {
+		out["risk"] = run.Risk
+	}
+	return out
+}
+
+// codeStatusGates lists the pending gates, then the last 5 decided ones.
+func codeStatusGates(run *process.Run) []map[string]any {
+	view := func(g *process.Gate) map[string]any {
+		paths := make([]string, len(g.Docs))
+		for i, d := range g.Docs {
+			paths[i] = d.Path
+		}
+		m := map[string]any{"gate": g.ID, "spec": g.Spec, "kind": g.Kind, "item": g.Item, "status": g.Status,
+			"documents": paths, "blocks": g.Blocks, "approver": g.Approver}
+		if g.Feedback != "" {
+			m["feedback"] = g.Feedback
+		}
+		return m
+	}
+	var out, decided []map[string]any
+	for i := range run.Gates {
+		g := &run.Gates[i]
+		if g.Status == process.GatePending {
+			out = append(out, view(g))
+		} else {
+			decided = append(decided, view(g))
+		}
+	}
+	if len(decided) > 5 {
+		decided = decided[len(decided)-5:]
+	}
+	return append(out, decided...)
+}
+
+// codeOpDecideGate records the user's decision on a gate. It is called only
+// by the owner-authorized HTTP route; no tool or script op reaches it.
+func codeOpDecideGate(ctx context.Context, ps store.CodeProjectStore, mainID, gateID string, approve bool, feedback, by string) (*process.Run, error) {
+	run, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
+		if err := run.DecideGate(gateID, approve, feedback, by, time.Now()); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	return run, err
 }
 
 // --- tool construction ------------------------------------------------------
@@ -228,7 +281,7 @@ func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack
 		Name: "process_status",
 		Description: "Show the process board: items, roles, the handoffs not finished yet (attempt, whether a server restart interrupted them, " +
 			"and for a working agent its elapsed time, latest actions and workspace changes), " +
-			"the latest reports and whether delivery is allowed. A handoff marked interrupted re-runs by itself: wait for its report and never assign its items again.",
+			"the latest reports, the approval gates (pending ones wait for the user's decision on the approval card) and whether delivery is allowed. A handoff marked interrupted re-runs by itself: wait for its report and never assign its items again.",
 	}, func(ctx tool.Context, _ CodeProcessStatusArgs) (map[string]any, error) {
 		return status(ctx), nil
 	}))
@@ -327,9 +380,16 @@ type codeScriptStep struct {
 	// (Bots); Text is the request.
 	Bot     string `json:"bot,omitempty"`
 	Project string `json:"project,omitempty"`
+	// Writes are extra feature documents (bare name → content) the scripted
+	// role writes after its turn.
+	Writes map[string]string `json:"writes,omitempty"`
 }
 
-var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true, "propose_role": true, "reply": true, "bot_handoff": true, "code_request": true}
+// codeScriptOps: wait_gates ends the turn while a gate is pending (the
+// step is retried next turn); on_changes is the scripted owner's report for
+// a "request changes" re-run of its item (never played by the Orchestrator).
+var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
+	"wait_gates": true, "on_changes": true, "propose_role": true, "reply": true, "bot_handoff": true, "code_request": true}
 
 func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
 	if len(raw) == 0 {
@@ -345,6 +405,14 @@ func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
 		}
 		if s.Op == "assign" && s.Report == nil {
 			return nil, fmt.Errorf("steps[%d]: assign needs a report for the scripted role", i)
+		}
+		if s.Op == "on_changes" && (len(s.Items) != 1 || s.Report == nil) {
+			return nil, fmt.Errorf("steps[%d]: on_changes needs one item and a report", i)
+		}
+		for name := range s.Writes {
+			if name == "" || name == ".." || strings.Contains(name, "/") {
+				return nil, fmt.Errorf("steps[%d]: writes: %q is not a bare file name", i, name)
+			}
 		}
 	}
 	return steps, nil
@@ -422,6 +490,24 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 		if s.Op == "wait" {
 			advance(pos + 1)
 			break
+		}
+		if s.Op == "on_changes" {
+			pos++
+			advance(pos)
+			continue
+		}
+		if s.Op == "wait_gates" {
+			cur, _, err := e.loadRunRec(ctx)
+			if err != nil || cur == nil {
+				return fail(fmt.Errorf("load run: %v", err))
+			}
+			if len(cur.PendingGates()) > 0 {
+				log = append(log, "Waiting for the user's approval.")
+				break // retried next turn
+			}
+			pos++
+			advance(pos)
+			continue
 		}
 		cur, _, err := e.loadRunRec(ctx)
 		if err != nil || cur == nil {
@@ -552,6 +638,19 @@ func (e *codeProcessEnv) scriptedRole(ctx context.Context, run *process.Run, h *
 		return nil, err
 	}
 	idx, err := strconv.Atoi(run.ScriptLabels["handoff:"+h.ID])
+	if err != nil && h.Gate != "" && len(h.Items) > 0 {
+		// A re-run the user's "request changes" queued: the last on_changes
+		// step for this item scripts it.
+		idx = -1
+		for i, s := range steps {
+			if s.Op == "on_changes" && codeScriptRef(run, s.Items[0]) == h.Items[0] {
+				idx = i
+			}
+		}
+		if idx >= 0 {
+			err = nil
+		}
+	}
 	if err != nil || idx < 0 || idx >= len(steps) || steps[idx].Report == nil {
 		return nil, fmt.Errorf("no scripted report for %s", h.ID)
 	}
@@ -590,6 +689,16 @@ func (e *codeProcessEnv) scriptedRole(ctx context.Context, run *process.Run, h *
 			if err := e.appendLine(ctx, "SCRIPTED.md", fmt.Sprintf("%s %s: %s", run.Feature, it.ID, it.Title)); err != nil {
 				return nil, err
 			}
+		}
+	}
+	names := make([]string, 0, len(steps[idx].Writes))
+	for name := range steps[idx].Writes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := e.write(ctx, run.FeatureDir+"/"+name, steps[idx].Writes[name]); err != nil {
+			return nil, err
 		}
 	}
 	reply := "role_report · " + string(rep.Status) + ": " + rep.Summary

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,6 +33,11 @@ func uiProcessStage(h *harness) error {
 	if err != nil {
 		return h.fail("ui-factory-start", err)
 	}
+	// The composer starts the built-in script with the pack's gates on:
+	// approve them over HTTP like a user on the approval card.
+	approveCtx, stopApprove := context.WithCancel(context.Background())
+	defer stopApprove()
+	go h.autoApprove(approveCtx, sid)
 	if _, err := h.waitProcess(sid, 240*time.Second, func(r *smokeProcessRun) bool { return r.ID != "" }); err != nil {
 		return h.fail("ui-factory-start-runs", err)
 	}
@@ -137,7 +143,7 @@ func (h *harness) uiRecoveredBanner(page *rod.Page) error {
 	if err := h.waitRunning(s.ID, 180*time.Second); err != nil {
 		return h.fail(step, err)
 	}
-	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a contact page", "scripted": true, "script": restartScript}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a contact page", "scripted": true, "gates": "off", "script": restartScript}); code != http.StatusAccepted {
 		return h.fail(step, fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	if _, err := page.Eval(`(id) => { location.hash = '#/code/s/' + encodeURIComponent(id); return 1 }`, s.ID); err != nil {
@@ -183,7 +189,7 @@ func (h *harness) uiAgentProgress(page *rod.Page) error {
 		return h.fail(step, err)
 	}
 	script := json.RawMessage(strings.Replace(string(interruptScript), `"delay":"60s"`, `"delay":"30s"`, 1))
-	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a profile page", "scripted": true, "script": script}); code != http.StatusAccepted {
+	if code, data := h.startProcess(s.ID, map[string]any{"request": "Add a profile page", "scripted": true, "gates": "off", "script": script}); code != http.StatusAccepted {
 		return h.fail(step, fmt.Errorf("start: HTTP %d %s", code, data))
 	}
 	if _, err := page.Eval(`(id) => { location.hash = '#/code/s/' + encodeURIComponent(id); return 1 }`, s.ID); err != nil {
@@ -278,6 +284,9 @@ func (h *harness) uiProcessProjectPR(page *rod.Page) error {
 	if _, err := page.Eval(`(id) => { location.hash = '#/code/s/' + encodeURIComponent(id); return 1 }`, s.ID); err != nil {
 		return h.fail("ui-process-pr-link", err)
 	}
+	prApproveCtx, stopPRApprove := context.WithCancel(context.Background())
+	defer stopPRApprove()
+	go h.autoApprove(prApproveCtx, s.ID)
 	// Start from the Process tab's form (an existing session with no run).
 	openTab := `(()=>{const t=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim().startsWith('Process'));if(!t)return '';t.click();return document.querySelector('[data-testid="process-start-form"]')?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, openTab); err != nil {

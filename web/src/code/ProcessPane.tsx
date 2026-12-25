@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ChevronDown, ChevronRight, ExternalLink, Loader2, Pause, Play, RotateCcw, Workflow, X } from 'lucide-react'
 
 import {
-  cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, startCodeProcess,
-  type CodeProcessTrack, type CodeProcessView,
+  cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, pendingGates, startCodeProcess,
+  type CodeProcessGate, type CodeProcessTrack, type CodeProcessView,
 } from '@/api/code'
 import ActivityBoard, { AGENT_RECOVERED_SHOW_MS } from '@/agents/ActivityBoard'
 import RunStatusBar from '@/agents/RunStatusBar'
@@ -12,6 +12,7 @@ import { fmtElapsed, fmtTokens } from '@/agents/format'
 import { Button } from '@/components/ui/button'
 import { TrackSelect } from './CodeComposer'
 import { CODE_LEAD_LABEL, fromCodeRun } from './agentView'
+import ProcessGateCard from './ProcessGateCard'
 import { safeHttpUrl } from './safeUrl'
 
 export const PROCESS_POLL_ACTIVE_MS = 3000
@@ -37,6 +38,35 @@ export interface ProcessPaneProps {
 export const PROCESS_RECOVERED_SHOW_MS = AGENT_RECOVERED_SHOW_MS
 
 export { fmtElapsed }
+
+/** Decided gates, newest last: "G-1 Requirements · approved". */
+function GateHistory({ gates }: { gates: CodeProcessGate[] }) {
+  const [open, setOpen] = useState(false)
+  const label = (g: CodeProcessGate) =>
+    g.status === 'approved' ? 'approved'
+      : g.status === 'changes_requested' ? `changes requested${g.feedback ? `: ${g.feedback}` : ''}`
+        : 'replaced by a newer version'
+  return (
+    <section aria-label="Approvals">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="process-gate-history" className="mb-0.5 inline-flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground">
+        {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
+        Approvals ({gates.length})
+      </button>
+      {open && (
+        <ul className="space-y-0.5" data-testid="process-gate-history-list">
+          {gates.map(g => (
+            <li key={g.id} className="flex gap-2 text-muted-foreground">
+              <span className="font-mono text-[10px]">{g.id}</span>
+              <span className="min-w-0 flex-1 text-foreground">{g.kindLabel} · {label(g)}</span>
+              {g.decidedAt && <span>{new Date(g.decidedAt).toLocaleDateString()}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 
 function StartForm({ sessionId, running, streaming, initial = '', onStarted }: { sessionId: string; running: boolean; streaming?: boolean; initial?: string; onStarted: () => void }) {
   const [request, setRequest] = useState(initial)
@@ -147,6 +177,14 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
   }
   const run = view.run
   const agentRun = run ? fromCodeRun(run) : null
+  const gatesPending = pendingGates(run)
+  const gatesDecided = (run?.gates ?? []).filter(g => g.status !== 'pending')
+  const awaiting: Record<string, string> = {}
+  for (const g of gatesPending) if (g.item) awaiting[g.item] = g.id
+  const onGateDecided = (next: CodeProcessView) => {
+    setView(next)
+    onViewRef.current?.(next)
+  }
   const startForm = (initial?: string) => (
     <StartForm sessionId={sessionId} running={running} streaming={streaming} initial={initial} onStarted={() => { setRestart(false); void load() }} />
   )
@@ -186,14 +224,26 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
             leadLabel={CODE_LEAD_LABEL}
             onOpenFile={running ? onOpenFile : undefined}
             hideInterrupted
+            awaitingApproval={awaiting}
             header={agentRun && (
               <>
-                <RunStatusBar run={agentRun} leadLabel={CODE_LEAD_LABEL} />
+                <RunStatusBar
+                  run={agentRun}
+                  leadLabel={CODE_LEAD_LABEL}
+                  waitingSlot={gatesPending.length > 0 && (run.status === 'running' || run.status === 'waiting_user') ? (
+                    <section aria-label="Needs your approval" className="space-y-2" data-testid="process-gates">
+                      {gatesPending.map(g => (
+                        <ProcessGateCard key={g.id} sessionId={sessionId} gate={g} onDecided={onGateDecided} onOpenFile={running ? onOpenFile : undefined} />
+                      ))}
+                    </section>
+                  ) : undefined}
+                />
                 <TeamStrip run={agentRun} onOpenRole={onOpenRole} />
               </>
             )}
             emptyState={<p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-muted-foreground" data-testid="process-board-empty">The Orchestrator has not created work items yet.</p>}
           />
+          {gatesDecided.length > 0 && <GateHistory gates={gatesDecided} />}
 
           <div className="space-y-2" data-testid="process-footer">
             {(run.status === 'running' || run.status === 'waiting_user') && (

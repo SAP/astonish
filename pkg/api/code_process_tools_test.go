@@ -198,3 +198,22 @@ func TestInterruptToolDescribed(t *testing.T) {
 		}
 	}
 }
+
+func TestGateToolsDescribedAndNoApproveTool(t *testing.T) {
+	_, _, ps := newProcessTestEnv(t)
+	var status string
+	for _, tl := range codeOrchestratorTools(ps, "s1", softwarePack(t)) {
+		if strings.Contains(strings.ToLower(tl.Name()), "approve") || strings.Contains(strings.ToLower(tl.Name()), "gate") {
+			t.Fatalf("the Orchestrator must have no gate decision tool: %s", tl.Name())
+		}
+		if tl.Name() == "process_status" {
+			status = tl.Description()
+		}
+	}
+	if !strings.Contains(status, "approval gates") || !strings.Contains(status, "approval card") {
+		t.Fatalf("process_status description lacks gates: %q", status)
+	}
+	if rep := (CodeRoleReportArgs{Status: "done", Summary: "x", Risk: "high"}).report(); rep.Risk != process.RiskHigh {
+		t.Fatalf("risk not mapped: %+v", rep)
+	}
+}

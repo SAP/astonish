@@ -91,6 +91,7 @@ type Team struct {
 	Workspace Workspace // optional
 	Deliverer Deliverer
 	Scripted  Scripted // used for runs with Scripted set
+	Gates     Gates    // optional approval gates
 	// Owner identifies this process as a lease holder.
 	Owner  string
 	Config Config
@@ -235,6 +236,12 @@ func (t *Team) Drive(parent context.Context) {
 		if err != nil || run == nil || run.Status != process.RunRunning {
 			return
 		}
+		if t.Gates != nil && run.GateSyncNeeded() {
+			t.Gates.SyncIfNeeded(ctx, run)
+			if run, err = t.load(ctx); err != nil || run == nil || run.Status != process.RunRunning {
+				return
+			}
+		}
 		// Start every pending handoff the rules allow now.
 		for _, h := range run.PendingHandoffs() {
 			if t.startHandoff(ctx, h.ID, results) {
@@ -280,6 +287,21 @@ func (t *Team) Drive(parent context.Context) {
 		if run.DeliverRequested {
 			t.doDeliver(ctx)
 			continue
+		}
+		if len(run.PendingGates()) > 0 && !OrchestratorDue(run) {
+			// Work waits for the user's approval: rest quietly (the gate
+			// card asks the user; no "cannot start" notices).
+			_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+				if cur.Status != process.RunRunning || len(cur.PendingGates()) == 0 || OrchestratorDue(cur) {
+					return false, nil
+				}
+				cur.Rest(time.Now())
+				return true, nil
+			})
+			if cur, _ := t.load(ctx); cur != nil && cur.Status == process.RunRunning {
+				continue
+			}
+			return
 		}
 		if len(run.PendingHandoffs()) > 0 && !OrchestratorDue(run) {
 			// Pending but not startable with nothing running: tell the
@@ -339,7 +361,7 @@ func (t *Team) startHandoff(ctx context.Context, id string, results chan<- strin
 		// The message carries an Orchestrator correction once: build it,
 		// then clear the correction in the same write.
 		msg = t.Prompts.HandoffMessage(cur, h)
-		h.Redirect = ""
+		h.Redirect, h.GateFeedback = "", ""
 		return true, nil
 	})
 	if err != nil || run == nil || attempt == 0 {
@@ -489,6 +511,7 @@ func (t *Team) stopRequested(ctx context.Context, id string, attempt int) bool {
 // applyInterrupt resolves the Orchestrator's stop request for a turn that
 // ended. A report given by a scripted turn is submitted first, so it wins.
 func (t *Team) applyInterrupt(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, usage process.Usage, rep *process.Report) {
+	gates := t.prepareGates(ctx)
 	_, err := t.update(context.WithoutCancel(ctx), func(cur *process.Run) (bool, error) {
 		if cur.Epoch != epoch {
 			return false, nil
@@ -505,6 +528,7 @@ func (t *Team) applyInterrupt(ctx context.Context, id string, roleID process.Rol
 				return false, nil
 			}
 		}
+		gates(cur)
 		cur.AddUsage(roleID, usage)
 		return true, nil
 	})
@@ -517,6 +541,7 @@ func (t *Team) applyInterrupt(ctx context.Context, id string, roleID process.Rol
 // report is applied, or the handoff fails with reason. A report that cannot
 // be applied fails the handoff instead of leaving it running.
 func (t *Team) finishHandoff(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, reason string, usage process.Usage, rep *process.Report) {
+	gates := t.prepareGates(ctx)
 	_, err := t.update(ctx, func(cur *process.Run) (bool, error) {
 		if cur.Epoch != epoch {
 			return false, nil
@@ -547,12 +572,25 @@ func (t *Team) finishHandoff(ctx context.Context, id string, roleID process.Role
 				return false, nil
 			}
 		}
+		gates(cur)
 		cur.AddUsage(roleID, usage)
 		return true, nil
 	})
 	if err != nil {
 		slog.Error(t.tag()+": finish handoff", "session", t.MainID, "handoff", id, "error", err)
 	}
+}
+
+// prepareGates reads the gate inputs for a finishing handoff (a no-op
+// change without gates).
+func (t *Team) prepareGates(ctx context.Context) func(*process.Run) {
+	if t.Gates == nil {
+		return func(*process.Run) {}
+	}
+	if fn := t.Gates.Prepare(context.WithoutCancel(ctx)); fn != nil {
+		return fn
+	}
+	return func(*process.Run) {}
 }
 
 func (t *Team) doDeliver(ctx context.Context) {

@@ -154,6 +154,17 @@ func (c codeTeam) ScriptedRole(ctx context.Context, run *process.Run, h *process
 	return rep, err
 }
 
+// Prepare reads the run's gated documents for the finishing handoff.
+func (c codeTeam) Prepare(ctx context.Context) func(*process.Run) {
+	docs := c.e.gateDocsNow(ctx)
+	return func(cur *process.Run) { codeSyncGates(cur, docs) }
+}
+
+// SyncIfNeeded raises gates a missed sync left out.
+func (c codeTeam) SyncIfNeeded(ctx context.Context, run *process.Run) {
+	c.e.syncGatesIfNeeded(ctx, run)
+}
+
 // codeProcessConfig is the engine timing from the (test-swappable) vars.
 func codeProcessConfig() agentteam.Config {
 	return agentteam.Config{
@@ -179,6 +190,9 @@ func (e *codeProcessEnv) team() *agentteam.Team {
 	t.Config.OrchWhileWorking = e.orchWhileWorking
 	if e.progress != nil {
 		t.Workspace = c
+	}
+	if e.ps != nil && e.rs == nil {
+		t.Gates = c // Code Cloud runs have approval gates
 	}
 	return t
 }

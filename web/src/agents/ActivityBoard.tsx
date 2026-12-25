@@ -32,6 +32,8 @@ export interface ActivityBoardProps {
   hideInterrupted?: boolean
   /** Actions next to "Interrupted: reason" (e.g. a Continue button). */
   interruptActions?: ReactNode
+  /** Item id → pending approval gate id ("awaiting approval" badge). */
+  awaitingApproval?: Record<string, string>
 }
 
 function CancelledGroup({ items, run, leadLabel }: { items: AgentItemView[]; run: AgentRunView; leadLabel: string }) {
@@ -64,7 +66,7 @@ function recoveredRemaining(run: AgentRunView | null | undefined, now: number): 
  * row, restarted/redirected/stopping badges and the interrupted line.
  */
 export default function ActivityBoard({
-  run, loading, error, onRetry, leadLabel = 'Orchestrator', emptyState, onOpenFile, header, hideInterrupted, interruptActions,
+  run, loading, error, onRetry, leadLabel = 'Orchestrator', emptyState, onOpenFile, header, hideInterrupted, interruptActions, awaitingApproval,
 }: ActivityBoardProps) {
   const [now, setNow] = useState(() => Date.now())
   const remaining = recoveredRemaining(run, now)
@@ -118,7 +120,7 @@ export default function ActivityBoard({
               <h3 className="mb-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{g.label} · {g.items.length}</h3>
               <ol className="divide-y divide-border rounded-lg border border-border px-3">
                 {g.items.map(it => (
-                  <ActivityItemRow key={it.id} item={it} pack={run.pack} leadLabel={leadLabel} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} onOpenFile={onOpenFile} />
+                  <ActivityItemRow key={it.id} item={it} pack={run.pack} leadLabel={leadLabel} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} awaitingApproval={awaitingApproval?.[it.id]} onOpenFile={onOpenFile} />
                 ))}
               </ol>
             </section>

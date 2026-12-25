@@ -22,6 +22,8 @@ export interface ActivityItemRowProps {
   restartedAttempt?: number
   /** The lead redirected the item's handoff, or is stopping it. */
   interrupt?: AgentItemInterrupt
+  /** The id of the pending approval gate on this item's document, if any. */
+  awaitingApproval?: string
   /** Opens a document (only when the workspace runs). */
   onOpenFile?: (path: string) => void
 }
@@ -55,7 +57,7 @@ function ExternalCard({ item }: { item: AgentItemView }) {
 }
 
 /** One work item: id, kind (from the pack), title, owner, parent, docs. */
-export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator', restartedAttempt, interrupt, onOpenFile }: ActivityItemRowProps) {
+export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator', restartedAttempt, interrupt, awaitingApproval, onOpenFile }: ActivityItemRowProps) {
   const icon = ICONS[item.status] ?? ICONS.open
   const cancelled = item.status === 'cancelled'
   return (
@@ -76,6 +78,9 @@ export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator'
           {item.parent && <span>for {item.parent}</span>}
           {item.loops > 0 && <span>sent back {item.loops}×</span>}
           {item.verdict && <span>{item.verdict.replace('_', ' ')}</span>}
+          {awaitingApproval && (
+            <span className="rounded bg-muted px-1.5 text-foreground" data-testid="process-item-awaiting-approval" title={`Gate ${awaitingApproval}`}>awaiting approval</span>
+          )}
           {interrupt?.kind === 'redirected' && (
             <span className="rounded bg-primary/10 px-1.5 text-primary" data-testid="process-item-redirected" title={interrupt.reason}>redirected by the {leadLabel}</span>
           )}

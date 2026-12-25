@@ -101,6 +101,18 @@ type Deliverer interface {
 	Deliver(ctx context.Context, run *process.Run) (url string, err error)
 }
 
+// Gates is optional: approval gates over the documents roles write (Code
+// Cloud). The driver never reads documents itself.
+type Gates interface {
+	// Prepare reads what a gate sync needs, outside any compare-and-set
+	// (the role's turn is over, so its documents are final), and returns
+	// the change to apply inside the write that finishes the handoff.
+	Prepare(ctx context.Context) func(*process.Run)
+	// SyncIfNeeded raises gates a missed sync left out (a report applied on
+	// recovery, a failed read) before more work starts.
+	SyncIfNeeded(ctx context.Context, run *process.Run)
+}
+
 // Prompts renders the messages and per-turn contracts of a team.
 type Prompts interface {
 	OrchestratorMessage(run *process.Run) string

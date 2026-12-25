@@ -67,6 +67,8 @@ type CodeSessionProcessSummary struct {
 	Total  int    `json:"total"`
 	// Reason says why an interrupted run cannot continue by itself.
 	Reason string `json:"reason,omitempty"`
+	// Gates counts approvals waiting for the user.
+	Gates int `json:"gates,omitempty"`
 }
 
 type codeSessionMeta struct {

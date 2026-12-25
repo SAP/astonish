@@ -10,6 +10,8 @@ export interface ProcessItemRowProps {
   restartedAttempt?: number
   /** The Orchestrator redirected the item's handoff, or is stopping it. */
   interrupt?: AgentItemInterrupt
+  /** The id of the pending approval gate on this item's document, if any. */
+  awaitingApproval?: string
   /** Opens a document in the Files tab (only when the container runs). */
   onOpenFile?: (path: string) => void
 }

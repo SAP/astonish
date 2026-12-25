@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -50,6 +52,78 @@ type CodeProcessPackView struct {
 	Roles   []CodeProcessPackRole `json:"roles"`
 	Kinds   []CodeProcessPackKind `json:"kinds"`
 	Rules   string                `json:"rules"`
+	Gates   []CodeProcessPackGate `json:"gates"`
+}
+
+// CodeProcessPackGate is one approval gate the pack declares.
+type CodeProcessPackGate struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+	Documents   []string `json:"documents"`
+	RiskAtLeast string   `json:"riskAtLeast,omitempty"`
+	Approver    string   `json:"approver,omitempty"`
+	Blocks      []string `json:"blocks"`
+}
+
+// CodeProcessGateDocView is one document of a raised gate. Changed: an
+// approval exists and this document differs from it; New: nothing was
+// approved yet.
+type CodeProcessGateDocView struct {
+	Path    string `json:"path"`
+	Exists  bool   `json:"exists"`
+	Changed bool   `json:"changed,omitempty"`
+	New     bool   `json:"new,omitempty"`
+	// Truncated: the snapshot shows only the start of the document (the
+	// approval still covers the whole file).
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// CodeProcessGateView is a raised approval gate.
+type CodeProcessGateView struct {
+	ID        string                   `json:"id"`
+	Spec      string                   `json:"spec"`
+	Kind      string                   `json:"kind"`
+	KindLabel string                   `json:"kindLabel"`
+	Item      string                   `json:"item,omitempty"`
+	Status    string                   `json:"status"`
+	Reason    string                   `json:"reason"`
+	Approver  string                   `json:"approver"`
+	Blocks    []string                 `json:"blocks"`
+	Documents []CodeProcessGateDocView `json:"documents"`
+	RaisedAt  time.Time                `json:"raisedAt"`
+	DecidedAt *time.Time               `json:"decidedAt,omitempty"`
+	Feedback  string                   `json:"feedback,omitempty"`
+}
+
+func kindStrings(ks []process.KindID) []string {
+	out := make([]string, len(ks))
+	for i, k := range ks {
+		out[i] = string(k)
+	}
+	return out
+}
+
+func codeGateView(run *process.Run, g *process.Gate) CodeProcessGateView {
+	v := CodeProcessGateView{ID: g.ID, Spec: g.Spec, Kind: string(g.Kind), KindLabel: run.Pack.KindLabel(g.Kind), Item: g.Item,
+		Status: string(g.Status), Reason: g.Reason, Approver: g.Approver, Blocks: kindStrings(g.Blocks),
+		Documents: []CodeProcessGateDocView{}, RaisedAt: g.RaisedAt, DecidedAt: g.DecidedAt, Feedback: g.Feedback}
+	approved := map[string]string{}
+	a := run.Approvals[g.Spec]
+	if a != nil {
+		for _, d := range a.Docs {
+			approved[d.Name] = d.Hash
+		}
+	}
+	for _, d := range g.Docs {
+		dv := CodeProcessGateDocView{Path: d.Path, Exists: d.Exists, Truncated: d.Truncated}
+		if a == nil {
+			dv.New = true
+		} else if h, ok := approved[d.Name]; !ok || h != d.Hash {
+			dv.Changed = true
+		}
+		v.Documents = append(v.Documents, dv)
+	}
+	return v
 }
 
 type CodeProcessItemView struct {
@@ -114,32 +188,37 @@ type CodeProcessHandoffView struct {
 }
 
 type CodeProcessRunView struct {
-	ID          string                         `json:"id"`
-	Version     int                            `json:"version"`
-	Pack        CodeProcessPackView            `json:"pack"`
-	Request     string                         `json:"request"`
-	Track       string                         `json:"track"`
-	Flags       []string                       `json:"flags"`
-	Feature     string                         `json:"feature"`
-	FeatureDir  string                         `json:"featureDir"`
-	Branch      string                         `json:"branch,omitempty"`
-	Status      string                         `json:"status"`
-	WaitingUser bool                           `json:"waitingUser"`
-	Items       []CodeProcessItemView          `json:"items"`
-	Roles       map[string]CodeProcessRoleView `json:"roles"`
-	Handoffs    []CodeProcessHandoffView       `json:"handoffs"`
-	LastRefusal *process.RuleError             `json:"lastRefusal,omitempty"`
-	Refusals    []process.RuleError            `json:"refusals"`
-	Inbox       int                            `json:"inbox"`
-	OrchTurns   int                            `json:"orchTurns"`
-	Usage       process.Usage                  `json:"usage"`
-	Error       string                         `json:"error,omitempty"`
-	PRURL       string                         `json:"prUrl,omitempty"`
-	Delivered   bool                           `json:"delivered"`
-	Standalone  bool                           `json:"standalone"`
-	StartedAt   time.Time                      `json:"startedAt"`
-	UpdatedAt   time.Time                      `json:"updatedAt"`
-	FinishedAt  *time.Time                     `json:"finishedAt,omitempty"`
+	ID      string              `json:"id"`
+	Version int                 `json:"version"`
+	Pack    CodeProcessPackView `json:"pack"`
+	// Gates are the raised approval gates (all, in order); PendingGates
+	// counts those waiting for the user; Risk the highest risk reported.
+	Gates        []CodeProcessGateView          `json:"gates"`
+	PendingGates int                            `json:"pendingGates"`
+	Risk         string                         `json:"risk,omitempty"`
+	Request      string                         `json:"request"`
+	Track        string                         `json:"track"`
+	Flags        []string                       `json:"flags"`
+	Feature      string                         `json:"feature"`
+	FeatureDir   string                         `json:"featureDir"`
+	Branch       string                         `json:"branch,omitempty"`
+	Status       string                         `json:"status"`
+	WaitingUser  bool                           `json:"waitingUser"`
+	Items        []CodeProcessItemView          `json:"items"`
+	Roles        map[string]CodeProcessRoleView `json:"roles"`
+	Handoffs     []CodeProcessHandoffView       `json:"handoffs"`
+	LastRefusal  *process.RuleError             `json:"lastRefusal,omitempty"`
+	Refusals     []process.RuleError            `json:"refusals"`
+	Inbox        int                            `json:"inbox"`
+	OrchTurns    int                            `json:"orchTurns"`
+	Usage        process.Usage                  `json:"usage"`
+	Error        string                         `json:"error,omitempty"`
+	PRURL        string                         `json:"prUrl,omitempty"`
+	Delivered    bool                           `json:"delivered"`
+	Standalone   bool                           `json:"standalone"`
+	StartedAt    time.Time                      `json:"startedAt"`
+	UpdatedAt    time.Time                      `json:"updatedAt"`
+	FinishedAt   *time.Time                     `json:"finishedAt,omitempty"`
 	// RecoveredAt / Recoveries: the run was continued after a server
 	// restart. InterruptReason says why an interrupted run cannot continue
 	// by itself.
@@ -212,12 +291,21 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		Inbox: len(run.Inbox), OrchTurns: run.OrchTurns, Usage: run.Usage, Error: run.Error, PRURL: run.PRURL,
 		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
 		RecoveredAt: run.RecoveredAt, Recoveries: run.Recoveries,
+		Gates: []CodeProcessGateView{}, PendingGates: len(run.PendingGates()), Risk: string(run.Risk),
+	}
+	for i := range run.Gates {
+		v.Gates = append(v.Gates, codeGateView(run, &run.Gates[i]))
 	}
 	if run.Status == process.RunInterrupted {
 		v.InterruptReason = run.Error
 	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
-		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack)}
+		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack), Gates: []CodeProcessPackGate{}}
+	for i := range run.Pack.Gates {
+		g := &run.Pack.Gates[i]
+		v.Pack.Gates = append(v.Pack.Gates, CodeProcessPackGate{ID: g.ID, Kind: string(g.Kind), Documents: run.Pack.GateDocs(g),
+			RiskAtLeast: string(g.RiskAtLeast), Approver: g.Approver, Blocks: kindStrings(run.Pack.GateBlocks(g))})
+	}
 	for _, r := range run.Pack.Roles {
 		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description})
 	}
@@ -277,6 +365,8 @@ func registerCodeProcessRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/process/pause", CodeProcessPauseHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/code/sessions/{id}/process/continue", CodeProcessContinueHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/code/sessions/{id}/process/cancel", CodeProcessCancelHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/code/sessions/{id}/process/gates/{gid}", CodeProcessGateGetHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/code/sessions/{id}/process/gates/{gid}", CodeProcessGateDecideHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/code/process/packs", CodeProcessPacksHandler).Methods(http.MethodGet)
 	if codeTestRoutesEnabled() {
 		// Test-only stand-in for the Orchestrator's process_interrupt tool.
@@ -317,6 +407,132 @@ func CodeProcessTestInterruptHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		codeRespondProcess(w, r, c)
 	}
+}
+
+// codeProcessGateFeedbackMax caps the user's request-changes feedback (in
+// characters); the body cap leaves room for 4-byte characters and JSON
+// escaping, so a long feedback gets the "too long" message.
+const (
+	codeProcessGateFeedbackMax = 4000
+	codeProcessGateBodyMax     = 32 << 10
+)
+
+// CodeProcessGateGetHandler handles GET .../process/gates/{gid}: the gate
+// and, per document, its snapshot and the currently approved text.
+func CodeProcessGateGetHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	run, _, err := codeLoadRun(r.Context(), c.ps, c.meta.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var g *process.Gate
+	if run != nil {
+		g = run.Gate(mux.Vars(r)["gid"])
+	}
+	if g == nil {
+		respondError(w, http.StatusNotFound, "unknown gate")
+		return
+	}
+	respondJSON(w, http.StatusOK, codeGateDetail(run, g))
+}
+
+// CodeProcessGateDocDetail is one gated document's snapshot and the
+// currently approved text (empty when nothing was approved).
+type CodeProcessGateDocDetail struct {
+	Path         string `json:"path"`
+	Exists       bool   `json:"exists"`
+	Text         string `json:"text"`
+	ApprovedText string `json:"approvedText"`
+	// Truncated: text (or approvedText) is only the start of the document.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// CodeProcessGateDetail is the body of GET .../process/gates/{gid}.
+type CodeProcessGateDetail struct {
+	Gate      CodeProcessGateView        `json:"gate"`
+	Documents []CodeProcessGateDocDetail `json:"documents"`
+}
+
+func codeGateDetail(run *process.Run, g *process.Gate) CodeProcessGateDetail {
+	approved := map[string]process.GateDoc{}
+	if a := run.Approvals[g.Spec]; a != nil {
+		for _, d := range a.Docs {
+			approved[d.Name] = d
+		}
+	}
+	out := CodeProcessGateDetail{Gate: codeGateView(run, g), Documents: []CodeProcessGateDocDetail{}}
+	for _, d := range g.Docs {
+		a := approved[d.Name]
+		out.Documents = append(out.Documents, CodeProcessGateDocDetail{Path: d.Path, Exists: d.Exists, Text: d.Text, ApprovedText: a.Text,
+			Truncated: d.Truncated || a.Truncated})
+	}
+	return out
+}
+
+// CodeProcessGateDecideHandler handles POST .../process/gates/{gid}: the
+// session owner approves a gate or requests changes with feedback. This is
+// the only way a gate is decided; no tool or model turn reaches it.
+func CodeProcessGateDecideHandler(w http.ResponseWriter, r *http.Request) {
+	c, ok := codeProcessResolve(w, r)
+	if !ok {
+		return
+	}
+	run, status, msg := codeDecideGateRequest(r.Context(), c.ps, c.meta.ID, mux.Vars(r)["gid"], http.MaxBytesReader(w, r.Body, codeProcessGateBodyMax), effectiveUserID(r))
+	if status != http.StatusOK {
+		respondError(w, status, msg)
+		return
+	}
+	// The decision wakes a waiting run. Its driver runs in the container;
+	// when that is stopped, the run stays running until the session is
+	// resumed or the recovery sweep picks it up (as for a user message).
+	if run.Status == process.RunRunning && c.running {
+		codeStartDriver(r, c.meta.ID)
+	}
+	codeRespondProcess(w, r, c)
+}
+
+// codeDecideGateRequest decodes a gate decision and applies it. It returns
+// the updated run and 200, or the HTTP status and message of the refusal.
+func codeDecideGateRequest(ctx context.Context, ps store.CodeProjectStore, sessionID, gateID string, body io.Reader, by string) (*process.Run, int, string) {
+	var req struct {
+		Decision string `json:"decision"`
+		Feedback string `json:"feedback"`
+	}
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		return nil, http.StatusBadRequest, "invalid request body"
+	}
+	approve := false
+	switch req.Decision {
+	case "approve":
+		approve = true
+	case "request_changes":
+	default:
+		return nil, http.StatusBadRequest, "decision must be approve or request_changes"
+	}
+	if utf8.RuneCountInString(req.Feedback) > codeProcessGateFeedbackMax {
+		return nil, http.StatusBadRequest, fmt.Sprintf("feedback is too long (at most %d characters)", codeProcessGateFeedbackMax)
+	}
+	if ps == nil {
+		return nil, http.StatusConflict, "no process run in this session"
+	}
+	run, err := codeOpDecideGate(ctx, ps, sessionID, gateID, approve, req.Feedback, by)
+	switch {
+	case errors.Is(err, process.ErrUnknownGate):
+		return nil, http.StatusNotFound, err.Error()
+	case errors.Is(err, process.ErrGateDecided), errors.Is(err, process.ErrInvalidTransition), errors.Is(err, process.ErrGateItemBusy):
+		return nil, http.StatusConflict, err.Error()
+	case errors.Is(err, process.ErrFeedbackRequired):
+		return nil, http.StatusBadRequest, err.Error()
+	case err != nil:
+		return nil, http.StatusInternalServerError, err.Error()
+	case run == nil:
+		return nil, http.StatusConflict, "no process run in this session"
+	}
+	return run, http.StatusOK, ""
 }
 
 // CodeProcessPacksHandler handles GET /api/code/process/packs: the packs a
@@ -408,6 +624,23 @@ type codeProcessStartRequest struct {
 	// Flags and Script are test-only (scripted runs).
 	Flags  []string        `json:"flags,omitempty"`
 	Script json.RawMessage `json:"script,omitempty"`
+	// Gates "off" ignores the pack's approval gates (test-only, scripted
+	// runs).
+	Gates string `json:"gates,omitempty"`
+}
+
+// codeCheckGatesOption validates the test-only gates option: "off" is
+// accepted only for scripted runs (which need test routes).
+func codeCheckGatesOption(gates string, scripted bool) error {
+	switch {
+	case gates == "":
+		return nil
+	case gates != "off":
+		return errors.New(`gates must be "off" or omitted`)
+	case !scripted:
+		return errors.New("gates:off requires a scripted run")
+	}
+	return nil
 }
 
 // codeResolvePack picks the pack: the request's id, then the project's,
@@ -446,6 +679,10 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if !scripted && (len(req.Flags) > 0 || len(req.Script) > 0) {
 		respondError(w, http.StatusBadRequest, "flags and script are only accepted for scripted runs")
+		return
+	}
+	if err := codeCheckGatesOption(req.Gates, scripted); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if c.ps == nil {
@@ -564,6 +801,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
 	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
+	run.GatesOff = req.Gates == "off"
 	run.OrchPending = true
 	// The owner lets a server continue the run after its pod died
 	// (code_process_recover.go).
@@ -860,7 +1098,8 @@ func codeSessionProcessSummary(ctx context.Context, ps store.CodeProjectStore, s
 	if err != nil || run == nil || run.Status.Terminal() {
 		return nil
 	}
-	sum := &CodeSessionProcessSummary{Status: string(codeEffectiveStatus(run, rec, time.Now())), Open: run.OpenItems(), Total: len(run.Items)}
+	sum := &CodeSessionProcessSummary{Status: string(codeEffectiveStatus(run, rec, time.Now())), Open: run.OpenItems(), Total: len(run.Items),
+		Gates: len(run.PendingGates())}
 	if run.Status == process.RunInterrupted {
 		sum.Reason = run.Error
 	}

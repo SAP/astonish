@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -288,7 +289,12 @@ type codeProcessEnv struct {
 	sessionID string
 	project   *store.CodeProject // nil for a standalone session
 	// read/write/appendLine access workspace-relative files.
-	read       func(ctx context.Context, rel string) (string, bool)
+	read func(ctx context.Context, rel string) (string, bool)
+	// readDoc reads a gated document: its head (up to 64 KiB), the hash
+	// and size of the whole file, and an error when the read itself failed
+	// (a missing file is DocState{Exists: false}, not an error). When nil,
+	// read is used (tests).
+	readDoc    func(ctx context.Context, rel string) (process.DocState, error)
 	write      func(ctx context.Context, rel, content string) error
 	appendLine func(ctx context.Context, rel, line string) error
 	turn       func(spec codeTurnSpec) codeTurnResult
@@ -411,6 +417,22 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 	ws := codeWorkspace(pool)
 	env := &codeProcessEnv{ps: ps, sessionID: sessionID, project: codeBoundProject(r, sessionID)}
 	agentWorkspaceIO(env, backend, ws, sessionID)
+	abs := func(rel string) string { return strings.TrimRight(ws, "/") + "/" + strings.TrimLeft(rel, "/") }
+	env.readDoc = func(ctx context.Context, rel string) (process.DocState, error) {
+		// Line 1: "<size> <sha256>" of the whole file, then its head.
+		script := "exec 2>/dev/null; f=" + shellQuote(abs(rel)) + `; [ -f "$f" ] || exit 3; s=$(wc -c < "$f") || exit 4; ` +
+			`h=$(sha256sum "$f" || shasum -a 256 "$f") || exit 4; printf '%s %s\n' $s "${h%% *}"; head -c 65536 "$f"`
+		out, code, err := codeExecScript(ctx, backend, sessionID, script)
+		switch {
+		case err != nil:
+			return process.DocState{}, err
+		case code == 3:
+			return process.DocState{}, nil
+		case code != 0:
+			return process.DocState{}, fmt.Errorf("read %s: exit %d", rel, code)
+		}
+		return codeParseDocRead(out)
+	}
 	env.turn = func(spec codeTurnSpec) codeTurnResult { return codeRunTurn(tc, spec) }
 	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
 		return codeEnsureRoleSession(r, sessionID, role, existing)
@@ -653,6 +675,98 @@ func codeStartDriver(r *http.Request, sessionID string) bool {
 	return true
 }
 
+// codeGateDocs is the result of reading a run's gated documents: none
+// needed (the run has no gates), read, or failed (the read itself failed;
+// the gates are synced later instead of treating the document as missing).
+type codeGateDocs struct {
+	needed bool
+	docs   map[string]process.DocState
+	err    error
+}
+
+// codeSyncGates syncs cur's gates with docs read before the
+// compare-and-set, or marks a sync due when they could not be read.
+func codeSyncGates(cur *process.Run, d codeGateDocs) {
+	switch {
+	case cur.GatesOff || len(cur.Pack.Gates) == 0:
+	case !d.needed || d.err != nil:
+		cur.GateSyncDue = true
+	default:
+		cur.SyncGates(d.docs, time.Now())
+	}
+}
+
+// codeParseDocRead parses readDoc's output: "<size> <sha256>\n<head>".
+func codeParseDocRead(out string) (process.DocState, error) {
+	line, text, ok := strings.Cut(out, "\n")
+	f := strings.Fields(line)
+	if !ok || len(f) != 2 || len(f[1]) < 16 {
+		return process.DocState{}, errors.New("unreadable document header")
+	}
+	size, err := strconv.ParseInt(f[0], 10, 64)
+	if err != nil {
+		return process.DocState{}, fmt.Errorf("document size: %w", err)
+	}
+	return process.DocState{Exists: true, Text: text, Hash: strings.ToLower(f[1][:16]), Size: size}, nil
+}
+
+// readGateDocs reads the documents the run's gates review from the feature
+// folder (needed false when the run has no gates).
+func (e *codeProcessEnv) readGateDocs(ctx context.Context, run *process.Run) codeGateDocs {
+	if run == nil || run.GatesOff || len(run.Pack.Gates) == 0 {
+		return codeGateDocs{}
+	}
+	out := codeGateDocs{needed: true, docs: map[string]process.DocState{}}
+	for _, name := range run.GateDocNames() {
+		rel := run.FeatureDir + "/" + name
+		switch {
+		case e.readDoc != nil:
+			st, err := e.readDoc(ctx, rel)
+			if err != nil {
+				slog.Warn("code process: gated document read failed", "session", e.sessionID, "path", rel, "error", err)
+				return codeGateDocs{needed: true, err: err}
+			}
+			out.docs[name] = st
+		case e.read != nil:
+			text, ok := e.read(ctx, rel)
+			out.docs[name] = process.DocState{Exists: ok, Text: text}
+		default:
+			return codeGateDocs{needed: true, err: errors.New("no workspace reader")}
+		}
+	}
+	return out
+}
+
+// gateDocsNow loads the run and reads its gated documents (outside the
+// compare-and-set: the role's turn is over, so they are final).
+func (e *codeProcessEnv) gateDocsNow(ctx context.Context) codeGateDocs {
+	run, err := e.loadRun(context.WithoutCancel(ctx))
+	if err != nil {
+		return codeGateDocs{needed: true, err: err}
+	}
+	return e.readGateDocs(context.WithoutCancel(ctx), run)
+}
+
+// syncGatesIfNeeded raises the gates a missed sync left out (a report
+// applied on recovery, a failed read) before more work starts. A failed
+// read leaves the sync due for the next pass.
+func (e *codeProcessEnv) syncGatesIfNeeded(ctx context.Context, run *process.Run) {
+	if !run.GateSyncNeeded() {
+		return
+	}
+	d := e.readGateDocs(context.WithoutCancel(ctx), run)
+	if d.err != nil {
+		return
+	}
+	_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
+		if !cur.Status.Open() || !cur.GateSyncNeeded() {
+			return false, nil
+		}
+		codeSyncGates(cur, d)
+		return true, nil
+	})
+}
+
 // --- prompts -----------------------------------------------------------------
 
 // codeOrchestratorSystemContext is the Orchestrator's per-turn contract,
@@ -673,7 +787,8 @@ func codeOrchestratorSystemContext(run *process.Run) string {
 	b.WriteString("\n\nUse process_create_items, process_assign, process_status, process_cancel_items, process_interrupt and process_deliver. " +
 		"Handoffs interrupted by a server restart re-run by themselves; never assign their items again. " +
 		"You alone talk to the user and to the agents. Never do an agent's work yourself: do not write the documents or the code. " +
-		"After you assign work, end your turn; you are woken with the agents' reports.")
+		"After you assign work, end your turn; you are woken with the agents' reports. " +
+		"Approval gates are decided only by the user on the approval card; you cannot approve and a chat message is not an approval.")
 	return b.String()
 }
 
@@ -803,6 +918,25 @@ func codeRedirectNote(reason string) string {
 		". The workspace still holds what you changed; check it (git status), keep what fits and continue from there. End with role_report."
 }
 
+// codeGateFeedbackNote opens the handoff message of a re-run the user's
+// "request changes" at an approval gate queued.
+func codeGateFeedbackNote(run *process.Run, h *process.Handoff) string {
+	var docs []string
+	for _, id := range h.Items {
+		if it := run.Item(id); it != nil {
+			if k := run.Pack.Kind(it.Kind); k != nil && k.Produces != "" {
+				docs = append(docs, run.FeatureDir+"/"+k.Produces)
+			}
+		}
+	}
+	what := "your documents"
+	if len(docs) > 0 {
+		what = strings.Join(docs, ", ")
+	}
+	return "**Changes requested by the user (gate " + h.Gate + "):** " + strings.TrimSpace(h.GateFeedback) +
+		"\n\nRevise " + what + " accordingly and keep what was not questioned. End with role_report."
+}
+
 // codeInterruptedNote opens the handoff message of a handoff whose previous
 // attempt was cut off by a server restart.
 const codeInterruptedNote = "**Note:** your previous attempt at this handoff was interrupted by a server restart. " +
@@ -818,6 +952,8 @@ func codeHandoffMessage(run *process.Run, h *process.Handoff) string {
 func teamHandoffMessage(run *process.Run, h *process.Handoff, redirectNote func(string) string, interruptedNote string) string {
 	var b strings.Builder
 	switch {
+	case h.GateFeedback != "":
+		b.WriteString(codeGateFeedbackNote(run, h) + "\n\n")
 	case h.Redirect != "":
 		b.WriteString(redirectNote(h.Redirect) + "\n\n")
 	case h.Interrupted:

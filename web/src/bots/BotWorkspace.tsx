@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, deleteBot, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { BOT_APP, botAttachmentMessage, deleteBot, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
 import { tabRolesFromRun } from '@/agents/types'
@@ -17,6 +17,7 @@ import BotIdentityPanel from './BotIdentityPanel'
 import BotRoutinesPanel from './BotRoutinesPanel'
 import BotTeamPanel from './BotTeamPanel'
 import { BOT_LEAD_LABEL, BotPanelTab, fromBotTeam, openItemCount } from './agentView'
+import useBotAttachments from './useBotAttachments'
 import useBotLive from './useBotLive'
 
 export interface BotWorkspaceProps {
@@ -94,10 +95,27 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     }
   }
 
-  const send = () => {
-    if (viewingRole || !input.trim()) return
+  const attachments = useBotAttachments(bot.id)
+  const [filesRefresh, setFilesRefresh] = useState(0)
+  const send = async () => {
+    if (viewingRole || attachments.uploading) return
+    const text = input
+    if (!text.trim() && attachments.files.length === 0) return
+    let message = text
+    if (attachments.files.length > 0) {
+      // Upload into the Bot's computer first (this also resumes a paused
+      // Bot), then tell the Employee where the files are.
+      let uploads
+      try {
+        uploads = await attachments.uploadAll()
+      } catch {
+        return // the composer shows the error; text and the remaining files stay
+      }
+      message = botAttachmentMessage(text, uploads)
+      setFilesRefresh(n => n + 1)
+    }
     // Sending to a paused Bot resumes it on the server.
-    chat.send(input, NO_OPTS)
+    chat.send(message, NO_OPTS)
     setInput('')
     if (paused) window.setTimeout(live.reloadBot, 500)
   }
@@ -111,7 +129,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
       <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
     ) },
     { id: BotPanelTab.Files, label: 'Files', render: () => (
-      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={0} list={listBotFiles} read={readBotFile} />
+      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFile} />
     ) },
     { id: BotPanelTab.Routines, label: 'Routines', render: () => (
       <BotRoutinesPanel botId={bot.id} botName={bot.name} visible={panelTab === BotPanelTab.Routines} />
@@ -185,7 +203,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
           botName={bot.name}
           value={input}
           onChange={setInput}
-          onSend={send}
+          onSend={() => { void send() }}
           onStop={chat.stop}
           streaming={chat.isStreaming}
           readOnly={viewingRole}
@@ -193,6 +211,11 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
           resuming={busy === 'resume'}
           onResume={() => { void lifecycle('resume') }}
           disabled={starting}
+          files={attachments.files}
+          onAddFiles={attachments.add}
+          onRemoveFile={attachments.remove}
+          uploadProgress={attachments.progress}
+          uploadError={attachments.error}
         />
       )}
       panelTabs={panelTabs}

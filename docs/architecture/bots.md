@@ -22,6 +22,17 @@ Personal Bots live in the user's personal store; team Bots in the team store (`s
 
 An idle Bot's container pauses like a Code Cloud session (`CodeCloudIdleSweep` includes `astonish_bot` main sessions; a running driver or turn keeps it awake). The next message (a chat turn, a routine run or `POST .../resume`) starts it again; data is kept.
 
+## Attached files
+
+The Bot composer accepts files by paste, drag and drop or the paperclip button (at most 20 per message, 100 MB each). On send, each file is uploaded with `POST /api/studio/bots/{id}/files/upload?name=` (raw body, `Content-Type` of the file) before the chat turn starts:
+
+- The handler resumes an idle-paused container (`botEnsureContainer`), pushes the body to a temp path (`PushFile`) and moves it to `<workspace>/uploads/<name>`. The name is reduced to one path element; an existing name gets ` (2)`, ` (3)`… so nothing is overwritten.
+- A `.zip` (by name or `application/zip`) is also extracted into `uploads/<base>/` with `unzip` (or `python3 -m zipfile`). `extract=0` keeps it packed. A failed extraction keeps the zip, removes the partial folder and reports `extractError`.
+- The files live in the Bot's retained container, so they stay in its Files tab across pauses, resumes and daemon restarts, and specialists (whose role sessions share the container) read the same paths.
+- The client then sends the user's text plus the absolute paths (and the extracted folder) to the Employee as an ordinary message. The per-turn Bot context says where uploads land. Nothing is sent inline to the model, so large files and zips cost no tokens until a tool reads them.
+
+A failed upload keeps the draft and the files that were not uploaded yet, and shows the error in the composer; no turn is sent.
+
 ## The Employee
 
 The user talks to the Employee with ordinary `POST /api/studio/chat {appName: "astonish_bot", sessionId}` turns. For a Bot main session the chat handler:
@@ -94,6 +105,7 @@ Example: a support Bot investigates a customer report, then calls `code_request{
 | `POST /api/studio/bots/{id}/team/{pause,continue,cancel}` | Team run lifecycle |
 | `GET /api/studio/bots/{id}/team/roles/{role}/history` | The role session id (its transcript is read through the session API) |
 | `GET /api/studio/bots/{id}/files[/content]` | The Bot's workspace (listing, capped text preview) |
+| `POST /api/studio/bots/{id}/files/upload?name=[&extract=0]` | Store one attached file in `uploads/` (zip also extracted); returns `{path, relPath, size, extractedTo, extractedRelPath, extractedFiles, extractError}` |
 | `.../routines`, `.../routines/{rid}/{test,pause,resume}` | Routines |
 
 Test routes only (`ASTONISH_CODE_TEST_ROUTES=1`): scripted Bots (`scripted`, `script` on create; script ops add `reply`, `propose_role`, `bot_handoff` and `code_request`), `POST .../team/_input`, `POST .../team/_proposal`, `POST .../team/_handoff` and `POST .../routines/_create`.
@@ -107,6 +119,7 @@ Test routes only (`ASTONISH_CODE_TEST_ROUTES=1`): scripted Bots (`scripted`, `sc
 ## Tests
 
 - `pkg/api/bot_team_test.go`: creation, the proposal and approval flow through delivery, an Employee answer while a specialist works, tool-group restriction, recovery after a crash, role-session refusal, scope isolation, routines, and the shared workspace helper leaving Code Cloud unchanged.
+- `pkg/api/bot_uploads_test.go`: name sanitising, the in-container store/extract script run on the host (unique names, zip extraction, broken zip, shell metacharacters), and the upload handler (owner-only, pushes into the Bot's container).
 - `pkg/api/bot_team_bridge_test.go`: handoff scope refusal, reply closing the item, hop and repeat limits, `code_request` starting a Factory run, missing secrets refused, Code delivery notifying the Bot.
 - `pkg/daemon/bot_team_recover_test.go`: the sweep across personal and team scopes.
-- `tests/botteamsmoke` (`bash tests/botteamsmoke/run.sh team restart routine idle ui handoff code-bridge`): a throwaway daemon with scripted turns. `ui` drives the Bots workspace in headless Chrome; `handoff` runs two Bots end to end; `code-bridge` imports a project from the fake GitHub, and a Bot's `code_request` produces a delivered Factory run whose PR link reaches the Bot. `run-k8s.sh` runs the `team` stage on the local Kubernetes stack.
+- `tests/botteamsmoke` (`bash tests/botteamsmoke/run.sh team restart routine idle ui handoff code-bridge upload`): a throwaway daemon with scripted turns. `upload` stores a file and a zip in a Bot's computer, checks they survive pause and resume, and attaches a zip in the browser composer. `ui` drives the Bots workspace in headless Chrome; `handoff` runs two Bots end to end; `code-bridge` imports a project from the fake GitHub, and a Bot's `code_request` produces a delivered Factory run whose PR link reaches the Bot. `run-k8s.sh` runs the `team` stage on the local Kubernetes stack.

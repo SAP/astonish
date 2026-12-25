@@ -52,6 +52,12 @@ func limitForPath(path, method string) int64 {
 		return pptxImportMaxBody
 	}
 
+	// Bot uploads stream one file into the Bot's container; the handler
+	// enforces botUploadMaxBytes itself.
+	if strings.HasPrefix(path, "/api/studio/bots/") && strings.HasSuffix(path, "/files/upload") {
+		return botUploadMaxBytes
+	}
+
 	// Large-payload endpoints (file uploads, app saves, sandbox templates).
 	largeEndpoints := []string{
 		"/api/studio/apps",        // Visual app YAML can be large

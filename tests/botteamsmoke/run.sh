@@ -6,7 +6,7 @@
 # instead of its own. Turns are scripted (no model).
 #
 # Usage: bash tests/botteamsmoke/run.sh <stages|all>
-#   stages: team restart routine idle ui handoff code-bridge
+#   stages: team restart routine idle ui handoff code-bridge upload
 #   ASTONISH_CC_PORT  port for the throwaway daemon (default 9494)
 set -euo pipefail
 # Stages may be given comma-separated or as separate arguments.

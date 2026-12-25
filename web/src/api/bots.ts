@@ -287,3 +287,53 @@ export function botTeamLine(team?: BotTeamSummary): string {
   if (team.status === 'interrupted') parts.push('interrupted')
   return parts.join(' · ')
 }
+
+/** One file saved in the Bot's computer (uploads folder). */
+export interface BotUploadResult {
+  name: string
+  /** Absolute path inside the Bot's container. */
+  path: string
+  /** Path relative to the workspace (as the Files tab shows it). */
+  relPath: string
+  size: number
+  extractedTo?: string
+  extractedRelPath?: string
+  extractedFiles?: number
+  extractError?: string
+}
+
+/** Largest file the Bot upload accepts (matches the server cap). */
+export const BOT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
+
+/**
+ * Uploads one file into the Bot's computer (`uploads/` in its workspace).
+ * A .zip is also extracted into a folder next to it unless extract is false.
+ */
+export async function uploadBotFile(id: string, file: File, opts: { extract?: boolean; signal?: AbortSignal } = {}): Promise<BotUploadResult> {
+  const query = new URLSearchParams({ name: file.name || 'pasted-file' })
+  if (opts.extract === false) query.set('extract', '0')
+  const response = await teamFetch(`${botPath(id, '/files/upload')}?${query.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+    signal: opts.signal,
+  })
+  return json<BotUploadResult>(response)
+}
+
+/**
+ * The message sent to the Employee for attached files: the user's text plus
+ * the paths of the files in the Bot's computer.
+ */
+export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): string {
+  const body = text.trim()
+  if (uploads.length === 0) return body
+  const lines = uploads.map(u => {
+    let line = `- ${u.path}`
+    if (u.extractedTo) line += ` (zip extracted to ${u.extractedTo}, ${u.extractedFiles ?? 0} files)`
+    else if (u.extractError) line += ` (could not extract: ${u.extractError})`
+    return line
+  })
+  const head = uploads.length === 1 ? 'I attached a file. It is saved in your computer at:' : `I attached ${uploads.length} files. They are saved in your computer at:`
+  return `${body || 'Please take a look at the attached files.'}\n\n${head}\n${lines.join('\n')}`
+}

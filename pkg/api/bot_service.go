@@ -668,6 +668,7 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/resume", BotResumeHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/files", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/{action:content}", BotFilesHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
 	registerBotRoutineRoutes(router)
 }

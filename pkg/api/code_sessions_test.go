@@ -125,7 +125,9 @@ func TestCodeSessionCreateListDelete(t *testing.T) {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body.String())
 	}
 	s := decodeCodeSession(t, rec)
-	if s.Status != CodeSessionStarting || s.Startup == nil {
+	// Provisioning starts in the background; on the mock backend it can
+	// finish before the response is built, so running is also valid here.
+	if (s.Status != CodeSessionStarting && s.Status != CodeSessionRunning) || s.Startup == nil {
 		t.Fatalf("create should return a starting session: %+v", s)
 	}
 	waitCodeSessionReady(t, env, s.ID)

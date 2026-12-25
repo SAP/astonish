@@ -137,6 +137,12 @@ type ChatRunner struct {
 	completionMu sync.RWMutex
 	lifecycle    *studioChatLifecycle
 	completion   ChatCompletion
+	// pendingToolErr holds tool errors not yet followed by another model
+	// step (guarded by completionMu). Completion reports it only when the
+	// turn ended on it.
+	pendingToolErr error
+	// unattended is set for server-started turns with no user to answer prompts.
+	unattended bool
 
 	// Code Cloud per-turn prompt state (set before Run).
 	graphPlanMode       bool
@@ -191,7 +197,41 @@ func (cr *ChatRunner) SetEventSink(sink func(context.Context, ChatEvent) error) 
 func (cr *ChatRunner) Completion() ChatCompletion {
 	cr.completionMu.RLock()
 	defer cr.completionMu.RUnlock()
-	return cr.completion
+	c := cr.completion
+	if cr.pendingToolErr != nil {
+		c.Err = errors.Join(c.Err, cr.pendingToolErr)
+	}
+	return c
+}
+
+// MarkUnattended records that no user is attached to this turn (a server-
+// started Bot or Code Cloud turn). Such turns never stop to wait for a
+// network-approval prompt; the tool error stays visible to the model.
+func (cr *ChatRunner) MarkUnattended() { cr.unattended = true }
+
+// promptNetworkDenial reports whether a detected network denial should stop
+// the turn and prompt the user. Unattended turns and loopback-only failures
+// (which the egress policy cannot block) never prompt.
+func (cr *ChatRunner) promptNetworkDenial(tool string, denials []map[string]any) bool {
+	kept := dropLoopbackDenials(denials)
+	if cr.unattended || len(kept) == 0 {
+		slog.Info("network denial not prompted", "session", cr.SessionID, "tool", tool,
+			"unattended", cr.unattended, "denials", len(denials), "non_loopback", len(kept))
+		return false
+	}
+	return true
+}
+
+// dropLoopbackDenials removes denials for loopback hosts.
+func dropLoopbackDenials(denials []map[string]any) []map[string]any {
+	var kept []map[string]any
+	for _, d := range denials {
+		if host, _ := d["host"].(string); netpolicy.IsLoopbackHost(host) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
 }
 
 func (cr *ChatRunner) recordRunError(err error) {
@@ -223,6 +263,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 	}
 	var text strings.Builder
 	toolPart := false
+	var turnToolErr error
 	for _, part := range content.Parts {
 		if part == nil {
 			continue
@@ -256,7 +297,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				cr.completion.Blocked = true
 			case agent.ProgressiveStateExecutionError, agent.ProgressiveStateContextRequired, agent.ProgressiveStateContextStale:
 				if !recoverableReadFailure {
-					cr.completion.Err = errors.Join(cr.completion.Err, fmt.Errorf("tool did not complete: %s", state))
+					turnToolErr = errors.Join(turnToolErr, fmt.Errorf("tool did not complete: %s", state))
 				}
 			}
 			if failure, ok := result["error"]; !recoverableReadFailure && ok && failure != nil && failure != "" {
@@ -269,9 +310,17 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				} else {
 					toolErr = fmt.Errorf("tool execution failed: %v", failure)
 				}
-				cr.completion.Err = errors.Join(cr.completion.Err, toolErr)
+				turnToolErr = errors.Join(turnToolErr, toolErr)
 			}
 		}
+	}
+	if content.Role == "model" && (toolPart || strings.TrimSpace(text.String()) != "") {
+		// The model took another step after the failed tool: it saw the
+		// error and recovered, so the error no longer ends the turn.
+		cr.pendingToolErr = nil
+	}
+	if turnToolErr != nil {
+		cr.pendingToolErr = errors.Join(cr.pendingToolErr, turnToolErr)
 	}
 	if content.Role == "model" {
 		cr.completion.Final = !toolPart && strings.TrimSpace(text.String()) != ""
@@ -1369,8 +1418,8 @@ runLoop:
 								denials = extractDenialsFromShellCommand(cr.pendingShellCommand(part.FunctionResponse.ID, toolName))
 							}
 							if len(denials) > 0 {
-								denials = cr.filterDenialsByPolicy(denials)
-								if len(denials) > 0 {
+								denials = cr.filterDenialsByPolicy(dropLoopbackDenials(denials))
+								if len(denials) > 0 && cr.promptNetworkDenial(toolName, denials) {
 									cr.emitEvent("network_denial_hint", map[string]any{
 										"session_id": cr.SessionID,
 										"denials":    denials,
@@ -1400,8 +1449,8 @@ runLoop:
 							}
 							denials := extractDenialFromToolError(resp, fallbackURL)
 							if len(denials) > 0 {
-								denials = cr.filterDenialsByPolicy(denials)
-								if len(denials) > 0 {
+								denials = cr.filterDenialsByPolicy(dropLoopbackDenials(denials))
+								if len(denials) > 0 && cr.promptNetworkDenial(toolName, denials) {
 									cr.emitEvent("network_denial_hint", map[string]any{
 										"session_id": cr.SessionID,
 										"denials":    denials,

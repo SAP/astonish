@@ -209,7 +209,9 @@ func runCodeTurn(tc codeTurnContext, spec codeTurnSpec) codeTurnResult {
 		mu     sync.Mutex
 		runner *ChatRunner
 	)
-	ctx := tc.ctx
+	// Every runCodeTurn turn is server-started: no user is attached to
+	// answer prompts (network approval) while it runs.
+	ctx := withCodeServerTurn(tc.ctx)
 	if spec.MainSessionID != "" {
 		ctx = withCodeTurnRole(ctx, codeTurnRole{Main: spec.MainSessionID, Role: spec.Role, Handoff: spec.Handoff, Attempt: spec.Attempt, ToolGroups: append([]string(nil), spec.ToolGroups...)})
 	}

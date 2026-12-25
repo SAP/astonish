@@ -363,6 +363,9 @@ type StudioChatRuntimeRequest struct {
 	// ToolGroups restricts an agent-team role turn to these tool groups
 	// (process.ToolGroup names); nil means no restriction.
 	ToolGroups []string
+	// OwnerSessionID is the session that owns the sandbox container when this
+	// is an agent-team role turn running in its own session (empty otherwise).
+	OwnerSessionID string
 }
 
 type StudioChatRuntime struct {
@@ -1282,6 +1285,9 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Launch background runner — the agent runs independently of this HTTP request.
 	runner := newChatRunner(sessionID, userID, effectiveApp, isNew)
+	if codeServerTurnFrom(r.Context()) {
+		runner.MarkUnattended()
+	}
 	principalCtx, principalErr := execution.WithPrincipal(runner.ctx, principal)
 	if principalErr != nil {
 		SendErrorSSE(w, flusher, "Failed to establish execution identity")
@@ -1616,8 +1622,9 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
 			NativeTools: append(codeCloudNativeTools(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID), &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
 				botNativeTools(r, botSession, sessionID)...),
-			Secrets:    codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID)),
-			ToolGroups: agentTurnToolGroups(r, botSession),
+			Secrets:        codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID)),
+			ToolGroups:     agentTurnToolGroups(r, botSession),
+			OwnerSessionID: codeTurnOwnerSessionID(r.Context(), sessionID),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup

@@ -122,7 +122,7 @@ func TestSAPAnthropicParallelToolCallsWire(t *testing.T) {
 							t.Errorf("unexpected field %s", key)
 						}
 					}
-					if payload["anthropic_version"] != "bedrock-2023-05-31" || payload["system"] != "system" || payload["max_tokens"] != float64(64000) {
+					if payload["anthropic_version"] != "bedrock-2023-05-31" || !reflect.DeepEqual(payload["system"], []any{map[string]any{"type": "text", "text": "system", "cache_control": map[string]any{"type": "ephemeral"}}}) || payload["max_tokens"] != float64(64000) {
 						t.Errorf("lost request fields: %v", payload)
 					}
 					for _, err := range p.GenerateContent(ctx, ordinary, stream) {

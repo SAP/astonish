@@ -190,6 +190,9 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 	if isProtectedPath(args.Path) {
 		return ReadFileResult{}, fmt.Errorf("access denied: this file is part of the credential store and cannot be read")
 	}
+	if err := refuseBinaryFile(args.Path); err != nil {
+		return ReadFileResult{}, err
+	}
 
 	// Determine offset and limit
 	offset := 1
@@ -356,6 +359,57 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 		Range:      rangeStr,
 		Truncated:  truncated,
 	}, nil
+}
+
+// readFileBinarySampleBytes is how much of a file read_file inspects to decide
+// whether it is text.
+const readFileBinarySampleBytes = 8192
+
+// refuseBinaryFile returns an error when path is a regular file whose leading
+// sample contains a NUL byte or is not valid UTF-8. Missing files, directories
+// and empty files return nil so the normal read path keeps its behavior.
+func refuseBinaryFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	buf := make([]byte, readFileBinarySampleBytes)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return nil
+	}
+	if !looksBinary(buf[:n], n == readFileBinarySampleBytes) {
+		return nil
+	}
+	ext := filepath.Ext(path)
+	if ext == "" {
+		ext = "no extension"
+	}
+	return fmt.Errorf("%s is a binary file (%s, %d bytes); read_file only returns text. Use read_pdf for PDFs, shell tools (file, unzip -l, ffprobe, python) to inspect it, or the browser to view an image", path, ext, info.Size())
+}
+
+// looksBinary reports whether sample is not text. When the sample was cut at
+// the sample limit, an incomplete rune at its end is tolerated.
+func looksBinary(sample []byte, cut bool) bool {
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	if utf8.Valid(sample) {
+		return false
+	}
+	if cut {
+		for trim := 1; trim <= 3 && trim < len(sample); trim++ {
+			if utf8.Valid(sample[:len(sample)-trim]) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // --- Load File Tool ---

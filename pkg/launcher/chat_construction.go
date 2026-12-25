@@ -163,6 +163,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		cfg.CodeMode, cfg.SandboxedCode = cloud, cloud
 		cfg.RetainedSession = bot
 		cfg.ToolGroups = append([]string(nil), req.ToolGroups...)
+		cfg.OwnerSessionID = req.OwnerSessionID
 		cfg.DebugMode, cfg.AutoApprove = req.Debug, req.AutoApprove
 		cfg.ProviderName, cfg.ModelName = req.ProviderName, req.ModelName
 		cfg.SessionService = req.SessionService
@@ -486,6 +487,18 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 
 // prepareScopedChatBrowser owns only the request's CDP connection and handoff.
 // The supplied backend/pool remain borrowed; construction never starts compute.
+// aliasScopedBrowserOwner makes a role turn's per-turn browser manager resolve
+// its session to the session that owns the sandbox container (the Bot or Code
+// Cloud main session), mirroring the role alias on the sandbox pool. It
+// returns the accepted owner id, or sessionID when there is no distinct owner.
+func aliasScopedBrowserOwner(mgr *browser.Manager, owner, sessionID string) string {
+	if owner == "" || owner == sessionID {
+		return sessionID
+	}
+	mgr.AliasSession(sessionID, owner)
+	return owner
+}
+
 func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessionID string, r *ChatCatalogResources, inputs *chatruntime.Inputs) (func(), error) {
 	if sessionID == "" || r.Pool == nil || r.Backend == nil || inputs == nil {
 		return nil, fmt.Errorf("scoped browser requires session, backend and pool")
@@ -497,6 +510,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 	mgr := browser.NewManager(browserConfigFromApp(cfg.AppConfig))
 	mgr.SandboxEnabled, mgr.ScopedHandoff = true, true
 	mgr.SetSessionID(sessionID)
+	owner := aliasScopedBrowserOwner(mgr, cfg.OwnerSessionID, sessionID)
 	if !sandbox.WireBackendBrowserManager(mgr, r.Backend, r.SessionRegistry, r.Pool, nil) {
 		// OpenShell transport is explicitly provided by bootstrap. Copy only
 		// transport callbacks, never its mutable manager, artifacts or handoff.
@@ -519,7 +533,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 	ctx, cancelLifetime := context.WithCancel(ctx)
 	ensureReady := mgr.ContainerEnsureReadyFunc
 	mgr.ContainerEnsureReadyFunc = func(call context.Context, id string) error {
-		if id != sessionID {
+		if id != sessionID && id != owner {
 			return fmt.Errorf("browser session mismatch")
 		}
 		if err := ctx.Err(); err != nil {
@@ -545,7 +559,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		if err := call.Err(); err != nil {
 			return nil, err
 		}
-		if id != sessionID {
+		if id != sessionID && id != owner {
 			return nil, fmt.Errorf("browser artifact session mismatch")
 		}
 		if _, ok := execution.PrincipalFromContext(call); !ok {

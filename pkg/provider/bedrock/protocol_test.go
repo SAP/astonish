@@ -410,3 +410,98 @@ func TestConvertRequest_TemperatureOmitted(t *testing.T) {
 		t.Fatal("expected Temperature to be nil")
 	}
 }
+
+func TestApplyPromptCacheMarksToolsSystemLastUser(t *testing.T) {
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{Role: "user", Parts: []*genai.Part{{Text: "first"}}},
+			{Role: "model", Parts: []*genai.Part{{Text: "reply"}}},
+			{Role: "user", Parts: []*genai.Part{{Text: "second"}}},
+		},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: "be helpful"}}},
+			Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{
+				{Name: "alpha", Description: "a"},
+				{Name: "beta", Description: "b"},
+			}}},
+		},
+	}
+	bedrockReq, err := ConvertRequest(req, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyPromptCache(bedrockReq)
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), `"cache_control"`); got != 3 {
+		t.Fatalf("cache_control count = %d, want 3: %s", got, data)
+	}
+	var wire struct {
+		System   []map[string]any `json:"system"`
+		Tools    []map[string]any `json:"tools"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	ephemeral := map[string]any{"type": "ephemeral"}
+	if len(wire.Tools) != 2 || wire.Tools[0]["cache_control"] != nil || !equalJSON(wire.Tools[1]["cache_control"], ephemeral) {
+		t.Fatalf("tools = %v", wire.Tools)
+	}
+	if len(wire.System) != 1 || wire.System[0]["text"] != "be helpful" || !equalJSON(wire.System[0]["cache_control"], ephemeral) {
+		t.Fatalf("system = %v", wire.System)
+	}
+	if bedrockReq.SystemText() != "be helpful" {
+		t.Fatalf("SystemText = %q", bedrockReq.SystemText())
+	}
+	if string(wire.Messages[0].Content) != `"first"` {
+		t.Fatalf("earlier user message changed: %s", wire.Messages[0].Content)
+	}
+	var last []map[string]any
+	if err := json.Unmarshal(wire.Messages[2].Content, &last); err != nil {
+		t.Fatalf("last user content not blocks: %s", wire.Messages[2].Content)
+	}
+	if len(last) != 1 || last[0]["text"] != "second" || !equalJSON(last[0]["cache_control"], ephemeral) {
+		t.Fatalf("last user = %v", last)
+	}
+}
+
+func TestApplyPromptCacheNoToolsNoSystem(t *testing.T) {
+	bedrockReq, err := ConvertRequest(&model.LLMRequest{Contents: []*genai.Content{
+		{Role: "user", Parts: []*genai.Part{{Text: "hello"}}},
+		{Role: "model", Parts: []*genai.Part{{Text: "hi"}}},
+	}}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyPromptCache(bedrockReq)
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), `"cache_control"`); got != 1 {
+		t.Fatalf("cache_control count = %d, want 1: %s", got, data)
+	}
+	if strings.Contains(string(data), `"system"`) || strings.Contains(string(data), `"tools"`) {
+		t.Fatalf("unexpected system/tools: %s", data)
+	}
+	if bedrockReq.SystemText() != "" {
+		t.Fatalf("SystemText = %q", bedrockReq.SystemText())
+	}
+	if bedrockReq.Messages[1].Content != "hi" {
+		t.Fatalf("assistant message changed: %v", bedrockReq.Messages[1].Content)
+	}
+	ApplyPromptCache(&Request{})
+	ApplyPromptCache(nil)
+}
+
+func equalJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}

@@ -13,7 +13,7 @@ case "$arch" in
 amd64)
   run 'grep -q '\''Components:.*universe'\'' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || sed -i '\''/^Components:/ s/$/ universe/'\'' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true'
   run 'apt-get update'
-  run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io'
+  run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io poppler-utils python3-jsonschema'
   run 'apt-get remove -y apparmor'
   run 'set -e
 mkdir -p /etc/apt/keyrings
@@ -96,7 +96,7 @@ chown browser:browser /home/browser/.vnc/xstartup'
 arm64)
   run 'grep -q '\''Components:.*universe'\'' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || sed -i '\''/^Components:/ s/$/ universe/'\'' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true'
   run 'apt-get update'
-  run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io'
+  run 'apt-get install -y git curl wget jq unzip build-essential python3 python3-pip python3-venv ca-certificates gnupg socat ffmpeg ripgrep docker.io poppler-utils python3-jsonschema'
   run 'apt-get remove -y apparmor'
   run 'set -e
 mkdir -p /etc/apt/keyrings

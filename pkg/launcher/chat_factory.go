@@ -91,6 +91,10 @@ type ChatFactoryConfig struct {
 	// browser is bound to this runtime like a Code Cloud session's.
 	RetainedSession bool
 
+	// OwnerSessionID is the session that owns the sandbox container for an
+	// agent-team role turn running in its own session; empty otherwise.
+	OwnerSessionID string
+
 	// ToolGroups restricts a team role turn's tools to these groups
 	// (process.ToolGroup names); nil means no restriction.
 	ToolGroups []string

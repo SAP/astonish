@@ -21,7 +21,7 @@ type Request struct {
 	AnthropicVersion string      `json:"anthropic_version"`
 	MaxTokens        int         `json:"max_tokens"`
 	Messages         []Message   `json:"messages"`
-	System           string      `json:"system,omitempty"`
+	System           any         `json:"system,omitempty"` // string or []ContentBlock
 	Temperature      *float64    `json:"temperature,omitempty"`
 	Tools            []Tool      `json:"tools,omitempty"`
 	ToolChoice       *ToolChoice `json:"tool_choice,omitempty"`
@@ -46,21 +46,97 @@ type Message struct {
 
 // Tool represents a tool definition in Bedrock.
 type Tool struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	InputSchema map[string]interface{} `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  map[string]interface{} `json:"input_schema"`
+	CacheControl *CacheControl          `json:"cache_control,omitempty"`
 }
 
 // ContentBlock represents a block of content in a Bedrock message.
 type ContentBlock struct {
-	Type      string                  `json:"type"`
-	Text      string                  `json:"text,omitempty"`
-	ID        string                  `json:"id,omitempty"`
-	Name      string                  `json:"name,omitempty"`
-	Input     *map[string]interface{} `json:"input,omitempty"` // Pointer so we can control when it's included
-	ToolUseID string                  `json:"tool_use_id,omitempty"`
-	Content   string                  `json:"content,omitempty"`
-	Source    *ImageSource            `json:"source,omitempty"` // For image/document attachments
+	Type         string                  `json:"type"`
+	Text         string                  `json:"text,omitempty"`
+	ID           string                  `json:"id,omitempty"`
+	Name         string                  `json:"name,omitempty"`
+	Input        *map[string]interface{} `json:"input,omitempty"` // Pointer so we can control when it's included
+	ToolUseID    string                  `json:"tool_use_id,omitempty"`
+	Content      string                  `json:"content,omitempty"`
+	Source       *ImageSource            `json:"source,omitempty"` // For image/document attachments
+	CacheControl *CacheControl           `json:"cache_control,omitempty"`
+}
+
+// CacheControl marks an Anthropic prompt-cache breakpoint.
+type CacheControl struct {
+	Type string `json:"type"`
+}
+
+// EphemeralCache is the standard Anthropic prompt-cache breakpoint.
+var EphemeralCache = &CacheControl{Type: "ephemeral"}
+
+// SystemText returns the system prompt text whether System holds a string or
+// a []ContentBlock.
+func (r *Request) SystemText() string {
+	switch system := r.System.(type) {
+	case string:
+		return system
+	case []ContentBlock:
+		var b strings.Builder
+		for _, block := range system {
+			b.WriteString(block.Text)
+		}
+		return b.String()
+	}
+	return ""
+}
+
+// ApplyPromptCache adds at most three Anthropic prompt-cache breakpoints: the
+// last tool definition, the system prompt, and the last block of the last user
+// message. Slices that are modified are copied so the caller's data is not
+// aliased.
+func ApplyPromptCache(r *Request) {
+	if r == nil {
+		return
+	}
+	if n := len(r.Tools); n > 0 {
+		tools := append([]Tool(nil), r.Tools...)
+		tools[n-1].CacheControl = EphemeralCache
+		r.Tools = tools
+	}
+	switch system := r.System.(type) {
+	case string:
+		if system != "" {
+			r.System = []ContentBlock{{Type: "text", Text: system, CacheControl: EphemeralCache}}
+		}
+	case []ContentBlock:
+		if n := len(system); n > 0 {
+			blocks := append([]ContentBlock(nil), system...)
+			blocks[n-1].CacheControl = EphemeralCache
+			r.System = blocks
+		}
+	}
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		if r.Messages[i].Role != "user" {
+			continue
+		}
+		var blocks []ContentBlock
+		switch content := r.Messages[i].Content.(type) {
+		case string:
+			if content == "" {
+				return
+			}
+			blocks = []ContentBlock{{Type: "text", Text: content}}
+		case []ContentBlock:
+			if len(content) == 0 {
+				return
+			}
+			blocks = append([]ContentBlock(nil), content...)
+		default:
+			return
+		}
+		blocks[len(blocks)-1].CacheControl = EphemeralCache
+		r.Messages[i].Content = blocks
+		return
+	}
 }
 
 // ImageSource represents the source data for image/document content blocks in Bedrock.

@@ -543,6 +543,48 @@ func TestStudioChatHTTPScopedRuntimeFactory(t *testing.T) {
 	}
 }
 
+func TestStudioChatHTTPRuntimeErrorMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		err            error
+		wantMsg        string
+		forbiddenSub   string
+	}{
+		{
+			name:         "prior-container-running",
+			err:          fmt.Errorf("acquire compute: %w", sandbox.ErrPriorSessionContainerRunning),
+			wantMsg:      "This session's previous sandbox is still running. Stop it or try again shortly.",
+			forbiddenSub: "acquire compute",
+		},
+		{
+			name:         "unknown-error-stays-generic",
+			err:          errors.New("/internal/secret/path/container-id-12345 failed"),
+			wantMsg:      "Failed to construct scoped Chat runtime",
+			forbiddenSub: "/internal/secret/path",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupScopedChatHTTPAcceptance(t, NewMockLLM(TextTurn("unused")), nil)
+			cm := GetChatManager()
+			if err := cm.ensureReady(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			cm.components.RuntimeFactory = func(ctx context.Context, req StudioChatRuntimeRequest) (*StudioChatRuntime, error) {
+				return nil, tc.err
+			}
+			events := consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{Message: "hello"}, memoryIdentityAdmin))
+			errEvt := assertHasEvent(t, events, "error")
+			got := toString(errEvt.Data["error"])
+			if got != tc.wantMsg {
+				t.Fatalf("SSE error = %q, want %q", got, tc.wantMsg)
+			}
+			if tc.forbiddenSub != "" && strings.Contains(got, tc.forbiddenSub) {
+				t.Fatalf("SSE error leaked raw internal detail %q: %q", tc.forbiddenSub, got)
+			}
+		})
+	}
+}
+
 type apiSkillStore struct {
 	skills               []store.Skill
 	updateValidationErr  error

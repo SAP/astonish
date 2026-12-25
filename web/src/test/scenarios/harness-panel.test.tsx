@@ -35,9 +35,7 @@ describe('Harness Panel Layout', () => {
     })
 
     const chat = within(result.container)
-    // Expanded ordinary-chat sidebar uses the helper default botsUiEnabled=false.
     await waitFor(() => {
-      expect(chat.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
       expect(chat.getByText('Chats', { exact: true })).toBeVisible()
       expect(chat.getByTitle('Hide sidebar')).toBeVisible()
     })
@@ -46,8 +44,7 @@ describe('Harness Panel Layout', () => {
 
     await waitFor(() => {
       expect(result.container.querySelector('[data-testid="harness-panel"]')).toBeTruthy()
-      // Collapsed strip hides Chats and exposes the expand control; Bots stays absent.
-      expect(chat.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
+      // Collapsed strip hides Chats and exposes the expand control.
       expect(chat.queryByText('Chats', { exact: true })).not.toBeInTheDocument()
       expect(chat.queryByTitle('Hide sidebar')).not.toBeInTheDocument()
       expect(chat.getByTitle('Show sidebar')).toBeVisible()

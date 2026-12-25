@@ -1,8 +1,9 @@
 package events
 
 import (
-	"github.com/SAP/astonish/pkg/agent"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/agent"
 )
 
 func TestPlanningRevisionReopensCurrentCardOnlyOnce(t *testing.T) {

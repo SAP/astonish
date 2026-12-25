@@ -25,8 +25,8 @@ roles:
       topic.
 
 kinds:
-  - {id: TASK, label: Task, prefix: TK, owner: generalist, work: true}
-  - {id: REVIEW, label: Review, prefix: RV, owner: generalist, review: true}
+  - {id: TASK, label: Task, prefix: TK, any_owner: true, work: true}
+  - {id: REVIEW, label: Review, prefix: RV, any_owner: true, review: true}
   - {id: QUESTION, label: Question, prefix: QU, clarification: true}
 findings_kind: TASK
 blocked_kind: QUESTION

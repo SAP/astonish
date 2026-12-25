@@ -4,231 +4,680 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"google.golang.org/adk/session"
 
-	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
 
-// botRequestStore consumes middleware identity, never request-supplied actors or
-// tenant IDs. Scope selects a repository, not authorization to its contents.
-func botRequestStore(w http.ResponseWriter, r *http.Request) (store.BotStore, uuid.UUID, bool) {
-	*r = *r.WithContext(WithBotOperationWakeups(r.Context()))
-	p, ok := execution.PrincipalFromContext(r.Context())
-	if !ok || p.Validate() != nil || p.Kind != execution.PrincipalKindUser {
-		http.Error(w, "Authenticated user required", http.StatusUnauthorized)
-		return nil, uuid.Nil, false
-	}
-	actor, err := uuid.Parse(p.Subject)
-	tc := store.TenantContextFrom(r.Context())
-	if err != nil || tc == nil || tc.UserID != p.Subject || tc.OrgSlug != p.OrgSlug || tc.TeamSlug != p.TeamSlug {
-		http.Error(w, "Bot access forbidden", http.StatusForbidden)
-		return nil, uuid.Nil, false
-	}
-	scope := store.BotScopePersonal
-	if values, exists := r.URL.Query()["scope"]; exists {
-		if len(values) != 1 {
-			http.Error(w, "Invalid Bot scope", 400)
-			return nil, uuid.Nil, false
-		}
-		scope = store.BotScope(values[0])
-	}
-	if scope != store.BotScopePersonal && scope != store.BotScopeTeam {
-		http.Error(w, "Invalid Bot scope", 400)
-		return nil, uuid.Nil, false
-	}
-	repo := store.BotStoreFromContext(r.Context(), scope)
-	if repo == nil {
-		http.Error(w, "Bot storage unavailable", http.StatusServiceUnavailable)
-		return nil, uuid.Nil, false
-	}
-	if svc := store.FromContext(r.Context()); svc != nil && svc.BotRunStateNotify != nil && r.Context().Value(botRunDispatchNotifierKey{}) == nil {
-		previous := store.BotRunStateNotifierFromContext(r.Context())
-		notify := svc.BotRunStateNotify
-		ctx := store.WithBotRunStateNotifier(r.Context(), func(c context.Context, state store.BotRunState) {
-			if previous != nil {
-				previous(c, state)
-			}
-			notify(c, state)
-		})
-		*r = *r.WithContext(context.WithValue(ctx, botRunDispatchNotifierKey{}, true))
-	}
-	return repo, actor, true
+// Bots: agent teams on the shared engine (docs/architecture/bots.md).
+//
+// A Bot is an Orchestrator (the Employee) in the Bot's main chat session plus
+// a team pack stored per Bot. The main session (app BotAppName) is bound to
+// a retained sandbox container exactly like a Code Cloud session, without git.
+// Specialists are hidden role sessions aliased to that container. The team run
+// is an AgentRun keyed by the main session id; it lives in the Bot's own
+// scope (personal or team) and is driven by pkg/agentteam.
+
+// BotAppName is the session app namespace of Bot sessions.
+const BotAppName = "astonish_bot"
+
+// IsBotApp reports whether app is the Bot namespace.
+func IsBotApp(app string) bool { return app == BotAppName }
+
+// IsAgentWorkspaceApp reports whether app's sessions run in a retained
+// session container (Code Cloud and Bots).
+func IsAgentWorkspaceApp(app string) bool { return IsCodeCloudApp(app) || IsBotApp(app) }
+
+const (
+	botNameMax    = 80
+	botMessageMax = 8 << 10
+	botPackID     = "assistant"
+	// botIdentityMax and botMemoryMax bound what the Employee's context
+	// loads from IDENTITY.md and MEMORY.md.
+	botIdentityMax = 16 << 10
+	botMemoryMax   = 12 << 10
+)
+
+// botPackScope is the AgentPack scope key of a Bot.
+func botPackScope(botID string) string { return "bot:" + botID }
+
+// botTeam is a Bot with the stores of its scope.
+type botTeam struct {
+	bot    *store.BotRecord
+	stores *store.AgentTeamStores
 }
 
-// botCreationScopeAllowed applies only at HTTP creation boundaries, after
-// authentication and scope validation. Existing team Bots and templates are unaffected.
-func botCreationScopeAllowed(w http.ResponseWriter, scope store.BotScope) bool {
-	if scope == store.BotScopeTeam {
-		http.Error(w, "Bots can only be created in personal scope", http.StatusForbidden)
-		return false
+func (t *botTeam) runStore() botRunStore { return botRunStore{runs: t.stores.Runs} }
+
+// botScopeOf parses a scope value (default personal).
+func botScopeOf(raw string) (store.BotScope, error) {
+	switch strings.TrimSpace(raw) {
+	case "", string(store.BotScopePersonal):
+		return store.BotScopePersonal, nil
+	case string(store.BotScopeTeam):
+		return store.BotScopeTeam, nil
 	}
-	return true
+	return "", fmt.Errorf("scope must be personal or team")
 }
 
-func botPersonalCreationAllowed(w http.ResponseWriter, r *http.Request) bool {
-	return botCreationScopeAllowed(w, store.BotScope(r.URL.Query().Get("scope")))
+// botStoresFor returns the request's stores of one scope (nil when the scope
+// is unavailable). There is no fallback from one scope to the other.
+func botStoresFor(r *http.Request, scope store.BotScope) *store.AgentTeamStores {
+	return botStoresCtx(r.Context(), scope)
 }
 
-type botRunDispatchNotifierKey struct{}
-
-// botContentAccess gates registered Bot content routes while leaving worker reads
-// and the exact deletion status/retry endpoint available. Session aliases use the
-// same tombstone rule in botSessionReadAllowed.
-func botContentAccess(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		idText := mux.Vars(r)["botID"]
-		// Unfinished intake is inert input stored separately before a Bot exists;
-		// its handler owns authorization and no-store headers, not Bot content.
-		if idText == "" || r.URL.Path == "/api/studio/bots/intake/"+idText || r.URL.Path == "/api/studio/bots/"+idText+"/permanent-delete" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		repo, _, ok := botRequestStore(w, r)
-		if !ok {
-			return
-		}
-		id, ok := botPathID(w, r)
-		if !ok {
-			return
-		}
-		b, err := repo.Get(r.Context(), id)
-		if err != nil {
-			// Session URLs deliberately conceal inaccessible Bot identity.
-			if mux.Vars(r)["sessionID"] != "" {
-				botHTTPError(w, store.ErrBotNotFound)
-			} else {
-				botHTTPError(w, err)
-			}
-			return
-		}
-		if b == nil {
-			botHTTPError(w, store.ErrBotNotFound)
-			return
-		}
-		if b.PermanentDelete {
-			w.Header().Set("Retry-After", "2")
-			botWriteJSON(w, http.StatusGone, map[string]string{"code": botDeletionPending, "error": "Bot content is unavailable: permanent deletion cleanup is pending"})
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// botInteractiveAdmissionContext never falls back to legacy/autonomy authority.
-// It is used only after explicit startup readiness enables interactive admission.
-func botInteractiveAdmissionContext(r *http.Request) (context.Context, error) {
-	svc := store.FromContext(r.Context())
+func botStoresCtx(ctx context.Context, scope store.BotScope) *store.AgentTeamStores {
+	svc := store.FromContext(ctx)
 	if svc == nil {
-		return nil, store.ErrBotUnsupported
+		return nil
 	}
-	if !svc.BotInteractiveReady {
-		return nil, store.ErrBotUnsupported
-	}
-	// Durable source-bound admission is independent of a process-local registry,
-	// but never independent of a composed worker that can consume the admission.
-	if svc.BotMandatePolicy != nil {
-		p, ok := execution.PrincipalFromContext(r.Context())
-		e, verified := execution.AuthenticationEvidenceFromContext(r.Context())
-		if !ok || !verified || p.Validate() != nil || e.Validate(time.Now()) != nil || p.Kind != execution.PrincipalKindUser || (e.Method != execution.AuthMethodPlatformJWT && !(e.Method == execution.AuthMethodLocalOS && e.LocalLoopback)) {
-			return nil, store.ErrBotForbidden
-		}
-		if err := (execution.CapabilityAuthorizer{}).Authorize(p, execution.CapabilityChat); err != nil {
-			return nil, store.ErrBotForbidden
-		}
-		return store.WithBotMessageAdmission(store.WithBotMandateAdmission(r.Context(), svc.BotMandatePolicy), botMandateSourceAdmission{}), nil
-	}
-	if !svc.BotInteractiveReady || svc.BotTurnRegistry == nil {
-		return nil, store.ErrBotUnsupported
-	}
-	p, ok := execution.PrincipalFromContext(r.Context())
-	e, verified := execution.AuthenticationEvidenceFromContext(r.Context())
-	if !ok || !verified || e.Validate(time.Now()) != nil || p.Kind != execution.PrincipalKindUser {
-		return nil, store.ErrBotForbidden
-	}
-	if err := (execution.CapabilityAuthorizer{}).Authorize(p, execution.CapabilityChat); err != nil {
-		return nil, store.ErrBotForbidden
-	}
-	return store.WithBotMessageAdmission(r.Context(), svc.BotTurnRegistry), nil
+	return svc.AgentTeams(scope)
 }
 
-func botHTTPError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, store.ErrBotForbidden):
-		http.Error(w, "Bot access forbidden", http.StatusForbidden)
-	case errors.Is(err, store.ErrBotNotFound):
-		http.Error(w, "Bot resource not found", http.StatusNotFound)
-	case errors.Is(err, store.ErrBotBusy):
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Bot is still running or finishing cleanup; wait briefly and retry this proposal", http.StatusConflict)
-	case errors.Is(err, store.ErrBotConflict):
-		http.Error(w, "Bot changed; reload and review before retrying", http.StatusConflict)
-	case errors.Is(err, store.ErrBotInvalid):
-		http.Error(w, "Invalid Bot request", http.StatusBadRequest)
-	case errors.Is(err, store.ErrBotExpired):
-		http.Error(w, "Bot request expired", http.StatusGone)
-	case errors.Is(err, store.ErrBotUnsupported):
-		http.Error(w, "Bot operation unavailable", http.StatusServiceUnavailable)
-	default:
-		// Internal causes never reach the client body; log them for operators.
-		slog.Warn("bot request failed", "error", err)
-		http.Error(w, "Bot storage operation failed", http.StatusInternalServerError)
-	}
-}
-func botDecodeRequest(w http.ResponseWriter, r *http.Request, out any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		http.Error(w, "Invalid Bot request body", 400)
-		return false
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		http.Error(w, "Expected one JSON object", 400)
-		return false
-	}
-	return true
-}
-func botPathID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	id, err := uuid.Parse(mux.Vars(r)["botID"])
-	if err != nil || id == uuid.Nil {
-		http.Error(w, "Invalid Bot ID", 400)
-		return uuid.Nil, false
-	}
-	return id, true
-}
-func botPageRequest(w http.ResponseWriter, r *http.Request) (store.BotPage, bool) {
-	p := store.BotPage{Limit: 50, After: r.URL.Query().Get("after")}
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 200 {
-			http.Error(w, "Invalid page limit", 400)
-			return p, false
+// botResolve finds an owned Bot by id in the personal, then the team scope.
+// A team Bot resolves only for its owner.
+func botResolve(r *http.Request, id string) (*botTeam, error) {
+	uid := effectiveUserID(r)
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		st := botStoresFor(r, scope)
+		if st == nil {
+			continue
 		}
-		p.Limit = n
+		b, err := st.Bots.Get(r.Context(), id)
+		if errors.Is(err, store.ErrBotNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if b.OwnerID != uid || b.Status == store.BotStatusDeleted {
+			return nil, store.ErrBotNotFound
+		}
+		return &botTeam{bot: b, stores: st}, nil
 	}
-	if p.After != "" {
-		if _, err := uuid.Parse(p.After); err != nil {
-			http.Error(w, "Invalid page cursor", 400)
-			return p, false
+	return nil, store.ErrBotNotFound
+}
+
+// botTeamForSession resolves the owned Bot whose main session is sessionID.
+func botTeamForSession(ctx context.Context, sessionID string) *botTeam {
+	uid := store.UserIDFromContext(ctx)
+	if pu := PlatformUserFromContext(ctx); pu != nil {
+		uid = pu.ID
+	}
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		st := botStoresCtx(ctx, scope)
+		if st == nil {
+			continue
+		}
+		b, err := st.Bots.GetBySession(ctx, sessionID)
+		if err != nil || b == nil {
+			continue
+		}
+		if uid != "" && b.OwnerID != uid {
+			return nil
+		}
+		return &botTeam{bot: b, stores: st}
+	}
+	return nil
+}
+
+// BotTeamSummary is the roster line of a Bot's team.
+type BotTeamSummary struct {
+	Status  string `json:"status"`
+	Open    int    `json:"open"`
+	Waiting int    `json:"waiting"`
+	Working int    `json:"working"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// BotView is a Bot in API responses.
+type BotView struct {
+	store.BotRecord
+	Scope   store.BotScope       `json:"scope"`
+	Session *CodeSessionResponse `json:"session,omitempty"`
+	Team    *BotTeamSummary      `json:"team,omitempty"`
+	Roles   []string             `json:"roles,omitempty"`
+}
+
+func botTeamSummary(ctx context.Context, t *botTeam) *BotTeamSummary {
+	rec, err := t.stores.Runs.Get(ctx, t.bot.SessionID)
+	if err != nil || rec == nil {
+		return nil
+	}
+	run, err := botDecodeRun(rec)
+	if err != nil || run == nil {
+		return nil
+	}
+	sum := &BotTeamSummary{Status: string(botEffectiveStatus(run, rec, time.Now()))}
+	if run.Status == process.RunInterrupted {
+		sum.Reason = run.Error
+	}
+	for _, it := range run.Items {
+		switch {
+		case it.Status == process.ItemBlocked:
+			sum.Waiting++
+		case !it.Status.Closed():
+			sum.Open++
 		}
 	}
-	return p, true
+	for _, h := range run.Handoffs {
+		if h.Status == process.HandoffRunning {
+			sum.Working++
+		}
+	}
+	if run.PendingProposal() != nil || run.Status == process.RunWaitingUser && sum.Open > 0 {
+		sum.Waiting++
+	}
+	return sum
 }
-func botWriteJSON(w http.ResponseWriter, status int, value any) {
-	data, err := botPublicJSON(value)
-	if err != nil {
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+
+func botView(ctx context.Context, r *http.Request, pool sandbox.ToolNodePool, t *botTeam) BotView {
+	v := BotView{BotRecord: *t.bot, Scope: t.stores.Scope, Team: botTeamSummary(ctx, t)}
+	if t.bot.SessionID != "" {
+		m := codeSessionMeta{ID: t.bot.SessionID, Title: t.bot.Name, UserID: t.bot.OwnerID, CreatedAt: t.bot.CreatedAt, UpdatedAt: t.bot.UpdatedAt}
+		s := codeSessionView(ctx, r, pool, m)
+		v.Session = &s
+	}
+	if rec, _ := t.stores.Runs.Get(ctx, t.bot.SessionID); rec != nil {
+		if run, _ := botDecodeRun(rec); run != nil {
+			for _, rs := range run.Pack.Roles {
+				v.Roles = append(v.Roles, rs.Name)
+			}
+		}
+	}
+	return v
+}
+
+// --- create -----------------------------------------------------------------
+
+type botCreateRequest struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+	Scope   string `json:"scope,omitempty"`
+	// Scripted and Script are test-only (test routes).
+	Scripted bool            `json:"scripted,omitempty"`
+	Script   json.RawMessage `json:"script,omitempty"`
+}
+
+// BotCreateHandler handles POST /api/studio/bots.
+func BotCreateHandler(w http.ResponseWriter, r *http.Request) {
+	var req botCreateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botMessageMax+64<<10)).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(append(data, '\n'))
+	req.Name, req.Message = strings.TrimSpace(req.Name), strings.TrimSpace(req.Message)
+	if req.Name == "" || len([]rune(req.Name)) > botNameMax {
+		respondError(w, http.StatusBadRequest, fmt.Sprintf("name is required (at most %d characters)", botNameMax))
+		return
+	}
+	if req.Message == "" || len(req.Message) > botMessageMax {
+		respondError(w, http.StatusBadRequest, "say what the Bot should do")
+		return
+	}
+	scope, err := botScopeOf(req.Scope)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	scripted, err := codeProcessScripted(req.Scripted)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !scripted && len(req.Script) > 0 {
+		respondError(w, http.StatusBadRequest, "script is only accepted for scripted Bots")
+		return
+	}
+	st := botStoresFor(r, scope)
+	if st == nil {
+		respondError(w, http.StatusServiceUnavailable, "Bots are not available in this scope")
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "Bots require the sandbox to be enabled")
+		return
+	}
+	pack, err := process.Builtin(botPackID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var script json.RawMessage
+	if scripted {
+		script = req.Script
+		if len(script) == 0 {
+			script, _ = process.BuiltinScript(botPackID)
+		}
+		if _, err := codeParseScript(script); err != nil {
+			respondError(w, http.StatusBadRequest, "script: "+err.Error())
+			return
+		}
+	}
+	uid := effectiveUserID(r)
+	svc, titles := codeSessionServices(r)
+	if svc == nil {
+		respondError(w, http.StatusServiceUnavailable, errCodeSessionStore.Error())
+		return
+	}
+	bot, err := st.Bots.Create(r.Context(), &store.BotRecord{OwnerID: uid, Name: req.Name, Description: botClip(req.Message, 500), PackID: botPackID})
+	if errors.Is(err, store.ErrBotConflict) {
+		respondError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	created, err := svc.Create(r.Context(), &session.CreateRequest{AppName: BotAppName, UserID: uid})
+	if err != nil {
+		_ = st.Bots.Delete(context.WithoutCancel(r.Context()), bot.ID)
+		respondError(w, http.StatusInternalServerError, "create session: "+err.Error())
+		return
+	}
+	sid := created.Session.ID()
+	if titles != nil {
+		_ = titles.SetSessionTitle(r.Context(), sid, req.Name)
+	}
+	bot, err = st.Bots.Update(r.Context(), bot.ID, time.Time{}, func(b *store.BotRecord) { b.SessionID = sid })
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	team := &botTeam{bot: bot, stores: st}
+	if err := botInitTeam(r.Context(), team, pack, req.Message, botRunOwner(r), scripted, script); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	botStartAsync(r, pool, team, req.Message)
+	respondJSON(w, http.StatusCreated, map[string]any{"bot": botView(r.Context(), r, pool, team), "session": sid})
+}
+
+// botRunOwner is who a Bot run continues as after a restart.
+func botRunOwner(r *http.Request) *process.RunOwner {
+	owner := &process.RunOwner{UserID: effectiveUserID(r)}
+	if tc := store.TenantContextFrom(r.Context()); tc != nil {
+		owner.OrgSlug, owner.TeamSlug = tc.OrgSlug, tc.TeamSlug
+	}
+	return owner
+}
+
+// botInitTeam stores the Bot's pack (a copy of base) and its team run with
+// the first message queued for the Employee.
+func botInitTeam(ctx context.Context, t *botTeam, base *process.Pack, message string, owner *process.RunOwner, scripted bool, script json.RawMessage) error {
+	if err := process.SavePack(ctx, t.stores.Packs, botPackScope(t.bot.ID), base, ""); err != nil && !errors.Is(err, process.ErrPackConflict) {
+		return fmt.Errorf("save team pack: %w", err)
+	}
+	pack, err := botPack(ctx, t)
+	if err != nil {
+		return err
+	}
+	run := botNewRun(pack, message, owner, scripted, script)
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	return t.stores.Runs.Create(ctx, &store.AgentRunRecord{ID: t.bot.SessionID, OwnerKind: store.AgentRunOwnerBot, OwnerID: t.bot.ID, UserID: t.bot.OwnerID, Run: raw})
+}
+
+// botNewRun is a fresh team run of a Bot.
+func botNewRun(pack *process.Pack, message string, owner *process.RunOwner, scripted bool, script json.RawMessage) *process.Run {
+	run := process.NewRun(pack, uuid.NewString(), message, pack.Tracks[0].ID, nil, "bot", time.Now())
+	run.FeatureDir = pack.ArtifactsDir()
+	run.Scripted, run.Script = scripted, script
+	run.OrchPending = true
+	run.Owner = owner
+	return run
+}
+
+// botPack is the Bot's current pack (its stored copy, else the built-in).
+func botPack(ctx context.Context, t *botTeam) (*process.Pack, error) {
+	src := process.ChainSource{process.StoreSource{Store: t.stores.Packs, ScopeKey: botPackScope(t.bot.ID)}, process.BuiltinSource{}}
+	id := t.bot.PackID
+	if id == "" {
+		id = botPackID
+	}
+	return src.Pack(ctx, id)
+}
+
+// botStartAsync starts the Bot's container in the background (startup is
+// shown like a Code session's), seeds its workspace and starts the team.
+func botStartAsync(r *http.Request, pool sandbox.ToolNodePool, t *botTeam, message string) {
+	id := t.bot.SessionID
+	if !codeStartup.begin(id, []CodeStartupStep{
+		{ID: CodeStartupContainer, Label: "Starting the Bot's computer", Status: CodeStartupPending},
+		{ID: CodeStartupReady, Label: "Ready", Status: CodeStartupPending},
+	}) {
+		return
+	}
+	r2 := r.Clone(context.WithoutCancel(r.Context()))
+	bot := *t.bot
+	// The run's lease is held while the computer starts, so a recovery
+	// sweep never takes the brand-new run over meanwhile.
+	rs := t.runStore()
+	_ = rs.AcquireLease(r2.Context(), id, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL))
+	go func() {
+		_, stopHold := agentteam.HoldLease(r2.Context(), rs, id, codeProcessOwner, codeProcessLeaseTTL, codeProcessLeaseRenew, codeShutdownCtx)
+		defer stopHold()
+		ctx, cancel := context.WithTimeout(r2.Context(), codeProvisionTimeout+codeShortStepTimeout)
+		defer cancel()
+		codeStartup.step(id, CodeStartupContainer, CodeStartupRunning)
+		if err := codeProvisionContainer(ctx, r2, pool, id); err != nil {
+			slog.Warn("bot startup failed", "bot", bot.ID, "error", err)
+			codeStartup.fail(id, CodeStartupContainer, err, "")
+			stopHold()
+			_ = agentteam.MarkInterrupted(context.WithoutCancel(ctx), rs, id, "the Bot's computer did not start: "+err.Error())
+			_ = rs.ReleaseLease(context.WithoutCancel(ctx), id, codeProcessOwner)
+			return
+		}
+		codeStartup.step(id, CodeStartupContainer, CodeStartupDone)
+		if err := botSeedWorkspace(ctx, pool.GetBackend(), codeWorkspace(pool), id, &bot, message); err != nil {
+			slog.Warn("bot workspace seed", "bot", bot.ID, "error", err)
+		}
+		codeStartup.step(id, CodeStartupReady, CodeStartupDone)
+		codeStartup.finish(id)
+		stopHold()
+		if !botStartDriver(r2, &botTeam{bot: &bot, stores: t.stores}) {
+			_ = rs.ReleaseLease(context.WithoutCancel(ctx), id, codeProcessOwner)
+		}
+	}()
+}
+
+// botSeedWorkspace writes IDENTITY.md and MEMORY.md (when missing) and the
+// outputs folder.
+func botSeedWorkspace(ctx context.Context, backend sandbox.Backend, ws, sessionID string, b *store.BotRecord, message string) error {
+	identity := fmt.Sprintf("# %s\n\nI am %s, a Bot. My job, in the words of the person who created me:\n\n> %s\n",
+		b.Name, b.Name, strings.ReplaceAll(strings.TrimSpace(message), "\n", "\n> "))
+	memory := "# Memory\n\nLasting facts and preferences I learned (newest last).\n"
+	script := "cd " + shellQuote(ws) + " && mkdir -p outputs && " +
+		"( [ -e IDENTITY.md ] || printf '%s' " + shellQuote(identity) + " > IDENTITY.md ) && " +
+		"( [ -e MEMORY.md ] || printf '%s' " + shellQuote(memory) + " > MEMORY.md )"
+	out, code, err := codeExecScript(ctx, backend, sessionID, script)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("seed workspace: %s", strings.TrimSpace(out))
+	}
+	return err
+}
+
+func botClip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// --- read / list -----------------------------------------------------------
+
+// BotListHandler handles GET /api/studio/bots: the caller's personal Bots
+// and the team's Bots.
+func BotListHandler(w http.ResponseWriter, r *http.Request) {
+	pool, _ := codeSandboxPool(r)
+	uid := effectiveUserID(r)
+	out := []BotView{}
+	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
+		st := botStoresFor(r, scope)
+		if st == nil {
+			continue
+		}
+		// A Bot is its owner's (team Bots too: they live in the team's store
+		// and act with the team's resources, but only the owner opens them).
+		bots, err := st.Bots.List(r.Context(), uid)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, b := range bots {
+			out = append(out, botView(r.Context(), r, pool, &botTeam{bot: b, stores: st}))
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Pinned != out[j].Pinned {
+			return out[i].Pinned
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	respondJSON(w, http.StatusOK, out)
+}
+
+// botFromRequest resolves {id} or writes 404.
+func botFromRequest(w http.ResponseWriter, r *http.Request) (*botTeam, bool) {
+	t, err := botResolve(r, mux.Vars(r)["id"])
+	if errors.Is(err, store.ErrBotNotFound) {
+		respondError(w, http.StatusNotFound, "Bot not found")
+		return nil, false
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return nil, false
+	}
+	if pool, err := codeSandboxPool(r); err == nil && t.bot.SessionID != "" {
+		codeBindScope(r, pool, t.bot.SessionID)
+	}
+	return t, true
+}
+
+// BotGetHandler handles GET /api/studio/bots/{id}.
+func BotGetHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	pool, _ := codeSandboxPool(r)
+	respondJSON(w, http.StatusOK, botView(r.Context(), r, pool, t))
+}
+
+// BotPatchHandler handles PATCH /api/studio/bots/{id}.
+func BotPatchHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+		Avatar      *string `json:"avatar"`
+		Pinned      *bool   `json:"pinned"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.Name != nil && (strings.TrimSpace(*body.Name) == "" || len([]rune(*body.Name)) > botNameMax) {
+		respondError(w, http.StatusBadRequest, "invalid name")
+		return
+	}
+	b, err := t.stores.Bots.Update(r.Context(), t.bot.ID, time.Time{}, func(b *store.BotRecord) {
+		if body.Name != nil {
+			b.Name = strings.TrimSpace(*body.Name)
+		}
+		if body.Description != nil {
+			b.Description = botClip(*body.Description, 500)
+		}
+		if body.Avatar != nil {
+			b.Avatar = botClip(*body.Avatar, 64)
+		}
+		if body.Pinned != nil {
+			b.Pinned = *body.Pinned
+		}
+	})
+	if errors.Is(err, store.ErrBotConflict) {
+		respondError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	t.bot = b
+	pool, _ := codeSandboxPool(r)
+	respondJSON(w, http.StatusOK, botView(r.Context(), r, pool, t))
+}
+
+// --- pause / resume / delete ----------------------------------------------
+
+// BotPauseHandler handles POST /api/studio/bots/{id}/pause: the team run and
+// the container pause.
+func BotPauseHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if _, err := botPauseRun(r.Context(), t); err != nil {
+		slog.Warn("bot pause: run", "bot", t.bot.ID, "error", err)
+	}
+	if pool, err := codeSandboxPool(r); err == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), codeProvisionTimeout)
+		if err := codePauseSession(ctx, pool, nil, t.bot.SessionID, codeContainerName(r, t.bot.SessionID), ""); err != nil {
+			slog.Warn("bot pause: container", "bot", t.bot.ID, "error", err)
+		}
+		cancel()
+	}
+	b, err := t.stores.Bots.Update(r.Context(), t.bot.ID, time.Time{}, func(b *store.BotRecord) { b.Status = store.BotStatusPaused })
+	if err == nil {
+		t.bot = b
+	}
+	pool, _ := codeSandboxPool(r)
+	respondJSON(w, http.StatusOK, botView(r.Context(), r, pool, t))
+}
+
+// BotResumeHandler handles POST /api/studio/bots/{id}/resume.
+func BotResumeHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	pool, err := codeSandboxPool(r)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if err := botEnsureContainer(r, pool, t.bot.SessionID); err != nil {
+		respondError(w, http.StatusBadGateway, "resume: "+err.Error())
+		return
+	}
+	if b, err := t.stores.Bots.Update(r.Context(), t.bot.ID, time.Time{}, func(b *store.BotRecord) { b.Status = store.BotStatusActive }); err == nil {
+		t.bot = b
+	}
+	if _, err := botResumeRun(r, t); err != nil {
+		slog.Warn("bot resume: run", "bot", t.bot.ID, "error", err)
+	}
+	respondJSON(w, http.StatusOK, botView(r.Context(), r, pool, t))
+}
+
+// botEnsureContainer starts (or resumes) the Bot's container when it is not
+// running. An idle-paused Bot resumes on its next message.
+func botEnsureContainer(r *http.Request, pool sandbox.ToolNodePool, sessionID string) error {
+	codeBindScope(r, pool, sessionID)
+	if state, err := pool.GetBackend().SessionState(r.Context(), sessionID); err == nil && state == sandbox.SessionStateRunning {
+		return nil
+	}
+	codeResuming.Store(sessionID, true)
+	defer codeResuming.Delete(sessionID)
+	codeClearIdlePause(r, sessionID)
+	codeActivity.Delete(sessionID)
+	codeTouchActivity(r, sessionID)
+	if err := codeProvision(r.Context(), r, pool, sessionID); err != nil {
+		return err
+	}
+	codeClearIdlePause(r, sessionID)
+	codeTouchActivity(r, sessionID)
+	return nil
+}
+
+// BotDeleteHandler handles DELETE /api/studio/bots/{id}: the run is
+// cancelled, every turn stopped, the role and main sessions, the container,
+// the routines and the Bot deleted.
+func BotDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := botDelete(r, t); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func botDelete(r *http.Request, t *botTeam) error {
+	ctx := r.Context()
+	main := t.bot.SessionID
+	run, _ := agentteamUpdate(ctx, t.runStore(), main, func(run *process.Run) (bool, error) {
+		return run.Cancel(time.Now()) == nil, nil
+	})
+	codeStopRunners(main, run)
+	codeWaitStopped(main, run, 15*time.Second)
+	svc, _ := codeSessionServices(r)
+	uid := effectiveUserID(r)
+	if run != nil && svc != nil {
+		for _, rs := range run.Roles {
+			if rs == nil || rs.SessionID == "" {
+				continue
+			}
+			if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: rs.SessionID}); err != nil &&
+				!strings.Contains(strings.ToLower(err.Error()), "not found") {
+				return fmt.Errorf("delete agent session: %w", err)
+			}
+		}
+	}
+	botDeleteRoutines(ctx, t)
+	if pool, err := codeSandboxPool(r); err == nil && main != "" {
+		dctx, cancel := context.WithTimeout(ctx, codeProvisionTimeout)
+		if err := pool.GetBackend().DestroySession(dctx, main); err != nil {
+			slog.Warn("bot delete: container", "bot", t.bot.ID, "error", err)
+		}
+		cancel()
+		pool.Remove(main)
+	}
+	if svc != nil && main != "" {
+		if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: main}); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "not found") {
+			slog.Warn("bot delete: session", "bot", t.bot.ID, "error", err)
+		}
+	}
+	codeStartup.forget(main)
+	codeForgetActivity(main)
+	if main != "" {
+		_ = t.stores.Runs.Delete(ctx, main)
+	}
+	return t.stores.Bots.Delete(ctx, t.bot.ID)
+}
+
+// registerBotRoutes wires /api/studio/bots/*.
+func registerBotRoutes(router *mux.Router) {
+	router.HandleFunc("/api/studio/bots", BotListHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots", BotCreateHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}", BotGetHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}", BotPatchHandler).Methods(http.MethodPatch)
+	router.HandleFunc("/api/studio/bots/{id}", BotDeleteHandler).Methods(http.MethodDelete)
+	router.HandleFunc("/api/studio/bots/{id}/pause", BotPauseHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/resume", BotResumeHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/files", BotFilesHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/files/{action:content}", BotFilesHandler).Methods(http.MethodGet)
+	registerBotTeamRoutes(router)
+	registerBotRoutineRoutes(router)
+}
+
+// BotFilesHandler handles GET /api/studio/bots/{id}/files?path= and
+// .../files/content?path= (the Bot's workspace).
+func BotFilesHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	serveSessionWorkspaceFiles(w, r, t.bot.SessionID, mux.Vars(r)["action"] == "content")
 }

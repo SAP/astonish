@@ -1033,7 +1033,7 @@ type codePermissionsMsg struct {
 type codePermissionsRefreshMsg struct{}
 
 func (m model) codePermissionsCap() backend.CodePermissionsBackend {
-	if m.info.Mode != "code" || m.botSelected() {
+	if m.info.Mode != "code" {
 		return nil
 	}
 	cap, _ := m.backend.(backend.CodePermissionsBackend)
@@ -1229,7 +1229,7 @@ func (m model) renderCodePermissions() string {
 }
 
 func (m model) codePermissionFooter() string {
-	if m.info.Mode != "code" || m.botSelected() {
+	if m.info.Mode != "code" {
 		return ""
 	}
 	folders, tools := "?", "?"

@@ -1,7 +1,7 @@
-import { Ban, CheckCircle2, Circle, CircleDot, Hourglass, Loader2, OctagonPause } from 'lucide-react'
+import { Ban, Bot, CheckCircle2, Circle, CircleDot, Code2, ExternalLink, Hourglass, Loader2, OctagonPause } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
-import { kindLabel, roleName, type AgentItemInterrupt, type AgentItemView, type AgentPackView } from './types'
+import { AgentExternalKind, kindLabel, roleName, type AgentItemInterrupt, type AgentItemView, type AgentPackView } from './types'
 
 const ICONS = {
   done: { Icon: CheckCircle2, className: 'text-[color:var(--success)]', label: 'done' },
@@ -26,6 +26,34 @@ export interface ActivityItemRowProps {
   onOpenFile?: (path: string) => void
 }
 
+/** Link card of work handled outside the team (another Bot, a Code Cloud run). */
+function ExternalCard({ item }: { item: AgentItemView }) {
+  const ext = item.external
+  if (!ext) return null
+  const code = ext.type === AgentExternalKind.Code
+  const Icon = code ? Code2 : Bot
+  const label = code ? `Code Cloud${ext.name ? ` · ${ext.name}` : ''}` : ext.name || 'Another Bot'
+  const href = code
+    ? ext.sessionId ? `#/code/s/${encodeURIComponent(ext.sessionId)}` : undefined
+    : ext.botId && ext.scope ? `#/bots/${ext.scope}/${encodeURIComponent(ext.botId)}` : undefined
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`process-item-external-${item.id}`} data-external={ext.type}>
+      {href ? (
+        <a href={href} className="inline-flex items-center gap-1 rounded-md border border-[color:var(--border-soft)] px-1.5 py-0.5 text-[11px] text-foreground hover:bg-[color:var(--item-hover)]">
+          <Icon className="size-3" aria-hidden /> {label}
+        </a>
+      ) : (
+        <span className="inline-flex items-center gap-1 rounded-md border border-[color:var(--border-soft)] px-1.5 py-0.5 text-[11px] text-foreground"><Icon className="size-3" aria-hidden /> {label}</span>
+      )}
+      {ext.url && (
+        <a href={ext.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline" data-testid={`process-item-external-url-${item.id}`}>
+          {ext.url.includes('/pull/') ? 'Pull request' : 'Result'} <ExternalLink className="size-3" aria-hidden />
+        </a>
+      )}
+    </div>
+  )
+}
+
 /** One work item: id, kind (from the pack), title, owner, parent, docs. */
 export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator', restartedAttempt, interrupt, onOpenFile }: ActivityItemRowProps) {
   const icon = ICONS[item.status] ?? ICONS.open
@@ -44,7 +72,7 @@ export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator'
           <span className="min-w-0 text-sm text-foreground">{item.title}</span>
         </div>
         <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-          <span>{roleName(pack, item.owner)}</span>
+          {!item.external && <span>{roleName(pack, item.owner)}</span>}
           {item.parent && <span>for {item.parent}</span>}
           {item.loops > 0 && <span>sent back {item.loops}×</span>}
           {item.verdict && <span>{item.verdict.replace('_', ' ')}</span>}
@@ -58,6 +86,7 @@ export default function ActivityItemRow({ item, pack, leadLabel = 'Orchestrator'
             <span className="rounded bg-primary/10 px-1.5 text-primary" data-testid="process-item-restarted">restarted (attempt {restartedAttempt})</span>
           )}
         </div>
+        <ExternalCard item={item} />
         {item.answer && <p className="mt-1 text-[11px] text-muted-foreground" data-testid="process-item-answer">{item.answer}</p>}
         {item.docs.length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">

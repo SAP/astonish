@@ -124,7 +124,7 @@ func (s *FileStore) Create(ctx context.Context, req *adksession.CreateRequest) (
 
 	// Initialize state
 	if _, reserved := req.State[store.FileStorageMetadataKey]; reserved {
-		return nil, store.ErrBotForbidden
+		return nil, store.ErrSessionFileForbidden
 	}
 	state := req.State
 	if state == nil {
@@ -337,7 +337,7 @@ func (s *FileStore) Delete(ctx context.Context, req *adksession.DeleteRequest) e
 func (s *FileStore) AppendEvent(ctx context.Context, curSession adksession.Session, event *adksession.Event) error {
 	if event != nil {
 		if _, reserved := event.Actions.StateDelta[store.FileStorageMetadataKey]; reserved {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 	}
 	if curSession == nil {

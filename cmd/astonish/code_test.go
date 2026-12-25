@@ -1,11 +1,12 @@
 package astonish
 
 import (
-	"github.com/SAP/astonish/pkg/tui"
 	"io"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/tui"
 )
 
 func TestParseCodeFlagsWorkspace(t *testing.T) {

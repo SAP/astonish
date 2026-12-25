@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -50,17 +49,6 @@ func publicChatErrorData(kind string, data map[string]any) map[string]any {
 	default:
 		return data
 	}
-}
-
-func rawMessageMap(data map[string]json.RawMessage) map[string]any {
-	out := make(map[string]any, len(data))
-	for key, raw := range data {
-		var value any
-		if json.Unmarshal(raw, &value) == nil {
-			out[key] = value
-		}
-	}
-	return out
 }
 
 func publicChatSyntheticErrorText(event *session.Event) string {

@@ -9,40 +9,6 @@ Astonish ships a **fullscreen terminal chat app**. It has two entry points that 
 
 **Entry:** `astonish chat` (requires login) or `astonish code` (no login). Bare `astonish` opens local code mode when stdin/stdout are TTYs, regardless of login.
 
-### Remote Bot workspace
-
-`chat --bot UUID_OR_UNIQUE_NAME` and the platform-only `/bots` picker use the
-same transcript renderer. Active home messages queue a run; `/bots runs` opens
-its read-only execution trace and the published report returns home. Paused home
-messages use the tool-free conversation endpoint without activation. Draft testing
-requires the separate reviewed CLI action. Native Goals, Schedule, status and
-Decisions overlays share authoritative Bot snapshots; the header refreshes lifecycle
-and pending counts with cancellation and stale-selection guards. `/bots detach`
-closes only the viewer. See [Bot terminal/client](bots.md#clients-and-canonical-events) for consent,
-ordered runtime-envelope replay, commands and real subprocess/PTY acceptance.
-Local Code has no Bot execution capability.
-
-### Employee-only Home presentation
-
-Home consumes the backend's single ordered projection in live, reload and reconnect
-modes. Only server-eligible Employee speech and user answers are conversational
-messages; private worker/tool/fallback prose is never promoted by wording. Genuine
-Employee-authored blockers remain visible. Empty Home does not invent a reply.
-Operations, approval receipts, Working and unavailable/reconnect/send feedback are
-neutral product status, without assistant attribution. Source diagnostics remain
-private; ordinary Chat/Code error presentation is unchanged. Artifact-only receipts
-retain immutable `/bots files` preview/save access without manufacturing Employee
-speech. Existing stopped/deleted/read-only and authorization controls are unchanged.
-
-`TestEmployeeOnlyConversationPTYAcceptance` launches the native CLI in real PTYs
-against an isolated HTTP server using the shared Home projector. It exercises empty
-Home, ordered Employee/user messages, hidden private prose, an operation receipt,
-artifact-only preview, automatic SSE reconnect, fresh-process reload and send errors.
-It proves transport/presentation behavior with scripted committed source fixtures,
-not deployed daemon execution or live-model quality. Runtime/provider orchestration
-and synchronous scheduler application are covered by the separate backend gates.
-
-
 ## Code color palettes
 
 `DefaultTheme` and `ResolveCodeTheme("")` select `CodeThemeBlueGray` (`blue-gray`), preserving the current orange-on-blue-gray design. `dark-orange` uses the former near-black canvas and dim-white/orange colors **on exactly the same components**. All ten palettes share borders, spacing, glyphs, table layout, syntax bold/italic weights and interactions; they do not select a historical layout. Additional IDs are `tokyo-night`, `catppuccin-mocha`, `nord`, `dracula`, `gruvbox`, `rose-pine`, `solarized-light`, and `github-light`. The latter two are light palettes. Colors are Astonish adaptations of documented upstream palettes; muted/status colors are adjusted where needed to meet 4.5:1 against canvas/cards. Diff bands are palette-specific, including light green/red backgrounds for light themes. The original two palettes remain unchanged.
@@ -588,6 +554,9 @@ If the Studio SSE connection returns a read error after a session id is known, t
 | `astonish chat` | TUI against platform |
 | `astonish chat --resume ID` | Resume session |
 | `astonish chat model provider:model` | Pin model via platform API |
+| `astonish bots` | Lists your Bots with their team line, e.g. `Employee · Researcher working 3m · 2 open · 1 waiting for you` (`tui.BotTeamStatusLine`); remote only |
+| `astonish bots team NAME` | The Bot's board (items, status, owner) |
+| `astonish bots chat NAME [message]` | Sends a message to the Bot's Employee (an ordinary `/api/studio/chat` turn with app `astonish_bot` on the Bot session) and prints the reply; without a message reads lines from stdin |
 | `astonish code` | Local in-process coding TUI (no login, sandbox forced off, host CWD) |
 | `astonish code --theme blue-gray` | Explicit launch-only Code palette; default is blue-gray, unsupported names fail; no persisted preference |
 | `astonish code -m provider:model` | Local TUI with a pinned provider/model |
@@ -631,25 +600,3 @@ loading state, error plus `r` Retry, and request-identity stale-response protect
 Escape returns to chat without quitting. Backends without the capability retain the
 live activity/empty view; detail transport implementations must authorize child
 membership under the current parent session.
-
-### Save-first Bot file availability
-
-The canonical `bot_artifact_ready_v1` frame maps through `tui_bots_wire.go` to
-`events.KindBotArtifactReady`. Its neutral system item shows file name, byte size,
-availability and initial review status without completing another running turn
-or inventing Employee prose. Live/replay/reconnect share stable event and
-artifact-ID deduplication. Final report items omit repeated ready file lines; old
-report-only publications still show their files.
-
-`/bots files` retains working Home navigation; `p` opens the immutable
-generated/published listing. `BotArtifactsBackend` adds scoped registry pagination
-to the existing `BotFilesBackend`, and legacy report-only entries retain their
-report ID/sequence route. Registry entries use `client.BotFileRef.ArtifactID` with
-zero report sequence to select `/artifacts/{id}`. Every operation checks the
-selected Bot/Home/session before transport and clears cached data on access loss.
-The list shows current review status independently of availability. Preview is
-bounded inert text; images can be saved for an external image viewer, without
-promising inline terminal binary rendering. Downloads still require an explicit
-new local destination, stream into a private temporary file and atomically
-commit without overwriting; Esc cancels the owned read/save. No terminal file
-operation provisions compute, retries work or broadens administrative controls.

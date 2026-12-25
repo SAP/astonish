@@ -90,7 +90,7 @@ func TestSessionFileStorageImmutable(t *testing.T) {
 			}
 			bindings := sessions.(store.SessionFileBindingStore)
 			req := &adksession.CreateRequest{AppName: "astonish", UserID: owner, SessionID: id, State: map[string]any{store.FileStorageMetadataKey: "forged"}}
-			if _, err := sessions.Create(ctx, req); !errors.Is(err, store.ErrBotForbidden) {
+			if _, err := sessions.Create(ctx, req); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("forged create", err)
 			}
 			req.State = nil
@@ -121,14 +121,14 @@ func TestSessionFileStorageImmutable(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, mutate := range []func(*store.SessionMeta){func(m *store.SessionMeta) { m.FileStorage = nil }, func(m *store.SessionMeta) { m.FileStorage.Generation = uuid.NewString() }, func(m *store.SessionMeta) { m.UserID = uuid.NewString() }} {
-				if err := sessions.UpdateSessionMeta(ctx, id, mutate); !errors.Is(err, store.ErrBotForbidden) {
+				if err := sessions.UpdateSessionMeta(ctx, id, mutate); !errors.Is(err, store.ErrSessionFileForbidden) {
 					t.Fatal("mutable binding", err)
 				}
 			}
 			if err := sessions.UpdateSessionMeta(ctx, id, func(m *store.SessionMeta) { m.Title = "safe" }); err != nil {
 				t.Fatal(err)
 			}
-			if err := sessions.AppendEvent(ctx, created.Session, &adksession.Event{Actions: adksession.EventActions{StateDelta: map[string]any{store.FileStorageMetadataKey: b}}}); !errors.Is(err, store.ErrBotForbidden) {
+			if err := sessions.AppendEvent(ctx, created.Session, &adksession.Event{Actions: adksession.EventActions{StateDelta: map[string]any{store.FileStorageMetadataKey: b}}}); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("model binding", err)
 			}
 			got, err := bindings.GetSessionFileBinding(ctx, id)
@@ -138,10 +138,10 @@ func TestSessionFileStorageImmutable(t *testing.T) {
 			got.Generation = uuid.NewString()
 			other := b
 			other.Generation = uuid.NewString()
-			if _, err := bindings.BindSessionFiles(ctx, id, other); !errors.Is(err, store.ErrBotConflict) {
+			if _, err := bindings.BindSessionFiles(ctx, id, other); !errors.Is(err, store.ErrSessionFileConflict) {
 				t.Fatal("replacement", err)
 			}
-			if _, err := bindings.GetSessionFileBinding(store.WithTeamSlug(ctx, "foreign"), id); team && !errors.Is(err, store.ErrBotForbidden) {
+			if _, err := bindings.GetSessionFileBinding(store.WithTeamSlug(ctx, "foreign"), id); team && !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("foreign team", err)
 			}
 		})

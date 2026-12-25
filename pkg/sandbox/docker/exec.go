@@ -19,9 +19,10 @@ import (
 	"strings"
 	"sync"
 
+	"syscall"
+
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/creack/pty"
-	"syscall"
 )
 
 // Exec runs a command non-interactively inside the container and returns the
@@ -40,11 +41,6 @@ func (db *DockerBackend) Exec(ctx context.Context, sessionID string, opts sandbo
 	}
 	ctx = opctx
 	defer finish()
-	if physical == "" {
-		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-			return nil, err
-		}
-	}
 	cname := containerName(sessionID)
 
 	command, workDir := managedCommand, ""
@@ -104,11 +100,6 @@ func (db *DockerBackend) ExecInteractive(ctx context.Context, sessionID string, 
 			finish()
 		}
 	}()
-	if physical == "" {
-		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-			return nil, err
-		}
-	}
 	cname := containerName(sessionID)
 
 	// -i -t allocates a PTY and attaches stdin.
@@ -172,11 +163,6 @@ func (db *DockerBackend) ExecStreaming(ctx context.Context, sessionID string, op
 			finish()
 		}
 	}()
-	if physical == "" {
-		if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-			return nil, err
-		}
-	}
 	cname := containerName(sessionID)
 
 	// -i without -t: interactive stdin but no PTY.
@@ -231,9 +217,6 @@ func (db *DockerBackend) PushFile(ctx context.Context, sessionID, path string, c
 	if err := db.requireRegisteredSession(sessionID); err != nil {
 		return err
 	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-		return err
-	}
 	cname := containerName(sessionID)
 
 	// Ensure parent directory exists inside the container.
@@ -281,9 +264,6 @@ func (db *DockerBackend) PullFile(ctx context.Context, sessionID, path string) (
 	if err := db.requireRegisteredSession(sessionID); err != nil {
 		return nil, err
 	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-		return nil, err
-	}
 	cname := containerName(sessionID)
 
 	// Stream via docker exec + cat.
@@ -321,9 +301,6 @@ func (db *DockerBackend) PullArtifact(ctx context.Context, sessionID, path strin
 	}
 	if len(names) != 1 || names[0] != containerName(sessionID) {
 		return nil, fmt.Errorf("sandbox/docker: artifact session %q is not uniquely registered by label", sessionID)
-	}
-	if err := db.prepareBotHomeExec(ctx, sessionID); err != nil {
-		return nil, err
 	}
 	args := []string{"exec", names[0], astonishShell, "cat", path}
 	content, err := runDocker(ctx, db.cfg.ContainerRuntimePath, args...)
@@ -363,12 +340,8 @@ func (db *DockerBackend) homeExecCommand(id string, command []string, workDir st
 	if r := db.computeRun(id); r != nil {
 		return nil, "", errors.New("sandbox/docker: managed execution requires exact run supervisor")
 	}
-	m, err := db.readSessionMetadata(id)
-	if err != nil {
+	if _, err := db.readSessionMetadata(id); err != nil {
 		return nil, "", err
-	}
-	if m != nil && m.BotHome != nil {
-		return sandbox.RetainedBotHomeCommand(command, workDir), "", nil
 	}
 	return wrapShell(command), workDir, nil
 }

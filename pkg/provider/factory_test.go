@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/SAP/astonish/pkg/provider/httpool"
-	xai_oauth "github.com/SAP/astonish/pkg/provider/xai_oauth"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/provider/httpool"
+	xai_oauth "github.com/SAP/astonish/pkg/provider/xai_oauth"
 
 	"github.com/SAP/astonish/pkg/config"
 )

@@ -156,8 +156,8 @@ func SchedulerJobHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if update.Mode == string(scheduler.ModeBotTrigger) {
-			respondError(w, http.StatusForbidden, "Bot schedules require reviewed Bot trigger controls")
+		if update.Mode == string(scheduler.ModeBotRoutine) {
+			respondError(w, http.StatusForbidden, "Bot routines are managed from the Bot")
 			return
 		}
 		if update.Name != "" {
@@ -540,8 +540,8 @@ func handleCreateJob(w http.ResponseWriter, r *http.Request, svc *store.Services
 		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if flat.Mode == string(scheduler.ModeBotTrigger) {
-		respondError(w, http.StatusForbidden, "Bot schedules require reviewed Bot trigger controls")
+	if flat.Mode == string(scheduler.ModeBotRoutine) {
+		respondError(w, http.StatusForbidden, "Bot routines are managed from the Bot")
 		return
 	}
 	if flat.Scope != "" {
@@ -647,7 +647,7 @@ func findSchedulerJob(ctx context.Context, svc *store.Services, jobID string) (*
 // authorizeSchedulerMutate enforces personal-owner or team-admin for mutations.
 func authorizeSchedulerMutate(w http.ResponseWriter, r *http.Request, scope string, job *store.ScheduledJob) bool {
 	if store.BotOwnedSchedule(job) {
-		respondError(w, http.StatusForbidden, "Bot schedules require reviewed Bot trigger controls")
+		respondError(w, http.StatusForbidden, "Bot routines are managed from the Bot")
 		return false
 	}
 	if scope == store.JobScopeTeam {
@@ -775,6 +775,9 @@ func storeJobToSchedulerJob(sj *store.ScheduledJob) *scheduler.Job {
 			Flow:         sj.Payload.Flow,
 			Params:       sj.Payload.Params,
 			Instructions: sj.Payload.Instructions,
+			BotID:        sj.Payload.BotID,
+			BotScope:     sj.Payload.BotScope,
+			BotRoutineID: sj.Payload.BotRoutineID,
 		},
 		Delivery: scheduler.JobDelivery{
 			Channel:        sj.Delivery.Channel,

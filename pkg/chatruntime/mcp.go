@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/config"
@@ -11,7 +13,6 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
-	"log/slog"
 )
 
 func BuildMCPToolGroups(ctx context.Context, svc *store.Services, mcpCfg *config.MCPConfig, resolver credentials.CredentialResolver, pool sandbox.ToolNodePool, debug bool, fallback FallbackPolicy) map[string]*agent.ToolGroup {

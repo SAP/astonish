@@ -93,8 +93,8 @@ func storeJobToSchedulerJob(sj *store.ScheduledJob) *scheduler.Job {
 			Params:       sj.Payload.Params,
 			Instructions: sj.Payload.Instructions,
 			BotID:        sj.Payload.BotID,
-			BotVersion:   sj.Payload.BotVersion,
-			BotTriggerID: sj.Payload.BotTriggerID,
+			BotScope:     sj.Payload.BotScope,
+			BotRoutineID: sj.Payload.BotRoutineID,
 		},
 		Delivery: scheduler.JobDelivery{
 			Channel:        sj.Delivery.Channel,
@@ -131,8 +131,8 @@ func schedulerJobToStoreJob(j *scheduler.Job) *store.ScheduledJob {
 			Params:       j.Payload.Params,
 			Instructions: j.Payload.Instructions,
 			BotID:        j.Payload.BotID,
-			BotVersion:   j.Payload.BotVersion,
-			BotTriggerID: j.Payload.BotTriggerID,
+			BotScope:     j.Payload.BotScope,
+			BotRoutineID: j.Payload.BotRoutineID,
 		},
 		Delivery: store.JobDelivery{
 			Channel:        j.Delivery.Channel,

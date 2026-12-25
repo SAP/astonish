@@ -2,13 +2,13 @@ package docker
 
 import (
 	"encoding/json"
-	"github.com/SAP/astonish/pkg/sandbox"
-	"github.com/SAP/astonish/pkg/store"
-	"github.com/google/uuid"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/google/uuid"
 )
 
 func TestSessionReadinessManagedUsesExactSupervisorNotWorkload(t *testing.T) {
@@ -53,55 +53,6 @@ func TestSessionReadinessLegacyKeepsOverlayWrapper(t *testing.T) {
 	t.Setenv("PROBE_EXIT", "1")
 	if db.overlayReady(t.Context(), "legacy") {
 		t.Fatal("failed overlay wrapper accepted as ready")
-	}
-}
-
-func TestSessionWorkspaceMountAndRecovery(t *testing.T) {
-	binding := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "files", OrgID: "local", ResourceScope: store.FileResourceUser, OwnerID: "alice", ResourceID: "11111111-1111-4111-8111-111111111111", Generation: "22222222-2222-4222-8222-222222222222"}
-	w := &sandbox.SessionWorkspace{Binding: binding, MountPath: "/workspace"}
-	db := &DockerBackend{botStorage: &sandbox.BotFileService{Volume: "shared-files"}}
-	spec := sandbox.SessionSpec{SessionID: binding.ResourceID, Workspace: w}
-	args := strings.Join(db.dockerRunArgs(spec, "session", "@base", "/tmp/upper"), " ")
-	want := "type=volume,source=shared-files,target=/astonish/session-workspace,volume-subpath=v1/orgs/local/users/alice/sessions/" + binding.ResourceID + "/" + binding.Generation + "/public,volume-nocopy"
-	if !strings.Contains(args, want) || !strings.Contains(args, "ASTONISH_SESSION_WORKSPACE=/workspace") {
-		t.Fatal(args)
-	}
-	if strings.Contains(args, "/private") {
-		t.Fatal("private storage mounted")
-	}
-	m := newDockerSessionMetadata(spec)
-	recovered, err := db.recoverySpec(m, sandbox.SessionSpec{SessionID: spec.SessionID}, false)
-	if err != nil || recovered.Workspace == nil || *recovered.Workspace != *w {
-		t.Fatalf("recovery: %#v %v", recovered.Workspace, err)
-	}
-	m.Workspace = nil
-	if _, err := db.recoverySpec(m, spec, false); err == nil {
-		t.Fatal("legacy replacement accepted")
-	}
-	recovered, err = db.recoverySpec(m, sandbox.SessionSpec{SessionID: spec.SessionID}, false)
-	if err != nil || recovered.Workspace != nil {
-		t.Fatal("legacy storage changed")
-	}
-}
-
-func TestSessionWorkspaceEngineFailClosedAndLegacyNoProbe(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "log")
-	binary := writeDockerTestScript(t, log, `printf '%s\n' "$*" >> "$DOCKER_TEST_LOG"
- printf '1.44\n'`)
-	t.Setenv("DOCKER_TEST_LOG", log)
-	if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	db := &DockerBackend{cfg: Config{ContainerRuntimePath: binary}, botStorage: &sandbox.BotFileService{Volume: "shared-files", StorageInstanceID: "files"}}
-	if err := db.validateSessionWorkspace(t.Context(), sandbox.SessionSpec{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(log); !os.IsNotExist(err) {
-		t.Fatal("legacy probed engine")
-	}
-	binding := store.FileStorageBinding{Version: 1, Adapter: store.SharedFilesV1, BackendID: "docker", StorageInstanceID: "files", OrgID: "local", ResourceScope: store.FileResourceUser, OwnerID: "alice", ResourceID: "11111111-1111-4111-8111-111111111111", Generation: "22222222-2222-4222-8222-222222222222"}
-	if err := db.validateSessionWorkspace(t.Context(), sandbox.SessionSpec{SessionID: binding.ResourceID, Workspace: &sandbox.SessionWorkspace{Binding: binding, MountPath: "/custom/work"}}); err == nil {
-		t.Fatal("unsupported engine accepted")
 	}
 }
 

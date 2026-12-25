@@ -102,55 +102,6 @@ func TestUpdatePlanAnnounceValidationBudgetGuidance(t *testing.T) {
 	}
 }
 
-func TestUpdatePlanRevisionModesAndArguments(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		po   *agent.PromptOverrides
-		want string
-	}{
-		{"normal", &agent.PromptOverrides{}, "applied"},
-		{"plan", &agent.PromptOverrides{PlanMode: true}, "applied"},
-		{"graph", &agent.PromptOverrides{GraphPlanMode: true}, "applied"},
-		{"ask", &agent.PromptOverrides{AskMode: true}, "blocked_revision_mode"},
-		{"bot", &agent.PromptOverrides{Bot: &agent.BotPromptContext{}}, "unsupported_bot_revision"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			base := WithPlanCallbacks(context.Background(), PlanCallbacks{
-				Snapshot: func() agent.PlanSnapshot { return agent.PlanSnapshot{PlanID: "owned", Revision: 2} },
-				Revise: func(agent.PlanRevisionRequest) (agent.PlanRevisionResult, error) {
-					calls++
-					return agent.PlanRevisionResult{Kind: agent.PlanRevisionResultApplied}, nil
-				},
-			})
-			ctx := scopedBasicContext{base: agent.WithPromptOverrides(base, tc.po)}
-			result, err := updatePlan(ctx, UpdatePlanArgs{Action: UpdatePlanRevise, Revision: &agent.PlanRevisionRequest{}})
-			if err != nil || result.Status != tc.want || result.Snapshot == nil || result.Snapshot.PlanID != "owned" {
-				t.Fatalf("%+v %v", result, err)
-			}
-			if (calls == 1) != (tc.want == "applied") {
-				t.Fatalf("unexpected revise calls: %d", calls)
-			}
-		})
-	}
-	ctx := scopedBasicContext{base: WithPlanCallbacks(context.Background(), PlanCallbacks{Revise: func(agent.PlanRevisionRequest) (agent.PlanRevisionResult, error) {
-		t.Fatal("invalid call dispatched")
-		return agent.PlanRevisionResult{}, nil
-	}})}
-	for _, args := range []UpdatePlanArgs{
-		{Action: UpdatePlanRevise},
-		{Action: UpdatePlanRevise, Revision: &agent.PlanRevisionRequest{}, Step: "phase"},
-		{Action: UpdatePlanRevise, Revision: &agent.PlanRevisionRequest{}, Status: "running"},
-		{Step: "phase", Status: "running", Revision: &agent.PlanRevisionRequest{}},
-		{Action: "approve"},
-	} {
-		result, err := updatePlan(ctx, args)
-		if err != nil || result.Status != "invalid_arguments" {
-			t.Fatalf("%+v: %+v %v", args, result, err)
-		}
-	}
-}
-
 func TestPlanningBlocksExecutionCallbacks(t *testing.T) {
 	for _, po := range []*agent.PromptOverrides{{PlanMode: true}, {GraphPlanMode: true}} {
 		ctx := scopedBasicContext{base: agent.WithPromptOverrides(WithPlanCallbacks(context.Background(), PlanCallbacks{

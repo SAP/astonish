@@ -51,46 +51,6 @@ func (_u *SessionUpdate) ClearUserID() *SessionUpdate {
 	return _u
 }
 
-// SetBotID sets the "bot_id" field.
-func (_u *SessionUpdate) SetBotID(v uuid.UUID) *SessionUpdate {
-	_u.mutation.SetBotID(v)
-	return _u
-}
-
-// SetNillableBotID sets the "bot_id" field if the given value is not nil.
-func (_u *SessionUpdate) SetNillableBotID(v *uuid.UUID) *SessionUpdate {
-	if v != nil {
-		_u.SetBotID(*v)
-	}
-	return _u
-}
-
-// ClearBotID clears the value of the "bot_id" field.
-func (_u *SessionUpdate) ClearBotID() *SessionUpdate {
-	_u.mutation.ClearBotID()
-	return _u
-}
-
-// SetBotRunID sets the "bot_run_id" field.
-func (_u *SessionUpdate) SetBotRunID(v uuid.UUID) *SessionUpdate {
-	_u.mutation.SetBotRunID(v)
-	return _u
-}
-
-// SetNillableBotRunID sets the "bot_run_id" field if the given value is not nil.
-func (_u *SessionUpdate) SetNillableBotRunID(v *uuid.UUID) *SessionUpdate {
-	if v != nil {
-		_u.SetBotRunID(*v)
-	}
-	return _u
-}
-
-// ClearBotRunID clears the value of the "bot_run_id" field.
-func (_u *SessionUpdate) ClearBotRunID() *SessionUpdate {
-	_u.mutation.ClearBotRunID()
-	return _u
-}
-
 // SetPurpose sets the "purpose" field.
 func (_u *SessionUpdate) SetPurpose(v session.Purpose) *SessionUpdate {
 	_u.mutation.SetPurpose(v)
@@ -455,18 +415,6 @@ func (_u *SessionUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.UserIDCleared() {
 		_spec.ClearField(session.FieldUserID, field.TypeUUID)
 	}
-	if value, ok := _u.mutation.BotID(); ok {
-		_spec.SetField(session.FieldBotID, field.TypeUUID, value)
-	}
-	if _u.mutation.BotIDCleared() {
-		_spec.ClearField(session.FieldBotID, field.TypeUUID)
-	}
-	if value, ok := _u.mutation.BotRunID(); ok {
-		_spec.SetField(session.FieldBotRunID, field.TypeUUID, value)
-	}
-	if _u.mutation.BotRunIDCleared() {
-		_spec.ClearField(session.FieldBotRunID, field.TypeUUID)
-	}
 	if value, ok := _u.mutation.Purpose(); ok {
 		_spec.SetField(session.FieldPurpose, field.TypeEnum, value)
 	}
@@ -654,46 +602,6 @@ func (_u *SessionUpdateOne) SetNillableUserID(v *uuid.UUID) *SessionUpdateOne {
 // ClearUserID clears the value of the "user_id" field.
 func (_u *SessionUpdateOne) ClearUserID() *SessionUpdateOne {
 	_u.mutation.ClearUserID()
-	return _u
-}
-
-// SetBotID sets the "bot_id" field.
-func (_u *SessionUpdateOne) SetBotID(v uuid.UUID) *SessionUpdateOne {
-	_u.mutation.SetBotID(v)
-	return _u
-}
-
-// SetNillableBotID sets the "bot_id" field if the given value is not nil.
-func (_u *SessionUpdateOne) SetNillableBotID(v *uuid.UUID) *SessionUpdateOne {
-	if v != nil {
-		_u.SetBotID(*v)
-	}
-	return _u
-}
-
-// ClearBotID clears the value of the "bot_id" field.
-func (_u *SessionUpdateOne) ClearBotID() *SessionUpdateOne {
-	_u.mutation.ClearBotID()
-	return _u
-}
-
-// SetBotRunID sets the "bot_run_id" field.
-func (_u *SessionUpdateOne) SetBotRunID(v uuid.UUID) *SessionUpdateOne {
-	_u.mutation.SetBotRunID(v)
-	return _u
-}
-
-// SetNillableBotRunID sets the "bot_run_id" field if the given value is not nil.
-func (_u *SessionUpdateOne) SetNillableBotRunID(v *uuid.UUID) *SessionUpdateOne {
-	if v != nil {
-		_u.SetBotRunID(*v)
-	}
-	return _u
-}
-
-// ClearBotRunID clears the value of the "bot_run_id" field.
-func (_u *SessionUpdateOne) ClearBotRunID() *SessionUpdateOne {
-	_u.mutation.ClearBotRunID()
 	return _u
 }
 
@@ -1090,18 +998,6 @@ func (_u *SessionUpdateOne) sqlSave(ctx context.Context) (_node *Session, err er
 	}
 	if _u.mutation.UserIDCleared() {
 		_spec.ClearField(session.FieldUserID, field.TypeUUID)
-	}
-	if value, ok := _u.mutation.BotID(); ok {
-		_spec.SetField(session.FieldBotID, field.TypeUUID, value)
-	}
-	if _u.mutation.BotIDCleared() {
-		_spec.ClearField(session.FieldBotID, field.TypeUUID)
-	}
-	if value, ok := _u.mutation.BotRunID(); ok {
-		_spec.SetField(session.FieldBotRunID, field.TypeUUID, value)
-	}
-	if _u.mutation.BotRunIDCleared() {
-		_spec.ClearField(session.FieldBotRunID, field.TypeUUID)
 	}
 	if value, ok := _u.mutation.Purpose(); ok {
 		_spec.SetField(session.FieldPurpose, field.TypeEnum, value)

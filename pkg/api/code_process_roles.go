@@ -33,6 +33,8 @@ type codeTurnRole struct {
 	Role    process.RoleID
 	Handoff string
 	Attempt int
+	// ToolGroups restricts the role turn's tools (empty: unrestricted).
+	ToolGroups []string
 }
 
 type codeTurnRoleKey struct{}

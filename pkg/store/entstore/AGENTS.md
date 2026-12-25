@@ -27,6 +27,9 @@ Read the parent [`pkg/store/AGENTS.md`](../AGENTS.md) first; this file adds impl
 - Postgres and SQLite both supported. Every Atlas env must stay in sync — the pre-commit hook enforces `atlas migrate hash --env <env>` for `platform_{pg,lite}`, `org_{pg,lite}`, `team_{pg,lite}`, `personal_{pg,lite}` whenever migration files change.
 - Personal mode uses SQLite with the same multi-tenant semantics (see `docs/architecture/sqlite-backend.md`).
 
+## Upgrade steps
+- Ent reconciliation is additive. Removing or reshaping structure an older release left behind is a versioned upgrade step in `upgrades.go` (ledger `astonish_schema_upgrades`, gated by the version that last opened the database), never a manual script or ad-hoc code in an open path. Steps must be idempotent, work on SQLite and PostgreSQL, and be listed in `docs/architecture/migrations.md`.
+
 ## Bot private control, preparation and collection
 - Preserve versioned executor controls, destination-Home admission evidence and prepared-input fields through compatible rewrites/backups. Rollback to readers that drop or cannot validate these fields is unsupported. Withdrawn means never submitted, not legacy nil-identity teardown. RestoredHeld remains source audit; destination admission never authorizes source deletion.
 - Order learning by source sequence/journal identity, not random UUID. Enforce earlier-source settlement and live lease/revision fences for one-time Pending preparation and Begin. Refresh only prior-file context/selection; issuer evidence remains immutable. Never replay Extracting uncertainty, Prepared/FilesReady decisions or Held/settled journals.

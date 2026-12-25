@@ -68,9 +68,6 @@ func RevisionToolBlocked(po *PromptOverrides, name string, args map[string]any) 
 		return ""
 	}
 	if po != nil {
-		if po.Bot != nil {
-			return "unsupported_bot_revision"
-		}
 		if po.AskMode {
 			return "blocked_revision_mode"
 		}

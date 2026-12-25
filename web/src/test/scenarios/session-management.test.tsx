@@ -84,9 +84,7 @@ describe('Session Management Scenarios', () => {
         scenarioEvents: simpleQa.events as FixtureEvent[],
       })
 
-      // The helper defaults to botsUiEnabled=false: Chats remains visible, Bots absent.
       await waitFor(() => {
-        expect(screen.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
         expect(screen.getByText('Chats', { exact: true })).toBeVisible()
       }, { timeout: 10000 })
 
@@ -97,7 +95,6 @@ describe('Session Management Scenarios', () => {
 
       // The Chats heading disappears and only the expand control remains.
       await waitFor(() => {
-        expect(screen.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
         expect(screen.queryByText('Chats', { exact: true })).not.toBeInTheDocument()
         expect(screen.queryByTitle('Hide sidebar')).not.toBeInTheDocument()
         expect(screen.getByTitle('Show sidebar')).toBeVisible()
@@ -105,7 +102,6 @@ describe('Session Management Scenarios', () => {
 
       await user.click(screen.getByTitle('Show sidebar'))
       await waitFor(() => {
-        expect(screen.queryByText('Bots', { exact: true })).not.toBeInTheDocument()
         expect(screen.getByText('Chats', { exact: true })).toBeVisible()
         expect(screen.getByTitle('Hide sidebar')).toBeVisible()
         expect(screen.queryByTitle('Show sidebar')).not.toBeInTheDocument()

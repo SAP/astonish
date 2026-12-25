@@ -55,7 +55,7 @@ When `file_service` is enabled, the shared volume is mandatory for the selected
 compute backend (`docker.volume`, or `kubernetes.pvc_name`): startup fails with
 `file_service.docker.volume is required …` rather than creating sandboxes with an
 empty mount source. An endpoint-only section serves file reads but cannot mount
-Bot/Chat storage into compute.
+session storage into compute.
 
 **Local Kubernetes stack.** `deploy/helm/astonish/values-local.yaml` enables the
 file service so chats get `/workspace` as in the cloud. `make k8s-local-secrets`
@@ -70,8 +70,7 @@ Helm `fileService.enabled` requires pre-existing signing, server TLS and CA Secr
 a retained shared claim in the compute namespace, suitable concurrent access
 (RWX for acceptance), and operator-managed certificate/DNS trust. API/workers get
 only signing authority/CA trust, not the shared root. Keep-policy PVC retention
-is not a backup; operators own capacity, backup and explicit adoption. Conflicting
-legacy home/shared-claim settings fail rather than creating separate new Bot claims.
+is not a backup; operators own capacity, backup and explicit adoption.
 Managed warm execution additionally requires delegated writable cgroup v2 and
 idmapped public mounts for UID/GID 1000; unsupported hosts fail closed. Idle compute
 retention is not file retention, and Files access never renews that timer. See
@@ -80,73 +79,6 @@ retention is not file retention, and Files access never renews that timer. See
 ## Overview
 
 Astonish uses a YAML-based configuration system with two main config types: the application config (`config.yaml`) for global settings, and agent configs (flow YAML files) for workflow definitions. Configuration is loaded from `~/.config/astonish/` and supports provider credentials, channel settings, sandbox options, scheduler jobs, MCP servers, and more.
-
-## Bot mandate ceilings
-
-Omitting the top-level `bot_mandates` object selects
-`config.DefaultBotMandateConfig`: **1,000,000 tokens per run** and
-**1,440,000,000 aggregate tokens**, with unchanged runtime, tool-call and authority
-ceilings. An explicit object replaces all defaults and must supply all nine
-positive capacity fields; a two-token-field-only override is invalid. Explicit
-lower ceilings are not upgraded, and zero is rejected rather than defaulted.
-Spend and authority fields may remain omitted at zero/false.
-
-Aggregate token/tool usage is lifetime cumulative on the Bot, not daily; only
-daily-run counts reset each day. A new authenticated owner message on an existing
-Bot receives current-policy limits, while already pinned runs, resumes and
-schedule grants retain their stored limits and usage. No stored-record migration
-is performed. See [Bot mandate defaults and complete YAML example](../bot-mandates.md#finite-operator-ceilings).
-
-## OpenShell retained Bot home configuration
-
-Bot-home storage is **off by default**, independent of ordinary session storage.
-The real `LoadAppConfig` → `BackendFromAppConfig` → registered OpenShell factory
-path carries these application YAML settings to `openshell.Config`:
-
-```yaml
-sandbox:
-  backend: openshell
-  openshell:
-    bot_home_mounts_enabled: true
-    bot_home_claim_name: astonish-openshell-bot-homes
-```
-
-Both settings are required to use Bot homes; a claim name alone does not opt in.
-There are no new environment variables or secrets. Helm emits only these
-non-secret settings into the existing application ConfigMap.
-
-For chart-managed storage, set `sandbox.enabled=true`, `sandbox.backend=openshell`
-and `sandbox.openshell.botHomes.enabled=true`. The `botHomes` values are:
-
-| Value | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `false` | Enable retained Bot home mounts, not the gateway deployment |
-| `existingClaim` | `""` | Reuse an operator-managed claim without creating or owning it |
-| `pvcName` | `astonish-openshell-bot-homes` | Name of a new retained claim |
-| `namespace` | `""` | Defaults to `namespaces.sandbox`; any other namespace is rejected |
-| `storageClassName` | `""` | Inherit `sandbox.storage.storageClassName` for new claims |
-| `size` | `50Gi` | Positive whole storage quantity for a new claim |
-| `accessMode` | `ReadWriteMany` | RWX recommended; RWO requires single-node placement |
-
-The chart validates namespace/name syntax, claim collisions with workspace,
-layers, uppers, Kubernetes homes and cert bundles, writable access modes and new
-claim storage class/size. `ReadOnlyMany` and `ReadWriteOncePod` are unsupported:
-Bot sessions need writes and multiple Bots may share the claim concurrently.
-Existing claims must already have suitable access modes and filesystem permissions.
-The chart cannot prove a StorageClass supports RWX, that an existing PVC is bound,
-or that an external gateway uses the configured sandbox namespace.
-
-New claims carry `helm.sh/resource-policy: keep`, no Sandbox owner reference,
-and are not deleted by run cleanup. Keep is not a backup: operators own backup,
-retained-claim adoption on reinstall, and immutable access-mode/storage-class
-migration. Prefer `existingClaim` to adopt an already retained claim.
-
-Neither `sandbox.openshell.enabled` (gateway subchart), normal session `/sandbox`
-volumes, `ephemeralWorkspace`/Kyverno emptyDir behavior, certificate mounts nor the
-Kubernetes backend's `sandbox.storage.homes` settings are changed by this opt-in.
-Before enabling it, verify the gateway supports scoped writable `volume_mounts`
-with `sub_path`, correct scope-directory permissions, and actual data survival
-across pod recreation. See [OpenShell backend](openshell-sandbox-backend.md).
 
 ## Key Design Decisions
 

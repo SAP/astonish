@@ -196,7 +196,7 @@ func executeRunDrill(ctx tool.Context, deps *runDrillDeps, args RunDrillArgs) (R
 	}
 	if fs == nil {
 		if scoped != nil {
-			return RunDrillResult{}, fmt.Errorf("%w: scoped drill store is unavailable; filesystem fallback disabled", store.ErrBotUnsupported)
+			return RunDrillResult{}, fmt.Errorf("%w: scoped drill store is unavailable; filesystem fallback disabled", store.ErrSessionFileUnsupported)
 		}
 		return RunDrillResult{
 			Status:  "error",
@@ -215,7 +215,7 @@ func executeRunDrill(ctx tool.Context, deps *runDrillDeps, args RunDrillArgs) (R
 			return RunDrillResult{}, err
 		}
 		if suite.Name != suiteName {
-			return RunDrillResult{}, store.ErrBotForbidden
+			return RunDrillResult{}, store.ErrSessionFileForbidden
 		}
 	} else {
 		suite, loadErr = adrill.LoadSuiteFromStore(fs, ctx, suiteName)
@@ -415,7 +415,7 @@ func executeScopedDrillSuite(ctx tool.Context, deps *ScopedDrillExecution, suite
 	for _, test := range tests {
 		for _, node := range test.Config.Nodes {
 			if node.Assert != nil && node.Assert.Type == "visual_match" {
-				return RunDrillResult{}, fmt.Errorf("%w: visual baselines require a scoped artifact adapter; filesystem fallback disabled", store.ErrBotUnsupported)
+				return RunDrillResult{}, fmt.Errorf("%w: visual baselines require a scoped artifact adapter; filesystem fallback disabled", store.ErrSessionFileUnsupported)
 			}
 		}
 	}

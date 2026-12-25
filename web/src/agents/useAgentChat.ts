@@ -137,6 +137,12 @@ export interface UseAgentChatOptions<O> {
   takePendingTurn?: (sessionId: string) => AgentPendingTurn<O> | undefined
   /** Loads the persisted history (defaults to the Studio sessions API). */
   historyFetcher?: (sessionId: string, appName: string) => Promise<Array<Record<string, unknown>>>
+  /**
+   * Reloads the persisted history when it changes while no stream is open
+   * (e.g. the team run's updatedAt: messages the server persisted without a
+   * live runner, like a delivery summary).
+   */
+  reloadKey?: string
 }
 
 export interface AgentChat<O> {
@@ -291,6 +297,20 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
       .catch(() => { /* keep the live transcript */ })
     return () => { cancelled = true }
   }, [reloadSignal, sessionId, loadHistory])
+
+  // The caller's reload key changed: reload unless a stream is open (the
+  // stream's own end reloads or carries the messages).
+  const reloadKey = options.reloadKey
+  const firstKeyRef = useRef(true)
+  useEffect(() => {
+    if (firstKeyRef.current) { firstKeyRef.current = false; return }
+    if (!reloadKey || !sessionId || streamingRef.current || controllerRef.current) return
+    let cancelled = false
+    loadHistory(sessionId)
+      .then(history => { if (!cancelled && !streamingRef.current && !controllerRef.current) setMessages(historyToAgentMessages(history)) })
+      .catch(() => { /* keep the transcript */ })
+    return () => { cancelled = true }
+  }, [reloadKey, sessionId, loadHistory])
 
   // Watch for server-started turns and attach to them live.
   useEffect(() => {

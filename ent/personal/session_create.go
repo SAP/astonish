@@ -38,34 +38,6 @@ func (_c *SessionCreate) SetNillableUserID(v *uuid.UUID) *SessionCreate {
 	return _c
 }
 
-// SetBotID sets the "bot_id" field.
-func (_c *SessionCreate) SetBotID(v uuid.UUID) *SessionCreate {
-	_c.mutation.SetBotID(v)
-	return _c
-}
-
-// SetNillableBotID sets the "bot_id" field if the given value is not nil.
-func (_c *SessionCreate) SetNillableBotID(v *uuid.UUID) *SessionCreate {
-	if v != nil {
-		_c.SetBotID(*v)
-	}
-	return _c
-}
-
-// SetBotRunID sets the "bot_run_id" field.
-func (_c *SessionCreate) SetBotRunID(v uuid.UUID) *SessionCreate {
-	_c.mutation.SetBotRunID(v)
-	return _c
-}
-
-// SetNillableBotRunID sets the "bot_run_id" field if the given value is not nil.
-func (_c *SessionCreate) SetNillableBotRunID(v *uuid.UUID) *SessionCreate {
-	if v != nil {
-		_c.SetBotRunID(*v)
-	}
-	return _c
-}
-
 // SetPurpose sets the "purpose" field.
 func (_c *SessionCreate) SetPurpose(v session.Purpose) *SessionCreate {
 	_c.mutation.SetPurpose(v)
@@ -479,14 +451,6 @@ func (_c *SessionCreate) createSpec() (*Session, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.UserID(); ok {
 		_spec.SetField(session.FieldUserID, field.TypeUUID, value)
 		_node.UserID = &value
-	}
-	if value, ok := _c.mutation.BotID(); ok {
-		_spec.SetField(session.FieldBotID, field.TypeUUID, value)
-		_node.BotID = &value
-	}
-	if value, ok := _c.mutation.BotRunID(); ok {
-		_spec.SetField(session.FieldBotRunID, field.TypeUUID, value)
-		_node.BotRunID = &value
 	}
 	if value, ok := _c.mutation.Purpose(); ok {
 		_spec.SetField(session.FieldPurpose, field.TypeEnum, value)

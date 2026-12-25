@@ -5,9 +5,10 @@ package launcher
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/tui/backend"
 	"os"
 	"os/exec"
+
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 func RunCodeWorkspaceHandoff(ctx context.Context, cfg *CodeConfig, r backend.WorkspaceLaunchRequest) error {

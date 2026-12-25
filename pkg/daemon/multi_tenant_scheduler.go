@@ -56,7 +56,7 @@ func NewMultiTenantScheduler(
 	return &MultiTenantScheduler{
 		backend:  backend,
 		executor: executor,
-		deliver:  scheduler.WithoutBotTriggerDelivery(deliver),
+		deliver:  deliver,
 		logger:   logger,
 		running:  make(map[string]struct{}),
 	}
@@ -243,20 +243,15 @@ func (mts *MultiTenantScheduler) executeTeamJob(
 ) {
 	mts.logger.Printf("[scheduler] Executing team job %q (mode: %s)", storeJob.Name, storeJob.Mode)
 
-	execCtx := withBotSchedulerScope(ctx, BotSchedulerScope{OrgSlug: orgSlug, TeamSlug: teamSlug})
-	if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger {
-		execCtx = mts.buildTeamExecContext(ctx, orgStore, teamStore)
-	}
+	execCtx := mts.buildTeamExecContext(ctx, orgStore, teamStore)
+	execCtx = store.WithTeamSlug(store.WithOrgSlug(execCtx, orgSlug), teamSlug)
 	job := storeJobToSchedulerJob(storeJob)
 	job.Scope = store.JobScopeTeam
 
-	execCtx, ack := scheduler.WithBotAcknowledgement(execCtx)
 	result, execErr := mts.executor.Execute(execCtx, job)
-	if job.Mode != scheduler.ModeBotTrigger || *ack != scheduler.BotScheduleAcknowledged {
-		mts.updateJobState(ctx, schedulerStore, storeJob, result, execErr)
-	}
+	mts.updateJobState(ctx, schedulerStore, storeJob, result, execErr)
 
-	if mts.deliver != nil && storeJob.Mode != "fleet_poll" {
+	if mts.deliver != nil && scheduler.JobMode(storeJob.Mode).UsesChannelDelivery() {
 		deliverCtx := scheduler.WithDeliveryContext(ctx, &scheduler.DeliveryContext{
 			OrgSlug:  orgSlug,
 			TeamSlug: teamSlug,
@@ -287,23 +282,18 @@ func (mts *MultiTenantScheduler) executePersonalJob(
 		teamStore = orgStore.ForTeam(teamSlug)
 	}
 
-	execCtx := withBotSchedulerScope(ctx, BotSchedulerScope{OrgSlug: orgSlug, TeamSlug: teamSlug, UserID: userID})
-	if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger {
-		execCtx = mts.buildPersonalExecContext(ctx, orgStore, teamStore, personalStore, userID)
-	}
+	execCtx := mts.buildPersonalExecContext(ctx, orgStore, teamStore, personalStore, userID)
+	execCtx = store.WithTeamSlug(store.WithOrgSlug(execCtx, orgSlug), teamSlug)
 	job := storeJobToSchedulerJob(storeJob)
 	job.Scope = store.JobScopePersonal
 	if job.OwnerID == "" {
 		job.OwnerID = userID
 	}
 
-	execCtx, ack := scheduler.WithBotAcknowledgement(execCtx)
 	result, execErr := mts.executor.Execute(execCtx, job)
-	if job.Mode != scheduler.ModeBotTrigger || *ack != scheduler.BotScheduleAcknowledged {
-		mts.updateJobState(ctx, schedulerStore, storeJob, result, execErr)
-	}
+	mts.updateJobState(ctx, schedulerStore, storeJob, result, execErr)
 
-	if mts.deliver != nil && storeJob.Mode != "fleet_poll" {
+	if mts.deliver != nil && scheduler.JobMode(storeJob.Mode).UsesChannelDelivery() {
 		// Personal jobs only deliver to the owner.
 		deliverJob := *job
 		if deliverJob.Delivery.Mode == "" ||
@@ -451,9 +441,7 @@ func (mts *MultiTenantScheduler) updateJobState(
 			stored.Name, len(result))
 	}
 
-	if scheduler.JobMode(stored.Mode) != scheduler.ModeBotTrigger || execErr == nil {
-		stored.NextRun = scheduler.ComputeNextRun(stored.Schedule.Cron, stored.Schedule.Timezone)
-	}
+	stored.NextRun = scheduler.ComputeNextRun(stored.Schedule.Cron, stored.Schedule.Timezone)
 	if err := schedulerStore.Update(ctx, stored); err != nil {
 		mts.logger.Printf("[scheduler] Failed to update job state for %q: %v", stored.Name, err)
 	}
@@ -514,9 +502,6 @@ func (mts *MultiTenantScheduler) refreshStoreNextRuns(ctx context.Context, ss st
 		if !job.Enabled {
 			continue
 		}
-		if scheduler.JobMode(job.Mode) == scheduler.ModeBotTrigger && job.NextRun != nil {
-			continue
-		}
 		nextRun := scheduler.ComputeNextRun(job.Schedule.Cron, job.Schedule.Timezone)
 		if nextRun != nil && (job.NextRun == nil || !nextRun.Equal(*job.NextRun)) {
 			job.NextRun = nextRun
@@ -535,13 +520,10 @@ func (mts *MultiTenantScheduler) RunNow(ctx context.Context, schedulerStore stor
 	}
 
 	orgStore, _ := mts.orgStoreFromTeam(ctx, teamStore)
-	execCtx := ctx
-	if tc := store.TenantContextFrom(ctx); tc != nil {
-		execCtx = withBotSchedulerScope(ctx, BotSchedulerScope{OrgSlug: tc.OrgSlug, TeamSlug: tc.TeamSlug})
-	}
-	if orgStore != nil && scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger {
+	var execCtx context.Context
+	if orgStore != nil {
 		execCtx = mts.buildTeamExecContext(ctx, orgStore, teamStore)
-	} else if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger {
+	} else {
 		execCtx = ctx
 		execCtx = store.WithCredentialStore(execCtx, teamStore.Credentials())
 		execCtx = store.WithFlowStore(execCtx, teamStore.Flows())
@@ -562,9 +544,7 @@ func (mts *MultiTenantScheduler) RunNow(ctx context.Context, schedulerStore stor
 		storeJob.LastError = ""
 		storeJob.ConsecutiveFailures = 0
 	}
-	if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger || execErr == nil {
-		storeJob.NextRun = scheduler.ComputeNextRun(storeJob.Schedule.Cron, storeJob.Schedule.Timezone)
-	}
+	storeJob.NextRun = scheduler.ComputeNextRun(storeJob.Schedule.Cron, storeJob.Schedule.Timezone)
 	_ = schedulerStore.Update(ctx, storeJob)
 
 	return result, execErr
@@ -584,13 +564,7 @@ func (mts *MultiTenantScheduler) RunNowPersonal(
 		return "", nil
 	}
 
-	execCtx := ctx
-	if tc := store.TenantContextFrom(ctx); tc != nil {
-		execCtx = withBotSchedulerScope(ctx, BotSchedulerScope{OrgSlug: tc.OrgSlug, TeamSlug: tc.TeamSlug, UserID: userID})
-	}
-	if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger {
-		execCtx = mts.buildPersonalExecContext(ctx, orgStore, teamStore, personalStore, userID)
-	}
+	execCtx := mts.buildPersonalExecContext(ctx, orgStore, teamStore, personalStore, userID)
 	job := storeJobToSchedulerJob(storeJob)
 	job.Scope = store.JobScopePersonal
 	if job.OwnerID == "" {
@@ -609,9 +583,7 @@ func (mts *MultiTenantScheduler) RunNowPersonal(
 		storeJob.LastError = ""
 		storeJob.ConsecutiveFailures = 0
 	}
-	if scheduler.JobMode(storeJob.Mode) != scheduler.ModeBotTrigger || execErr == nil {
-		storeJob.NextRun = scheduler.ComputeNextRun(storeJob.Schedule.Cron, storeJob.Schedule.Timezone)
-	}
+	storeJob.NextRun = scheduler.ComputeNextRun(storeJob.Schedule.Cron, storeJob.Schedule.Timezone)
 	_ = schedulerStore.Update(ctx, storeJob)
 
 	return result, execErr

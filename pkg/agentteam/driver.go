@@ -32,6 +32,11 @@ type Config struct {
 	// StuckNotices is how many passes in a row may find pending handoffs
 	// that cannot start before the run waits for the user.
 	StuckNotices int
+	// OrchWhileWorking lets an Orchestrator turn about new user input run
+	// while role turns are still working (Bots answer while their team
+	// works). Off by default: the Orchestrator then runs only between role
+	// turns.
+	OrchWhileWorking bool
 }
 
 // DefaultConfig is the production timing.
@@ -220,7 +225,10 @@ func (t *Team) Drive(parent context.Context) {
 	})
 	orchTurns, stuck := 0, 0
 	for {
-		if ctx.Err() != nil {
+		// Shutdown is checked directly as well: the cancel it triggers runs
+		// asynchronously, and a role turn cut off by shutdown leaves its
+		// handoff running for recovery, which must not be read as idle.
+		if ctx.Err() != nil || t.shuttingDown() {
 			return // lease lost or shutting down: leave the run as it is
 		}
 		run, err := t.load(ctx)
@@ -235,15 +243,34 @@ func (t *Team) Drive(parent context.Context) {
 			}
 		}
 		if inFlight > 0 {
+			if c.OrchWhileWorking && len(run.Inbox) > 0 && !run.DeliverRequested {
+				if orchTurns >= c.OrchTurnMax || run.OrchTurns >= c.RunOrchTurnMax {
+					_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+						return cur.Fail("the Orchestrator took too many turns without finishing", time.Now()) == nil, nil
+					})
+					return
+				}
+				orchTurns++
+				if !t.orchestratorTurn(ctx, run) {
+					return
+				}
+				continue
+			}
+			var poll <-chan time.Time
+			if c.OrchWhileWorking {
+				// Look for new user input now and then while roles work.
+				poll = time.After(c.InterruptPoll)
+			}
 			select {
 			case <-results:
 				inFlight--
+			case <-poll:
 			case <-ctx.Done():
 				return
 			}
 			continue
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || t.shuttingDown() {
 			return
 		}
 		run, err = t.load(ctx)

@@ -3,6 +3,8 @@ package chatruntime
 import (
 	"context"
 	"errors"
+	"testing"
+
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
@@ -10,7 +12,6 @@ import (
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/toolconfirmation"
-	"testing"
 )
 
 func TestScopedPerplexityUsesExplicitProviderFactory(t *testing.T) {

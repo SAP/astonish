@@ -352,10 +352,6 @@ func (b *K8sBackend) buildPodManifest(spec sandbox.SessionSpec) (*corev1.Pod, er
 		},
 	}
 
-	if err := b.validateBotHome(spec.BotHome); err != nil {
-		return nil, err
-	}
-	b.applyBotHome(pod, spec.BotHome)
 	if err := b.applySessionWorkspace(pod, spec); err != nil {
 		return nil, err
 	}
@@ -455,23 +451,6 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 		return nil, errors.New("CreateSession: SessionSpec.SessionID is required")
 	}
 
-	// Retained bindings are immutable across idempotent creates and recovery.
-	home, homeErr := b.sessionBotHome(ctx, spec.SessionID, spec.BotHome, false)
-	if homeErr != nil {
-		return nil, homeErr
-	}
-	spec.BotHome = home
-	token, fenceErr := b.reserveBotHome(ctx, home, podNameForSession(spec.SessionID))
-	if fenceErr != nil {
-		return nil, fenceErr
-	}
-	defer func() {
-		resultErr = b.finishSessionHomeReservation(ctx, home, token, resultErr)
-		if resultErr != nil {
-			result = nil
-		}
-	}()
-
 	// Idempotency: if the registry row exists and the pod still exists,
 	// return it. If the row represents an evicted session, preserve the row
 	// and resume instead of deleting the metadata that points to persisted
@@ -490,16 +469,13 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 			return nil, fmt.Errorf("sandbox/k8s: recovery workspace mismatch; storage retained")
 		}
 		spec.Workspace = saved
-		if home != nil && existing.PodName != "" && existing.PodName != podNameForSession(spec.SessionID) {
-			return nil, fmt.Errorf("sandbox/k8s: retained session pod name conflict")
-		}
 		podName := existing.PodName
 		if podName == "" {
 			podName = podNameForSession(spec.SessionID)
 		}
 		pod, getErr := b.client.CoreV1().Pods(b.cfg.Namespace).Get(ctx, podName, metav1.GetOptions{})
 		if getErr == nil {
-			if err := b.validatePodSessionWorkspace(pod, spec.Workspace, spec.BotHome); err != nil {
+			if err := b.validatePodSessionWorkspace(pod, spec.Workspace); err != nil {
 				return nil, err
 			}
 			return sessionFromStore(existing, spec.Type), nil
@@ -520,33 +496,6 @@ func (b *K8sBackend) CreateSession(ctx context.Context, spec sandbox.SessionSpec
 	return b.createSessionPod(ctx, spec, nil)
 }
 
-type botRunExecutorLaunchKey struct{}
-
-// createBotRunExecutorSession bypasses ordinary recovery: after compatibility
-// admission, only the fresh environment, limits, labels and chain may launch.
-func (b *K8sBackend) createBotRunExecutorSession(ctx context.Context, spec sandbox.SessionSpec) (result *sandbox.Session, resultErr error) {
-	home, err := b.sessionBotHome(ctx, spec.SessionID, spec.BotHome, false)
-	if err != nil {
-		return nil, err
-	}
-	spec.BotHome = home
-	token, err := b.reserveBotHome(ctx, home, podNameForSession(spec.SessionID))
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		resultErr = b.finishSessionHomeReservation(ctx, home, token, resultErr)
-		if resultErr != nil {
-			result = nil
-		}
-	}()
-	rec, err := b.sessions.GetSession(spec.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	return b.createSessionPod(context.WithValue(ctx, botRunExecutorLaunchKey{}, true), spec, rec)
-}
-
 // sessionPodPreflightError is proof that manifest construction rejected this
 // invocation before any pod Create call. Do not wrap API or post-create errors
 // with this type, even when the API reports cancellation or pod NotFound.
@@ -556,23 +505,6 @@ func (e *sessionPodPreflightError) Error() string {
 	return "CreateSession: build manifest: " + e.err.Error()
 }
 func (e *sessionPodPreflightError) Unwrap() error { return e.err }
-
-func (b *K8sBackend) finishSessionHomeReservation(ctx context.Context, home *sandbox.BotHomeBinding, token string, resultErr error) error {
-	if resultErr == nil {
-		return b.settleBotHome(ctx, home, token)
-	}
-	var preflight *sessionPodPreflightError
-	if home != nil && errors.As(resultErr, &preflight) {
-		// The request may have been canceled during local validation. Withdrawal
-		// is safe only because the typed error proves no create was submitted.
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := b.cancelUnsubmittedBotHome(cleanup, home, token); err != nil {
-			return errors.Join(resultErr, fmt.Errorf("cancel unsubmitted home reservation: %w", err))
-		}
-	}
-	return resultErr
-}
 
 func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionSpec, existing *store.SandboxSession) (*sandbox.Session, error) {
 	if spec.TemplateID == "" {
@@ -613,21 +545,6 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 		pod.Spec.Containers[0].Env = upsertEnv(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: envSupervisorIncarnation, Value: uuid.UUID(managed.Incarnation).String()})
 	}
 
-	if admitted, _ := ctx.Value(botRunExecutorLaunchKey{}).(bool); admitted {
-		// Keep ordinary recovery unchanged. Admitted Bot launch environment is
-		// fresh, but cannot override the compiled mount/handoff control variables.
-		reserved := make(map[string]bool)
-		for _, env := range pod.Spec.Containers[0].Env {
-			reserved[env.Name] = true
-		}
-		for key, value := range spec.Env {
-			if reserved[key] {
-				return nil, &sessionPodPreflightError{err: fmt.Errorf("reserved Bot executor environment key %q", key)}
-			}
-			pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: key, Value: value})
-		}
-	}
-
 	created, err := b.client.CoreV1().Pods(b.cfg.Namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return nil, fmt.Errorf("CreateSession: create pod: %w", err)
@@ -653,7 +570,7 @@ func (b *K8sBackend) createSessionPod(ctx context.Context, spec sandbox.SessionS
 			return nil, err
 		}
 	}
-	if err := b.validatePodSessionWorkspace(created, spec.Workspace, spec.BotHome); err != nil {
+	if err := b.validatePodSessionWorkspace(created, spec.Workspace); err != nil {
 		return nil, err
 	}
 
@@ -750,21 +667,6 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 		return fmt.Errorf("session ID mismatch: registry has %q, requested %q", rec.SessionID, override.SessionID)
 	}
 
-	home, err := b.sessionBotHome(ctx, override.SessionID, override.BotHome, true)
-	if err != nil {
-		return err
-	}
-	override.BotHome = home
-	if home != nil && rec.PodName != "" && rec.PodName != podNameForSession(rec.SessionID) {
-		return fmt.Errorf("sandbox/k8s: retained session pod name conflict")
-	}
-	token, fenceErr := b.reserveBotHome(ctx, home, podNameForSession(override.SessionID))
-	if fenceErr != nil {
-		return fenceErr
-	}
-	defer func() {
-		resultErr = b.finishSessionHomeReservation(ctx, home, token, resultErr)
-	}()
 	state, err := b.SessionState(ctx, override.SessionID)
 	if err != nil {
 		return fmt.Errorf("query state: %w", err)
@@ -779,7 +681,7 @@ func (b *K8sBackend) resumeSessionPod(ctx context.Context, rec *store.SandboxSes
 		if err != nil {
 			return err
 		}
-		if err := b.validatePodSessionWorkspace(pod, override.Workspace, home); err != nil {
+		if err := b.validatePodSessionWorkspace(pod, override.Workspace); err != nil {
 			return err
 		}
 		return nil
@@ -1069,19 +971,9 @@ func (b *K8sBackend) DestroySession(ctx context.Context, sessionID string) error
 	if rec != nil && rec.PodName != "" {
 		name = rec.PodName
 	}
-	home, homeErr := b.sessionBotHome(ctx, sessionID, nil, true)
-	if homeErr != nil {
-		return homeErr
-	}
-	if home != nil && name != podNameForSession(sessionID) {
-		return fmt.Errorf("sandbox/k8s: retained session pod name conflict")
-	}
 	err = b.client.CoreV1().Pods(b.cfg.Namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("DestroySession: delete pod: %w", err)
-	}
-	if err := b.releaseBotHomePod(ctx, home, name); err != nil {
-		return fmt.Errorf("DestroySession: release home: %w", err)
 	}
 
 	// Reclaim evicted upper-layer tarball from the uppers PVC.
@@ -1093,11 +985,6 @@ func (b *K8sBackend) DestroySession(ctx context.Context, sessionID string) error
 		}
 	}
 
-	// Only session metadata is removed. The retained claim and scoped data
-	// are never touched by session destruction or upper-layer GC.
-	if err := b.client.CoreV1().ConfigMaps(b.cfg.Namespace).Delete(ctx, botHomeSessionName(sessionID), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("DestroySession: delete home metadata: %w", err)
-	}
 	if err := b.sessions.Remove(sessionID); err != nil {
 		return fmt.Errorf("DestroySession: remove from registry: %w", err)
 	}
@@ -1462,7 +1349,7 @@ func (b *K8sBackend) applySessionWorkspace(pod *corev1.Pod, spec sandbox.Session
 	if err := w.Validate(); err != nil {
 		return err
 	}
-	if spec.BotHome != nil || b.botStorage == nil || b.botStorage.Volume == "" || w.Binding.BackendID != string(sandbox.BackendKindK8s) || w.Binding.StorageInstanceID != b.botStorage.StorageInstanceID || w.Binding.ResourceID != spec.SessionID {
+	if b.botStorage == nil || b.botStorage.Volume == "" || w.Binding.BackendID != string(sandbox.BackendKindK8s) || w.Binding.StorageInstanceID != b.botStorage.StorageInstanceID || w.Binding.ResourceID != spec.SessionID {
 		return fmt.Errorf("sandbox/k8s: incompatible session workspace")
 	}
 	scope := "users"
@@ -1488,17 +1375,9 @@ func (b *K8sBackend) applySessionWorkspace(pod *corev1.Pod, spec sandbox.Session
 	return nil
 }
 
-func (b *K8sBackend) validatePodSessionWorkspace(pod *corev1.Pod, expected *sandbox.SessionWorkspace, home *sandbox.BotHomeBinding) error {
+func (b *K8sBackend) validatePodSessionWorkspace(pod *corev1.Pod, expected *sandbox.SessionWorkspace) error {
 	if pod == nil {
 		return fmt.Errorf("sandbox/k8s: missing workspace pod")
-	}
-	if expected != nil && home != nil {
-		return fmt.Errorf("sandbox/k8s: incompatible session workspace")
-	}
-	// Only a retained, fully validated Bot public attachment may share this
-	// claim without being a Chat workspace. Never exempt a volume by name alone.
-	if err := b.validatePodBotHome(pod, home); err != nil {
-		return err
 	}
 	raw := pod.Annotations["astonish.io/session-workspace"]
 	if expected != nil {
@@ -1515,9 +1394,6 @@ func (b *K8sBackend) validatePodSessionWorkspace(pod *corev1.Pod, expected *sand
 	volumeCount, mountCount, envCount := 0, 0, 0
 	for _, v := range pod.Spec.Volumes {
 		shared := b.botStorage != nil && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == b.botStorage.Volume
-		if home != nil && v.Name == volumeBotHome {
-			continue // validatePodBotHome proved the exact public-only attachment.
-		}
 		if v.Name == "session-workspace" || shared {
 			volumeCount++
 			if expected == nil || v.Name != "session-workspace" || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != b.botStorage.Volume || v.PersistentVolumeClaim.ReadOnly || v.VolumeSource != (corev1.VolumeSource{PersistentVolumeClaim: v.PersistentVolumeClaim}) {
@@ -1563,14 +1439,14 @@ func sessionWorkspacePublicSubpath(w *sandbox.SessionWorkspace) string {
 // storage to a session recorded before shared storage. Bot homes keep their
 // exact recovery contract.
 func adoptsSharedWorkspace(spec sandbox.SessionSpec) bool {
-	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
+	return spec.Workspace != nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
 }
 
 // recordOwnedBy reports whether a pre-shared-storage registry row may adopt
 // this user-scoped workspace: a Bot-home row never does, and a recorded
 // creator must be the binding's owner.
 func recordOwnedBy(rec *store.SandboxSession, ws *sandbox.SessionWorkspace) bool {
-	if rec == nil || ws == nil || rec.BotHomeBinding != nil {
+	if rec == nil || ws == nil {
 		return false
 	}
 	if ws.Binding.ResourceScope == store.FileResourceUser && rec.CreatedBy != "" && rec.CreatedBy != ws.Binding.OwnerID {

@@ -1,14 +1,15 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"context"
 	"errors"
-	"github.com/SAP/astonish/pkg/tui/backend"
-	"github.com/SAP/astonish/pkg/tui/events"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/SAP/astonish/pkg/tui/backend"
+	"github.com/SAP/astonish/pkg/tui/events"
 )
 
 type workspaceTestBackend struct {

@@ -184,6 +184,15 @@ func codeCloudIdleSessionIDs(ctx context.Context, orgStore store.OrgDataStore, t
 				out[m.ID] = uid
 			}
 		}
+		// Bot sessions pause like Code Cloud sessions (role sessions have
+		// no container of their own and are skipped).
+		if bots, err := personal.Sessions().ListSessionMetas(ctx, api.BotAppName, uid); err == nil {
+			for _, m := range bots {
+				if m.AppName == api.BotAppName && m.ParentID == "" {
+					out[m.ID] = uid
+				}
+			}
+		}
 	}
 	return out, nil
 }

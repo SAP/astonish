@@ -9,6 +9,30 @@ import (
 	"github.com/SAP/astonish/ent/personal"
 )
 
+// The AgentPackFunc type is an adapter to allow the use of ordinary
+// function as AgentPack mutator.
+type AgentPackFunc func(context.Context, *personal.AgentPackMutation) (personal.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AgentPackFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
+	if mv, ok := m.(*personal.AgentPackMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.AgentPackMutation", m)
+}
+
+// The AgentRunFunc type is an adapter to allow the use of ordinary
+// function as AgentRun mutator.
+type AgentRunFunc func(context.Context, *personal.AgentRunMutation) (personal.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f AgentRunFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
+	if mv, ok := m.(*personal.AgentRunMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.AgentRunMutation", m)
+}
+
 // The AppFunc type is an adapter to allow the use of ordinary
 // function as App mutator.
 type AppFunc func(context.Context, *personal.AppMutation) (personal.Value, error)
@@ -43,162 +67,6 @@ func (f BotFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Valu
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotMutation", m)
-}
-
-// The BotApprovalFunc type is an adapter to allow the use of ordinary
-// function as BotApproval mutator.
-type BotApprovalFunc func(context.Context, *personal.BotApprovalMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotApprovalFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotApprovalMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotApprovalMutation", m)
-}
-
-// The BotGoalFunc type is an adapter to allow the use of ordinary
-// function as BotGoal mutator.
-type BotGoalFunc func(context.Context, *personal.BotGoalMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotGoalFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotGoalMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotGoalMutation", m)
-}
-
-// The BotIntakeFunc type is an adapter to allow the use of ordinary
-// function as BotIntake mutator.
-type BotIntakeFunc func(context.Context, *personal.BotIntakeMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotIntakeFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotIntakeMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotIntakeMutation", m)
-}
-
-// The BotKnowledgeExtractionFunc type is an adapter to allow the use of ordinary
-// function as BotKnowledgeExtraction mutator.
-type BotKnowledgeExtractionFunc func(context.Context, *personal.BotKnowledgeExtractionMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotKnowledgeExtractionFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotKnowledgeExtractionMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotKnowledgeExtractionMutation", m)
-}
-
-// The BotKnowledgeFileHeadFunc type is an adapter to allow the use of ordinary
-// function as BotKnowledgeFileHead mutator.
-type BotKnowledgeFileHeadFunc func(context.Context, *personal.BotKnowledgeFileHeadMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotKnowledgeFileHeadFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotKnowledgeFileHeadMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotKnowledgeFileHeadMutation", m)
-}
-
-// The BotOutboxFunc type is an adapter to allow the use of ordinary
-// function as BotOutbox mutator.
-type BotOutboxFunc func(context.Context, *personal.BotOutboxMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotOutboxFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotOutboxMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotOutboxMutation", m)
-}
-
-// The BotRunFunc type is an adapter to allow the use of ordinary
-// function as BotRun mutator.
-type BotRunFunc func(context.Context, *personal.BotRunMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotRunFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotRunMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotRunMutation", m)
-}
-
-// The BotSkillFunc type is an adapter to allow the use of ordinary
-// function as BotSkill mutator.
-type BotSkillFunc func(context.Context, *personal.BotSkillMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotSkillFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotSkillMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotSkillMutation", m)
-}
-
-// The BotSkillRevisionFunc type is an adapter to allow the use of ordinary
-// function as BotSkillRevision mutator.
-type BotSkillRevisionFunc func(context.Context, *personal.BotSkillRevisionMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotSkillRevisionFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotSkillRevisionMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotSkillRevisionMutation", m)
-}
-
-// The BotTaskFunc type is an adapter to allow the use of ordinary
-// function as BotTask mutator.
-type BotTaskFunc func(context.Context, *personal.BotTaskMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotTaskFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotTaskMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotTaskMutation", m)
-}
-
-// The BotTaskRevisionFunc type is an adapter to allow the use of ordinary
-// function as BotTaskRevision mutator.
-type BotTaskRevisionFunc func(context.Context, *personal.BotTaskRevisionMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotTaskRevisionFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotTaskRevisionMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotTaskRevisionMutation", m)
-}
-
-// The BotTrackedItemFunc type is an adapter to allow the use of ordinary
-// function as BotTrackedItem mutator.
-type BotTrackedItemFunc func(context.Context, *personal.BotTrackedItemMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotTrackedItemFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotTrackedItemMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotTrackedItemMutation", m)
-}
-
-// The BotVersionFunc type is an adapter to allow the use of ordinary
-// function as BotVersion mutator.
-type BotVersionFunc func(context.Context, *personal.BotVersionMutation) (personal.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f BotVersionFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
-	if mv, ok := m.(*personal.BotVersionMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.BotVersionMutation", m)
 }
 
 // The CacheDiagnosticFunc type is an adapter to allow the use of ordinary

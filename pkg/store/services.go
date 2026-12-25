@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"github.com/SAP/astonish/pkg/execution"
 	"io"
 )
 
@@ -30,37 +29,9 @@ type Services struct {
 	// remain in the team-scoped Sessions store.
 	PersonalSessions SessionStore
 
-	// Bots and PersonalBots are distinct scoped repositories. Missing private
-	// capability must never fall back to the team repository.
-	// BotRunStateNotify is a nonblocking postcommit routing accelerator, not authority.
-	BotRunStateNotify func(context.Context, BotRunState)
-	Bots              BotStore
-	PersonalBots      BotStore
-	// Scope-specific trusted adapters; nil disables durable mandate authority.
-	BotMandates         BotMandateRuntime
-	PersonalBotMandates BotMandateRuntime
-	BotMandatePolicy    BotMandatePolicyResolver
-	// BotAuthorizedOperationFactory composes the trusted scope-bound issuer; nil fails closed.
-	BotAuthorizedOperationFactory func(context.Context, *Services, BotScope) (BotAuthorizedOperationStore, error)
-	// BotFilesFactory resolves a scope-bound retained file service from request
-	// dependencies. Nil means unavailable; callers must not fall back across scopes.
 	// SessionFilesFactory is trusted API-only storage composition. It must not
 	// construct providers, workers, backend pools or execution containers.
 	SessionFilesFactory func(context.Context, *Services) (SessionFiles, error)
-	BotFilesFactory     func(context.Context, *Services, BotScope) (BotFiles, error)
-	// BotContentStagingFactory is trusted pre-Home/template storage composition.
-	// Nil fails closed; this factory is never exposed as a public tool.
-	BotContentStagingFactory func(context.Context, BotContentScope) (BotContentStaging, error)
-	// BotHomeSetup is trusted startup composition; nil fails closed. Request
-	// clones preserve it, but never derive it from client data.
-	BotHomeSetup BotHomeSetupFunc
-	// BotTurnRegistry is shared by HTTP admission and the interactive worker.
-	BotTurnRegistry *execution.BotTurnAuthorizationRegistry
-	// BotInteractiveReady is explicitly enabled only once the complete factory,
-	// dispatcher and worker are wired. A registry alone is NOT readiness.
-	BotInteractiveReady bool
-	// BotTemplates contains reviewed team definitions, never private Bot state.
-	BotTemplates BotTemplateStore
 
 	// Memory provides access to the vector + BM25 memory search system.
 	Memory MemoryStore
@@ -83,6 +54,17 @@ type Services struct {
 	// CodeProjects provides access to team-scoped Code Cloud projects,
 	// environment versions and session bindings.
 	CodeProjects CodeProjectStore
+
+	// Bots, AgentRuns and AgentPacks are the team-scoped agent-team stores
+	// (team Bots). PersonalBots, PersonalAgentRuns and PersonalAgentPacks
+	// hold the user's private Bots. A Bot resolves only within its own
+	// scope; there is no fallback between the two.
+	Bots               BotStore
+	AgentRuns          AgentRunStore
+	AgentPacks         AgentPackStore
+	PersonalBots       BotStore
+	PersonalAgentRuns  AgentRunStore
+	PersonalAgentPacks AgentPackStore
 
 	// PersonalDocs provides access to the user's private slide decks.
 	PersonalDocs DocsStore
@@ -247,8 +229,8 @@ const (
 type SessionFiles interface {
 	NewBinding(context.Context, FileStorageBinding) (*FileStorageBinding, error)
 	Ensure(context.Context, FileStorageBinding) error
-	List(context.Context, FileStorageBinding, string) (*BotFilePage, error)
-	Stat(context.Context, FileStorageBinding, string) (*BotFileEntry, error)
-	Open(context.Context, FileStorageBinding, string, BotFileRange) (*BotFileStream, error)
-	Write(context.Context, FileStorageBinding, string, io.Reader, int64) (*BotFileEntry, error)
+	List(context.Context, FileStorageBinding, string) (*SessionFilePage, error)
+	Stat(context.Context, FileStorageBinding, string) (*SessionFileEntry, error)
+	Open(context.Context, FileStorageBinding, string, SessionFileRange) (*SessionFileStream, error)
+	Write(context.Context, FileStorageBinding, string, io.Reader, int64) (*SessionFileEntry, error)
 }

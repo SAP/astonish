@@ -23,8 +23,6 @@ import (
 // Chat always talks to an authenticated Astonish platform (Studio REST/SSE) —
 // there is no in-process / "personal" chat path.
 type ChatConfig struct {
-	Bot         string
-	BotScope    string
 	AutoApprove bool
 	SessionID   string // Resume existing session (empty = new on first message)
 	DebugMode   bool
@@ -67,13 +65,7 @@ func RunChatTUI(ctx context.Context, cfg *ChatConfig) error {
 	if lb := newLazyCodeBackend(); lb != nil {
 		altBackend = lb
 	}
-	remote := newBotPlatformBackend(b, cfg.BotScope)
-	if cfg.Bot != "" {
-		if _, err := remote.SelectBot(ctx, cfg.Bot); err != nil {
-			return err
-		}
-	}
-	err = tui.Run(ctx, tui.Config{Backend: remote, AltBackend: altBackend})
+	err = tui.Run(ctx, tui.Config{Backend: b, AltBackend: altBackend})
 	var handoff *backend.WorkspaceHandoffError
 	if errors.As(err, &handoff) {
 		local := &CodeConfig{DebugMode: cfg.DebugMode}
@@ -106,13 +98,13 @@ func newPlatformBackend() backend.Backend {
 		team = remoteCfg.Team
 		user = remoteCfg.UserEmail
 	}
-	return newBotPlatformBackend(&platformBackend{
+	return &platformBackend{
 		client:    c,
 		serverURL: serverURL,
 		org:       org,
 		team:      team,
 		user:      user,
-	}, "personal")
+	}
 }
 
 // newLazyCodeBackend returns a backend that lazily initializes the full local

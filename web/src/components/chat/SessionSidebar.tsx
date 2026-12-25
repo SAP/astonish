@@ -4,9 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
-import BotSidebar from '../bots/BotSidebar'
 import type { ChatSession } from '../../api/studioChat'
-import type { BotScope } from '../../api/bots'
 import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarRowTooltip, sidebarTrashClass } from './sidebarPresentation'
 
 // Extended ChatSession with optional fleet fields
@@ -16,11 +14,8 @@ interface SidebarSession extends ChatSession {
 }
 
 interface SessionSidebarProps {
-  botsUiEnabled?: boolean
   sessions: SidebarSession[]
   activeSessionId: string | null
-  activeBotId?: string
-  activeBotScope?: BotScope
   sessionFilter: string
   onSessionFilterChange: (filter: string) => void
   isLoadingSessions: boolean
@@ -34,11 +29,8 @@ interface SessionSidebarProps {
 }
 
 export default function SessionSidebar({
-  botsUiEnabled = false,
   sessions,
   activeSessionId,
-  activeBotId,
-  activeBotScope,
   sessionFilter,
   onSessionFilterChange,
   isLoadingSessions,
@@ -61,11 +53,10 @@ export default function SessionSidebar({
 
   return (
     <div className="flex w-[var(--app-sidebar-width)] min-w-[var(--app-sidebar-width)] flex-shrink-0 flex-col border-r border-border bg-[color:var(--sidebar-background)]">
-      {botsUiEnabled && <BotSidebar activeId={activeBotId} activeScope={activeBotScope} onToggleSidebar={onToggleSidebar} />}
       <div className={sidebarHeaderClass}>
         <span className={sidebarHeadingClass}>Chats</span>
         <div className="flex items-center gap-0.5">
-          {!botsUiEnabled && <Button type="button" size="icon" variant="ghost" className={sidebarActionClass} aria-label="Hide sidebar" title="Hide sidebar" onClick={onToggleSidebar}><ChevronRight className="size-4 rotate-180" /></Button>}
+          <Button type="button" size="icon" variant="ghost" className={sidebarActionClass} aria-label="Hide sidebar" title="Hide sidebar" onClick={onToggleSidebar}><ChevronRight className="size-4 rotate-180" /></Button>
           <Button type="button" variant="ghost" size="icon" onClick={onStartFleet} title="Start fleet session" aria-label="Start fleet session" className={sidebarActionClass}>
             <Users className="size-4" />
           </Button>

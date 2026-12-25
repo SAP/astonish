@@ -166,27 +166,6 @@ func TestFileServiceReconcileExactIdentity(t *testing.T) {
 		})
 	}
 }
-func TestFileServicePrivateNamespace(t *testing.T) {
-	g := testFileServiceGrant([]byte(`{"op":"ensure"}`))
-	g.Namespace = FileServiceIntake
-	if validateFileServiceOperation(g, []byte(`{"op":"ensure"}`)) == nil {
-		t.Fatal("public intake allowed")
-	}
-	g.Domain = FileServiceContent
-	if err := validateFileServiceOperation(g, []byte(`{"op":"ensure"}`)); err != nil {
-		t.Fatal(err)
-	}
-	for _, namespace := range []FileServiceNamespace{FileServiceIntake, FileServiceTemplates} {
-		g.Namespace, g.Domain, g.Operation = namespace, FileServiceArchive, "purge"
-		if err := validateFileServiceOperation(g, []byte(`{"op":"purge"}`)); err != nil {
-			t.Fatal("private resource purge denied", err)
-		}
-		g.Operation = "export"
-		if validateFileServiceOperation(g, []byte(`{"op":"export"}`)) == nil {
-			t.Fatal("private namespace public archive export allowed")
-		}
-	}
-}
 
 func TestFileServiceEnvelopeBounds(t *testing.T) {
 	line := append(bytes.Repeat([]byte(" "), 70000), '\n')

@@ -77,6 +77,10 @@ type codeTurnSpec struct {
 	Attempt       int
 	// Model overrides the session model for this turn (pack role model).
 	Model string
+	// AppName is the session namespace (empty: codeTurnAppName).
+	AppName string
+	// ToolGroups restricts a role turn's tools (pack role tool_groups).
+	ToolGroups []string
 }
 
 type codeTurnResult struct {
@@ -181,6 +185,9 @@ func codeTurnRequest(spec codeTurnSpec) StudioChatRequest {
 		req.ApprovedPlanExecution = true
 	}
 	req.Model = spec.Model
+	if spec.AppName != "" {
+		req.AppName = spec.AppName
+	}
 	return req
 }
 
@@ -204,7 +211,7 @@ func runCodeTurn(tc codeTurnContext, spec codeTurnSpec) codeTurnResult {
 	)
 	ctx := tc.ctx
 	if spec.MainSessionID != "" {
-		ctx = withCodeTurnRole(ctx, codeTurnRole{Main: spec.MainSessionID, Role: spec.Role, Handoff: spec.Handoff, Attempt: spec.Attempt})
+		ctx = withCodeTurnRole(ctx, codeTurnRole{Main: spec.MainSessionID, Role: spec.Role, Handoff: spec.Handoff, Attempt: spec.Attempt, ToolGroups: append([]string(nil), spec.ToolGroups...)})
 	}
 	if spec.Role != "" && spec.MainSessionID != "" && spec.SessionID != spec.MainSessionID {
 		release, err := codeRoleTurnAlias(tc, spec.MainSessionID, spec.SessionID)

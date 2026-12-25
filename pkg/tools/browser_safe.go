@@ -7,7 +7,6 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
@@ -28,17 +27,6 @@ func ensureBrowserSessionAndContext(mgr *browser.Manager, ctx tool.Context) {
 	if reqCtx, ok := any(ctx).(context.Context); ok {
 		mgr.SetRequestContext(reqCtx)
 	}
-}
-
-// recordBrowserGuardRejection attests that the navigation guard refused the
-// exact invocation before any browser operation started. Bot progress then
-// settles the call as not executed instead of uncertain, so a blocked URL is
-// ordinary tool feedback rather than a run-stopping unsettled dispatch.
-func recordBrowserGuardRejection(ctx tool.Context, name string, args any) {
-	if ctx == nil || !bot.ToolOutcomesEnabled(ctx) || ctx.FunctionCallID() == "" {
-		return
-	}
-	bot.RecordToolOutcome(ctx, ctx.FunctionCallID(), bot.NewToolNonexecutionOutcome(ctx, ctx.FunctionCallID(), name, args, bot.ToolFeedbackCorrectCall))
 }
 
 // browserToolTimeout is the maximum time any single browser tool call can take.
@@ -93,10 +81,6 @@ func safeBrowserFuncWithTimeout[TArgs, TResults any](fn func(tool.Context, TArgs
 			var condition *browserConditionTimeout
 			if errors.As(out.err, &condition) && errors.Is(out.err, context.DeadlineExceeded) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
 				out.err = &joinedBrowserWaitTimeout{cause: out.err}
-			}
-			var protected *protectedWaitCondition
-			if errors.As(out.err, &protected) && !errors.Is(out.err, context.Canceled) && !errors.Is(out.err, common.ErrToolInvocationUnsettled) {
-				out.err = &joinedProtectedWaitCondition{cause: out.err}
 			}
 			return out.result, out.err
 		case <-time.After(timeout):

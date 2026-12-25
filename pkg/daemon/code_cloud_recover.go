@@ -43,11 +43,6 @@ func codeCloudRecoverInterval() time.Duration {
 	return codeCloudRecoverDefault
 }
 
-// codeCloudRecoverJitter is a random delay in [0, interval/2).
-func codeCloudRecoverJitter(interval time.Duration) time.Duration {
-	return agentteam.SweepJitter(interval)
-}
-
 type codeCloudRecoverDeps struct {
 	teams   func(context.Context) ([]entstore.TeamSandboxStoreTarget, error)
 	backend codeCloudTenants

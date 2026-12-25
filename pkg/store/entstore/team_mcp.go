@@ -20,12 +20,7 @@ type teamMCPServerStore struct {
 var _ store.MCPServerStore = (*teamMCPServerStore)(nil)
 
 func (s *teamMCPServerStore) List(ctx context.Context) ([]store.MCPServer, error) {
-	// Mandate policy resolves configured search inside Bot transactions. Match
-	// the exact owning client, just as network-policy and team-settings reads do.
 	client := s.client
-	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
-		client = tx.current
-	}
 	servers, err := client.McpServer.Query().
 		Order(mcpserver.ByName()).
 		All(ctx)
@@ -44,9 +39,6 @@ func (s *teamMCPServerStore) Get(ctx context.Context, name string) (*store.MCPSe
 	// Cached tool declarations use exact-name reads as well as the config list.
 	// Keep both reads bound to the current owning Bot transaction.
 	client := s.client
-	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
-		client = tx.current
-	}
 	srv, err := client.McpServer.Query().
 		Where(mcpserver.NameEQ(name)).
 		Only(ctx)

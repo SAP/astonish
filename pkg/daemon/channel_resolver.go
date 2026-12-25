@@ -136,11 +136,9 @@ func (r *channelPlatformResolver) ResolveChannelUserWithHint(
 	// Inject channel-scoped stores only after the identity has been authorized.
 	// Credentials are personal-first with team fallback, matching Studio chat for linked users.
 	enrichedCtx := principalCtx
-	// Bot commands use the Services container, not legacy per-store context keys.
-	// Never inherit an ambient user's Bot repositories.
-	services := &store.Services{Bots: teamStore.Bots(), Credentials: teamStore.Credentials()}
+	// Channel commands use the Services container, never an ambient user's stores.
+	services := &store.Services{Credentials: teamStore.Credentials()}
 	if personalStore != nil {
-		services.PersonalBots = personalStore.Bots()
 		services.PersonalCredentials = personalCredentials
 	}
 	enrichedCtx = store.WithServices(enrichedCtx, services)

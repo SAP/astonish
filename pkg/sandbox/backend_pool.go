@@ -51,12 +51,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/store"
-	"github.com/google/uuid"
 )
 
 // The NDJSON request/response shapes are defined once on the package in
@@ -142,9 +140,7 @@ type backendNodeClient struct {
 	image         string
 	limits        ResourceLimits
 	sessionEnv    map[string]string
-	botHome       *BotHomeBinding
 	workspace     *SessionWorkspace
-	executor      *botPoolExecutor
 	lifecycle     *ComputeLifecycle
 	lease         ComputeLease
 	computeConfig BackendPoolComputeConfig
@@ -214,16 +210,8 @@ func (c *backendNodeClient) startPrepareLocked() *backendPrepareAttempt {
 	spec := SessionSpec{
 		SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID,
 		LayerChain: append([]string(nil), c.layerChain...), Image: c.image,
-		Limits: c.limits, Env: env, BotHome: c.botHome.Clone(), Workspace: cloneSessionWorkspace(c.workspace),
+		Limits: c.limits, Env: env, Workspace: cloneSessionWorkspace(c.workspace),
 		NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...),
-	}
-	// BotHome is bound only after the caller authorizes the owner and run lease.
-	// Carry that pinned identity into backend isolation metadata as well as the
-	// retained-home mount. Personal mode intentionally has no org/team scope.
-	if spec.BotHome != nil {
-		spec.OrgSlug = spec.BotHome.Scope.OrgID
-		spec.TeamSlug = spec.BotHome.Scope.TeamID
-		spec.UserID = spec.BotHome.Scope.UserID
 	}
 	go c.provision(ctx, c.backend, spec, a)
 	return a
@@ -302,31 +290,6 @@ func (c *backendNodeClient) GetBackend() Backend { return c.backend }
 func (c *backendNodeClient) provision(ctx context.Context, backend Backend, spec SessionSpec, a *backendPrepareAttempt) {
 	defer a.cancel()
 	err := func() error {
-		if c.executor != nil {
-			e := c.executor
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			if e.identity == nil {
-				if e.submitted {
-					return fmt.Errorf("sandbox: executor submission unresolved")
-				}
-				e.submitted = true
-				identity, err := backend.(BotRunExecutorBackend).PrepareBotRunExecutor(WithBotExecutorSessionSpec(ctx, spec), e.reservation, e.commit)
-				if err != nil {
-					return err
-				}
-				if identity == nil || identity.Reservation != e.reservation {
-					return fmt.Errorf("sandbox: executor identity mismatch")
-				}
-				copied := *identity
-				e.identity = &copied
-			}
-			ready, ok := backend.(BotRunExecutorReadinessBackend)
-			if !ok {
-				return fmt.Errorf("sandbox: immutable executor readiness unsupported")
-			}
-			return ready.WaitBotRunExecutorReady(ctx, *e.identity)
-		}
 		// A new owner is not registered yet on authorization-enforcing backends.
 		// Initial creation is intentional, not recovery inferred from an error.
 		if a.initial {
@@ -551,36 +514,10 @@ func (c *backendNodeClient) classifyComputeLoss(ctx context.Context, owner strin
 	return &ComputeLostError{Cause: cause, Processes: processes, Err: execErr, token: lease.Token}
 }
 
-// replaceLost replaces the exact lost incarnation of an admitted Bot run. Other
-// managed compute (Chat turns) only reports the loss; their turn leases are
-// owned by the Chat runtime and are not rebound here.
+// replaceLost reports a lost managed compute. Chat turn leases are owned by
+// the Chat runtime, so the loss is surfaced rather than replaced here.
 func (c *backendNodeClient) replaceLost(lost *ComputeLostError) error {
-	c.mu.Lock()
-	lifecycle, e := c.lifecycle, c.executor
-	c.mu.Unlock()
-	if lifecycle == nil || e == nil || e.admissionStore == nil {
-		return lost
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	lease, err := lifecycle.ReplaceActive(ctx, lost.token)
-	if err != nil {
-		slog.Warn("sandbox compute replacement failed", "component", "sandbox", "session", shortSession(c.SandboxSessionID()), "cause", lost.Cause, "error", err)
-		return fmt.Errorf("%w: replacement failed: %v", lost, err)
-	}
-	c.mu.Lock()
-	if c.successors == nil {
-		c.successors = make(map[ComputeRunToken]ComputeLease)
-	}
-	if lease.Token != lost.token {
-		c.successors[lost.token] = lease
-	}
-	if c.lease.Token == lost.token {
-		c.lease = lease
-	}
-	c.mu.Unlock()
-	slog.Info("sandbox compute replaced", "component", "sandbox", "session", shortSession(c.SandboxSessionID()), "cause", lost.Cause)
-	return &ComputeReplacedError{Cause: lost.Cause, Processes: lost.Processes}
+	return lost
 }
 
 // followLease maps a lease captured before replacement to the run's current
@@ -608,7 +545,7 @@ func (c *backendNodeClient) close() {
 	}
 	c.markClosedLocked()
 	sessionID, a := c.sessionID, c.attempt
-	executor, lifecycle, managed := c.executor, c.lifecycle, c.managedLocked()
+	lifecycle, managed := c.lifecycle, c.managedLocked()
 	c.mu.Unlock()
 	if managed {
 		if lifecycle != nil {
@@ -628,14 +565,6 @@ func (c *backendNodeClient) close() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if executor != nil {
-			executor.mu.Lock()
-			defer executor.mu.Unlock()
-			if executor.identity != nil {
-				_ = c.backend.(BotRunExecutorBackend).RevokeBotRunExecutor(ctx, *executor.identity)
-			}
-			return // Never tear down a Bot owner by its reusable canonical name.
-		}
 		if err := c.backend.DestroySession(ctx, sessionID); err != nil {
 			slog.Warn("backend destroy session failed", "component", "sandbox", "session", shortSession(sessionID), "error", err)
 		}
@@ -773,11 +702,9 @@ type backendPool struct {
 	mu         sync.Mutex
 	clients    map[string]*backendNodeClient // keyed by sessionID
 	workspaces map[string]*SessionWorkspace
-	homes      map[string]*BotHomeBinding // staged without pinning template selection
 	// sessionLimits overrides limits for individual sessions (Code Cloud
 	// per-project sizing). Zero fields fall back to limits.
 	sessionLimits map[string]ResourceLimits
-	executors  map[string]*botPoolExecutor
 	// retained sessions outlive the pool: Shutdown/Cleanup discards their
 	// clients instead of destroying the backend session (Code Cloud
 	// sessions keep their container and overlay across daemon restarts).
@@ -785,138 +712,6 @@ type backendPool struct {
 	closed         bool
 	watchdogCancel context.CancelFunc
 	watchdogDone   chan struct{}
-}
-
-type botPoolExecutor struct {
-	mu               sync.Mutex
-	reservation      store.BotExecutorReservation
-	commit           BotExecutorCommit
-	submitted        bool
-	identity         *store.BotExecutorIdentity
-	admissionStore   store.BotExecutorAdmissionStore
-	admissionContext context.Context
-	intent           store.BotExecutorSubmissionIntent
-	confirmRelease   func(context.Context, store.BotExecutorReleaseProof) error
-	// replaced records a mid-run compute replacement. The durable identity
-	// names the lost object, so only destructive release is valid afterwards.
-	replaced bool
-}
-
-func (p *backendPool) BindBotRunExecutor(sessionID string, r store.BotExecutorReservation, commit BotExecutorCommit) error {
-	h, err := BotExecutorHome(r)
-	if err != nil {
-		return err
-	}
-	if sessionID != r.CanonicalSessionID || commit == nil {
-		return fmt.Errorf("sandbox: invalid executor binding")
-	}
-	if _, ok := p.backend.(BotRunExecutorBackend); !ok {
-		return store.ErrBotUnsupported
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return fmt.Errorf("sandbox: pool closed")
-	}
-	if p.executors == nil {
-		p.executors = make(map[string]*botPoolExecutor)
-	}
-	if old := p.executors[sessionID]; old != nil {
-		if old.reservation == r {
-			return nil
-		}
-		return fmt.Errorf("sandbox: executor binding immutable")
-	}
-	if old := p.homes[sessionID]; old != nil && !old.Equal(h) {
-		return fmt.Errorf("sandbox: executor Home conflict")
-	}
-	e := &botPoolExecutor{reservation: r, commit: commit}
-	if c := p.clients[sessionID]; c != nil {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.state != backendUnbound || c.sessionID != sessionID || (c.botHome != nil && !c.botHome.Equal(h)) {
-			return fmt.Errorf("sandbox: executor must bind before preparation")
-		}
-		c.executor, c.botHome = e, h
-	}
-	if p.homes == nil {
-		p.homes = make(map[string]*BotHomeBinding)
-	}
-	p.homes[sessionID], p.executors[sessionID] = h, e
-	return nil
-}
-
-// Release drops only aliases carrying this exact reservation. SQL revocation
-// must already be committed; it never removes a newer canonical owner's client.
-func (p *backendPool) ReleaseBotRunExecutor(identity store.BotExecutorIdentity) error {
-	b, ok := p.backend.(BotRunExecutorBackend)
-	if !ok {
-		return store.ErrBotUnsupported
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	p.mu.Lock()
-	c := p.clients[identity.Reservation.CanonicalSessionID]
-	p.mu.Unlock()
-	if c != nil {
-		c.mu.Lock()
-		e, lifecycle, lease := c.executor, c.lifecycle, c.lease
-		managed := e != nil && e.admissionStore != nil && e.reservation == identity.Reservation
-		c.mu.Unlock()
-		if managed && lifecycle != nil {
-			if err := lifecycle.CancelAndJoin(ctx, lease.Token); err != nil {
-				return err
-			}
-		}
-	}
-	if err := p.discardBotRunExecutor(ctx, identity.Reservation); err != nil {
-		return err
-	}
-	return b.RevokeBotRunExecutor(ctx, identity)
-}
-
-func (p *backendPool) DiscardBotRunExecutor(r store.BotExecutorReservation) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return p.discardBotRunExecutor(ctx, r)
-}
-
-// Keep entries until cancellation is joined so an unsuccessful join is retryable.
-func (p *backendPool) discardBotRunExecutor(ctx context.Context, r store.BotExecutorReservation) error {
-	p.mu.Lock()
-	seen := make(map[*backendNodeClient]bool)
-	for _, c := range p.clients {
-		if c.executor != nil && c.executor.reservation == r {
-			seen[c] = true
-		}
-	}
-	p.mu.Unlock()
-	for c := range seen {
-		c.discard()
-		c.mu.Lock()
-		a := c.attempt
-		c.mu.Unlock()
-		if a != nil {
-			select {
-			case <-a.done:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for id, c := range p.clients {
-		if seen[c] {
-			delete(p.clients, id)
-		}
-	}
-	sid := r.CanonicalSessionID
-	if e := p.executors[sid]; e != nil && e.reservation == r {
-		delete(p.executors, sid)
-		delete(p.homes, sid)
-	}
-	return nil
 }
 
 // NewBackendPool constructs a ToolNodePool backed by the given Backend.
@@ -971,52 +766,6 @@ func (p *backendPool) RetainSession(sessionID string) {
 		p.retained = make(map[string]bool)
 	}
 	p.retained[sessionID] = true
-}
-
-// SetBotHome must run before BindSession/EnsureReady. Rebinding the same value
-// is idempotent; changing a prepared owner is rejected, including via aliases.
-func (p *backendPool) SetBotHome(sessionID string, binding *BotHomeBinding) error {
-	if binding == nil {
-		return nil
-	}
-	if err := binding.Validate(); err != nil {
-		return err
-	}
-	if _, ok := p.backend.(BotHomeBackend); !ok || p.backend.Kind() != binding.Backend {
-		return ErrBotHomeUnsupported
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || sessionID == "" {
-		return fmt.Errorf("sandbox: bot home requires an open pool and session ID")
-	}
-	if p.workspaces[sessionID] != nil {
-		return fmt.Errorf("sandbox: conflicting session workspace")
-	}
-	c := p.clients[sessionID]
-	if c == nil {
-		if p.homes == nil {
-			p.homes = make(map[string]*BotHomeBinding)
-		}
-		if old := p.homes[sessionID]; old != nil && !old.Equal(binding) {
-			return fmt.Errorf("sandbox: bot home binding is immutable")
-		}
-		p.homes[sessionID] = binding.Clone()
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.workspace != nil {
-		return fmt.Errorf("sandbox: conflicting session workspace")
-	}
-	if c.botHome.Equal(binding) {
-		return nil
-	}
-	if c.state != backendUnbound || c.lifecycle != nil || c.botHome != nil {
-		return fmt.Errorf("sandbox: bot home binding is immutable after binding or preparation")
-	}
-	c.botHome = binding.Clone()
-	return nil
 }
 
 func (p *backendPool) GetOrCreate(sessionID string) ToolNodeClient {
@@ -1141,12 +890,9 @@ func (p *backendPool) getOrCreate(sessionID, template string, chain []string, im
 	}
 	c := newBackendNodeClient(p.backend, template, chain, image, p.limitsForLocked(sessionID), nil)
 	c.sessionID = sessionID // pin before any aliased child can bind
-	c.botHome = p.homes[sessionID].Clone()
 	c.workspace = cloneSessionWorkspace(p.workspaces[sessionID])
 	c.computeConfig = p.computeConfig
 	delete(p.workspaces, sessionID)
-	c.executor = p.executors[sessionID]
-	delete(p.homes, sessionID)
 	p.clients[sessionID] = c
 	return c.view()
 }
@@ -1159,7 +905,6 @@ func (p *backendPool) Remove(sessionID string) {
 		return
 	}
 	p.mu.Lock()
-	delete(p.homes, sessionID)
 	delete(p.workspaces, sessionID)
 	delete(p.retained, sessionID)
 	c, ok := p.clients[sessionID]
@@ -1320,14 +1065,11 @@ func (p *backendPool) BindSessionWorkspaceAt(id string, binding store.FileStorag
 		if c.workspace != nil && *c.workspace == *w {
 			return nil
 		}
-		if c.state != backendUnbound || c.lifecycle != nil || c.workspace != nil || c.botHome != nil {
+		if c.state != backendUnbound || c.lifecycle != nil || c.workspace != nil {
 			return fmt.Errorf("sandbox: workspace is immutable after preparation")
 		}
 		c.workspace = w
 		return nil
-	}
-	if p.homes[id] != nil {
-		return fmt.Errorf("sandbox: conflicting bot workspace")
 	}
 	if old := p.workspaces[id]; old != nil && *old != *w {
 		return fmt.Errorf("sandbox: workspace is immutable")
@@ -1338,7 +1080,7 @@ func (p *backendPool) BindSessionWorkspaceAt(id string, binding store.FileStorag
 
 // managedLocked intentionally excludes released Chat bindings and local Code.
 func (c *backendNodeClient) managedLocked() bool {
-	return c.workspace != nil && c.workspace.Binding.Adapter == store.SharedFilesV1 || c.botHome != nil && strings.HasPrefix(c.botHome.Ref, botSharedRef)
+	return c.workspace != nil && c.workspace.Binding.Adapter == store.SharedFilesV1
 }
 
 // A view captures an epoch when fetched, not when a delayed callback executes.
@@ -1433,55 +1175,14 @@ func (c *backendNodeClient) lifecycleLocked() (*ComputeLifecycle, error) {
 			return nil, ErrComputeContainmentUnsupported
 		}
 	}
-	// Durable Bot executor submission cannot be replaced by generic session creation.
-	// Until the backend's durable admission includes this epoch, reject rather than
-	// skip the SQL fence or adopt a preexisting executor.
-	if c.executor != nil && c.executor.admissionStore == nil {
-		return nil, ErrComputeContainmentUnsupported
-	}
-	var owner ComputeOwner
-	if c.workspace != nil {
-		binding := c.workspace.Binding
-		owner = ComputeOwner{Kind: ComputeOwnerChat, OrgID: binding.OrgID, Scope: binding.ResourceScope, OwnerID: binding.OwnerID, ResourceID: binding.ResourceID}
-	} else {
-		scope := c.botHome.Scope
-		owner = ComputeOwner{Kind: ComputeOwnerBot, OrgID: scope.OrgID, Scope: store.FileResourceTeam, OwnerID: scope.TeamID, ResourceID: scope.BotID}
-		if scope.TeamID == "" {
-			owner.OrgID = "local"
-			owner.Scope = store.FileResourceUser
-			owner.OwnerID = scope.UserID
-		}
-		if c.executor != nil {
-			r := c.executor.reservation
-			owner.OrgID = r.HomeScope.OrgID
-			owner.Scope, owner.OwnerID = store.FileResourceUser, r.HomeScope.UserID
-			if r.Home.Scope == store.BotScopeTeam {
-				owner.Scope, owner.OwnerID = store.FileResourceTeam, r.HomeScope.TeamID
-			}
-		}
-	}
-	spec := SessionSpec{SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID, LayerChain: append([]string(nil), c.layerChain...), Image: c.image, Limits: c.limits, Env: clonePoolEnv(c.sessionEnv), BotHome: c.botHome.Clone(), Workspace: cloneSessionWorkspace(c.workspace), NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...)}
-	if spec.BotHome != nil {
-		spec.OrgSlug = spec.BotHome.Scope.OrgID
-		spec.TeamSlug = spec.BotHome.Scope.TeamID
-		spec.UserID = spec.BotHome.Scope.UserID
-	}
+	binding := c.workspace.Binding
+	owner := ComputeOwner{Kind: ComputeOwnerChat, OrgID: binding.OrgID, Scope: binding.ResourceScope, OwnerID: binding.OwnerID, ResourceID: binding.ResourceID}
+	spec := SessionSpec{SessionID: c.sessionID, Type: SessionTypeChat, TemplateID: c.templateID, LayerChain: append([]string(nil), c.layerChain...), Image: c.image, Limits: c.limits, Env: clonePoolEnv(c.sessionEnv), Workspace: cloneSessionWorkspace(c.workspace), NetworkAllowEndpoints: append([]NetworkAllowEndpoint(nil), c.networkAllowEndpoints...)}
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return nil, err
 	}
 	recipe := RecipeDigest(fmt.Sprintf("%x", sha256.Sum256(raw)))
-	if c.executor != nil {
-		bridge, ok := c.backend.(BotComputeAdmissionBackend)
-		if !ok {
-			return nil, ErrComputeContainmentUnsupported
-		}
-		spec, c.executor.intent, err = bridge.BotComputeAdmissionSpec(c.executor.admissionContext, c.executor.reservation, spec)
-		if err != nil {
-			return nil, err
-		}
-		recipe = RecipeDigest(c.executor.intent.RecipeDigest)
-	}
 	cfg := c.computeConfig
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = 15 * time.Minute
@@ -1516,86 +1217,6 @@ func (c *backendNodeClient) lifecycleLocked() (*ComputeLifecycle, error) {
 		},
 	}})
 	if err == nil {
-		if c.executor != nil {
-			lifecycle.cfg.Callbacks.AcquireAuthority = func(ctx context.Context, provisional ComputeRunToken, previous *ComputeRunToken) (ComputeRunToken, error) {
-				e := c.executor
-				e.mu.Lock()
-				if previous != nil {
-					e.intent.Incarnation = uuid.UUID(previous.Incarnation)
-				}
-				defer e.mu.Unlock()
-				if isComputeReplacement(ctx) && previous == nil {
-					// Mid-run replacement of lost compute reuses the run's committed
-					// admission under its current lease fence. No new durable
-					// submission is made; only a fresh incarnation is launched.
-					if !e.submitted || e.identity == nil {
-						return provisional, store.ErrBotConflict
-					}
-					if _, err := e.admissionStore.GetBotRunExecutorAdmission(e.admissionContext, e.reservation.BotID, e.reservation.RunID, e.reservation.Fence); err != nil {
-						return provisional, fmt.Errorf("replacement admission: %w", err)
-					}
-					admitted := ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: provisional.Incarnation, Epoch: provisional.Epoch, RunID: e.reservation.RunID}
-					if err := b.AcquireComputeRun(ctx, spec.SessionID, spec, admitted, nil); err != nil {
-						return admitted, err
-					}
-					// The durable identity still names the admitted (lost) object;
-					// warm release cannot be proven for a replacement.
-					e.replaced = true
-					return admitted, nil
-				}
-				if e.submitted {
-					return provisional, store.ErrBotConflict
-				}
-				e.submitted = true // unknown submission is never replayable
-				var admitted = provisional
-				identity, submitErr := e.admissionStore.WithBotRunExecutorAdmissionCommit(e.admissionContext, e.reservation, e.intent, func(a store.BotExecutorAdmission) (*store.BotExecutorIdentity, error) {
-					if a.Reservation != e.reservation || a.Intent != e.intent {
-						return nil, fmt.Errorf("callback admission differs: %w", store.ErrBotConflict)
-					}
-					admitted = ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: ComputeIncarnation(a.Intent.Incarnation), Epoch: ComputeRunEpoch(a.Epoch), RunID: a.Reservation.RunID}
-					if a.PreviousRelease != nil {
-						proof := a.PreviousRelease
-						prev := ComputeRunToken{Owner: owner, Recipe: recipe, Incarnation: ComputeIncarnation(proof.Ownership.Incarnation), Epoch: ComputeRunEpoch(proof.Epoch), RunID: proof.RunID}
-						if previous == nil || *previous != prev {
-							return nil, store.ErrBotConflict
-						}
-						previous = &prev
-						physical, err := c.backend.(BotComputeAdmissionBackend).BotComputeIdentity(ctx, a.Reservation, prev)
-						if err != nil {
-							return nil, err
-						}
-						ownership, err := a.Intent.Bind(*physical)
-						if err != nil || ownership != proof.Ownership {
-							return nil, store.ErrBotConflict
-						}
-					} else if previous != nil {
-						return nil, store.ErrBotConflict
-					}
-					if err := b.AcquireComputeRun(ctx, spec.SessionID, spec, admitted, previous); err != nil {
-						return nil, err
-					}
-					return c.backend.(BotComputeAdmissionBackend).BotComputeIdentity(ctx, a.Reservation, admitted)
-				})
-				if submitErr == nil {
-					e.identity = identity
-				}
-				if submitErr != nil {
-					return admitted, fmt.Errorf("durable Bot admission: %w", submitErr)
-				}
-				return admitted, nil
-			}
-			lifecycle.cfg.Callbacks.ConfirmRelease = func(ctx context.Context, token ComputeRunToken) error {
-				e := c.executor
-				if e.identity == nil || e.confirmRelease == nil {
-					return store.ErrBotUnsupported
-				}
-				ownership, err := e.intent.Bind(*e.identity)
-				if err != nil {
-					return err
-				}
-				return e.confirmRelease(ctx, store.BotExecutorReleaseProof{Ownership: ownership, RunID: token.RunID, RunFence: e.reservation.Fence, Epoch: uint64(token.Epoch), Generation: e.reservation.Generation})
-			}
-		}
 		c.lifecycle = lifecycle
 	}
 	return lifecycle, err
@@ -1803,100 +1424,4 @@ func (p *backendPool) startIdleWatchdog() {
 			}
 		}
 	}()
-}
-
-func (p *backendPool) BindBotComputeAdmission(ctx context.Context, id string, r store.BotExecutorReservation, repo store.BotExecutorAdmissionStore) error {
-	h, err := BotExecutorHome(r)
-	if err != nil {
-		return err
-	}
-	if repo == nil || id != r.CanonicalSessionID {
-		return store.ErrBotInvalid
-	}
-	if _, ok := p.backend.(BotComputeAdmissionBackend); !ok {
-		return store.ErrBotUnsupported
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return ErrComputeLifecycleClosed
-	}
-	old := p.executors[id]
-	if old != nil && old.reservation == r {
-		return nil
-	}
-	c := p.clients[id]
-	if c != nil {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.state == backendClosed || c.botHome == nil || !c.botHome.Equal(h) {
-			return store.ErrBotConflict
-		}
-		if c.lifecycle != nil {
-			snapshot := c.lifecycle.Snapshot()
-			if snapshot.State != ComputeWarmIdle && snapshot.State != ComputeStopped {
-				return ErrComputeLifecycleBusy
-			}
-		} else if c.state != backendUnbound {
-			return store.ErrBotConflict
-		}
-	}
-	e := &botPoolExecutor{reservation: r, admissionStore: repo, admissionContext: ctx}
-	if old != nil {
-		e.intent = old.intent
-	}
-	if c != nil {
-		c.executor = e
-	}
-	if p.executors == nil {
-		p.executors = make(map[string]*botPoolExecutor)
-	}
-	if p.homes == nil {
-		p.homes = make(map[string]*BotHomeBinding)
-	}
-	p.executors[id], p.homes[id] = e, h
-	return nil
-}
-func (p *backendPool) ReleaseBotComputeAdmission(ctx context.Context, identity store.BotExecutorIdentity, confirm func(context.Context, store.BotExecutorReleaseProof) error) error {
-	p.mu.Lock()
-	c := p.clients[identity.Reservation.CanonicalSessionID]
-	p.mu.Unlock()
-	if c == nil {
-		return ErrComputeLifecycleStale
-	}
-	c.mu.Lock()
-	e, lifecycle, lease := c.executor, c.lifecycle, c.lease
-	if e == nil || e.admissionStore == nil || e.identity == nil || *e.identity != identity || lifecycle == nil || confirm == nil {
-		c.mu.Unlock()
-		return ErrComputeLifecycleStale
-	}
-	e.mu.Lock()
-	replaced := e.replaced
-	e.mu.Unlock()
-	if replaced {
-		c.mu.Unlock()
-		// The admitted object was lost and replaced mid-run; its warm release
-		// proof cannot match the durable identity. Callers fall back to the
-		// destructive release, which keeps overlay and files.
-		return ErrComputeReplaced
-	}
-	e.confirmRelease = confirm
-	c.mu.Unlock()
-	return lifecycle.Release(ctx, lease.Token)
-}
-
-func (p *backendPool) BotComputeRunContext(ctx context.Context, id string) (context.Context, func(), error) {
-	p.mu.Lock()
-	c := p.clients[id]
-	p.mu.Unlock()
-	if c == nil {
-		return nil, nil, ErrComputeLifecycleStale
-	}
-	c.mu.Lock()
-	lease, e := c.lease, c.executor
-	c.mu.Unlock()
-	if e == nil || e.admissionStore == nil {
-		return nil, nil, ErrComputeContainmentUnsupported
-	}
-	return c.runContext(ctx, lease)
 }

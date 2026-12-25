@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/SAP/astonish/pkg/common"
 	"iter"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/common"
 
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/store"

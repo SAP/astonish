@@ -30,7 +30,6 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	emailpkg "github.com/SAP/astonish/pkg/email"
-	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/mailer"
@@ -241,10 +240,6 @@ func Run(cfg RunConfig) error {
 		}
 	}
 	defer entStore.Close()
-	svc.BotMandatePolicy = newProductionBotMandatePolicy(entStore, appCfg)
-	svc.BotTurnRegistry = execution.NewBotTurnAuthorizationRegistry(256)
-	defer svc.BotTurnRegistry.Close()
-	// BotInteractiveReady is enabled only by complete API/launcher composition.
 	backend = entStore
 	logStartupPhase("platform-store", "complete", storeStarted)
 	// Persist/learn per-model token limits from provider 400 responses (SAP Vertex).
@@ -275,17 +270,8 @@ func Run(cfg RunConfig) error {
 	}
 	defer fileRuntime.Close()
 	if fileRuntime != nil {
-		sessionFiles := &api.SharedSessionFiles{Service: &sandbox.BotFileService{Client: fileRuntime.Client, SigningKey: fileRuntime.key, StorageInstanceID: fileRuntime.StorageInstanceID, Audience: fileRuntime.Audience, Backend: sessionFilesBackendKind(appCfg)}}
+		sessionFiles := &api.SharedSessionFiles{Service: &sandbox.SessionFileService{Client: fileRuntime.Client, SigningKey: fileRuntime.key, StorageInstanceID: fileRuntime.StorageInstanceID, Audience: fileRuntime.Audience, Backend: sessionFilesBackendKind(appCfg)}}
 		svc.SessionFilesFactory = func(context.Context, *store.Services) (store.SessionFiles, error) { return sessionFiles, nil }
-		installer, ok := backend.(interface {
-			InstallBotContentFileService(*sandbox.FileServiceClient, string, string, func(sandbox.FileServiceGrant) (string, error)) error
-		})
-		if !ok {
-			return store.ErrBotUnsupported
-		}
-		if err := installer.InstallBotContentFileService(fileRuntime.Client, fileRuntime.StorageInstanceID, fileRuntime.Audience, fileRuntime.Sign); err != nil {
-			return err
-		}
 	}
 
 	// Preserve authentication for SQLite installations created before no-auth mode.
@@ -960,7 +946,7 @@ func Run(cfg RunConfig) error {
 	defer executionOwner.Close()
 	sharedExecution := executionOwner.Borrow()
 	if sharedExecution != nil && sharedExecution.Backend != nil {
-		if err := installProductionBotStorage(backend, sharedExecution.Backend, fileRuntime, appCfg); err != nil {
+		if err := installSessionFileStorage(sharedExecution.Backend, fileRuntime, appCfg); err != nil {
 			return err
 		}
 	}
@@ -1120,10 +1106,6 @@ func Run(cfg RunConfig) error {
 		}()
 	}
 
-	// Bot execution is composed after the actual Studio pre-warm below, not
-	// from the optional channel factory (which may never be constructed).
-	var botWorker *BotWorker
-
 	// --- Initialize scheduler if enabled ---
 	// Skipped in API mode — only default and worker modes run the scheduler.
 	var mtSched *MultiTenantScheduler
@@ -1145,10 +1127,10 @@ func Run(cfg RunConfig) error {
 	// Every mode records Code Cloud activity (the API pods serve the
 	// terminal, previews and turns), so every mode needs the idle limit to
 	// throttle activity writes well within it; only workers run the sweep.
+	if limit := codeCloudIdleLimit(appCfg); limit > 0 {
+		api.SetCodeCloudIdleLimit(limit) // Code Cloud and Bot sessions
+	}
 	if appCfg.Features.IsCodeCloudEnabled() {
-		if limit := codeCloudIdleLimit(appCfg); limit > 0 {
-			api.SetCodeCloudIdleLimit(limit)
-		}
 		// Preview links are signed with a key derived from the platform JWT
 		// secret, resolved like the auth layer (config, then environment), so
 		// every replica accepts links the others issue.
@@ -1162,10 +1144,13 @@ func Run(cfg RunConfig) error {
 		if interval := codeCloudRefreshInterval(); interval > 0 {
 			go runCodeCloudRefresh(ctx, backend, interval, api.CodeCloudRefreshTeam, log.Default())
 		}
-		// Code Cloud idle pause: stop containers of sessions nobody used for
-		// the idle limit (data is kept; Resume restarts them).
+	}
+	// Idle pause (Code Cloud and Bot sessions): stop containers of sessions
+	// nobody used for the idle limit (data is kept; the next message or
+	// Resume restarts them). Only workers run the sweep.
+	if daemonMode != config.DaemonModeAPI {
 		if limit := codeCloudIdleLimit(appCfg); limit > 0 && entStore != nil {
-			logger.Printf("[code-cloud] idle pause after %s (sweep every %s)", limit, codeCloudIdleSweepInterval(limit))
+			logger.Printf("[sessions] idle pause after %s (sweep every %s)", limit, codeCloudIdleSweepInterval(limit))
 			go runCodeCloudIdle(ctx, codeCloudIdleDeps{teams: entStore.ListTeamSandboxStores, backend: backend, sweep: api.CodeCloudIdleSweep}, limit, log.Default())
 		}
 	}
@@ -1183,6 +1168,18 @@ func Run(cfg RunConfig) error {
 		}
 	}
 
+	// Bot team-run recovery: every process that serves the API continues
+	// the Bot runs whose driver died, as their owner.
+	if daemonMode != config.DaemonModeWorker && entStore != nil {
+		if interval := codeCloudRecoverInterval(); interval > 0 {
+			logger.Printf("[bots] team recovery sweep every %s", interval)
+			go runBotTeamRecover(ctx, botTeamRecoverDeps{
+				backend: backend, baseServices: svc, tenantMW: entstore.TenantMiddleware(entStore),
+				recover: api.BotTeamRecover,
+			}, interval, log.Default())
+		}
+	}
+
 	if appCfg.Scheduler.IsSchedulerEnabled() && daemonMode != config.DaemonModeAPI {
 		schedulerStarted := time.Now()
 		// Platform mode: use the multi-tenant scheduler that iterates
@@ -1196,6 +1193,7 @@ func Run(cfg RunConfig) error {
 			ModelName:    appCfg.General.DefaultModel,
 			DebugMode:    cfg.Debug,
 			RunHeadless:  makeHeadlessRunner(),
+			BotRoutine:   botRoutineRunner(svc, entstore.TenantMiddleware(entStore)),
 			// FlowResolver is nil — multi-tenant path uses context-injected FlowStore
 		}
 		if factoryResult != nil {
@@ -1241,6 +1239,14 @@ func Run(cfg RunConfig) error {
 		deliver := scheduler.NewPlatformDeliverFunc(func() *channels.ChannelManager {
 			return channelMgr
 		}, &deliveryResolver{backend: backend}, log.Default())
+		// Bot routines answer in the Bot's session; a routine set to notify
+		// channels sends its result through the same resolution.
+		botNotify := scheduler.NewPlatformNotifyFunc(func() *channels.ChannelManager {
+			return channelMgr
+		}, &deliveryResolver{backend: backend})
+		api.SetBotChannelNotifier(func(ctx context.Context, job *scheduler.Job, text string) error {
+			return botNotify(ctx, job, text)
+		})
 
 		// Create and start the multi-tenant scheduler
 		mtSched = NewMultiTenantScheduler(backend, schedExec, deliver, log.Default())
@@ -1819,50 +1825,6 @@ func Run(cfg RunConfig) error {
 	}
 	close(studioPreWarmDone)
 
-	// Borrow the real Studio bootstrap in every mode, independently of channels.
-	shared := sharedExecution
-	{
-		var botCleanup func()
-		botWorker, botCleanup, err = newProductionBotWorker(backend, appCfg, shared, svc.BotTurnRegistry)
-		if err != nil {
-			logger.Printf("Bots: execution unavailable: %v", err)
-		} else {
-			defer botCleanup()
-			if composeBotWorker(svc, botWorker, daemonMode, mtSched, appCfg.Scheduler.IsSchedulerEnabled()) {
-				botWorker.Start(ctx)
-				defer botWorker.Stop()
-				logger.Printf("Bots: durable worker started on shared Chat runtime")
-			} else {
-				logger.Printf("Bots: API admission ready; runs execute on worker pods")
-			}
-		}
-	}
-	// Offline readers borrow Studio's backend too; no second pool/catalog/engine.
-	// Only an absent sandbox bundle needs the storage-only configuration adapter.
-	if svc.BotFilesFactory == nil {
-		var filesBackend sandbox.Backend
-		if shared != nil {
-			filesBackend = shared.Backend
-		} else {
-			var filesCleanup func()
-			var filesErr error
-			filesBackend, filesCleanup, filesErr = sandbox.BackendFromAppConfig(appCfg)
-			if filesErr != nil {
-				logger.Printf("Bots: retained files unavailable: %v", filesErr)
-			}
-			if filesCleanup != nil {
-				defer filesCleanup()
-			}
-		}
-		if filesBackend != nil {
-			if err := installProductionBotStorage(backend, filesBackend, fileRuntime, appCfg); err != nil {
-				return err
-			}
-			svc.BotFilesFactory = func(c context.Context, services *store.Services, scope store.BotScope) (store.BotFiles, error) {
-				return productionBotFiles(c, filesBackend, services, scope)
-			}
-		}
-	}
 	if mtSched != nil {
 		mtSched.Start(ctx)
 	}
@@ -2005,9 +1967,6 @@ func Run(cfg RunConfig) error {
 	if err := studio.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("Shutdown error: %v", err)
 		serveErr = errors.Join(serveErr, fmt.Errorf("shutdown error: %w", err))
-	}
-	if botWorker != nil {
-		botWorker.Stop()
 	}
 	api.SetPreWarmContextFunc(nil)
 	api.GetChatManager().Reset()
@@ -2598,4 +2557,30 @@ func cascadePlatformProviders(ctx context.Context, backend store.PlatformBackend
 	logger.Printf("Providers merged: default=%s model=%s (%d config.yaml + %d DB → %d total)",
 		appCfg.General.DefaultProvider, appCfg.General.DefaultModel,
 		len(configProviders), len(resolved.Providers), len(merged))
+}
+
+// installSessionFileStorage points the sandbox backend at the shared session
+// workspace volume so Chat and Code Cloud compute mount persistent /workspace.
+func installSessionFileStorage(backend sandbox.Backend, runtime *FileServiceRuntime, cfg *config.AppConfig) error {
+	if runtime == nil {
+		return nil
+	}
+	setter, ok := backend.(interface {
+		SetFileService(*sandbox.FileServiceClient, string, string, string, []byte)
+	})
+	if !ok {
+		return store.ErrSessionFileUnsupported
+	}
+	volume := cfg.FileService.Docker.Volume
+	field := "file_service.docker.volume"
+	if backend.Kind() == sandbox.BackendKindK8s {
+		volume, field = cfg.FileService.Kubernetes.PVCName, "file_service.kubernetes.pvc_name"
+	}
+	// Compute mounts the shared volume by name. An endpoint-only configuration
+	// serves files but would create every sandbox with an empty volume source.
+	if volume == "" {
+		return fmt.Errorf("%s is required when file_service is enabled for the %s sandbox backend", field, backend.Kind())
+	}
+	setter.SetFileService(runtime.Client, runtime.StorageInstanceID, runtime.Audience, volume, runtime.key)
+	return nil
 }

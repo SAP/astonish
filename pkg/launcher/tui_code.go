@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/client"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
@@ -31,6 +30,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider"
 	copilot_oauth "github.com/SAP/astonish/pkg/provider/copilot_oauth"
 	"github.com/SAP/astonish/pkg/provider/routing"
+	"github.com/SAP/astonish/pkg/provider/usage"
 	xai_oauth "github.com/SAP/astonish/pkg/provider/xai_oauth"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/skills"
@@ -2440,7 +2440,7 @@ func (b *localAgentBackend) driveTurn(
 			}
 		}
 		// Assessment is separate from execution and runs only in the owned async turn.
-		if !po.PlanMode && !po.GraphPlanMode && !po.AskMode && po.Bot == nil && !po.ApprovedPlanExecutionExplicit && runtime.CodeReviewPending() {
+		if !po.PlanMode && !po.GraphPlanMode && !po.AskMode && !po.ApprovedPlanExecutionExplicit && runtime.CodeReviewPending() {
 			captured := runtime.Snapshot()
 			var recent []*genai.Content
 			resp, assessmentErr := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: sessionID})
@@ -2479,7 +2479,7 @@ func (b *localAgentBackend) driveTurn(
 		// A trusted approval may have just committed a different definition,
 		// or compaction may have moved this turn to a child session. Refresh the
 		// generated context from the effective runtime before model dispatch.
-		if !po.PlanMode && !po.GraphPlanMode && !po.AskMode && po.Bot == nil &&
+		if !po.PlanMode && !po.GraphPlanMode && !po.AskMode &&
 			po.ApprovedPlanExecution &&
 			(strings.TrimSpace(po.SessionContext) == "" || isLocalPlanSystemContext(po.SessionContext)) {
 			if plan := runtime.PlanState(); plan != nil {
@@ -2704,7 +2704,7 @@ func (b *localAgentBackend) emitUsage(event *session.Event, emit func(string, ma
 	if event == nil || event.UsageMetadata == nil || event.Partial || agent.IsTurnContextEvent(event) {
 		return false
 	}
-	input, output := bot.ModelUsageTokens(event.UsageMetadata)
+	input, output := usage.ModelUsageTokens(event.UsageMetadata)
 	if input+output == 0 {
 		return false
 	}

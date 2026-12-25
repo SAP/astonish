@@ -20,9 +20,6 @@ var _ store.SettingsStore = (*teamSettingsStore)(nil)
 
 func (s *teamSettingsStore) Get(ctx context.Context) (*store.TeamSettings, error) {
 	client := s.client
-	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
-		client = tx.current
-	}
 	setting, err := client.Setting.Get(ctx, settingsKey)
 	if err != nil {
 		if teament.IsNotFound(err) {

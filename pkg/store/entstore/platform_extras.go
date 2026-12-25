@@ -101,20 +101,11 @@ func NewPlatformServices(ctx context.Context, cfg Config) (*store.Services, *Sto
 		}
 	}
 
-	// File-first content requires explicit durable configuration. Do not create
-	// storage from a read or silently use New's default host directory.
-	if cfg.DataDir != "" {
-		if err := prepareBotContentDirectory(cfg.DataDir); err != nil {
-			s.Close()
-			return nil, nil, fmt.Errorf("prepare Bot content storage: %w", err)
-		}
-	}
 	svc := &store.Services{
-		Mode:                     store.ModePlatform,
-		Platform:                 s,
-		TenantRouter:             s,
-		PlatformSettings:         s.PlatformSettings(),
-		BotContentStagingFactory: s.BotContentStaging,
+		Mode:             store.ModePlatform,
+		Platform:         s,
+		TenantRouter:     s,
+		PlatformSettings: s.PlatformSettings(),
 	}
 
 	return svc, s, nil
@@ -167,30 +158,22 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 
 			// Create a request-scoped clone with tenant-specific stores
 			reqSvc := &store.Services{
-				BotContentStagingFactory:      baseSvc.BotContentStagingFactory,
-				SessionFilesFactory:           baseSvc.SessionFilesFactory,
-				BotFilesFactory:               baseSvc.BotFilesFactory,
-				BotAuthorizedOperationFactory: baseSvc.BotAuthorizedOperationFactory,
-				BotHomeSetup:                  baseSvc.BotHomeSetup,
-				BotInteractiveReady:           baseSvc.BotInteractiveReady,
-				BotMandatePolicy:              baseSvc.BotMandatePolicy,
-				BotRunStateNotify:             baseSvc.BotRunStateNotify,
-				BotTurnRegistry:               baseSvc.BotTurnRegistry,
-				Mode:                          store.ModePlatform,
-				Platform:                      baseSvc.Platform,
-				TenantRouter:                  baseSvc.TenantRouter,
-				Audit:                         orgStore.OrgAudit(),
-				Skills:                        orgStore.OrgSkills(),
-				OrgSlideTemplates:             orgStore.OrgSlideTemplates(),
-				MCPServers:                    orgStore.OrgMCPServers(),
-				A2AAgents:                     orgStore.OrgA2AAgents(),
-				PlatformMCPServers:            s.PlatformMCPServers(),
-				PlatformSkills:                s.PlatformSkills(),
-				PlatformSlideTemplates:        s.PlatformSlideTemplates(),
-				PlatformSettings:              s.PlatformSettings(),
-				OrgSettings:                   s.OrgSettings(tc.OrgSlug),
-				NetworkPolicies:               orgStore.OrgNetworkPolicies(),
-				PlatformNetworkPolicies:       s.PlatformNetworkPolicies(),
+				SessionFilesFactory:     baseSvc.SessionFilesFactory,
+				Mode:                    store.ModePlatform,
+				Platform:                baseSvc.Platform,
+				TenantRouter:            baseSvc.TenantRouter,
+				Audit:                   orgStore.OrgAudit(),
+				Skills:                  orgStore.OrgSkills(),
+				OrgSlideTemplates:       orgStore.OrgSlideTemplates(),
+				MCPServers:              orgStore.OrgMCPServers(),
+				A2AAgents:               orgStore.OrgA2AAgents(),
+				PlatformMCPServers:      s.PlatformMCPServers(),
+				PlatformSkills:          s.PlatformSkills(),
+				PlatformSlideTemplates:  s.PlatformSlideTemplates(),
+				PlatformSettings:        s.PlatformSettings(),
+				OrgSettings:             s.OrgSettings(tc.OrgSlug),
+				NetworkPolicies:         orgStore.OrgNetworkPolicies(),
+				PlatformNetworkPolicies: s.PlatformNetworkPolicies(),
 			}
 
 			// Populate team-scoped stores if team is known
@@ -200,13 +183,14 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 					http.Error(w, `{"error":"team database unavailable"}`, http.StatusServiceUnavailable)
 					return
 				}
-				reqSvc.Bots = teamStore.Bots()
-				reqSvc.BotTemplates = teamStore.BotTemplates()
 				reqSvc.Sessions = teamStore.Sessions()
 				reqSvc.Memory = teamStore.Memories()
 				reqSvc.Credentials = teamStore.Credentials()
 				reqSvc.Docs = teamStore.Docs()
 				reqSvc.CodeProjects = teamStore.CodeProjects()
+				if at := store.AgentTeamStoresFor(teamStore, store.BotScopeTeam); at != nil {
+					reqSvc.Bots, reqSvc.AgentRuns, reqSvc.AgentPacks = at.Bots, at.Runs, at.Packs
+				}
 				reqSvc.Apps = teamStore.Apps()
 				reqSvc.Flows = teamStore.Flows()
 				reqSvc.Scheduler = teamStore.ScheduledJobs()
@@ -233,7 +217,6 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 						http.Error(w, `{"error":"personal database unavailable"}`, http.StatusServiceUnavailable)
 						return
 					}
-					reqSvc.PersonalBots = personalStore.Bots()
 					reqSvc.PersonalSessions = personalStore.Sessions()
 					reqSvc.PersonalDocs = personalStore.Docs()
 					reqSvc.PersonalFlows = personalStore.Flows()
@@ -241,6 +224,9 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 					reqSvc.PersonalCredentials = personalStore.Credentials()
 					reqSvc.PersonalScheduler = personalStore.ScheduledJobs()
 					reqSvc.PersonalSettings = personalStore.PersonalSettings()
+					if at := store.AgentTeamStoresFor(personalStore, store.BotScopePersonal); at != nil {
+						reqSvc.PersonalBots, reqSvc.PersonalAgentRuns, reqSvc.PersonalAgentPacks = at.Bots, at.Runs, at.Packs
+					}
 				}
 
 				// Build three-tier memory searcher
@@ -258,16 +244,17 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 				})
 			}
 
-			// Personal Bot ownership does not depend on a selected team. Keep this
-			// separate from the existing Chat dependency bundle above.
-			if tc.UserID != "" && reqSvc.PersonalBots == nil {
+			// Personal sessions do not depend on a selected team.
+			if tc.UserID != "" && reqSvc.PersonalSessions == nil {
 				personalStore := orgStore.ForUser(tc.UserID)
 				if personalStore == nil {
 					http.Error(w, `{"error":"personal database unavailable"}`, http.StatusServiceUnavailable)
 					return
 				}
-				reqSvc.PersonalBots = personalStore.Bots()
 				reqSvc.PersonalSessions = personalStore.Sessions()
+				if at := store.AgentTeamStoresFor(personalStore, store.BotScopePersonal); at != nil {
+					reqSvc.PersonalBots, reqSvc.PersonalAgentRuns, reqSvc.PersonalAgentPacks = at.Bots, at.Runs, at.Packs
+				}
 			}
 
 			// Project the authenticated tenant into the identity keys consumed by

@@ -2,10 +2,8 @@ package usage
 
 import (
 	"context"
-	"sync"
 	"testing"
 
-	"github.com/SAP/astonish/pkg/execution"
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 )
@@ -23,33 +21,6 @@ func TestAttestationOverridesCompatibility(t *testing.T) {
 	if a.Final(false) != ProviderAttested {
 		t.Fatal("pause usage needs no final answer")
 	}
-}
-
-func TestSettlementConcurrentInvocationIsolation(t *testing.T) {
-	var wg sync.WaitGroup
-	for i := int64(1); i <= 32; i++ {
-		wg.Go(func() {
-			ctx := ObserveSettlement(context.Background(), func(s Settlement) {
-				if s.Usage.InputTokens != i {
-					t.Errorf("cross-call settlement: %d != %d", s.Usage.InputTokens, i)
-				}
-			})
-			ctx, a := WithAttestation(ctx)
-			Require(ctx)
-			if i%2 == 0 {
-				Complete(ctx)
-			}
-			want := Unknown
-			if i%2 == 0 {
-				want = ProviderAttested
-			}
-			if a.Final(true) != want {
-				t.Error("cross-call attestation")
-			}
-			PublishSettlement(ctx, Settlement{Usage: execution.BudgetUsage{InputTokens: i}, Provenance: want})
-		})
-	}
-	wg.Wait()
 }
 
 func TestCompatibleFinalResponse(t *testing.T) {

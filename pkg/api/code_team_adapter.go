@@ -85,10 +85,12 @@ func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.R
 }
 
 func (c codeTeam) RunTurn(_ context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
+	c.e.touch()
 	res := c.e.turn(codeTurnSpec{
 		SessionID: spec.SessionID, MainSessionID: spec.MainSessionID, Role: spec.Role,
 		Handoff: spec.Handoff, Attempt: spec.Attempt, Message: spec.Message,
 		Kind: codeTurnNormal, SystemContext: spec.SystemContext, Model: spec.Model,
+		ToolGroups: spec.ToolGroups,
 	})
 	err := res.Err
 	if errors.Is(err, errCodeTurnBusy) {
@@ -103,11 +105,22 @@ func (c codeTeam) StopTurn(sessionID string) {
 	}
 }
 
-func (c codeTeam) OrchestratorMessage(run *process.Run) string { return codeOrchestratorMessage(run) }
+func (c codeTeam) OrchestratorMessage(run *process.Run) string {
+	if c.e.prompts != nil {
+		return c.e.prompts.OrchestratorMessage(run)
+	}
+	return codeOrchestratorMessage(run)
+}
 func (c codeTeam) HandoffMessage(run *process.Run, h *process.Handoff) string {
+	if c.e.prompts != nil {
+		return c.e.prompts.HandoffMessage(run, h)
+	}
 	return codeHandoffMessage(run, h)
 }
 func (c codeTeam) RoleSystemContext(run *process.Run, role *process.RoleSpec) string {
+	if c.e.prompts != nil {
+		return c.e.prompts.RoleSystemContext(run, role)
+	}
 	return codeRoleSystemContext(run, role)
 }
 
@@ -120,16 +133,18 @@ func (c codeTeam) Deliver(ctx context.Context, run *process.Run) (string, error)
 }
 
 func (c codeTeam) ScriptedOrchestrator(ctx context.Context, msg string) agentteam.TurnResult {
+	c.e.touch()
 	res := c.e.scriptedOrchestrator(ctx, msg)
 	return agentteam.TurnResult{Err: res.Err, Usage: res.Usage, FinalText: res.FinalText}
 }
 
 func (c codeTeam) ScriptedRole(ctx context.Context, run *process.Run, h *process.Handoff, sid, msg string) (*process.Report, error) {
+	c.e.touch()
 	rep, err := c.e.scriptedRole(ctx, run, h, sid, msg)
 	if err == nil && rep != nil && codeCrashAfterReportRole != "" && codeCrashAfterReportRole == h.Role {
 		// Test knob: save the report like role_report does, then die
 		// before it is applied.
-		_, _, _ = codeUpdateRun(ctx, c.e.ps, c.e.sessionID, func(cur *process.Run) (bool, error) {
+		_, _ = c.e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 			return cur.SubmitReport(h.ID, h.Attempt, *rep) == nil, nil
 		})
 		slog.Warn("code process: test crash after report", "session", c.e.sessionID, "handoff", h.ID)
@@ -154,10 +169,14 @@ func codeProcessConfig() agentteam.Config {
 func (e *codeProcessEnv) team() *agentteam.Team {
 	c := codeTeam{e: e}
 	t := &agentteam.Team{
-		MainID: e.sessionID, Store: codeRunStore{ps: e.ps}, Host: c, Prompts: c,
+		MainID: e.sessionID, Store: e.store(), Host: c, Prompts: c,
 		Deliverer: c, Scripted: c, Owner: codeProcessOwner, Config: codeProcessConfig(),
 		Shutdown: codeShutdownCtx, Log: "code process",
 	}
+	if e.log != "" {
+		t.Log = e.log
+	}
+	t.Config.OrchWhileWorking = e.orchWhileWorking
 	if e.progress != nil {
 		t.Workspace = c
 	}

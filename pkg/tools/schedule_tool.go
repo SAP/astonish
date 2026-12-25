@@ -95,7 +95,7 @@ func getEffectiveSchedulerStore(ctx context.Context) store.SchedulerStore {
 	if ctx == nil {
 		return nil
 	}
-	return guardBotSchedules(store.SchedulerStoreFromContext(ctx))
+	return store.SchedulerStoreFromContext(ctx)
 }
 
 // getPersonalSchedulerStore returns the user's personal SchedulerStore from context.
@@ -103,7 +103,7 @@ func getPersonalSchedulerStore(ctx context.Context) store.SchedulerStore {
 	if ctx == nil {
 		return nil
 	}
-	return guardBotSchedules(store.PersonalSchedulerStoreFromContext(ctx))
+	return store.PersonalSchedulerStoreFromContext(ctx)
 }
 
 // resolveSchedulerStore picks the store for the given scope.

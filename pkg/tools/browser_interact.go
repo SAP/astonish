@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SAP/astonish/pkg/browser"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
-	"github.com/SAP/astonish/pkg/browser"
 	"google.golang.org/adk/tool"
 )
 

@@ -46,6 +46,9 @@ type Item struct {
 	// Interrupts counts how often the Orchestrator interrupted this item's
 	// handoffs (interrupt_limit).
 	Interrupts int `json:"interrupts,omitempty"`
+	// External is set on items whose work happens outside the team (another
+	// Bot, a Code Cloud run); they have no owner role and are never assigned.
+	External *ExternalRef `json:"external,omitempty"`
 	// DoneSeq orders completions within the run (0 while not done).
 	DoneSeq   int       `json:"doneSeq,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -212,7 +215,7 @@ func (r *Run) CreateItem(kind KindID, title, detail string, owner RoleID, parent
 		return nil, errors.New("an item needs a title")
 	}
 	switch {
-	case k.Clarification:
+	case k.Clarification || k.AnyOwner:
 		if owner == "" {
 			return nil, fmt.Errorf("%s items need an owner role", k.ID)
 		}
@@ -633,7 +636,9 @@ func (r *Run) CancelItems(ids []string, reason string, now time.Time) error {
 		switch it.Status {
 		case ItemOpen, ItemBlocked, ItemAssigned:
 		case ItemActive:
-			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is being worked on; wait for its handoff or pause the run", id)}
+			if it.External == nil {
+				return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is being worked on; wait for its handoff or pause the run", id)}
+			}
 		default:
 			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is already %s", id, it.Status)}
 		}
@@ -641,7 +646,7 @@ func (r *Run) CancelItems(ids []string, reason string, now time.Time) error {
 	cancelled := map[string]bool{}
 	var cancel func(it *Item)
 	cancel = func(it *Item) {
-		if cancelled[it.ID] || it.Status.Closed() || it.Status == ItemActive {
+		if cancelled[it.ID] || it.Status.Closed() || (it.Status == ItemActive && it.External == nil) {
 			return
 		}
 		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now

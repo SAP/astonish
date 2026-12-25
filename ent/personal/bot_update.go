@@ -12,13 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/SAP/astonish/ent/personal/bot"
-	"github.com/SAP/astonish/ent/personal/botapproval"
-	"github.com/SAP/astonish/ent/personal/botgoal"
-	"github.com/SAP/astonish/ent/personal/botoutbox"
-	"github.com/SAP/astonish/ent/personal/botrun"
-	"github.com/SAP/astonish/ent/personal/botversion"
 	"github.com/SAP/astonish/ent/personal/predicate"
-	"github.com/google/uuid"
 )
 
 // BotUpdate is the builder for updating Bot entities.
@@ -34,6 +28,20 @@ func (_u *BotUpdate) Where(ps ...predicate.Bot) *BotUpdate {
 	return _u
 }
 
+// SetOwnerID sets the "owner_id" field.
+func (_u *BotUpdate) SetOwnerID(v string) *BotUpdate {
+	_u.mutation.SetOwnerID(v)
+	return _u
+}
+
+// SetNillableOwnerID sets the "owner_id" field if the given value is not nil.
+func (_u *BotUpdate) SetNillableOwnerID(v *string) *BotUpdate {
+	if v != nil {
+		_u.SetOwnerID(*v)
+	}
+	return _u
+}
+
 // SetName sets the "name" field.
 func (_u *BotUpdate) SetName(v string) *BotUpdate {
 	_u.mutation.SetName(v)
@@ -44,6 +52,48 @@ func (_u *BotUpdate) SetName(v string) *BotUpdate {
 func (_u *BotUpdate) SetNillableName(v *string) *BotUpdate {
 	if v != nil {
 		_u.SetName(*v)
+	}
+	return _u
+}
+
+// SetDescription sets the "description" field.
+func (_u *BotUpdate) SetDescription(v string) *BotUpdate {
+	_u.mutation.SetDescription(v)
+	return _u
+}
+
+// SetNillableDescription sets the "description" field if the given value is not nil.
+func (_u *BotUpdate) SetNillableDescription(v *string) *BotUpdate {
+	if v != nil {
+		_u.SetDescription(*v)
+	}
+	return _u
+}
+
+// SetSessionID sets the "session_id" field.
+func (_u *BotUpdate) SetSessionID(v string) *BotUpdate {
+	_u.mutation.SetSessionID(v)
+	return _u
+}
+
+// SetNillableSessionID sets the "session_id" field if the given value is not nil.
+func (_u *BotUpdate) SetNillableSessionID(v *string) *BotUpdate {
+	if v != nil {
+		_u.SetSessionID(*v)
+	}
+	return _u
+}
+
+// SetPackID sets the "pack_id" field.
+func (_u *BotUpdate) SetPackID(v string) *BotUpdate {
+	_u.mutation.SetPackID(v)
+	return _u
+}
+
+// SetNillablePackID sets the "pack_id" field if the given value is not nil.
+func (_u *BotUpdate) SetNillablePackID(v *string) *BotUpdate {
+	if v != nil {
+		_u.SetPackID(*v)
 	}
 	return _u
 }
@@ -62,219 +112,30 @@ func (_u *BotUpdate) SetNillableStatus(v *bot.Status) *BotUpdate {
 	return _u
 }
 
-// SetRevision sets the "revision" field.
-func (_u *BotUpdate) SetRevision(v int64) *BotUpdate {
-	_u.mutation.ResetRevision()
-	_u.mutation.SetRevision(v)
+// SetAvatar sets the "avatar" field.
+func (_u *BotUpdate) SetAvatar(v string) *BotUpdate {
+	_u.mutation.SetAvatar(v)
 	return _u
 }
 
-// SetNillableRevision sets the "revision" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableRevision(v *int64) *BotUpdate {
+// SetNillableAvatar sets the "avatar" field if the given value is not nil.
+func (_u *BotUpdate) SetNillableAvatar(v *string) *BotUpdate {
 	if v != nil {
-		_u.SetRevision(*v)
+		_u.SetAvatar(*v)
 	}
 	return _u
 }
 
-// AddRevision adds value to the "revision" field.
-func (_u *BotUpdate) AddRevision(v int64) *BotUpdate {
-	_u.mutation.AddRevision(v)
+// SetPinned sets the "pinned" field.
+func (_u *BotUpdate) SetPinned(v bool) *BotUpdate {
+	_u.mutation.SetPinned(v)
 	return _u
 }
 
-// SetVersion sets the "version" field.
-func (_u *BotUpdate) SetVersion(v int64) *BotUpdate {
-	_u.mutation.ResetVersion()
-	_u.mutation.SetVersion(v)
-	return _u
-}
-
-// SetNillableVersion sets the "version" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableVersion(v *int64) *BotUpdate {
+// SetNillablePinned sets the "pinned" field if the given value is not nil.
+func (_u *BotUpdate) SetNillablePinned(v *bool) *BotUpdate {
 	if v != nil {
-		_u.SetVersion(*v)
-	}
-	return _u
-}
-
-// AddVersion adds value to the "version" field.
-func (_u *BotUpdate) AddVersion(v int64) *BotUpdate {
-	_u.mutation.AddVersion(v)
-	return _u
-}
-
-// SetSchemaVersion sets the "schema_version" field.
-func (_u *BotUpdate) SetSchemaVersion(v int) *BotUpdate {
-	_u.mutation.ResetSchemaVersion()
-	_u.mutation.SetSchemaVersion(v)
-	return _u
-}
-
-// SetNillableSchemaVersion sets the "schema_version" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableSchemaVersion(v *int) *BotUpdate {
-	if v != nil {
-		_u.SetSchemaVersion(*v)
-	}
-	return _u
-}
-
-// AddSchemaVersion adds value to the "schema_version" field.
-func (_u *BotUpdate) AddSchemaVersion(v int) *BotUpdate {
-	_u.mutation.AddSchemaVersion(v)
-	return _u
-}
-
-// SetHomeBinding sets the "home_binding" field.
-func (_u *BotUpdate) SetHomeBinding(v map[string]interface{}) *BotUpdate {
-	_u.mutation.SetHomeBinding(v)
-	return _u
-}
-
-// ClearHomeBinding clears the value of the "home_binding" field.
-func (_u *BotUpdate) ClearHomeBinding() *BotUpdate {
-	_u.mutation.ClearHomeBinding()
-	return _u
-}
-
-// SetLastSeq sets the "last_seq" field.
-func (_u *BotUpdate) SetLastSeq(v int64) *BotUpdate {
-	_u.mutation.ResetLastSeq()
-	_u.mutation.SetLastSeq(v)
-	return _u
-}
-
-// SetNillableLastSeq sets the "last_seq" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableLastSeq(v *int64) *BotUpdate {
-	if v != nil {
-		_u.SetLastSeq(*v)
-	}
-	return _u
-}
-
-// AddLastSeq adds value to the "last_seq" field.
-func (_u *BotUpdate) AddLastSeq(v int64) *BotUpdate {
-	_u.mutation.AddLastSeq(v)
-	return _u
-}
-
-// SetFence sets the "fence" field.
-func (_u *BotUpdate) SetFence(v int64) *BotUpdate {
-	_u.mutation.ResetFence()
-	_u.mutation.SetFence(v)
-	return _u
-}
-
-// SetNillableFence sets the "fence" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableFence(v *int64) *BotUpdate {
-	if v != nil {
-		_u.SetFence(*v)
-	}
-	return _u
-}
-
-// AddFence adds value to the "fence" field.
-func (_u *BotUpdate) AddFence(v int64) *BotUpdate {
-	_u.mutation.AddFence(v)
-	return _u
-}
-
-// SetActiveRunID sets the "active_run_id" field.
-func (_u *BotUpdate) SetActiveRunID(v uuid.UUID) *BotUpdate {
-	_u.mutation.SetActiveRunID(v)
-	return _u
-}
-
-// SetNillableActiveRunID sets the "active_run_id" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableActiveRunID(v *uuid.UUID) *BotUpdate {
-	if v != nil {
-		_u.SetActiveRunID(*v)
-	}
-	return _u
-}
-
-// ClearActiveRunID clears the value of the "active_run_id" field.
-func (_u *BotUpdate) ClearActiveRunID() *BotUpdate {
-	_u.mutation.ClearActiveRunID()
-	return _u
-}
-
-// SetLeaseExpiresAt sets the "lease_expires_at" field.
-func (_u *BotUpdate) SetLeaseExpiresAt(v time.Time) *BotUpdate {
-	_u.mutation.SetLeaseExpiresAt(v)
-	return _u
-}
-
-// SetNillableLeaseExpiresAt sets the "lease_expires_at" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableLeaseExpiresAt(v *time.Time) *BotUpdate {
-	if v != nil {
-		_u.SetLeaseExpiresAt(*v)
-	}
-	return _u
-}
-
-// ClearLeaseExpiresAt clears the value of the "lease_expires_at" field.
-func (_u *BotUpdate) ClearLeaseExpiresAt() *BotUpdate {
-	_u.mutation.ClearLeaseExpiresAt()
-	return _u
-}
-
-// SetData sets the "data" field.
-func (_u *BotUpdate) SetData(v map[string]interface{}) *BotUpdate {
-	_u.mutation.SetData(v)
-	return _u
-}
-
-// SetDeletedAt sets the "deleted_at" field.
-func (_u *BotUpdate) SetDeletedAt(v time.Time) *BotUpdate {
-	_u.mutation.SetDeletedAt(v)
-	return _u
-}
-
-// SetNillableDeletedAt sets the "deleted_at" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableDeletedAt(v *time.Time) *BotUpdate {
-	if v != nil {
-		_u.SetDeletedAt(*v)
-	}
-	return _u
-}
-
-// ClearDeletedAt clears the value of the "deleted_at" field.
-func (_u *BotUpdate) ClearDeletedAt() *BotUpdate {
-	_u.mutation.ClearDeletedAt()
-	return _u
-}
-
-// SetPurgeAfter sets the "purge_after" field.
-func (_u *BotUpdate) SetPurgeAfter(v time.Time) *BotUpdate {
-	_u.mutation.SetPurgeAfter(v)
-	return _u
-}
-
-// SetNillablePurgeAfter sets the "purge_after" field if the given value is not nil.
-func (_u *BotUpdate) SetNillablePurgeAfter(v *time.Time) *BotUpdate {
-	if v != nil {
-		_u.SetPurgeAfter(*v)
-	}
-	return _u
-}
-
-// ClearPurgeAfter clears the value of the "purge_after" field.
-func (_u *BotUpdate) ClearPurgeAfter() *BotUpdate {
-	_u.mutation.ClearPurgeAfter()
-	return _u
-}
-
-// SetCleanupComplete sets the "cleanup_complete" field.
-func (_u *BotUpdate) SetCleanupComplete(v bool) *BotUpdate {
-	_u.mutation.SetCleanupComplete(v)
-	return _u
-}
-
-// SetNillableCleanupComplete sets the "cleanup_complete" field if the given value is not nil.
-func (_u *BotUpdate) SetNillableCleanupComplete(v *bool) *BotUpdate {
-	if v != nil {
-		_u.SetCleanupComplete(*v)
+		_u.SetPinned(*v)
 	}
 	return _u
 }
@@ -285,189 +146,9 @@ func (_u *BotUpdate) SetUpdatedAt(v time.Time) *BotUpdate {
 	return _u
 }
 
-// AddVersionIDs adds the "versions" edge to the BotVersion entity by IDs.
-func (_u *BotUpdate) AddVersionIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.AddVersionIDs(ids...)
-	return _u
-}
-
-// AddVersions adds the "versions" edges to the BotVersion entity.
-func (_u *BotUpdate) AddVersions(v ...*BotVersion) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddVersionIDs(ids...)
-}
-
-// AddGoalIDs adds the "goals" edge to the BotGoal entity by IDs.
-func (_u *BotUpdate) AddGoalIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.AddGoalIDs(ids...)
-	return _u
-}
-
-// AddGoals adds the "goals" edges to the BotGoal entity.
-func (_u *BotUpdate) AddGoals(v ...*BotGoal) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddGoalIDs(ids...)
-}
-
-// AddRunIDs adds the "runs" edge to the BotRun entity by IDs.
-func (_u *BotUpdate) AddRunIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.AddRunIDs(ids...)
-	return _u
-}
-
-// AddRuns adds the "runs" edges to the BotRun entity.
-func (_u *BotUpdate) AddRuns(v ...*BotRun) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddRunIDs(ids...)
-}
-
-// AddApprovalIDs adds the "approvals" edge to the BotApproval entity by IDs.
-func (_u *BotUpdate) AddApprovalIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.AddApprovalIDs(ids...)
-	return _u
-}
-
-// AddApprovals adds the "approvals" edges to the BotApproval entity.
-func (_u *BotUpdate) AddApprovals(v ...*BotApproval) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddApprovalIDs(ids...)
-}
-
-// AddOutboxIDs adds the "outbox" edge to the BotOutbox entity by IDs.
-func (_u *BotUpdate) AddOutboxIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.AddOutboxIDs(ids...)
-	return _u
-}
-
-// AddOutbox adds the "outbox" edges to the BotOutbox entity.
-func (_u *BotUpdate) AddOutbox(v ...*BotOutbox) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddOutboxIDs(ids...)
-}
-
 // Mutation returns the BotMutation object of the builder.
 func (_u *BotUpdate) Mutation() *BotMutation {
 	return _u.mutation
-}
-
-// ClearVersions clears all "versions" edges to the BotVersion entity.
-func (_u *BotUpdate) ClearVersions() *BotUpdate {
-	_u.mutation.ClearVersions()
-	return _u
-}
-
-// RemoveVersionIDs removes the "versions" edge to BotVersion entities by IDs.
-func (_u *BotUpdate) RemoveVersionIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.RemoveVersionIDs(ids...)
-	return _u
-}
-
-// RemoveVersions removes "versions" edges to BotVersion entities.
-func (_u *BotUpdate) RemoveVersions(v ...*BotVersion) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveVersionIDs(ids...)
-}
-
-// ClearGoals clears all "goals" edges to the BotGoal entity.
-func (_u *BotUpdate) ClearGoals() *BotUpdate {
-	_u.mutation.ClearGoals()
-	return _u
-}
-
-// RemoveGoalIDs removes the "goals" edge to BotGoal entities by IDs.
-func (_u *BotUpdate) RemoveGoalIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.RemoveGoalIDs(ids...)
-	return _u
-}
-
-// RemoveGoals removes "goals" edges to BotGoal entities.
-func (_u *BotUpdate) RemoveGoals(v ...*BotGoal) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveGoalIDs(ids...)
-}
-
-// ClearRuns clears all "runs" edges to the BotRun entity.
-func (_u *BotUpdate) ClearRuns() *BotUpdate {
-	_u.mutation.ClearRuns()
-	return _u
-}
-
-// RemoveRunIDs removes the "runs" edge to BotRun entities by IDs.
-func (_u *BotUpdate) RemoveRunIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.RemoveRunIDs(ids...)
-	return _u
-}
-
-// RemoveRuns removes "runs" edges to BotRun entities.
-func (_u *BotUpdate) RemoveRuns(v ...*BotRun) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveRunIDs(ids...)
-}
-
-// ClearApprovals clears all "approvals" edges to the BotApproval entity.
-func (_u *BotUpdate) ClearApprovals() *BotUpdate {
-	_u.mutation.ClearApprovals()
-	return _u
-}
-
-// RemoveApprovalIDs removes the "approvals" edge to BotApproval entities by IDs.
-func (_u *BotUpdate) RemoveApprovalIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.RemoveApprovalIDs(ids...)
-	return _u
-}
-
-// RemoveApprovals removes "approvals" edges to BotApproval entities.
-func (_u *BotUpdate) RemoveApprovals(v ...*BotApproval) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveApprovalIDs(ids...)
-}
-
-// ClearOutbox clears all "outbox" edges to the BotOutbox entity.
-func (_u *BotUpdate) ClearOutbox() *BotUpdate {
-	_u.mutation.ClearOutbox()
-	return _u
-}
-
-// RemoveOutboxIDs removes the "outbox" edge to BotOutbox entities by IDs.
-func (_u *BotUpdate) RemoveOutboxIDs(ids ...uuid.UUID) *BotUpdate {
-	_u.mutation.RemoveOutboxIDs(ids...)
-	return _u
-}
-
-// RemoveOutbox removes "outbox" edges to BotOutbox entities.
-func (_u *BotUpdate) RemoveOutbox(v ...*BotOutbox) *BotUpdate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveOutboxIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -508,6 +189,11 @@ func (_u *BotUpdate) defaults() {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *BotUpdate) check() error {
+	if v, ok := _u.mutation.OwnerID(); ok {
+		if err := bot.OwnerIDValidator(v); err != nil {
+			return &ValidationError{Name: "owner_id", err: fmt.Errorf(`personal: validator failed for field "Bot.owner_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Name(); ok {
 		if err := bot.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`personal: validator failed for field "Bot.name": %w`, err)}
@@ -533,305 +219,32 @@ func (_u *BotUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			}
 		}
 	}
+	if value, ok := _u.mutation.OwnerID(); ok {
+		_spec.SetField(bot.FieldOwnerID, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(bot.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Description(); ok {
+		_spec.SetField(bot.FieldDescription, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SessionID(); ok {
+		_spec.SetField(bot.FieldSessionID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.PackID(); ok {
+		_spec.SetField(bot.FieldPackID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(bot.FieldStatus, field.TypeEnum, value)
 	}
-	if value, ok := _u.mutation.Revision(); ok {
-		_spec.SetField(bot.FieldRevision, field.TypeInt64, value)
+	if value, ok := _u.mutation.Avatar(); ok {
+		_spec.SetField(bot.FieldAvatar, field.TypeString, value)
 	}
-	if value, ok := _u.mutation.AddedRevision(); ok {
-		_spec.AddField(bot.FieldRevision, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.Version(); ok {
-		_spec.SetField(bot.FieldVersion, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedVersion(); ok {
-		_spec.AddField(bot.FieldVersion, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.SchemaVersion(); ok {
-		_spec.SetField(bot.FieldSchemaVersion, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedSchemaVersion(); ok {
-		_spec.AddField(bot.FieldSchemaVersion, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.HomeBinding(); ok {
-		_spec.SetField(bot.FieldHomeBinding, field.TypeJSON, value)
-	}
-	if _u.mutation.HomeBindingCleared() {
-		_spec.ClearField(bot.FieldHomeBinding, field.TypeJSON)
-	}
-	if value, ok := _u.mutation.LastSeq(); ok {
-		_spec.SetField(bot.FieldLastSeq, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedLastSeq(); ok {
-		_spec.AddField(bot.FieldLastSeq, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.Fence(); ok {
-		_spec.SetField(bot.FieldFence, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedFence(); ok {
-		_spec.AddField(bot.FieldFence, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.ActiveRunID(); ok {
-		_spec.SetField(bot.FieldActiveRunID, field.TypeUUID, value)
-	}
-	if _u.mutation.ActiveRunIDCleared() {
-		_spec.ClearField(bot.FieldActiveRunID, field.TypeUUID)
-	}
-	if value, ok := _u.mutation.LeaseExpiresAt(); ok {
-		_spec.SetField(bot.FieldLeaseExpiresAt, field.TypeTime, value)
-	}
-	if _u.mutation.LeaseExpiresAtCleared() {
-		_spec.ClearField(bot.FieldLeaseExpiresAt, field.TypeTime)
-	}
-	if value, ok := _u.mutation.Data(); ok {
-		_spec.SetField(bot.FieldData, field.TypeJSON, value)
-	}
-	if value, ok := _u.mutation.DeletedAt(); ok {
-		_spec.SetField(bot.FieldDeletedAt, field.TypeTime, value)
-	}
-	if _u.mutation.DeletedAtCleared() {
-		_spec.ClearField(bot.FieldDeletedAt, field.TypeTime)
-	}
-	if value, ok := _u.mutation.PurgeAfter(); ok {
-		_spec.SetField(bot.FieldPurgeAfter, field.TypeTime, value)
-	}
-	if _u.mutation.PurgeAfterCleared() {
-		_spec.ClearField(bot.FieldPurgeAfter, field.TypeTime)
-	}
-	if value, ok := _u.mutation.CleanupComplete(); ok {
-		_spec.SetField(bot.FieldCleanupComplete, field.TypeBool, value)
+	if value, ok := _u.mutation.Pinned(); ok {
+		_spec.SetField(bot.FieldPinned, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(bot.FieldUpdatedAt, field.TypeTime, value)
-	}
-	if _u.mutation.VersionsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedVersionsIDs(); len(nodes) > 0 && !_u.mutation.VersionsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.VersionsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.GoalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedGoalsIDs(); len(nodes) > 0 && !_u.mutation.GoalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.GoalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.RunsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedRunsIDs(); len(nodes) > 0 && !_u.mutation.RunsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RunsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ApprovalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedApprovalsIDs(); len(nodes) > 0 && !_u.mutation.ApprovalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ApprovalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.OutboxCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedOutboxIDs(); len(nodes) > 0 && !_u.mutation.OutboxCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.OutboxIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -853,6 +266,20 @@ type BotUpdateOne struct {
 	mutation *BotMutation
 }
 
+// SetOwnerID sets the "owner_id" field.
+func (_u *BotUpdateOne) SetOwnerID(v string) *BotUpdateOne {
+	_u.mutation.SetOwnerID(v)
+	return _u
+}
+
+// SetNillableOwnerID sets the "owner_id" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillableOwnerID(v *string) *BotUpdateOne {
+	if v != nil {
+		_u.SetOwnerID(*v)
+	}
+	return _u
+}
+
 // SetName sets the "name" field.
 func (_u *BotUpdateOne) SetName(v string) *BotUpdateOne {
 	_u.mutation.SetName(v)
@@ -863,6 +290,48 @@ func (_u *BotUpdateOne) SetName(v string) *BotUpdateOne {
 func (_u *BotUpdateOne) SetNillableName(v *string) *BotUpdateOne {
 	if v != nil {
 		_u.SetName(*v)
+	}
+	return _u
+}
+
+// SetDescription sets the "description" field.
+func (_u *BotUpdateOne) SetDescription(v string) *BotUpdateOne {
+	_u.mutation.SetDescription(v)
+	return _u
+}
+
+// SetNillableDescription sets the "description" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillableDescription(v *string) *BotUpdateOne {
+	if v != nil {
+		_u.SetDescription(*v)
+	}
+	return _u
+}
+
+// SetSessionID sets the "session_id" field.
+func (_u *BotUpdateOne) SetSessionID(v string) *BotUpdateOne {
+	_u.mutation.SetSessionID(v)
+	return _u
+}
+
+// SetNillableSessionID sets the "session_id" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillableSessionID(v *string) *BotUpdateOne {
+	if v != nil {
+		_u.SetSessionID(*v)
+	}
+	return _u
+}
+
+// SetPackID sets the "pack_id" field.
+func (_u *BotUpdateOne) SetPackID(v string) *BotUpdateOne {
+	_u.mutation.SetPackID(v)
+	return _u
+}
+
+// SetNillablePackID sets the "pack_id" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillablePackID(v *string) *BotUpdateOne {
+	if v != nil {
+		_u.SetPackID(*v)
 	}
 	return _u
 }
@@ -881,219 +350,30 @@ func (_u *BotUpdateOne) SetNillableStatus(v *bot.Status) *BotUpdateOne {
 	return _u
 }
 
-// SetRevision sets the "revision" field.
-func (_u *BotUpdateOne) SetRevision(v int64) *BotUpdateOne {
-	_u.mutation.ResetRevision()
-	_u.mutation.SetRevision(v)
+// SetAvatar sets the "avatar" field.
+func (_u *BotUpdateOne) SetAvatar(v string) *BotUpdateOne {
+	_u.mutation.SetAvatar(v)
 	return _u
 }
 
-// SetNillableRevision sets the "revision" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableRevision(v *int64) *BotUpdateOne {
+// SetNillableAvatar sets the "avatar" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillableAvatar(v *string) *BotUpdateOne {
 	if v != nil {
-		_u.SetRevision(*v)
+		_u.SetAvatar(*v)
 	}
 	return _u
 }
 
-// AddRevision adds value to the "revision" field.
-func (_u *BotUpdateOne) AddRevision(v int64) *BotUpdateOne {
-	_u.mutation.AddRevision(v)
+// SetPinned sets the "pinned" field.
+func (_u *BotUpdateOne) SetPinned(v bool) *BotUpdateOne {
+	_u.mutation.SetPinned(v)
 	return _u
 }
 
-// SetVersion sets the "version" field.
-func (_u *BotUpdateOne) SetVersion(v int64) *BotUpdateOne {
-	_u.mutation.ResetVersion()
-	_u.mutation.SetVersion(v)
-	return _u
-}
-
-// SetNillableVersion sets the "version" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableVersion(v *int64) *BotUpdateOne {
+// SetNillablePinned sets the "pinned" field if the given value is not nil.
+func (_u *BotUpdateOne) SetNillablePinned(v *bool) *BotUpdateOne {
 	if v != nil {
-		_u.SetVersion(*v)
-	}
-	return _u
-}
-
-// AddVersion adds value to the "version" field.
-func (_u *BotUpdateOne) AddVersion(v int64) *BotUpdateOne {
-	_u.mutation.AddVersion(v)
-	return _u
-}
-
-// SetSchemaVersion sets the "schema_version" field.
-func (_u *BotUpdateOne) SetSchemaVersion(v int) *BotUpdateOne {
-	_u.mutation.ResetSchemaVersion()
-	_u.mutation.SetSchemaVersion(v)
-	return _u
-}
-
-// SetNillableSchemaVersion sets the "schema_version" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableSchemaVersion(v *int) *BotUpdateOne {
-	if v != nil {
-		_u.SetSchemaVersion(*v)
-	}
-	return _u
-}
-
-// AddSchemaVersion adds value to the "schema_version" field.
-func (_u *BotUpdateOne) AddSchemaVersion(v int) *BotUpdateOne {
-	_u.mutation.AddSchemaVersion(v)
-	return _u
-}
-
-// SetHomeBinding sets the "home_binding" field.
-func (_u *BotUpdateOne) SetHomeBinding(v map[string]interface{}) *BotUpdateOne {
-	_u.mutation.SetHomeBinding(v)
-	return _u
-}
-
-// ClearHomeBinding clears the value of the "home_binding" field.
-func (_u *BotUpdateOne) ClearHomeBinding() *BotUpdateOne {
-	_u.mutation.ClearHomeBinding()
-	return _u
-}
-
-// SetLastSeq sets the "last_seq" field.
-func (_u *BotUpdateOne) SetLastSeq(v int64) *BotUpdateOne {
-	_u.mutation.ResetLastSeq()
-	_u.mutation.SetLastSeq(v)
-	return _u
-}
-
-// SetNillableLastSeq sets the "last_seq" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableLastSeq(v *int64) *BotUpdateOne {
-	if v != nil {
-		_u.SetLastSeq(*v)
-	}
-	return _u
-}
-
-// AddLastSeq adds value to the "last_seq" field.
-func (_u *BotUpdateOne) AddLastSeq(v int64) *BotUpdateOne {
-	_u.mutation.AddLastSeq(v)
-	return _u
-}
-
-// SetFence sets the "fence" field.
-func (_u *BotUpdateOne) SetFence(v int64) *BotUpdateOne {
-	_u.mutation.ResetFence()
-	_u.mutation.SetFence(v)
-	return _u
-}
-
-// SetNillableFence sets the "fence" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableFence(v *int64) *BotUpdateOne {
-	if v != nil {
-		_u.SetFence(*v)
-	}
-	return _u
-}
-
-// AddFence adds value to the "fence" field.
-func (_u *BotUpdateOne) AddFence(v int64) *BotUpdateOne {
-	_u.mutation.AddFence(v)
-	return _u
-}
-
-// SetActiveRunID sets the "active_run_id" field.
-func (_u *BotUpdateOne) SetActiveRunID(v uuid.UUID) *BotUpdateOne {
-	_u.mutation.SetActiveRunID(v)
-	return _u
-}
-
-// SetNillableActiveRunID sets the "active_run_id" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableActiveRunID(v *uuid.UUID) *BotUpdateOne {
-	if v != nil {
-		_u.SetActiveRunID(*v)
-	}
-	return _u
-}
-
-// ClearActiveRunID clears the value of the "active_run_id" field.
-func (_u *BotUpdateOne) ClearActiveRunID() *BotUpdateOne {
-	_u.mutation.ClearActiveRunID()
-	return _u
-}
-
-// SetLeaseExpiresAt sets the "lease_expires_at" field.
-func (_u *BotUpdateOne) SetLeaseExpiresAt(v time.Time) *BotUpdateOne {
-	_u.mutation.SetLeaseExpiresAt(v)
-	return _u
-}
-
-// SetNillableLeaseExpiresAt sets the "lease_expires_at" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableLeaseExpiresAt(v *time.Time) *BotUpdateOne {
-	if v != nil {
-		_u.SetLeaseExpiresAt(*v)
-	}
-	return _u
-}
-
-// ClearLeaseExpiresAt clears the value of the "lease_expires_at" field.
-func (_u *BotUpdateOne) ClearLeaseExpiresAt() *BotUpdateOne {
-	_u.mutation.ClearLeaseExpiresAt()
-	return _u
-}
-
-// SetData sets the "data" field.
-func (_u *BotUpdateOne) SetData(v map[string]interface{}) *BotUpdateOne {
-	_u.mutation.SetData(v)
-	return _u
-}
-
-// SetDeletedAt sets the "deleted_at" field.
-func (_u *BotUpdateOne) SetDeletedAt(v time.Time) *BotUpdateOne {
-	_u.mutation.SetDeletedAt(v)
-	return _u
-}
-
-// SetNillableDeletedAt sets the "deleted_at" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableDeletedAt(v *time.Time) *BotUpdateOne {
-	if v != nil {
-		_u.SetDeletedAt(*v)
-	}
-	return _u
-}
-
-// ClearDeletedAt clears the value of the "deleted_at" field.
-func (_u *BotUpdateOne) ClearDeletedAt() *BotUpdateOne {
-	_u.mutation.ClearDeletedAt()
-	return _u
-}
-
-// SetPurgeAfter sets the "purge_after" field.
-func (_u *BotUpdateOne) SetPurgeAfter(v time.Time) *BotUpdateOne {
-	_u.mutation.SetPurgeAfter(v)
-	return _u
-}
-
-// SetNillablePurgeAfter sets the "purge_after" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillablePurgeAfter(v *time.Time) *BotUpdateOne {
-	if v != nil {
-		_u.SetPurgeAfter(*v)
-	}
-	return _u
-}
-
-// ClearPurgeAfter clears the value of the "purge_after" field.
-func (_u *BotUpdateOne) ClearPurgeAfter() *BotUpdateOne {
-	_u.mutation.ClearPurgeAfter()
-	return _u
-}
-
-// SetCleanupComplete sets the "cleanup_complete" field.
-func (_u *BotUpdateOne) SetCleanupComplete(v bool) *BotUpdateOne {
-	_u.mutation.SetCleanupComplete(v)
-	return _u
-}
-
-// SetNillableCleanupComplete sets the "cleanup_complete" field if the given value is not nil.
-func (_u *BotUpdateOne) SetNillableCleanupComplete(v *bool) *BotUpdateOne {
-	if v != nil {
-		_u.SetCleanupComplete(*v)
+		_u.SetPinned(*v)
 	}
 	return _u
 }
@@ -1104,189 +384,9 @@ func (_u *BotUpdateOne) SetUpdatedAt(v time.Time) *BotUpdateOne {
 	return _u
 }
 
-// AddVersionIDs adds the "versions" edge to the BotVersion entity by IDs.
-func (_u *BotUpdateOne) AddVersionIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.AddVersionIDs(ids...)
-	return _u
-}
-
-// AddVersions adds the "versions" edges to the BotVersion entity.
-func (_u *BotUpdateOne) AddVersions(v ...*BotVersion) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddVersionIDs(ids...)
-}
-
-// AddGoalIDs adds the "goals" edge to the BotGoal entity by IDs.
-func (_u *BotUpdateOne) AddGoalIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.AddGoalIDs(ids...)
-	return _u
-}
-
-// AddGoals adds the "goals" edges to the BotGoal entity.
-func (_u *BotUpdateOne) AddGoals(v ...*BotGoal) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddGoalIDs(ids...)
-}
-
-// AddRunIDs adds the "runs" edge to the BotRun entity by IDs.
-func (_u *BotUpdateOne) AddRunIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.AddRunIDs(ids...)
-	return _u
-}
-
-// AddRuns adds the "runs" edges to the BotRun entity.
-func (_u *BotUpdateOne) AddRuns(v ...*BotRun) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddRunIDs(ids...)
-}
-
-// AddApprovalIDs adds the "approvals" edge to the BotApproval entity by IDs.
-func (_u *BotUpdateOne) AddApprovalIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.AddApprovalIDs(ids...)
-	return _u
-}
-
-// AddApprovals adds the "approvals" edges to the BotApproval entity.
-func (_u *BotUpdateOne) AddApprovals(v ...*BotApproval) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddApprovalIDs(ids...)
-}
-
-// AddOutboxIDs adds the "outbox" edge to the BotOutbox entity by IDs.
-func (_u *BotUpdateOne) AddOutboxIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.AddOutboxIDs(ids...)
-	return _u
-}
-
-// AddOutbox adds the "outbox" edges to the BotOutbox entity.
-func (_u *BotUpdateOne) AddOutbox(v ...*BotOutbox) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddOutboxIDs(ids...)
-}
-
 // Mutation returns the BotMutation object of the builder.
 func (_u *BotUpdateOne) Mutation() *BotMutation {
 	return _u.mutation
-}
-
-// ClearVersions clears all "versions" edges to the BotVersion entity.
-func (_u *BotUpdateOne) ClearVersions() *BotUpdateOne {
-	_u.mutation.ClearVersions()
-	return _u
-}
-
-// RemoveVersionIDs removes the "versions" edge to BotVersion entities by IDs.
-func (_u *BotUpdateOne) RemoveVersionIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.RemoveVersionIDs(ids...)
-	return _u
-}
-
-// RemoveVersions removes "versions" edges to BotVersion entities.
-func (_u *BotUpdateOne) RemoveVersions(v ...*BotVersion) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveVersionIDs(ids...)
-}
-
-// ClearGoals clears all "goals" edges to the BotGoal entity.
-func (_u *BotUpdateOne) ClearGoals() *BotUpdateOne {
-	_u.mutation.ClearGoals()
-	return _u
-}
-
-// RemoveGoalIDs removes the "goals" edge to BotGoal entities by IDs.
-func (_u *BotUpdateOne) RemoveGoalIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.RemoveGoalIDs(ids...)
-	return _u
-}
-
-// RemoveGoals removes "goals" edges to BotGoal entities.
-func (_u *BotUpdateOne) RemoveGoals(v ...*BotGoal) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveGoalIDs(ids...)
-}
-
-// ClearRuns clears all "runs" edges to the BotRun entity.
-func (_u *BotUpdateOne) ClearRuns() *BotUpdateOne {
-	_u.mutation.ClearRuns()
-	return _u
-}
-
-// RemoveRunIDs removes the "runs" edge to BotRun entities by IDs.
-func (_u *BotUpdateOne) RemoveRunIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.RemoveRunIDs(ids...)
-	return _u
-}
-
-// RemoveRuns removes "runs" edges to BotRun entities.
-func (_u *BotUpdateOne) RemoveRuns(v ...*BotRun) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveRunIDs(ids...)
-}
-
-// ClearApprovals clears all "approvals" edges to the BotApproval entity.
-func (_u *BotUpdateOne) ClearApprovals() *BotUpdateOne {
-	_u.mutation.ClearApprovals()
-	return _u
-}
-
-// RemoveApprovalIDs removes the "approvals" edge to BotApproval entities by IDs.
-func (_u *BotUpdateOne) RemoveApprovalIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.RemoveApprovalIDs(ids...)
-	return _u
-}
-
-// RemoveApprovals removes "approvals" edges to BotApproval entities.
-func (_u *BotUpdateOne) RemoveApprovals(v ...*BotApproval) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveApprovalIDs(ids...)
-}
-
-// ClearOutbox clears all "outbox" edges to the BotOutbox entity.
-func (_u *BotUpdateOne) ClearOutbox() *BotUpdateOne {
-	_u.mutation.ClearOutbox()
-	return _u
-}
-
-// RemoveOutboxIDs removes the "outbox" edge to BotOutbox entities by IDs.
-func (_u *BotUpdateOne) RemoveOutboxIDs(ids ...uuid.UUID) *BotUpdateOne {
-	_u.mutation.RemoveOutboxIDs(ids...)
-	return _u
-}
-
-// RemoveOutbox removes "outbox" edges to BotOutbox entities.
-func (_u *BotUpdateOne) RemoveOutbox(v ...*BotOutbox) *BotUpdateOne {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveOutboxIDs(ids...)
 }
 
 // Where appends a list predicates to the BotUpdate builder.
@@ -1340,6 +440,11 @@ func (_u *BotUpdateOne) defaults() {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *BotUpdateOne) check() error {
+	if v, ok := _u.mutation.OwnerID(); ok {
+		if err := bot.OwnerIDValidator(v); err != nil {
+			return &ValidationError{Name: "owner_id", err: fmt.Errorf(`personal: validator failed for field "Bot.owner_id": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Name(); ok {
 		if err := bot.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`personal: validator failed for field "Bot.name": %w`, err)}
@@ -1382,305 +487,32 @@ func (_u *BotUpdateOne) sqlSave(ctx context.Context) (_node *Bot, err error) {
 			}
 		}
 	}
+	if value, ok := _u.mutation.OwnerID(); ok {
+		_spec.SetField(bot.FieldOwnerID, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.Name(); ok {
 		_spec.SetField(bot.FieldName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Description(); ok {
+		_spec.SetField(bot.FieldDescription, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SessionID(); ok {
+		_spec.SetField(bot.FieldSessionID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.PackID(); ok {
+		_spec.SetField(bot.FieldPackID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(bot.FieldStatus, field.TypeEnum, value)
 	}
-	if value, ok := _u.mutation.Revision(); ok {
-		_spec.SetField(bot.FieldRevision, field.TypeInt64, value)
+	if value, ok := _u.mutation.Avatar(); ok {
+		_spec.SetField(bot.FieldAvatar, field.TypeString, value)
 	}
-	if value, ok := _u.mutation.AddedRevision(); ok {
-		_spec.AddField(bot.FieldRevision, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.Version(); ok {
-		_spec.SetField(bot.FieldVersion, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedVersion(); ok {
-		_spec.AddField(bot.FieldVersion, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.SchemaVersion(); ok {
-		_spec.SetField(bot.FieldSchemaVersion, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.AddedSchemaVersion(); ok {
-		_spec.AddField(bot.FieldSchemaVersion, field.TypeInt, value)
-	}
-	if value, ok := _u.mutation.HomeBinding(); ok {
-		_spec.SetField(bot.FieldHomeBinding, field.TypeJSON, value)
-	}
-	if _u.mutation.HomeBindingCleared() {
-		_spec.ClearField(bot.FieldHomeBinding, field.TypeJSON)
-	}
-	if value, ok := _u.mutation.LastSeq(); ok {
-		_spec.SetField(bot.FieldLastSeq, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedLastSeq(); ok {
-		_spec.AddField(bot.FieldLastSeq, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.Fence(); ok {
-		_spec.SetField(bot.FieldFence, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.AddedFence(); ok {
-		_spec.AddField(bot.FieldFence, field.TypeInt64, value)
-	}
-	if value, ok := _u.mutation.ActiveRunID(); ok {
-		_spec.SetField(bot.FieldActiveRunID, field.TypeUUID, value)
-	}
-	if _u.mutation.ActiveRunIDCleared() {
-		_spec.ClearField(bot.FieldActiveRunID, field.TypeUUID)
-	}
-	if value, ok := _u.mutation.LeaseExpiresAt(); ok {
-		_spec.SetField(bot.FieldLeaseExpiresAt, field.TypeTime, value)
-	}
-	if _u.mutation.LeaseExpiresAtCleared() {
-		_spec.ClearField(bot.FieldLeaseExpiresAt, field.TypeTime)
-	}
-	if value, ok := _u.mutation.Data(); ok {
-		_spec.SetField(bot.FieldData, field.TypeJSON, value)
-	}
-	if value, ok := _u.mutation.DeletedAt(); ok {
-		_spec.SetField(bot.FieldDeletedAt, field.TypeTime, value)
-	}
-	if _u.mutation.DeletedAtCleared() {
-		_spec.ClearField(bot.FieldDeletedAt, field.TypeTime)
-	}
-	if value, ok := _u.mutation.PurgeAfter(); ok {
-		_spec.SetField(bot.FieldPurgeAfter, field.TypeTime, value)
-	}
-	if _u.mutation.PurgeAfterCleared() {
-		_spec.ClearField(bot.FieldPurgeAfter, field.TypeTime)
-	}
-	if value, ok := _u.mutation.CleanupComplete(); ok {
-		_spec.SetField(bot.FieldCleanupComplete, field.TypeBool, value)
+	if value, ok := _u.mutation.Pinned(); ok {
+		_spec.SetField(bot.FieldPinned, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(bot.FieldUpdatedAt, field.TypeTime, value)
-	}
-	if _u.mutation.VersionsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedVersionsIDs(); len(nodes) > 0 && !_u.mutation.VersionsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.VersionsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.GoalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedGoalsIDs(); len(nodes) > 0 && !_u.mutation.GoalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.GoalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.RunsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedRunsIDs(); len(nodes) > 0 && !_u.mutation.RunsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RunsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.ApprovalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedApprovalsIDs(); len(nodes) > 0 && !_u.mutation.ApprovalsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.ApprovalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.OutboxCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedOutboxIDs(); len(nodes) > 0 && !_u.mutation.OutboxCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.OutboxIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	_node = &Bot{config: _u.config}
 	_spec.Assign = _node.assignValues

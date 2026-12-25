@@ -73,7 +73,7 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 			callback := func() error { calls++; return os.WriteFile(path, []byte("original"), 0600) }
 			forged := b
 			forged.Generation = uuid.NewString()
-			if err = gate.WithSessionFileCommit(ctx, forged, callback); !errors.Is(err, store.ErrBotForbidden) {
+			if err = gate.WithSessionFileCommit(ctx, forged, callback); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("forged binding", err)
 			}
 			if calls != 0 {
@@ -92,24 +92,24 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 				ps := sessions.(*personalSessionStore)
 				_, err = ps.fileScope.db.ExecContext(ctx, `UPDATE sessions SET user_id = $1 WHERE id = $2`, uuid.NewString(), id)
 				must(err)
-				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrBotForbidden) || calls != 1 {
+				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrSessionFileForbidden) || calls != 1 {
 					t.Fatal("owner-binding mismatch", err, calls)
 				}
 				_, err = ps.fileScope.db.ExecContext(ctx, `UPDATE sessions SET user_id = $1 WHERE id = $2`, user.ID, id)
 				must(err)
 			} else {
 				must(ods.Teams().SetRole(ctx, user.ID, tm.ID, "viewer"))
-				if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrBotForbidden) {
+				if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrSessionFileForbidden) {
 					t.Fatal("viewer read must be denied", err)
 				}
-				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrBotForbidden) || calls != 1 {
+				if err = gate.WithSessionFileCommit(ctx, b, callback); !errors.Is(err, store.ErrSessionFileForbidden) || calls != 1 {
 					t.Fatal("viewer write", err, calls)
 				}
 				must(ods.Teams().SetRole(ctx, user.ID, tm.ID, "member"))
 			}
 			other, err := execution.WithPrincipal(ctx, execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: uuid.NewString(), OrgSlug: org.Slug, TeamSlug: slug, Authenticated: true})
 			must(err)
-			if _, err = bs.GetSessionFileBinding(other, id); !errors.Is(err, store.ErrBotForbidden) {
+			if _, err = bs.GetSessionFileBinding(other, id); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("cross-user resolver", err)
 			}
 			entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -136,7 +136,7 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 			close(release)
 			must(<-finished)
 			must(<-revoked)
-			if err = gate.WithSessionFileCommit(ctx, b, func() error { calls++; return os.WriteFile(path, []byte("overwrite"), 0600) }); !errors.Is(err, store.ErrBotForbidden) {
+			if err = gate.WithSessionFileCommit(ctx, b, func() error { calls++; return os.WriteFile(path, []byte("overwrite"), 0600) }); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("revoked overwrite", err)
 			}
 			got, err := os.ReadFile(path)
@@ -144,7 +144,7 @@ func TestSessionFileCommitProductionSQLite(t *testing.T) {
 			if string(got) != "original" || calls != 1 {
 				t.Fatal(string(got), calls)
 			}
-			if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrBotForbidden) {
+			if _, err = bs.GetSessionFileBinding(ctx, id); !errors.Is(err, store.ErrSessionFileForbidden) {
 				t.Fatal("revoked resolver", err)
 			}
 		})

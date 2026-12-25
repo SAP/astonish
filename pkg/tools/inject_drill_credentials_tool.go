@@ -104,7 +104,7 @@ func executeInjectDrillCredentials(ctx tool.Context, deps *runDrillDeps, args In
 	}
 	if fs == nil {
 		if scoped {
-			return InjectDrillCredentialsResult{}, fmt.Errorf("%w: scoped drill store is unavailable; filesystem fallback disabled", store.ErrBotUnsupported)
+			return InjectDrillCredentialsResult{}, fmt.Errorf("%w: scoped drill store is unavailable; filesystem fallback disabled", store.ErrSessionFileUnsupported)
 		}
 		return InjectDrillCredentialsResult{
 			Status:  "error",

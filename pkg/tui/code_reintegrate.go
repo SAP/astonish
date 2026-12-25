@@ -51,7 +51,7 @@ type reintegrateResultMsg struct {
 }
 
 func (m model) reintegrateCap() backend.CodeReintegrationBackend {
-	if m.info.Mode != "code" || m.botSelected() || m.info.WorkspaceID == "" || m.info.WorkingDir == "" || m.info.ProjectRoot == "" {
+	if m.info.Mode != "code" || m.info.WorkspaceID == "" || m.info.WorkingDir == "" || m.info.ProjectRoot == "" {
 		return nil
 	}
 	if filepath.Clean(m.info.WorkingDir) == filepath.Clean(m.info.ProjectRoot) {

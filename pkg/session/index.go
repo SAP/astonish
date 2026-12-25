@@ -117,13 +117,13 @@ func (idx *SessionIndex) Save(index *IndexData) error {
 		for id, meta := range index.Sessions {
 			old := live.Sessions[id]
 			if !equalFileStorage(meta.FileStorage, old.FileStorage) {
-				return store.ErrBotForbidden
+				return store.ErrSessionFileForbidden
 			}
 		}
 		for id, meta := range live.Sessions {
 			if meta.FileStorage != nil {
 				if _, ok := index.Sessions[id]; !ok {
-					return store.ErrBotForbidden
+					return store.ErrSessionFileForbidden
 				}
 			}
 		}
@@ -152,11 +152,11 @@ func (idx *SessionIndex) add(meta SessionMeta, trusted bool) error {
 		}
 
 		if meta.FileStorage != nil && !trusted {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		if old, ok := index.Sessions[meta.ID]; ok {
 			if old.FileStorage != nil && (meta.UserID != old.UserID || meta.AppName != old.AppName) {
-				return store.ErrBotForbidden
+				return store.ErrSessionFileForbidden
 			}
 			meta.FileStorage = old.FileStorage.Clone()
 		}
@@ -255,7 +255,7 @@ func (idx *SessionIndex) Update(id string, fn func(*SessionMeta)) error {
 		original.FileStorage = meta.FileStorage.Clone()
 		fn(&meta)
 		if !equalFileStorage(meta.FileStorage, original.FileStorage) || (original.FileStorage != nil && (meta.ID != original.ID || meta.UserID != original.UserID || meta.AppName != original.AppName)) {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		index.Sessions[id] = meta
 		return idx.saveUnsafe(index)
@@ -359,7 +359,7 @@ func (idx *SessionIndex) BindSessionFiles(ctx context.Context, id string, b stor
 		return nil, err
 	}
 	if b.Validate() != nil {
-		return nil, store.ErrBotInvalid
+		return nil, store.ErrSessionFileInvalid
 	}
 	var out *store.FileStorageBinding
 	err := idx.withWriteLock(func() error {
@@ -376,11 +376,11 @@ func (idx *SessionIndex) BindSessionFiles(ctx context.Context, id string, b stor
 			org = "local"
 		}
 		if b.OrgID != org || b.ResourceScope != store.FileResourceUser || b.OwnerID != meta.UserID || (b.Adapter == store.SharedFilesV1 && b.ResourceID != id) {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		if meta.FileStorage != nil {
 			if *meta.FileStorage != b {
-				return store.ErrBotConflict
+				return store.ErrSessionFileConflict
 			}
 			out = meta.FileStorage.Clone()
 			return nil

@@ -1,101 +1,16 @@
 # Studio UI System
 
-## Bot floating title and files-only workspace
+## Chat sidebar
 
-`BotFilesWorkspaceShell` is shared by the Bot conversation and the dev-only
-`src/test/fixtures/bot-files-workspace.html` fixture. Its centered 40px title pill
-sits in a 56px top region; opening it adds a 320px independently scrolling right
-pane at desktop widths (768px+), without a scrim. Smaller workspaces use a
-workspace-contained modal sheet, inert conversation and contained keyboard focus.
-Preview replaces the list; Escape anywhere in the workspace returns to Files before
-closing and restoring title focus (after removing mobile inert state). Closing or
-changing Bot/team/Home clears selection. Loading is not
-empty, errors mark last-known rows non-actionable, and unavailable/deleted state
-never exposes stale previews. Semantic tokens preserve light/dark and brand packs.
-
-This entry point intentionally no longer mounts the mixed Details modal, settings,
-personality files or activity management, and does not eagerly fetch version,
-runs or goals. Run hashes still resolve to their Bot Home conversation, initially
-with Files closed. Conversation questions, approvals, sends, ownership and progress
-continuation retain their existing contracts. Exported work-detail projections
-remain available for other consumers. The library accepts typed ready-artifact
-entries from the paged committed artifact registry across runs. Opening reconstructs
-the list from the scoped API, closing only aborts pending reads, and committed ready,
-review/reconnect refreshes reload an open library. Stable IDs keep revisions independently
-selectable; path labels disambiguate duplicate basenames and Back restores list position.
-Chat and library use `BotArtifactView` for the same immutable ID/hash and native
-download tickets. Raster previews use authenticated Blob URLs, aborted/revoked on
-replacement, unmount or scoped workspace invalidation. Review failure does not remove
-availability; HTTP authorization/deletion failures disable stale file actions.
-It is not a filesystem browser and contains no hidden-file toggle or breadcrumbs.
-
-Live headful acceptance (installed Chrome only, no browser downloads): the runner
-keeps its inspected headed tab focused via CDP so Escape/Tab reach the DOM across
-fixture navigations. Artifact mode first generates the fixture from the exact scoped
-Go API contract test; it compares Chat/library/restored image SHA-256 before final
-Employee text is released, and checks both native download-ticket destinations.
-
-```sh
-node tests/scenarios/bot-files-ui.mjs --fixture --start-vite --port 5178 --artifact-events --restore --viewports 1440x900,390x844 --themes dark,light
-```
-
-
-## Bot Chat interaction contract — 2026-11-07
-
-A simple title creates and starts one durable Chat turn without an activation panel. Queued/running persisted run state drives the existing thinking indicator, including before tokens and after reload; connectivity never signals completion. Waiting `ask_user` replaces thinking with shared Chat question cards (yes/no, selected option IDs and supported custom text), never prose-derived controls. No is input, not permission denial. Empty Home is idle unless queued state exists; terminal state clears thinking; failed submissions retain retryable answers and read-only views cannot submit. Retries reconcile canonical events rather than duplicating titles/questions. Terminal clients consume the same durable run/question contract. Legacy control-only turns and ordinary Chat remain compatible; schedules retain separate consent. Fresh real-provider title-first acceptance remains pending, independent of historical control-conversation receipts.
-
-## Bot action approval presentation
-
-Saved action approvals in `BotReviewCard` use `BotActionDescription` in both the
-Home transcript and recovery inbox. The default view names the action in plain
-language (for example, “Load skill verify-live-with-drill” or “Resize browser to
-1440 × 900”) and shows labelled saved parameters, not a JSON block. Generic tools
-use a readable tool name; missing or malformed parameters are stated neutrally.
-An unknown effect is not presented as a danger classification. Parameters are
-bounded to eight rows and 240 characters per label/value, with full public values
-available in a collapsed, keyboard-accessible **Technical details** disclosure.
-The same public-field/redaction projection supplies both views, including encoded
-arguments; private checkpoints and credential fields never become display data.
-Friendly text never substitutes for the server's saved descriptor or digest.
-Pending, approved, consumed, expired and read-only decisions retain their existing
-controls and receipts. Typed questions and durable answers retain the shared Chat
-question presentation, without action-approval chrome.
-
-For isolated browser verification without changing a Bot or restarting a daemon:
-
-```sh
-cd web
-npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
-```
-
-Open `http://127.0.0.1:5178/src/test/fixtures/bot-approval-review.html`. Verify the
-skill and resize descriptions, all technical disclosures initially collapsed,
-all decision buttons disabled, and expansion reveals the exact public tool and
-arguments while `SECRET_FIXTURE` is absent. This is a dev-only source fixture,
-not a shipped route or backend approval test. Terminal approval rendering also
-consumes saved actions; its parity formatter belongs to `pkg/tui/bots.go`.
-
-## Shared Chat and Bot sidebar
-
-The sidebar owns one expanded/collapsed state. Its top Bots header contains
-creation and collapse controls; Chats retains fleet and conversation creation.
-Both headings, icon actions, row typography, relative dates and delete affordances
-use `chat/sidebarPresentation.ts`. Bot and Chat rows are single-line 36px rows
-(`--app-row-height`) that show only the title; the message count and relative time live
-in the row tooltip; the delete control appears on hover/focus. In the transcript only the
-user's message sits in a bubble (`.chat-bubble-user`); assistant replies
-(`.chat-bubble-agent`) render directly on the page with no background, border or padding. The collapsed rail contains only the
-expand control; Bot items, creation actions, scope tabs and loading/error controls
-are not mounted there.
-
-Bot list responses optionally include `message_count` and `home_updated_at` from
-the exact scope-owned Bot Home session. Linkage, owner, purpose and retention are
-validated before exposing metadata, with no personal/team fallback. For Bot Homes,
-scoped metadata counts indexed event rows without opening private payloads, since
-older transcript writers did not maintain their counters. Counts describe stored
-Home events, not only visible speech bubbles. Unavailable metadata is omitted;
-the UI falls back to the Bot update date and never fabricates a zero count.
-Execution, SSE and report-rendering semantics remain unchanged.
+The sidebar owns one expanded/collapsed state. Headings, icon actions, row
+typography, relative dates and delete affordances use
+`chat/sidebarPresentation.ts`. Chat rows are single-line 36px rows
+(`--app-row-height`) that show only the title; the message count and relative time
+live in the row tooltip; the delete control appears on hover/focus. In the
+transcript only the user's message sits in a bubble (`.chat-bubble-user`);
+assistant replies (`.chat-bubble-agent`) render directly on the page with no
+background, border or padding. The collapsed rail contains only the expand control;
+creation actions, scope tabs and loading/error controls are not mounted there.
 
 ## Overview
 
@@ -151,6 +66,29 @@ Domain-neutral components for agent-team workspaces (one lead agent plus pack ro
 | `RunStatusBar.tsx` | "Waiting for your reply to the {lead}" and last refusal |
 | `AgentWorkspaceLayout.tsx` | Header, tabs, transcript, composer, resizable right panel (`panelTabs`, min 320 / default 420, width in localStorage under `panelWidthKey`, panes stay mounted) |
 | `useAgentChat.ts` | Event reducer, history → messages, live attach (2 s poll), stream generations, read-only; parameterized by `appName` and mode hooks. `useCodeChat` is a thin Code wrapper |
+
+## Bots workspace (web/src/bots)
+
+The Bots area (`#/bots`, `#/bots/{personal|team}/{id}`, top-level **Bots** nav entry, not behind the Code flag) is composed from the agent UI kit above; it adds no new SSE event types. The API client is `web/src/api/bots.ts` (`teamFetch`, typed `BotScope`, `BOT_APP = 'astonish_bot'`, `botDotState`). Chat with the Employee is an ordinary Studio chat turn on the Bot's `sessionId` through `useAgentChat` (`watch: true`); role sessions are read-only `useAgentChat` transcripts.
+
+| File | Role |
+|------|------|
+| `BotsApp.tsx` | Roster on the left; the selected Bot's workspace or a home with the inline New Bot form |
+| `BotRoster.tsx` | Status dot per Bot (working = pulsing primary, waiting = warning, interrupted = destructive, idle = muted, paused = outline, starting = pulse), Pinned section, team line, empty state; polls every 5 s while visible |
+| `NewBotDialog.tsx` | Name, "What should it do?", Personal/Team scope; creates and opens the Bot |
+| `BotWorkspace.tsx` | `AgentWorkspaceLayout` + `AgentTabs` (lead "Employee", tab per Bot in sessionStorage `astonish-bot-tab:<id>`), `CodeTranscript` (ask-user cards answer through `answerQuestion`), `SessionStartupOverlay` while starting, Pause/Resume, two-step Delete |
+| `BotComposer.tsx` | "Message <Bot>…" (Enter sends, Shift+Enter newline), Stop, Paused + Resume; agent tabs show "Talk to the Employee to give this agent instructions" |
+| `useBotLive.ts` | Team view every 3 s while Activity is open, 15 s otherwise; Bot every 3 s while starting; paused while the page is hidden; a failed load clears the view (no stale badges) |
+| `BotActivityPanel.tsx` | Kit `ActivityBoard` + `RunStatusBar` + `TeamStrip` (working line per specialist, Open), Continue on an interrupted run |
+| `BotTeamPanel.tsx` | Employee + roles (status, turns, tokens, tool groups, Open conversation, Edit in chat), pending proposals with Approve / Skip |
+| `BotRoutinesPanel.tsx` | When, next run, Paused, Pause/Resume, Test, Run history |
+| `BotIdentityPanel.tsx` | Read-only `IDENTITY.md` and `MEMORY.md` with Edit in chat |
+
+The Employee and role transcripts pass the team run's `updatedAt` as `useAgentChat` `reloadKey`: messages the server persists without a live runner (the delivery summary) appear without a reload. `CodeTranscript` takes an optional `emptyText` (Code keeps its default).
+
+The real-daemon smoke `bash tests/botteamsmoke/run.sh ui` drives this workspace in headless Chrome (Bots area, roster row, Employee transcript, Approve from the Team panel, Employee/Researcher tabs, Activity working line, read-only agent tab, delivery, reload restore, Files/Routines/Identity panels, plain Chat still sending).
+
+Files reuse `web/src/code/FilesPane.tsx` with optional `list`/`read` props (`listBotFiles`/`readBotFile`); Code passes neither and keeps its behavior.
 
 ## shadcn/ui usage
 

@@ -4,15 +4,16 @@ package astonish
 
 import (
 	"context"
-	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/gitutil"
-	"github.com/SAP/astonish/pkg/launcher"
-	"github.com/SAP/astonish/pkg/tui/backend"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/gitutil"
+	"github.com/SAP/astonish/pkg/launcher"
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 // Only the dedicated handoff fixture dispatches positional Code arguments in

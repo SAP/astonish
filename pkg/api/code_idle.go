@@ -224,7 +224,7 @@ func CodeCloudIdleSweep(ctx context.Context, t CodeCloudIdleTarget) (int, error)
 		if now.Sub(last) < t.Limit {
 			continue
 		}
-		if codeRunnerActive(id) {
+		if codeRunnerActive(id) || codeDriverActive(id) {
 			continue
 		}
 		if _, ok := codeResuming.Load(id); ok {

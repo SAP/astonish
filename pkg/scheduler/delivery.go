@@ -100,6 +100,40 @@ func NewDeliverFunc(getManager ChannelManagerGetter) DeliverFunc {
 	}
 }
 
+// NewPlatformNotifyFunc sends text, as is, to the targets the job's delivery
+// settings resolve to (the same resolution and team scoping as
+// NewPlatformDeliverFunc, without the "Scheduled Job" framing). Bots use it
+// for routines that also notify the owner's channels.
+func NewPlatformNotifyFunc(getManager ChannelManagerGetter, resolver DeliveryResolver) func(ctx context.Context, job *Job, text string) error {
+	return func(ctx context.Context, job *Job, text string) error {
+		mgr := getManager()
+		if mgr == nil {
+			return fmt.Errorf("no channel manager available")
+		}
+		if job.Delivery.Mode != DeliveryModeOwner && job.Delivery.Mode != DeliveryModeMembers && job.Delivery.Mode != DeliveryModeTeam {
+			return fmt.Errorf("notify needs an owner, team or members delivery mode")
+		}
+		targets, err := resolveTargets(ctx, job, resolver)
+		if err != nil {
+			return fmt.Errorf("delivery resolution failed: %w", err)
+		}
+		if len(targets) == 0 {
+			return fmt.Errorf("no linked channel matches %v", job.Delivery.ChannelFilter)
+		}
+		msg := channels.OutboundMessage{Text: "**" + job.Name + "**\n\n" + truncateResult(text), Format: channels.FormatHTML}
+		var errs []string
+		for _, t := range targets {
+			if err := mgr.Send(ctx, channels.Target{ChannelID: t.ChannelID, ChatID: t.ChatID}, msg); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", t.ChannelID, err))
+			}
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("partial delivery failure (%d/%d): %s", len(errs), len(targets), strings.Join(errs, "; "))
+		}
+		return nil
+	}
+}
+
 // NewPlatformDeliverFunc creates a DeliverFunc with full platform delivery
 // resolution support. It uses the resolver to map delivery modes to targets.
 func NewPlatformDeliverFunc(getManager ChannelManagerGetter, resolver DeliveryResolver, logger *log.Logger) DeliverFunc {

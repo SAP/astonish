@@ -33,7 +33,7 @@ func sessionFileLock(ctx context.Context, tx *sql.Tx, query string, args ...any)
 		return err
 	}
 	if n != 1 {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	return nil
 }
@@ -51,7 +51,7 @@ func sessionFileAuthority(ctx context.Context, tx *sql.Tx, write bool, table, se
 	var one int
 	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE "+where, args...).Scan(&one); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		return err
 	}
@@ -60,14 +60,14 @@ func sessionFileAuthority(ctx context.Context, tx *sql.Tx, write bool, table, se
 
 func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected *store.FileStorageBinding, commit func(*store.FileStorageBinding) error) error {
 	if s == nil || s.db == nil || s.org == nil || s.org.parentStore == nil {
-		return store.ErrBotUnsupported
+		return store.ErrSessionFileUnsupported
 	}
 	p, ok := execution.PrincipalFromContext(ctx)
 	if !ok || p.Validate() != nil || !p.Authenticated || p.Kind != execution.PrincipalKindUser || p.OrgSlug != s.org.orgSlug || p.Subject == "" {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	if s.team == "" && p.Subject != s.user || s.team != "" && p.TeamSlug != s.team {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	// Only the upload commit barrier (expected != nil) locks authority rows.
 	write := expected != nil
@@ -97,7 +97,7 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 	}
 	var orgID string
 	if err = platform.QueryRowContext(ctx, `SELECT id FROM organizations WHERE slug = $1`, s.org.orgSlug).Scan(&orgID); err != nil {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	if err = sessionFileAuthority(ctx, platform, write, "organizations", "status = status", `id = $1 AND status = 'active'`, orgID); err != nil {
 		return err
@@ -113,7 +113,7 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		defer orgTx.Rollback()
 		var teamID string
 		if e = orgTx.QueryRowContext(ctx, `SELECT id FROM teams WHERE slug = $1`, s.team).Scan(&teamID); e != nil {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		if e = sessionFileAuthority(ctx, orgTx, write, "teams", "slug = slug", `id = $1 AND slug = $2`, teamID, s.team); e != nil {
 			return e
@@ -133,7 +133,7 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		return err
 	}
 	if s.team == "" && (!user.Valid || user.String != p.Subject) {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	var md map[string]any
 	if err = json.Unmarshal(raw, &md); err != nil {
@@ -145,7 +145,7 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 	}
 	if binding == nil {
 		if expected != nil {
-			return store.ErrBotForbidden
+			return store.ErrSessionFileForbidden
 		}
 		return commit(nil)
 	}
@@ -154,10 +154,10 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 		scope, owner = store.FileResourceTeam, s.team
 	}
 	if binding.ValidateOwner(s.org.orgSlug, scope, owner, id) != nil {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	if expected != nil && (*binding != *expected || expected.Adapter != store.SharedFilesV1) {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	// Callback must not re-enter SQL: the transport has already staged its body
 	// and returns only after the service's terminal receipt and closure. Never
@@ -170,13 +170,13 @@ func (s *sessionFileScope) withBinding(ctx context.Context, id string, expected 
 
 func (s *personalSessionStore) WithSessionFileCommit(ctx context.Context, b store.FileStorageBinding, commit func() error) error {
 	if commit == nil {
-		return store.ErrBotInvalid
+		return store.ErrSessionFileInvalid
 	}
 	return s.fileScope.withBinding(ctx, b.ResourceID, &b, func(*store.FileStorageBinding) error { return commit() })
 }
 func (s *teamSessionStore) WithSessionFileCommit(ctx context.Context, b store.FileStorageBinding, commit func() error) error {
 	if commit == nil {
-		return store.ErrBotInvalid
+		return store.ErrSessionFileInvalid
 	}
 	return s.fileScope.withBinding(ctx, b.ResourceID, &b, func(*store.FileStorageBinding) error { return commit() })
 }

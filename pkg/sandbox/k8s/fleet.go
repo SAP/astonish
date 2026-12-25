@@ -37,8 +37,8 @@ import (
 // labelFleetKey records the caller-supplied FleetKey on the pod so
 // operators can reverse-lookup without consulting the registry:
 //
-//     kubectl -n astonish-sandboxes get pods \
-//       -l astonish.io/type=fleet,astonish.io/fleet-key=<key>
+//	kubectl -n astonish-sandboxes get pods \
+//	  -l astonish.io/type=fleet,astonish.io/fleet-key=<key>
 //
 // Distinct from labelSessionID so ListSessions selectors remain
 // unambiguous across session / fleet pods.
@@ -205,29 +205,29 @@ func (b *K8sBackend) buildFleetPodManifest(spec sandbox.FleetSpec) (*corev1.Pod,
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{
-			{
-				Name:            containerName,
-				Image:           b.cfg.SandboxImage,
-				ImagePullPolicy: imagePullPolicy(b.cfg.SandboxImage),
-				Env: []corev1.EnvVar{
-					{Name: "ASTONISH_FLEET_KEY", Value: spec.FleetKey},
-					{Name: "ASTONISH_TEMPLATE_ID", Value: spec.TemplateID},
-					{Name: "ASTONISH_UPPER_DIR", Value: mountUpper},
-					{Name: "ASTONISH_WORK_DIR", Value: mountWork},
-					{Name: "ASTONISH_LAYERS_DIR", Value: mountLayers},
-					{Name: "ASTONISH_UPPERS_DIR", Value: mountUppers},
-					// PID 1 sleeps after overlay composition; tool calls
-					// arrive via Backend.Exec with attached stdio.
-					{Name: "ASTONISH_HANDOFF", Value: "/bin/sleep"},
-					{Name: "ASTONISH_HANDOFF_ARGS", Value: "infinity"},
+				{
+					Name:            containerName,
+					Image:           b.cfg.SandboxImage,
+					ImagePullPolicy: imagePullPolicy(b.cfg.SandboxImage),
+					Env: []corev1.EnvVar{
+						{Name: "ASTONISH_FLEET_KEY", Value: spec.FleetKey},
+						{Name: "ASTONISH_TEMPLATE_ID", Value: spec.TemplateID},
+						{Name: "ASTONISH_UPPER_DIR", Value: mountUpper},
+						{Name: "ASTONISH_WORK_DIR", Value: mountWork},
+						{Name: "ASTONISH_LAYERS_DIR", Value: mountLayers},
+						{Name: "ASTONISH_UPPERS_DIR", Value: mountUppers},
+						// PID 1 sleeps after overlay composition; tool calls
+						// arrive via Backend.Exec with attached stdio.
+						{Name: "ASTONISH_HANDOFF", Value: "/bin/sleep"},
+						{Name: "ASTONISH_HANDOFF_ARGS", Value: "infinity"},
+					},
+					VolumeMounts: []corev1.VolumeMount{
+						{Name: volumeLayers, MountPath: mountLayers, ReadOnly: true},
+						{Name: volumeUppers, MountPath: mountUppers},
+						{Name: volumeOverlay, MountPath: mountOverlay},
+					},
+					Resources: buildResourceRequirements(spec.Limits),
 				},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: volumeLayers, MountPath: mountLayers, ReadOnly: true},
-					{Name: volumeUppers, MountPath: mountUppers},
-					{Name: volumeOverlay, MountPath: mountOverlay},
-				},
-				Resources: buildResourceRequirements(spec.Limits),
-			},
 			},
 			Volumes: []corev1.Volume{
 				{
@@ -247,7 +247,7 @@ func (b *K8sBackend) buildFleetPodManifest(spec sandbox.FleetSpec) (*corev1.Pod,
 						},
 					},
 				},
-			{Name: volumeOverlay, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: volumeOverlay, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 			},
 		},
 	}

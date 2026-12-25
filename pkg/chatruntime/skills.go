@@ -2,9 +2,10 @@ package chatruntime
 
 import (
 	"context"
+	"strings"
+
 	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/store"
-	"strings"
 )
 
 func BuildMergedSkillIndex(ctx context.Context, filesystem []skills.Skill, platformStore, orgStore, teamStore store.SkillStore) string {

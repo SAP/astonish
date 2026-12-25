@@ -6,6 +6,12 @@ import (
 	"entgo.io/ent/dialect/sql"
 )
 
+// AgentPack is the predicate function for agentpack builders.
+type AgentPack func(*sql.Selector)
+
+// AgentRun is the predicate function for agentrun builders.
+type AgentRun func(*sql.Selector)
+
 // App is the predicate function for app builders.
 type App func(*sql.Selector)
 
@@ -14,45 +20,6 @@ type AppState func(*sql.Selector)
 
 // Bot is the predicate function for bot builders.
 type Bot func(*sql.Selector)
-
-// BotApproval is the predicate function for botapproval builders.
-type BotApproval func(*sql.Selector)
-
-// BotGoal is the predicate function for botgoal builders.
-type BotGoal func(*sql.Selector)
-
-// BotIntake is the predicate function for botintake builders.
-type BotIntake func(*sql.Selector)
-
-// BotKnowledgeExtraction is the predicate function for botknowledgeextraction builders.
-type BotKnowledgeExtraction func(*sql.Selector)
-
-// BotKnowledgeFileHead is the predicate function for botknowledgefilehead builders.
-type BotKnowledgeFileHead func(*sql.Selector)
-
-// BotOutbox is the predicate function for botoutbox builders.
-type BotOutbox func(*sql.Selector)
-
-// BotRun is the predicate function for botrun builders.
-type BotRun func(*sql.Selector)
-
-// BotSkill is the predicate function for botskill builders.
-type BotSkill func(*sql.Selector)
-
-// BotSkillRevision is the predicate function for botskillrevision builders.
-type BotSkillRevision func(*sql.Selector)
-
-// BotTask is the predicate function for bottask builders.
-type BotTask func(*sql.Selector)
-
-// BotTaskRevision is the predicate function for bottaskrevision builders.
-type BotTaskRevision func(*sql.Selector)
-
-// BotTrackedItem is the predicate function for bottrackeditem builders.
-type BotTrackedItem func(*sql.Selector)
-
-// BotVersion is the predicate function for botversion builders.
-type BotVersion func(*sql.Selector)
 
 // CacheDiagnostic is the predicate function for cachediagnostic builders.
 type CacheDiagnostic func(*sql.Selector)

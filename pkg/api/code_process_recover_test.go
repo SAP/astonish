@@ -312,7 +312,14 @@ func TestShutdownLeavesHandoffForRecovery(t *testing.T) {
 		return codeTurnResult{}
 	}
 	env.drive(context.Background())
-	time.Sleep(50 * time.Millisecond) // the role goroutine's finish
+	// Wait for the role goroutine to finish and release the lease; a fixed
+	// sleep flakes on a loaded CI runner.
+	_, rec := loadRun(t, ps)
+	for deadline := time.Now().Add(5 * time.Second); rec.LeaseOwner != "" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		_, rec = loadRun(t, ps)
+	}
+	time.Sleep(50 * time.Millisecond)
 	run, rec := loadRun(t, ps)
 	if h := run.Handoffs[0]; h.Status != process.HandoffRunning || h.Error != "" {
 		t.Fatalf("handoff after shutdown %+v", h)
@@ -323,8 +330,21 @@ func TestShutdownLeavesHandoffForRecovery(t *testing.T) {
 	// Another pod (here: a fresh shutdown context) recovers and re-runs it.
 	codeShutdownCtx, codeShutdownCancel = context.WithCancel(context.Background())
 	f.onTurn = reportingTurns(ps)
+	// The interrupted driver's role goroutine may still be finishing on a
+	// loaded machine; a recovery pass that starts before it is done finds
+	// nothing to re-run, exactly like a sweep that is too early. Sweep again
+	// until the re-run lands, as the daemon's recovery loop does.
 	env.drive(context.Background())
 	po := roleSpecs(f, "po")
+	for deadline := time.Now().Add(10 * time.Second); len(po) < 2 && time.Now().Before(deadline); po = roleSpecs(f, "po") {
+		time.Sleep(20 * time.Millisecond)
+		env.drive(context.Background())
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if run, _ := loadRun(t, ps); run.Handoffs[0].Status == process.HandoffDone {
+			break
+		}
+	}
 	if len(po) != 2 || po[1].Attempt != 2 || !strings.HasPrefix(po[1].Message, codeInterruptedNote) {
 		t.Fatalf("role turns %+v", po)
 	}

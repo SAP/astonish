@@ -4,52 +4,18 @@
 
 Astonish provides 60+ built-in tools that give the AI agent the ability to interact with the filesystem, execute commands, manage processes, make HTTP requests, control a browser, send emails, and more. Tools follow a consistent architecture based on Google ADK's tool interface, with a key innovation: most tools execute inside sandbox containers via a transparent proxy layer.
 
-## Bot dispatch boundary
+## Generated-artifact sink seam
 
-`launcher.NewBotChatAgentFactory` uses `newBotScopedChatRuntime` →
-`NewScopedChatRuntime` for production ordinary Chat capabilities. The shared
-constructor builds the configured catalog, discovery, children, plans, flows and
-drills; Bot injects owner/run binding, authorization/accounting and scoped
-memory/scheduling/publication hooks. `BotCatalogueTools` is a retained helper path,
-not a second production assembly recipe. `botBoundTool` remains the Bot dispatch
-authority: owner scope, live lease/isolation, exact action policy and shared budget
-precede execution in native and progressive views. Sandbox calls pin the run
-session, never a delegate/viewer sandbox or host fallback. HTTP/MCP credentials
-remain scoped and symbolic until authorized node execution.
-
-The production shared factory pins the concrete catalog `web_fetch` NodeTool and
-decorates its ready transport through `RunWithTransport` with the first-party
-`_bot_public_fetch` adapter. Failed HTTP reads can supply exact server-only source-read
-receipts after execution, not name-based safety exemptions or JSON-created authority.
-Node readiness/network provisioning, cancellation, policy and accounting are not
-bypassed. See [canonical construction](bots.md#capability-boundaries).
-
-Metadata enumeration requires `BotMetadataOnlyToolset.BotMetadataOnly()`.
-Sanitizing/filtering/shared runtime wrappers forward the underlying attestation;
-only genuinely metadata-only lazy declarations can be enumerated without process
-or credential startup. This is not a pure-declaration exemption: zero-authority-read
-request packing requires closed exact concrete metadata-only types and recursively
-proven internal forwarding wrappers. Public claims, embeddings and unknown wrappers
-cannot supply that proof. Actual model/tool authorization remains fresh; wrapped
-executable identity and dispatch checks survive core-only child selection,
-discovery and filtering. Only first-party identity names may be cached by feature
-flags; scoped settings/disables and dynamic MCP/A2A metadata are discovered once
-afresh per mandate resolution, not once per declaration. See
-[prompt submission](bots.md#prompt-submission-preparation-contract).
-
-Bot runs now have working scoped `memory_save/search/get/delete`, `announce_plan`, `update_plan`, `announce_completion` and `read_task_result` adapters. Memory reads prefilter to the Bot's sessions; mutations require the current run lease and protect prior-run evidence. Plans persist in session state and project `PLAN.md` through the bound sandbox tool; verify commands pass through guarded `shell_command`, not a daemon-host verifier. Delegated results are request-local. The production classifier recognizes constrained memory save/delete and read effects for memory retrieval, plan bookkeeping, result retrieval, `filter_json` and `git_diff_add_line_numbers`; other tools remain unknown unless a trusted classifier proves their constraints. Discoverability is neither implementation nor permission, and plan authorization never authorizes its verification command's effects.
-
-Trusted result evidence uses a per-attempt server-side ledger, not model prose or remote result JSON. ChatRunner consumes observations by actual function-call ID, validates captured report artifact bytes/path/digest and home ownership, and preserves unverified effects explicitly. Scoped Bot notifications require live destination authority immediately before transport: only the owner's enabled, verified private Telegram link is currently supported; Slack rooms fail closed because member/workspace linkage does not prove room authority. See [runtime evidence and notification limits](bots.md#publication-and-delivery) and [exact unsupported tools and fixture limits](bots.md#capability-boundaries). Ordinary Chat's catalogue is unchanged. The named two-run runtime acceptance and latest main-thread six-package suite passed; final full Phase 3 verification, real sandbox/provider coverage and full Bot Studio/terminal acceptance remain pending.
-
-## Save-before-display producer contract
-
-Eligible concrete binary producers use `common.GeneratedArtifactSink`, not generic tool-result JSON parsing. Bot screenshots/PDFs and supported provider raster images save/snapshot/register synchronously before returning their compact artifact references; finalized recordings read through an owner-bound backend adapter after stop/stat. The separate `GeneratedImageObserver` transports image bytes in memory, never through SQL or control metadata. With no sink, ordinary Chat/Code result behavior is unchanged. Publication errors remain producer errors; availability is independent of Employee review and final report completion. See [save-first generated outputs](bots.md#save-first-generated-outputs).
+Binary producers (browser screenshots/recordings, drill output, slide exports)
+check `common.GeneratedArtifactSinkFromContext` and, when a trusted caller has
+installed a `common.GeneratedArtifactSink`, save/register bytes before returning a
+compact reference. No production composition installs a sink today (the legacy Bot
+runtime that did was removed); with no sink, ordinary Chat/Code result behavior is
+unchanged.
 
 ## Key Design Decisions
 
-### Bot target and credential snapshot binding
-
-Invocation-local handoffs retain the full classified action digest and are consumed once. Bound and lazy MCP terminal boundaries reclassify the approved credential references (not resolved secrets) and reject changed targets, recipients or effects without consuming the durable grant twice. Email additionally compares the executable adapter's trusted account fingerprint with the approved target; no model-supplied fingerprint supplies authority. After credential-vault provisioning, email checks the current account, cancellation, live lease and isolation again immediately before the node call.
+### Credential snapshot binding
 
 Drill credential injection resolves one static owner-scoped credential snapshot and includes its process-keyed HMAC reference, suite mapping and pinned sandbox in the exact approval. Materialization uses that same snapshot without a credential-store refresh. Rotation before retry requires a new matching approval; rotation after authorization cannot substitute the approved bytes. Pending approval records contain only the opaque keyed reference, never resolved credentials or an unkeyed password hash. Process restart invalidates these payload approvals (a fresh key requires fresh approval); unsupported dynamic fields and environment injection fail closed.
 
@@ -252,37 +218,3 @@ Helpers are installed once, initial declarations are deduplicated, and discovery
 - **Memory**: `memory_save/search/get/delete` tools provide direct memory access. `memory_delete` deletes by exact ID and scope through tenant-scoped stores, using the same ownership/admin authorization as Studio memory management. Tool descriptions are indexed in the ToolIndex for semantic discovery.
 - **Browser**: Browser tools run in the host process and manage a shared go-rod session. With sandbox enabled they launch Chromium+KasmVNC inside the session container and connect over CDP; sandboxed drills refuse host Chrome.
 - **Drills**: The drill runner uses a composite executor that routes different tool categories to different backends.
-
-### Save-first generated-output boundary
-
-Bot producers carry an owner/run-bound `common.GeneratedArtifactSink`. A successful
-screenshot, model raster image, PDF or finalized recording saves exact bytes into
-retained `outputs/generated/`, snapshots them immutably, and commits the versioned
-artifact registry before returning a compact reference. The memory-only image
-observer preserves model inspection without base64 in control metadata. Without a
-Bot sink ordinary Chat/Code result behavior is unchanged.
-
-The producer/run/call/output-index determines a stable snapshot and artifact identity.
-Runtime reconstruction reuses the saved create-only bytes; existing registry records
-are lease-rechecked through idempotent commit, and receipt accumulation deduplicates
-by saved path and digest. Trusted revision adapters may supply `SupersedesID`; the
-registry validates that relationship. Retained `saved_file` corrections namespace
-the saved-path/digest call identity with the exact inspected registry artifact ID,
-not a model call UUID. Retries within that revision remain deterministic, while
-A → B → A creates three immutable receipts with exact consecutive supersession.
-If verified saved bytes equal the inspected artifact (digest, size and MIME), the
-adapter recommits the original producer/call/index and supersession relationship,
-rechecking current lease and authorization rather than self-superseding. This reuse
-creates no replacement-inspection obligation: the existing exact inspection and
-normal final quality gates remain required. Changed revisions still require exact
-replacement inspection before acceptance. Registry failure returns an error without a
-ready receipt, retaining working bytes for recovery rather than repeating capture.
-
-Only the pinned built-in NodeTool's independently verified `load_file` or
-`write_file` receipt can register retained `outputs/` files at shared dispatch.
-Read tools, source edits, arbitrary sandbox paths and model/MCP path claims are not
-eligible. Explicit `publish_file` uses a stable saved-path/digest identity so loading
-or publishing the same saved bytes does not create another artifact. Completion
-report recovery registers its deterministic immutable snapshot when the registry is
-available, while preserving existing report/review gates. Recording start/status
-never publish; failed finalization never opens the recording stream.

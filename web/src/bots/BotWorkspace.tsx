@@ -1,0 +1,205 @@
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
+
+import { BOT_APP, deleteBot, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
+import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
+import { tabRolesFromRun } from '@/agents/types'
+import useAgentChat from '@/agents/useAgentChat'
+import { Button } from '@/components/ui/button'
+import CodeTranscript from '@/code/CodeTranscript'
+import FilesPane from '@/code/FilesPane'
+import SessionStartupOverlay, { startupVisible } from '@/code/SessionStartupOverlay'
+import { cn } from '@/lib/utils'
+import BotActivityPanel from './BotActivityPanel'
+import BotComposer from './BotComposer'
+import BotIdentityPanel from './BotIdentityPanel'
+import BotRoutinesPanel from './BotRoutinesPanel'
+import BotTeamPanel from './BotTeamPanel'
+import { BOT_LEAD_LABEL, BotPanelTab, fromBotTeam, openItemCount } from './agentView'
+import useBotLive from './useBotLive'
+
+export interface BotWorkspaceProps {
+  bot: BotView
+  theme: 'dark' | 'light'
+  /** The Bot changed (status, deleted): the roster reloads. */
+  onChanged: () => void
+  onDeleted: () => void
+}
+
+const TAB_KEY = 'astonish-bot-tab:'
+function loadTab(botId: string): string {
+  try { return window.sessionStorage.getItem(TAB_KEY + botId) ?? LEAD_TAB } catch { return LEAD_TAB }
+}
+
+/** No per-turn flags for Bot turns. */
+type BotTurnOpts = Record<string, never>
+const NO_OPTS: BotTurnOpts = {}
+
+/** A Bot: Employee + agent tabs, transcript, composer, and the five-tab right panel. */
+export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: BotWorkspaceProps) {
+  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelTab, setPanelTab] = useState<string>(BotPanelTab.Activity)
+  const live = useBotLive(initial, panelOpen && panelTab === BotPanelTab.Activity, onChanged)
+  const { bot, team } = live
+  const run = useMemo(() => fromBotTeam(team), [team])
+  const roles = useMemo(() => (run ? tabRolesFromRun(run) : []), [run])
+
+  const [tab, setTabState] = useState(() => loadTab(bot.id))
+  const [tabBot, setTabBot] = useState(bot.id)
+  if (tabBot !== bot.id) { setTabBot(bot.id); setTabState(loadTab(bot.id)) }
+  const setTab = useCallback((id: string) => {
+    setTabState(id)
+    try { window.sessionStorage.setItem(TAB_KEY + bot.id, id) } catch { /* storage unavailable */ }
+  }, [bot.id])
+  const roleSessionId = tab !== LEAD_TAB ? roles.find(r => r.id === tab)?.sessionId ?? '' : ''
+  const viewingRole = tab !== LEAD_TAB && !!roleSessionId
+
+  const sessionStatus = bot.session?.status
+  const chat = useAgentChat<BotTurnOpts>(bot.sessionId, {
+    appName: BOT_APP, watch: true, ready: sessionStatus !== 'starting', onTurnDone: live.reloadTeam, reloadKey: run?.updatedAt,
+  })
+  const roleChat = useAgentChat<BotTurnOpts>(roleSessionId, { appName: BOT_APP, readOnly: true, watch: true, reloadKey: run?.updatedAt })
+
+  const [input, setInput] = useState('')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const [busy, setBusy] = useState<null | 'pause' | 'resume' | 'delete'>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const paused = bot.status === 'paused' || sessionStatus === 'paused'
+  const starting = !!bot.session && startupVisible(bot.session)
+
+  const prefill = useCallback((text: string) => {
+    setTab(LEAD_TAB)
+    setInput(text)
+    window.setTimeout(() => inputRef.current?.focus(), 0)
+  }, [setTab])
+
+  const lifecycle = async (kind: 'pause' | 'resume' | 'delete') => {
+    setBusy(kind)
+    setActionError(null)
+    try {
+      if (kind === 'delete') {
+        await deleteBot(bot.id)
+        onDeleted()
+        return
+      }
+      live.setBot(await (kind === 'pause' ? pauseBot(bot.id) : resumeBot(bot.id)))
+      onChanged()
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(null)
+      setConfirmDelete(false)
+    }
+  }
+
+  const send = () => {
+    if (viewingRole || !input.trim()) return
+    // Sending to a paused Bot resumes it on the server.
+    chat.send(input, NO_OPTS)
+    setInput('')
+    if (paused) window.setTimeout(live.reloadBot, 500)
+  }
+
+  const open = openItemCount(run)
+  const panelTabs: AgentPanelTab[] = panelOpen ? [
+    { id: BotPanelTab.Activity, label: 'Activity', badge: open > 0 ? open : undefined, render: () => (
+      <BotActivityPanel botId={bot.id} botName={bot.name} run={run} loading={live.teamLoading} error={live.teamError} onRetry={live.reloadTeam} onTeamView={live.setTeam} onOpenRole={setTab} />
+    ) },
+    { id: BotPanelTab.Team, label: 'Team', render: () => (
+      <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
+    ) },
+    { id: BotPanelTab.Files, label: 'Files', render: () => (
+      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={0} list={listBotFiles} read={readBotFile} />
+    ) },
+    { id: BotPanelTab.Routines, label: 'Routines', render: () => (
+      <BotRoutinesPanel botId={bot.id} botName={bot.name} visible={panelTab === BotPanelTab.Routines} />
+    ) },
+    { id: BotPanelTab.Identity, label: 'Identity', render: () => (
+      <BotIdentityPanel botId={bot.id} visible={panelTab === BotPanelTab.Identity} onEditInChat={prefill} />
+    ) },
+  ] : []
+
+  const pill = paused ? { label: 'Paused', className: 'bg-muted text-muted-foreground' }
+    : starting ? { label: 'Starting', className: 'animate-pulse bg-primary/15 text-primary' }
+      : sessionStatus === 'error' ? { label: 'Error', className: 'bg-destructive/15 text-destructive' }
+        : { label: 'Active', className: 'bg-[color:var(--success-soft,var(--item-hover))] text-[color:var(--success)]' }
+
+  const header = (
+    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
+      <h1 className="min-w-0 truncate text-sm font-semibold text-foreground" title={bot.name}>{bot.name}</h1>
+      <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', pill.className)} data-testid="bot-status">{pill.label}</span>
+      <div className="flex-1" />
+      {actionError && <span className="max-w-xs truncate text-xs text-destructive" role="alert">{actionError}</span>}
+      {paused ? (
+        <Button size="sm" variant="outline" onClick={() => { void lifecycle('resume') }} disabled={busy !== null}>
+          {busy === 'resume' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />} Resume
+        </Button>
+      ) : (
+        <Button size="sm" variant="ghost" onClick={() => { void lifecycle('pause') }} disabled={busy !== null || starting}>
+          {busy === 'pause' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Pause className="size-3.5" aria-hidden />} Pause
+        </Button>
+      )}
+      {confirmDelete ? (
+        <span className="inline-flex items-center gap-1">
+          <Button size="sm" variant="destructive" onClick={() => { void lifecycle('delete') }} disabled={busy !== null}>
+            {busy === 'delete' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Trash2 className="size-3.5" aria-hidden />} Delete Bot
+          </Button>
+          <Button size="sm" variant="ghost" aria-label="Cancel delete" onClick={() => setConfirmDelete(false)}><X className="size-3.5" aria-hidden /></Button>
+        </span>
+      ) : (
+        <Button size="sm" variant="ghost" aria-label="Delete Bot" title="Delete Bot" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
+          <Trash2 className="size-3.5" aria-hidden />
+        </Button>
+      )}
+      <Button size="sm" variant="ghost" aria-label="Toggle panel" aria-pressed={panelOpen} onClick={() => setPanelOpen(o => !o)}>
+        <PanelRight className="size-3.5" aria-hidden />
+      </Button>
+    </header>
+  )
+
+  const transcript = viewingRole ? (
+    <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} />
+  ) : (
+    <CodeTranscript
+      emptyText={`Tell ${bot.name} what you need.`}
+      messages={chat.messages}
+      isStreaming={chat.isStreaming}
+      loading={chat.loading}
+      container={bot.session?.container}
+      onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, NO_OPTS)}
+      onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, NO_OPTS) : undefined}
+    />
+  )
+
+  return (
+    <AgentWorkspaceLayout
+      header={header}
+      overlay={starting && bot.session ? <SessionStartupOverlay session={bot.session} onRetry={async () => { live.reloadBot() }} /> : undefined}
+      tabs={roles.length > 0 ? <AgentTabs leadLabel={BOT_LEAD_LABEL} roles={roles} selected={viewingRole ? tab : LEAD_TAB} onSelect={setTab} /> : undefined}
+      transcript={transcript}
+      composer={(
+        <BotComposer
+          ref={inputRef}
+          botName={bot.name}
+          value={input}
+          onChange={setInput}
+          onSend={send}
+          onStop={chat.stop}
+          streaming={chat.isStreaming}
+          readOnly={viewingRole}
+          paused={paused}
+          resuming={busy === 'resume'}
+          onResume={() => { void lifecycle('resume') }}
+          disabled={starting}
+        />
+      )}
+      panelTabs={panelTabs}
+      panelTab={panelTab}
+      onPanelTabChange={setPanelTab}
+      panelWidthKey="astonish-bot-panel-width"
+      panelLabel="Bot panel"
+    />
+  )
+}

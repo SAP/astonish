@@ -138,9 +138,12 @@ type KindSpec struct {
 	// have no fixed owner: each item names its owner.
 	Owner         RoleID `yaml:"owner,omitempty" json:"owner,omitempty"`
 	Clarification bool   `yaml:"clarification,omitempty" json:"clarification,omitempty"`
-	Produces      string `yaml:"produces,omitempty" json:"produces,omitempty"`
-	Work          bool   `yaml:"work,omitempty" json:"work,omitempty"`
-	Review        bool   `yaml:"review,omitempty" json:"review,omitempty"`
+	// AnyOwner marks a work kind whose owner is chosen per item (any role
+	// of the pack), for teams whose roles grow over time.
+	AnyOwner bool   `yaml:"any_owner,omitempty" json:"anyOwner,omitempty"`
+	Produces string `yaml:"produces,omitempty" json:"produces,omitempty"`
+	Work     bool   `yaml:"work,omitempty" json:"work,omitempty"`
+	Review   bool   `yaml:"review,omitempty" json:"review,omitempty"`
 }
 
 // FlagSpec is a request property the classifier detects.
@@ -457,8 +460,14 @@ func (p *Pack) Validate() error {
 			return packErr(p.ID, path+".prefix", "duplicate prefix %q", k.Prefix)
 		}
 		prefixes[k.Prefix] = true
-		if (k.Owner == "") == !k.Clarification {
-			return packErr(p.ID, path, "exactly one of owner and clarification must be set")
+		set := 0
+		for _, b := range []bool{k.Owner != "", k.Clarification, k.AnyOwner} {
+			if b {
+				set++
+			}
+		}
+		if set != 1 {
+			return packErr(p.ID, path, "exactly one of owner and clarification (or any_owner) must be set")
 		}
 		if k.Owner != "" && !roles[k.Owner] {
 			return packErr(p.ID, path+".owner", "unknown role %q", k.Owner)
@@ -705,6 +714,8 @@ func KindsTable(p *Pack) string {
 		switch {
 		case k.Clarification:
 			b.WriteString(": a question for a role you choose per item")
+		case k.AnyOwner:
+			b.WriteString(": for the role you choose per item")
 		default:
 			fmt.Fprintf(&b, ": owned by `%s`", k.Owner)
 		}

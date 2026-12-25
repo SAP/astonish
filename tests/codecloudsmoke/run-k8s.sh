@@ -89,4 +89,4 @@ export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0="url.http://127.0.0.1:$PORT/.insteadOf"
 export GIT_CONFIG_VALUE_0="http://$HOSTNAME_IN_CLUSTER:$PORT/"
 ASTONISH_CC_FAKE_GITHUB="http://127.0.0.1:$PORT" ASTONISH_CC_IDLE_PAUSE="${ASTONISH_CC_IDLE_PAUSE:-}" ASTONISH_CC_K8S_CONTEXT="$CTX" ASTONISH_CC_K8S_SANDBOX_NS="$SNS" \
-  go run ./tests/codecloudsmoke -base "$URL" -stages "$STAGES"
+  go run "${ASTONISH_SMOKE_HARNESS:-./tests/codecloudsmoke}" -base "$URL" -stages "$STAGES"

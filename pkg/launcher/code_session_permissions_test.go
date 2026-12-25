@@ -2,8 +2,9 @@ package launcher
 
 import (
 	"context"
-	"github.com/SAP/astonish/pkg/tui/backend"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 func TestCodeSessionPermissionSwitches(t *testing.T) {

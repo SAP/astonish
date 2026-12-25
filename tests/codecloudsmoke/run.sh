@@ -8,6 +8,7 @@
 # Usage: bash tests/codecloudsmoke/run.sh <stages|all>
 #   ASTONISH_CC_PORT  port for the throwaway daemon (default 9494)
 #   ASTONISH_CC_KEEP  1 keeps the throwaway config/data directory
+#   ASTONISH_SMOKE_HARNESS  harness package to run (default ./tests/codecloudsmoke)
 set -euo pipefail
 
 STAGES="${1:-all}"
@@ -73,7 +74,7 @@ export ASTONISH_CODE_PROCESS_EXTRA_PACKS="$ROOT/pkg/process/testdata"
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,process,*|*,ui-process,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,process,*|*,code-bridge,*|*,ui-process,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -303,4 +304,6 @@ if [ -z "${ASTONISH_CC_SANDBOX_DIR:-}" ] && command -v sqlite3 >/dev/null 2>&1 &
   " || echo "warning: could not copy the configured base sandbox; sessions use plain @base" >&2
 fi
 
-go run ./tests/codecloudsmoke -base "http://localhost:${PORT}" -stages "$STAGES"
+# ASTONISH_SMOKE_HARNESS runs another harness (tests/botteamsmoke) against
+# the same throwaway daemon.
+go run "${ASTONISH_SMOKE_HARNESS:-./tests/codecloudsmoke}" -base "http://localhost:${PORT}" -stages "$STAGES"

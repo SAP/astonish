@@ -85,7 +85,6 @@ func TestSaveMCPConfig_DoesNotPersistCodegraph(t *testing.T) {
 	}
 }
 
-
 // TestMergeStandardServers_PreservesDisabledKeyBased verifies that a key-based server
 // with Enabled=false keeps that flag when re-merged with a valid API key.
 func TestMergeStandardServers_PreservesDisabledKeyBased(t *testing.T) {

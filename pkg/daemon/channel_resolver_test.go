@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"github.com/SAP/astonish/internal/testutil/botfiles"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -261,8 +260,6 @@ func lockDaemonFixtureProvisioning(t *testing.T) func() {
 func setupChannelResolverFixture(t *testing.T, orgSlug, teamSlug, channelType, externalID string) (store.PlatformBackend, string) {
 	t.Helper()
 	backend, owner := setupChannelResolverFixtureWithoutContent(t, orgSlug, teamSlug, channelType, externalID)
-	// Bot content requires a private file service (as installed by the daemon).
-	botfiles.InstallForTest(t, backend.(*entstore.Store))
 	return backend, owner
 }
 

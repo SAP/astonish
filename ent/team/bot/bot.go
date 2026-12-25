@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/google/uuid"
 )
 
@@ -20,87 +19,24 @@ const (
 	FieldOwnerID = "owner_id"
 	// FieldName holds the string denoting the name field in the database.
 	FieldName = "name"
+	// FieldDescription holds the string denoting the description field in the database.
+	FieldDescription = "description"
+	// FieldSessionID holds the string denoting the session_id field in the database.
+	FieldSessionID = "session_id"
+	// FieldPackID holds the string denoting the pack_id field in the database.
+	FieldPackID = "pack_id"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
-	// FieldRevision holds the string denoting the revision field in the database.
-	FieldRevision = "revision"
-	// FieldVersion holds the string denoting the version field in the database.
-	FieldVersion = "version"
-	// FieldSchemaVersion holds the string denoting the schema_version field in the database.
-	FieldSchemaVersion = "schema_version"
-	// FieldHomeSessionID holds the string denoting the home_session_id field in the database.
-	FieldHomeSessionID = "home_session_id"
-	// FieldHomeBinding holds the string denoting the home_binding field in the database.
-	FieldHomeBinding = "home_binding"
-	// FieldCreateKey holds the string denoting the create_key field in the database.
-	FieldCreateKey = "create_key"
-	// FieldLastSeq holds the string denoting the last_seq field in the database.
-	FieldLastSeq = "last_seq"
-	// FieldFence holds the string denoting the fence field in the database.
-	FieldFence = "fence"
-	// FieldActiveRunID holds the string denoting the active_run_id field in the database.
-	FieldActiveRunID = "active_run_id"
-	// FieldLeaseExpiresAt holds the string denoting the lease_expires_at field in the database.
-	FieldLeaseExpiresAt = "lease_expires_at"
-	// FieldData holds the string denoting the data field in the database.
-	FieldData = "data"
-	// FieldDeletedAt holds the string denoting the deleted_at field in the database.
-	FieldDeletedAt = "deleted_at"
-	// FieldPurgeAfter holds the string denoting the purge_after field in the database.
-	FieldPurgeAfter = "purge_after"
-	// FieldCleanupComplete holds the string denoting the cleanup_complete field in the database.
-	FieldCleanupComplete = "cleanup_complete"
+	// FieldAvatar holds the string denoting the avatar field in the database.
+	FieldAvatar = "avatar"
+	// FieldPinned holds the string denoting the pinned field in the database.
+	FieldPinned = "pinned"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
 	FieldUpdatedAt = "updated_at"
-	// EdgeVersions holds the string denoting the versions edge name in mutations.
-	EdgeVersions = "versions"
-	// EdgeGoals holds the string denoting the goals edge name in mutations.
-	EdgeGoals = "goals"
-	// EdgeRuns holds the string denoting the runs edge name in mutations.
-	EdgeRuns = "runs"
-	// EdgeApprovals holds the string denoting the approvals edge name in mutations.
-	EdgeApprovals = "approvals"
-	// EdgeOutbox holds the string denoting the outbox edge name in mutations.
-	EdgeOutbox = "outbox"
 	// Table holds the table name of the bot in the database.
-	Table = "bots"
-	// VersionsTable is the table that holds the versions relation/edge.
-	VersionsTable = "bot_versions"
-	// VersionsInverseTable is the table name for the BotVersion entity.
-	// It exists in this package in order to avoid circular dependency with the "botversion" package.
-	VersionsInverseTable = "bot_versions"
-	// VersionsColumn is the table column denoting the versions relation/edge.
-	VersionsColumn = "bot_id"
-	// GoalsTable is the table that holds the goals relation/edge.
-	GoalsTable = "bot_goals"
-	// GoalsInverseTable is the table name for the BotGoal entity.
-	// It exists in this package in order to avoid circular dependency with the "botgoal" package.
-	GoalsInverseTable = "bot_goals"
-	// GoalsColumn is the table column denoting the goals relation/edge.
-	GoalsColumn = "bot_id"
-	// RunsTable is the table that holds the runs relation/edge.
-	RunsTable = "bot_runs"
-	// RunsInverseTable is the table name for the BotRun entity.
-	// It exists in this package in order to avoid circular dependency with the "botrun" package.
-	RunsInverseTable = "bot_runs"
-	// RunsColumn is the table column denoting the runs relation/edge.
-	RunsColumn = "bot_id"
-	// ApprovalsTable is the table that holds the approvals relation/edge.
-	ApprovalsTable = "bot_approvals"
-	// ApprovalsInverseTable is the table name for the BotApproval entity.
-	// It exists in this package in order to avoid circular dependency with the "botapproval" package.
-	ApprovalsInverseTable = "bot_approvals"
-	// ApprovalsColumn is the table column denoting the approvals relation/edge.
-	ApprovalsColumn = "bot_id"
-	// OutboxTable is the table that holds the outbox relation/edge.
-	OutboxTable = "bot_outbox"
-	// OutboxInverseTable is the table name for the BotOutbox entity.
-	// It exists in this package in order to avoid circular dependency with the "botoutbox" package.
-	OutboxInverseTable = "bot_outbox"
-	// OutboxColumn is the table column denoting the outbox relation/edge.
-	OutboxColumn = "bot_id"
+	Table = "agent_bots"
 )
 
 // Columns holds all SQL columns for bot fields.
@@ -108,21 +44,12 @@ var Columns = []string{
 	FieldID,
 	FieldOwnerID,
 	FieldName,
+	FieldDescription,
+	FieldSessionID,
+	FieldPackID,
 	FieldStatus,
-	FieldRevision,
-	FieldVersion,
-	FieldSchemaVersion,
-	FieldHomeSessionID,
-	FieldHomeBinding,
-	FieldCreateKey,
-	FieldLastSeq,
-	FieldFence,
-	FieldActiveRunID,
-	FieldLeaseExpiresAt,
-	FieldData,
-	FieldDeletedAt,
-	FieldPurgeAfter,
-	FieldCleanupComplete,
+	FieldAvatar,
+	FieldPinned,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -138,26 +65,20 @@ func ValidColumn(column string) bool {
 }
 
 var (
+	// OwnerIDValidator is a validator for the "owner_id" field. It is called by the builders before save.
+	OwnerIDValidator func(string) error
 	// NameValidator is a validator for the "name" field. It is called by the builders before save.
 	NameValidator func(string) error
-	// DefaultRevision holds the default value on creation for the "revision" field.
-	DefaultRevision int64
-	// DefaultVersion holds the default value on creation for the "version" field.
-	DefaultVersion int64
-	// DefaultSchemaVersion holds the default value on creation for the "schema_version" field.
-	DefaultSchemaVersion int
-	// HomeSessionIDValidator is a validator for the "home_session_id" field. It is called by the builders before save.
-	HomeSessionIDValidator func(string) error
-	// CreateKeyValidator is a validator for the "create_key" field. It is called by the builders before save.
-	CreateKeyValidator func(string) error
-	// DefaultLastSeq holds the default value on creation for the "last_seq" field.
-	DefaultLastSeq int64
-	// DefaultFence holds the default value on creation for the "fence" field.
-	DefaultFence int64
-	// DefaultData holds the default value on creation for the "data" field.
-	DefaultData map[string]interface{}
-	// DefaultCleanupComplete holds the default value on creation for the "cleanup_complete" field.
-	DefaultCleanupComplete bool
+	// DefaultDescription holds the default value on creation for the "description" field.
+	DefaultDescription string
+	// DefaultSessionID holds the default value on creation for the "session_id" field.
+	DefaultSessionID string
+	// DefaultPackID holds the default value on creation for the "pack_id" field.
+	DefaultPackID string
+	// DefaultAvatar holds the default value on creation for the "avatar" field.
+	DefaultAvatar string
+	// DefaultPinned holds the default value on creation for the "pinned" field.
+	DefaultPinned bool
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -178,7 +99,6 @@ const DefaultStatus = StatusActive
 const (
 	StatusActive  Status = "active"
 	StatusPaused  Status = "paused"
-	StatusStopped Status = "stopped"
 	StatusDeleted Status = "deleted"
 )
 
@@ -189,7 +109,7 @@ func (s Status) String() string {
 // StatusValidator is a validator for the "status" field enum values. It is called by the builders before save.
 func StatusValidator(s Status) error {
 	switch s {
-	case StatusActive, StatusPaused, StatusStopped, StatusDeleted:
+	case StatusActive, StatusPaused, StatusDeleted:
 		return nil
 	default:
 		return fmt.Errorf("bot: invalid enum value for status field: %q", s)
@@ -214,69 +134,34 @@ func ByName(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldName, opts...).ToFunc()
 }
 
+// ByDescription orders the results by the description field.
+func ByDescription(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDescription, opts...).ToFunc()
+}
+
+// BySessionID orders the results by the session_id field.
+func BySessionID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSessionID, opts...).ToFunc()
+}
+
+// ByPackID orders the results by the pack_id field.
+func ByPackID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPackID, opts...).ToFunc()
+}
+
 // ByStatus orders the results by the status field.
 func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatus, opts...).ToFunc()
 }
 
-// ByRevision orders the results by the revision field.
-func ByRevision(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldRevision, opts...).ToFunc()
+// ByAvatar orders the results by the avatar field.
+func ByAvatar(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAvatar, opts...).ToFunc()
 }
 
-// ByVersion orders the results by the version field.
-func ByVersion(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldVersion, opts...).ToFunc()
-}
-
-// BySchemaVersion orders the results by the schema_version field.
-func BySchemaVersion(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldSchemaVersion, opts...).ToFunc()
-}
-
-// ByHomeSessionID orders the results by the home_session_id field.
-func ByHomeSessionID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldHomeSessionID, opts...).ToFunc()
-}
-
-// ByCreateKey orders the results by the create_key field.
-func ByCreateKey(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldCreateKey, opts...).ToFunc()
-}
-
-// ByLastSeq orders the results by the last_seq field.
-func ByLastSeq(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldLastSeq, opts...).ToFunc()
-}
-
-// ByFence orders the results by the fence field.
-func ByFence(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldFence, opts...).ToFunc()
-}
-
-// ByActiveRunID orders the results by the active_run_id field.
-func ByActiveRunID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldActiveRunID, opts...).ToFunc()
-}
-
-// ByLeaseExpiresAt orders the results by the lease_expires_at field.
-func ByLeaseExpiresAt(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldLeaseExpiresAt, opts...).ToFunc()
-}
-
-// ByDeletedAt orders the results by the deleted_at field.
-func ByDeletedAt(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldDeletedAt, opts...).ToFunc()
-}
-
-// ByPurgeAfter orders the results by the purge_after field.
-func ByPurgeAfter(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldPurgeAfter, opts...).ToFunc()
-}
-
-// ByCleanupComplete orders the results by the cleanup_complete field.
-func ByCleanupComplete(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldCleanupComplete, opts...).ToFunc()
+// ByPinned orders the results by the pinned field.
+func ByPinned(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPinned, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.
@@ -287,109 +172,4 @@ func ByCreatedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByUpdatedAt orders the results by the updated_at field.
 func ByUpdatedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUpdatedAt, opts...).ToFunc()
-}
-
-// ByVersionsCount orders the results by versions count.
-func ByVersionsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newVersionsStep(), opts...)
-	}
-}
-
-// ByVersions orders the results by versions terms.
-func ByVersions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newVersionsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByGoalsCount orders the results by goals count.
-func ByGoalsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newGoalsStep(), opts...)
-	}
-}
-
-// ByGoals orders the results by goals terms.
-func ByGoals(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newGoalsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByRunsCount orders the results by runs count.
-func ByRunsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newRunsStep(), opts...)
-	}
-}
-
-// ByRuns orders the results by runs terms.
-func ByRuns(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newRunsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByApprovalsCount orders the results by approvals count.
-func ByApprovalsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newApprovalsStep(), opts...)
-	}
-}
-
-// ByApprovals orders the results by approvals terms.
-func ByApprovals(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newApprovalsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByOutboxCount orders the results by outbox count.
-func ByOutboxCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newOutboxStep(), opts...)
-	}
-}
-
-// ByOutbox orders the results by outbox terms.
-func ByOutbox(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newOutboxStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-func newVersionsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(VersionsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, VersionsTable, VersionsColumn),
-	)
-}
-func newGoalsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(GoalsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, GoalsTable, GoalsColumn),
-	)
-}
-func newRunsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(RunsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, RunsTable, RunsColumn),
-	)
-}
-func newApprovalsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(ApprovalsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, ApprovalsTable, ApprovalsColumn),
-	)
-}
-func newOutboxStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(OutboxInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, OutboxTable, OutboxColumn),
-	)
 }

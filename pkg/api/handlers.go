@@ -1038,9 +1038,6 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	// route handlers that decode JSON request bodies.
 	router.Use(MaxBodySizeMiddleware)
 
-	registerBotWebhookRoutes(router, backend)
-	registerBotRoutes(router)
-
 	router.HandleFunc("/api/agents", ListAgentsHandler).Methods("GET")
 	router.HandleFunc("/api/agents/{name}", GetAgentHandler).Methods("GET")
 	router.HandleFunc("/api/agents/{name}", SaveAgentHandler).Methods("PUT")
@@ -1162,6 +1159,8 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 		registerCodeRoutes(router)
 		registerCodeGitHubRoutes(router)
 	}
+	// Bots: agent teams on the shared engine (docs/architecture/bots.md).
+	registerBotRoutes(router)
 
 	// Team template endpoints (platform mode — per-team container customization)
 	router.HandleFunc("/api/team/template/status", TeamTemplateStatusHandler).Methods("GET")

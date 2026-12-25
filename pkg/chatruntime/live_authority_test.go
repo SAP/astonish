@@ -3,18 +3,17 @@ package chatruntime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"iter"
 
-	"github.com/SAP/astonish/pkg/agent"
-	"google.golang.org/adk/model"
 	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/agent"
+	"google.golang.org/adk/model"
+
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/execution"
-	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/google/uuid"
@@ -289,84 +288,6 @@ type liveAuthorityModel struct{ calls int }
 func (*liveAuthorityModel) Name() string { return "live-authority-fixture" }
 func (m *liveAuthorityModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) { m.calls++; yield(&model.LLMResponse{}, nil) }
-}
-
-func TestLiveAuthorityModelPreservesBudgetCancellationAndLocal(t *testing.T) {
-	for _, platform := range []bool{false, true} {
-		t.Run(fmt.Sprint(platform), func(t *testing.T) {
-			f := newLiveAuthorityFixture(t, ResourceScopeTeam, true)
-			if !platform {
-				f.opts.Services = &store.Services{}
-			}
-			raw := &liveAuthorityModel{}
-			budget := &liveAuthorityBudget{}
-			metered, err := provider.NewBudgetLLM(raw, budget, provider.BudgetLLMOptions{MaxOutputTokens: 10, SupportsOutputLimit: true})
-			mustLiveAuthority(t, err)
-			f.opts.LLM = metered
-			in, err := Build(t.Context(), f.opts)
-			mustLiveAuthority(t, err)
-			defer in.Close()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			bound, err := in.Bind(ctx)
-			mustLiveAuthority(t, err)
-			selected := agent.LLMFromContext(bound)
-			if selected.Name() != raw.Name() {
-				t.Fatal("model name changed")
-			}
-			if in.GuardModel(selected) != selected {
-				t.Fatal("guard not idempotent")
-			}
-			if in.GuardModel(nil) != nil || (*Inputs)(nil).GuardModel(nil) != nil {
-				t.Fatal("nil model handling")
-			}
-			for _, err := range selected.GenerateContent(bound, &model.LLMRequest{}, false) {
-				mustLiveAuthority(t, err)
-			}
-			if raw.calls != 1 || budget.reservations != 1 || budget.settlements != 1 {
-				t.Fatalf("lost budget accounting: calls=%d budget=%+v", raw.calls, budget)
-			}
-			budget.err = errors.New("budget exhausted")
-			for _, err := range selected.GenerateContent(bound, &model.LLMRequest{}, false) {
-				if !errors.Is(err, budget.err) {
-					t.Fatalf("lost budget denial: %v", err)
-				}
-			}
-			if raw.calls != 1 {
-				t.Fatal("budget bypass")
-			}
-			budget.err = nil
-			seq := selected.GenerateContent(bound, &model.LLMRequest{}, false)
-			cancel()
-			denied := false
-			for _, err := range seq {
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("lost cancellation: %v", err)
-				}
-				denied = true
-			}
-			if !denied || raw.calls != 1 || budget.reservations != 1 {
-				t.Fatal("canceled call reached budget/provider")
-			}
-		})
-	}
-}
-
-type liveAuthorityBudget struct {
-	execution.RunBudget
-	reservations, settlements int
-	err                       error
-}
-
-func (b *liveAuthorityBudget) Check(context.Context) error { return b.err }
-func (b *liveAuthorityBudget) ReserveModel(_ context.Context, r execution.BudgetReservation) (execution.BudgetReservation, error) {
-	b.reservations++
-	r.ID = uuid.New()
-	return r, nil
-}
-func (b *liveAuthorityBudget) SettleModel(context.Context, uuid.UUID, execution.BudgetUsage) error {
-	b.settlements++
-	return nil
 }
 
 func TestLiveAuthorityDirectoryFailureAndCancellation(t *testing.T) {

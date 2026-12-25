@@ -3,14 +3,15 @@ package agent
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/credentials"
-	"google.golang.org/adk/model"
-	"google.golang.org/adk/session"
-	"google.golang.org/genai"
 	"iter"
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/credentials"
+	"google.golang.org/adk/model"
+	"google.golang.org/adk/session"
+	"google.golang.org/genai"
 )
 
 const legacyKnowledgePreamble = "CRITICAL — You MUST apply the following knowledge when executing this task. It contains proven commands, specific flags, and workarounds that are KNOWN TO WORK from previous sessions. Use the exact commands and approaches described here.\n\n"

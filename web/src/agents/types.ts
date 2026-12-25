@@ -89,6 +89,23 @@ export interface AgentPackView {
   rules: string
 }
 
+/** Typed kinds of work handled outside a team. */
+export const AgentExternalKind = { Bot: 'bot', Code: 'code' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentExternalKind = (typeof AgentExternalKind)[keyof typeof AgentExternalKind]
+
+/** Work handed outside the team: another Bot, or a Code Cloud run. */
+export interface AgentExternalRef {
+  type: AgentExternalKind
+  botId?: string
+  scope?: string
+  name?: string
+  sessionId?: string
+  projectId?: string
+  /** The delivered result (a pull request). */
+  url?: string
+}
+
 export interface AgentItemView {
   id: string
   kind: string
@@ -102,6 +119,7 @@ export interface AgentItemView {
   answer?: string
   verdict?: string
   interrupts?: number
+  external?: AgentExternalRef
 }
 
 /** Runtime state of one pack role. */

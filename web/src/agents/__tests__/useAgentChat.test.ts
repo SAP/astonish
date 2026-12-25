@@ -92,4 +92,13 @@ describe('useAgentChat', () => {
     act(() => result.current.send('hi', { flag: true }))
     expect(connectChat).not.toHaveBeenCalled()
   })
+
+  it('reloads the history when reloadKey changes while no stream is open', async () => {
+    const view = renderHook(({ k }) => useAgentChat<Opts>('s3', { appName: 'astonish_bot', reloadKey: k }), { initialProps: { k: 'a' } })
+    await waitFor(() => expect(view.result.current.loading).toBe(false))
+    expect(view.result.current.messages).toEqual([])
+    fetchSessionHistory.mockResolvedValue({ id: 's3', title: '', messages: [{ type: 'agent', content: 'Delivered.' }] })
+    view.rerender({ k: 'b' })
+    await waitFor(() => expect(view.result.current.messages.map(m => (m as { content?: string }).content)).toEqual(['Delivered.']))
+  })
 })

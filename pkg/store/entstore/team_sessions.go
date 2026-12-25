@@ -25,7 +25,6 @@ import (
 // teamSessionStore implements store.SessionStore backed by the team Ent client.
 type teamSessionStore struct {
 	client             *teament.Client
-	content            *botContentCodec
 	fileScope          *sessionFileScope
 	redactFn           func(string) string
 	cacheDiagnosticsMu sync.Mutex
@@ -33,49 +32,6 @@ type teamSessionStore struct {
 
 var _ store.SessionStore = (*teamSessionStore)(nil)
 var _ store.SessionIDEnumerator = (*teamSessionStore)(nil)
-var _ store.BoundedTranscriptReader = (*teamSessionStore)(nil)
-
-func (s *teamSessionStore) ReadTranscriptPage(ctx context.Context, appName, userID, id string, q store.TranscriptPageRequest) (*store.TranscriptPage, error) {
-	if q.Validate() != nil || id == "" {
-		return nil, store.ErrBotInvalid
-	}
-	owner, err := s.client.Session.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if extractAppName(owner.Metadata) != appName || uuidPtrToStr(owner.UserID) != userID {
-		return nil, store.ErrBotForbidden
-	}
-	through := int64(0)
-	if q.Through != nil {
-		through = *q.Through
-	} else {
-		latest, err := s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id)).Order(sessionevent.ByID(sql.OrderDesc())).Select(sessionevent.FieldID).Limit(1).All(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(latest) > 0 {
-			through = latest[0].ID
-		}
-	}
-	query := s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(id), sessionevent.IDGT(q.After), sessionevent.IDLTE(through))
-	if q.Direction == store.TranscriptDescending {
-		query.Order(sessionevent.ByID(sql.OrderDesc()))
-	} else {
-		query.Order(sessionevent.ByID())
-	}
-	rows, err := query.Limit(q.Limit + 1).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	selected := make([]boundedStoredTranscriptEvent, 0, len(rows))
-	for _, row := range rows {
-		selected = append(selected, boundedStoredTranscriptEvent{row.ID, row.EventData})
-	}
-	return decodeBoundedTranscriptPage(ctx, q, through, selected, func(ctx context.Context, data map[string]any) (*adksession.Event, error) {
-		return s.decodeStoredEvent(ctx, id, data)
-	})
-}
 
 // ---------------------------------------------------------------------------
 // teamSession implements adksession.Session interface
@@ -176,7 +132,7 @@ func (s *teamSessionStore) Create(ctx context.Context, req *adksession.CreateReq
 
 	// Initialize state from request.
 	if _, reserved := req.State[store.FileStorageMetadataKey]; reserved {
-		return nil, store.ErrBotForbidden
+		return nil, store.ErrSessionFileForbidden
 	}
 	state := req.State
 	if state == nil {
@@ -198,27 +154,9 @@ func (s *teamSessionStore) Create(ctx context.Context, req *adksession.CreateReq
 		meta["state"] = state
 	}
 
-	var parent *teament.Session
 	if parentID != nil {
-		var err error
-		parent, err = s.client.Session.Get(ctx, *parentID)
-		if err != nil {
+		if _, err := s.client.Session.Get(ctx, *parentID); err != nil {
 			return nil, err
-		}
-		if _, err := s.sessionContentBinding(ctx, *parentID); err != nil {
-			return nil, err
-		}
-		if parent.BotID != nil {
-			if req.UserID != "" && req.UserID != uuidPtrToStr(parent.UserID) {
-				return nil, store.ErrBotForbidden
-			}
-			delete(meta, "state")
-			initial := &adksession.Event{ID: "initial-state", Actions: adksession.EventActions{StateDelta: state}}
-			data, err := s.contentCodec().encodeSessionEvent(ctx, *parent.BotID, id, initial)
-			if err != nil {
-				return nil, err
-			}
-			meta["bot_initial_state"] = data
 		}
 	}
 
@@ -239,9 +177,6 @@ func (s *teamSessionStore) Create(ctx context.Context, req *adksession.CreateReq
 		SetCreatedAt(now).
 		SetUpdatedAt(now)
 
-	if parent != nil && parent.BotID != nil {
-		create.SetNillableBotID(parent.BotID).SetNillableBotRunID(parent.BotRunID).SetPurpose(parent.Purpose).SetRetention(parent.Retention).SetNillableUserID(parent.UserID)
-	}
 	_, err := create.Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
@@ -286,13 +221,6 @@ func (s *teamSessionStore) Get(ctx context.Context, req *adksession.GetRequest) 
 	for _, ev := range events {
 		adkEv, err := s.decodeStoredEvent(ctx, ev.SessionID, ev.EventData)
 		if err != nil {
-			botID, bindingErr := s.sessionContentBinding(ctx, ev.SessionID)
-			if bindingErr != nil {
-				return nil, bindingErr
-			}
-			if botID != nil {
-				return nil, err
-			}
 			continue
 		}
 		adkEvents = append(adkEvents, adkEv)
@@ -300,23 +228,6 @@ func (s *teamSessionStore) Get(ctx context.Context, req *adksession.GetRequest) 
 
 	// Rebuild state from metadata + replaying state deltas.
 	state := extractState(ent.Metadata)
-	if _, err := s.sessionContentBinding(ctx, ent.ID); err != nil {
-		return nil, err
-	}
-	if ent.BotID != nil {
-		state = make(map[string]any)
-		if raw, exists := ent.Metadata["bot_initial_state"]; exists {
-			data, ok := raw.(map[string]any)
-			if !ok {
-				return nil, store.ErrBotInvalid
-			}
-			initial, err := s.contentCodec().decodeSessionEvent(ctx, *ent.BotID, ent.ID, data)
-			if err != nil {
-				return nil, err
-			}
-			maps.Copy(state, initial.Actions.StateDelta)
-		}
-	}
 	if state == nil {
 		state = make(map[string]any)
 	}
@@ -354,7 +265,7 @@ func (s *teamSessionStore) Get(ctx context.Context, req *adksession.GetRequest) 
 
 func (s *teamSessionStore) List(ctx context.Context, req *adksession.ListRequest) (*adksession.ListResponse, error) {
 	query := s.client.Session.Query().
-		Where(session.ParentIDIsNil(), session.BotIDIsNil(), session.BotRunIDIsNil(), session.PurposeEQ(session.PurposeChat)).
+		Where(session.ParentIDIsNil(), session.PurposeEQ(session.PurposeChat)).
 		Order(session.ByCreatedAt(sql.OrderDesc()))
 
 	// Filter by user_id if provided.
@@ -446,7 +357,7 @@ func (s *teamSessionStore) AppendEvent(ctx context.Context, sess adksession.Sess
 
 func (s *teamSessionStore) ListSessionMetas(ctx context.Context, appName, userID string) ([]store.SessionMeta, error) {
 	query := s.client.Session.Query().
-		Where(session.ParentIDIsNil(), session.BotIDIsNil(), session.BotRunIDIsNil(), session.PurposeEQ(session.PurposeChat)).
+		Where(session.ParentIDIsNil(), session.PurposeEQ(session.PurposeChat)).
 		Order(session.ByUpdatedAt(sql.OrderDesc()))
 
 	if userID != "" {
@@ -483,14 +394,6 @@ func (s *teamSessionStore) GetSessionMeta(ctx context.Context, sessionID string)
 		return nil, fmt.Errorf("get session meta: %w", err)
 	}
 	m := entSessionToMeta(ent)
-	// Bot Home publication paths do not all maintain the legacy counter.
-	// Count indexed rows without loading or decrypting transcript payloads.
-	if m.Purpose == store.SessionPurposeBotHome {
-		m.MessageCount, err = s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(sessionID)).Count(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("get bot home message count: %w", err)
-		}
-	}
 	return &m, nil
 }
 
@@ -525,8 +428,8 @@ func (s *teamSessionStore) ListChildren(ctx context.Context, parentID string) ([
 }
 
 func (s *teamSessionStore) AddSessionMeta(ctx context.Context, meta store.SessionMeta) error {
-	if meta.HasBotLinkage() || meta.FileStorage != nil {
-		return store.ErrBotForbidden
+	if meta.FileStorage != nil {
+		return store.ErrSessionFileForbidden
 	}
 	id := meta.ID
 	if id == "" {
@@ -585,10 +488,10 @@ func (s *teamSessionStore) UpdateSessionMeta(ctx context.Context, sessionID stri
 	original.FileStorage = meta.FileStorage.Clone()
 	fn(&meta)
 	if !sameSessionFileBinding(meta.FileStorage, original.FileStorage) || (original.FileStorage != nil && (meta.ID != original.ID || meta.UserID != original.UserID || meta.AppName != original.AppName)) {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
-	if meta.BotID != original.BotID || meta.BotRunID != original.BotRunID || meta.Purpose != original.Purpose || meta.Retention != original.Retention || (original.HasBotLinkage() && (meta.UserID != original.UserID || meta.ParentID != original.ParentID)) {
-		return store.ErrBotForbidden
+	if meta.Purpose != original.Purpose || meta.Retention != original.Retention {
+		return store.ErrSessionFileForbidden
 	}
 
 	var userID *uuid.UUID
@@ -629,8 +532,8 @@ func (s *teamSessionStore) allowOrdinarySessionDelete(ctx context.Context, id st
 	if err != nil {
 		return err
 	}
-	if row.BotID != nil || row.BotRunID != nil || row.Retention == session.RetentionBot || row.Purpose != session.PurposeChat {
-		return store.ErrBotForbidden
+	if row.Purpose != session.PurposeChat {
+		return store.ErrSessionFileForbidden
 	}
 	return nil
 }
@@ -667,13 +570,6 @@ func (s *teamSessionStore) ReadTranscriptEvents(ctx context.Context, _, _, sessi
 	for _, ev := range events {
 		adkEv, err := s.decodeStoredEvent(ctx, ev.SessionID, ev.EventData)
 		if err != nil {
-			botID, bindingErr := s.sessionContentBinding(ctx, ev.SessionID)
-			if bindingErr != nil {
-				return nil, bindingErr
-			}
-			if botID != nil {
-				return nil, err
-			}
 			continue
 		}
 		adkEvents = append(adkEvents, adkEv)
@@ -810,7 +706,7 @@ func (s *teamSessionStore) AllSessionIDsStrict(ctx context.Context) (map[string]
 func (s *teamSessionStore) CleanupExpiredSessions(ctx context.Context, maxAgeDays int) []string {
 	cutoff := time.Now().UTC().AddDate(0, 0, -maxAgeDays)
 	ents, err := s.client.Session.Query().
-		Where(session.CreatedAtLT(cutoff), session.RetentionEQ(session.RetentionStandard), session.PurposeEQ(session.PurposeChat), session.BotIDIsNil(), session.BotRunIDIsNil()).
+		Where(session.CreatedAtLT(cutoff), session.RetentionEQ(session.RetentionStandard), session.PurposeEQ(session.PurposeChat)).
 		Select(session.FieldID).
 		All(ctx)
 	if err != nil {
@@ -848,43 +744,15 @@ func (s *teamSessionStore) RedactSession(ctx context.Context, _, _, sessionID st
 	}
 
 	for _, ev := range events {
-		botID, err := s.sessionContentBinding(ctx, sessionID)
+		raw, err := json.Marshal(ev.EventData)
 		if err != nil {
-			return err
-		}
-		if botID == nil {
-			raw, err := json.Marshal(ev.EventData)
-			if err != nil {
-				continue
-			}
-			var data map[string]any
-			if err := json.Unmarshal([]byte(s.redactFn(string(raw))), &data); err != nil {
-				continue
-			}
-			_ = s.client.SessionEvent.UpdateOneID(ev.ID).SetEventData(data).Exec(ctx)
 			continue
 		}
-		event, err := s.decodeStoredEvent(ctx, sessionID, ev.EventData)
-		if err != nil {
-			return err
+		var data map[string]any
+		if err := json.Unmarshal([]byte(s.redactFn(string(raw))), &data); err != nil {
+			continue
 		}
-		raw, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		var redacted adksession.Event
-		if err := json.Unmarshal([]byte(s.redactFn(string(raw))), &redacted); err != nil {
-			return err
-		}
-		// Identity is metadata, never editable content.
-		redacted.ID = event.ID
-		newData, err := s.encodeStoredEvent(ctx, sessionID, &redacted)
-		if err != nil {
-			return err
-		}
-		if err := s.client.SessionEvent.UpdateOneID(ev.ID).SetEventData(newData).Exec(ctx); err != nil {
-			return err
-		}
+		_ = s.client.SessionEvent.UpdateOneID(ev.ID).SetEventData(data).Exec(ctx)
 	}
 	return nil
 }
@@ -897,68 +765,17 @@ func (s *teamSessionStore) SetRedactFunc(fn func(string) string) {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-// sessionContentBinding reads the persisted linkage; caller state cannot choose inline storage.
-func (s *teamSessionStore) sessionContentBinding(ctx context.Context, id string) (*uuid.UUID, error) {
-	row, err := s.client.Session.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if row.BotID == nil && (row.BotRunID != nil || row.Retention == session.RetentionBot || row.Purpose != session.PurposeChat) {
-		return nil, store.ErrBotInvalid
-	}
-	if row.BotID != nil {
-		if _, ok := row.Metadata["state"]; ok {
-			return nil, errBotDevelopmentContentFormat
-		}
-	}
-	return row.BotID, nil
-}
-
-func (s *teamSessionStore) contentCodec() *botContentCodec {
-	return (teamBotDB{client: s.client, content: s.content}).contentCodec()
-}
-
 func (s *teamSessionStore) decodeStoredEvent(ctx context.Context, id string, data map[string]any) (*adksession.Event, error) {
-	botID, err := s.sessionContentBinding(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if botID != nil {
-		return s.contentCodec().decodeSessionEvent(ctx, *botID, id, data)
-	}
 	return eventDataToADKEvent(data)
 }
 
 func (s *teamSessionStore) encodeStoredEvent(ctx context.Context, id string, event *adksession.Event) (map[string]any, error) {
-	botID, err := s.sessionContentBinding(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if botID != nil {
-		return s.contentCodec().encodeSessionEvent(ctx, *botID, id, event)
-	}
 	return adkEventToMap(event)
 }
 
 func (s *teamSessionStore) appendEventInternal(ctx context.Context, sessionID string, event *adksession.Event) error {
 	if _, reserved := event.Actions.StateDelta[store.FileStorageMetadataKey]; reserved {
-		return store.ErrBotForbidden
-	}
-	botID, err := s.sessionContentBinding(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if botID != nil {
-		if s.content == nil {
-			return store.ErrBotUnsupported
-		}
-		exists, err := s.client.SessionEvent.Query().Where(sessionevent.SessionIDEQ(sessionID), sessionevent.EventIDEQ(event.ID)).Exist(ctx)
-		if err != nil {
-			return err
-		}
-		if exists {
-			return nil
-		}
+		return store.ErrSessionFileForbidden
 	}
 	eventData, err := s.encodeStoredEvent(ctx, sessionID, event)
 	if err != nil {
@@ -967,12 +784,6 @@ func (s *teamSessionStore) appendEventInternal(ctx context.Context, sessionID st
 
 	_, err = s.client.SessionEvent.Create().
 		SetSessionID(sessionID).
-		SetNillableEventID(func() *string {
-			if botID, _ := s.sessionContentBinding(ctx, sessionID); botID != nil {
-				return &event.ID
-			}
-			return nil
-		}()).
 		SetEventData(eventData).
 		Save(ctx)
 	if err != nil {
@@ -1003,12 +814,6 @@ func entSessionToMeta(e *teament.Session) store.SessionMeta {
 		IssueNumber:  e.IssueNumber,
 		Repo:         e.Repo,
 		WorkspaceDir: e.WorkspaceDir,
-	}
-	if e.BotID != nil {
-		m.BotID = e.BotID.String()
-	}
-	if e.BotRunID != nil {
-		m.BotRunID = e.BotRunID.String()
 	}
 	if e.Purpose != session.PurposeChat {
 		m.Purpose = store.SessionPurpose(e.Purpose)

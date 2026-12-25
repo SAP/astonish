@@ -20,7 +20,7 @@ User ─▶ Orchestrator turn (main session; process tools)
 |---|---|---|
 | Rules and state | `pkg/process` | Pack schema and validation, the run and its board, the generic rule evaluator, `Run.Recover`. Pure Go, no model, no I/O |
 | Engine | `pkg/agentteam` | Driver loop, lease renewal, interrupt enforcement, progress sampling, delivery, recovery helpers and the Orchestrator/role tool operations |
-| Adapters | `pkg/api/code_team_adapter.go` (Code Cloud); Bots | Storage, sessions, turns, prompts, delivery for one product |
+| Adapters | `pkg/api/code_team_adapter.go` (Code Cloud); `pkg/api/bot_team_adapter.go` (Bots, see [bots.md](bots.md)) | Storage, sessions, turns, prompts, delivery for one product |
 
 ## Interfaces (`interfaces.go`)
 
@@ -34,6 +34,8 @@ User ─▶ Orchestrator turn (main session; process tools)
 | `Scripted` (tests) | `ScriptedOrchestrator`, `ScriptedRole` (`ErrTurnAbandoned`) | the Code scripted Orchestrator and roles |
 | `Classifier`, `Authorizer` | `Classify`; `OwnerStillAllowed` | model classification; team membership |
 
+The Bot adapter implements the same interfaces: `botRunStore` over `agent_runs` of the Bot's scope, role sessions as hidden children of the Bot's main session (app `astonish_bot`) with tools limited to the role's `tool_groups`, `botPrompts` (Employee and specialist messages), a progress sampler of `outputs/`, and message delivery. Both adapters share the driver registry (`agentDriveWith`: at most one driver per main session per process) and the workspace helper (`agentWorkspaceIO`, `pkg/api/agent_session.go`).
+
 A `Team` is built per driver pass (it carries request-scoped services): `MainID`, the interfaces above, `Owner` (lease holder id), `Config` and `Shutdown`.
 
 ## Invariants
@@ -44,7 +46,24 @@ A `Team` is built per driver pass (it carries request-scoped services): `MainID`
 - **Inputs consumed at the end.** An Orchestrator turn records its inputs when it starts (`BeginOrchTurn`) and consumes them when it ends (`EndOrchTurn`), so a turn cut off by a restart is repeated with the same inputs.
 - **Exact recovery.** `Run.Recover` applies a report that was already submitted, re-runs a cut-off handoff (at most `process.MaxRecoveries` times, with an "interrupted by a server restart" note), applies a pending stop request, and repeats a cut-off Orchestrator turn. Recovery helpers: `ApplyRecover`, `HoldLease` (keep the lease while a container comes back), `RefuseRecovery` (interrupt under the lease), `Slots` (bounded concurrent preparations, outcome `busy`), `RunSweep` (non-overlapping sweep with a random start offset).
 - **Interrupts.** `Interrupt` stores a stop request on the running handoff; the driver holding the lease polls every 2 s next to each role turn, stops the turn and applies the request. A report the role already submitted wins.
+- **Answering while working (`Config.OrchWhileWorking`, Bots).** With the option set, an Orchestrator turn about new user input (`Run.Inbox`) runs while role turns are still in flight; without it (Code Cloud) the Orchestrator runs only between role turns. The driver checks for input every `InterruptPoll`.
 - **Limits.** At most 100 Orchestrator turns per pass and 400 per run (then the run fails); 3 passes with pending handoffs that cannot start before the run waits for the user; a busy main session (the user's own turn) is retried every 5 s, 12 times.
+
+## Bot persistence (`pkg/store/bots.go`)
+
+Bots are stored per scope: personal Bots in the user's personal database, team Bots in the team database. Each scope has three Ent tables (schemas in `ent/{personal,team}/schema/{bot,agent_run,agent_pack}.go`):
+
+| Table | Purpose | Keys and CAS |
+|---|---|---|
+| `agent_bots` | Bot identity: owner, name, description, main `session_id`, `pack_id`, status (`active`, `paused`, `deleted`), avatar, pinned | Unique `(owner_id, name)` (personal) or `name` (team); `Update` checks `updated_at` (`ErrBotConflict`) |
+| `agent_runs` | The durable team run, keyed by the main session id: owner kind/id, user, `run` JSON, `history` (last 10), `rev`, lease owner/until, `status` mirrored from `run.status` | `CAS` on `rev` (`ErrAgentRunConflict`); lease free/expired/owned (`ErrAgentRunLeased`); index `(status, lease_until)` for `ListRecoverable` |
+| `agent_packs` | Editable pack YAML per scope key (`bot:<id>`) | Unique `(scope_key, pack_id)`; `PutPack` validates with `process.ParsePack` and CASes on the digest (`process.ErrPackConflict`) |
+
+`store.AgentPackStore` implements `process.PackStore`, so `process.StoreSource{Store, ScopeKey: "bot:<id>"}` serves a Bot's pack in front of `BuiltinSource`. The tenant middleware fills `Services.Bots/AgentRuns/AgentPacks` (team) and `Services.PersonalBots/PersonalAgentRuns/PersonalAgentPacks` (personal); `Services.AgentTeams(scope)` returns one scope's stores and never falls back to the other.
+
+## External items and requesters (`pkg/process/external.go`)
+
+Work handed outside a team is an **external item** (`Item.External`: `type` `bot` or `code`, plus the target's ids and, once delivered, `url`). `Run.TrackExternal` adds it active and ownerless; `CheckAssign` refuses it, `CheckDeliver` waits for it, `CancelItems` may cancel it and `Run.CloseExternal` finishes it with the other side's answer. The other side records who asked in `Run.Requesters` and tells them on delivery. Bots use this for `bot_handoff` and `code_request` ([bots.md](bots.md#multi-bot-handoffs)); Code Cloud's deliverer notifies requesters of Bot-originated runs.
 
 ## Tool operations (`tools.go`, `interrupt.go`)
 

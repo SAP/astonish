@@ -27,7 +27,7 @@ type sharedTranscriptStore struct {
 
 func (s *sharedTranscriptStore) ReadTranscriptEvents(_ context.Context, _, userID, _ string) ([]*adksession.Event, error) {
 	if userID != s.owner {
-		return nil, store.ErrBotNotFound
+		return nil, store.ErrSessionFileNotFound
 	}
 	return s.events, nil
 }

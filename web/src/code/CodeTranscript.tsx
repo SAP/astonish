@@ -31,6 +31,8 @@ export interface CodeTranscriptProps {
   /** Answers an ask_user question; the answer is sent as the next user turn. */
   onAnswerQuestion?: (questionId: string, answer: string) => void
   onRetry?: () => void
+  /** Shown when the transcript is empty (defaults to the Code Cloud text). */
+  emptyText?: string
 }
 
 function startingSteps(source: string): string[] {
@@ -97,7 +99,7 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container." }: CodeTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -228,7 +230,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           ) : messages.length === 0 && starting ? (
             <StartingCard source={source} />
           ) : messages.length === 0 ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">Describe what to build — the agent works inside this session's container.</p>
+            <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
             messages.map(renderMessage)
           )}

@@ -5,16 +5,9 @@ package events
 
 import (
 	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/store"
 )
 
 const KindPlanSnapshot Kind = "plan_snapshot"
-
-const KindBotOperation Kind = "bot_operation"
-const KindBotRunState Kind = "bot_run_state"
-const KindBotArtifactReady Kind = "bot_artifact_ready"
-const KindBotFinalOutcome Kind = "bot_final_outcome_v1"
-const KindBotReport Kind = "bot_report"
 
 // Kind identifies a chat event. Values mirror Studio SSE types where possible
 // so the remote backend can map 1:1 and soft-degrade unknown kinds.
@@ -112,14 +105,7 @@ type DelegationTask struct {
 
 // Event is one unit of chat progress. Fields are optional by Kind.
 type Event struct {
-	BotFinalOutcome          *store.BotFinalOutcome
-	BotArtifactReady         *store.BotArtifactReady
-	BotFilePublication       *store.BotFilePublication
 	PlanSnapshot             *agent.PlanSnapshot
-	InvocationID             string // canonical publication identity for KindBotReport
-	EventID                  string // stable persisted publication row
-	BotOperation             *store.BotOperationView
-	BotRunState              *store.BotRunState
 	DelegationBatchID        string
 	DelegationTaskID         string
 	DelegationChildSessionID string

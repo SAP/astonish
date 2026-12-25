@@ -13,7 +13,7 @@ type ChildAliasLeaser interface {
 func (p *backendPool) LeaseChildAlias(child, parent string) func() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || child == "" || parent == "" || child == parent || p.clients[child] != nil || p.homes[child] != nil {
+	if p.closed || child == "" || parent == "" || child == parent || p.clients[child] != nil {
 		return nil
 	}
 	client := p.clients[parent]

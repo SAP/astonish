@@ -15,16 +15,16 @@ import (
 
 type sessionMatrixFiles struct{ sessionHTTPFiles }
 
-func (s *sessionMatrixFiles) List(context.Context, store.FileStorageBinding, string) (*store.BotFilePage, error) {
+func (s *sessionMatrixFiles) List(context.Context, store.FileStorageBinding, string) (*store.SessionFilePage, error) {
 	s.calls++
-	return &store.BotFilePage{Entries: []store.BotFileEntry{{Path: "result.txt", Kind: store.BotFileRegular, SizeBytes: 2}}}, nil
+	return &store.SessionFilePage{Entries: []store.SessionFileEntry{{Path: "result.txt", Kind: store.SessionFileRegular, SizeBytes: 2}}}, nil
 }
-func (s *sessionMatrixFiles) Stat(_ context.Context, _ store.FileStorageBinding, p string) (*store.BotFileEntry, error) {
+func (s *sessionMatrixFiles) Stat(_ context.Context, _ store.FileStorageBinding, p string) (*store.SessionFileEntry, error) {
 	s.calls++
 	if p != "result.txt" {
-		return nil, store.ErrBotNotFound
+		return nil, store.ErrSessionFileNotFound
 	}
-	return &store.BotFileEntry{Path: p, Kind: store.BotFileRegular, SizeBytes: int64(len(s.content))}, nil
+	return &store.SessionFileEntry{Path: p, Kind: store.SessionFileRegular, SizeBytes: int64(len(s.content))}, nil
 }
 
 // deniedBindingStore models the store-level authorization failure (for
@@ -32,7 +32,7 @@ func (s *sessionMatrixFiles) Stat(_ context.Context, _ store.FileStorageBinding,
 type deniedBindingStore struct{ *sessionFilesHTTPStore }
 
 func (deniedBindingStore) GetSessionFileBinding(context.Context, string) (*store.FileStorageBinding, error) {
-	return nil, store.ErrBotForbidden
+	return nil, store.ErrSessionFileForbidden
 }
 
 // Review item 2: team-scoped session files must not be readable by other team
@@ -112,7 +112,7 @@ type slugCheckingStore struct{ *sessionFilesHTTPStore }
 
 func (s slugCheckingStore) GetSessionFileBinding(ctx context.Context, id string) (*store.FileStorageBinding, error) {
 	if store.OrgSlugFromContext(ctx) == "" || store.TeamSlugFromContext(ctx) == "" {
-		return nil, store.ErrBotForbidden
+		return nil, store.ErrSessionFileForbidden
 	}
 	return s.sessionFilesHTTPStore.GetSessionFileBinding(ctx, id)
 }

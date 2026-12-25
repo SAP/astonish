@@ -68,7 +68,7 @@ func sessionMetadataEqual(md map[string]any) func(*sql.Selector) {
 }
 func validateSessionFileOwner(ctx context.Context, id, user string, scope store.FileResourceScope, b store.FileStorageBinding) error {
 	if err := b.Validate(); err != nil {
-		return store.ErrBotInvalid
+		return store.ErrSessionFileInvalid
 	}
 	org := store.OrgSlugFromContext(ctx)
 	owner := user
@@ -76,12 +76,12 @@ func validateSessionFileOwner(ctx context.Context, id, user string, scope store.
 		owner = store.TeamSlugFromContext(ctx)
 	}
 	if org == "" || owner == "" || b.OrgID != org || b.ResourceScope != scope || b.OwnerID != owner {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	// Released IDs are not rewritten. Legacy adapters retain their original
 	// session ID as the lookup key; ResourceID is only the binding identity.
 	if b.Adapter == store.SharedFilesV1 && b.ResourceID != id {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	return nil
 }
@@ -138,7 +138,7 @@ func (s *personalSessionStore) BindSessionFiles(ctx context.Context, id string, 
 		}
 		if old != nil {
 			if *old != b {
-				return nil, store.ErrBotConflict
+				return nil, store.ErrSessionFileConflict
 			}
 			return old, nil
 		}
@@ -155,7 +155,7 @@ func (s *personalSessionStore) BindSessionFiles(ctx context.Context, id string, 
 			return b.Clone(), nil
 		}
 	}
-	return nil, store.ErrBotConflict
+	return nil, store.ErrSessionFileConflict
 }
 func (s *teamSessionStore) BindSessionFiles(ctx context.Context, id string, b store.FileStorageBinding) (*store.FileStorageBinding, error) {
 	for attempt := 0; attempt < 8; attempt++ {
@@ -172,7 +172,7 @@ func (s *teamSessionStore) BindSessionFiles(ctx context.Context, id string, b st
 		}
 		if old != nil {
 			if *old != b {
-				return nil, store.ErrBotConflict
+				return nil, store.ErrSessionFileConflict
 			}
 			return old, nil
 		}
@@ -189,5 +189,5 @@ func (s *teamSessionStore) BindSessionFiles(ctx context.Context, id string, b st
 			return b.Clone(), nil
 		}
 	}
-	return nil, store.ErrBotConflict
+	return nil, store.ErrSessionFileConflict
 }

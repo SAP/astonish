@@ -55,6 +55,10 @@ type HeadlessRunConfig struct {
 	DebugMode    bool
 }
 
+// BotRoutineFunc delivers a routine instruction to a Bot's Orchestrator and
+// returns a short status line. Injected by the daemon to avoid import cycles.
+type BotRoutineFunc func(ctx context.Context, job *Job) (string, error)
+
 // Executor runs scheduled jobs. It uses an injected headless runner for routine
 // mode and the shared ChatAgent for adaptive mode.
 type Executor struct {
@@ -76,9 +80,9 @@ type Executor struct {
 	// FleetPoll is the function to call for fleet_poll mode execution.
 	// Injected by the daemon to avoid import cycles.
 	FleetPoll FleetPollFunc
-	// BotTrigger admits a persisted scheduled occurrence, never executes it.
-	// Nil fails closed. Production daemon composition is not installed here.
-	BotTrigger BotTriggerFunc
+	// BotRoutine delivers a bot_routine job to its Bot's Orchestrator.
+	// Nil fails closed.
+	BotRoutine BotRoutineFunc
 	// FlowResolver resolves a flow name to raw YAML from the platform store.
 	// When set (platform mode), routine jobs use this instead of filesystem resolution.
 	// When nil (personal mode), resolveFlowPath() is used as the fallback.
@@ -117,8 +121,11 @@ func (e *Executor) Execute(ctx context.Context, job *Job) (string, error) {
 		result, err = e.executeAdaptive(ctx, job)
 	case ModeFleetPoll:
 		result, err = e.executeFleetPoll(ctx, job)
-	case ModeBotTrigger:
-		result, err = e.executeBotTrigger(ctx, job)
+	case ModeBotRoutine:
+		if e.BotRoutine == nil {
+			return "", fmt.Errorf("bot routine %q: Bots are not available", job.Name)
+		}
+		result, err = e.BotRoutine(ctx, job)
 	default:
 		return "", fmt.Errorf("unknown job mode: %s", job.Mode)
 	}

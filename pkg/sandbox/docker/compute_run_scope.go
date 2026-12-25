@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/sandbox"
-	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 )
 
@@ -518,47 +517,6 @@ func (db *DockerBackend) DestroyComputeRun(ctx context.Context, id string, token
 	return nil // shared files and overlay volume are deliberately retained
 }
 
-// VerifyBotComputeSubmissionAbsent observes, never deletes. It holds the same
-// session lock as AcquireComputeRun, so no submission for this session can be
-// in flight. Any canonically named container, any container carrying this exact
-// reservation's labels, or a live in-memory incarnation is presence.
-func (db *DockerBackend) VerifyBotComputeSubmissionAbsent(ctx context.Context, r store.BotExecutorReservation, intent store.BotExecutorSubmissionIntent) error {
-	id := r.CanonicalSessionID
-	if id == "" || intent.Backend != "docker" || intent.BotID != r.BotID || intent.ResourceName != containerName(id) || intent.DeploymentLocator != db.executorDeployment() {
-		return errors.New("sandbox/docker: submission intent does not match this deployment")
-	}
-	unlock, err := db.lockSession(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if run := db.computeRun(id); run != nil {
-		run.mu.Lock()
-		live := uuid.UUID(run.token.Incarnation) == intent.Incarnation && !run.destroyed
-		run.mu.Unlock()
-		if live {
-			return errors.New("sandbox/docker: uncertain submission has a live incarnation")
-		}
-	}
-	if _, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{.Id}}", containerName(id)); err == nil {
-		return errors.New("sandbox/docker: canonical compute container exists")
-	} else if !isDockerNotFoundError(err) {
-		return err
-	}
-	labels := sandbox.BotExecutorLabels(r)
-	args := []string{"ps", "-a", "-q", "--no-trunc"}
-	for _, k := range []string{"astonish.io/bot-executor-generation", "astonish.io/bot-executor-fence", "astonish.io/bot-executor-reservation"} {
-		args = append(args, "--filter", "label="+k+"="+labels[k])
-	}
-	out, err := runDocker(ctx, db.cfg.ContainerRuntimePath, args...)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(string(out)) != "" {
-		return errors.New("sandbox/docker: container for uncertain reservation exists")
-	}
-	return nil
-}
 func (db *DockerBackend) StopComputeRun(ctx context.Context, id string, token sandbox.ComputeRunToken) error {
 	unlock, err := db.lockSession(ctx, id)
 	if err != nil {

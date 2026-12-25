@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+
 	"github.com/SAP/astonish/pkg/email"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"

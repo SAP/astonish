@@ -16,26 +16,6 @@ func PureDeclarationSource(t tool.Tool) (tool.Tool, bool) {
 		if t != nil {
 			return t.Tool, true
 		}
-	case *botProposalCapture:
-		if t != nil {
-			return t.proposalCaptureRunnable, true
-		}
-	case *botDiscoveryTool:
-		if t != nil {
-			return t.proposalCaptureRunnable, true
-		}
-	case *botEmployeeChatTool:
-		if t != nil {
-			return t.proposalCaptureRunnable, true
-		}
-	case *botEmployeeArtifactInspectionTool:
-		if t != nil {
-			return t.proposalCaptureRunnable, true
-		}
-	case *botSelfFilesTool:
-		if t != nil {
-			return t.proposalCaptureRunnable, true
-		}
 	}
 	return nil, false
 }

@@ -116,6 +116,9 @@ func CheckAssign(run *Run, role RoleID, ids []string) *RuleError {
 		if it == nil {
 			return board("unknown item %q", id)
 		}
+		if it.External != nil {
+			return board("%s is handled by %s", it.ID, it.External.label())
+		}
 		switch it.Status {
 		case ItemOpen, ItemBlocked:
 		default:
@@ -224,6 +227,11 @@ func CheckDeliver(run *Run) *RuleError {
 	for _, h := range run.Handoffs {
 		if h.Status == HandoffPending || h.Status == HandoffRunning {
 			return board("%s to %s is not finished", h.ID, p.RoleName(h.Role))
+		}
+	}
+	for _, it := range run.Items {
+		if it.External != nil && !it.Status.Closed() {
+			return board("%s waits for %s; cancel it or wait for the reply", it.ID, it.External.label())
 		}
 	}
 	idx := -1

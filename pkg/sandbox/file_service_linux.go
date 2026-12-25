@@ -3,7 +3,6 @@
 package sandbox
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
@@ -396,63 +395,8 @@ func runFileServiceEngine(g FileServiceGrant, r *fileServiceRoots, input io.Read
 		return json.NewEncoder(output).Encode(map[string]bool{"ready": true})
 	}
 	switch g.Domain {
-	case FileServicePublic, FileServiceContent:
+	case FileServicePublic:
 		return runBotHomeFilesWithPolicy(r.public, r.private, input, output, r.policy)
-	case FileServiceWorkspace:
-		return RunBotHomeWorkspace(r.private, input, output)
-	case FileServiceArchive:
-		if g.Operation == "purge" {
-			in := bufio.NewReader(input)
-			if _, err := in.ReadSlice('\n'); err != nil {
-				return err
-			}
-			if err := fileServiceEngineReady(output, nil); err != nil {
-				return err
-			}
-			decision, err := in.ReadSlice('\n')
-			if err != nil {
-				return err
-			}
-			if string(decision) != "commit\n" {
-				return ErrFileServiceDenied
-			}
-			marker, err := homeOpen(r.control, "deleted", unix.O_WRONLY|unix.O_CREAT, 0600)
-			if err != nil {
-				return err
-			}
-			if _, err := homeStat(marker, true); err != nil {
-				marker.Close()
-				return err
-			}
-			err = errors.Join(marker.Sync(), marker.Close(), r.control.Sync())
-			if err != nil {
-				return err
-			}
-			for _, root := range []*os.File{r.public, r.private} {
-				entries, err := root.ReadDir(-1)
-				if err != nil {
-					return err
-				}
-				if len(entries) > 8192 {
-					return errors.New("resource directory quota")
-				}
-				for _, entry := range entries {
-					if entry.IsDir() {
-						err = workspaceRemoveTree(root, entry.Name())
-					} else {
-						err = unix.Unlinkat(int(root.Fd()), entry.Name(), 0)
-					}
-					if err != nil {
-						return err
-					}
-				}
-				if err := root.Sync(); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		return runBotHomeArchiveWithPolicy(r.public, r.private, input, output, false, r.policy)
 	default:
 		return ErrFileServiceDenied
 	}

@@ -3,11 +3,12 @@ package tools
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"path"
+
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/common"
 	"google.golang.org/adk/tool"
-	"io"
-	"path"
 )
 
 // --- browser_start_recording ---

@@ -4,31 +4,6 @@ A comprehensive guide to Astonish's test suite — what exists, why it exists, a
 
 ---
 
-## Persisted Bot intake browser acceptance
-
-Build the SPA with `cd web && npm run build`, then from the repository root run:
-
-```bash
-ASTONISH_BOT_BROWSER_ACCEPTANCE=1 go test ./pkg/api \
-  -run '^(TestBotWorkspaceBrowserAcceptance|TestBotUnfinishedIntakeHTTPAcceptance)$' \
-  -count=1 -timeout=8m
-```
-
-Set `ASTONISH_BOT_BROWSER_PATH` if Chromium is not auto-discovered. This opt-in
-fails rather than skips when the built SPA or browser is missing. The browser
-uses real scoped Bot HTTP handlers and temporary SQLite, with controlled auth
-and readiness (no external provider or daemon worker).
-
-The workspace acceptance enters incomplete blank/persona and Chat-promotion
-forms, presses Escape, checks the persisted owner/scope/content via HTTP,
-reloads, and verifies Resume intake restores exact values. Cancel alone retains
-the saved copy; explicit Discard removes it, remains absent after another reload,
-and leaves the Bot list unchanged. Browser local storage contains only the
-scoped ID/scope pointer. Existing reviewed creation, promotion, exact approval,
-source-Chat preservation, and workspace coverage remain in the same sequence.
-The companion HTTP acceptance covers cross-owner/scope access, mutation races,
-and reopen persistence; these are not claimed as browser account-switch tests.
-
 ## Quick Reference
 
 ```bash
@@ -60,45 +35,18 @@ cd web && npm run test:coverage
 
 Build runs `python3 tests/testtiers/runner.py fast --count 1 --coverage coverage.out --report test-tier-results.json` on pull requests (including `goadk_migration`) and non-main pushes. Main pushes run the full untagged suite in the parallel `full-go-tests` job: `scripts/ci-go-test-shard.sh <shard> -v -timeout=20m -coverprofile=coverage.out -skip <physical Docker roots>` per shard, where `pkg/daemon`, `pkg/api` and `pkg/launcher` are split by top-level test name and `rest` runs every other package (each test runs in exactly one shard; physical Docker journeys are skipped because the runner has no Docker daemon). Plain `go test ./...` and `make test` / `make test-unit` remain full untagged execution.
 
-Fast is the exact complement of `tests/testtiers/manifest.json`, initially 105 package-qualified controlled roots across four packages. Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
+Fast is the exact complement of `tests/testtiers/manifest.json`, currently a small set of package-qualified controlled roots (managed Chat sandbox, session-file storage and Code plan journeys). Classification follows composed behavior (controlled HTTP + SQLite + worker/model journeys or process restart), not a duration cutoff, all HTTP tests, or broad test-name prefixes. Mixed files, shared helpers, existing assertions and narrow security/codec/guard and isolated-evidence contracts stay intact. Adding or renaming a controlled root requires updating its exact package/test/source/rationale entry; stale discovery and runtime execution of excluded roots fail closed.
 
 ```bash
 python3 -m unittest discover -s tests/testtiers -p '*_test.py'
 python3 tests/testtiers/runner.py controlled --list  # Validate/discover, no execution
-python3 tests/testtiers/runner.py controlled --package ./pkg/daemon \
-  --run '^TestBotAgentScheduleHTTPAcceptance$' --count 1 --report /tmp/controlled.json
+python3 tests/testtiers/runner.py controlled --package ./pkg/api \
+  --run '^TestSessionFileStorageHTTPAcceptance$' --count 1 --report /tmp/controlled.json
 ```
 
 `make test-pr` also runs selector self-tests and frontend Vitest. `make test-controlled` runs all complementary controlled journeys; use full `make test` when full untagged coverage is needed. Existing `integration`, `e2e` and `pty` infrastructure tags/targets remain separate and unchanged.
 
 This intentionally reduces pre-merge integration coverage. New integration/E2E scheduling and mandatory pre-merge controlled-integration enforcement are deferred. A green review Build is **not full integration acceptance**. Uploaded `go-test-fast-evidence` contains fast-tier coverage and the selection/execution report only; `go-test-full-evidence-<shard>` artifacts on main contain that shard's untagged coverage and no tier report. Failure uploads can be partial; inspect report success and errors, not just artifact existence. Neither artifact proves real-provider, tagged infrastructure, browser or PTY acceptance. Runtime improvement must be measured; no under-five-minute promise is made.
-
-### Bot lifecycle and learning acceptance boundaries
-
-The selector pins the original 105 `(package, root, source)` identities plus six
-existing extensions and six explicit lifecycle/learning/reclamation extensions
-(117 roots total). Never derive the pinned fixture set from the live manifest.
-New roots require exact package/source/rationale registration in both manifest and
-explicit extension fixture; missing/replaced/duplicate/unregistered roots fail
-closed. Raw root and descendant run/pass events, with no skips/failures, establish
-controlled execution; listing or regex matches do not.
-
-The six additions cover restarted terminal cleanup, causal HTTP corrections,
-affected whole-file correction, paged reopened Chat recall, deleted refill cursors
-with a started worker, and memory rewrite/rollback reclamation. These use controlled
-providers and local SQLite, not real Docker, PostgreSQL, Kubernetes or paid models.
-
-Physical opt-in roots remain separate, not controlled-tier substitutes. Select an
-**existing local** `ASTONISH_SANDBOX_IMAGE` and an **absolute existing**
-`ASTONISH_BOT_HOME_TEST_LAYERS`, then enable `ASTONISH_TEST_DOCKER=1` (and
-`ASTONISH_TEST_TASK_WORKSPACE=1` for Task coverage) for the daemon/launcher Docker
-acceptance roots. No image pulls, infrastructure provisioning or paid providers
-are authorized. Require immutable container teardown and owned-helper absence,
-not a skipped test. When these explicit physical prerequisites are absent, Docker
-certification is blocked; controlled tests cannot certify it. Kubernetes fake-client
-contracts are not live-cluster proof. Live Kubernetes/PostgreSQL, power-loss and
-paid-model adherence require separate evidence. Frontend tests/typecheck/build are
-unchanged-surface regression checks, not lifecycle proof.
 
 ### Preparation, scheduling and timing evidence
 

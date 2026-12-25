@@ -17,10 +17,6 @@ const (
 	FieldID = "id"
 	// FieldUserID holds the string denoting the user_id field in the database.
 	FieldUserID = "user_id"
-	// FieldBotID holds the string denoting the bot_id field in the database.
-	FieldBotID = "bot_id"
-	// FieldBotRunID holds the string denoting the bot_run_id field in the database.
-	FieldBotRunID = "bot_run_id"
 	// FieldPurpose holds the string denoting the purpose field in the database.
 	FieldPurpose = "purpose"
 	// FieldRetention holds the string denoting the retention field in the database.
@@ -77,8 +73,6 @@ const (
 var Columns = []string{
 	FieldID,
 	FieldUserID,
-	FieldBotID,
-	FieldBotRunID,
 	FieldPurpose,
 	FieldRetention,
 	FieldTitle,
@@ -139,9 +133,8 @@ const DefaultPurpose = PurposeChat
 
 // Purpose values.
 const (
-	PurposeChat    Purpose = "chat"
-	PurposeBotHome Purpose = "bot_home"
-	PurposeBotRun  Purpose = "bot_run"
+	PurposeChat Purpose = "chat"
+	PurposeBot  Purpose = "bot"
 )
 
 func (pu Purpose) String() string {
@@ -151,7 +144,7 @@ func (pu Purpose) String() string {
 // PurposeValidator is a validator for the "purpose" field enum values. It is called by the builders before save.
 func PurposeValidator(pu Purpose) error {
 	switch pu {
-	case PurposeChat, PurposeBotHome, PurposeBotRun:
+	case PurposeChat, PurposeBot:
 		return nil
 	default:
 		return fmt.Errorf("session: invalid enum value for purpose field: %q", pu)
@@ -167,7 +160,6 @@ const DefaultRetention = RetentionStandard
 // Retention values.
 const (
 	RetentionStandard Retention = "standard"
-	RetentionBot      Retention = "bot"
 )
 
 func (r Retention) String() string {
@@ -177,7 +169,7 @@ func (r Retention) String() string {
 // RetentionValidator is a validator for the "retention" field enum values. It is called by the builders before save.
 func RetentionValidator(r Retention) error {
 	switch r {
-	case RetentionStandard, RetentionBot:
+	case RetentionStandard:
 		return nil
 	default:
 		return fmt.Errorf("session: invalid enum value for retention field: %q", r)
@@ -195,16 +187,6 @@ func ByID(opts ...sql.OrderTermOption) OrderOption {
 // ByUserID orders the results by the user_id field.
 func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserID, opts...).ToFunc()
-}
-
-// ByBotID orders the results by the bot_id field.
-func ByBotID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldBotID, opts...).ToFunc()
-}
-
-// ByBotRunID orders the results by the bot_run_id field.
-func ByBotRunID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldBotRunID, opts...).ToFunc()
 }
 
 // ByPurpose orders the results by the purpose field.

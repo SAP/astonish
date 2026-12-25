@@ -89,6 +89,9 @@ func (s *testSchedulerStore) toStoreJob(j *scheduler.Job) *store.ScheduledJob {
 			Flow:         j.Payload.Flow,
 			Params:       j.Payload.Params,
 			Instructions: j.Payload.Instructions,
+			BotID:        j.Payload.BotID,
+			BotScope:     j.Payload.BotScope,
+			BotRoutineID: j.Payload.BotRoutineID,
 		},
 		Delivery: store.JobDelivery{
 			Channel:   j.Delivery.Channel,

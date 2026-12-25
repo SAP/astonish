@@ -1,8 +1,9 @@
 package launcher
 
 import (
-	"github.com/SAP/astonish/pkg/client"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/client"
 )
 
 func TestDelegationPendingDoesNotDuplicateTerminalLifecycle(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"charm.land/lipgloss/v2"
 	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/common"
@@ -19,6 +18,7 @@ import (
 	"github.com/SAP/astonish/pkg/mcp"
 	"github.com/SAP/astonish/pkg/mcpstore"
 	"github.com/SAP/astonish/pkg/tools"
+	"github.com/charmbracelet/huh"
 	"google.golang.org/adk/session"
 	"google.golang.org/adk/tool"
 	"google.golang.org/genai"

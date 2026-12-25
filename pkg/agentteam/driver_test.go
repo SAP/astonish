@@ -313,3 +313,57 @@ func TestOrchTurnInputsConsumedOnlyAtEnd(t *testing.T) {
 		t.Fatalf("status %s, want waiting_user", got.Status)
 	}
 }
+
+// TestDriverOrchWhileWorkingAnswersDuringRoleTurn proves that with
+// OrchWhileWorking the Orchestrator answers new user input while a role
+// turn is still running, and that the role's result is still applied.
+func TestDriverOrchWhileWorkingAnswersDuringRoleTurn(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &memStore{}
+	run := process.NewRun(p, "r1", "research", "request", nil, "f", time.Now())
+	s.put(t, run)
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "research", Owner: "generalist"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "generalist", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	release := make(chan struct{})
+	var answeredWhileWorking atomic.Bool
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		// The user writes while the role works.
+		_, _ = Update(ctx, s, "m", func(r *process.Run) (bool, error) { return r.Input("how is it going?") == nil, nil })
+		<-release
+		return doneReport(s, spec)
+	}
+	h.orch = func(spec TurnSpec) TurnResult {
+		cur := s.run(t)
+		if len(cur.Inbox) > 0 && cur.Handoffs[0].Status == process.HandoffRunning {
+			answeredWhileWorking.Store(true)
+			close(release)
+		}
+		return TurnResult{}
+	}
+	team := newTeam(s, h)
+	team.Config.OrchWhileWorking = true
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("driver did not finish")
+	}
+	if !answeredWhileWorking.Load() {
+		t.Fatal("the Orchestrator did not answer while the role worked")
+	}
+	if got := s.run(t).Handoffs[0].Status; got != process.HandoffDone {
+		t.Fatalf("handoff %s", got)
+	}
+}

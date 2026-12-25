@@ -85,7 +85,7 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 				return nil, err
 			}
 			meta = nil
-		} else if meta.Workspace == nil && meta.BotHome == nil && !meta.CleanupPending {
+		} else if meta.Workspace == nil && !meta.CleanupPending {
 			// A Chat compute created before shared storage keeps its overlay
 			// (installed packages, files outside /workspace) and gains the
 			// shared workspace mounted over it.
@@ -186,32 +186,6 @@ func (db *DockerBackend) createSessionLocked(ctx context.Context, spec sandbox.S
 	if err := db.validateSessionWorkspace(ctx, spec); err != nil {
 		return nil, err
 	}
-	admission, err := db.lockBotHomeAdmission(ctx, spec.BotHome, true)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		resultErr = errors.Join(resultErr, releaseBotHomeAdmission(admission))
-		if resultErr != nil {
-			result = nil
-		}
-	}()
-	if err := db.validateBotHome(ctx, spec.BotHome); err != nil {
-		return nil, err
-	}
-	if spec.BotHome != nil {
-		if err := db.rejectHomeArchiveAttachment(ctx, spec.BotHome); err != nil {
-			return nil, err
-		}
-		if spec.UserID != "" && spec.UserID != spec.BotHome.Scope.UserID {
-			return nil, fmt.Errorf("sandbox/docker: bot home user mismatch")
-		}
-		if state != sandbox.SessionStateGone {
-			if err := db.validateBotHomeContainer(ctx, spec.SessionID, spec.BotHome); err != nil {
-				return nil, err
-			}
-		}
-	}
 	if spec.Env != nil {
 		// Refresh authorized credentials in memory, but an idempotent request does
 		// not change the existing container's launch environment or required keys.
@@ -288,23 +262,7 @@ func (db *DockerBackend) StartSession(ctx context.Context, sessionID string) (re
 	if err != nil {
 		return err
 	}
-	if meta != nil && meta.BotHome != nil {
-		admission, err := db.lockBotHomeAdmission(ctx, meta.BotHome, true)
-		if err != nil {
-			return err
-		}
-		defer func() { resultErr = errors.Join(resultErr, releaseBotHomeAdmission(admission)) }()
-		if err := db.rejectHomeArchiveAttachment(ctx, meta.BotHome); err != nil {
-			return err
-		}
-		if err := db.validateBotHomeContainer(ctx, sessionID, meta.BotHome); err != nil {
-			return err
-		}
-	} else if err := db.validateLegacySessionMounts(ctx, sessionID, meta != nil && meta.Workspace != nil); err != nil {
-		// Missing recovery metadata must not turn a retained container into an
-		// ordinary start that bypasses the exact-Home admission protocol.
-		return err
-	}
+
 	if meta != nil && meta.Workspace != nil {
 		if err := db.validateSessionWorkspaceContainer(ctx, sessionID, meta.Workspace); err != nil {
 			return err
@@ -374,38 +332,10 @@ func (db *DockerBackend) destroySessionLocked(ctx context.Context, sessionID, co
 	if err := db.removeOverlayVolume(ctx, sessionID); err != nil {
 		return err
 	}
-	// Keep a discoverable receipt across registry deletion. Removing the entire
-	// recovery directory first loses attribution if the process stops or SQL fails.
-	m, err := db.readSessionMetadata(sessionID)
-	if err != nil {
-		return err
-	}
-	if m != nil && m.BotHome != nil && db.cfg.Sessions != nil {
-		m.CleanupPending = true // container and overlay have already been removed
-		if err := db.writeSessionMetadata(m); err != nil {
-			return err
-		}
-		// Delete payload first while keeping the sidecar discoverable. A partial
-		// RemoveAll must not erase attribution before private bytes are gone.
-		entries, err := os.ReadDir(db.upperPath(sessionID))
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if entry.Name() != dockerSessionMetadataFile {
-				if err := os.RemoveAll(filepath.Join(db.upperPath(sessionID), entry.Name())); err != nil {
-					return err
-				}
-			}
-		}
-		if err := db.cfg.Sessions.Remove(sessionID); err != nil {
-			return err
-		}
-	}
 	if err := os.RemoveAll(db.upperPath(sessionID)); err != nil {
 		return err
 	}
-	if db.cfg.Sessions != nil && (m == nil || m.BotHome == nil) {
+	if db.cfg.Sessions != nil {
 		if err := db.cfg.Sessions.Remove(sessionID); err != nil {
 			return err
 		}
@@ -510,10 +440,6 @@ func (db *DockerBackend) ListSessions(ctx context.Context, filter sandbox.Sessio
 	}
 	return sessions, nil
 }
-
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
 
 // dockerPSEntry is the JSON shape of `docker ps --format "{{json .}}"`.
 // Only the fields we use are decoded; Docker may emit additional fields.
@@ -691,17 +617,6 @@ func (db *DockerBackend) dockerRunArgs(spec sandbox.SessionSpec, cname, layerCha
 	}
 	for k, v := range spec.Env {
 		args = append(args, eqFlag("--env", k+"="+v))
-	}
-	if spec.BotHome != nil {
-		subpath, err := db.botStorage.PublicSubpath(spec.BotHome)
-		if err != nil {
-			panic("validated Bot Home binding required: " + err.Error())
-		}
-		args = append(args, eqFlag("--label", botHomeScopeLabel+"="+spec.BotHome.Scope.Key()), eqFlag("--mount", "type=volume,source="+db.botStorage.Volume+",target="+botHomeMount+",volume-subpath="+subpath+",volume-nocopy"), eqFlag("--env", "HOME=/root"),
-			// The canonical entrypoint binds the retained Bot files at the
-			// composed /workspace (and its supervised public view) only when
-			// told one exists. /root (HOME) stays in the overlay upper layer.
-			eqFlag("--env", "ASTONISH_BOT_HOME=1"))
 	}
 	for k, v := range db.cfg.Labels {
 		args = append(args, eqFlag("--label", k+"="+v))
@@ -899,7 +814,7 @@ type sessionEnvKey struct {
 	sessionID string
 }
 
-var sessionLaunchEnvs sync.Map // secrets are memory-only, never serialized
+var sessionLaunchEnvs sync.Map
 
 func (db *DockerBackend) lockSession(ctx context.Context, id string) (func(), error) {
 	if err := ctx.Err(); err != nil {
@@ -972,7 +887,6 @@ const dockerSessionMetadataVersion = 1
 type dockerSessionMetadata struct {
 	Workspace      *sandbox.SessionWorkspace `json:"workspace,omitempty"`
 	CleanupPending bool                      `json:"cleanup_pending,omitempty"`
-	BotHome        *sandbox.BotHomeBinding   `json:"bot_home,omitempty"`
 	Version        int                       `json:"version"`
 	SessionID      string                    `json:"session_id"`
 	Type           sandbox.SessionType       `json:"type"`
@@ -998,7 +912,7 @@ func cloneEnv(env map[string]string) map[string]string {
 	return copy
 }
 func newDockerSessionMetadata(spec sandbox.SessionSpec) *dockerSessionMetadata {
-	m := &dockerSessionMetadata{Workspace: cloneWorkspace(spec.Workspace), BotHome: spec.BotHome.Clone(), Version: dockerSessionMetadataVersion, SessionID: spec.SessionID, Type: spec.Type, UserID: spec.UserID, OrgSlug: spec.OrgSlug, TeamSlug: spec.TeamSlug, TemplateID: spec.TemplateID, LayerChain: append([]string(nil), spec.LayerChain...), Image: spec.Image, Labels: cloneEnv(spec.Labels), Limits: spec.Limits}
+	m := &dockerSessionMetadata{Workspace: cloneWorkspace(spec.Workspace), Version: dockerSessionMetadataVersion, SessionID: spec.SessionID, Type: spec.Type, UserID: spec.UserID, OrgSlug: spec.OrgSlug, TeamSlug: spec.TeamSlug, TemplateID: spec.TemplateID, LayerChain: append([]string(nil), spec.LayerChain...), Image: spec.Image, Labels: cloneEnv(spec.Labels), Limits: spec.Limits}
 	for key := range spec.Env {
 		m.EnvKeys = append(m.EnvKeys, key)
 	}
@@ -1026,7 +940,7 @@ func (db *DockerBackend) readSessionMetadata(id string) (*dockerSessionMetadata,
 		return nil, fmt.Errorf("sandbox/docker: recovery metadata names session %q, not %s; storage retained", m.SessionID, id)
 	}
 	if m.Version != dockerSessionMetadataVersion || m.SessionID == "" || m.TemplateID == "" || len(m.LayerChain) == 0 || m.Image == "" {
-		if m.BotHome != nil || (m.Type != "" && m.Type != sandbox.SessionTypeChat) {
+		if m.Type != "" && m.Type != sandbox.SessionTypeChat {
 			return nil, fmt.Errorf("sandbox/docker: incomplete recovery metadata for non-Chat session %s; storage retained", id)
 		}
 		return nil, fmt.Errorf("%w: required fields missing for %s", errCorruptRecoveryMetadata, id)
@@ -1068,9 +982,6 @@ func (db *DockerBackend) recoverySpec(m *dockerSessionMetadata, current sandbox.
 	if current.Workspace != nil && (m.Workspace == nil || *current.Workspace != *m.Workspace) {
 		return current, fmt.Errorf("sandbox/docker: recovery workspace mismatch; storage retained")
 	}
-	if (current.BotHome != nil || current.Type != "") && !current.BotHome.Equal(m.BotHome) {
-		return current, fmt.Errorf("sandbox/docker: recovery bot home mismatch; storage retained")
-	}
 	if (current.UserID != "" && m.UserID != "" && current.UserID != m.UserID) || (current.OrgSlug != "" && current.OrgSlug != m.OrgSlug) || (current.TeamSlug != "" && current.TeamSlug != m.TeamSlug) {
 		return current, fmt.Errorf("sandbox/docker: recovery identity mismatch; storage retained")
 	}
@@ -1087,15 +998,12 @@ func (db *DockerBackend) recoverySpec(m *dockerSessionMetadata, current sandbox.
 			}
 		}
 	}
-	return sandbox.SessionSpec{Workspace: cloneWorkspace(m.Workspace), BotHome: m.BotHome.Clone(), SessionID: m.SessionID, Type: m.Type, UserID: m.UserID, OrgSlug: m.OrgSlug, TeamSlug: m.TeamSlug, TemplateID: m.TemplateID, LayerChain: append([]string(nil), m.LayerChain...), Image: m.Image, Labels: cloneEnv(m.Labels), Limits: m.Limits, Env: env}, nil
+	return sandbox.SessionSpec{Workspace: cloneWorkspace(m.Workspace), SessionID: m.SessionID, Type: m.Type, UserID: m.UserID, OrgSlug: m.OrgSlug, TeamSlug: m.TeamSlug, TemplateID: m.TemplateID, LayerChain: append([]string(nil), m.LayerChain...), Image: m.Image, Labels: cloneEnv(m.Labels), Limits: m.Limits, Env: env}, nil
 }
 
 // Adopt structural legacy launch configuration from Docker without serializing
 // its environment. Image defaults are excluded when finding required env keys.
 func (db *DockerBackend) adoptContainerMetadata(ctx context.Context, current sandbox.SessionSpec, cname string) (*dockerSessionMetadata, error) {
-	if current.BotHome != nil {
-		return nil, fmt.Errorf("sandbox/docker: cannot adopt a bot home without recovery metadata; storage retained")
-	}
 	var info struct {
 		Config struct {
 			Image  string
@@ -1116,9 +1024,6 @@ func (db *DockerBackend) adoptContainerMetadata(ctx context.Context, current san
 		return nil, fmt.Errorf("sandbox/docker: cannot safely adopt legacy container configuration: %w", err)
 	}
 	labels := info.Config.Labels
-	if labels[botHomeScopeLabel] != "" {
-		return nil, fmt.Errorf("sandbox/docker: bot home recovery metadata missing; storage retained")
-	}
 	if labels["astonish.session_id"] != current.SessionID {
 		return nil, fmt.Errorf("sandbox/docker: legacy container identity mismatch")
 	}
@@ -1199,7 +1104,7 @@ func (db *DockerBackend) validateSessionWorkspace(ctx context.Context, spec sand
 	if err := w.Validate(); err != nil {
 		return err
 	}
-	if spec.BotHome != nil || db.botStorage == nil || w.Binding.BackendID != string(sandbox.BackendKindDocker) || w.Binding.StorageInstanceID != db.botStorage.StorageInstanceID || db.botStorage.Volume == "" || w.Binding.ResourceID != spec.SessionID {
+	if db.botStorage == nil || w.Binding.BackendID != string(sandbox.BackendKindDocker) || w.Binding.StorageInstanceID != db.botStorage.StorageInstanceID || db.botStorage.Volume == "" || w.Binding.ResourceID != spec.SessionID {
 		return fmt.Errorf("sandbox/docker: incompatible session workspace")
 	}
 	if _, exists := spec.Env["ASTONISH_SESSION_WORKSPACE"]; exists {
@@ -1272,30 +1177,11 @@ func (db *DockerBackend) validateSessionWorkspaceContainer(ctx context.Context, 
 	return nil
 }
 
-// Legacy starts need only deny managed mounts; no Engine API/subpath probe.
-// Inspect resolved mounts, preserving the historical resume command contract.
-func (db *DockerBackend) validateLegacySessionMounts(ctx context.Context, id string, sharedWorkspace bool) error {
-	raw, err := runDocker(ctx, db.cfg.ContainerRuntimePath, "inspect", "--format", "{{json .Mounts}}", containerName(id))
-	if err != nil {
-		return err
-	}
-	var mounts []struct{ Destination, Source, Name string }
-	if err := json.Unmarshal(raw, &mounts); err != nil {
-		return err
-	}
-	for _, m := range mounts {
-		if m.Destination == botHomeMount || m.Destination == botPrivateMount || (!sharedWorkspace && m.Destination == "/astonish/session-workspace") || (db.botStorage != nil && db.botStorage.Volume != "" && m.Name == db.botStorage.Volume && m.Destination != "/astonish/session-workspace") {
-			return fmt.Errorf("sandbox/docker: unexpected managed mount in legacy session")
-		}
-	}
-	return nil
-}
-
 // sharedChatSpec reports a Chat compute launch bound to shared session storage.
 // Only these launches may adopt or replace a retained overlay: Bot homes and
 // unbound legacy launches keep their exact fail-closed recovery contract.
 func sharedChatSpec(spec sandbox.SessionSpec) bool {
-	return spec.Workspace != nil && spec.BotHome == nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
+	return spec.Workspace != nil && (spec.Type == "" || spec.Type == sandbox.SessionTypeChat) && spec.Workspace.Binding.ResourceID == spec.SessionID
 }
 
 // errCorruptRecoveryMetadata marks recovery metadata whose content is proven
@@ -1306,7 +1192,7 @@ var errCorruptRecoveryMetadata = errors.New("sandbox/docker: corrupt recovery me
 // Overlays recorded for a Bot home or another session type are never deleted
 // through a Chat-shaped launch.
 func chatOwnedMetadata(m *dockerSessionMetadata, spec sandbox.SessionSpec) bool {
-	if m == nil || m.BotHome != nil || (m.Type != "" && m.Type != sandbox.SessionTypeChat) {
+	if m == nil || (m.Type != "" && m.Type != sandbox.SessionTypeChat) {
 		return false
 	}
 	owner := chatWorkspaceOwner(spec)
@@ -1335,9 +1221,6 @@ func (db *DockerBackend) registryChatOwned(spec sandbox.SessionSpec) (bool, erro
 	}
 	if rec == nil {
 		return true, nil
-	}
-	if rec.BotHomeBinding != nil {
-		return false, nil
 	}
 	if rec.CreatedBy != "" {
 		if spec.UserID != "" && spec.UserID != rec.CreatedBy {

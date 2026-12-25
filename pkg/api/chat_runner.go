@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SAP/astonish/pkg/question"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -15,13 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SAP/astonish/pkg/question"
+
 	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/docs/slides"
-	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/provider/streaming"
+	"github.com/SAP/astonish/pkg/provider/usage"
+	providerusage "github.com/SAP/astonish/pkg/provider/usage"
 	"github.com/SAP/astonish/pkg/sandbox/netpolicy"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
 	"github.com/SAP/astonish/pkg/store"
@@ -51,16 +52,19 @@ type ChatEvent struct {
 // ChatCompletion is execution evidence, independent of the transport's done event.
 // A final model answer is required; a tool result or closed stream is not success.
 type ChatCompletion struct {
-	FinalText       string
-	FinalEventID    string
-	Err             error
-	Blocked         bool
-	Final           bool
-	Usage           store.BotUsage
-	Report          store.BotReport
-	reportBodies    map[string]string
-	toolResponses   int64
-	pendingControls []botWorkPendingControl
+	FinalText    string
+	FinalEventID string
+	Err          error
+	Blocked      bool
+	Final        bool
+	Usage        ChatUsage
+}
+
+// ChatUsage is the settled token and tool-call accounting for one turn.
+type ChatUsage struct {
+	InputTokens  int64
+	OutputTokens int64
+	ToolCalls    int64
 }
 
 // ChatRunner manages a single background agent execution for a Studio chat session.
@@ -209,7 +213,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 		cr.completion.Err = errors.Join(cr.completion.Err, fmt.Errorf("model response: %s %s", event.ErrorCode, event.ErrorMessage))
 	}
 	if usage := event.UsageMetadata; usage != nil {
-		input, output := bot.ModelUsageTokens(usage)
+		input, output := providerusage.ModelUsageTokens(usage)
 		cr.completion.Usage.InputTokens += input
 		cr.completion.Usage.OutputTokens += output
 	}
@@ -233,8 +237,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 			text.WriteString(part.Text)
 		}
 		if part.FunctionResponse != nil {
-			observation := cr.observeBotToolOutcome(content.Role, part.FunctionResponse)
-			recoverableReadFailure := observation.Recoverable
+			recoverableReadFailure := false
 			result := part.FunctionResponse.Response
 			var state agent.ProgressiveResultState
 			switch value := result["state"].(type) {
@@ -245,7 +248,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 			}
 			// Native errors include policy, cancellation and shared-budget stops.
 			// Never turn those into source feedback, even with an access receipt.
-			if _, nativeError := result["error"].(error); (nativeError && !observation.KnownNonexecution) || (state != "" && state != agent.ProgressiveStateExecutionError) {
+			if _, nativeError := result["error"].(error); nativeError || (state != "" && state != agent.ProgressiveStateExecutionError) {
 				recoverableReadFailure = false
 			}
 			switch state {
@@ -253,7 +256,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				cr.completion.Blocked = true
 			case agent.ProgressiveStateExecutionError, agent.ProgressiveStateContextRequired, agent.ProgressiveStateContextStale:
 				if !recoverableReadFailure {
-					cr.completion.Err = errors.Join(cr.completion.Err, &botToolFeedbackError{cause: fmt.Errorf("tool did not complete: %s", state), recoverable: state == agent.ProgressiveStateExecutionError})
+					cr.completion.Err = errors.Join(cr.completion.Err, fmt.Errorf("tool did not complete: %s", state))
 				}
 			}
 			if failure, ok := result["error"]; !recoverableReadFailure && ok && failure != nil && failure != "" {
@@ -266,8 +269,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				} else {
 					toolErr = fmt.Errorf("tool execution failed: %v", failure)
 				}
-				_, nativeError := failure.(error)
-				cr.completion.Err = errors.Join(cr.completion.Err, &botToolFeedbackError{cause: toolErr, recoverable: !nativeError})
+				cr.completion.Err = errors.Join(cr.completion.Err, toolErr)
 			}
 		}
 	}
@@ -851,29 +853,6 @@ func (cr *ChatRunner) Run(
 	}
 
 	var plugins []*plugin.Plugin
-	if _, botRun := execution.BotRunIdentityFromContext(cr.ctx); botRun {
-		// ADK serializes callback errors into text-only tool responses. Observe
-		// policy evidence before that conversion, without recovering the error
-		// or overriding the normal tool callbacks/results. Ordinary Chat has no
-		// observer, and model/tool-supplied error text grants no policy identity.
-		observer, err := plugin.New(plugin.Config{
-			Name: "bot_policy_outcomes",
-			OnToolErrorCallback: func(_ adktool.Context, _ adktool.Tool, _ map[string]any, err error) (map[string]any, error) {
-				var policyErr *agent.BotPolicyError
-				_, budgetFailure := bot.BudgetFailureMessage(err)
-				if errors.As(err, &policyErr) || budgetFailure {
-					cr.recordRunError(err)
-				}
-				return nil, nil
-			},
-		})
-		if err != nil {
-			cr.recordRunError(err)
-			cr.emitEvent("error", map[string]any{"error": fmt.Sprintf("Failed to create policy observer: %v", err)})
-			return
-		}
-		plugins = append(plugins, observer)
-	}
 	rnr, err := runner.New(runner.Config{
 		AppName:        getAppNameFromContext(cr.ctx),
 		Agent:          adkAgent,
@@ -1206,19 +1185,12 @@ runLoop:
 		if runErr != nil {
 			cr.recordRunError(runErr)
 			lastRunErr = runErr
-			_, botRun := execution.BotRunIdentityFromContext(cr.ctx)
-			_, budgetFailure := bot.BudgetFailureMessage(runErr)
-			_, checkpointFailure := bot.CheckpointFailureMessage(runErr)
-			// Native typed stops are published once from the committed report.
-			// Text lookalikes retain ordinary sanitized Chat error signaling.
-			if !botRun || (!budgetFailure && !checkpointFailure) {
-				text := runErr.Error()
-				if shouldRetryTruncatedStream(runErr, hasContent) && cr.ctx.Err() == nil {
-					text = publicChatTruncatedStream
-				}
-				cr.emitEvent("error", map[string]any{"error": text})
-				persistRunError(cr.ctx, sessionService, cr.UserID, cr.SessionID, "", runErr)
+			text := runErr.Error()
+			if shouldRetryTruncatedStream(runErr, hasContent) && cr.ctx.Err() == nil {
+				text = publicChatTruncatedStream
 			}
+			cr.emitEvent("error", map[string]any{"error": text})
+			persistRunError(cr.ctx, sessionService, cr.UserID, cr.SessionID, "", runErr)
 			break
 		}
 
@@ -1246,9 +1218,6 @@ runLoop:
 					}
 					if !suppressAggregateText {
 						data := map[string]any{"text": part.Text, "invocationId": event.InvocationID}
-						if _, botRun := execution.BotRunIdentityFromContext(cr.ctx); botRun && !event.Partial {
-							data["sourceEventId"] = event.ID
-						}
 						cr.emitEvent("text", data)
 					}
 				}
@@ -1632,7 +1601,7 @@ func (cr *ChatRunner) emitUsage(event *session.Event) {
 	if event == nil || event.Partial || event.UsageMetadata == nil || agent.IsTurnContextEvent(event) {
 		return
 	}
-	input, output := bot.ModelUsageTokens(event.UsageMetadata)
+	input, output := usage.ModelUsageTokens(event.UsageMetadata)
 	cr.emitEvent("usage", map[string]any{
 		"input_tokens":  input,
 		"output_tokens": output,

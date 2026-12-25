@@ -1,206 +1,289 @@
-export type { BotOperationView } from './botOperationResult'
-import type { AttachmentPayload } from './studioChat'
+/**
+ * Bots API client.
+ *
+ * A Bot is an Employee (the lead agent of an agent-team run) living in a
+ * retained sandbox session, plus a team pack of specialists that grows from
+ * the conversation. Chat with the Employee uses ordinary Studio chat turns
+ * with app `astonish_bot` and the Bot's `sessionId`.
+ */
+import type { CodeFileEntry, CodeFileListing, CodeProcessRun, CodeSession } from './code'
 import { teamFetch } from './teamContext'
 
-export type BotScope = 'personal' | 'team'
-export const BotStatus = { Active: 'active', Paused: 'paused', Stopped: 'stopped', Deleted: 'deleted' } as const
-export type BotStatusValue = typeof BotStatus[keyof typeof BotStatus]
-export interface BotHomeBinding {
-  id: string; bot_id: string; scope: BotScope; backend: string; storage_key: string; revision: number
-}
-export interface Bot {
-  id: string; scope: BotScope; owner_id: string; name: string; status: BotStatusValue
-  revision: number; version: number; home_session_id: string; home: BotHomeBinding | null
-  created_at: string; updated_at: string; restore_until?: string; permanent_delete?: boolean
-  message_count?: number; home_updated_at?: string
-}
-export interface BotPersona { avatar?: string; language: string; timezone: string; soul: string; identity: string; user: string }
-export interface BotTrigger {
-  id: string; kind: 'manual' | 'cron' | 'hook' | 'webhook' | 'channel' | 'goal_deadline'
-  skill_id?: string; invocation?: string
-  instructions: string; enabled: boolean; catch_up_once: boolean; cron?: string; timezone?: string; hook_status?: string
-}
-export interface BotVersion {
-  bot_id: string; version: number; charter: string; persona: BotPersona
-  autonomy: { level: string; can_contact_people: boolean; can_publish: boolean; max_spend_per_run_minor: number; max_spend_per_month_minor: number }
-  budget: import('./botConfiguration').BotBudget
-  delivery: { notify: string; preferences: string; bindings: { id: string; channel: string; chat_id: string }[] | null }
-  triggers: BotTrigger[] | null
-}
-export interface BotEvidence { kind: 'observation' | 'owner_confirmation' | 'inference'; summary: string; source: string; observed_at: string; actor_id: string }
-export const BotQualityOutcome = { Preparing: 'preparing', Producing: 'producing', CandidateReady: 'candidate_ready', Reviewing: 'reviewing', RepairReady: 'repair_ready', Repairing: 'repairing', Accepted: 'accepted', Blocked: 'blocked', Interrupted: 'interrupted' } as const
-export const BotCriterionVerdict = { Satisfied: 'satisfied', Failed: 'failed', Unverified: 'unverified' } as const
-export const BotAssessmentMethod = { Mechanical: 'mechanical_observation', Model: 'model_assessment' } as const
-export interface BotCriterionAssessment {
-  criterion_id: string
-  verdict: typeof BotCriterionVerdict[keyof typeof BotCriterionVerdict]
-  method: typeof BotAssessmentMethod[keyof typeof BotAssessmentMethod]
-  evidence_refs: string[] | null
-  explanation: string
-}
-export interface BotQualityReport {
-  schema_version: number; work_revision: number; requirements_digest: string; candidate_digest?: string
-  outcome: typeof BotQualityOutcome[keyof typeof BotQualityOutcome]
-  criteria?: BotCriterionAssessment[] | null; repairs: number; limitations?: string[] | null
-}
-export const BotWorkProtocol = { LegacyAssessment: '', Agent: 'agent_led_v1' } as const
-export const WorkPhase = { Working: 'working', Finished: 'finished', Blocked: 'blocked', Interrupted: 'interrupted' } as const
-export const WorkDisposition = { Answered: 'answered', Complete: 'complete', Partial: 'partial', Blocked: 'blocked' } as const
-export const WorkItemStatus = { Pending: 'pending', Working: 'in_progress', Complete: 'completed', Blocked: 'blocked', Cancelled: 'cancelled' } as const
-export const WorkCheckStatus = { Returned: 'returned', Failed: 'failed', Interrupted: 'interrupted' } as const
-export const WorkCheckKind = { Feedback: 'model_feedback', Observation: 'mechanical_observation' } as const
-export const WorkContinuation = { Owner: 'owner_request', Schedule: 'existing_schedule', Approval: 'existing_approval' } as const
-export interface BotWorkProjection {
-  schema_version: number; protocol: string; bot_id: string; run_id: string; work_revision: number
-  phase: typeof WorkPhase[keyof typeof WorkPhase]; disposition?: typeof WorkDisposition[keyof typeof WorkDisposition]; candidate_digest?: string
-  items?: { id: string; summary: string; status: typeof WorkItemStatus[keyof typeof WorkItemStatus]; reason?: string; evidence_refs?: string[] }[]
-  remaining?: { id: string; source_run_id: string; work_item_id?: string; summary: string; reason: string; continuation: typeof WorkContinuation[keyof typeof WorkContinuation]; continuation_id?: string }[]
-  checks?: { id: string; call_id: string; kind: typeof WorkCheckKind[keyof typeof WorkCheckKind]; status: typeof WorkCheckStatus[keyof typeof WorkCheckStatus]; judgment: 'supported' | 'needs_work' | 'unverified'; summary: string; draft_digest: string; evidence_refs?: string[]; observed_at: string }[]
-}
-export function botWorkSummary(work?: BotWorkProjection): string {
-  if (!work) return 'No work result yet'
-  if (work.schema_version !== 1 || work.protocol !== BotWorkProtocol.Agent) return 'Work details unavailable'
-  if (work.disposition === WorkDisposition.Complete) return 'Completed by agent'
-  if (work.disposition === WorkDisposition.Answered) return 'Answer provided'
-  if (work.disposition === WorkDisposition.Partial) return 'Partial answer'
-  if (work.disposition === WorkDisposition.Blocked) return 'Blocked'
-  if (work.phase === WorkPhase.Interrupted) return 'Interrupted'
-  if (work.phase === WorkPhase.Blocked) return 'Blocked'
-  return work.phase === WorkPhase.Working ? 'Work in progress' : 'Work details unavailable'
-}
-export const BotEmployeeMessageOrigin = { Assessed: 'assessed', Fallback: 'fallback' } as const
-export const BotEmployeeMessageReason = { ResultNotVerified: 'result_not_verified' } as const
-export const BotRunDetailsKind = { Work: 'work', Quality: 'quality', Unavailable: 'unavailable', Empty: 'empty' } as const
-export type BotRunDetailsSource =
-  | { kind: typeof BotRunDetailsKind.Work; work: BotWorkProjection }
-  | { kind: typeof BotRunDetailsKind.Quality; quality?: BotQualityReport }
-  | { kind: typeof BotRunDetailsKind.Unavailable | typeof BotRunDetailsKind.Empty }
+/** Studio chat app name of every Bot turn and history read. */
+export const BOT_APP = 'astonish_bot'
 
-/** Shared latest/list/selected-run presentation selector; never upgrades unknown
- * or foreign work into a legacy assessment or changes ordered run-state facts. */
-export function botRunDetailsSource(run: BotRun): BotRunDetailsSource {
-  const work = run.work
-  if (work) {
-    if (work.bot_id !== run.bot_id || work.run_id !== run.id || work.schema_version !== 1) return { kind: BotRunDetailsKind.Unavailable }
-    if (work.protocol === BotWorkProtocol.Agent) return { kind: BotRunDetailsKind.Work, work }
-    if (work.protocol !== BotWorkProtocol.LegacyAssessment) return { kind: BotRunDetailsKind.Unavailable }
-    return { kind: BotRunDetailsKind.Quality, quality: run.report?.quality }
-  }
-  const employee = run.report?.employee_message
-  if (run.report?.quality || employee?.origin === BotEmployeeMessageOrigin.Assessed || employee?.origin === BotEmployeeMessageOrigin.Fallback && employee.reason === BotEmployeeMessageReason.ResultNotVerified) return { kind: BotRunDetailsKind.Quality, quality: run.report.quality }
-  return { kind: BotRunDetailsKind.Empty }
+const BOTS_API = '/api/studio/bots'
+
+export const BotScope = { Personal: 'personal', Team: 'team' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type BotScope = typeof BotScope[keyof typeof BotScope]
+
+export type BotStatus = 'active' | 'paused' | 'deleted'
+
+export interface BotTeamSummary {
+  status: string
+  open: number
+  waiting: number
+  working: number
+  reason?: string
 }
-export interface BotReport {
-  employee_message?: { origin: string; reason?: string }
-  summary: string; changed: BotEvidence[] | null; unchanged: BotEvidence[] | null; unverified: string[] | null; next_run_at?: string
-  quality?: BotQualityReport
-  skill?: import('./botSkills').BotSkillReceipt
+
+export interface BotView {
+  id: string
+  ownerId: string
+  name: string
+  description: string
+  sessionId: string
+  packId: string
+  status: BotStatus
+  avatar: string
+  pinned: boolean
+  createdAt: string
+  updatedAt: string
+  scope: BotScope
+  session?: CodeSession
+  team?: BotTeamSummary
+  roles?: string[]
 }
-export function botQualitySummary(q?: BotQualityReport): string {
-  if (!q) return 'Not assessed'
-  if (q.schema_version !== 1) return 'Assessment unavailable'
-  if (q.outcome !== BotQualityOutcome.Accepted || !q.criteria?.length || q.limitations?.length || q.criteria.some(c => c.verdict !== BotCriterionVerdict.Satisfied || !c.evidence_refs?.length || !Object.values(BotAssessmentMethod).includes(c.method))) return 'Requirements remain unmet or unverified'
-  return `Requirements checked · ${q.repairs} correction attempts. Model assessments are judgments, not guarantees.`
+
+export interface BotProposalRole {
+  id: string
+  name: string
+  description?: string
+  instructions?: string
+  toolGroups?: string[]
 }
-export interface BotRun {
-  progress?: import('./botProgress').BotProgressProjection
-  id: string; bot_id: string; session_id: string; version: number; trigger: string
-  status: 'queued' | 'running' | 'waiting_approval' | 'interrupted' | 'succeeded' | 'partial' | 'failed' | 'skipped' | 'cancelled'
-  created_at: string; started_at?: string; finished_at?: string; provider: string; model: string
-  work?: BotWorkProjection
-  report: BotReport
-  usage: { tool_calls: number; input_tokens: number; output_tokens: number; cost_micros?: number }
+
+export interface BotProposal {
+  id: string
+  role: BotProposalRole
+  status: 'pending' | 'approved' | 'rejected'
+  at: string
 }
-export interface BotApproval {
-  id: string; run_id: string; version: number; action_digest: string
-  action: Record<string, unknown>; status: 'pending' | 'approved' | 'denied' | 'expired' | 'revoked' | 'consumed'; expires_at: string
-  response?: { question_id: string; answer: string }
-  interaction?: { kind: 'chat_question'; question_id: string; payload: import('./questions').Question }
+
+export interface BotTeamEvent {
+  at: string
+  kind: string
+  ref?: string
+  status?: string
+  text?: string
 }
-export interface BotGoal { id: string; revision: number; title: string; description: string; completion_criteria: string; status: 'active' | 'completed'; due_at?: string; evidence: BotEvidence[] | null }
-export interface BotMemory { id?: string; snippet: string; path: string; category?: string; session_id?: string; created_at?: string }
-export interface BotActivity { sequence: number; kind: string; run_id?: string; created_at: string; payload: unknown }
-export interface BotTemplate { id: string; revision: number; definition: { schema_version: number; name: string; charter: string; language: string; suggested_goals: { title: string; description: string; completion_criteria: string }[] | null; suggested_schedules: { cron: string; timezone: string; instructions: string }[] | null } }
-export interface BotCreate { name: string; start_from_title?: boolean; idempotency_key: string; definition?: { charter: string; persona?: BotPersona } }
-export interface BotCarryover { summary: string; memories: { content: string; category: string }[]; goals: { title: string; completion_criteria: string }[]; artifacts: { title: string; content: string }[] }
-export interface BotPromotion { name: string; charter: string; idempotency_key: string; reviewed: boolean; reviewed_for_team: boolean; carryover: BotCarryover }
-export const BotErrorCode = { DeletionPending: 'deletion_pending' } as const
-export class BotAPIError extends Error {
-  code?: string
-  constructor(public status: number, message: string) {
+
+export interface BotTeamView {
+  run: CodeProcessRun | null
+  history: unknown[]
+  proposals: BotProposal[]
+  events: BotTeamEvent[]
+}
+
+export interface BotRoutineRun {
+  runAt: string
+  status: string
+  reason?: string
+}
+
+export interface BotRoutine {
+  id: string
+  jobId: string
+  name: string
+  instruction: string
+  whenText: string
+  cron: string
+  tz: string
+  paused: boolean
+  nextRun?: string
+  lastRun?: string
+  lastStatus?: string
+  history: BotRoutineRun[]
+  /** Results always go to the Bot's conversation; notify also sends them to linked channels. */
+  notify: boolean
+  /** Channel types to notify (empty: every linked channel). */
+  notifyChannels: string[]
+}
+
+export interface CreateBotRequest {
+  name: string
+  message: string
+  scope?: BotScope
+}
+
+export interface CreateBotResponse {
+  bot: BotView
+  session: string
+}
+
+export interface UpdateBotRequest {
+  name?: string
+  description?: string
+  avatar?: string
+  pinned?: boolean
+}
+
+/** Error from a Bots API call, carrying the HTTP status. */
+export class BotApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
     super(message)
+    this.name = 'BotApiError'
+    this.status = status
+  }
+}
+
+async function errorFrom(response: Response): Promise<Error> {
+  let message = ''
+  try {
+    const text = await response.text()
     try {
-      const body = JSON.parse(message) as { code?: string; error?: string }
-      if (typeof body.code === 'string') this.code = body.code
-      if (typeof body.error === 'string') this.message = body.error
-    } catch { /* Preserve plain-text errors. */ }
-  }
-}
-const segment = encodeURIComponent
-export function botURL(path = '', scope: BotScope = 'personal', query: Record<string, string> = {}) {
-  return `/api/studio/bots${path}?${new URLSearchParams({ ...query, scope })}`
-}
-async function request<T>(path: string, scope: BotScope, method = 'GET', body?: unknown, signal?: AbortSignal, query?: Record<string, string>): Promise<T> {
-  const response = await teamFetch(botURL(path, scope, query), { method, signal, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) })
-  if (!response.ok) throw new BotAPIError(response.status, (await response.text()).trim() || `Bot request failed (${response.status})`)
-  if (response.status === 204 || response.headers.get('Content-Length') === '0') return undefined as T
-  const text = await response.text()
-  return text ? JSON.parse(text) as T : undefined as T
-}
-export const listBots = (scope: BotScope, signal?: AbortSignal) => request<{ bots: Bot[] }>('', scope, 'GET', undefined, signal)
-export const getBot = (id: string, scope: BotScope, signal?: AbortSignal) => request<Bot>(`/${segment(id)}`, scope, 'GET', undefined, signal)
-export const getBotVersion = (id: string, version: number, scope: BotScope, signal?: AbortSignal) => request<BotVersion>(`/${segment(id)}/versions/${version}`, scope, 'GET', undefined, signal)
-export interface BotHomeSetupRequest { expected_revision: number }
-export const setupBotHome = (bot: Bot): Promise<Bot> => request<Bot>(`/${segment(bot.id)}/home`, bot.scope, 'POST', { expected_revision: bot.revision } satisfies BotHomeSetupRequest)
-export const createBot = (input: BotCreate) => request<Bot>('', 'personal', 'POST', input)
-export const promoteChatToBot = (session: string, draft: BotPromotion) => request<Bot>(`/promote-chat/${segment(session)}`, 'personal', 'POST', draft)
-export const getBotTemplate = (id: string, signal?: AbortSignal) => request<BotTemplate>(`/templates/${segment(id)}`, 'team', 'GET', undefined, signal)
-export const listBotTemplates = (signal?: AbortSignal) => request<{ templates: BotTemplate[] }>('/templates', 'team', 'GET', undefined, signal)
-export const forkBotTemplate = (template: BotTemplate, name: string, key: string) => request<Bot>(`/templates/${segment(template.id)}/fork`, 'team', 'POST', { template_revision: template.revision, name, idempotency_key: key })
-export const publishBotTemplate = (definition: BotTemplate['definition']) => request<BotTemplate>('/templates', 'team', 'POST', { expected_revision: 0, reviewed_for_team: true, definition })
-export interface BotPermanentDeleteRequest { expected_revision: number; confirm: true }
-export interface BotPermanentDeletePending { status: 'pending'; bot: Bot }
-export async function permanentDeleteBot(bot: Bot, signal?: AbortSignal): Promise<BotPermanentDeletePending | undefined> {
-  const response = await teamFetch(botURL(`/${segment(bot.id)}/permanent-delete`, bot.scope), { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_revision: bot.revision, confirm: true } satisfies BotPermanentDeleteRequest) })
-  if (!response.ok) throw new BotAPIError(response.status, (await response.text()).trim() || `Bot request failed (${response.status})`)
-  if (response.status === 204) return undefined
-  const result = await response.json() as BotPermanentDeletePending
-  if (response.status !== 202 || result.status !== 'pending' || result.bot?.id !== bot.id || result.bot?.scope !== bot.scope) throw new BotAPIError(response.status, 'Unexpected deletion response; completion has not been confirmed')
-  return result
-}
-export const botLifecycle = (bot: Bot, action: 'resume' | 'pause' | 'stop' | 'restore' | 'delete', reason: string) => request<Bot>(`/${segment(bot.id)}${action === 'delete' ? '' : `/${action}`}`, bot.scope, action === 'delete' ? 'DELETE' : 'POST', { expected_revision: bot.revision, reason })
-export const requestBotRun = (bot: Bot, instructions: string, key: string, attachments?: AttachmentPayload[]) => request<BotRun>(`/${segment(bot.id)}/runs`, bot.scope, 'POST', { version: bot.version, instructions, idempotency_key: key, ...(attachments?.length ? { attachments } : {}) })
-export interface BotIntentRequest { version: number; instructions: string; idempotency_key: string }
-export interface BotConversationRequest extends BotIntentRequest { attachments?: AttachmentPayload[] }
-export const requestBotTestRun = (bot: Bot, instructions: string, key: string): Promise<BotRun> => request<BotRun>(`/${segment(bot.id)}/test-run`, bot.scope, 'POST', { version: bot.version, instructions, idempotency_key: key } satisfies BotIntentRequest)
-export const requestBotConversation = (bot: Bot, instructions: string, key: string, attachments?: AttachmentPayload[]): Promise<BotRun> => request<BotRun>(`/${segment(bot.id)}/conversation`, bot.scope, 'POST', { version: bot.version, instructions, idempotency_key: key, ...(attachments?.length ? { attachments } : {}) } satisfies BotConversationRequest)
-export const listBotRuns = (id: string, scope: BotScope, signal?: AbortSignal) => request<{ runs: BotRun[] }>(`/${segment(id)}/runs`, scope, 'GET', undefined, signal)
-export const getBotRun = (id: string, run: string, scope: BotScope, signal?: AbortSignal) => request<BotRun>(`/${segment(id)}/runs/${segment(run)}`, scope, 'GET', undefined, signal)
-export const listBotApprovals = async (id: string, scope: BotScope, signal?: AbortSignal): Promise<{ approvals: BotApproval[] }> => {
-  const approvals: BotApproval[] = []
-  let after = ''
-  for (;;) {
-    signal?.throwIfAborted()
-    const page = await request<{ approvals: BotApproval[] }>(`/${segment(id)}/approvals`, scope, 'GET', undefined, signal, { limit: '200', ...(after ? { after } : {}) })
-    signal?.throwIfAborted()
-    if (!Array.isArray(page.approvals) || page.approvals.length > 200) throw new Error('Invalid Bot approval cursor page')
-    for (const approval of page.approvals) {
-      const next = typeof approval?.id === 'string' ? approval.id.toLowerCase() : ''
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(next) || next === '00000000-0000-0000-0000-000000000000' || next <= after) throw new Error('Nonadvancing Bot approval cursor')
-      after = next
-      approvals.push(approval)
+      const parsed = JSON.parse(text) as { error?: unknown }
+      message = typeof parsed.error === 'string' ? parsed.error : text
+    } catch {
+      message = text
     }
-    if (page.approvals.length < 200) return { approvals }
+  } catch {
+    // Body unreadable — fall back to the status text.
+  }
+  return new BotApiError(message || response.statusText || `HTTP ${response.status}`, response.status)
+}
+
+async function json<T>(response: Response): Promise<T> {
+  if (!response.ok) throw await errorFrom(response)
+  return response.json() as Promise<T>
+}
+
+const post = { method: 'POST' }
+const jsonBody = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+function botPath(id: string, suffix = ''): string {
+  return `${BOTS_API}/${encodeURIComponent(id)}${suffix}`
+}
+
+function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamView {
+  const run = view?.run
+  return {
+    run: run ? {
+      ...run,
+      pack: { ...run.pack, roles: run.pack?.roles ?? [], kinds: run.pack?.kinds ?? [], rules: run.pack?.rules ?? '' },
+      items: (run.items ?? []).map(it => ({ ...it, docs: it.docs ?? [] })),
+      roles: run.roles ?? {},
+      handoffs: run.handoffs ?? [],
+      refusals: run.refusals ?? [],
+    } : null,
+    history: Array.isArray(view?.history) ? view.history : [],
+    proposals: Array.isArray(view?.proposals) ? view.proposals : [],
+    events: Array.isArray(view?.events) ? view.events : [],
   }
 }
-export const decideBotApproval = (bot: Bot, approval: BotApproval, status: 'approved' | 'denied', answer?: string) => request<BotApproval>(`/${segment(bot.id)}/approvals/${segment(approval.id)}/decision`, bot.scope, 'POST', { action_digest: approval.action_digest, status, ...(answer ? { response: { question_id: approval.interaction?.question_id, answer } } : {}) })
-export const resumeBotRun = (bot: Bot, approval: BotApproval) => request<void>(`/${segment(bot.id)}/runs/${segment(approval.run_id)}/resume`, bot.scope, 'POST', { approval_id: approval.id })
-export const listBotGoals = (id: string, scope: BotScope, signal?: AbortSignal) => request<{ goals: BotGoal[] }>(`/${segment(id)}/goals`, scope, 'GET', undefined, signal)
-export const saveBotGoal = (bot: Bot, goal: Pick<BotGoal, 'title' | 'description' | 'completion_criteria'>) => request<BotGoal>(`/${segment(bot.id)}/goals`, bot.scope, 'POST', { ...goal, expected_revision: 0 })
-export const completeBotGoal = (bot: Bot, goal: BotGoal, summary: string, source: string) => request<BotGoal>(`/${segment(bot.id)}/goals/${segment(goal.id)}/complete`, bot.scope, 'POST', { expected_revision: goal.revision, evidence: { summary, source, observed_at: new Date().toISOString() } })
-export const listBotMemories = (id: string, scope: BotScope, signal?: AbortSignal) => request<{ memories: BotMemory[] }>(`/${segment(id)}/memory`, scope, 'GET', undefined, signal)
-export const listBotActivity = (id: string, scope: BotScope, signal?: AbortSignal) => request<{ activity: BotActivity[] }>(`/${segment(id)}/activity`, scope, 'GET', undefined, signal)
-export const markBotRead = (bot: Bot, sequence: number) => request<void>(`/${segment(bot.id)}/read`, bot.scope, 'POST', { sequence })
-export const updateBotCharter = (bot: Bot, charter: string, reason: string) => request<Bot>(`/${segment(bot.id)}/versions`, bot.scope, 'POST', { expected_revision: bot.revision, change_reason: reason, definition: { charter } })
-export const saveBotTrigger = (bot: Bot, trigger: BotTrigger, reason: string) => request<Bot>(`/${segment(bot.id)}/triggers/${segment(trigger.id)}`, bot.scope, 'PUT', { expected_revision: bot.revision, reason, definition: trigger })
-export const changeBotTrigger = (bot: Bot, trigger: BotTrigger, action: 'enable' | 'disable' | 'dry-run' | 'remove', reason: string) => request<Bot>(`/${segment(bot.id)}/triggers/${segment(trigger.id)}${action === 'remove' ? '' : `/${action}`}`, bot.scope, action === 'remove' ? 'DELETE' : 'POST', { expected_revision: bot.revision, reason })
+
+function normalizeRoutine(r: BotRoutine): BotRoutine {
+  return { ...r, history: Array.isArray(r.history) ? r.history : [], notify: !!r.notify, notifyChannels: Array.isArray(r.notifyChannels) ? r.notifyChannels : [] }
+}
+
+export async function listBots(): Promise<BotView[]> {
+  const bots = await json<BotView[] | null>(await teamFetch(BOTS_API))
+  return Array.isArray(bots) ? bots : []
+}
+
+export async function createBot(req: CreateBotRequest): Promise<CreateBotResponse> {
+  return json<CreateBotResponse>(await teamFetch(BOTS_API, jsonBody('POST', req)))
+}
+
+export async function getBot(id: string): Promise<BotView> {
+  return json<BotView>(await teamFetch(botPath(id)))
+}
+
+export async function updateBot(id: string, patch: UpdateBotRequest): Promise<BotView> {
+  return json<BotView>(await teamFetch(botPath(id), jsonBody('PATCH', patch)))
+}
+
+export async function deleteBot(id: string): Promise<void> {
+  const response = await teamFetch(botPath(id), { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
+export async function pauseBot(id: string): Promise<BotView> {
+  return json<BotView>(await teamFetch(botPath(id, '/pause'), post))
+}
+
+export async function resumeBot(id: string): Promise<BotView> {
+  return json<BotView>(await teamFetch(botPath(id, '/resume'), post))
+}
+
+export async function getBotTeam(id: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, '/team'))))
+}
+
+async function teamAction(id: string, action: 'pause' | 'continue' | 'cancel'): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/team/${action}`), post)))
+}
+
+export const pauseBotTeam = (id: string) => teamAction(id, 'pause')
+export const continueBotTeam = (id: string) => teamAction(id, 'continue')
+export const cancelBotTeam = (id: string) => teamAction(id, 'cancel')
+
+export async function decideBotProposal(id: string, pid: string, decision: 'approve' | 'reject'): Promise<BotTeamView> {
+  const path = botPath(id, `/team/proposals/${encodeURIComponent(pid)}/${decision}`)
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(path, post)))
+}
+
+export async function listBotRoutines(id: string): Promise<BotRoutine[]> {
+  const list = await json<BotRoutine[] | null>(await teamFetch(botPath(id, '/routines')))
+  return Array.isArray(list) ? list.map(normalizeRoutine) : []
+}
+
+async function routineAction(id: string, rid: string, action: 'test' | 'pause' | 'resume'): Promise<BotRoutine> {
+  const path = botPath(id, `/routines/${encodeURIComponent(rid)}/${action}`)
+  return normalizeRoutine(await json<BotRoutine>(await teamFetch(path, post)))
+}
+
+export const testBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'test')
+export const pauseBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'pause')
+export const resumeBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'resume')
+
+/** Sets whether a routine's result is also sent to the owner's linked channels. */
+export async function setBotRoutineNotify(id: string, rid: string, notify: boolean, channels: string[] = []): Promise<BotRoutine> {
+  const path = botPath(id, `/routines/${encodeURIComponent(rid)}/notify`)
+  return normalizeRoutine(await json<BotRoutine>(await teamFetch(path, jsonBody('PUT', { notify, channels }))))
+}
+
+/** Lists one directory of the Bot workspace ('' = root). */
+export async function listBotFiles(id: string, path = ''): Promise<CodeFileListing> {
+  const query = new URLSearchParams({ path }).toString()
+  const data = await json<CodeFileListing>(await teamFetch(`${botPath(id, '/files')}?${query}`))
+  return { path: data?.path ?? path, entries: Array.isArray(data?.entries) ? data.entries as CodeFileEntry[] : [] }
+}
+
+/** Reads a Bot workspace file as text. */
+export async function readBotFile(id: string, path: string): Promise<string> {
+  const query = new URLSearchParams({ path }).toString()
+  const response = await teamFetch(`${botPath(id, '/files/content')}?${query}`)
+  if (!response.ok) throw await errorFrom(response)
+  return response.text()
+}
+
+export type BotDotState = 'working' | 'waiting' | 'interrupted' | 'idle' | 'paused' | 'starting'
+
+/** The roster status dot of a Bot. */
+export function botDotState(bot: Pick<BotView, 'status' | 'session' | 'team'>): BotDotState {
+  if (bot.status === 'paused') return 'paused'
+  if (bot.session?.status === 'starting') return 'starting'
+  const t = bot.team
+  if (t?.status === 'interrupted' || t?.status === 'failed') return 'interrupted'
+  if (t && (t.waiting > 0 || t.status === 'waiting_user')) return 'waiting'
+  if (t && (t.working > 0 || t.status === 'running')) return 'working'
+  return 'idle'
+}
+
+/** "1 working · 2 open · 1 waiting for you" (empty when there is nothing to say). */
+export function botTeamLine(team?: BotTeamSummary): string {
+  if (!team) return ''
+  const parts: string[] = []
+  if (team.working > 0) parts.push(`${team.working} working`)
+  if (team.open > 0) parts.push(`${team.open} open`)
+  if (team.waiting > 0) parts.push(`${team.waiting} waiting for you`)
+  if (team.status === 'interrupted') parts.push('interrupted')
+  return parts.join(' · ')
+}

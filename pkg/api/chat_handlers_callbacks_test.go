@@ -85,7 +85,7 @@ func TestStudioChatHTTPScopedServiceCallbacks(t *testing.T) {
 				env.Services.PersonalScheduler = &chatCallbackSchedulerStore{jobs: map[string]*store.ScheduledJob{
 					"owner-job":   {ID: "owner-job", Name: "owner job", OwnerID: env.UserID, Mode: string(scheduler.ModeRoutine), Payload: store.JobPayload{Flow: "owner-flow"}},
 					"foreign-job": {ID: "foreign-job", OwnerID: "foreign-owner", Mode: string(scheduler.ModeRoutine), Payload: store.JobPayload{Flow: "owner-flow"}},
-					"bot-job":     {ID: "bot-job", OwnerID: env.UserID, Mode: string(scheduler.ModeBotTrigger)},
+					"bot-job":     {ID: "bot-job", OwnerID: env.UserID, Mode: string(scheduler.ModeBotRoutine)},
 				}}
 			}
 			previousExecutor := GetExecutor()

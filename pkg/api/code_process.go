@@ -20,6 +20,7 @@ import (
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -301,6 +302,64 @@ type codeProcessEnv struct {
 	// interrupt); progress samples a running role turn.
 	stopRole func(sessionID string)
 	progress func(ctx context.Context, run *process.Run, h *process.Handoff, sessionID string) process.HandoffProgress
+	// Agent-team adapters other than Code (Bots) set rs, prompts, appName
+	// and log; Code leaves them empty (the run lives on the binding).
+	rs      agentteam.RunStore
+	prompts agentteam.Prompts
+	appName string
+	log     string
+	// propose records a role proposal (scripted propose_role; Bots only).
+	propose func(ctx context.Context, spec process.RoleSpec) error
+	// orchWhileWorking lets the Orchestrator answer queued input while
+	// roles work (Bots).
+	orchWhileWorking bool
+	// activity is called when a turn starts (Bots: keeps the idle sweep
+	// from pausing a working Bot's container).
+	activity func()
+	// handoff and codeRequest run the scripted bot_handoff / code_request
+	// steps (Bots only).
+	handoff     func(ctx context.Context, bot, request string) error
+	codeRequest func(ctx context.Context, project, request string) error
+}
+
+func (e *codeProcessEnv) touch() {
+	if e.activity != nil {
+		e.activity()
+	}
+}
+
+// store is the env's run store.
+func (e *codeProcessEnv) store() agentteam.RunStore {
+	if e.rs != nil {
+		return e.rs
+	}
+	return codeRunStore{ps: e.ps}
+}
+
+// app is the session app namespace of the env's turns.
+func (e *codeProcessEnv) app() string {
+	if e.appName != "" {
+		return e.appName
+	}
+	return codeTurnAppName
+}
+
+// loadRun reads the current run (nil when none).
+func (e *codeProcessEnv) loadRun(ctx context.Context) (*process.Run, error) {
+	run, _, err := e.store().Load(ctx, e.sessionID)
+	return run, err
+}
+
+// loadRunRec reads the current run (the record is unused by callers that
+// only need the run).
+func (e *codeProcessEnv) loadRunRec(ctx context.Context) (*process.Run, struct{}, error) {
+	run, err := e.loadRun(ctx)
+	return run, struct{}{}, err
+}
+
+// updateRun applies fn with a compare-and-set write.
+func (e *codeProcessEnv) updateRun(ctx context.Context, fn func(*process.Run) (bool, error)) (*process.Run, error) {
+	return agentteam.Update(ctx, e.store(), e.sessionID, fn)
 }
 
 func codeExecScript(ctx context.Context, backend sandbox.Backend, sessionID, script string) (string, int, error) {
@@ -351,30 +410,7 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 	backend := pool.GetBackend()
 	ws := codeWorkspace(pool)
 	env := &codeProcessEnv{ps: ps, sessionID: sessionID, project: codeBoundProject(r, sessionID)}
-	abs := func(rel string) string { return strings.TrimRight(ws, "/") + "/" + strings.TrimLeft(rel, "/") }
-	env.read = func(ctx context.Context, rel string) (string, bool) {
-		out, code, err := codeExecScript(ctx, backend, sessionID, "f="+shellQuote(abs(rel))+`; [ -f "$f" ] || exit 3; head -c 65536 "$f"`)
-		if err != nil || code != 0 {
-			return "", false
-		}
-		return out, true
-	}
-	env.write = func(ctx context.Context, rel, content string) error {
-		f := abs(rel)
-		dir := f[:strings.LastIndex(f, "/")]
-		out, code, err := codeExecScript(ctx, backend, sessionID, "mkdir -p "+shellQuote(dir)+" && printf '%s' "+shellQuote(content)+" > "+shellQuote(f))
-		if err == nil && code != 0 {
-			err = fmt.Errorf("write %s: %s", rel, strings.TrimSpace(out))
-		}
-		return err
-	}
-	env.appendLine = func(ctx context.Context, rel, line string) error {
-		out, code, err := codeExecScript(ctx, backend, sessionID, "printf '%s\\n' "+shellQuote(line)+" >> "+shellQuote(abs(rel)))
-		if err == nil && code != 0 {
-			err = fmt.Errorf("append %s: %s", rel, strings.TrimSpace(out))
-		}
-		return err
-	}
+	agentWorkspaceIO(env, backend, ws, sessionID)
 	env.turn = func(spec codeTurnSpec) codeTurnResult { return codeRunTurn(tc, spec) }
 	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
 		return codeEnsureRoleSession(r, sessionID, role, existing)
@@ -409,9 +445,14 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 	}
 	env.deliver = func(ctx context.Context, run *process.Run) (string, error) {
 		if env.project == nil {
+			codeNotifyRequesters(ctx, sessionID, run, "")
 			return "", nil // standalone: delivered in the sandbox
 		}
-		return codeDeliverPR(ctx, r, backend, ws, sessionID, env.project, run)
+		url, err := codeDeliverPR(ctx, r, backend, ws, sessionID, env.project, run)
+		if err == nil {
+			codeNotifyRequesters(ctx, sessionID, run, url)
+		}
+		return url, err
 	}
 	return env, nil
 }
@@ -546,14 +587,31 @@ var (
 type codeDriverSlot struct {
 	again bool
 	tc    codeTurnContext
+	build codeEnvBuilder
+}
+
+// codeEnvBuilder builds the driver env of a main session.
+type codeEnvBuilder func(codeTurnContext, string) (*codeProcessEnv, error)
+
+// codeDriverActive reports whether this process drives sessionID's run.
+func codeDriverActive(sessionID string) bool {
+	codeDriversMu.Lock()
+	defer codeDriversMu.Unlock()
+	_, ok := codeDrivers[sessionID]
+	return ok
 }
 
 // codeDriveProcess drives the session's run until it rests, stops or is
 // delivered. It must only be started with a live user request's context.
 func codeDriveProcess(tc codeTurnContext, sessionID string) {
+	agentDriveWith(tc, sessionID, codeProcessEnvFor)
+}
+
+// agentDriveWith is codeDriveProcess for any adapter's env builder.
+func agentDriveWith(tc codeTurnContext, sessionID string, build codeEnvBuilder) {
 	codeDriversMu.Lock()
 	if slot, ok := codeDrivers[sessionID]; ok {
-		slot.again, slot.tc = true, tc
+		slot.again, slot.tc, slot.build = true, tc, build
 		codeDriversMu.Unlock()
 		return
 	}
@@ -561,14 +619,14 @@ func codeDriveProcess(tc codeTurnContext, sessionID string) {
 	codeDrivers[sessionID] = slot
 	codeDriversMu.Unlock()
 	for {
-		if env, err := codeProcessEnvFor(tc, sessionID); err != nil {
-			slog.Warn("code process: driver env", "session", sessionID, "error", err)
+		if env, err := build(tc, sessionID); err != nil {
+			slog.Warn("agent team: driver env", "session", sessionID, "error", err)
 		} else {
 			env.drive(tc.ctx)
 		}
 		codeDriversMu.Lock()
 		if slot.again {
-			slot.again, tc = false, slot.tc
+			slot.again, tc, build = false, slot.tc, slot.build
 			codeDriversMu.Unlock()
 			continue
 		}
@@ -752,12 +810,18 @@ const codeInterruptedNote = "**Note:** your previous attempt at this handoff was
 
 // codeHandoffMessage is the user-role message of a role turn.
 func codeHandoffMessage(run *process.Run, h *process.Handoff) string {
+	return teamHandoffMessage(run, h, codeRedirectNote, codeInterruptedNote)
+}
+
+// teamHandoffMessage renders a handoff message with an adapter's notes for
+// a redirected or restarted handoff.
+func teamHandoffMessage(run *process.Run, h *process.Handoff, redirectNote func(string) string, interruptedNote string) string {
 	var b strings.Builder
 	switch {
 	case h.Redirect != "":
-		b.WriteString(codeRedirectNote(h.Redirect) + "\n\n")
+		b.WriteString(redirectNote(h.Redirect) + "\n\n")
 	case h.Interrupted:
-		b.WriteString(codeInterruptedNote + "\n\n")
+		b.WriteString(interruptedNote + "\n\n")
 	}
 	fmt.Fprintf(&b, "**Orchestrator → %s** · %s\n\n", run.Pack.RoleName(h.Role), strings.Join(h.Items, ", "))
 	if h.Text != "" {

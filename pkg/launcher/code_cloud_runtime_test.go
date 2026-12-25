@@ -27,7 +27,7 @@ func codeCloudRuntimeFixture(t *testing.T, appName string, autoApprove bool) (*a
 
 func codeCloudRuntimeFixtureWithSecrets(t *testing.T, appName string, autoApprove bool, secrets map[string]string) (*api.StudioChatRuntime, *mock.MockBackend, string) {
 	t.Helper()
-	f := newBotFactoryFixture(t)
+	f := newCodeRuntimeOwner(t)
 	cfg := &config.AppConfig{}
 	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopePersonal, AppConfig: cfg})
 	if err != nil {
@@ -103,7 +103,7 @@ func TestCodeCloudRuntimeSurfacesCodegraphNotice(t *testing.T) {
 
 func codeCloudRuntimeFixtureFailingInit(t *testing.T) (*api.StudioChatRuntime, *mock.MockBackend, string) {
 	t.Helper()
-	f := newBotFactoryFixture(t)
+	f := newCodeRuntimeOwner(t)
 	cfg := &config.AppConfig{}
 	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopePersonal, AppConfig: cfg})
 	if err != nil {
@@ -207,7 +207,7 @@ func (c *ownedClient) SandboxSessionID() string { return c.owner }
 // has no container of its own; the codegraph check must address the owner's
 // container, and so finds the index instead of reporting "init failed".
 func TestCodeCloudRuntimeRoleTurnChecksOwnerContainer(t *testing.T) {
-	f := newBotFactoryFixture(t)
+	f := newCodeRuntimeOwner(t)
 	cfg := &config.AppConfig{}
 	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopePersonal, AppConfig: cfg})
 	if err != nil {

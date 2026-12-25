@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +16,6 @@ import (
 	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
-	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/mcp"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -164,8 +161,6 @@ type LazyMCPToolset struct {
 
 // NewLazyMCPToolset creates a toolset that uses cached metadata for declarations
 // and lazily connects to the MCP server only when a tool is actually invoked.
-func (*LazyMCPToolset) BotMetadataOnly() bool { return true }
-
 func NewLazyMCPToolset(serverName string, entries []cache.ToolEntry,
 	serverCfg config.MCPServerConfig, debugMode bool) *LazyMCPToolset {
 	serverCfg.Args = slices.Clone(serverCfg.Args)
@@ -911,128 +906,6 @@ func (p *lazyProxyTool) ProcessRequest(_ tool.Context, req *model.LLMRequest) er
 	return nil
 }
 
-// MCPToolBinding exposes policy metadata only for the genuine lazy MCP proxy.
-// Its private target prevents arbitrary tools from claiming terminal ownership.
-// Schema sanitization is transparent; no executable or transport is replaced.
-type MCPToolBinding struct{ proxy *lazyProxyTool }
-
-func LazyMCPToolBinding(t tool.Tool) (MCPToolBinding, bool) {
-	switch t := t.(type) {
-	case *lazyProxyTool:
-		return MCPToolBinding{proxy: t}, true
-	case *sanitizedTool:
-		return LazyMCPToolBinding(t.Tool)
-	default:
-		return MCPToolBinding{}, false
-	}
-}
-
-func (b MCPToolBinding) Identity() string {
-	return BotToolIdentity("mcp:"+b.proxy.toolset.serverName, b.proxy.Name())
-}
-
-func mcpPolicyFingerprint(cfg config.MCPServerConfig) string {
-	if cfg.Transport == "" {
-		cfg.Transport = "stdio"
-	}
-	enabled := cfg.IsEnabled()
-	cfg.Enabled = &enabled
-	raw, _ := json.Marshal(cfg)
-	sum := sha256.Sum256(raw)
-	return "mcp-config-v1:" + hex.EncodeToString(sum[:])
-}
-
-// DescribeAction validates the current scoped symbolic configuration against the
-// executable snapshot. Tool annotations and names never establish read authority.
-func (b MCPToolBinding) DescribeAction(ctx context.Context, name string, args json.RawMessage) (execution.ActionDescriptor, error) {
-	if b.proxy == nil || name != b.Identity() {
-		return execution.ActionDescriptor{}, botPolicyDenied("MCP executable identity changed")
-	}
-	stores := store.MCPServerStoresFromContext(ctx)
-	if stores == nil {
-		return execution.ActionDescriptor{}, botPolicyDenied("missing scoped MCP stores")
-	}
-	var current *store.MCPServer
-	for _, s := range []store.MCPServerStore{stores.Platform, stores.Org, stores.Team} {
-		if s == nil {
-			continue
-		}
-		row, err := s.Get(ctx, b.proxy.toolset.serverName)
-		if err != nil {
-			return execution.ActionDescriptor{}, err
-		}
-		if row != nil {
-			current = row
-		}
-	}
-	if current == nil || current.Name != b.proxy.toolset.serverName || !current.IsEnabled() {
-		return execution.ActionDescriptor{}, botPolicyDenied("MCP server unavailable")
-	}
-	enabled := current.IsEnabled()
-	transport := current.Transport
-	if transport == "" {
-		transport = "stdio"
-	}
-	cfg := config.MCPServerConfig{Command: current.Command, Args: current.Args, Env: current.Env, Transport: transport, URL: current.URL, Enabled: &enabled}
-	fingerprint := mcpPolicyFingerprint(b.proxy.toolset.serverCfg)
-	if mcpPolicyFingerprint(cfg) != fingerprint {
-		return execution.ActionDescriptor{}, botPolicyDenied("MCP server configuration changed")
-	}
-	return execution.ActionDescriptor{Tool: name, Arguments: args, Effect: execution.EffectUnknown, TargetFingerprint: fingerprint}, nil
-}
-
-type mcpTerminalCheckKey struct{}
-type mcpTerminalCheck struct {
-	proxy    *lazyProxyTool
-	check    func(context.Context) error
-	evidence *botLazyHandoff
-}
-
-// Prepare authorizes once at the owner-bound accounting boundary. Progressive
-// dispatch evidence is consumed and renewed for this same terminal only; direct
-// calls perform full authorization. The private one-use token still binds exact
-// identity, effective arguments, policy and symbolic target at the lazy boundary.
-func (b MCPToolBinding) Prepare(ctx tool.Context, args any, check func(context.Context) error) (tool.Context, error) {
-	if b.proxy == nil || check == nil {
-		return nil, botPolicyDenied("missing MCP binding")
-	}
-	var prepared tool.Context
-	var err error
-	if handoff, ok := ctx.Value(botLazyHandoffKey{}).(*botLazyHandoff); ok {
-		if err = AuthorizeBotBoundTool(ctx, ctx, b.Identity(), args, mcpPolicyFingerprint(b.proxy.toolset.serverCfg)); err != nil {
-			return nil, err
-		}
-		prepared, err = botAuthorizedInvocationContext(ctx, b.Identity(), args, handoff.action)
-	} else {
-		prepared, err = authorizeBotInvocation(ctx, b.Identity(), args)
-	}
-	if err != nil {
-		return nil, err
-	}
-	evidence, ok := prepared.Value(botLazyHandoffKey{}).(*botLazyHandoff)
-	if !ok {
-		return nil, botPolicyDenied("missing MCP authorization evidence")
-	}
-	return &botPolicyToolContext{Context: prepared, context: context.WithValue(prepared, mcpTerminalCheckKey{}, mcpTerminalCheck{b.proxy, check, evidence})}, nil
-}
-
-func (p *lazyProxyTool) checkTerminal(ctx tool.Context, args any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if binding, ok := ctx.Value(mcpTerminalCheckKey{}).(mcpTerminalCheck); ok {
-		digest, err := botInvocationDigest(BotToolIdentity("mcp:"+p.toolset.serverName, p.Name()), args)
-		if binding.proxy != p || err != nil || digest != binding.evidence.digest {
-			return botPolicyDenied("MCP terminal changed")
-		}
-		if err := binding.check(ctx); err != nil {
-			return err
-		}
-		return binding.evidence.validateTarget(ctx)
-	}
-	return nil
-}
-
 // Run lazily starts the MCP server (if not already started) and delegates to the real tool.
 // The session ID is extracted from the tool.Context and passed through to
 // ensureServerStarted, which uses it to get the correct container when sandbox is enabled.
@@ -1051,13 +924,6 @@ func (p *lazyProxyTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 		return map[string]any{
 			"error": fmt.Sprintf("access denied: MCP server '%s' is not available for your team", p.toolset.serverName),
 		}, nil
-	}
-
-	if err := p.checkTerminal(ctx, args); err != nil {
-		return nil, err
-	}
-	if err := authorizeBotLazyInvocation(ctx, BotToolIdentity("mcp:"+p.toolset.serverName, p.Name()), args); err != nil {
-		return nil, err
 	}
 
 	sessionID := ctx.SessionID()
@@ -1083,9 +949,6 @@ func (p *lazyProxyTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 		transport = state.transport
 	}
 	p.toolset.mu.Unlock()
-	if err := p.checkTerminal(ctx, args); err != nil {
-		return nil, err
-	}
 	result, err := runner.Run(ctx, args)
 	if transport != nil && (transport.IsClosed() || isTransientMCPError(err)) {
 		err = errors.Join(err, transport.CloseRun(ctx))
@@ -1160,9 +1023,6 @@ func (p *lazyProxyTool) runRemoteInSandbox(ctx tool.Context, args any) (map[stri
 	}
 	var request map[string]any
 	if err := json.Unmarshal(raw, &request); err != nil {
-		return nil, err
-	}
-	if err := p.checkTerminal(ctx, args); err != nil {
 		return nil, err
 	}
 	if caller, ok := client.(sandbox.ContextCallingToolClient); ok {

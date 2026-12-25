@@ -1,5 +1,5 @@
 // Package scheduler implements a job scheduler for Astonish.
-// It supports routine flows, adaptive chat, fleet polling, and Bot admission.
+// It supports routine flows, adaptive chat, fleet polling, and Bot routines.
 package scheduler
 
 import (
@@ -30,10 +30,20 @@ const (
 	// field holds the fleet plan key.
 	ModeFleetPoll JobMode = "fleet_poll"
 
-	// ModeBotTrigger admits a scheduled occurrence through a trusted callback.
-	// It does not execute a Bot or produce a run report.
-	ModeBotTrigger JobMode = "bot_trigger"
+	// ModeBotRoutine wakes a Bot's Orchestrator with a routine instruction
+	// through a trusted callback. The Bot's agent team does the work and
+	// answers in the Bot's own session; the scheduler never delivers its
+	// result to channels (see UsesChannelDelivery).
+	ModeBotRoutine JobMode = "bot_routine"
 )
+
+// UsesChannelDelivery reports whether the scheduler delivers a job's result
+// to channels. Fleet polls talk through their fleet channel; Bot routines
+// answer in the Bot's session, and a Bot that is configured to notify
+// channels does so itself when its team delivers the routine's result.
+func (m JobMode) UsesChannelDelivery() bool {
+	return m != ModeFleetPoll && m != ModeBotRoutine
+}
 
 // JobSchedule defines when a job runs.
 type JobSchedule struct {
@@ -52,11 +62,11 @@ type JobPayload struct {
 	Params map[string]string `json:"params,omitempty"`
 	// Instructions is the prompt/task description for adaptive mode.
 	Instructions string `json:"instructions,omitempty"`
-	// BotID, BotVersion and BotTriggerID bind a Bot-trigger row to a saved
-	// immutable version/trigger. The callback must revalidate this binding.
+	// BotID, BotScope and BotRoutineID bind a bot_routine row to its Bot.
+	// The callback must revalidate the binding against the Bot store.
 	BotID        string `json:"bot_id,omitempty"`
-	BotVersion   int64  `json:"bot_version,omitempty"`
-	BotTriggerID string `json:"bot_trigger_id,omitempty"`
+	BotScope     string `json:"bot_scope,omitempty"`
+	BotRoutineID string `json:"bot_routine_id,omitempty"`
 }
 
 // JobDelivery defines where to send job results.
